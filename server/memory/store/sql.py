@@ -119,7 +119,7 @@ _MEMORY_FINAL_PROJECTION = f"""
             -- reads the alias above.
             memory.value AS value_text,
             toString(value_json) AS value_json,
-            confidence, version, pinned,
+            confidence, version, pinned, pinned_by,
             created_at, updated_at, expires_at, valid_at, valid_to, invalid_at,
             status, requires_review, run_id, source_trace,
             tags, entities, recall_count, last_recalled_at, char_limit,
@@ -132,11 +132,12 @@ _MEMORY_FINAL_PROJECTION = f"""
             reinforcement_count, last_reinforced_at, mentioned_at,
             source_resource_id, content_sha256,
             files, concepts,
-            verified_by, verified_at, verified_sha256,
+            verified_by, verified_at, verified_sha256, verified_via, confirmed_at,
             sensitivity, actor, source_class, evidence_class,
             grounding, evidence,
             lock_mode, lock_reason, lock_until, locked_by, locked_at,
-            on_expire, expire_reason, capture_origin, capture_sha256, client_op_id
+            on_expire, expire_reason, capture_origin, capture_sha256, client_op_id,
+            input_namespaces, label_set_id, reach_removed, derived_from_run
         FROM loom.memory FINAL"""
 
 

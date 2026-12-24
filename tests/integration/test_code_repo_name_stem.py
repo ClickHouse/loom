@@ -138,16 +138,18 @@ def as_platform_admin(world: str) -> Any:
     set_current_auth(None)
 
 
-def _pause_register_of(monkeypatch: pytest.MonkeyPatch, stem: str) -> tuple[asyncio.Event, Any]:
-    """Hold the add whose name is `stem` just before `_register`, after its own checks passed;
-    the returned event is set once it waits, and `.go` lets it go on."""
+def _pause_register_of(
+    monkeypatch: pytest.MonkeyPatch, namespace: str
+) -> tuple[asyncio.Event, asyncio.Event]:
+    """Hold the add that registers `namespace` just before `_register`, after its own checks
+    passed; the first event returned is set once it waits, and setting the second lets it go on."""
     from server.code.app import repo_admin
 
     real = repo_admin._register
     reached, go = asyncio.Event(), asyncio.Event()
 
     async def paused(**kw: Any) -> Any:
-        if kw["name_stem"] == stem:
+        if kw["namespace"] == namespace:
             reached.set()
             await go.wait()
         return await real(**kw)
@@ -166,7 +168,7 @@ async def test_two_adds_of_one_branch_under_different_names_make_one_index(
     from server.core.errors import ValidationError
 
     org = as_platform_admin
-    reached, go = _pause_register_of(monkeypatch, "left")
+    reached, go = _pause_register_of(monkeypatch, "code-left")
     left = asyncio.create_task(
         repo_admin.handle_code_repo_add(
             CodeRepoAddInput(org=org, repo="team-a/api", branch="main", name="left")
@@ -206,7 +208,7 @@ async def test_two_branch_adds_of_one_branch_from_differently_named_entries_make
     )
     for ns in (one.namespace, two.namespace):
         await CodeRepo().set_state(org, ns, "git_head", "b" * 40)
-    reached, go = _pause_register_of(monkeypatch, "left")
+    reached, go = _pause_register_of(monkeypatch, "code-left-feat")
     left = asyncio.create_task(
         repo_admin.handle_code_repo_add_branch(
             CodeRepoAddBranchInput(org=org, namespace=one.namespace, branch="feat")
@@ -237,7 +239,7 @@ async def test_a_registry_read_that_fails_under_the_claim_refuses_the_add(
     from server.core.errors import GrantBusyError, ValidationError
 
     org = as_platform_admin
-    reached, go = _pause_register_of(monkeypatch, "left")
+    reached, go = _pause_register_of(monkeypatch, "code-left")
     left = asyncio.create_task(
         repo_admin.handle_code_repo_add(
             CodeRepoAddInput(org=org, repo="team-a/api", branch="main", name="left")
@@ -292,7 +294,7 @@ async def test_a_custom_name_waits_for_every_serving_build_to_take_the_branch_cl
 
     org = as_platform_admin
     # The older handler: no name, past its duplicate check, paused before it registers.
-    reached, go = _pause_register_of(monkeypatch, "")
+    reached, go = _pause_register_of(monkeypatch, "code-api")
     older = asyncio.create_task(
         repo_admin.handle_code_repo_add(CodeRepoAddInput(org=org, repo="team-a/api", branch="main"))
     )
@@ -329,7 +331,7 @@ async def test_a_rollback_during_the_remote_probe_stops_the_named_add(
     from server.core.errors import OverloadedError
 
     org = as_platform_admin
-    reached, go = _pause_register_of(monkeypatch, "")
+    reached, go = _pause_register_of(monkeypatch, "code-api")
     probing, resume = asyncio.Event(), asyncio.Event()
 
     async def probe(*_a: Any, **_k: Any) -> str:

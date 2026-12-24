@@ -16,6 +16,7 @@ Read back a parked result by key: a character slice (offset/limit) or only the l
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
@@ -32,6 +33,7 @@ Read back a parked result by key: a character slice (offset/limit) or only the l
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `found` | `bool` | False when no live, unexpired blob has this key in the namespace. |
 | `blob_key` | `str` | Echo of the input `blob_key`. |
 | `content` | `str` | The character slice, or with `pattern` the matching lines as `lineno: text`. |
@@ -52,6 +54,7 @@ Park a large tool result (log, page, diff, query output) outside the model conte
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -67,6 +70,7 @@ Park a large tool result (log, page, diff, query output) outside the model conte
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `blob_key` | `str` | The key to fetch the content by: the one given, or `blob/<sha256 prefix>`. |
 | `content_bytes` | `int` | Size of the stored content in UTF-8 bytes. |
 | `content_chars` | `int` | Length of the stored content in characters. |
@@ -83,6 +87,7 @@ Retrieve task context by passing the task as `query`.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
@@ -93,7 +98,7 @@ Retrieve task context by passing the task as `query`.
 | `query` | `str` | `''` | Optional task/question used to select relevant memories and docs. |
 | `situation` | `str` | `''` | Optional situation description used to match procedures. |
 | `procedure_explore_rate` | `float \| None` | `None` | Exploration rate for the procedures section; None = 0 (never). |
-| `token_budget` | `int` | `2000` | Size cap of the rendered pack in tokens (about 4 characters each), not counting the `skills` section, which adds at most 200 tokens, the `other_namespaces` section, which adds at most 400, plus a 500-token allowance its guides share, and… |
+| `token_budget` | `int` | `2000` | Size cap of the rendered pack in tokens (about 4 characters each), not counting the `skills` section, which adds at most 200 tokens, the `other_namespaces` section, which adds at most 400, plus a 500-token allowance its guides share, the… |
 | `top_k` | `int` | `5` | How many hits each search-backed section asks for (procedures and the stack's knowledge layer cap it at 5). |
 | `exclude_keys` | `list[str]` | *(computed)* | Memory keys the caller already holds, for a pack with a `query`: the search behind the memories and decisions sections drops them before it cuts its `top_k` hits, so the next hits take their places. |
 | `read_scope` | `Literal['namespace', 'own_user', 'own_session']` | `'namespace'` | Same semantics as memory.search.read_scope; binds to this op's user_id / session_id. |
@@ -108,7 +113,7 @@ Retrieve task context by passing the task as `query`.
 | `section_token_budgets` | `dict[str, int]` | *(computed)* | Per-section token budgets that override the mode's defaults, keyed by section name; a section never gets fewer than 80 tokens. |
 | `block_order` | `list[str]` | *(computed)* | Optional caller-specified block ordering. |
 | `session_block` | `str` | `''` | The caller's own session bookmark (`session:<project>`, the plugin's Stop-hook note). |
-| `only_sections` | `list[Literal['working_memory', 'memory_stack', 'profile', 'memories', 'procedures', 'decisions', 'knowledge', 'conversations', 'runs', 'namespace_health', 'namespace_guide', 'mentor', 'other_namespaces', 'skills', 'vocabulary']]` | *(computed)* | Restrict the pack to these sections. |
+| `only_sections` | `list[Literal['working_memory', 'memory_stack', 'profile', 'memories', 'procedures', 'decisions', 'knowledge', 'conversations', 'runs', 'namespace_health', 'namespace_guide', 'mentor', 'other_namespaces', 'skills', 'vocabulary', 'private_notes']]` | *(computed)* | Restrict the pack to these sections. |
 | `include_decisions` | `bool` | `True` | Decision-typed hits leave the memories block and render as their own tagged &lt;decisions> section carrying the structured record (scenario, outcome, realized outcome). |
 | `reviewed_only` | `bool` | `False` | Keep only memory rows that a person other than their writer attested at their current content. |
 | `deadline_ms` | `int` | `0` | How long the caller waits for the answer, in ms (0 = no deadline): a section still running after three quarters of it is left out, and the answer says `partial`. |
@@ -122,7 +127,8 @@ Retrieve task context by passing the task as `query`.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `rendered` | `str` | The pack as one text: each non-empty section in a `<name>` tag, in block order, cut to `token_budget` plus the `skills`, `other_namespaces` and `taken_up_memories` sections (at most 200, 400 plus 500 its guides share, and 300 tokens). |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `rendered` | `str` | The pack as one text: each non-empty section in a `<name>` tag, in block order, cut to `token_budget` plus the `skills`, `other_namespaces`, `taken_up_memories`, `private_notes` and `vocabulary` sections (at most 200, 400 plus 500 its… |
 | `sections` | `dict[str, str]` | Each section's body by name, in block order, unfenced; sections that rendered nothing are absent. |
 | `blocks` | `list[ContextBlock]` | One entry per non-empty section: label, body (unfenced), token estimate, citations, source count, and `priority` (its position in block order). |
 | `use_guidance` | `list[ContextUseGuidance]` | Guidance for the cited items retained in the rendered pack. |
@@ -133,7 +139,7 @@ Retrieve task context by passing the task as `query`.
 | `token_budget` | `int` | Echo of the input `token_budget`. |
 | `mode` | `str` | Echo of the input `mode`. |
 | `tokens_estimate` | `int` | Budget pressure. |
-| `fill_ratio` | `float` | The pack's tokens without the `skills`, `other_namespaces` and `taken_up_memories` sections (the third at most 300 tokens) over `token_budget`, to three places: the same figure with and without them. |
+| `fill_ratio` | `float` | The pack's tokens without the `skills`, `other_namespaces`, `taken_up_memories`, `private_notes` and `vocabulary` sections over `token_budget`, to three places: the same figure with and without them. |
 | `stable_sections` | `list[str]` | The leading run of `rendered` that does not depend on `query` or `situation` — the same bytes for every question this identity asks until its working memory, profile or pins change. |
 | `stable_prefix_chars` | `int` | Length in characters of that prefix of `rendered`; 0 when the first section depends on the query. |
 | `stable_hash` | `str` | SHA-256 of the stable prefix; empty when `stable_prefix_chars` is 0. |

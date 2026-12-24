@@ -20,7 +20,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from server.code.domain import units
-from server.core import ifc, invisible_chars
+from server.core import ifc, invisible_chars, label_scope
 from server.core.cursors import (
     decode_bound_cursor,
     decode_cursor,
@@ -63,6 +63,7 @@ from server.knowledge.api.models_knowledge import (
     _KnowledgeListEntry,
     _OutlineEntry,
 )
+from server.knowledge.api.models_links import Graph
 from server.knowledge.app import (
     anchor_views,
     copy_freshness,
@@ -70,9 +71,11 @@ from server.knowledge.app import (
     discussion_hits,
     document_rules,
     drafts,
+    facet_reads,
     fetch_items,
     fresh_reads,
     hidden_reads,
+    item_links_read,
     legal_holds,
     lifecycle,
     links_read,
@@ -213,6 +216,13 @@ async def document_tally(org: str, namespace: str) -> tuple[int, datetime | None
     return await documents_repo.current_document_tally(org, namespace)
 
 
+async def shared_document_count(org: str, namespace: str) -> int:
+    """How many current documents of the namespace are written for no one user."""
+    from server.knowledge.store import documents as documents_repo
+
+    return await documents_repo.shared_document_count(org, namespace)
+
+
 async def has_shared_document(org: str, namespace: str) -> bool:
     """Whether the namespace holds a current document written for no one user."""
     from server.knowledge.store import documents as documents_repo
@@ -226,12 +236,15 @@ async def document_heads(
     """Each live document's row version, stored `content_sha256`, user and revision,
     read where its last write is and without its title or text; a source with no live
     document is absent, and so is a document a read leaves out: a copy of an assigned
-    source nobody verified within the bound, or a document of a native source withheld
-    past its deletion bound."""
+    source nobody verified within the bound, a document of a native source withheld
+    past its deletion bound, or one whose newest row the label condition leaves out
+    (`documents.label_hidden`), which answers as missing, as `knowledge.get` answers it."""
     from server.knowledge.store import documents as documents_repo
 
     served = await copy_freshness.served(org, namespace, source_uris)
-    return await documents_repo.document_heads(org, namespace, served, own_write=True)
+    heads = await documents_repo.document_heads(org, namespace, served, own_write=True)
+    hidden = await documents_repo.label_hidden(org, namespace, list(heads), own_write=True)
+    return {uri: head for uri, head in heads.items() if uri not in hidden}
 
 
 async def document_counts(org: str, namespaces: list[str]) -> dict[str, int]:
@@ -349,14 +362,21 @@ class _ListRenderer:
     held: Mapping[str, HeldSet] | None = None
 
     def render(
-        self, ordinary: list[DocumentListRow], mirrored: list[DocumentListRow]
+        self,
+        ordinary: list[DocumentListRow],
+        mirrored: list[DocumentListRow],
+        stop: Position | None = None,
     ) -> KnowledgeListOutput:
+        """The page of `ordinary` and `mirrored` rows; with `stop`, where the mirror was
+        read down to (`source_listing.Listing`), a short page continues from there."""
+        request, short = self.request, self.stale_cursor
+        if stop is not None:
+            input = request.input
+            short = _cursor_at(
+                stop, input.org, list(request.namespaces), input.order, request.repo_id
+            )
         output = _list_output(
-            self.selected(ordinary, mirrored),
-            self.request,
-            self.facts,
-            self.living,
-            self.stale_cursor,
+            self.selected(ordinary, mirrored, stop), request, self.facts, self.living, short
         )
         if self.held is not None:
             for r in output.rows:
@@ -366,8 +386,16 @@ class _ListRenderer:
         return output
 
     def selected(
-        self, ordinary: list[DocumentListRow], mirrored: list[DocumentListRow]
+        self,
+        ordinary: list[DocumentListRow],
+        mirrored: list[DocumentListRow],
+        stop: Position | None = None,
     ) -> list[DocumentListRow]:
+        order = self.request.input.order
+
+        def position(row: DocumentListRow) -> Position:
+            return list_order.position(order, row, row["namespace"], row["source_uri"])
+
         raw_rows = list(ordinary)
         if mirrored:
             families = {(row["namespace"], row["source_uri"]) for row in ordinary}
@@ -376,14 +404,11 @@ class _ListRenderer:
             )
             # Two pages already in the list's order, merged by the position each was
             # read in.
-            order = self.request.input.order
-            raw_rows.sort(
-                key=lambda row: list_order.position(
-                    order, row, row["namespace"], row["source_uri"]
-                ),
-                reverse=True,
-            )
+            raw_rows.sort(key=position, reverse=True)
             raw_rows = raw_rows[: self.request.input.limit + 1]
+        if stop is not None:
+            # No mirrored copy below `stop` was read: the page ends there.
+            raw_rows = [row for row in raw_rows if position(row) >= stop]
         return raw_rows
 
 
@@ -517,8 +542,7 @@ async def run_checked_list(
                 input.uri_prefix,
                 rules=request.rules,
             )
-        proofs = None
-        mirrored = []
+        proofs, mirrored, stop = None, [], None
         if plan.marked:
             listing = await source_listing.collect(
                 plan,
@@ -527,10 +551,10 @@ async def run_checked_list(
                 cursor=request.cursor,
                 covered=request.under_prefix if request.rules is not None else None,
             )
-            mirrored = listing.rows
+            mirrored, stop = listing.rows, listing.stop
             proofs = listing.proofs if listing.proofs.mirrored else None
         renderer = _ListRenderer(request, facts, stale_cursor=stale_cursor)
-        merged = renderer.selected(ordinary, mirrored)
+        merged = renderer.selected(ordinary, mirrored, stop)
         # The page's rows, and those of the ordinary page a lost mirror falls back to.
         topics = await _list_topics(input.org, [*merged, *ordinary[: input.limit]])
         renderer = replace(renderer, facts=replace(facts, topics=topics))
@@ -555,7 +579,7 @@ async def run_checked_list(
             )
             if not proofs.mirrored:
                 proofs = None
-        output = renderer.render(ordinary, mirrored)
+        output = renderer.render(ordinary, mirrored, stop)
         lost = False
         if proofs is not None:
             try:
@@ -683,13 +707,14 @@ def _list_output(
     request: ListRequest,
     facts: ListFacts,
     living: Living | None = None,
-    stale_cursor: str | None = None,
+    short_cursor: str | None = None,
 ) -> KnowledgeListOutput:
-    """The answer for `raw_rows` (one more than a page by time); a stale_since page's
-    cursor is `stale_cursor`."""
+    """The answer for `raw_rows` (one more than a page by time); a page no longer than
+    the limit continues from `short_cursor` (a stale_since page's cursor, or where the
+    mirror was read down to)."""
     input = request.input
     page = raw_rows[: input.limit]
-    next_cursor = stale_cursor
+    next_cursor = short_cursor
     if page and len(raw_rows) > input.limit:
         next_cursor = _list_cursor(
             page[-1], input.org, list(request.namespaces), input.order, request.repo_id
@@ -829,12 +854,18 @@ def _list_cursor(
     both. By date: a bound one for any number of namespaces, whose scope names the
     order. A `repo` list's is bound to the repository (`_cursor_scope`)."""
     at: datetime = cast("dict[str, Any]", last)[list_order.keys(order)[0]]
+    return _cursor_at((at, last["namespace"], last["source_uri"]), org, namespaces, order, repo_id)
+
+
+def _cursor_at(
+    position: Position, org: str, namespaces: list[str], order: str, repo_id: str = ""
+) -> str:
+    """`_list_cursor` of the row at `position`."""
+    at, namespace, uri = position
     if order == "ingested" and len(namespaces) == 1 and not repo_id:
-        return encode_cursor(at, last["source_uri"])
+        return encode_cursor(at, uri)
     return encode_bound_cursor(
-        _cursor_scope(org, namespaces, order, repo_id),
-        at,
-        json.dumps([last["namespace"], last["source_uri"]]),
+        _cursor_scope(org, namespaces, order, repo_id), at, json.dumps([namespace, uri])
     )
 
 
@@ -929,6 +960,8 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
     if not await copy_freshness.hidden(input.org, input.namespace, input.source_uri):
         with own_write_reads():
             doc = await documents_repo.get_one(input.org, input.namespace, input.source_uri)
+    if doc is not None and not await label_scope.admits_row(input.org, input.namespace, doc):
+        doc = None
     if doc is not None:
         listed, anchors, marks = await asyncio.gather(
             knowledge_repo.list_for_doc(
@@ -1105,12 +1138,11 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     if input.include_hidden:  # before any read
         document_rules.require_person("include_hidden")
     past = input.known_as_of is not None or input.revision is not None
-    _check_turns(input, past=past)
-    _check_lines(input)
-    _check_chars(input)
-    _check_machine(input, past=past)
+    _check_document(input, past=past)
     if past:  # marks describe the document now: a read of the past carries none
         return await _past_answer(input, keep)
+    if (alone := await _graph_alone(input, keep)) is not None:
+        return alone
     key = (input.namespace, input.source_uri)
     # Beside the row's read: the namespace's own document is the usual answer.
     marks_task = asyncio.create_task(_marks(input.org, key))
@@ -1138,15 +1170,20 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
         if row is not None and row.superseded_at is None:
             stored = (row.namespace, row.source_uri)  # a mirrored copy's marks are its own
             here = row.namespace == input.namespace
-            page, rules, (output.discussion, turn_map), evidence, _ = await asyncio.gather(
+            page, rules, (output.discussion, turn_map), evidence, _, facets = await asyncio.gather(
                 _page_marks(input.org, stored, marks_task if stored == key else None),
                 _review_rules(input.org, row.namespace, rules_task if here else None),
                 _discussion(input, row, start),
                 _source_evidence(input, row, output.metadata or {}, mirrored=mirrored),
                 _verify_own(input, row, output, mirrored),
+                _facets(input, row),
             )
             output.synced_from, output.authority = evidence
             _without_machine_text(input, output, row, turn_map)  # before the marks' lines
+            # explained over the text the answer serves, the turns it leaves out cut too
+            output.facets, output.facet_explain = facet_reads.item_facets(
+                facets, row, output._hidden_cuts
+            )
             _living(output, row, page, rules, reads)
         else:  # a deleted address names its replacer, as after a rename; it has no marks
             _drop(marks_task)
@@ -1162,10 +1199,8 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
             await _drafts(input.org, output, row, reads)
         if row is not None and row.namespace == input.namespace:  # a mirrored copy is held by none
             await legal_holds.fill_document_rows(input.org, [output], namespace=row.namespace)
-        # Last, so the page is measured with every other field the answer carries.
-        output._projection = keep
-        _fit_page(output, input)
-        return output
+        output._projection = keep  # before the graph and the page are measured
+        return await _fit_answer(input, row, output)
     finally:
         _drop(marks_task)
         _drop(rules_task)
@@ -1175,10 +1210,14 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
 async def _past_answer(input: KnowledgeGetInput, keep: frozenset[str] | None) -> KnowledgeGetOutput:
     """The namespace's own document as recorded at `known_as_of` or `revision`
     (`past_time.get_past`), projected to `keep`, paged by characters when that is its text
-    and a passage at a time when it is the passages of an earlier ingestion."""
+    and a passage at a time when it is the passages of an earlier ingestion. `links` and
+    `explain` are named in `ignored_args`: links and facets are read as they stand now."""
     from server.knowledge.app import past_time
 
     output = await past_time.get_past(input)
+    now_only = (("links", input.links), ("explain", input.explain))
+    if ignored := [name for name, sent in now_only if sent is not None]:
+        output.ignored_args = ignored
     output._projection = keep
     unit = _PAST_UNITS.get(output.as_recorded)
     if unit is not None and input.reply_unit not in (None, unit):
@@ -1191,6 +1230,96 @@ async def _past_answer(input: KnowledgeGetInput, keep: frozenset[str] | None) ->
     elif unit == "passages":
         _fit_passages(output, input)
     return output
+
+
+async def _fit_answer(
+    input: KnowledgeGetInput, row: DocumentRow | None, output: KnowledgeGetOutput
+) -> KnowledgeGetOutput:
+    """`output` with the live `row`'s links when `input.links` asks for them (`_links`),
+    then paged (`_fit_page`): last, so the page is measured with every other field the
+    answer carries."""
+    if input.links is not None and row is not None and row.superseded_at is None:
+        await _links(input, row, output)
+    _fit_page(output, input)
+    return output
+
+
+async def _links(input: KnowledgeGetInput, row: DocumentRow, output: KnowledgeGetOutput) -> None:
+    """The served item's links in `output.graph`, as `input.links` asks
+    (`item_links_read.read_links`), cut to what the reply budget leaves (`_graph_room`).
+    How the read served the request is noted first, so the graph is measured beside it:
+    a depth served otherwise in `applied`, the options this build does not serve in
+    `ignored_args` and the namespaces it leaves unread in `namespaces_unread_count`. The
+    request is priced as the budget shape of the depth it walked
+    (`item_links_read.budget_shape`)."""
+    walk = await item_links_read.read_links(input, row, call=_repeated(input))
+    note_budget_shape(item_links_read.budget_shape(walk))
+    item_links_read.note_walk(output, walk, input)
+    output.graph = item_links_read.answer_graph(walk, _graph_room(output, input))
+
+
+async def _graph_alone(
+    input: KnowledgeGetInput, keep: frozenset[str] | None
+) -> KnowledgeGetOutput | None:
+    """The answer of a read with `links` whose `fields` ask for the graph alone
+    (`item_links_read.graph_only`), as a cut graph's `next` does, of the live item at its
+    address the reader may read: whether it is found, its address, namespace and source
+    class, and its walk, with no document read, so no text, mark, rule or discussion is
+    read only to be left out, nor the drafts, which say which answer it is only for an
+    item held as a draft. None where the whole read answers: for any other read, for one
+    that asks for a draft (`draft`, `draft_id`) or reads its source (`fresh`), and where
+    the walk finds no such item (`found: false`, `replaced_by` for a renamed address, the
+    drafts of an item held as a draft). Before every live replica reads the link tables
+    the walk finds none, and the whole read answers a live document with an empty graph.
+    The request is priced as the budget shape of the depth it walked."""
+    if input.links is None or not item_links_read.graph_only(input.fields):
+        return None
+    if input.draft is not None or input.draft_id is not None or input.fresh:
+        return None
+    walk = await item_links_read.read_links(input, call=_repeated(input))
+    note_budget_shape(item_links_read.budget_shape(walk))
+    if not walk.seeds:
+        return None
+    output = KnowledgeGetOutput(
+        found=True,
+        source_uri=input.source_uri,
+        namespace=input.namespace,
+        source_class=walk.seeds[0].source_class,
+    )
+    output._projection = keep
+    item_links_read.note_walk(output, walk, input)
+    room = _graph_room(output, input)
+    output.graph = item_links_read.answer_graph(walk, room, graph_only=True)
+    return output
+
+
+def _graph_room(
+    output: KnowledgeGetOutput, input: KnowledgeGetInput
+) -> item_links_read.Room | None:
+    """What the reply budget leaves `output`'s graph once every other field `fields` keeps
+    is measured, and with text the least page of it (`fetch_page.PAGE_MIN_CHARS`), so the
+    graph never leaves the text no room; None with no budget. A graph's share of the reply
+    is its own measure (`item_links_read.graph_chars`): it is one value of the measured
+    answer."""
+    budget = current_budget()
+    if budget.chars is None:
+        return None
+    empty = Graph(nodes=[], edges=[])
+    bare = output.model_copy(update={"graph": empty})
+    served, keep = output._served, output._projection
+    if served is None or (keep is not None and "content" not in keep):
+        rest = budget.chars - units.reply_chars(bare.model_dump(mode="json"))
+    else:
+        req = _page_request(input, served.text)
+        text = _without_text(bare, input, req, fenced=budget.fences_copied_text)
+        rest = budget.chars - text - fetch_page.PAGE_MARGIN_CHARS - fetch_page.PAGE_MIN_CHARS
+    room = rest + units.reply_chars(empty.model_dump(mode="json"))
+    fenced = budget.fences_copied_text
+    return item_links_read.Room(
+        room,
+        lambda graph: item_links_read.graph_chars(graph, output.source_class, fenced=fenced),
+        budget.cut_reason,
+    )
 
 
 async def _fetched(
@@ -1352,6 +1481,17 @@ async def _discussion(
     return found, turn_map
 
 
+async def _facets(input: KnowledgeGetInput, row: DocumentRow) -> facet_reads.FacetsRead | None:
+    """The served row's facet values, with what explains them when asked
+    (`facet_reads.read_facets`). A failed read answers without them, and `degraded` names
+    `facets_unread`."""
+    try:
+        return await facet_reads.read_facets(row, explain=input.explain == "facets")
+    except Exception as e:  # noqa: BLE001 — a failed facet read must not fail the get
+        degradations.partial("knowledge.get", "facets_unread", error_summary(e))
+        return None
+
+
 def _price_turn_read(input: KnowledgeGetInput, row: DocumentRow | None) -> None:
     """Note the budget shape of a read of a meeting or chat document, which reads its turn
     map: `turns` with `include_turns`, else `discussion`. Any other read keeps the op's
@@ -1382,9 +1522,10 @@ def _check_call(input: KnowledgeGetInput) -> None:
 
 def _check_items(input: KnowledgeGetInput) -> None:
     """Refuse a call that names no document, one that names `items` beside a field of a
-    read of one document, one that names more than `knowledge_fetch_max_items` and an
-    item's range a read of one document refuses, before any read. A catalogue card's item
-    is checked once its namespace is (`fetch_items.handle_items`)."""
+    read of one document, one that names more than `knowledge_fetch_max_items` (with
+    `links`, `knowledge_links_traverse_max_seeds`) and an item's range a read of one
+    document refuses, before any read. A catalogue card's item is checked once its
+    namespace is (`fetch_items.handle_items`)."""
     if input.items is None:
         if not input.source_uri:
             raise ValidationError(SOURCE_URI_REQUIRED, reason="source_uri_required")
@@ -1396,10 +1537,17 @@ def _check_items(input: KnowledgeGetInput) -> None:
             reason="items_with_source_uri",
             fields=sent,
         )
-    limit = settings.knowledge_fetch_max_items
-    if len(input.items) > limit:
+    # With `links` every item seeds the graph, and those past the documents one call
+    # reads are deferred.
+    count = len(input.items)
+    if input.links is not None:
+        if count > (seeds := settings.knowledge_links_traverse_max_seeds):
+            raise LimitExceededError(
+                field="items", setting="knowledge_links_traverse_max_seeds", limit=seeds, sent=count
+            )
+    elif count > (limit := settings.knowledge_fetch_max_items):
         raise LimitExceededError(
-            field="items", setting="knowledge_fetch_max_items", limit=limit, sent=len(input.items)
+            field="items", setting="knowledge_fetch_max_items", limit=limit, sent=count
         )
     for item in input.items:
         one = fetch_items.item_input(input, item)
@@ -1440,6 +1588,15 @@ def _single_document_fields(input: KnowledgeGetInput) -> tuple[tuple[str, bool],
         ("reply_set", input.reply_set is not None),
         ("reply_unit", input.reply_unit is not None),
     )
+
+
+def _check_document(input: KnowledgeGetInput, *, past: bool) -> None:
+    """Refuse, before any read, what a read of one document cannot serve of the turns,
+    `lines`, `chars` and `machine_authored` it names."""
+    _check_turns(input, past=past)
+    _check_lines(input)
+    _check_chars(input)
+    _check_machine(input, past=past)
 
 
 def _check_lines(input: KnowledgeGetInput) -> None:
@@ -1668,14 +1825,18 @@ async def _ordinary_get_row(input: KnowledgeGetInput) -> DocumentRow | None:
 
     if await copy_freshness.hidden(input.org, input.namespace, input.source_uri):
         return None
-    # A get right after an add must see it.
-    return await documents_repo.get_one(
+    # A get right after an add must see it. The keyed read is the one writes share, so
+    # the label condition is applied to the row it returns.
+    row = await documents_repo.get_one(
         input.org,
         input.namespace,
         input.source_uri,
         include_superseded=input.include_superseded,
         own_write=True,
     )
+    if row is None or not await label_scope.admits_row(input.org, input.namespace, row):
+        return None
+    return row
 
 
 def _get_output(
@@ -1758,7 +1919,8 @@ def _card_answer(
     card: KnowledgeGetOutput, input: KnowledgeGetInput, keep: frozenset[str] | None
 ) -> KnowledgeGetOutput:
     """The answer of `card`, the catalogue card the read addresses, once the fields a card
-    refuses are checked: projected to `keep` and paged as a document's answer is."""
+    refuses are checked: projected to `keep` and paged as a document's answer is. `links`
+    is named in `ignored_args`: no link names a card."""
     from server.knowledge.app import catalog_fetch
 
     catalog_fetch.check(input)
@@ -1766,6 +1928,8 @@ def _card_answer(
     _check_chars(input)
     if input.fresh:  # Loom's own description of a source: no upstream holds it
         fresh_reads.unbound(card)
+    if input.links is not None:
+        card.ignored_args = ["links"]
     card._projection = keep
     _fit_page(card, input)
     return card
@@ -1914,24 +2078,32 @@ def _without_text(
     return units.reply_chars(sent) - len(_TEXT_STAND_IN) + note
 
 
+def _repeated(input: KnowledgeGetInput) -> dict[str, Any]:
+    """The fields of `input` a continuation repeats, its text's or its links': those every
+    continuation sends again (`fetch_items.carried_arguments`) and those that select the
+    same span."""
+    fields = fetch_items.carried_arguments(input)
+    if input.chars is not None:
+        fields["chars"] = input.chars.model_dump()
+    if input.lines is not None:
+        fields["lines"] = input.lines.model_dump()
+    return fields
+
+
 def _next_call(
     input: KnowledgeGetInput, offset: int, digest: str, unit: Literal["chars", "passages"]
 ) -> NextCall:
     """The call that reads on from `offset` `unit`s into the span (characters) or the
-    passages: the same address, the fields that select the same text and span, the call's
-    own `reply_chars`, and the digest of what this page read. A read at a past time also
-    names the instant and the unit, since the answer there can change form between pages
-    (`KnowledgeGetInput.reply_unit`). It carries no `fresh`: the first page answered what
-    the source holds now, and later pages read the stored copy alone."""
+    passages: the same address, the fields `_repeated` names, and the digest of what this
+    page read. A read at a past time also names the instant and the unit, since the answer
+    there can change form between pages (`KnowledgeGetInput.reply_unit`). It carries no
+    `fresh`: the first page answered what the source holds now, and later pages read the
+    stored copy alone."""
     arguments: dict[str, Any] = {
         "source_uri": input.source_uri,
         "namespace": input.namespace,
-        **fetch_items.carried_arguments(input),
+        **_repeated(input),
     }
-    if input.chars is not None:
-        arguments["chars"] = input.chars.model_dump()
-    if input.lines is not None:
-        arguments["lines"] = input.lines.model_dump()
     # Every page of a read at a past time reads the same instant.
     if input.known_as_of is not None:
         arguments["known_as_of"] = input.known_as_of.isoformat()

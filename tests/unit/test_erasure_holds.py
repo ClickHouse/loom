@@ -239,6 +239,61 @@ def test_document_steps_name_both_discussion_turn_steps() -> None:
     )
 
 
+def test_a_step_runs_beside_the_held_scope_and_spellings_its_caller_read(
+    scope: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `beside_holds`, handed the held scope and the spellings its caller
+    read, reads the held namespaces, the scope or the directory itself, runs the step
+    under another filter than that scope's, or hands the pages another scope, other
+    spellings or another client. A scope handed without its spellings, and spellings
+    handed without a scope, are refused for either scope type before a hold is read or
+    the step runs."""
+    seen: list[DocFilter | None] = []
+    paged: list[tuple[Any, ...]] = []
+    client = object()
+
+    async def unread(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("the caller read the held scope and the spellings")
+
+    async def pages(
+        _org: str, _type: str, _scope: Any, held: HeldScope, *, ch: Any = None, **k: Any
+    ) -> Any:
+        paged.append((held, list(k["spellings"]), ch))
+        for p in scope["pages"]:
+            yield p
+
+    async def step() -> int:
+        seen.append(mutations.current_doc_filter())
+        return 1
+
+    def run(held: HeldScope | None, scope_type: str = "user_id", **kw: Any) -> int:
+        seen.clear()
+        beside = saga_steps.beside_holds(
+            "o", scope_type, "u", step, user_id="u", held=held, ch=client, **kw
+        )
+        return asyncio.run(beside)
+
+    for name in ("scope_holders", "held_scope"):
+        monkeypatch.setattr(steps_held, name, unread)
+    monkeypatch.setattr(steps_held, "erasable_pages", pages)
+    monkeypatch.setattr(saga_steps, "folded_spellings", unread)
+    assert run(HELD_SCOPE, spellings=["u", "U@x"]) == 1
+    assert seen == [HELD_SCOPE.exclusion(lambda v: [v])]
+    assert run(HeldScope(namespaces=()), spellings=["u"]) == 1
+    assert seen == [None]
+    scope["fits"] = False
+    scope["pages"] = [INCLUDE, DocFilter(mode="include", doc_keys=((14,),))]
+    assert run(HELD_SCOPE, spellings=["u", "U@x"]) == 3
+    assert seen == [OUTSIDE, *scope["pages"]]
+    assert paged == [(HELD_SCOPE, ["u", "U@x"], client)]
+    for scope_type in ("user_id", "namespace"):
+        with pytest.raises(TypeError):
+            run(HELD_SCOPE, scope_type)
+        with pytest.raises(TypeError):
+            run(None, scope_type, spellings=["u"])
+        assert seen == []
+
+
 # ---- the document index of a held namespace ----
 
 
@@ -462,14 +517,15 @@ class _PgConn:
     async def execute(self, sql: str, *args: Any) -> None:
         self.statements.append((sql, args))
 
-    async def fetchval(self, sql: str, *args: Any) -> int:
+    async def fetchval(self, sql: str, *args: Any) -> int | None:
         self.statements.append((sql, args))
-        return 0
+        return None if "max(d.fenced_until)" in sql else 0
 
     async def fetch(self, sql: str, *args: Any) -> list[Any]:
         self.statements.append((sql, args))
-        if sql.startswith("SELECT namespace, source_uri FROM loom.knowledge_heads"):
-            return [{"namespace": "docs", "source_uri": "doc://named"}]
+        if "FROM loom.knowledge_heads WHERE" in sql and "FOR UPDATE" in sql:
+            # A head naming the user with no name set before the bound: locked, unwritten.
+            return [{"namespace": "docs", "source_uri": "doc://named", "n": 0}]
         return []
 
 
@@ -503,16 +559,18 @@ def test_the_postgres_people_scrub_keeps_a_held_documents_head(
     )
     with mutations.doc_filter_scope(held):
         done = asyncio.run(steps_pg.scrub_pg_document_people("o", ["ana"], before=None))
-    assert len(conn.statements) == 7  # the lock, then a head and an owed update per column
-    # The lock statement answers the addresses of the heads it locks, for the step to
-    # wait out their writes.
-    assert conn.statements[0][0].endswith("ORDER BY org, namespace, source_uri FOR UPDATE")
+    # The org's fences, read whatever the holds, then one page: the heads, then the owed rows.
+    fences, heads_page, owed_page = conn.statements
+    assert "max(d.fenced_until)" in fences[0] and fences[1] == ("o",)
+    # The heads' statement answers the addresses of the heads it locks, for the step to wait
+    # out their writes.
+    assert "ORDER BY org, namespace, source_uri LIMIT $6 FOR UPDATE" in heads_page[0]
     assert done == (0, [("docs", "doc://named")])
-    for sql, args in conn.statements:
+    for sql, args in (heads_page, owed_page):
         assert "AND NOT (namespace, source_uri) IN (SELECT * FROM unnest(" in sql
-        # Every placeholder has its argument, the held addresses last.
+        # Every placeholder has its argument, the held addresses before the page's size.
         assert max(int(n) for n in re.findall(r"\$(\d+)", sql)) == len(args)
-        assert args[-2:] == (["legal"], ["doc://held"])
+        assert args[-3:-1] == (["legal"], ["doc://held"])
 
 
 def test_the_postgres_people_count_leaves_out_a_held_documents_rows(
@@ -846,6 +904,61 @@ def test_unread_wait_rows_fail_the_read_of_the_held_addresses(
     scope["held"] = HELD_SCOPE
     with pytest.raises(HoldsUnreadable) as e:
         asyncio.run(_held_by_address(["u"]))
+    assert str(e.value) == "ConnectionError"
+
+
+@pytest.mark.legal_holds
+def test_the_filter_by_address_is_built_from_the_held_scope_its_caller_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `held_by_address`, handed the held scope its caller read, reads the
+    held namespaces or the scope itself, keeps other addresses than the ones the wait
+    rows and, for a name rewrite, the named versions answer at that scope's addresses,
+    or reads them through another client than its caller's. Wait rows that cannot be
+    read fail it as unreadable holds do; an empty scope, and any scope without the
+    Postgres authority, answers no filter and reads nothing. A scope handed without
+    the spellings it was read under is refused before a read, for either scope type,
+    with the Postgres authority and without."""
+    from server.erasure.store import steps_pg
+
+    async def unread(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("the caller read the held scope and the spellings")
+
+    monkeypatch.setattr(steps_pg.pg, "enabled", lambda: True)
+    for name in ("scope_holders", "held_scope"):
+        monkeypatch.setattr(steps_held, name, unread)
+    wait_reads = _wait_reads(monkeypatch, {ERASURE: [SECOND]})
+    name_reads = _name_reads(monkeypatch, [HELD])
+    client = object()
+    held = asyncio.run(_held_by_address(["u", "U@x"], names_before=CUT, held=TWO_HELD, ch=client))
+    assert held == TWO_HELD.by_address({HELD, SECOND})
+    assert wait_reads == [("o", ERASURE, [HELD, SECOND], client)]
+    assert name_reads == [("o", ["u", "U@x"], [HELD, SECOND], CUT, client)]
+    # With no bound the named versions are not read, and the waited address alone is kept.
+    held = asyncio.run(_held_by_address(["u"], held=TWO_HELD, ch=client))
+    assert held == TWO_HELD.by_address({SECOND}) and len(name_reads) == 1
+
+    wait_reads.clear()
+    assert asyncio.run(_held_by_address(["u"], held=HeldScope(namespaces=()))) is None
+    monkeypatch.setattr(steps_pg.pg, "enabled", lambda: False)
+    assert asyncio.run(_held_by_address(["u"], names_before=CUT, held=TWO_HELD)) is None
+    assert wait_reads == [] and len(name_reads) == 1
+
+    monkeypatch.setattr(saga_steps, "folded_spellings", unread)
+    for authority in (False, True):
+        monkeypatch.setattr(steps_pg.pg, "enabled", lambda authority=authority: authority)
+        for scope_type in ("user_id", "namespace"):
+            alone = saga_steps.held_by_address(
+                "o", scope_type, "u", erasure_id=ERASURE, names_before=CUT, held=TWO_HELD
+            )
+            with pytest.raises(TypeError):
+                asyncio.run(alone)
+    assert wait_reads == [] and len(name_reads) == 1
+
+    monkeypatch.setattr(steps_pg.pg, "enabled", lambda: True)
+    _wait_reads(monkeypatch, ConnectionError("no route to the store"))
+    with pytest.raises(HoldsUnreadable) as e:
+        asyncio.run(_held_by_address(["u"], held=TWO_HELD))
     assert str(e.value) == "ConnectionError"
 
 

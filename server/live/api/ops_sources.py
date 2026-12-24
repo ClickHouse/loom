@@ -27,6 +27,7 @@ from server.live.app.sources import (
     handle_remove,
     handle_rotate,
     handle_set_spec,
+    remove_audit_subject,
     set_spec_audit_subject,
 )
 from server.operations.base import Operation, Role
@@ -75,7 +76,7 @@ live_source_remove = Operation(
     destructive=True,
     required_role=Role.ADMIN,
     audit=True,
-    audit_subject=audit_subject,
+    audit_subject=remove_audit_subject,
     # An applied remove retires the source's schema cards inline, one per allowed table.
     client_timeout_s=180,
 )

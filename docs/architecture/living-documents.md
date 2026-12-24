@@ -275,10 +275,12 @@ version of a key whose newest one was the user's.
 
 Every top-level key of a document's YAML frontmatter other than the anchor keys, the link
 keys (`replaces`, `supersedes`) and the `loom-repo`, `loom-auto-anchors` and `loom-check`
-switches is a property: its scalar value as text, keyed as written, at most 32 keys of 64
-characters with values of up to 256 (`frontmatter.read_frontmatter`). A list, a mapping,
-a null and anything past a bound is left out and named in the write's
-`properties_skipped`; nothing about properties refuses a write or edits its text.
+switches is a property: its scalar value as text, keyed as written, keys of up to 64
+characters with values of up to 256, and at most `knowledge_frontmatter_properties_max`
+keys (32 by default; `frontmatter.read_frontmatter`). A list, a mapping, a null and
+anything past a bound is left out and named in the write's `properties_skipped`; nothing
+about properties refuses a write or edits its text. The key bound is read when the text
+is read, so a changed setting applies to the next write and the next `knowledge.get`.
 
 `knowledge.get` reads the properties from the text it returns. A `knowledge.list` row and
 the `property_equals` filter read them from the parse record, and only from a record
@@ -312,6 +314,20 @@ anchor, and when, are those
 [memories linked to code](../concepts/memory.md#memories-linked-to-code) lists. The engine
 reads no anchor table and no setting: it reads and writes anchors through a subject, and
 it reads the repository through the `RepoReads` the subject's pass makes.
+
+An anchor that enters `changed`, `unresolved` or `missing` takes as `changed_since` the
+commit that changed or removed its code, which `server/code/app/anchor_since.py` finds in
+the first-parent history of the range (`change_commits`; a removed definition's comes from
+`anchor_follow._last_in_place`). The same module settles an anchor whose only doubt is new
+definitions in its file that are not close to it: `removed_plainly` asks whether the
+removing commit left anything there that could be its new form.
+
+Code changed more than once in a range has two commits (`told_commits`). A document part's
+`first_commit` is the one its anchor's `changed_since` names. Its `latest_commit`, and a
+vocabulary ref's `last_change_commit`, is the newest that changed the code: a confirmation
+is checked against it, so nobody confirms a change they were not shown. A part or ref that
+enters no such state (a move, a return, a further edit) names the newest commit since its
+last check that changed its file.
 
 ### The subject
 
@@ -402,7 +418,8 @@ whose name holds neither character joins the two names as they are
 ([rolling upgrades](rolling-upgrades.md), rule 655).
 
 Memories' links keep their cursors under the namespace `memory_code_links` and their
-checked head under `memory_links_checked`; documents' anchors under `code_doc_anchors`
+checked head under `memory_links_checked`, and beside them the cursor and the checked head
+of [the code they call](memory-architecture.md#called-code-that-changed); documents' anchors under `code_doc_anchors`
 and `doc_anchors_checked`; vocabulary refs under `ontology_code_refs` and
 `ontology_refs_checked`.
 
@@ -411,9 +428,14 @@ and `doc_anchors_checked`; vocabulary refs under `ontology_code_refs` and
 `RepoReads` (`server/code/app/anchor_reads.py`) makes each git read of a pass once:
 files parsed at a commit, ranges, ancestry, the files a range touched, and the
 successors a search found, so the chunks of a `retry_unparsed` diff a commit they share
-once. A pass makes its own, so no cache crosses passes or subjects. The cache of the
-commit at which a name left its file is shared: it holds facts of the repository's
-history alone.
+once. It also holds how many versions of files the pass may still parse to find the commit
+of a change (256; one change takes 32 at most, and a change of one commit none). Changes in
+one file share its versions, so each is counted once; a file anchor's are counted for each
+anchor, as its subject may ask its store at every version. A pass makes its own, so no
+cache crosses passes or subjects. The caches of the commit at which a name left its file,
+and of whether that commit left anything it may have become, are shared: they hold facts
+of the repository's history alone. The first is read again when a commit since may have
+put the name back.
 
 Its mirror searches are bounded by the subject's `MirrorLimits`: how many files a range
 may change for the mirror to be searched, and how many files may name a lost name for
@@ -727,8 +749,9 @@ The dashboard guards every write of one document on the Documents page through o
   [the guard](#the-guard) asks.
 - **The list row.** A row's dialog is filled from its `knowledge.list` row, which serves
   no revision and can be older than the revision read. `changedSinceListed` compares the
-  row's `ingested_at`, title and tags with the read's: a write of the text renews
-  `ingested_at`, and an edit of details keeps it but can change the title or tags, so a
+  row's `ingested_at`, title and tags with the read's: a write of new text or of a new
+  original and a draft's publish renew `ingested_at`, and an edit of details or any other
+  write of the same text keeps it but can change the title or tags, so a
   difference means the document changed since the list was read, and the dialog or the
   delete sends nothing. The check does not compare the description, so it does not see
   an edit of the description alone, and the guard sees no edit of details, which keeps
@@ -1172,7 +1195,12 @@ writes a second audit row; rejecting it leaves the links.
 **Expiry and erasure.** The `knowledge_retired_purge` pass deletes, org by org, every
 version of the drafts decided or outdated more than 30 days ago and of the stored-open
 ones a revision or a delete overtook that long ago (`drafts.expire`), going on from the
-org after the last one a pass finished (its cursor). The overtaking is read from
+org after the last one a pass finished (its cursor). A stored-open draft counts its 30
+days from when the document's newest row was stored or deleted, whatever the time of the
+text that row keeps. A row stored after the overtaking revision without a new revision
+(an edit of details, a protection, a retag, a source worker's put of the same text) is
+the newest row, so the draft counts from it and is kept until 30 days after the
+document's row was last stored. The overtaking is read from
 ClickHouse's `loom.documents`, as are the counts behind the limits and `has_open_draft`:
 under the Postgres memory authority they trail a commit by its publication, which the
 next read corrects. Erasure deletes a draft whole, every version in one statement, for a
@@ -2086,8 +2114,9 @@ that cover the file read (`covering.hook_documents`), for the coding plugins' fi
 
 **One read, beside the memory reads.** The handler names the repository the request is
 about by the rule its code links use (`for_file._request_trunks`: the trunk of an
-`extra_namespaces` entry, else that of the first `repo:` tag); a request that names none
-reads no documents. The documents leg runs in the `asyncio.gather` of the memory reads,
+`extra_namespaces` entry, else that of the first `repo:` tag, else that of the request's
+own `namespace` when it is a code namespace); a request that names none reads no
+documents. The documents leg runs in the `asyncio.gather` of the memory reads,
 under a 120 ms deadline (`asyncio.timeout`, `statement_timeout` and `stops_when_cut`, so
 ClickHouse stops its statements when the task is cut). Past the deadline, or on any
 failure, the answer carries no documents field and `degraded` names

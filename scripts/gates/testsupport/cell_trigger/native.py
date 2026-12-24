@@ -1289,9 +1289,7 @@ async def stores(context: dict, role: str, output: Path, *, drop: bool = False) 
                     "utc": utc(),
                 },
             )
-            # The owned primary's template1 carries pg_repack for the cell's boot check.
-            template = "template1" if role == "pg_cell" else "template0"
-            await conn.execute(f"CREATE DATABASE \"{db}\" ENCODING 'UTF8' TEMPLATE {template}")
+            await conn.execute(f"CREATE DATABASE \"{db}\" ENCODING 'UTF8' TEMPLATE template0")
             need(
                 await conn.fetchval(
                     "SELECT pg_encoding_to_char(encoding) FROM pg_database WHERE datname=$1", db
@@ -2143,6 +2141,7 @@ class Fixture:
             self_signup="off",
             mcp_auth_mode="required",
             jwt_secret=secrets.token_hex(32),
+            sealing_secret=secrets.token_hex(32),
             scim_token="",
             cell="",
             cell_probe_port=p["probe"],

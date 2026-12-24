@@ -9,8 +9,10 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field, model_validator
 
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_common import _Identity
 from server.operations.arguments import PerItemInput
+from server.operations.base import LEDGER_WITHHELD
 from server.operations.reply_shape import ReplyResume
 
 
@@ -84,7 +86,7 @@ class UserCorrectionOffer(BaseModel):
     reopened_at: datetime | None = None
 
 
-class UserCorrectionsListInput(ReplyResume, PerItemInput):
+class UserCorrectionsListInput(ReplyResume, PerItemInput, AudienceInput):
     """List the user corrections session captures recorded in a namespace, with the
     namespace's totals. A reader sees their own; an admin may ask for every author's; a
     token narrowed below the namespace reads the totals only."""
@@ -105,7 +107,7 @@ class UserCorrectionsListInput(ReplyResume, PerItemInput):
     offers_only: bool = False
 
 
-class UserCorrectionsListOutput(BaseModel):
+class UserCorrectionsListOutput(AudienceEcho):
     """A namespace's correction totals and the events the caller may read."""
 
     # Whether a session capture here that declares it counts user corrections now: the
@@ -202,7 +204,7 @@ class UserCorrectionsUndeclineInput(BaseModel):
     org: str
     namespace: str
     # The declined offer's subject or its offer id.
-    subject: str = Field(min_length=3, max_length=80)
+    subject: Annotated[str, LEDGER_WITHHELD] = Field(min_length=3, max_length=80)
 
 
 class UserCorrectionsUndeclineOutput(BaseModel):

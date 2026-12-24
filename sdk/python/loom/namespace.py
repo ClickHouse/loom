@@ -1,7 +1,7 @@
 """Namespace registry client.
 
 await agent.namespaces.register(
-    owner_email="ops@example.com",
+    owner_email="ana",  # your own subject, "" for none, or a person of the org
     description="Detector → validator → reviewer pipeline",
     tags=["pipeline", "detection"],
 )
@@ -51,6 +51,7 @@ class NamespaceClient:
         tag_registry: list[dict[str, Any]] | None = None,
         retrieval_defaults: dict[str, Any] | None = None,
         review_policy: str | None = None,
+        memory_protection: Literal["off", "people"] | None = None,
         curator_mode: str | None = None,
         reminder_inbox: str | None = None,
         proposal_policy: dict[str, Any] | None = None,
@@ -60,6 +61,12 @@ class NamespaceClient:
         document_review: Literal["off", "agent_drafts"] | None = None,
     ) -> dict[str, Any]:
         """Register this Agent's namespace, or rewrite its row.
+
+        `owner_email` is the caller's own subject, "" for no owner, or a
+        person of the org: the subject they hold a grant or a namespace
+        under, or an email verified for their account, which is stored as
+        its login handle. A server that requires a token refuses any other
+        owner (422, `reason` `owner_unknown`).
 
         A setting left None keeps the stored value, and a new namespace
         takes the server's default (private, active, no endpoints,
@@ -94,6 +101,11 @@ class NamespaceClient:
         when the server that answered does not keep the switch);
         `coverage_sweep` turns the extraction coverage sweep on or off.
 
+        `memory_protection` — `people` lets only a person, on their own call,
+        change a memory a person pinned or verified; `off` lets any writer.
+        Only a signed-in person who administers the namespace changes it.
+        Raises `NotAppliedError` when the server that answered does not keep it.
+
         `document_review` — `agent_drafts` holds an agent's text edit of a
         published document as a draft a person publishes or rejects, and
         refuses its other changes to one; `off` publishes them. Only a
@@ -122,6 +134,7 @@ class NamespaceClient:
             "default_conflict_policy": default_conflict_policy,
             "retrieval_defaults": retrieval_defaults,
             "review_policy": review_policy,
+            "memory_protection": memory_protection,
             "curator_mode": curator_mode,
             "reminder_inbox": reminder_inbox,
             "proposal_policy": proposal_policy,
@@ -133,14 +146,19 @@ class NamespaceClient:
         payload.update({k: v for k, v in optional.items() if v is not None})
         return await self._agent.transport.post("/v1/namespace.register", payload)
 
-    async def get(self, namespace: str | None = None) -> dict[str, Any] | None:
-        result = await self._agent.transport.post(
-            "/v1/namespace.get",
-            {
-                "org": self._agent.org,
-                "namespace": namespace or self._agent.namespace,
-            },
-        )
+    async def get(
+        self, namespace: str | None = None, *, protected_counts: bool = False
+    ) -> dict[str, Any] | None:
+        """The namespace's row, or None when it is not registered. With
+        `protected_counts` an administrator is also answered how many memories
+        `memory_protection` covers."""
+        payload: dict[str, Any] = {
+            "org": self._agent.org,
+            "namespace": namespace or self._agent.namespace,
+        }
+        if protected_counts:
+            payload["protected_counts"] = True
+        result = await self._agent.transport.post("/v1/namespace.get", payload)
         if not result.get("found"):
             return None
         return result
@@ -182,7 +200,9 @@ class NamespaceClient:
         `cursor=rows.next_cursor`. Raises `LoomError` when the server names `cursor`
         in `ignored_args`: it answered the first page. A page whose `degraded` names
         `identity: restricted_unread` holds no row because the restricted set could
-        not be read: it is not an empty org and not the end of a walk."""
+        not be read: it is not an empty org and not the end of a walk. One whose
+        `degraded` names `identity: collections_unread` may leave out collections the
+        caller reads: the read that decides them failed."""
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "active_only": active_only,

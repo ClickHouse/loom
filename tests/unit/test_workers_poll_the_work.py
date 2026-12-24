@@ -132,6 +132,8 @@ async def test_the_supervisor_sleeps_the_idle_interval_after_an_idle_pass_and_th
             pass
 
     monkeypatch.setattr(ev_mod, "get_emitter", lambda: _Em())
+    # No boot stagger: it waits through `_sleep_or_drain` too, which stops the loop here.
+    monkeypatch.setattr(sup, "first_pass_delay", lambda spec: 0.0)
     slept: list[float] = []
 
     async def _idle() -> None:
@@ -602,7 +604,7 @@ def ee_env(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(memory_repo, "apply_entities_batch", _batch)
     monkeypatch.setattr(ee, "namespaces_over_cap", _caps)
     monkeypatch.setattr(ee, "_extract", _extract)
-    monkeypatch.setattr(ee, "emit_worker_cost_event_for", lambda **kw: None)
+    monkeypatch.setattr(ee, "emit_split_cost_events", lambda *a, **kw: None)
     monkeypatch.setattr(ee, "_heal_due", lambda now=None: False)
     ee._parse_fail_streaks.clear()
     return env

@@ -144,6 +144,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "memory.record.write",
             "memory.set_from_messages",
             "memory.stack",
+            # an agent asks a person for a change; a person makes it on the memory itself
+            "memory.suggest_change",
             "memory.timeline",
             # the agent asks the user and answers an offer; `loom memory user-corrections
             # undecline` reopens one, and the Health page lists and dismisses corrections
@@ -290,9 +292,14 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "run by the program that exports from another memory system; the dashboard imports "
             "files with memory.import_curated"
         ),
+        "memory.clean_up": f"{NOT_YET_IN_DASHBOARD}: the Clean up tab of the Memories page",
         "memory.cross_promote": (
             "the memory drawer's Copy to… (memory.copy_to) makes the same copy with its lineage "
             "link; this by-id form needs admin on both namespaces"
+        ),
+        "memory.move_to_team": (
+            "the person asks their agent, which saved the note; no dashboard page shows private "
+            "notes yet"
         ),
         "memory.delete_version": (
             "the Memories page deletes the rows ticked on it with memory.apply, which "
@@ -381,5 +388,19 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
     {
         "delegation.consent_link": f"{CLIENT_CALL}: a bot asks for a person's consent link",
         "delegation.grant": f"{SERVER_PAGE}: the delegation authorization page (/oauth/delegate)",
+    },
+    # ---- an access reconciler keeping a namespace's grants in step with a directory
+    {
+        "grants.resolve": (
+            f"{CLIENT_CALL}: a reconciler asks which people a live grant already covers "
+            "before it writes grants; a person reads the namespace's grants on its Sharing "
+            "page with grants.list"
+        ),
+    },
+    # ---- a bot answering a conversation under a group's audience
+    {
+        "identity.members_in": (
+            f"{CLIENT_CALL}: a bot checks a conversation's members before it posts"
+        ),
     },
 )

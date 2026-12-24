@@ -41,6 +41,7 @@ from server.code.app.index.ingest_reconcile import (
     _maybe_write_call_guards,
     _reconcile_edges_and_misses,
     _reconcile_facets,
+    _reconcile_registrations,
     _reconcile_symbols,
 )
 from server.code.app.index.ingest_resolve import _live_paths, _py_layout
@@ -50,6 +51,7 @@ from server.code.app.index.ingest_stats import (
     FileIngestStats,
     error_text,
 )
+from server.code.domain.anchor import language
 from server.code.domain.contracts import is_contract_path
 from server.code.domain.extract.chunker import Chunk
 from server.code.domain.extract.context_text import module_of
@@ -62,11 +64,13 @@ from server.code.domain.extract.lang_reference import (
     reference_head,
 )
 from server.code.domain.extract.lang_sql_model import SQL_LANG, Facet
-from server.code.domain.extract.treesitter import ParsedFile, lang_for_path
+from server.code.domain.extract.registrations import FACT_LANGS
+from server.code.domain.extract.treesitter import ParsedFile
 from server.code.domain.git_blob import blob_sha
 from server.code.domain.index.content_stores import function_signatures
 from server.code.store.index import CodeRepo, build_row, content_store
 from server.llm import customer
+from server.settings import settings
 
 if TYPE_CHECKING:
     from server.code.app.index.gitrepo import BlobTooLarge
@@ -180,7 +184,7 @@ async def ingest_file(
     the rows a full ingest would key-diff and keep. A file whose content differs from
     the recorded hash runs every stage regardless (`heal_scope`). A scoped call that
     finds nothing to write in any stage writes no file row either and reports
-    `identical=True`.
+    `identical=True`; registration facts, written with the symbol stage, do not count.
 
     `context_callees` (default "off") adds the
     callee outline to a function chunk's context text and lexemes: "calls" names what
@@ -223,6 +227,7 @@ async def ingest_file(
             return stats
         await _reconcile_edges_and_misses(repo, org, ns, pf, path, commit_sha, stats)
         return stats
+    parse_ok = not stats.error  # kept: the edge stage adds its own error to it
 
     scope = heal_scope(stages, source, live_content_hash)
     if scope is not None:
@@ -234,7 +239,7 @@ async def ingest_file(
     embed_excluded = not is_reference and rules.embed_excluded(path)
     # A SQL test has statement symbols and statement → object edges, but no call guards
     # to derive.
-    is_sql = pf.lang == SQL_LANG and _statement_records_on()
+    is_sql = _is_sql_test(pf)
     run_chunk = scope is None or "chunk" in scope
     run_symbol = (scope is None or "symbol" in scope) and not is_reference
     run_edge = (scope is None or "edge" in scope) and not is_reference
@@ -315,7 +320,7 @@ async def ingest_file(
     )
     if run_symbol:
         wrote_symbols |= await _facet_stage(
-            repo, org, ns, pf, path, commit_sha, facets, contracts, is_sql=is_sql
+            repo, org, ns, pf, path, source, commit_sha, facets, contracts, parsed=parse_ok
         )
 
     # ---- file row ----------------------------------------------------------
@@ -667,26 +672,34 @@ async def _chunk_stage(
 _STAGES: tuple[str, ...] = STAGES
 
 
+def _is_sql_test(pf: ParsedFile) -> bool:
+    """Whether the file is a SQL test, read as statement records."""
+    return pf.lang == SQL_LANG and _statement_records_on()
+
+
 async def _facet_stage(
     repo: CodeRepo,
     org: str,
     ns: str,
     pf: ParsedFile,
     path: str,
+    source: bytes,
     commit_sha: str,
     facets: list[Facet],
     contracts: list[Facet],
     *,
-    is_sql: bool,
+    parsed: bool,
 ) -> bool:
-    """Key-diff the file's test facets and contract facts; whether a row was written.
+    """Key-diff the file's test facets, contract facts and registration facts; whether a
+    row of the first two was written.
 
     Test facets ride the symbol stage when `_facets_ride_symbols` says so: same inputs
     (the parse), same heal scope, key-diffed like the symbols. Contract facts are
     outside the extractor stamp and that rule: every file that can state one is
-    key-diffed, so a call the file no longer makes is tombstoned."""
+    key-diffed, so a call the file no longer makes is tombstoned. So are registration
+    facts, which are read from the file only when its parse worked (`parsed`)."""
     wrote = False
-    if _facets_ride_symbols(pf, path, is_sql, facets):
+    if _facets_ride_symbols(pf, path, _is_sql_test(pf), facets):
         wrote = await _reconcile_facets(
             repo, org, ns, path, facets, commit_sha, table="code_test_facets"
         )
@@ -694,6 +707,8 @@ async def _facet_stage(
         wrote |= await _reconcile_facets(
             repo, org, ns, path, contracts, commit_sha, table="code_contract_facets"
         )
+    if settings.code_registration_facts and pf.lang in FACT_LANGS:
+        await _reconcile_registrations(repo, org, ns, pf, path, source, commit_sha, parsed=parsed)
     return wrote
 
 
@@ -860,7 +875,7 @@ def _file_row(
         org=org,
         namespace=ns,
         path=path,
-        lang=pf.lang if pf else lang_for_path(path),
+        lang=pf.lang if pf else language(path),
         module=module_of(path),
         content_hash=hashlib.sha256(source).hexdigest(),
         blob_sha=blob_sha(source),
@@ -883,8 +898,8 @@ async def tombstone_file(
     file_tombstones: list[dict[str, Any]] | None = None,
 ) -> FileIngestStats:
     """A file deleted at HEAD: tombstone its chunks, treesitter symbols, edges, declined
-    sites, contract facts and the file row. Returns the names and ids it retired, so the
-    commit's dependents set can re-resolve the files that called into this one.
+    sites, contract facts, registration facts and the file row. Returns the names and ids it
+    retired, so the commit's dependents set can re-resolve the files that called into this one.
 
     `file_tombstones`: a caller that passes a list gets the file row's tombstones
     appended to it in place of the write, and writes them itself once the path's other
@@ -931,7 +946,7 @@ async def tombstone_file(
         stats.misses_tombstoned = len(misses)
     except Exception as miss_exc:  # noqa: BLE001 — a disclosure table must never fail a delete
         logger.warning("code ingest: declined-call tombstones failed for %s: %s", path, miss_exc)
-    # Contract rows go with the file: one left live names a cross-repository caller at a
+    # Contract and registration rows go with the file: one left live names a caller at a
     # path that no longer exists. Not best effort like the two steps above: a failed read
     # or insert fails the delete before the file row goes, so the next pass deletes again.
     contracts = await repo.live_contracts_for_path(org, ns, path)
@@ -941,6 +956,13 @@ async def tombstone_file(
             [CodeRepo.tombstone_of("code_contract_facets", r) for r in contracts],
         )
     stats.contracts_tombstoned = len(contracts)
+    if settings.code_registration_facts:
+        facts = await repo.live_registrations_for_path(org, ns, path)
+        if facts:
+            await repo.insert_rows(
+                "code_registrations",
+                [CodeRepo.tombstone_of("code_registrations", r) for r in facts],
+            )
     files = await repo.live_files_for_path(org, ns, path)
     gone = [CodeRepo.tombstone_of("code_files", r) for r in files]
     if file_tombstones is None:

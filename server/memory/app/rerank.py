@@ -74,7 +74,7 @@ import httpx
 from server.clients import _http
 from server.core import pg, pg_registry, request_work
 from server.core.errors import EgressRefused, GatewayRequiredError, ModelEndpointInsecure
-from server.core.llm_free import reads_llm_free
+from server.core.llm_free import no_llm_call
 from server.core.read_envelope import RERANK_CALL_SKIPS, RerankSkip
 from server.llm import customer
 from server.llm.json_text import strip_code_fence
@@ -362,8 +362,8 @@ async def _dispatch(
     budget_cut: Callable[[str], None] | None,
 ) -> RerankOutcome:
     if endpoint.startswith(BUILTIN_OPENAI):
-        if reads_llm_free():
-            # an LLM reranker; LLM-free reads keep the fused order
+        if no_llm_call():
+            # an LLM reranker; with no LLM call allowed, the fused order
             return _skipped(candidates, "not_configured")
         return await _rerank_with_builtin_openai(
             endpoint,

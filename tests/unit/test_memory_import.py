@@ -102,8 +102,14 @@ class _StoreCH(StubCH):
         rows = [*self.rows, *sent]
         if params is None:
             return rows
-        ident = (params["org"], params["ns"], params["agent"], params["uid"])
-        return [r for r in rows if (r["org"], r["namespace"], r["agent"], r["user_id"]) == ident]
+        # The identity dedup names its namespaces as the label scope's names list.
+        names = params.get("lk_n") or [params["ns"]]
+        ident = (params["org"], params["agent"], params["uid"])
+        return [
+            r
+            for r in rows
+            if (r["org"], r["agent"], r["user_id"]) == ident and r["namespace"] in names
+        ]
 
     async def query_all(
         self, sql: str, params: dict[str, Any] | None = None
@@ -133,6 +139,7 @@ class _StoreCH(StubCH):
             heads = _newest(self._stored(params), _identity)
             return [
                 {
+                    "namespace": r["namespace"],
                     "head_sha": r["content_sha256"],
                     "session_id": r["session_id"],
                     "memory_key": r["memory_key"],
@@ -159,6 +166,7 @@ class _StoreCH(StubCH):
                 "head_status": r["status"],
                 "head_sha256": r["content_sha256"],
                 "head_sensitivity": r.get("sensitivity", ""),
+                "head_valid_to": r.get("valid_to"),
             }
             for r in _newest(asked, lambda r: r["memory_key"])
         ]
@@ -460,6 +468,92 @@ async def test_a_rerun_naming_another_sensitivity_says_the_stored_level_stands(h
     assert row["sensitivity"] == "low"
     same = await handle_memory_import(_input({"value": value, "sensitivity": "low"}))
     assert _outcomes(same) == [("skipped", "unchanged")]
+
+
+# ---- an item that ends ---------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_an_items_end_is_stored_on_its_row_and_vector_in_utc(harness) -> None:
+    """The bulk write stores the end on the memory row and the embedding row, the two
+    a memory.set with that `valid_to` writes, and the answer counts it."""
+    ch = _StoreCH()
+    rec = harness(ch)
+    ended = datetime(2024, 6, 1, 12, 0, tzinfo=timezone(timedelta(hours=2)))
+    out = await handle_memory_import(
+        _input(
+            {"value": "Dog is Biscuit.", "valid_at": "2024-01-01T00:00:00Z", "valid_to": ended},
+            {"value": "Deploys happen on Tuesday."},
+        )
+    )
+    assert _outcomes(out) == [("written", ""), ("written", "")]
+    assert out.valid_to_written == 1
+    keys = [import_key("Dog is Biscuit."), import_key("Deploys happen on Tuesday.")]
+    rows = {r["memory_key"]: r for r in ch.rows_for("loom.memory")}
+    vectors = {r["memory_key"]: r for r in rec.embedded}
+    assert rows[keys[0]]["valid_at"] == datetime(2024, 1, 1)
+    assert rows[keys[0]]["valid_to"] == vectors[keys[0]]["valid_to"] == datetime(2024, 6, 1, 10)
+    assert rows[keys[1]]["valid_to"] is None and vectors[keys[1]]["valid_to"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_rerun_of_an_ended_item_writes_nothing(harness) -> None:
+    """The key holds the text past its end, so a re-run naming the same end, to the
+    second, is unchanged and does not bring the item back."""
+    value = "Dog is Biscuit."
+    ch = _StoreCH()
+    rec = harness(ch)
+    await handle_memory_import(_input({"value": value, "valid_to": "2024-06-01T12:00:00+02:00"}))
+    again = await handle_memory_import(
+        _input({"value": value, "valid_to": "2024-06-01T10:00:00.400Z"})
+    )
+    assert _outcomes(again) == [("skipped", "unchanged")] and again.valid_to_written == 0
+    assert (len(ch.rows_for("loom.memory")), len(rec.embedded)) == (1, 1)
+    assert rec.events == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored", [None, "2024-06-01T10:00:00Z"])
+async def test_a_rerun_naming_another_end_says_the_stored_end_stands(
+    harness, stored: str | None
+) -> None:
+    """The stored row keeps its end, none included (a row a server that does not read
+    `valid_to` wrote), and the entry says so on a dry run and for real; its key holds
+    the item, so its category is linked. An entry naming no end is unchanged."""
+    value = "Dog is Biscuit."
+    ch = _StoreCH(registry={"pets": "cat-1"})
+    harness(ch)
+    await handle_memory_import(_input({"value": value, "valid_to": stored}))
+    other = {"value": value, "valid_to": "2025-06-01T10:00:00Z", "category": "pets"}
+    dry = await handle_memory_import(_input(other, dry_run=True))
+    real = await handle_memory_import(_input(other))
+    for out in (dry, real):
+        assert [(r.outcome, r.reason, r.note) for r in out.results] == [
+            ("skipped", "valid_to_kept", "")
+        ]
+        assert out.valid_to_written == 0
+    (row,) = ch.rows_for("loom.memory")
+    assert row["valid_to"] == (datetime(2024, 6, 1, 10) if stored else None)
+    links = ch.rows_for("loom.memory_categories")
+    assert [(r["memory_key"], r["category_id"]) for r in links] == [(import_key(value), "cat-1")]
+    same = await handle_memory_import(_input({"value": value}))
+    assert _outcomes(same) == [("skipped", "unchanged")]
+
+
+@pytest.mark.asyncio
+async def test_a_dry_run_counts_the_ends_it_would_write(harness) -> None:
+    ch = _StoreCH()
+    rec = harness(ch)
+    out = await handle_memory_import(
+        _input(
+            {"value": "Dog is Biscuit.", "valid_to": "2024-06-01T10:00:00Z"},
+            {"value": "Cat is Miso."},
+            dry_run=True,
+        )
+    )
+    assert out.dry_run is True and out.valid_to_written == 1
+    assert _outcomes(out) == [("written", ""), ("written", "")]
+    assert ch.insert_calls == [] and rec.embedded == []
 
 
 @pytest.mark.asyncio
@@ -803,18 +897,29 @@ _CAPITALS = [
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("valid_at", "survivor"),
+    ("valid_at", "survivor", "valid_to"),
     [
-        (["2024-06-01T00:00:00Z", "2021-01-01T00:00:00"], 0),  # newest first; naive is UTC
-        (["2021-01-01T00:00:00", "2024-06-01T00:00:00Z"], 1),
-        ([None, None], 1),  # undated: the later in the request
-        (["2021-01-01T00:00:00Z", None], 1),  # an undated item counts as said now
-        ([None, "2021-01-01T00:00:00Z"], 0),
-        (["2024-06-01T00:00:00Z", None, "2021-01-01T00:00:00Z"], 1),
+        (["2024-06-01T00:00:00Z", "2021-01-01T00:00:00"], 0, None),  # newest first; naive is UTC
+        (["2021-01-01T00:00:00", "2024-06-01T00:00:00Z"], 1, None),
+        ([None, None], 1, None),  # undated: the later in the request
+        (["2021-01-01T00:00:00Z", None], 1, None),  # an undated item counts as said now
+        ([None, "2021-01-01T00:00:00Z"], 0, None),
+        (["2024-06-01T00:00:00Z", None, "2021-01-01T00:00:00Z"], 1, None),
+        # An undated item that has ended counts as said a second before its end, so the
+        # fact that replaced it stays the newest.
+        (["2024-06-01T00:00:00Z", None], 0, [None, "2021-01-01T00:00:00Z"]),
+        ([None, "2024-06-01T00:00:00Z"], 1, ["2021-01-01T00:00:00Z", None]),
+        # One whose end is still ahead counts as said now, as an undated one does: the
+        # later in the request.
+        ([None, None], 1, ["2025-01-01T00:00:00Z", None]),
     ],
 )
 async def test_an_import_keeps_the_newest_statement_of_an_attribute(
-    harness, monkeypatch, valid_at: list[str | None], survivor: int
+    harness,
+    monkeypatch,
+    valid_at: list[str | None],
+    survivor: int,
+    valid_to: list[str | None] | None,
 ) -> None:
     """Under newest_wins, entries stating one attribute differently: whatever order the
     source exported them in, only the newest stays active, and each result keeps its own
@@ -824,11 +929,14 @@ async def test_an_import_keeps_the_newest_statement_of_an_attribute(
         return {"default_conflict_policy": "newest_wins"}
 
     monkeypatch.setattr("server.memory.store.conflicts.namespace_write_row", _row)
+    # The import's clock: an end at or before it has passed.
+    monkeypatch.setattr(_import_mod, "naive_utc_now", lambda: datetime(2024, 9, 1))
     ch = _StoreCH()
     harness(ch)
+    ends = valid_to or [None] * len(valid_at)
     entries = [
-        {"value": value, "valid_at": at}
-        for value, at in zip(_CAPITALS[: len(valid_at)], valid_at, strict=True)
+        {"value": value, "valid_at": at, "valid_to": end}
+        for value, at, end in zip(_CAPITALS[: len(valid_at)], valid_at, ends, strict=True)
     ]
     out = await handle_memory_import(_input(*entries))
     assert [r.key for r in out.results] == [import_key(e["value"]) for e in entries]
@@ -1225,6 +1333,26 @@ async def test_a_bulk_write_checks_up_to_its_setting_unless_its_caller_names_a_c
         ({"value": "v", "source_trace": "memory.delete_version:x"}, ("entries", 0, "source_trace")),
         ({"value": "v", "category": "c" * 257}, ("entries", 0, "category")),
         ({"value": "v", "sensitivity": "secret"}, ("entries", 0, "sensitivity")),
+        ({"value": "v", "valid_at": "1850-01-01T00:00:00Z"}, ("entries", 0, "valid_at")),
+        ({"value": "v", "valid_to": "2200-01-01T00:00:00Z"}, ("entries", 0, "valid_to")),
+        # An end in the start's second: the columns hold both to the second.
+        (
+            {
+                "value": "v",
+                "valid_at": "2024-01-01T00:00:00Z",
+                "valid_to": "2024-01-01T00:00:00.9Z",
+            },
+            ("entries", 0, "valid_to"),
+        ),
+        # An end before the start, compared in UTC.
+        (
+            {
+                "value": "v",
+                "valid_at": "2024-01-01T02:00:00+02:00",
+                "valid_to": "2023-12-31T23:59:59Z",
+            },
+            ("entries", 0, "valid_to"),
+        ),
     ],
 )
 def test_an_entry_out_of_bounds_is_refused_by_its_own_field(
@@ -1265,6 +1393,51 @@ def test_repeats_with_one_time_in_two_zone_spellings_are_the_same_entry() -> Non
     ]
     parsed = MemoryImportInput(**_IDENT, entries=entries)
     assert parsed.entries[0].valid_at == parsed.entries[1].valid_at == datetime(2024, 1, 1)
+
+
+def test_repeats_with_one_stored_end_are_the_same_entry() -> None:
+    """Two zone spellings of one time, and a fraction of its second, which the column
+    does not hold, are one end."""
+    entries = [
+        {"value": "Dog is Biscuit.", "valid_to": "2024-06-01T12:00:00+02:00"},
+        {"value": "Dog is Biscuit.", "valid_to": "2024-06-01T10:00:00"},
+        {"value": "Dog is Biscuit.", "valid_to": "2024-06-01T10:00:00.4Z"},
+    ]
+    parsed = MemoryImportInput(**_IDENT, entries=entries)
+    assert {e.valid_to for e in parsed.entries} == {datetime(2024, 6, 1, 10)}
+
+
+def test_a_repeat_with_another_end_is_refused() -> None:
+    """A repeat is not written again, so the end it names would be dropped."""
+    with pytest.raises(pydantic.ValidationError, match="entries 0 and 1"):
+        _input(
+            {"value": "Dog is Biscuit.", "valid_to": "2024-06-01T10:00:00Z"},
+            {"value": "Dog is Biscuit.", "valid_to": "2025-06-01T10:00:00Z"},
+        )
+
+
+def test_an_end_after_the_start_is_compared_in_utc() -> None:
+    """01:00 at UTC+2 is 23:00 UTC the day before, so an end at midnight UTC is after it,
+    and an end one second after the start is too."""
+    parsed = MemoryImportInput(
+        **_IDENT,
+        entries=[
+            {
+                "value": "Dog is Biscuit.",
+                "valid_at": "2024-01-01T01:00:00+02:00",
+                "valid_to": "2024-01-01T00:00:00Z",
+            },
+            {
+                "value": "Cat is Miso.",
+                "valid_at": "2024-01-01T00:00:00Z",
+                "valid_to": "2024-01-01T00:00:01Z",
+            },
+        ],
+    )
+    assert [(e.valid_at, e.valid_to) for e in parsed.entries] == [
+        (datetime(2023, 12, 31, 23), datetime(2024, 1, 1)),
+        (datetime(2024, 1, 1), datetime(2024, 1, 1, 0, 0, 1)),
+    ]
 
 
 @pytest.mark.asyncio

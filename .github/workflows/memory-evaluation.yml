@@ -9,6 +9,21 @@ on:
       - examples/compare_coding_agent_memory.py
       - examples/run_coding_agent_memory_comparison.sh
       - examples/coding-agent-memory-comparison/**
+      - server/cli/evaluate.py
+      - server/cli/okf.py
+      - server/memory/domain/okf_bundle.py
+      - docs/guides/evaluate-team-memory.md
+      - bench/session_steps/**
+      - bench/issue_fix_long/run.py
+      - bench/_http.py
+      - bench/bench_namespaces.py
+      - bench/bootstrap.py
+      - .github/agent-clis/**
+      - scripts/code-toolchains/bind-native.cjs
+      - integrations/claude-code-plugin/bin/**
+      - integrations/claude-code-plugin/hooks/**
+      - integrations/claude-code-plugin/lib/**
+      - integrations/claude-code-plugin/tests/e2e/agent-session.mjs
 
 permissions:
   contents: read
@@ -66,6 +81,7 @@ jobs:
           | Namespace access | A credential for another project received HTTP 403. |
           | SQL history | A scoped reader saw both decisions and their writer identities. |
           | Portability | A fresh namespace restored the corrected decision. |
+          | Team memory | Every step of `loom evaluate memory` passed: sharing, replacement, past reads, the pin, export and import, and a question with no answer. |
 
           Download the `memory-evaluation` artifact for the JSON results.
           MARKDOWN
@@ -74,4 +90,100 @@ jobs:
         with:
           name: memory-evaluation
           path: ${{ runner.temp }}/memory-evaluation.json
+          if-no-files-found: error
+
+  # Real: the client, the plugin and the server. Fake: the model, so the job spends nothing
+  # and its dollars mean nothing.
+  session-steps:
+    name: Five-turn session in each arm, with a fake model
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      LOOM_CH_HOST: localhost
+      LOOM_CH_PORT: "8123"
+      LOOM_CH_USER: loom
+      LOOM_CH_PASSWORD: loomdev
+      LOOM_CH_DATABASE: loom
+      LOOM_CH_SECURE: "false"
+      LOOM_AUTH_REQUIRED: "true"
+      LOOM_EMBEDDING_MODEL: fake-ngram-1024
+      LOOM_LLM_PROVIDER: fake
+      LOOM_ADOPTION_TELEMETRY_ENABLED: "false"
+      LOOM_BACKGROUND_WORKERS: "off"
+      LOOM_LATENCY_BUDGET_MULTIPLIER: "10"
+      LOOM_SHUTDOWN_READY_DELAY_S: "0"
+      LOOM_INSTANCE_LABEL: ci:session-steps
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: python
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.19"
+          enable-cache: false
+      - name: Install Loom from the lockfile
+        env:
+          PYTHON_PATH: ${{ steps.python.outputs.python-path }}
+        run: |
+          uv sync --locked --python "$PYTHON_PATH" --extra dev
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - name: Install the pinned client
+        run: |
+          npm ci --prefix .github/agent-clis --ignore-scripts --no-fund --no-audit
+          node scripts/code-toolchains/bind-native.cjs .github/agent-clis claude
+          echo "CLAUDE_BIN=$(npm root --prefix .github/agent-clis)/@anthropic-ai/claude-code/bin/claude.exe" >> "$GITHUB_ENV"
+      - name: Start ClickHouse (loom config + lemmagen dictionary)
+        run: bash dev/ci_start_clickhouse.sh
+      # `today` is this checkout's plugin under another version: a released one can lack what
+      # the check reads. A session that is not valid exits 2.
+      - name: Run, grade and compare one session in each arm
+        run: |
+          LOOM_JWT_SECRET=$(openssl rand -hex 32)
+          LOOM_SEALING_SECRET=$(openssl rand -hex 32)
+          export LOOM_JWT_SECRET LOOM_SEALING_SECRET PYTHONPATH="$PWD"
+          python -m server.cli migrate
+          url=http://127.0.0.1:7788
+          log="$RUNNER_TEMP/session-steps-server.log"
+          uvicorn server.main:app --host 127.0.0.1 --port 7788 >"$log" 2>&1 &
+          server=$!
+          trap 'kill "$server" || true; wait "$server" || true' EXIT
+          for _ in $(seq 60); do
+            curl -fs "$url/v1/health" >/dev/null && break
+            sleep 1
+          done
+          curl -fsS "$url/v1/health" >/dev/null || { tail -100 "$log"; exit 1; }
+          cp -R integrations/claude-code-plugin "$RUNNER_TEMP/plugin-today"
+          manifest="$RUNNER_TEMP/plugin-today/.claude-plugin/plugin.json"
+          jq '.version = "0.0.1"' integrations/claude-code-plugin/.claude-plugin/plugin.json > "$manifest"
+          steps=(python bench/session_steps/run.py)
+          out="$RUNNER_TEMP/session-steps"
+          for arm in none today program irrelevant; do
+            "${steps[@]}" session --fake --chain shop-1-2 --arm "$arm" --out "$out" --max-usd 20 \
+              --baseline-plugin "$RUNNER_TEMP/plugin-today" --claude "$CLAUDE_BIN" --server-url "$url" \
+              || { tail -100 "$log"; exit 1; }
+          done
+          "${steps[@]}" grade --fake --out "$out"
+          "${steps[@]}" report --out "$out" > "$RUNNER_TEMP/session-steps.json"
+          cat "$out/sessions.tsv"
+          # The script fixes both bugs in every arm, and the planned failure starts a recall.
+          jq -e '([.arms[].resolved_share] | all(. == 1))
+            and .arms.program.recall_share == 1 and .arms.irrelevant.recall_share == 1' \
+            "$RUNNER_TEMP/session-steps.json"
+      # The stream of a fake session holds no secret: its token ended with the server.
+      - name: Upload the sessions
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: session-steps
+          path: |
+            ${{ runner.temp }}/session-steps
+            ${{ runner.temp }}/session-steps.json
           if-no-files-found: error

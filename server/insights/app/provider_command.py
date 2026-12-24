@@ -159,9 +159,9 @@ def unfinished_line(error: BaseException) -> str | None:
 @asynccontextmanager
 async def model_command() -> AsyncIterator[None]:
     """The permanent lifecycle also holds the reversible model-work admission. It first
-    takes the server's seal target and unwraps the key manager's root (`sealing.refresh`),
-    so the saved model configuration, and every stored value the command opens or seals
-    after it, meets the root the server holds."""
+    unwraps the key manager's root (`sealing.refresh`), so the saved model configuration,
+    and every stored value the command opens or seals after it, meets the root the server
+    holds."""
     from server.auth import sealing
 
     await sealing.refresh()

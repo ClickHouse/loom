@@ -138,12 +138,18 @@ The integration suite runs against a live server, the way CI's `integration` job
 
 ```bash
 uv pip install --python .venv/bin/python --no-deps -e ./source_worker   # a test imports it
-bash dev/ci_start_clickhouse.sh                      # or the dev stack's ClickHouse
+bash dev/ci_start_clickhouse.sh                      # a ClickHouse of its own
+export LOOM_EMBEDDING_MODEL=fake-ngram-1024 LOOM_EMBEDDING_DIM=3072 LOOM_LLM_PROVIDER=fake
 make migrate
 LOOM_INSTANCE_LABEL=dev:$USER:tests LOOM_BACKGROUND_WORKERS=off make server &
 LOOM_BASE_URL=http://localhost:7777 make test-integration
 ```
 
+- The exported providers are CI's, which win over the stock `.env`'s local embedder: some
+  tests are calibrated to the fake embedder's vectors (`test_conflicts_stage.py` sets its
+  conflict threshold from them). The vector width is fixed when the tables are created, so
+  the suite runs on a ClickHouse of its own, not on the dev stack's, whose tables have the
+  `.env`'s width.
 - `tests/conftest.py` loads the repository's `.env` into the test process (filling only
   missing variables), so the tests and the server pick the same providers: rows written
   under one embedder are invisible to reads under another.
@@ -176,9 +182,21 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   the entries of `tests/mode_shapes.py`, and a change that takes one off a request path
   deletes its entry
   ([no impact between modes](../architecture/storage-authority.md#no-impact-between-modes)).
-- `tests/integration/test_document_object_store_live.py` also needs an S3-compatible store
+- `tests/integration/test_document_object_store_live.py` and
+  `tests/integration/test_governance_journal_bucket.py` also need an S3-compatible store
   in `LOOM_TEST_S3_ENDPOINT` (CI runs a local one, see `.github/workflows/ci.yml`) and
-  skips without it.
+  skip without it; the journal's cases need it to support object lock and create-if-absent
+  writes. `tests/integration/test_governance_journal_outage.py` needs that store and
+  `LOOM_PG_DSN`, and runs in the `integration-postgres` job.
+- `tests/integration/test_governance_journal_load.py` (`slow`) loads each journal store for
+  `LOOM_GOVERNANCE_JOURNAL_LOAD_S` seconds and skips without it. It needs the two-replica
+  stack (`dev/docker-compose.ch-replicas-2.yml`), `LOOM_PG_DSN`, that S3-compatible store
+  and `faketime` on the path; the nightly workflow (`.github/workflows/cell-nightly.yml`)
+  runs it for 600 seconds a store.
+- `tests/integration/test_read_op_parity.py` registers a live source on the test's
+  ClickHouse for its `live.*` vectors, at the host `LOOM_CH_HOST` names (`127.0.0.1` when
+  it is `localhost`): start the server with that host in `LOOM_LIVE_PRIVATE_HOSTS`, as CI's
+  job lists `127.0.0.1`, or the registration is refused and those cases fail.
 - The publishing tests in `tests/integration/test_knowledge_ingest_live.py` run their own
   job, which sends originals to a document extractor: they need one routed for SQL and TOML
   (`LOOM_DOCUMENT_EXTRACTOR_URL` or `LOOM_DOCUMENT_EXTRACTORS_JSON`, with its token; see
@@ -266,10 +284,32 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   (or `dev/docker-compose.ch-replicas-3.yml`); the `two_replica_shape` and
   `three_replica_shape` fixtures in `tests/integration/_replica_shapes.py` create the
   replicated databases and start a server on the first replica, whose boot migrates them,
-  and a case may stop and start a replica. `two_replica_shape_pg` starts its server under
-  the Postgres authority, in databases of its own and a Postgres database it creates on
-  `LOOM_PG_DSN`'s server, and skips without `LOOM_PG_DSN`.
+  and a case may stop, kill and start a replica. `two_replica_shape_pg` starts its server
+  under the Postgres authority, in databases of its own and a Postgres database it creates
+  on `LOOM_PG_DSN`'s server, and skips without `LOOM_PG_DSN`.
   `docker compose -f <file> down -v` removes the stack.
+- **Recovery from a lost replica and the restore drill.**
+  `tests/integration/test_two_replica_recovery.py` loses a replica of the two-replica
+  stack and follows the `LoomReplicaDown` runbook back; it runs only with
+  `LOOM_TEST_REPLICA_LOSS=1`, and its ClickHouse authority case needs
+  `LOOM_TEST_S3_ENDPOINT`, a local S3-compatible store that holds the governance journal.
+  `tests/integration/test_restore_drill.py` runs `loom restore-drill` into a second, empty
+  ClickHouse at `LOOM_TEST_DRILL_CH_PORT` that shares the first's `backups` directory
+  (`LOOM_CH_BACKUPS_DIR` for `dev/ci_start_clickhouse.sh`); its ClickHouse authority case
+  needs `LOOM_TEST_S3_ENDPOINT` and its Postgres authority case `LOOM_PG_DSN`. The
+  `ClickHouse nightly` workflow runs both under each authority, with `-p tests._no_skips`,
+  which fails a run where a case skipped. It runs each night, and on a pull request that
+  changes these tests, the backup, restore, reconcile, upgrade and vector index build code
+  they run, or the scripts that start their stacks (its `paths` list).
+- **The mixed-version pair.** `dev/clickhouse_mixed_pair.sh up` starts the two-replica
+  stack with its first replica on the oldest release Loom runs on and its second on the
+  release `latest` names, both pinned with `compatibility` to the older line, and prints
+  the `LOOM_CH_*` exports; `eval "$(dev/clickhouse_mixed_pair.sh up)"` takes them.
+  `tests/integration/test_clickhouse_mixed_versions.py` writes through each replica, reads
+  through the other, then runs `dev/clickhouse_mixed_pair.sh roll`, which restarts the
+  first replica on the second's release, as an upgrade's last restart does. The
+  `ClickHouse nightly` workflow runs it too; `dev/clickhouse_mixed_pair.sh down` removes
+  the stack.
 - **The oldest release.** The parts run on the release `latest` names. The
   `integration-oldest` job starts the newest patch release of the oldest minor Loom runs
   on, which is at or above that minor's floor patch
@@ -476,9 +516,12 @@ a pull request that changes a statement's shape shows the new head in its diff.
 
 ```bash
 pytest tests/analyzer -q                              # what CI runs
-python -m tests.analyzer.corpus --write               # regenerate shapes.txt (review the diff)
+LOOM_ENV_FILE= python -m tests.analyzer.corpus --write   # regenerate shapes.txt (review the diff)
 python -m tests.analyzer.corpus --case erasure --errors
 ```
+
+`--write` needs no ClickHouse. `LOOM_ENV_FILE=` loads no `.env`, so a local one does not
+change what it renders.
 
 The [analyzer README](../../tests/analyzer/README.md) covers the case format, the
 migrated-target requirement and importing production shapes captured with
@@ -559,11 +602,12 @@ repository access (`permissions: contents: read`).
 | `unit-coverage`        | the parts' coverage combined (floor 40%) and the per-module floors, then `pytest bench` and the generic integration sample (`integrations/generic/test.sh`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `sandbox`              | the hostile repository-job sandbox suite under real bubblewrap, where a skip fails (`LOOM_TEST_REQUIRE_SANDBOX=1`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `local-model`          | the `local_model` cases with every local model's pinned tokenizer files fetched: each fixture's windows fit the model's own count, a model built from its directory makes no cache directory, and the reranker library runs one batch at a time, where a skip fails (`LOOM_TEST_REQUIRE_LOCAL_MODEL=1`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `no-network`           | a server from source with the local embedder, and `scripts/gates/no_network_smoke.py`, in a group the runner's firewall holds to loopback (`scripts/gates/no_network_fence.sh`): a lookup and two connects made in the group fail; memories and documents are found by questions that share no content word with them; a checkout added by its path is indexed and searched; the server says its outbound host check is enforced; Health and the rows that check records count nothing before one refused webhook, and one host and one row after it; and the fence rejected no packet of the group ([what CI checks](../operations/run-with-no-network.md#what-ci-checks))                                                                                                          |
 | `schema-check`         | a fresh ClickHouse (`dev/ci_start_clickhouse.sh`), every migration, the strict dry run, `make schema-check`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `ts-typecheck`         | the dashboard build (`tsc -b` + Vite) and its bundle budget (`npm run budget`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `format`               | Biome, Prettier, Taplo and shfmt checks at pinned versions, and Biome's accessibility lint on `frontend/src`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `helm`                 | `helm lint --strict` and kubeconform on every overlay, kubeconform on `deploy/okf-sync/cronjob.yaml`, the values the chart must refuse, and `scripts/gates/helm_extractor_isolation.py`, `helm_transcriber_isolation.py`, `helm_metadata_egress.py`, `helm_assistant_isolation.py` and `helm_secret_name.py`                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `agent-plugins`        | `node --test` for the plugin hooks and the grep shim, the Cursor hook sample (`integrations/cursor/test.sh`), a parse check of every hook, library and `bin/` helper script of both plugins and the shim, and a check that the grep shim's entry points are executable                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `agent-plugins`        | `node --test` for the plugin hooks, the grep shim and the labelled failures replayed through the recall hooks, the Cursor hook sample (`integrations/cursor/test.sh`), a parse check of every hook, library and `bin/` helper script of both plugins and the shim, and a check that the grep shim's entry points are executable                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `frontend-vitest`      | vitest (unit, component, axe), in parts on separate runners                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `frontend-e2e`         | Playwright, in parts on separate runners                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `integration`          | parts, each with its own ClickHouse, migrations, reference extractor and booted server (fake providers, workers off): the numbered parts split `pytest tests/integration` (`LOOM_TEST_SHARD`), part 2 also runs `tests/integration/test_governance_outbox.py` against a second server whose originals go to a local S3-compatible store, which makes it write the ClickHouse governance outbox, the isolation gates part the provider staging tests, the auth-on gates (a second server, with the assistant on its offline provider), the usage meter's cases and the history policy's cases of an update by id, of a cap by agent and of a breadth leaf by agent after a marked call (a third, enforcing the history policy) and `pytest tests/analyzer`                            |
@@ -577,6 +621,10 @@ repository access (`permissions: contents: read`).
 | `sdk-python-adapters`  | `make test-sdk-adapters`: for each adapter whose framework is an SDK extra, in a venv of its own with that framework, outside `uv.lock`, its tests and `mypy --strict` on its module and on the adapters that need no extra (`__init__.py`, `langgraph.py`, `strands.py`); on Python 3.12 at the newest release each extra allows, and on Python 3.11 with every direct requirement (the SDK's own, the extra's, pytest) at its lower bound                                                                                                                                                                                                                                                                                                                                          |
 | `sdk-python-package`   | builds the SDK wheel with uv, installs it into a clean venv and runs `scripts/gates/sdk_wheel_smoke.py`, on Python 3.11, 3.12 and 3.14, plus 3.11 and 3.14 with every declared dependency at its lower bound                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 
+After its fence is read, `no-network` starts a second server outside it on the same model
+and database and runs the small set of `bench/memory_degradation.py`: recall under noise
+([noise tiers](../benchmarks/methodology.md#noise-tiers)).
+
 `.github/workflows/plugin-platforms.yml` runs when a change touches `integrations/`, a
 plugin marketplace, `.gitattributes` or the workflow itself: the plugin and grep-shim
 suites on Linux (x86_64, arm64, Alpine), macOS (Apple silicon, Intel), Windows (x86_64,
@@ -587,6 +635,15 @@ session's token only in `LOOM_API_KEY`, with `node` off the
 agent's `PATH` on the Ubuntu and macOS runners, with no `node` at all (every hook fails
 without blocking the turn) on the Ubuntu, macOS and Windows runners, and without Git Bash
 on Windows.
+
+`.github/workflows/memory-evaluation.yml` runs when a change touches the sample evaluation,
+`bench/session_steps/` or a helper it imports, the agent client's pin, or the plugin's hooks,
+`lib/` or `bin/`: `evaluate` is the
+[team memory evaluation](../guides/evaluate-team-memory.md) on a sample repository, and
+`session-steps` runs a real Claude Code session of five turns in each arm of the
+[five-turn benchmark](../benchmarks/running.md#sessions-of-five-turns) against a scripted model
+and a server from source. It fails when a session was not set up as its arm says, when the
+scripted fixes are not graded as resolved, or when an arm with its recalls on recalls nothing.
 
 `.github/workflows/codeql.yml` runs CodeQL on pull requests into `main` or a `release/X.Y`
 line, on pushes to them, weekly and on demand: one `codeql (<language>)` check each for

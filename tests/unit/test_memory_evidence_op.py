@@ -321,7 +321,8 @@ async def test_evidence_item_carries_thread_and_msg(monkeypatch: pytest.MonkeyPa
     assert (item.thread_id, item.msg_id, item.recorded) == ("s1", "u-1", True)
     assert item.content == "Fix the flaky test in ingest."
     probe = ch.calls[-1]
-    assert probe["org"] == "o" and probe["ns"] == "ns"
+    # The namespace is bound as the request's label condition (`label_scope`).
+    assert probe["org"] == "o" and probe["ls_t0"] == "ns"
     assert probe["tids"] == ["s1"] and probe["mids"] == ["u-1"]
 
 

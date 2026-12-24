@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from server.code.domain.index import repos
+from server.observability import degradations
 from server.settings import settings
 
 SERVER = Path(__file__).resolve().parents[2] / "server"
@@ -32,11 +33,16 @@ CONFIG_ENTRY_READERS = {
     # ones let go of their repository's store: no access is read or granted there.
     "code/app/index/repo_registry.py",
     "code/app/index/store_sweep.py",
+    # Who an audience reads: a repository's entry narrows its stored audience grants.
+    "code/app/repo_audience.py",
+    # Applies the operator entries' audience grants, which the doctor grades.
+    "code/app/index/audience_config.py",
 }
 # The snapshot's internals and the raw configuration: only repos.py reads them.
 INTERNALS = {
     "_configured_from_env",
     "_operator_entries",
+    "_operator_derivation",
     "_configured_entries",
     "_with_registry",
     "_registry_repos",
@@ -227,12 +233,14 @@ def test_the_accessors_refuse_until_the_registry_is_read(monkeypatch) -> None:
 async def test_a_memory_read_answers_without_links_while_the_registry_is_unread(
     monkeypatch,
 ) -> None:
-    from server.memory.app import code_link_reads
+    from server.memory.app import code_state
 
     monkeypatch.setattr(settings, "code_self_service_enabled", True)
     monkeypatch.setattr(repos, "_registry_loaded", False)
-    memory = {"namespace": "n", "mid": "m", "tags": []}
-    assert await code_link_reads.links_of("o", memory) == []
+    memory = {"namespace": "n", "memory_id": "m", "tags": []}
+    with degradations.scoped():
+        assert await code_state.read_states("memory.list", "o", [memory]) == {}
+        assert degradations.current() == ["memory.list: code_links_dropped"]
 
 
 @pytest.mark.asyncio
@@ -276,6 +284,9 @@ async def test_memory_for_file_answers_without_links_while_the_registry_is_unrea
     monkeypatch.setattr(repos, "_registry_loaded", False)
     call = SimpleNamespace(org="o", extra_namespaces=["code-x"], tags=["repo:o/x"])
     assert await for_file._linked(call, "src/a.py", ["n"]) is None
+    # one that names no repository: whether its namespace is a repository's is not known yet
+    unnamed = SimpleNamespace(org="o", namespace="n", extra_namespaces=[], tags=[])
+    assert await for_file._linked(unnamed, "src/a.py", ["n"]) is None
 
 
 @pytest.mark.asyncio

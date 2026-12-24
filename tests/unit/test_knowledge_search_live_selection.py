@@ -23,7 +23,7 @@ from server.knowledge.app import knowledge_search, live_search
 from server.knowledge.app.live_provider_search import LiveProviderHit
 from server.knowledge.app.live_search import Contribution, LiveResult, Outcome
 from server.knowledge.app.read_receipts import receipted_knowledge_search
-from server.live.domain.model import LegResult
+from server.live.domain.model import LegResult, LiveItem
 from server.memory.app import read_receipts
 from server.memory.app.read_receipts import knowledge_items
 from server.memory.domain.prompt_fence import UNTRUSTED_NOTE, fence_untrusted
@@ -50,6 +50,8 @@ _FILTER_VALUES = {
     "contains": "error-42",
     "sources": ["team-wiki"],
     "kinds": ["web"],
+    "linked_to": {"address": "docs/runbook.md"},
+    "not_linked": {"relations": ["fixes"], "direction": "in"},
 }
 
 
@@ -325,6 +327,10 @@ async def test_a_live_leg_is_receipted_with_the_hits_the_answer_served(search, m
             LiveProviderHit(f"{name}-{i}", "Plan", "https://example.com", "gdrive", "x" * 11)
             for i in range(returned)
         )
+        items = tuple(
+            LiveItem(h.id, h.title, h.url, "gdrive", h.content, f"{namespace}/{name}/{h.id}")
+            for h in hits
+        )
         leg = LegResult(
             id=f"live:{namespace}/{name}",
             namespace=namespace,
@@ -337,7 +343,8 @@ async def test_a_live_leg_is_receipted_with_the_hits_the_answer_served(search, m
             reason=None,
             rows=returned,
             bytes=15 * returned,
-            locators=tuple(f"{namespace}/{name}/{hit.id}" for hit in hits),
+            locators=tuple(item.locator for item in items),
+            items=items,
         )
         legs.append(leg)
         parts[leg.id] = Contribution(

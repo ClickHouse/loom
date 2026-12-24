@@ -749,7 +749,7 @@ async def test_a_batch_that_finishes_late_but_in_time_keeps_its_size(
     import asyncio
 
     repo, org, store, own, _entries = env
-    _short_claim(monkeypatch, 6.0)
+    _short_claim(monkeypatch, 16.0)
     await _files(repo, org, 4)
     monkeypatch.setattr(store_fill, "_FILES", 2)
     monkeypatch.setattr(store_fill, "_GROUP", 1)
@@ -761,7 +761,7 @@ async def test_a_batch_that_finishes_late_but_in_time_keeps_its_size(
         return await next_batch(*args)
 
     async def slow(*args: Any) -> int:
-        await asyncio.sleep(1.2)  # a batch of two takes 2.4 s of the 3
+        await asyncio.sleep(2.8)  # a batch of two takes 5.6 s of the 8, and its statements
         return await page(*args)
 
     monkeypatch.setattr(store_fill, "_next_batch", sized)
@@ -1474,7 +1474,7 @@ async def test_every_stub_a_copy_writes_is_sent_by_a_recovery_that_reads_one_key
     assert await _store_rows(repo, org, store) == dict.fromkeys(texts, 0)
 
     monkeypatch.setattr(settings, "code_embed_recovery_batch", 1)
-    inner = embedders._served(settings.embedding_model)
+    inner = embedders._served()
     sent: list[str] = []
 
     class _Counting:

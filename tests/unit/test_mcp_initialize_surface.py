@@ -34,6 +34,11 @@ from server.transport.mcp_descriptions import TOOL_DESCRIPTIONS
 from server.transport.mcp_runs import caller_session
 from tests.unit._mcp_request import handle_request
 from tests.unit._search_plan import SEARCHED
+from tests.unit.principals import principal
+
+# A verified caller: a handshake runs as its token, so the cases that need one hand it a
+# real principal.
+_VERIFIED = principal(org="o", namespaces=("ns",), subject="sa:client")
 
 # ---- Tool annotations (derived from registry metadata) ----
 
@@ -188,6 +193,7 @@ def test_initialize_result_carries_instructions(monkeypatch: pytest.MonkeyPatch)
         *,
         schema_profile: str | None = None,
         client_name: str | None = None,
+        code_line: str = "",
     ) -> str:
         return "SESSION-START-PRIMER"
 
@@ -230,7 +236,7 @@ def test_startup_instructions_name_the_agent_the_session_writes_as(
         resp = asyncio.run(
             handle_request(
                 {"jsonrpc": "2.0", "id": 1, "method": method, "params": {}},
-                auth=object(),
+                auth=_VERIFIED,
                 client_name=client_name,
             )
         )
@@ -250,6 +256,7 @@ def test_initialize_survives_instructions_failure(monkeypatch: pytest.MonkeyPatc
         *,
         schema_profile: str | None = None,
         client_name: str | None = None,
+        code_line: str = "",
     ) -> str:
         raise RuntimeError("CH down")
 
@@ -276,6 +283,7 @@ def test_initialize_with_profile_leaves_a_ledger_row(monkeypatch: pytest.MonkeyP
         *,
         schema_profile: str | None = None,
         client_name: str | None = None,
+        code_line: str = "",
     ) -> str:
         return "PRIMER-WITH-PROFILE"
 
@@ -293,7 +301,7 @@ def test_initialize_with_profile_leaves_a_ledger_row(monkeypatch: pytest.MonkeyP
     asyncio.run(
         handle_request(
             {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
-            auth=object(),
+            auth=_VERIFIED,
             client_name="cursor",
         )
     )
@@ -313,7 +321,7 @@ def test_initialize_with_profile_leaves_a_ledger_row(monkeypatch: pytest.MonkeyP
     asyncio.run(
         handle_request(
             {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
-            auth=object(),
+            auth=_VERIFIED,
             toolset="coding",
             schema_profile="plugin-code",
         )
@@ -328,6 +336,7 @@ def test_initialize_survives_ledger_failure(monkeypatch: pytest.MonkeyPatch) -> 
         *,
         schema_profile: str | None = None,
         client_name: str | None = None,
+        code_line: str = "",
     ) -> str:
         return "PRIMER"
 
@@ -340,10 +349,81 @@ def test_initialize_survives_ledger_failure(monkeypatch: pytest.MonkeyPatch) -> 
     resp = asyncio.run(
         handle_request(
             {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
-            auth=object(),
+            auth=_VERIFIED,
         )
     )
     assert resp["result"]["instructions"] == "PRIMER"
+
+
+@pytest.fixture
+def defaults_read_as(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """The subject of the bound token and the ClickHouse quota key, each time the caller's
+    defaults are read; the profile, the workspace line, the mentor line and the repository
+    read nothing."""
+    from server.auth.context import current_auth
+    from server.core.ch import quota_key_var
+
+    seen: list[tuple[str, str]] = []
+
+    async def _defaults(auth: Any, client_name: str | None = None, **_: Any) -> dict[str, str]:
+        bound = current_auth()
+        seen.append((bound.subject if bound is not None else "", quota_key_var.get()))
+        return {"org": "o", "namespace": "ns", "agent": "a"}
+
+    async def _nothing(*_a: Any, **_k: Any) -> str:
+        return ""
+
+    async def _no_repository(*_a: Any, **_k: Any) -> tuple[str, str]:
+        return "", ""
+
+    monkeypatch.setattr(mcp_primer, "_caller_defaults", _defaults)
+    for unread in ("_profile_section", "_caller_default_context", "_mentor_line"):
+        monkeypatch.setattr(mcp_primer, unread, _nothing)
+    monkeypatch.setattr(mcp, "_code_connection", _no_repository)
+    monkeypatch.setattr(mcp_primer, "_emit_mcp_event", lambda **_k: None)
+    return seen
+
+
+@pytest.mark.parametrize(
+    ("method", "params", "toolset"),
+    [
+        ("initialize", {}, None),
+        ("server/discover", {}, None),
+        ("resources/read", {"uri": "loom://primer"}, None),
+        ("prompts/get", {"name": "loom"}, "assistant"),
+    ],
+    ids=["initialize", "discover", "primer_resource", "assistant_prompt"],
+)
+def test_a_primer_render_reads_as_the_callers_token(
+    defaults_read_as: list[tuple[str, str]],
+    method: str,
+    params: dict[str, Any],
+    toolset: str | None,
+) -> None:
+    """`initialize`, `server/discover`, the `loom://primer` resource and the assistant's
+    `loom` prompt read the caller's defaults with its token bound and its ClickHouse quota
+    key set, sent alone."""
+    req = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+    out = asyncio.run(handle_request(req, auth=_VERIFIED, toolset=toolset))
+    assert out is not None and "result" in out, out
+    assert defaults_read_as and set(defaults_read_as) == {("sa:client", "o:sa:client")}
+
+
+def test_an_anonymous_discover_reads_with_no_quota_key(
+    defaults_read_as: list[tuple[str, str]],
+) -> None:
+    """A `server/discover` with no token reads with no principal bound and sends no
+    ClickHouse quota key, though the task held a verified caller's."""
+    from server.auth.context import set_current_auth
+
+    async def after_a_verified_caller() -> dict[str, Any] | None:
+        set_current_auth(_VERIFIED)
+        req = {"jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": {}}
+        return await handle_request(req, auth=None)
+
+    out = asyncio.run(after_a_verified_caller())
+    assert out is not None and "result" in out, out
+    assert defaults_read_as and set(defaults_read_as) == {("", "")}
 
 
 # ---- Server-assigned Mcp-Session-Id ----
@@ -366,6 +446,7 @@ def _mcp_client(monkeypatch: pytest.MonkeyPatch):
         *,
         schema_profile: str | None = None,
         client_name: str | None = None,
+        code_line: str = "",
     ) -> str:
         return ""
 
@@ -453,8 +534,16 @@ def test_loom_search_output_schema_declares_all_returned_sections() -> None:
     # sent only when a request option was served other than as asked, `abstain_code`,
     # sent only when a page is no longer served, `set_changed`, sent only on a later
     # page of a search ordered by date, `catalog`, sent only when catalogue cards were
-    # searched, and `namespaces_unread_count`, sent only when the request names namespaces.
-    optional = {"applied", "abstain_code", "set_changed", "catalog", "namespaces_unread_count"}
+    # searched, `namespaces_unread_count`, sent only when the request names namespaces,
+    # and `audience`, sent only when the read named one.
+    optional = {
+        "applied",
+        "abstain_code",
+        "set_changed",
+        "catalog",
+        "namespaces_unread_count",
+        "audience",
+    }
     assert set(schema["properties"]) == sections | {"live", "tracker", "coverage"} | optional
     # No key is required: a lean answer leaves out its empty sections, and a previous
     # build's answer has no coverage during a rolling upgrade.
@@ -607,9 +696,7 @@ def test_coding_toolset_initialize_instructions_are_the_compact_form() -> None:
 # ---- the startup recall ----
 
 RECALLED = "<memories>\n- [memory:ns/db/units] amounts are in cents\n</memories>"
-CALLER = AuthInfo(
-    subject="sa:bot", org="acme", namespaces=("n",), roles=(), is_service_account=True
-)
+CALLER = principal(org="acme", namespaces=("n",), subject="sa:bot")
 DEFAULTS = {"org": "acme", "namespace": "n", "agent": "bot"}
 
 
@@ -623,6 +710,7 @@ def _recall(
     defaults: dict[str, Any] | None = DEFAULTS,
     client: str = "",
     client_name: str = "bot",
+    caller_type: str = "",
     call: Any = None,
 ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
     """`_with_startup_recall` over an `initialize` answer whose recall call answers
@@ -650,7 +738,7 @@ def _recall(
         set_current_auth(auth)
         set_request_client(client)
         out = await mcp._with_startup_recall(
-            method, answer, auth, toolset, client_name, call or answering
+            method, answer, auth, toolset, client_name, call or answering, caller_type=caller_type
         )
         assert current_auth() is auth
         return out
@@ -662,7 +750,7 @@ def _recall(
 def test_initialize_on_a_memory_toolset_ends_with_the_startup_recall() -> None:
     """The memories come from the caller's own `loom_context_pack` call: a query-free
     startup pack of the memories section, bounded and tagged as the recall's."""
-    for toolset in ("core", "atomic", "readonly", "all", None):
+    for toolset in ("core", "atomic", "readonly", "all", "core+context", None):
         mcp._RECALLED.pop_where(lambda _k, _v: True)
         answer, (call,) = _recall(toolset)
         text = answer["result"]["instructions"]
@@ -689,6 +777,8 @@ def test_initialize_on_a_memory_toolset_ends_with_the_startup_recall() -> None:
         ("core", {"instructions": ""}),
         ("core", {"method": "server/discover"}),
         ("all", {"client": "claude-code"}),
+        ("core+context", {"caller_type": "sdk"}),
+        ("core", {"caller_type": "sdk"}),
         ("core", {"defaults": {"org": "acme", "namespace": ""}}),
         ("core", {"defaults": None}),
     ],
@@ -696,7 +786,9 @@ def test_initialize_on_a_memory_toolset_ends_with_the_startup_recall() -> None:
 def test_no_recall_runs_where_it_does_not_belong(toolset: str, case: dict[str, Any]) -> None:
     """A coding, tracker or task-inbox connection, an anonymous caller, an answer with
     no instructions, a method other than `initialize`, a plugin's connection (it names
-    its client) and a caller with no default namespace run no recall call."""
+    its client), an SDK's toolset helper (it reads memory through its own calls, which
+    carry its Agent's audience) and a caller with no default namespace run no recall
+    call."""
     answer, calls = _recall(toolset, **case)
     assert calls == [] and "Recalled" not in str(answer)
 
@@ -886,7 +978,7 @@ def test_a_repeated_handshake_runs_one_recall(_recall_world: dict[str, Any]) -> 
     assert "Recalled" in _initialize(_recall_world, "sa:other")
 
 
-def test_a_refused_recall_or_a_plugin_connection_gets_no_section(
+def test_a_refused_recall_a_plugin_or_an_sdk_connection_gets_no_section(
     _recall_world: dict[str, Any],
 ) -> None:
     seen = _recall_world["seen"]
@@ -895,3 +987,45 @@ def test_a_refused_recall_or_a_plugin_connection_gets_no_section(
     assert seen["ran"] == [] and seen["rows"] == []
     assert _initialize(_recall_world, "sa:bot", **{"X-Loom-Client": "claude-code"}) == "RULES"
     assert seen["ran"] == [] and seen["rows"] == []
+    # The SDKs' toolset helper reads memory through its own calls, read for its audience.
+    assert _initialize(_recall_world, "sa:bot", **{"x-loom-caller-type": "sdk"}) == "RULES"
+    assert seen["ran"] == [] and seen["rows"] == []
+    assert "Recalled" in _initialize(_recall_world, "sa:bot"), "the control"
+
+
+def test_a_bot_that_must_name_an_audience_gets_no_recall(
+    _recall_world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the handshake of a bot that must name an audience runs the recall: the
+    pack names no audience, so it would be refused 400 `audience_required` and counted
+    in `loom.auth.refusals` on every connect of a bot that did nothing wrong. The same
+    bot on a token bound to an audience gets its recall, read for that audience."""
+    import server.auth.bearer as bearer_mod
+    from server.auth import reach
+    from server.auth.bot_flags import BotFlags
+    from server.observability.metrics import auth_refusal_reason
+    from server.transport import gates
+
+    flags = BotFlags(require_audience=True)
+    seen = _recall_world["seen"]
+    counted: list[str] = []
+    audiences: list[str] = []
+
+    async def verify(token: str) -> AuthInfo:
+        bound = "group:g" if token == "bound" else ""
+        return dataclasses.replace(CALLER, bot_flags=flags, aud_principal=bound)
+
+    async def resolved(base: Any, requested: Any) -> Any:
+        audiences.append(requested.sent)
+        return base
+
+    monkeypatch.setattr(bearer_mod, "authenticate_token", mock.AsyncMock(side_effect=verify))
+    monkeypatch.setattr("server.auth.jwt.authenticate_token", mock.AsyncMock(side_effect=verify))
+    monkeypatch.setattr(
+        gates, "record_auth_refusal", lambda e, **_: counted.append(auth_refusal_reason(e))
+    )
+    monkeypatch.setattr(reach, "_resolved", resolved)
+    assert _initialize(_recall_world, "unbound") == "RULES"
+    assert seen["ran"] == [] and counted == [] and audiences == []
+    assert "Recalled" in _initialize(_recall_world, "bound"), "the control"
+    assert len(seen["ran"]) == 1 and counted == [] and audiences == ["group:g"]

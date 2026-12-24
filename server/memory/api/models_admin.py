@@ -10,12 +10,14 @@ from pydantic import BaseModel, Field
 
 from server.code.domain.event_coverage import EventCoverage
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_common import IdentityName, _Identity
 from server.operations.arguments import PerItemInput
+from server.operations.base import LEDGER_WITHHELD
 from server.operations.reply_shape import ReplyResume
 
 
-class MemoryConsolidateInput(_Identity, PerItemInput):
+class MemoryConsolidateInput(_Identity, PerItemInput, AudienceInput):
     """Periodic consolidation pass — merges fragmented memories about the same
     subject that slip past hash-dedup and extraction-time dedup.
 
@@ -81,13 +83,17 @@ class MemoryConsolidateResult(BaseModel):
     members: list[ConsolidateMember] = Field(default_factory=list)
 
 
-class MemoryConsolidateOutput(BaseModel):
+class MemoryConsolidateOutput(AudienceEcho):
     # One entry per cluster merged (or that would be, under `dry_run`).
     consolidated: list[MemoryConsolidateResult] = Field(default_factory=list)
     # Eligible rows read: live, unpinned, unlocked, embedded, older than
-    # `min_age_seconds`, and neither labelled `high` nor reading as `high`
-    # (never sent to the merge model).
+    # `min_age_seconds`, neither labelled `high` nor reading as `high` (never sent to
+    # the merge model), and none of `skipped_protected`.
     examined: int = 0
+    # Rows left out of the read: a person verified them, and the namespace's
+    # `memory_protection` lets only a person's own call merge one away. 0 when they could
+    # not be counted, which `degraded` names as `protected_uncounted`.
+    skipped_protected: int = 0
     # Clusters of two or more rows found.
     clusters_found: int = 0
     # Clusters not merged: the merge LLM call failed or returned an unparseable or
@@ -160,7 +166,9 @@ class MemoryConsolidateApplyInput(_Identity):
 
     Each is written as previewed. `agent` and `user_id` are the preview's."""
 
-    clusters: list[ConsolidateApplyCluster] = Field(
+    # Each cluster's `canonical_value` is written as the merged memory's value, whose
+    # tier can carry over from its members, so the ledger row keeps only their length.
+    clusters: Annotated[list[ConsolidateApplyCluster], LEDGER_WITHHELD] = Field(
         min_length=1,
         max_length=50,
         description="The previewed clusters to merge, at most 50 a call.",
@@ -187,6 +195,11 @@ class ConsolidateApplyResult(BaseModel):
 class MemoryConsolidateApplyOutput(BaseModel):
     # One entry for each cluster sent, in the order sent.
     clusters: list[ConsolidateApplyResult] = Field(default_factory=list)
+    # Members left as they are: a person verified them, and the namespace's
+    # `memory_protection` lets only a person's own call merge one away. A cluster that
+    # still has such a member to retire is skipped as `changed`. Those of a cluster that
+    # could not be counted are left out, and `degraded` names `protected_uncounted`.
+    skipped_protected: int = 0
 
 
 # ============================================================
@@ -195,10 +208,14 @@ class MemoryConsolidateApplyOutput(BaseModel):
 
 
 class ConsolidationsListInput(_Identity, ReplyResume):
-    """Namespace-scoped consolidation-run history. agent + user_id are
-    optional — runs aggregate across them when omitted."""
+    """A namespace's consolidation runs, newest first.
 
-    agent: str = "-"
+    Of every agent and every user, unless `agent` or `user_id` keeps the list to the runs
+    a call made under them (`memory.consolidate` or `memory.consolidate_apply`)."""
+
+    # Only the runs of this agent; `*` (the default) or `-` lists every agent's.
+    agent: str = "*"
+    # Only the runs for this user; `-` (the default) or `*` lists every user's.
     user_id: IdentityName = "-"
     # At most this many runs returned, newest first.
     limit: int = Field(default=50, ge=1, le=500)
@@ -224,7 +241,7 @@ class ConsolidationRunRow(BaseModel):
 
 
 class ConsolidationsListOutput(BaseModel):
-    # The namespace's consolidation runs, newest first, one per cluster examined.
+    # The runs asked for, newest first, one per cluster examined.
     rows: list[ConsolidationRunRow]
 
 
@@ -247,7 +264,7 @@ class MemoryAgentsListOutput(BaseModel):
     agents: list[str]
 
 
-class MemoryHealthInput(_Identity, ReplyResume, PerItemInput):
+class MemoryHealthInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     """Knowledge-base health for (org, namespace): how much of what is stored
     is ever recalled, what is silent, what earns its keep. agent + user_id are
     sentinels — the report aggregates across them."""
@@ -413,7 +430,7 @@ class MemoryHealthIdentity(BaseModel):
     swept_at: str | None = None
 
 
-class MemoryHealthOutput(BaseModel):
+class MemoryHealthOutput(AudienceEcho):
     # Active, untombstoned rows in the namespace, across every agent and user.
     live: int
     # Live rows with their own recall credit, or whose key an agent read recalled in the
@@ -470,8 +487,8 @@ class MemoryReindexInput(BaseModel):
     limit: int = Field(default=200, ge=1, le=2000)
     # Also re-embed rows already matching the current model (force a clean rebuild).
     force: bool = False
-    # The previous call's next_cursor, to go on below the last memory it embedded or left
-    # out; omit to start at the newest memory.
+    # The previous call's next_cursor, to go on past the last row it read; omit to start at
+    # the newest memory.
     cursor: str | None = None
 
 
@@ -481,9 +498,12 @@ class MemoryReindexOutput(BaseModel):
     # Rows read but left as they were: the embedding model does not take their text (too
     # long by Loom's count, or refused by the provider with a 400, 403, 413 or 422).
     left_out: int = 0
-    # Pass as cursor to go on; null once the namespace was read to its oldest memory.
+    # Pass as cursor to go on, also after a short or empty page; null once the walk read
+    # the namespace's oldest memory and its last search document holding an escape.
     next_cursor: str | None = None
-    # Always 0: rows with a vector of the current model are not read unless `force`.
+    # Rows read for an excerpt that looks escaped but is the one this build cuts (a
+    # backslash the writer put in a procedure's text), left as they were. A memory with a
+    # vector of the current model is otherwise not read unless `force`.
     skipped_already_current: int
     # The embedding model the rows were re-embedded under (the current one).
     target_model: str

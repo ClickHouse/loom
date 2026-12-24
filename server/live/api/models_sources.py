@@ -1,6 +1,7 @@
-"""A namespace's live sources: another ClickHouse an agent reads at request time, each
-registered by a namespace admin with a sealed credential on a vetted host, and the named
-operations of its spec, which an admin approves by digest."""
+"""A namespace's live sources: another ClickHouse or Postgres database, or a
+Prometheus-compatible query API, an agent reads at request time, each registered by a
+namespace admin with a sealed credential on a vetted host, and the named operations of its
+spec, which an admin approves by digest."""
 
 from __future__ import annotations
 
@@ -9,13 +10,22 @@ import re
 from datetime import datetime
 from typing import Annotated, Any, Final, Literal
 
-from pydantic import AfterValidator, BaseModel, Field, PrivateAttr, field_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    Field,
+    PrivateAttr,
+    field_validator,
+    model_validator,
+)
 
 from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
+from server.core.read_envelope import AudienceEcho, AudienceInput
 
 # A wire model alone, so the live plane still loads no knowledge app module at import time.
 from server.knowledge.api.models_catalog import KnowledgeSourceRate
+from server.live.domain import promql
 from server.live.domain.model import (
     COLUMN_PATTERN,
     NAME_PATTERN,
@@ -105,30 +115,135 @@ class LiveLimits(ClosedModel):
     )
 
 
-class LiveSourceAddInput(PerItemInput):
-    """Register a ClickHouse database for live reads, or re-add one to change it. Loom runs
-    the checklist (the host, TLS, the login and the user's read-only checks) before it
-    stores anything, and seals the credential. On a re-add, every field left out keeps its
-    stored value."""
+# The request headers a tenant header may not name: Loom sets each of them itself.
+_RESERVED_HEADERS: Final = frozenset(
+    {
+        "host",
+        "authorization",
+        "accept",
+        "content-type",
+        "content-length",
+        "transfer-encoding",
+        "connection",
+        "cookie",
+        "traceparent",
+        "tracestate",
+        "proxy-authorization",
+    }
+)
+
+
+# A Prometheus label name; the Live tab's form checks the same pattern.
+LABEL_PATTERN: Final = r"^[a-zA-Z_][a-zA-Z0-9_]{0,127}$"
+
+
+class Matcher(ClosedModel):
+    """One label matcher a PromQL live source adds to every selector of every query."""
+
+    label: str = Field(
+        pattern=LABEL_PATTERN,
+        description="The label name; not __name__.",
+    )
+    op: Literal["=", "!=", "=~", "!~"] = Field(
+        default="=",
+        description="How the label is matched: =, !=, =~ or !~ (an RE2 regular expression "
+        "matched whole); default =.",
+    )
+    value: str = Field(max_length=1024, description="The value or regular expression.")
+
+    @model_validator(mode="after")
+    def _valid(self) -> Matcher:
+        if self.label == "__name__":
+            raise ValueError("a matcher cannot name __name__")
+        if self.op in ("=~", "!~") and (refused := promql.regex_error(self.value)):
+            raise ValueError(f"the value of {self.label}: {refused}")
+        return self
+
+    def render(self) -> str:
+        """`label op "value"`, the value escaped, as `inject` adds it."""
+        return promql.render_matcher(self)
+
+
+class PromqlOptions(ClosedModel):
+    """A PromQL live source's options for its query API.
+
+    Where the API is served, how Loom signs in, the tenant header it sends, and the label
+    matchers it adds to every selector."""
+
+    path_prefix: str = Field(
+        default="",
+        max_length=256,
+        pattern=r"^(/[A-Za-z0-9._~-]+)*$",
+        description="The path before /api/v1, such as /prometheus; default none.",
+    )
+    auth: Literal["bearer", "basic", "none"] = Field(
+        default="bearer",
+        description="bearer: the credential is a token; basic: login and the credential as "
+        "password; none: no credential. Default bearer.",
+    )
+    tenant_header: str = Field(
+        default="",
+        max_length=64,
+        pattern=r"^([A-Za-z][A-Za-z0-9-]{0,63})?$",
+        description="A header naming the tenant every request reads, such as "
+        "X-Scope-OrgID; default none.",
+    )
+    tenant_value: str = Field(
+        default="",
+        max_length=256,
+        pattern=r"^([\x21-\x7e]([\x20-\x7e]*[\x21-\x7e])?)?$",
+        description="The tenant header's value, printable ASCII; with tenant_header.",
+    )
+    enforced_matchers: list[Matcher] = Field(
+        default_factory=list,
+        max_length=16,
+        description="Label matchers added to every selector of every query; a returned "
+        "series a matcher contradicts is withheld.",
+    )
+
+    @model_validator(mode="after")
+    def _tenant(self) -> PromqlOptions:
+        if self.tenant_header.lower() in _RESERVED_HEADERS:
+            raise ValueError(f"tenant_header: Loom sets {self.tenant_header} itself")
+        if self.tenant_header and not self.tenant_value:
+            raise ValueError("tenant_value: required with tenant_header")
+        return self
+
+
+class LiveSourceAddInput(PerItemInput, AudienceInput):
+    """Register a ClickHouse or Postgres database, or a Prometheus-compatible API, for
+    live reads, or re-add one to change it. Loom runs the engine's checklist (the host,
+    TLS, the credential, and the user's or role's read-only checks or PromQL's matchers
+    and caps) before it stores anything, and seals the credential. On a re-add, every
+    field left out keeps its stored value."""
 
     org: str
     namespace: str
     name: str = Field(pattern=NAME_PATTERN, description="The source's name in the namespace.")
-    engine: Literal["clickhouse"] = Field(default="clickhouse", description="The database engine.")
+    engine: Literal["clickhouse", "postgres", "promql"] = Field(
+        default="clickhouse",
+        description="The engine: clickhouse or postgres for a database, or promql for a "
+        "Prometheus-compatible query API; default clickhouse.",
+    )
     credential_mode: CredentialMode = Field(
         default="service", description="Whose credential the source reads with; default service."
     )
     host: _Host | None = Field(default=None, description="The database's host name or IP literal.")
-    # None after a re-add's merge takes the engine's default port (ClickHouse 8443).
+    # None after a re-add's merge takes the engine's default port.
     port: int | None = Field(
-        default=None, ge=1, le=65535, description="The HTTP interface port; default 8443."
+        default=None,
+        ge=1,
+        le=65535,
+        description="The port: ClickHouse's HTTP interface, default 8443, Postgres's, "
+        "default 5432, or a PromQL API's, default 443.",
     )
     secure: bool = Field(default=True, description="Whether the connection uses TLS; default true.")
     database: str | None = Field(
         default=None,
         min_length=1,
         max_length=128,
-        description="The default database; default `default`.",
+        description="The database: ClickHouse's default one, default `default`; required "
+        "for Postgres.",
     )
     login: str | None = Field(
         default=None, min_length=1, max_length=128, description="The database user Loom logs in as."
@@ -141,7 +256,8 @@ class LiveSourceAddInput(PerItemInput):
     objects: list[_Object] = Field(
         default_factory=list,
         max_length=OBJECTS_MAX,
-        description="The `<db>.<table>` tables and views the source may read.",
+        description="The `<db>.<table>` (ClickHouse) or `<schema>.<table>` (Postgres) tables "
+        "and views the source may read.",
     )
     replica_hosts: list[_Host] = Field(
         default_factory=list,
@@ -174,8 +290,13 @@ class LiveSourceAddInput(PerItemInput):
     )
     ad_hoc_sql: bool | None = Field(
         default=None,
-        description="Let readers run read-only SQL on the source; left out keeps the stored "
-        "value, null turns it off.",
+        description="Let readers run read-only SQL, or PromQL on a promql source, on the "
+        "source; left out keeps the stored value, null turns it off.",
+    )
+    promql: PromqlOptions | None = Field(
+        default=None,
+        description="A promql source's options; required on its first add, kept when a "
+        "re-add leaves it out.",
     )
     # Not on the wire: the ad hoc switch the add stored (0, 30 or 40), for its audit row.
     _ad_hoc_stored: int | None = PrivateAttr(default=None)
@@ -191,7 +312,7 @@ class LiveSourceAddInput(PerItemInput):
         return value
 
 
-class LiveSourceRotateInput(PerItemInput):
+class LiveSourceRotateInput(PerItemInput, AudienceInput):
     """Replace a live source's credential. Loom runs the checklist (the host, TLS, the login
     and the user's read-only checks) with the new credential before it stores anything; a
     failed check keeps the old one."""
@@ -227,7 +348,7 @@ class LiveSourceRemoveInput(BaseModel):
     )
 
 
-class LiveSourceCheckInput(PerItemInput):
+class LiveSourceCheckInput(PerItemInput, AudienceInput):
     """Run a live source's checklist again with its stored credential, and store what it
     found: a passing run keeps the source serving for live_registration_check_max_age_s,
     a failing one refuses it until a run passes."""
@@ -326,7 +447,7 @@ class LivePendingSpec(BaseModel):
     set_at: datetime | None = None
 
 
-class LiveSourceRow(ProjectedRow):
+class LiveSourceRow(ProjectedRow, AudienceEcho):
     name: str
     source_id: str
     engine: str
@@ -366,6 +487,15 @@ class LiveSourceRow(ProjectedRow):
     attested_objects: list[str] | None = None
     value_columns: list[str] | None = None
     required_filters: dict[str, str] | None = None
+    # On an `obo` source, the Ed25519 public key (PEM) its upstream pins to verify the
+    # grant each call sends; null on any other source and for readers who are not
+    # namespace admins.
+    hop_grant_public_key: str | None = None
+    # On an `obo` source, the issuer (`iss`) of the grant each call sends; null on any
+    # other source and for readers who are not namespace admins.
+    hop_grant_issuer: str | None = None
+    # A promql source's options as stored.
+    promql: PromqlOptions | None = None
     # Whether the source's own ad hoc SQL switch is on at the role this deployment asks,
     # whatever live_sql_enabled says.
     ad_hoc_sql_stored: bool | None = None
@@ -393,7 +523,7 @@ class LiveSourceRow(ProjectedRow):
     rate: KnowledgeSourceRate | None = None
 
 
-class LiveSourceListInput(ReplyResume, PerItemInput):
+class LiveSourceListInput(ReplyResume, PerItemInput, AudienceInput):
     """List the namespace's live sources. Connection details and checks are shown to
     namespace admins only, as are each source's breaker, outcomes, rate and the spec
     waiting for approval."""
@@ -406,7 +536,7 @@ class LiveSourceListInput(ReplyResume, PerItemInput):
     )
 
 
-class LiveSourceListOutput(BaseModel):
+class LiveSourceListOutput(AudienceEcho):
     sources: list[LiveSourceRow] = Field(default_factory=list)
 
 
@@ -468,7 +598,7 @@ class LiveSourceSetSpecOutput(BaseModel):
     hosts_added: list[str] = Field(default_factory=list)
 
 
-class LiveSourceApproveInput(PerItemInput):
+class LiveSourceApproveInput(PerItemInput, AudienceInput):
     """Approve a live source's pending spec by its digest. Loom runs each operation with
     its golden parameters on the source and checks it returns its declared columns; on a
     pass the spec serves and the source is ready once every other check passes."""

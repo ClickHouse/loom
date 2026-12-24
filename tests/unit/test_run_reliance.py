@@ -1673,12 +1673,14 @@ _STATES = ("returned", "reported", "reported_and_served", "not_recorded")
 _DOMAIN = "server/tasks/domain/reliance.py"
 # The two names no other code has a reason to write as a whole string, and the files
 # that may: `not_recorded` is also a reason a read of the past gives for a gap, the
-# state of a proposal's source when its row holds no trace, and the worklist's word for
-# run numbers a deployment does not record.
+# state of a proposal's source when its row holds no trace, the worklist's word for
+# run numbers a deployment does not record, and the refusal reason of a bot approval
+# cut off after its link was spent.
 _SPELLED_IN = {
     "reported_and_served": {_DOMAIN},
     "not_recorded": {
         _DOMAIN,
+        "server/auth/consent.py",
         "server/core/past_time.py",
         "server/identity/api/models_worklist.py",
         "server/knowledge/app/past_time.py",

@@ -992,7 +992,7 @@ def test_the_entity_extractor_names_each_rows_org(metered, monkeypatch, caplog) 
         return ["alice"]
 
     monkeypatch.setattr(ee, "namespaces_over_cap", under_cap)
-    monkeypatch.setattr(ee, "emit_worker_cost_event_for", lambda **kw: None)
+    monkeypatch.setattr(ee, "emit_split_cost_events", lambda *a, **kw: None)
     monkeypatch.setattr(ee, "_extract", extract)
     result = asyncio.run(ee.run_pass(ee.EntityExtractorConfig()))
     assert seen == [_row()["org"]] and not result.failures
@@ -1013,7 +1013,12 @@ def test_observe_extract_names_each_sessions_org(metered, monkeypatch, caplog) -
     async def observations(session: Any, cfg: Any, ch: Any) -> list[Any]:
         return [
             SimpleNamespace(
-                memory_key="obs:1", actor="", version=1, sensitivity="", value="prefers tea"
+                memory_key="obs:1",
+                actor="",
+                version=1,
+                sensitivity="",
+                value="prefers tea",
+                run_id="-",
             )
         ]
 

@@ -66,6 +66,11 @@ CLOSED = {
     "scope_type",
     # The rerank metrics' endpoint: a configured endpoint's name or a builtin's kind.
     "endpoint",
+    # A backup's table group: governance, memory or content.
+    "table_group",
+    # The search leg CPU gauges' leg (`leg_work.SEARCH_LEGS`) and exported quantile.
+    "leg",
+    "quantile",
 }
 JOB = 'job="__JOB__"'
 # The job `make check-alerts` renders (release loom in namespace loom), and another
@@ -153,6 +158,11 @@ def instruments(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, tuple[str
             slack_follow_probe=dict,
             requalify_probe=dict,
             recording_stall_probe=dict,
+            permission_recheck_probe=dict,
+            backup_probe=dict,
+            restore_drill_probe=dict,
+            replicas_probe=dict,
+            search_leg_probe=dict,
         )
         yield meter.made
     finally:

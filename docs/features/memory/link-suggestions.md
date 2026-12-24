@@ -100,7 +100,8 @@ The coding plugins offer the suggestions from a person's sessions, ended ones in
 and list them in the same "review Loom memories" flow as
 [capture review](../integrations/claude-code.md#suggestions), whether capture review is on
 or off. The dashboard lists them for every member on the Review queue's **Suggestions**
-tab, by workstream, then by memory, where a writer accepts or rejects them
+tab, under **Kinds and links Loom suggested**, by workstream, then by memory, where a
+writer accepts or rejects them
 ([the Review queue](../dashboard.md#the-review-queue)). Any client lists them with
 `memory.suggestions` and decides them with `memory.suggestion_decide`
 ([operations](../../reference/operations/memory.md)). `namespace.worklist` and
@@ -158,7 +159,7 @@ that effort. A deployment without that model's provider key makes no suggestions
 A typical call is about 3,650 input and 250 output tokens, about $0.01 on the default model.
 A reply cut at its output cap is asked once more with twice the cap, and the complete
 suggestions of a reply cut twice are kept. The calls are billed to the namespace as
-`worker.link_suggestions`, under the identity of the capture's writer.
+`worker.link_suggestions`, under the identity of the capture's writer and the capture's run.
 
 The pass is the namespace's lowest-priority spender. With a
 [daily spend cap](../observability/cost-and-usage.md#daily-spend-caps), it stops for the

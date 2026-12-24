@@ -18,26 +18,34 @@ from server.core.read_envelope import (
     bind_budget,
     budget_share,
     current_budget,
+    value_at,
+    with_values,
 )
 from server.knowledge.api.models_knowledge import KnowledgeListOutput
 from server.knowledge.app.document_reads import list_resume
 from server.memory.api.models_context_offload import ContextFetchOutput
+from server.memory.api.models_search import MemorySearchOutput
 from server.memory.app.context_offload import fetch_resume
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.operations.reply_shape import ReplyShape
 from server.settings import settings
+from server.transport import reply_budget as reply_budgets
+from server.transport.mcp_outcome import _kept_hits
 from server.transport.reply_budget import (
     CLIP_MARKER,
     CUT_NEXT_DROPPED,
     DEFAULT_SHAPE,
     HTTP_MEASURE,
+    LIVE_HANDLE_UNSTORED,
     MIN_MARGIN_CHARS,
     InvalidConnectionParam,
     Measure,
     connection_reply_chars,
+    fit_answer,
     fit_reply,
     ledger_cut,
     reply_budget,
+    without,
 )
 
 MCP_MEASURE = Measure(whole=reply_chars, ascii=True)
@@ -455,6 +463,40 @@ async def test_a_reply_within_its_budget_names_the_rest_its_parker_names():
     assert (await _fit(payload, 10_000, ITEMS, park=done)).payload is payload
 
 
+def _shed_extra(_args: Any, item: Any, _render: Any) -> Any | None:
+    """An item without its `extra`, which it carries beside its own fields."""
+    if "extra" not in item:
+        return None
+    return {k: v for k, v in item.items() if k != "extra"}
+
+
+async def test_a_reply_that_fits_once_shed_names_the_rest_its_parker_names() -> None:
+    """A reply that fits once its items shed what they carry is served uncut only as any
+    reply that fits is: when no parker names the rest of the answer. Else it is cut as
+    shed, every item kept, with the rest its parker names."""
+    shape = dataclasses.replace(ITEMS, shed=_shed_extra)
+    lean = {"results": _hits(3, 100)}
+    payload = {"results": [{**hit, "extra": "y" * 300} for hit in lean["results"]]}
+    chars = HTTP_MEASURE.whole(lean) + 200
+
+    async def park(dropped: list[Any], kept: int) -> NextCall | None:
+        return NextCall(op="knowledge.search", arguments={"page": "page/k@7"})
+
+    async def done(dropped: list[Any], kept: int) -> NextCall | None:
+        return None
+
+    cut = await _fit(payload, chars, shape, park=park, op="knowledge.search")
+    served = await _fit(payload, chars, shape, park=done, op="knowledge.search")
+
+    assert cut.payload["results"] == lean["results"] and cut.dropped == []
+    assert cut.payload["cut"] == {
+        "reason": "reply_budget",
+        "dropped": 0,
+        "next": {"op": "knowledge.search", "arguments": {"page": "page/k@7"}},
+    }
+    assert served.payload == lean
+
+
 async def _refused(dropped: list[Any], kept: int) -> NextCall | None:
     raise RuntimeError("insert refused")
 
@@ -572,6 +614,93 @@ async def test_a_page_within_its_budget_that_names_its_rest_is_no_counted_cut(mo
     cut = await fitted(2_000)
     assert cut.cut is not None and cut.cut.dropped
     assert counted == ["reply_budget"]
+
+
+# --------------------------------------------- what an answer holds for this caller alone
+
+NOTES = [{"key": f"n{i}", "content": "y" * 300, "private": True} for i in range(3)]
+_LISTED = {"private_total": 3, "private_namespace": "personal-ada"}
+# Per op whose answer carries the caller's private notes: the answer without them, and them.
+BESIDE = {
+    "memory.search": ({"results": _hits(20)}, {"private_results": NOTES}),
+    "search.query": ({"memory": {"results": _hits(20)}}, {"memory.private_results": NOTES}),
+    "memory.list": ({"entries": _hits(20)}, {"private_entries": NOTES, **_LISTED}),
+}
+
+
+async def _answered(name: str, payload: dict[str, Any], chars: int, result: Any = None) -> Any:
+    op = OPERATIONS_BY_NAME[name]
+    more = {"agent": "a"} if name == "memory.list" else {"query": "plan"}
+    asked = op.input_model.model_validate({"org": "acme", "namespace": "team", **more})
+    with bind_budget(ReplyBudget(chars, "call")):
+        return await fit_answer(
+            op, result, payload, input_obj=asked, auth=None, measure=HTTP_MEASURE
+        )
+
+
+@pytest.mark.parametrize("name", list(BESIDE))
+async def test_private_notes_never_cost_a_reply_a_row(name, monkeypatch):
+    """A reply holds the rows it would hold with no note, over its budget and within it, and
+    of the notes what the budget has room for."""
+    monkeypatch.setattr(reply_budgets, "PARKERS", {})
+    team, notes = BESIDE[name]
+    path, *about = notes
+    both = with_values(team, notes)
+    size = HTTP_MEASURE.whole(team)
+
+    for chars in (1_500, size - 1, size):
+        alone = await _answered(name, team, chars)
+        fitted = await _answered(name, both, chars)
+        assert without(fitted.payload, [*notes, "degraded"]) == alone.payload, chars
+        assert fitted.kept == {**alone.kept, path: (0, 0, 3)}
+        assert HTTP_MEASURE.whole(fitted.payload) <= chars
+
+    # Room for one note, and for the word that the others are missing.
+    some = await _answered(name, both, size + 700)
+    assert value_at(some.payload, path) == NOTES[:1] and some.kept == {path: (0, 1, 3)}
+    assert {k: some.payload[k] for k in about} == {k: notes[k] for k in about}
+    assert some.payload["degraded"] == [f"{name}: private_notes_unread"] and some.cut is None
+    assert HTTP_MEASURE.whole(some.payload) <= size + 700
+
+    every = await _answered(name, both, HTTP_MEASURE.whole(both))
+    assert every.payload == both and every.kept == {}
+
+
+async def test_the_ledgers_cut_counts_no_private_note(monkeypatch):
+    """An `all_mine` search ranks the caller's notes among the team's rows: the ledger row,
+    filed in the team, counts the rows of the team its reply carried and left out."""
+    from server.core import request_work
+
+    monkeypatch.setattr(reply_budgets, "PARKERS", {})
+    noted: dict[str, Any] = {}
+    monkeypatch.setattr(request_work, "note_reply", lambda chars, cut="": noted.update(cut=cut))
+    monkeypatch.setattr(
+        request_work, "narrow_reply_carried", lambda op, carried: noted.update(carried=carried)
+    )
+    rows = _hits(6)
+    for i in (1, 4, 5):
+        rows[i] |= {"private": True, "namespace": "personal-ada"}
+    out = MemorySearchOutput(results=[], embedding_model="m")
+    out._team_part = out.model_copy()
+
+    async def cut_at(kept: int) -> dict[str, Any]:
+        room = HTTP_MEASURE.whole({"results": rows[:kept]}) + 200
+        fitted = await _answered("memory.search", {"results": rows}, room, out)
+        assert len(fitted.payload["results"]) == kept
+        return noted
+
+    assert await cut_at(2) == {"cut": "reply_budget:2:0", "carried": {"results": (0, 1, 3)}}
+    # None of the team's rows was left out: to the team the reply is not cut.
+    assert await cut_at(4) == {"cut": "", "carried": {"results": (0, 3, 3)}}
+
+
+def test_a_text_summary_prints_the_notes_its_reply_holds():
+    full = {"memory": {"results": _hits(1), "private_results": NOTES}}
+    note = {"degraded": ["search.query: private_notes_unread"]}
+    sent = {"memory": {"results": _hits(1), "private_results": NOTES[:1]}, **note}
+    shape = OPERATIONS_BY_NAME["search.query"].reply_shape
+    assert _kept_hits(full, sent, shape) == (sent, None)
+    assert _kept_hits(full, full, shape) == (full, None)
 
 
 async def test_a_step_back_to_the_last_item_clips_it_rather_than_serve_none():
@@ -1124,3 +1253,358 @@ async def test_a_default_cut_never_shortens_an_envelope_field():
     assert fitted.payload["degraded"] == payload["degraded"]
     assert 0 < len(fitted.payload["entries"]) < 6
     assert fitted.kept == {"entries": (0, len(fitted.payload["entries"]), 6)}
+
+
+# ------------------------------------------------------------------ live items
+
+LIVE = ReplyShape(
+    kind="items",
+    paths=("results", "live.results"),
+    narrow=("top_k",),
+    live_paths=("live.results",),
+)
+
+
+def _live(n: int, size: int = 40) -> list[dict[str, Any]]:
+    return [
+        {"id": f"l{i}", "provider": "drive", "title": f"Doc {i}", "content": "y" * size}
+        for i in range(n)
+    ]
+
+
+class _Parkers:
+    """A stored parker and a live one that record what each was given."""
+
+    def __init__(self, live_call: NextCall | None = None) -> None:
+        self.stored: list[tuple[list[str], int]] = []
+        self.live: list[tuple[list[str], int]] = []
+        self.live_answer = live_call
+
+    async def park(self, dropped: list[Any], kept: int) -> NextCall:
+        self.stored.append(([item["key"] for item in dropped], kept))
+        return NextCall(op="search.query", arguments={"page": "page/p@0"})
+
+    async def park_live(self, dropped: list[Any], kept: int) -> NextCall | None:
+        self.live.append(([item["id"] for item in dropped], kept))
+        return self.live_answer
+
+
+_NEXT_LIVE = NextCall(
+    op="live.query",
+    arguments={"org": "acme", "handle": "lh_acme_" + "0" * 32, "offset": 0, "limit": 3},
+)
+
+
+async def test_a_cut_parks_its_stored_items_and_stores_its_live_items_apart():
+    """Live items come last: a cut that leaves out a stored item leaves out every live
+    one, parks the stored ones alone and hands the live ones to their own parker, and
+    names both calls; the counts and the ledger hold both."""
+    parkers = _Parkers(_NEXT_LIVE)
+    payload = {"results": _hits(3, 600), "live": {"results": _live(3)}}
+    base = HTTP_MEASURE.whole({"results": _hits(2, 600), "live": {"results": []}})
+    fitted = await _fit(
+        payload,
+        base + 500,
+        LIVE,
+        op="search.query",
+        park=parkers.park,
+        park_live=parkers.park_live,
+    )
+    assert [h["key"] for h in fitted.payload["results"]] == ["k00", "k01"]
+    assert fitted.payload["live"]["results"] == []
+    assert parkers.stored and all(keys == ["k02"] and kept == 2 for keys, kept in parkers.stored)
+    assert parkers.live == [(["l0", "l1", "l2"], 0)], "stored once for the live items kept"
+    cut = fitted.payload["cut"]
+    assert cut["dropped"] == 4 and "clipped" not in cut
+    assert cut["next"] == {"op": "search.query", "arguments": {"page": "page/p@0"}}
+    assert cut["next_live"] == {"op": "live.query", "arguments": _NEXT_LIVE.arguments}
+    assert (fitted.live_dropped, fitted.live_handle) == (3, True)
+    assert ledger_cut(fitted.cut, live=3, live_handle=True) == "reply_budget:4:0:3:true"
+
+
+async def test_a_cut_of_live_items_alone_names_no_stored_page():
+    """A cut that keeps every stored item asks no stored parker and names no `next`."""
+    parkers = _Parkers(_NEXT_LIVE)
+    payload = {"results": _hits(2, 100), "live": {"results": _live(3, 400)}}
+    budget = HTTP_MEASURE.whole(payload) - 300
+    fitted = await _fit(
+        payload, budget, LIVE, op="search.query", park=parkers.park, park_live=parkers.park_live
+    )
+    assert len(fitted.payload["results"]) == 2
+    kept_live = len(fitted.payload["live"]["results"])
+    assert kept_live < 3
+    assert parkers.stored == []
+    assert parkers.live == [([f"l{i}" for i in range(kept_live, 3)], kept_live)]
+    cut = fitted.payload["cut"]
+    assert "next" not in cut and cut["next_live"]["op"] == "live.query"
+    assert cut["dropped"] == 3 - kept_live == fitted.live_dropped
+    assert HTTP_MEASURE.whole(fitted.payload) <= budget
+
+
+async def test_the_live_handle_is_stored_once_for_the_cut_the_fit_settles_on():
+    """A stored page longer than its placeholder steps the cut back, parking the stored
+    items again at each step; the live handle is stored once, for the cut the fit settles
+    on, since every step measured the live placeholder, which is at least as long."""
+    parkers = _Parkers(_NEXT_LIVE)
+    long_page = NextCall(op="search.query", arguments={"page": "p" * 600})
+
+    async def park(dropped: list[Any], kept: int) -> NextCall:
+        parkers.stored.append(([item["key"] for item in dropped], kept))
+        return long_page
+
+    payload = {"results": _hits(10, 100), "live": {"results": _live(3)}}
+    budget = HTTP_MEASURE.whole({"results": _hits(8, 100), "live": {"results": []}}) + 300
+    fitted = await _fit(
+        payload, budget, LIVE, op="search.query", park=park, park_live=parkers.park_live
+    )
+    assert len({kept for _, kept in parkers.stored}) > 1, "the cut stepped back"
+    kept = len(fitted.payload["results"])
+    assert parkers.stored[-1][1] == kept < 8
+    assert parkers.live == [(["l0", "l1", "l2"], 0)]
+    assert fitted.payload["cut"]["next_live"] == {
+        "op": "live.query",
+        "arguments": _NEXT_LIVE.arguments,
+    }
+    assert (fitted.live_dropped, fitted.live_handle) == (3, True)
+    assert HTTP_MEASURE.whole(fitted.payload) <= budget
+
+
+async def test_a_live_store_that_names_no_handle_leaves_the_counts():
+    """A live parker that stores nothing (the store refused or failed) leaves no
+    `next_live`, which the reply's `degraded` names after the notes the answer carried:
+    the cut still counts the live items it left out."""
+    parkers = _Parkers(None)
+    payload = {
+        "results": _hits(1, 100),
+        "live": {"results": _live(3, 400)},
+        "degraded": ["rerank: input_order_kept"],
+    }
+    budget = HTTP_MEASURE.whole(payload) - 300
+    fitted = await _fit(
+        payload, budget, LIVE, op="search.query", park=parkers.park, park_live=parkers.park_live
+    )
+    cut = fitted.payload["cut"]
+    assert "next_live" not in cut and "next" not in cut
+    assert fitted.payload["degraded"] == [
+        "rerank: input_order_kept",
+        f"search.query: {LIVE_HANDLE_UNSTORED}",
+    ]
+    assert cut["dropped"] == fitted.live_dropped > 0
+    assert fitted.live_handle is False
+    assert (
+        ledger_cut(fitted.cut, live=fitted.live_dropped)
+        == f"reply_budget:{fitted.live_dropped}:0:{fitted.live_dropped}:false"
+    )
+
+
+@pytest.mark.parametrize("measure", [HTTP_MEASURE, MCP_MEASURE], ids=["http", "mcp"])
+async def test_the_note_of_an_unstored_live_handle_fits_where_its_placeholder_did(
+    measure: Measure,
+):
+    """The note takes less room than the `next_live` placeholder the cut was measured
+    with, so the reply that names it stays within every budget the cut fits."""
+    payload = {"results": _hits(2, 60), "live": {"results": _live(4, 120)}}
+    parkers = _Parkers(None)
+    kw: dict[str, Any] = {
+        "op": "knowledge.search",
+        "measure": measure,
+        "park": parkers.park,
+        "park_live": parkers.park_live,
+    }
+    with pytest.raises(ReplyBudgetTooSmallError) as refused:
+        await _fit(payload, 1, LIVE, **kw)
+    for budget in range(refused.value.extra["min_reply_chars"], measure.whole(payload)):
+        fitted = await _fit(payload, budget, LIVE, **kw)
+        assert fitted.payload["degraded"] == [f"knowledge.search: {LIVE_HANDLE_UNSTORED}"]
+        assert measure.whole(fitted.payload) <= budget, budget
+
+
+async def test_a_cut_of_live_items_alone_keeps_the_room_of_the_stored_page():
+    """A cut that keeps every stored item names no `next`, so the live items after them
+    take the room the skeleton kept for it."""
+    parkers = _Parkers(_NEXT_LIVE)
+    # The stored page repeats the call's arguments: here about 400 characters.
+    args = {"org": "acme", "query": "q" * 300}
+    payload = {"results": _hits(1, 100), "live": {"results": _live(4, 150)}}
+    kept = {
+        "results": _hits(1, 100),
+        "live": {"results": _live(4, 150)[:2]},
+        "truncated": True,
+        "cut": {
+            "reason": "reply_budget",
+            "dropped": 2,
+            "next_live": {"op": "live.query", "arguments": _NEXT_LIVE.arguments},
+        },
+    }
+    # The skeleton's live placeholder names a longer handle than the real one.
+    budget = HTTP_MEASURE.whole(kept) + 40
+    fitted = await _fit(
+        payload,
+        budget,
+        LIVE,
+        op="search.query",
+        args=args,
+        park=parkers.park,
+        park_live=parkers.park_live,
+    )
+    assert [h["id"] for h in fitted.payload["live"]["results"]] == ["l0", "l1"]
+    assert "next" not in fitted.payload["cut"] and parkers.stored == []
+    assert HTTP_MEASURE.whole(fitted.payload) <= budget
+
+
+async def test_one_stored_item_before_live_items_is_measured_without_the_stored_page():
+    """Keeping the one stored item, clipped or whole, leaves out live items alone and
+    names no `next`: the clip takes the room the stored page would have, and a refusal
+    names the least budget of a reply without it."""
+    parkers = _Parkers(_NEXT_LIVE)
+    # The stored page repeats the call's arguments: here about 400 characters.
+    args = {"org": "acme", "query": "q" * 300}
+    payload = {"results": _hits(1, 5_000), "live": {"results": _live(3)}}
+    served = {
+        "results": [{"key": "k00", "content": "x" * 200 + CLIP_MARKER}],
+        "live": {"results": []},
+        "truncated": True,
+        "cut": {
+            "reason": "reply_budget",
+            "dropped": 3,
+            "clipped": 1,
+            "next_live": {"op": "live.query", "arguments": _NEXT_LIVE.arguments},
+        },
+    }
+    budget = HTTP_MEASURE.whole(served)
+    kw: dict[str, Any] = {"op": "search.query", "args": args, "park_live": parkers.park_live}
+    fitted = await _fit(payload, budget, LIVE, park=parkers.park, **kw)
+    [hit] = fitted.payload["results"]
+    assert hit["content"].endswith(CLIP_MARKER) and len(hit["content"]) > 150 + len(CLIP_MARKER)
+    assert fitted.payload["live"]["results"] == [] and parkers.stored == []
+    assert "next" not in fitted.payload["cut"] and fitted.payload["cut"]["clipped"] == 1
+    assert HTTP_MEASURE.whole(fitted.payload) <= budget
+    with pytest.raises(ReplyBudgetTooSmallError) as refused:
+        await _fit(payload, 200, LIVE, park=parkers.park, **kw)
+    least = refused.value.extra["min_reply_chars"]
+    fitted = await _fit(payload, least, LIVE, park=parkers.park, **kw)
+    # Within the placeholder's slack of the reply it names, not a stored page above it.
+    assert 0 <= least - HTTP_MEASURE.whole(fitted.payload) < 64
+
+
+async def test_every_stored_item_before_live_items_is_measured_without_the_stored_page():
+    """Keeping every stored item leaves out live items alone and names no `next`: short
+    stored items are kept whole within a budget the stored page alone would overrun, and
+    a refusal names the least budget of the reply that keeps them."""
+    parkers = _Parkers(_NEXT_LIVE)
+    # The stored page repeats the call's arguments: here about 400 characters, far more
+    # than the two stored items take.
+    args = {"org": "acme", "query": "q" * 300}
+    payload = {"results": _hits(2, 30), "live": {"results": _live(3, 400)}}
+    kept = {
+        "results": _hits(2, 30),
+        "live": {"results": []},
+        "truncated": True,
+        "cut": {
+            "reason": "reply_budget",
+            "dropped": 3,
+            "next_live": {"op": "live.query", "arguments": _NEXT_LIVE.arguments},
+        },
+    }
+    # The skeleton's live placeholder names a longer handle than the real one.
+    budget = HTTP_MEASURE.whole(kept) + 40
+    stored_page = {"op": "search.query", "arguments": {**args, "page": "0" * 64}}
+    assert HTTP_MEASURE.whole({**kept, "cut": {**kept["cut"], "next": stored_page}}) > budget
+    kw: dict[str, Any] = {"op": "search.query", "args": args, "park_live": parkers.park_live}
+    fitted = await _fit(payload, budget, LIVE, park=parkers.park, **kw)
+    assert fitted.payload["results"] == _hits(2, 30)
+    assert fitted.payload["live"]["results"] == [] and parkers.stored == []
+    assert "next" not in fitted.payload["cut"] and "clipped" not in fitted.payload["cut"]
+    assert HTTP_MEASURE.whole(fitted.payload) <= budget
+    with pytest.raises(ReplyBudgetTooSmallError) as refused:
+        await _fit(payload, 200, LIVE, park=parkers.park, **kw)
+    least = refused.value.extra["min_reply_chars"]
+    assert least - MIN_MARGIN_CHARS <= budget, "the reply that keeps both, with no stored page"
+    fitted = await _fit(payload, least, LIVE, park=parkers.park, **kw)
+    assert fitted.payload["results"] == _hits(2, 30) and "next" not in fitted.payload["cut"]
+
+
+async def test_a_least_reply_without_a_parker_names_no_next_for_live_items_alone():
+    """Fails when the least reply a refusal names counts a `next` the cut never names:
+    without a parker, the cut that keeps the one stored item, clipped, before live items
+    leaves out live items alone and names no resume call, so the least is that reply."""
+    resumed = NextCall(op="search.query", arguments={"cursor": "c" * 400})
+    shape = dataclasses.replace(LIVE, resume=lambda args, result, kept: resumed)
+    payload = {"results": _hits(1, 5_000), "live": {"results": _live(3)}}
+    with pytest.raises(ReplyBudgetTooSmallError) as refused:
+        await _fit(payload, 20, shape, op="search.query")
+    least = {
+        "results": [{"key": "k00", "content": CLIP_MARKER}],
+        "live": {"results": []},
+        "truncated": True,
+        "cut": {"reason": "reply_budget", "dropped": 3, "clipped": 1},
+    }
+    assert refused.value.extra["min_reply_chars"] == HTTP_MEASURE.whole(least) + MIN_MARGIN_CHARS
+    fitted = await _fit(payload, 2_000, shape, op="search.query")
+    assert "next" not in fitted.payload["cut"] and fitted.payload["cut"]["clipped"] == 1
+
+
+async def test_a_connection_that_cannot_page_a_live_handle_stores_none():
+    """A connection whose listing reaches no `live.query` gets no `next_live`, and no
+    handle is stored for it: the cut counts the live items as not held."""
+    parkers = _Parkers(_NEXT_LIVE)
+    payload = {"results": _hits(1, 100), "live": {"results": _live(3, 400)}}
+    budget = HTTP_MEASURE.whole(payload) - 300
+
+    def render(call: NextCall) -> dict[str, Any] | None:
+        return None if call.op == "live.query" else {"op": call.op, "arguments": call.arguments}
+
+    fitted = await _fit(
+        payload, budget, LIVE, park=parkers.park, park_live=parkers.park_live, render=render
+    )
+    assert parkers.live == []
+    assert "next_live" not in fitted.payload["cut"] and "degraded" not in fitted.payload
+    assert fitted.live_dropped > 0 and fitted.live_handle is False
+
+
+async def test_a_stored_park_that_fails_stores_no_live_handle():
+    """The stored items are parked first: a park that fails cuts the reply with neither
+    continuation, which its `degraded` names, and stores no live handle."""
+    parkers = _Parkers(_NEXT_LIVE)
+    payload = {"results": _hits(3, 600), "live": {"results": _live(3)}}
+    base = HTTP_MEASURE.whole({"results": _hits(2, 600), "live": {"results": []}})
+    fitted = await _fit(
+        payload, base + 500, LIVE, op="search.query", park=_refused, park_live=parkers.park_live
+    )
+    cut = fitted.payload["cut"]
+    assert cut["dropped"] > 3 and "next" not in cut and "next_live" not in cut
+    assert fitted.payload["degraded"] == [f"search.query: {CUT_NEXT_DROPPED} (RuntimeError)"]
+    assert parkers.live == []
+    assert (fitted.live_dropped, fitted.live_handle) == (3, False)
+
+
+async def test_a_live_item_is_never_clipped():
+    """A live item has no address in Loom to read the rest at: it is served whole or left
+    out, and a reply that cannot hold the first one whole is refused, where a stored one
+    would be clipped."""
+    big = _live(1, 5_000)
+    with pytest.raises(ReplyBudgetTooSmallError) as refused:
+        await _fit({"results": [], "live": {"results": big}}, 2_000, LIVE)
+    assert refused.value.extra["min_reply_chars"] > 5_000
+    stored = await _fit({"results": _hits(1, 5_000), "live": {"results": []}}, 2_000, LIVE)
+    assert stored.payload["cut"]["clipped"] == 1
+
+
+def test_a_cut_with_no_live_item_left_out_keeps_its_ledger_form():
+    from server.core.read_envelope import Cut
+
+    cut = Cut(reason="reply_budget", dropped=4)
+    assert ledger_cut(cut) == ledger_cut(cut, live=0, live_handle=True) == "reply_budget:4:0"
+
+
+def test_live_paths_come_last_in_every_op_shape():
+    """A cut leaves out live items whole after every stored one, so a parked list never
+    sits behind a live item: each shape's live paths end its paths."""
+    shapes = {op.name: op.reply_shape for op in ALL_OPERATIONS if op.reply_shape is not None}
+    live = {name: shape.live_paths for name, shape in shapes.items() if shape.live_paths}
+    assert live == {
+        "search.query": ("live.results",),
+        "knowledge.search": ("live.results",),
+    }
+    for name, paths in live.items():
+        assert shapes[name].paths[-len(paths) :] == paths, name

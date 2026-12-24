@@ -10,16 +10,20 @@ Only user and assistant turns are searched. Each source's text index is on one e
 and every predicate spells that expression exactly (`TurnTable.text`): any other spelling reads
 every granule. The conversations index is on `lowerUTF8(content)`, the evidence index on the
 stored column `content_lc`.
+
+A read of recorded turns takes its namespace condition from the request's label scope,
+loaded once into `TurnFilter.label` (`with_label`); the projection's rows and the evidence
+hold no label column and are named by the namespaces alone.
 """
 
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from server.core import bm25, pg
+from server.core import bm25, label_scope, pg
 from server.core.ch import caller_shaped
 from server.core.ch_params import chunks
 from server.core.repo_base import _CHClient, _default_client
@@ -105,6 +109,28 @@ class TurnFilter:
     partition_floor: str = ""
     # Only the rows of a named session: '' and '-' name none.
     named_session: bool = False
+    # What the request may read of `namespaces` (`with_label`): a read of recorded turns
+    # takes its namespace condition from it.
+    label: label_scope.LabelScope | None = None
+
+
+async def with_label(f: TurnFilter) -> TurnFilter:
+    """`f` with the request's label scope over its namespaces."""
+    return replace(f, label=await label_scope.scope(f.org, f.namespaces))
+
+
+def _label(f: TurnFilter) -> label_scope.LabelScope:
+    """The label scope a statement over `f`'s recorded turns reads under. One never loaded
+    is refused while a loader is installed, so a read cannot take the plain filter by
+    omission; without one (unit tests, the CLI) it is the plain filter."""
+    targets = tuple(sorted(set(f.namespaces)))
+    if f.label is None:
+        if label_scope.installed():
+            raise RuntimeError("a read of recorded turns whose label scope was never loaded")
+        return label_scope.every_row(*targets)
+    if f.label.targets != targets:
+        raise RuntimeError("a read of recorded turns under another set of namespaces' scope")
+    return f.label
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,30 +152,28 @@ def ms_text(at: datetime) -> str:
     return at.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
 
 
-# The projection's rows of the namespaces a search reads.
-_STATES_SCOPE = "org = {org:String} AND namespace IN {nss:Array(String)}"
-
-
-def _user_is(param: str) -> str:
+def _user_is(param: str, states: str) -> str:
     """The turns of the user `param` across the searched namespaces, under the Postgres
-    authority: the user's own rows and the keys the user claims."""
-    bound = turn_saves.claimed_bound(_STATES_SCOPE, param)
+    authority: the user's own rows and the keys the user claims within `states`, the
+    projection's rows of those namespaces."""
+    bound = turn_saves.claimed_bound(states, param)
     return turn_saves.user_is_sql(param, bound, heads=True)
 
 
-def _scope_and_saved(f: TurnFilter, params: dict[str, Any], *, states: bool) -> list[str]:
-    """The read scope's predicates and the saved-only one; with `states`, the user and
-    the saved state read through the projection."""
+def _scope_and_saved(f: TurnFilter, params: dict[str, Any], *, states: str) -> list[str]:
+    """The read scope's predicates and the saved-only one; with `states` (the projection's
+    rows of the namespaces, '' for none), the user and the saved state read through the
+    projection."""
     terms = []
     if states and f.scope.narrowed:
         params["scope_uid"] = f.scope.user_id
-        terms.append(_user_is("{scope_uid:String}"))
+        terms.append(_user_is("{scope_uid:String}", states))
         terms.extend(session_where(f.scope, params))
     else:
         terms.extend(scope_where(f.scope, params))
     if f.saved_only:
         if states:
-            terms.append(turn_saves.saved_sql(turn_saves.saved_bound(_STATES_SCOPE), heads=True))
+            terms.append(turn_saves.saved_sql(turn_saves.saved_bound(states), heads=True))
         else:
             terms.append("is_saved")
     return terms
@@ -165,10 +189,17 @@ def where(
     """The predicates of a statement over `f` in `table`, their values bound into `params`.
     `count_only` (the partition count) leaves out the phrase's pattern and the partition
     floor, so the count is answered from the text index alone."""
-    params.update(org=f.org, nss=list(f.namespaces))
+    params["org"] = f.org
+    if table is CONVERSATIONS:
+        label = _label(f)
+        names = label_scope.namespaces_sql(label, params)
+        key = label_scope.key_sql(label, params)
+    else:
+        params["nss"] = list(f.namespaces)
+        names, key = "namespace IN {nss:Array(String)}", ""
     terms = [
         "org = {org:String}",
-        "namespace IN {nss:Array(String)}",
+        names,
         "role IN ('user', 'assistant')",
         # Under the Postgres authority a ranking's candidates are then checked by key
         # (`rank_live_conversations`), and the partition count reads no projection.
@@ -206,12 +237,12 @@ def where(
     # Under the Postgres authority a turn's user and saved state are its key's latest
     # version in the projection (`turn_saves`), read by the user's claims or the
     # namespaces' saves.
-    states = table is CONVERSATIONS and pg.enabled()
+    states = f"org = {{org:String}} AND {key}" if table is CONVERSATIONS and pg.enabled() else ""
     for column, value in equalities.items():
         if value is not None:
             params[f"eq_{column}"] = value
             if states and column == "user_id":
-                terms.append(_user_is("{eq_user_id:String}"))
+                terms.append(_user_is("{eq_user_id:String}", states))
             else:
                 terms.append(f"{column} = {{eq_{column}:String}}")
     if f.exclude_thread is not None:
@@ -443,32 +474,38 @@ async def sessions_with_conversations(
 ) -> set[tuple[str, str]]:
     """S4: those of `pairs` (namespace, session id) that have recorded conversation rows,
     live or deleted: an evidence hit of such a session is left out, so a session is found
-    in one source only."""
+    in one source only. A presence check that serves no row, so it names the namespaces
+    alone (`key_sql`): a hidden session's evidence hits are left out too."""
     if not pairs:
         return set()
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "pairs": sorted(set(pairs))}
+    label = await label_scope.scope(org, {ns for ns, _ in pairs})
     rows = await ch.query_all(
-        """
+        f"""
         SELECT DISTINCT namespace, thread_id
         FROM loom.conversations
-        WHERE org = {org:String}
-          AND (namespace, thread_id) IN {pairs:Array(Tuple(String, String))}
+        WHERE org = {{org:String}} AND {label_scope.key_sql(label, params)}
+          AND (namespace, thread_id) IN {{pairs:Array(Tuple(String, String))}}
         """,
-        params={"org": org, "pairs": sorted(set(pairs))},
+        params=params,
     )
     return {(str(r["namespace"]), str(r["thread_id"])) for r in rows}
 
 
-def _conversation_turns(sessions: str, carried: str) -> str:
-    """The numbered recorded turns of the sessions `sessions` selects: the one numbering a
-    search hit's ref (S5) and a window read (S9) share, so both name the same turn. One row
-    per user or assistant turn however many agents logged it, keyed (namespace, thread_id,
-    msg_id, h), `h` the hash of its text, numbered `n` from 1 in the order said. A deleted
-    turn keeps its number, so deleting one does not renumber the rest; `live` says whether
-    a copy of it is live. Only the rows `carried` holds carry their text (`turn_text`, a
-    name that does not shadow the `content` the hash reads) and their live writers
+def _conversation_turns(sessions: str, carried: str, names: str) -> str:
+    """The numbered recorded turns of the sessions `sessions` selects (naming their
+    namespaces alone): the one numbering a search hit's ref (S5) and a window read (S9)
+    share, so both name the same turn. One row per user or assistant turn however many
+    agents logged it, keyed (namespace, thread_id, msg_id, h), `h` the hash of its text,
+    numbered `n` from 1 in the order said. A deleted turn keeps its number, so deleting one
+    does not renumber the rest; `live` says whether a copy of it is live. A copy the
+    request's label condition `names` leaves out reads as deleted: it keeps its number and
+    carries no text or writer. Only the rows `carried` holds carry their text (`turn_text`,
+    a name that does not shadow the `content` the hash reads) and their live writers
     (`writers`) through the numbering."""
     live = turn_liveness.live_sql(f"org = {{org:String}} AND {sessions}", heads=pg.enabled())
+    live = f"{live} AND {names}"
     return f"""
         SELECT namespace, thread_id, msg_id, h, said, first_ts, turn_text, writers, live,
                row_number() OVER (PARTITION BY namespace, thread_id
@@ -476,7 +513,7 @@ def _conversation_turns(sessions: str, carried: str) -> str:
         FROM (
             SELECT namespace, thread_id, msg_id, cityHash64(content) AS h,
                    any(toString(role)) AS said, min(ts) AS first_ts,
-                   anyIf(content, {carried}) AS turn_text,
+                   anyIf(content, {carried} AND {names}) AS turn_text,
                    groupUniqArrayIf(writer, {carried} AND {live}) AS writers,
                    countIf({live}) > 0 AS live
             FROM loom.conversations
@@ -560,9 +597,13 @@ async def conversation_turn_numbers(
         return []
     ch = ch or _default_client()
     pairs = sorted({(ns, sid) for ns, sid, _ in keys})
+    params: dict[str, Any] = {"org": org, "pairs": pairs, "keys": sorted(set(keys))}
+    names, key = await label_scope.terms(params, org=org, targets={ns for ns, _ in pairs})
     on_page = "(namespace, thread_id, msg_id) IN {keys:Array(Tuple(String, String, String))}"
     turns = _conversation_turns(
-        "(namespace, thread_id) IN {pairs:Array(Tuple(String, String))}", on_page
+        f"{key} AND (namespace, thread_id) IN {{pairs:Array(Tuple(String, String))}}",
+        on_page,
+        names,
     )
     return await ch.query_all(
         f"""
@@ -570,7 +611,7 @@ async def conversation_turn_numbers(
         FROM ({turns})
         WHERE {on_page} AND live
         """,
-        params={"org": org, "pairs": pairs, "keys": sorted(set(keys))},
+        params=params,
     )
 
 
@@ -605,36 +646,38 @@ async def session_source(
 ) -> set[tuple[str, str]]:
     """S8: (namespace, source) for each of `namespaces` that holds session `session_id`:
     `conversation` when it has recorded rows, live or deleted (the rule search serves a
-    session by), and `evidence` when it has kept user or assistant turns."""
+    session by), and `evidence` when it has kept user or assistant turns. A presence
+    check that serves no row, so it names the namespaces alone (`key_sql`); the window
+    read applies the whole label condition."""
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "sid": session_id}
+    key = label_scope.key_sql(await label_scope.scope(org, namespaces), params)
     rows = await ch.query_all(
-        """
+        f"""
         SELECT DISTINCT namespace, 'conversation' AS source
         FROM loom.conversations
-        WHERE org = {org:String} AND namespace IN {nss:Array(String)}
-          AND thread_id = {sid:String}
+        WHERE org = {{org:String}} AND {key}
+          AND thread_id = {{sid:String}}
         UNION ALL
         SELECT DISTINCT namespace, 'evidence' AS source
         FROM loom.memory_evidence
-        WHERE org = {org:String} AND namespace IN {nss:Array(String)}
-          AND session_id = {sid:String}
+        WHERE org = {{org:String}} AND {key}
+          AND session_id = {{sid:String}}
           AND source_type = 'message' AND role IN ('user', 'assistant')
         """,
-        params={"org": org, "nss": list(namespaces), "sid": session_id},
+        params=params,
     )
     return {(str(r["namespace"]), str(r["source"])) for r in rows}
 
 
 def _window_params(
     org: str,
-    namespace: str,
     session_id: str,
     numbers: Collection[int],
     writers: Sequence[str] | None,
 ) -> dict[str, Any]:
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
         "sid": session_id,
         "turns": sorted({int(n) for n in numbers}),
     }
@@ -660,7 +703,9 @@ async def conversation_window(
     every turn. Every turn of the session is read once to number it, so each carries its
     text: the turns are picked by number after the numbering, and only those are sent."""
     ch = ch or _default_client()
-    turns = _conversation_turns("namespace = {ns:String} AND thread_id = {sid:String}", "true")
+    params = _window_params(org, session_id, numbers, writers)
+    names, key = await label_scope.terms(params, org=org, targets=[namespace])
+    turns = _conversation_turns(f"{key} AND thread_id = {{sid:String}}", "true", names)
     mine = "" if writers is None else "AND hasAny(writers, {writer_list:Array(String)})"
     return await ch.query_all(
         f"""
@@ -669,7 +714,7 @@ async def conversation_window(
         WHERE n IN {{turns:Array(UInt32)}} AND live {mine}
         ORDER BY n
         """,
-        params=_window_params(org, namespace, session_id, numbers, writers),
+        params=params,
     )
 
 
@@ -696,7 +741,7 @@ async def evidence_window(
         WHERE n IN {{turns:Array(UInt32)}} {mine}
         ORDER BY n
         """,
-        params=_window_params(org, namespace, session_id, numbers, writers),
+        params={**_window_params(org, session_id, numbers, writers), "ns": namespace},
     )
 
 

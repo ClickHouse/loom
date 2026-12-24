@@ -4,13 +4,26 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
-from typing import Literal
+from typing import Final, Literal
 
 import dns.asyncresolver
 import dns.exception
 import dns.resolver
 
 _NAT64 = ipaddress.IPv6Network("64:ff9b::/96")
+# The protocol's request headers, the only ones an outbound request carries over from the
+# request it is built from: never a credential, a cookie or a proxy's header.
+PROTOCOL_HEADERS: Final = frozenset(
+    {
+        "accept",
+        "content-type",
+        "mcp-session-id",
+        "mcp-protocol-version",
+        "last-event-id",
+        "mcp-method",
+        "mcp-name",
+    }
+)
 _Address = ipaddress.IPv4Address | ipaddress.IPv6Address
 
 

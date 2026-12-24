@@ -33,12 +33,12 @@ import { fileURLToPath } from "node:url";
 // than that, and a shorter grace would kill a fire-and-forget post before it
 // left a slow link.
 import { DEFAULT_BOUND_MS, boundMs, rttCachePath } from "./hook-bounds.mjs";
-import { identityParts, INVISIBLE_CLASS } from "./code-shunt.mjs";
+import { hostInLogin, identityParts, INVISIBLE_CLASS } from "./code-shunt.mjs";
 import { withoutTrailingSlashes } from "./end-strip.mjs";
 import { hookClient } from "./hook-client.mjs";
 import { readStdinText } from "./hook-stdin.mjs";
 import { escaped, hostAnswer } from "./host-text.mjs";
-import { claudeEndpoint, claudeEndpointOrNull, EndpointError, parseEndpoint } from "./mcp-endpoint.mjs";
+import { claudeEndpoint, claudeEndpointOrNull, EndpointError, parseEndpoint, parseToolset } from "./mcp-endpoint.mjs";
 import { clientOf, entrypointHeaders, hookNameHeaders, promptHeaders } from "./prompt-context.mjs";
 import { normalizeToolName } from "./shell-command.mjs";
 import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
@@ -125,7 +125,9 @@ export function envNumber(name, fallback, { min = -Infinity, max = Infinity, env
 // code index: the shunt, prompt pointers, the blast radius, the test gate and
 // their outcome reports. `ledger` is the session's own record, the run and
 // its usage counters. The install's mode picks the planes: `both` runs all
-// three, `memory` and `code` run that plane and the ledger.
+// three, `memory` and `code` run that plane and the ledger. The server's
+// listing follows `mode` in every part but `context`: on a toolset with a
+// `context` part the context tools stay in every mode.
 export const MODES = ["both", "memory", "code"];
 export const PLANES = ["memory", "code", "ledger"];
 
@@ -163,7 +165,7 @@ export function promptContextOn(env = process.env) {
 }
 
 /** A setting's word as written: trimmed and in lower case, "" when unset or blank. */
-const settingWord = (v) =>
+export const settingWord = (v) =>
   String(v ?? "")
     .trim()
     .toLowerCase();
@@ -198,15 +200,42 @@ function promptRecallValue(env) {
   return settingWord(env.LOOM_PROMPT_RECALL) || settingWord(env.CLAUDE_PLUGIN_OPTION_PROMPT_RECALL);
 }
 
-/** The prompt recall's mode, `first`, `on` or `off`: `first` when nothing is
- *  set, `on` for any word `envSwitch` reads as on, and `off` for every other
- *  value (`unknownRecallValue` names one that is no word of either kind). */
+/** The prompt recall's mode when nothing is set. */
+export const PROMPT_RECALL_DEFAULT = "first";
+// The modes named by their own word; the others are the words of every switch.
+const RECALL_WORDS = new Set(["first", "topic"]);
+
+/** The prompt recall's mode, `first`, `topic`, `on` or `off`:
+ *  PROMPT_RECALL_DEFAULT when nothing is set, `on` for any word `envSwitch`
+ *  reads as on, and `off` for every other value (`unknownRecallValue` names one
+ *  that is no word of either kind). */
 export function promptRecallMode(env = process.env) {
-  const v = promptRecallValue(env) || "first";
+  const v = promptRecallValue(env) || PROMPT_RECALL_DEFAULT;
   if (!promptContextOn(env)) return "off";
-  if (v === "first") return v;
+  if (RECALL_WORDS.has(v)) return v;
   return ON_WORDS.has(v) ? "on" : "off";
 }
+
+/** The error recall where nobody set it. */
+const ERROR_RECALL_DEFAULT = "off";
+
+/** What a failed shell command does (hooks/loom-error-recall.mjs) and which switch says so,
+ *  `{ mode, source }`. `on`: it is looked up once in memory. LOOM_ERROR_RECALL, else the
+ *  `error_recall` option: `on` for any word `envSwitch` reads as on, `off` for any other.
+ *  With neither set it follows ERROR_RECALL_DEFAULT, and is `off` with the prompt recall
+ *  off; with the prompt's context off it is `off` whatever is set. */
+export function errorRecallSetting(env = process.env) {
+  if (!promptContextOn(env)) return { mode: "off", source: "prompt_context is off" };
+  const variable = settingWord(env.LOOM_ERROR_RECALL);
+  const word = variable || settingWord(env.CLAUDE_PLUGIN_OPTION_ERROR_RECALL);
+  if (word)
+    return { mode: ON_WORDS.has(word) ? "on" : "off", source: variable ? "LOOM_ERROR_RECALL" : "plugin option" };
+  if (promptRecallMode(env) === "off") return { mode: "off", source: "prompt_recall is off" };
+  return { mode: ERROR_RECALL_DEFAULT, source: "default" };
+}
+
+/** The mode of errorRecallSetting. */
+export const errorRecallMode = (env = process.env) => errorRecallSetting(env).mode;
 
 /** Whether the agent is told the namespace's team vocabulary (lib/vocabulary.mjs), `on`
  *  or `off`: LOOM_VOCABULARY, else the `vocabulary` option, else `vocabulary` in
@@ -234,7 +263,7 @@ export function recordSessions(env = process.env, config = loomConfig()) {
  *  pasted into the wrong option is not shown whole. */
 export function unknownRecallValue(env = process.env) {
   const v = promptRecallValue(env);
-  return !v || v === "first" || ON_WORDS.has(v) || OFF_WORDS.has(v) ? "" : v.slice(0, 24);
+  return !v || RECALL_WORDS.has(v) || ON_WORDS.has(v) || OFF_WORDS.has(v) ? "" : v.slice(0, 24);
 }
 
 // --- the test gate -------------------------------------------------------------
@@ -597,6 +626,14 @@ export function normalizeUrl(url) {
   return withoutTrailingSlashes(String(url || "").trim());
 }
 
+/** The listing this install's MCP entry mounts, as its requests name it
+ *  (`x-loom-toolset`): the owned Claude Code endpoint's toolset, else LOOM_TOOLSET
+ *  read as the server reads a toolset; none when unknown. A ledger label, never a grant. */
+export function toolsetHeaders(env = process.env) {
+  const toolset = claudeEntryInUse(env) ? claudeEndpointOrNull(env)?.toolset : parseToolset(env.LOOM_TOOLSET);
+  return toolset ? { "x-loom-toolset": toolset } : {};
+}
+
 /** Whether this process belongs to Claude Code's configured plugin entry. */
 export function claudeEntryInUse(env = process.env) {
   return (
@@ -706,8 +743,11 @@ export function resolveProject(cwd, { top } = {}) {
 /** {id, slug, canonical} for a git remote URL read as a repository reference:
  *  `host/owner/name`, the first three of its `identityParts`, and the id, 10
  *  hex of sha256 over that text. null when the remote has no repository
- *  identity, names no host/owner/name or is longer than a reference may be. */
+ *  identity, names no host/owner/name, is longer than a reference may be, or
+ *  holds a `/` or a square bracket, written or percent-encoded, in the text
+ *  before its host (`hostInLogin`): git reads its host by them. */
 export function repoIdentity(remoteUrl) {
+  if (hostInLogin(remoteUrl)) return null;
   const parts = identityParts(remoteUrl);
   if (parts.length < 3) return null;
   const canonical = parts.slice(0, 3).join("/");
@@ -884,7 +924,9 @@ export function resolveRemote(cwd, opts = {}) {
  *  remote over `origin`, so a fork and an upstream checkout tag their
  *  memories with one `repo:<id>`; else the first remote, so a checkout that
  *  names its remotes otherwise has an identity whether or not an index match
- *  is cached. `timeoutMs` bounds each git read (`git`'s default when
+ *  is cached. A remote whose text before its host holds a `/` or a square
+ *  bracket names no repository (`repoIdentity`), and no other remote is read
+ *  in its place. `timeoutMs` bounds each git read (`git`'s default when
  *  unset). */
 export function checkoutRemote(cwd, { tmp = tmpdir(), top, timeoutMs } = {}) {
   const dir = dirOf(cwd);
@@ -1317,6 +1359,7 @@ export async function requestJson(
         ...(body === undefined ? {} : { "content-type": "application/json" }),
         ...(token ? { authorization: `Bearer ${token}` } : {}),
         ...hookCall().headers,
+        ...toolsetHeaders(),
         ...hookNameHeaders(_hookScript.getStore()),
         ...line,
         ...headers,
@@ -1405,9 +1448,12 @@ export async function postBoundedResult(opName, body, { token, serverUrl, timeou
 const PRIVATE_KEY_RE = /-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g;
 const TOKEN_SHAPES_RE =
   /\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}|(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{20,}|github_pat_\w{20,}|(?:xox[abeoprs]-|xapp-|xoxe\.xox[bp]-)[A-Za-z0-9-]{10,}|sk-(?:ant|proj)-[\w-]{20,}|glpat-[\w-]{20,})\b/g;
+const SECRET_NAME = String.raw`(?:password|passwd|secret|secret[_-]?key|token|api[_-]?key|access[_-]?key|private[_-]?key)\b`;
 // `password=…`, `"api_key": "…"`, `AWS_SECRET_ACCESS_KEY=…`: the name stays, the value goes.
-const SECRET_ASSIGNMENT_RE =
-  /\b([\w.-]{0,64}?(?:password|passwd|secret|secret[_-]?key|token|api[_-]?key|access[_-]?key|private[_-]?key)\b["']?\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s"'\\,;}]+)/gi;
+const SECRET_ASSIGNMENT_RE = new RegExp(
+  String.raw`\b([\w.-]{0,64}?${SECRET_NAME}["']?\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s"'\\,;}]+)`,
+  "gi",
+);
 // A database client's password on its command line (`mysql -p…`, `mongosh -p …`,
 // `redis-cli -a …`) or in its environment (`PGPASSWORD=…`): the flag or name and a quote
 // stay, the value goes, to its end.
@@ -1479,7 +1525,7 @@ const BEARER_RE = /\b(Bearer)\s+[^\s"'\\]+/gi;
 const BASIC_AUTH_RE = /(\bAuthorization["']?\s*[:=]\s*["']?Basic)\s+[^\s"'\\]+/gi;
 // `https://user:pass@host` or `redis://:pass@host`, its slashes escaped or not
 // (`https:\/\/` in JSON text): the scheme and host stay, the credentials go.
-const URL_CREDENTIALS_RE = /\b([a-z][a-z0-9+.-]{0,31}:(?:\\?\/){2})[^\s/@"':]{0,256}:[^\s/@"']{0,256}@/gi;
+const URL_CREDENTIALS_RE = /\b([a-z][a-z0-9+.-]{0,31}:(?:\\?\/){2})[^\s/@"':]{0,256}:([^\s/@"']{0,256})@/gi;
 
 /** `replacement` in the quotes `value` had, so redacted JSON still parses. */
 function quoted(value, replacement) {
@@ -1508,6 +1554,82 @@ export function redactSecrets(text, token = foundToken().token) {
     .replace(BEARER_RE, "$1 [redacted]")
     .replace(BASIC_AUTH_RE, "$1 [redacted]")
     .replace(URL_CREDENTIALS_RE, "$1[redacted]@");
+}
+
+// The patterns whose match is a secret whatever it holds, and those that match a value
+// which can be a placeholder: their second group, or what follows the first.
+const WHOLE_SECRET_RES = [PRIVATE_KEY_RE, TOKEN_SHAPES_RE, WEBHOOK_URL_RE];
+const SECRET_VALUE_RES = [
+  PASSWORD_ARGUMENT_RE,
+  SIGNED_LINK_RE,
+  CAPABILITY_URL_RE,
+  BEARER_RE,
+  BASIC_AUTH_RE,
+  URL_CREDENTIALS_RE,
+];
+// A literal a source file gives a secret's name, past what the language writes between
+// them: a type (`token: str = "…"`), `:=`, `=>`, `==`, the end of a key (`["token"] =`), and
+// the prefix of the literal (`b"…"`, `u8"…"`, `r#"…"#`, `@"…"`). An `f` is not one: such a
+// literal mostly holds an expression. Of a literal in three quotes the first line with text
+// counts, and none does below a line that ends in a colon: that is a docstring (`class Token:`).
+// The literal is only looked at, so an assignment in the text it holds is found as well.
+const SECRET_LITERAL_RE = new RegExp(
+  String.raw`(${SECRET_NAME}["'\]]{0,2}[^\n"'\`;,(){}]{0,64}?[=:>]\s*(?:u8|[bru]{1,2}|[L@])?#?)` +
+    String.raw`(?=((?<!:[^\S\n]*\n\s*r?)(?:"""\s*[^"\n]*|'''\s*[^'\n]*)|"[^"\n]*"|'[^'\n]*'|\`[^\`\n]*\`))`,
+  "gi",
+);
+// A bare value that is no call, member or index: `token=ab12cd34`, not `token = read(2)`.
+const BARE_LITERAL_RE = /^[\w+/=-]+(?![\w+/=(.[-])/;
+const PLACEHOLDER_RE = /\$\{|\{\{|<|%s|%\(|example|changeme|placeholder|your-/i;
+const isRealSecret = (value) =>
+  value.length >= 8 && /[a-z]/i.test(value) && /\d/.test(value) && !PLACEHOLDER_RE.test(value);
+
+// The files that take a bare word as it is: a shell script, and a Go template, whose text is
+// mostly the YAML or the settings it renders.
+const BARE_WORDS_RE = /\.(?:sh|sh\.in|bash|bats|command|dash|ksh|mksh|tmux|tool|zsh|tpl|tmpl|gotmpl)$/i;
+/** A notebook with its code as the kernel reads it: in the file each line is a JSON string,
+ *  so a quote in it is escaped. */
+const notebookText = (json) => json.replace(/\\(?:n(?:",\s*")?|(["\\]))/g, (_, char) => char ?? "\n");
+
+// A Lua long string where SECRET_LITERAL_RE looks for a literal: whole when it holds no
+// bracket, else its opener alone, so a long string inside it is found as well. A `[[`
+// elsewhere, in a quoted string or a comment, opens none, and a `]]` can close two indexes:
+// a quote in `token[ids[1]] = "…"` would part the name from its literal.
+const LUA_LITERAL_RE = /([=:>]\s*)\[(=*)\[(?:([^[\]]*)\]\2\])?/g;
+const luaText = (text) =>
+  text.replace(LUA_LITERAL_RE, (_, before, level, body) => `${before}"""${body === undefined ? "" : `${body}"`}`);
+
+/** `text` of the file at `path` with its literals in the quotes SECRET_LITERAL_RE reads, where
+ *  the format writes others: a notebook, Lua's `[[…]]`, a jsonnet text block. */
+function plainQuotes(text, path) {
+  if (/\.ipynb$/i.test(path)) return notebookText(text);
+  if (/\.lua$/i.test(path)) return luaText(text);
+  return /\.(?:jsonnet|libsonnet)$/i.test(path) ? text.replace(/([=:>]\s*)\|\|\|-?/g, '$1"""') : text;
+}
+
+/** Whether source `text`, the file at `path`, holds a secret: the shapes redactSecrets
+ *  takes out, less what only looks like one in source. That removes a value it is unsure
+ *  of (`token = read()`, `password: str`) and costs a word; here the whole file would be
+ *  kept back for it. So a secret's name needs a literal of 8 or more characters, a letter
+ *  and a digit among them, that is no placeholder. Best effort, as redactSecrets is.
+ *  sdk/testdata/secret_vectors.json holds the cases. */
+export function holdsSecret(text, { path = "", token = foundToken().token } = {}) {
+  const s = plainQuotes(String(text ?? ""), path);
+  if (token && token.length >= 8 && s.includes(token)) return true;
+  if (WHOLE_SECRET_RES.some((re) => s.search(re) >= 0) || redactJwts(s) !== s) return true;
+  const values = (re) => [...s.matchAll(re)].map((m) => (m[2] ?? m[0].slice(m[1].length)).trim());
+  if (SECRET_VALUE_RES.flatMap(values).some(isRealSecret)) return true;
+  // A shell expands what starts with these.
+  const expanded = BARE_WORDS_RE.test(path) ? /^"?[$(`]/ : null;
+  const literals = values(SECRET_LITERAL_RE)
+    .filter((v) => !expanded?.test(v))
+    .map((v) => v.replace(/^["'`]+|["'`]$/g, "").trim());
+  // In other source a bare word after a colon is a type or a name: `privateKey: Uint8Array`.
+  const typed = path && !expanded ? /:\s*$/ : null;
+  const bare = [...s.matchAll(SECRET_ASSIGNMENT_RE)]
+    .filter(([, name, value]) => !/^["']/.test(value) && !typed?.test(name))
+    .map(([, , v]) => (expanded ? (expanded.test(v) ? "" : v) : (BARE_LITERAL_RE.exec(v)?.[0] ?? "")));
+  return [...literals, ...bare].some(isRealSecret);
 }
 
 // Room past a cut for the longest bounded pattern (a JWT is under 10 KB), so

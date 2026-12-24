@@ -34,6 +34,10 @@ During a rolling upgrade, wait until every replica runs a build that clears
 `knowledge_catalog_index` before changing or resetting the embedder in **Models & keys**.
 A different replica can take each step. A replica that omits the catalogue can
 refuse the snapshot or publish while leaving vectors from the previous endpoint.
+Wait the same way across an upgrade that adds a table to the rebuild, as the one that
+adds the coded copy of document vectors (`chunk_ivf`) does: a replica refuses a rebuild
+whose table list is not its own, so a change one build started stops at the first step
+the other build takes.
 Let a pending change finish before rolling back any replica.
 
 The runtime closes its local model-work admission gate when it observes an
@@ -129,9 +133,16 @@ refresh.
 The first coordinator checkpoint freezes endpoint/model identity and valid
 configured prefix widths. Restarting does not adopt changed prefix settings.
 Rebuild clients use raw provider requests with explicit credentials, bypassing
-both process and shared serving caches. Sibling requests finish cancellation
-before a failed batch releases ownership. Activation clears process-cache vectors
-and the old probed width before rebuilding serving calibration.
+both process and shared serving caches. Each table keeps its purpose: `code_answers`
+and `query_nodes` are re-embedded as queries, every other table as documents, and each
+text is cut to the target's limit as its write path cuts it (a code row on the `code`
+path, a document chunk on `span`), so a text sized for the old embedder does not fail
+the batch; a search's stored query (`query_nodes`) is cut as a search cuts its query,
+to a local pin's query lane where the pin sets one. A node stores only the query as
+typed, not the dates, HyDE passage or respelling its search may have embedded with it,
+so the rebuild gives such a node the vector of the bare query. Sibling requests finish
+cancellation before a failed batch releases ownership. Activation clears process-cache
+vectors and the old probed width before rebuilding serving calibration.
 
 ### Where a stopped participant can be retired
 
@@ -229,6 +240,18 @@ drained writers:
   it is empty, without calling an embedding provider. This also invalidates old
   endpoint-specific entries when the model label is unchanged. The served cache
   remains untouched until its replacement is published.
+- The coded copy of document vectors (`chunk_ivf`) has the `derive_copy` action: its
+  rows are copies of `chunks` vectors, so it is staged as the cache is. Its snapshot is
+  created empty from the live table's columns (`EMPTY AS`), and its target from the
+  snapshot (`AS`), so both stay empty; the cache's snapshot is created empty the same
+  way. The table publication swaps in is prepared from the live table's definition with
+  the codec declared for the new width (`provider_prepared_ddl`), filled from the empty
+  target. The copy then holds only the rows of chunks written after publication, until
+  the `ivf` build of a namespace, or the copy back-fill, fills that namespace's copy
+  from the new vectors
+  ([clusters of the coded copy](clickhouse.md#clusters-of-the-coded-copy)). Publication
+  clears the copies' `copy/documents` rows and waits `SEARCH_HOLD_SECONDS` before the
+  swap, so no search whose cached state still says a copy is complete reads it empty.
 - Tracker pages hydrate title/body text through the namespace's existing source
   gate and normal indexing recipe. Matching includes tenant, kind, item number,
   repository source ID and stored text digest. Tombstones need no source read.

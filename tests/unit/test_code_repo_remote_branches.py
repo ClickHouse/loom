@@ -276,8 +276,8 @@ async def test_add_without_branch_uses_remote_default(monkeypatch) -> None:
             remote=kw["git_remote"],
             provider=kw["provider"],
             branch=kw["branch"],
-            join_policy=kw["join_policy"],
-            classification=kw["classification"],
+            join_policy=kw["entry"]["join_policy"],
+            classification=kw["entry"]["classification"],
         )
 
     monkeypatch.setattr(admin, "_register", _register)
@@ -329,6 +329,63 @@ async def test_remote_branches_refusals(monkeypatch) -> None:
     assert op.required_role == Role.VIEWER and op.skip_namespace_authz and op.idempotent
 
 
+@pytest.mark.asyncio
+async def test_remote_branches_hands_on_the_refusal_of_a_job_that_does_not_start(
+    monkeypatch,
+) -> None:
+    """Fails when `code.repo.remote_branches` answers a validation error, or another
+    code or status than `EGRESS_REFUSED` and 503, where the job of the remote is refused
+    with the fixed sentence: the handler hands the refusal on as the job raised it."""
+    from server.code.domain.index.state import UNREAD_REMOTE_REFUSAL
+    from server.core.errors import EgressRefused
+
+    async def _refused(repo: str, token: str, **kw):
+        raise EgressRefused(UNREAD_REMOTE_REFUSAL)
+
+    monkeypatch.setattr(reg, "remote_branches", _refused)
+    with pytest.raises(EgressRefused) as ei:
+        await admin.handle_code_repo_remote_branches(
+            CodeRepoRemoteBranchesInput(org=ORG, repo="acme/api")
+        )
+    assert not isinstance(ei.value, ValidationError | ValueError)
+    assert str(ei.value) == UNREAD_REMOTE_REFUSAL
+    assert (ei.value.to_detail()["code"], ei.value.status_code) == ("EGRESS_REFUSED", 503)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "chosen", [{}, {"branch": "main"}], ids=["the branch listing", "the branch probe"]
+)
+async def test_add_hands_on_the_refusal_of_a_job_and_registers_nothing(
+    monkeypatch, chosen: dict[str, str]
+) -> None:
+    """Fails when `code.repo.add` answers a validation error, or another code or status
+    than `EGRESS_REFUSED` and 503, where the job of its branch listing or of its branch
+    probe is refused with the fixed sentence, or when it registers an entry for that
+    remote."""
+    from server.code.domain.index.state import UNREAD_REMOTE_REFUSAL
+    from server.core.errors import EgressRefused
+
+    registered: list[dict[str, Any]] = []
+
+    async def _refused(*a: Any, **kw: Any):
+        raise EgressRefused(UNREAD_REMOTE_REFUSAL)
+
+    async def _register(**kw: Any):
+        registered.append(kw)
+
+    monkeypatch.setattr(admin, "_namespace_taken", AsyncMock(return_value=False))
+    monkeypatch.setattr(reg, "active_count", AsyncMock(return_value=0))
+    monkeypatch.setattr(reg, "remote_branches", _refused)
+    monkeypatch.setattr(reg, "remote_has_branch", _refused)
+    monkeypatch.setattr(admin, "_register", _register)
+    with pytest.raises(EgressRefused) as ei:
+        await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo="acme/api", **chosen))
+    assert not isinstance(ei.value, ValidationError | ValueError)
+    assert (ei.value.to_detail()["code"], ei.value.status_code) == ("EGRESS_REFUSED", 503)
+    assert str(ei.value) == UNREAD_REMOTE_REFUSAL and registered == []
+
+
 # ---------------------------------------------------------------- add with branches
 
 
@@ -363,8 +420,8 @@ async def test_add_registers_every_chosen_branch_and_skips_per_branch(monkeypatc
             namespace=kw["namespace"],
             repo=kw["repo"],
             branch=kw["branch"],
-            join_policy=kw["join_policy"],
-            classification=kw["classification"],
+            join_policy=kw["entry"]["join_policy"],
+            classification=kw["entry"]["classification"],
             index_stage="queued",
             remote_head=kw["remote_head"],
         )
@@ -414,7 +471,8 @@ async def test_add_registers_every_chosen_branch_and_skips_per_branch(monkeypatc
     )
     assert [r["branch"] for r in registered] == ["master", "26.8", "26.7"]
     # every extra index inherits rule, token and paths from the add
-    assert all(r["github_token"] == "ghp_t" and r["join_policy"] == "open" for r in registered)
+    entries = [r["entry"] for r in registered]
+    assert all(e["github_token"] == "ghp_t" and e["join_policy"] == "open" for e in entries)
     # the quota applies per branch: at 9 of 10 only the primary fits; every extra is refused
     count["n"] = 9
     out2 = await admin.handle_code_repo_add(

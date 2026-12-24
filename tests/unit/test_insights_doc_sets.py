@@ -37,6 +37,7 @@ from server.knowledge.app.coverage_sources import SourcesUnread
 from server.knowledge.app.source_filter import SourceSelection
 from server.knowledge.domain.docset import DocSetRow
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource, home
+from server.knowledge.store import source_rules as rules_store
 from server.observability import problems
 from server.observability.event_args import project_args, project_result, text_digest
 from server.settings import settings
@@ -300,10 +301,14 @@ def test_a_call_reads_its_sources_once_and_a_set_refusal_names_the_set(
         reads.append(namespaces)
         return {"ns": "mirror-1"}
 
+    async def no_key_kinds(org: str) -> list[Any]:
+        return []
+
     monkeypatch.setattr(
         resolver.source_filter.store, "selectable_sources_in", selectable_sources_in
     )
     monkeypatch.setattr(resolver.source_filter.mirrors, "live_mirrors", live_mirrors)
+    monkeypatch.setattr(rules_store, "declared_key_kinds", no_key_kinds)
     specs = {
         "a": DocSetSpec(sources=["wiki"]),
         "b": DocSetSpec(kinds=["wiki"]),
@@ -333,6 +338,52 @@ def test_a_call_reads_its_sources_once_and_a_set_refusal_names_the_set(
     with pytest.raises(LimitExceededError) as many:
         asyncio.run(resolver.check("acme", "ns", {"z": DocSetSpec(kinds=["a", "b"])}))
     assert (many.value.extra["field"], many.value.extra["name"]) == ("kinds", "z")
+
+
+def test_a_set_keeps_the_chunks_that_hold_its_query_under_a_key_kind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`wiki`'s profile declares the key kind `error_code`. Fails when a set that sends it
+    reads it as a kind no source has, keeps a source that does not declare it, or does
+    not keep its reads to the chunks holding its query's terms under it, as
+    `knowledge.search` does; when the declared kinds are read again for each set; or when
+    a set that sends it with no query is not refused with its name."""
+    wiki = KnowledgeSource(org="acme", namespace="ns", name="wiki", kind="gdrive", source_id="w")
+    docs = dataclasses.replace(wiki, name="docs", source_id="d")
+    read: list[str] = []
+
+    async def selectable_sources_in(org: str, namespaces: list[str]) -> list[KnowledgeSource]:
+        return [wiki, docs]
+
+    async def declared(org: str) -> list[Any]:
+        read.append(org)
+        return [("ns", "wiki", "w", ["error_code"])]
+
+    monkeypatch.setattr(
+        resolver.source_filter.store, "selectable_sources_in", selectable_sources_in
+    )
+    monkeypatch.setattr(rules_store, "declared_key_kinds", declared)
+    specs = {
+        "a": DocSetSpec(query="error 62", kinds=["error_code"]),
+        "b": DocSetSpec(query="62", kinds=["gdrive", "error_code"]),
+        "c": DocSetSpec(query="62", kinds=["gdrive"]),
+    }
+    a, b, c = asyncio.run(resolver.check("acme", "ns", specs)).values()
+    assert a.chosen is not None and b.chosen is not None and c.chosen is not None
+    assert ([s.name for s in a.chosen.sources], a.chosen.key_kinds) == (["wiki"], ("error_code",))
+    assert a.kind_keys == ("error_code:62", "error_code:error")
+    assert resolver._query("ns", a, top_k=10).kind_keys == a.kind_keys
+    assert ([s.name for s in b.chosen.sources], b.kind_keys) == (["wiki"], ("error_code:62",))
+    assert ([s.name for s in c.chosen.sources], c.kind_keys) == (["wiki", "docs"], ())
+    assert read == ["acme"]
+    with pytest.raises(ValidationError) as caught:
+        asyncio.run(resolver.check("acme", "ns", {"z": DocSetSpec(kinds=["error_code"])}))
+    extra = caught.value.extra
+    assert (extra["reason"], extra["field"], extra["name"]) == (
+        "key_kind_needs_query",
+        "kinds",
+        "z",
+    )
 
 
 # --- the two forms --------------------------------------------------------------------
@@ -1190,5 +1241,5 @@ def test_the_ledger_keeps_each_sets_counts_and_flags() -> None:
 
 def test_the_ledger_records_no_set_field_of_the_request() -> None:
     body = _query("SELECT count() FROM docs_a", {"a": {"contains": "secret words"}})
-    args = project_args(body.model_dump())
+    args = project_args(body.model_dump(), None)
     assert "doc_sets" not in args and "secret words" not in json.dumps(args)

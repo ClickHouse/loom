@@ -11,6 +11,7 @@ import contextlib
 import dataclasses
 import functools
 import json
+import logging
 import re
 import time
 from collections import Counter
@@ -168,6 +169,8 @@ class _World:
         # Whether every replica keeps a rolling window, and each read of it.
         self.rolling_fleet = True
         self.fleet_reads: list[int] = []
+        # The `limit` of each read of a tracker source's addresses by container.
+        self.address_reads: list[int] = []
 
     # store
     async def all_active_sources(self) -> list[KnowledgeSource]:
@@ -220,6 +223,7 @@ class _World:
                 "access_json": d.get("access_json", ""),
                 "searchable": "1" if d.get("chunks", True) else "",
                 "derived_at": d["metadata"].get("derived_at", ""),
+                "source_container": d["metadata"].get("source_container", ""),
             }
             for uri, d in sorted(self.docs.items())
             if d["actor"] == SYNC_WORKER_ACTOR
@@ -243,6 +247,22 @@ class _World:
 
     async def count_documents(self, org: str, ns: str, tag: str) -> int:
         return len(await self.source_documents(org, ns, tag))
+
+    async def container_counts(self, org: str, ns: str, tag: str) -> dict[str, int]:
+        copies = await self.source_documents(org, ns, tag)
+        return dict(Counter(d["source_container"] for d in copies))
+
+    async def addresses_in(
+        self, org: str, ns: str, tag: str, containers: Any, *, after: str = "", limit: int
+    ) -> list[str]:
+        self.address_reads.append(limit)
+        copies = await self.source_documents(org, ns, tag)
+        found = sorted(
+            d["source_uri"]
+            for d in copies
+            if d["source_container"] in containers and d["source_uri"] > after
+        )
+        return found[:limit]
 
     # the folder store
     def answer(self, request: httpx.Request) -> httpx.Response:
@@ -306,6 +326,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         "revisions_at",
         "source_documents",
         "count_documents",
+        "container_counts",
+        "addresses_in",
     ):
         monkeypatch.setattr(source_sync.store, name, getattr(w, name))
     monkeypatch.setattr(source_ops, "store", source_sync.store)
@@ -461,9 +483,11 @@ def _mock_mining(monkeypatch: pytest.MonkeyPatch, w: _World) -> None:
         read_deadline: float,
         may_write: Any,
         writes: Any,
+        notice_checked: bool,
     ) -> Any:
         assert (org, ns, dry_run) == (ORG, NS, False) and read_deadline > 0
-        assert may_write()
+        # The leg left out the Slack documents a channel's notice holds back.
+        assert may_write() and notice_checked
         w.mined.append((uri, pipeline_actor_var.get(), customer.attribution()))
         cost_accumulator.report_llm("m", 10, 5)
         answer = w.mine_answer
@@ -3092,6 +3116,31 @@ def test_a_deferred_source_shows_why_it_waits(
 
 
 @pytest.mark.usefixtures("mined")
+@pytest.mark.parametrize("provider", ["none", "openai"])
+def test_mining_with_no_model_warns_only_on_a_fault(
+    world: _World,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    provider: str,
+) -> None:
+    # Under LOOM_LLM_PROVIDER=none the queue never empties by the operator's choice: the
+    # line is info, not a warning on every pass. A keyed provider with no key warns.
+    from server.memory.app import decision_extract
+
+    monkeypatch.setattr(source_sync.settings, "llm_provider", provider)
+    monkeypatch.setattr(source_sync.settings, "llm_model", "")
+    # What `no_model_error` answers for each (the world fixture stubs it to "").
+    why = "LOOM_LLM_PROVIDER=none" if provider == "none" else "no key"
+    monkeypatch.setattr(decision_extract, "no_model_error", lambda: why)
+    world.files = [_file("doc1", DOCS, REV1)]
+    with caplog.at_level(logging.INFO, logger="loom.knowledge.source_sync"):
+        asyncio.run(source_sync.run_sync())
+    assert _detail(world)["extract_error"] == "no_model"
+    [line] = [r for r in caplog.records if "no decisions mined" in r.getMessage()]
+    assert line.levelno == (logging.INFO if provider == "none" else logging.WARNING)
+
+
+@pytest.mark.usefixtures("mined")
 def test_the_pass_bound_inside_a_turn_is_why_the_rest_wait(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -5039,6 +5088,9 @@ def test_a_slack_document_is_mined_once_its_last_message_is_six_hours_old() -> N
     ripe = source_sync._ripe_of(slack_src, now)
     assert [d["source_uri"] for d in source_sync._unmined([young, old], {}, ripe=ripe)] == ["u2"]
     assert len(source_sync._unmined([young, old], {})) == 2
+    # A document its channel's notice holds back is not mined, however quiet.
+    held = source_sync._ripe_of(slack_src, now, {"u2"})
+    assert source_sync._unmined([young, old], {}, ripe=held) == []
     gdrive = KnowledgeSource(ORG, NS, "docs", "gdrive", "id-docs")
     assert source_sync._ripe_of(gdrive, now) is None
 
@@ -5137,7 +5189,7 @@ def test_a_slack_source_s_documents_are_mined_once_quiet_and_another_kind_s_at_o
     now = datetime.now(UTC)
 
     def _thread(ts: str, last: datetime) -> str:
-        uri = f"slack://T1/C1/{ts}"
+        uri = f"slack://T0ACME01/C1/{ts}"
         world.docs[uri] = {
             "actor": SYNC_WORKER_ACTOR,
             "tags": [source_tag("chat")],
@@ -5151,6 +5203,10 @@ def test_a_slack_source_s_documents_are_mined_once_quiet_and_another_kind_s_at_o
 
     settled = _thread("1765700000.000100", now - timedelta(hours=7))
     going = _thread("1765710000.000100", now - timedelta(hours=1))
+    # Its channel's members were told that a model reads it.
+    entry = {"read_from": "2026-12-01T00:00:00+00:00", "status": "ok", "mining_notice": "named"}
+    detail = {"slack_channels": {"C1": entry}}
+    world.states["chat"] = {"state_value": "", "detail": json.dumps(detail)}
     asyncio.run(source_sync.run_sync())
     mined = [uri for uri, _, _ in world.mined]
     assert settled in mined and DOC1 in mined and going not in mined
@@ -6030,7 +6086,7 @@ def test_a_turn_that_raises_still_purges_and_records_its_own_error(
     async def _holds_fail(*_: Any) -> None:
         raise ValueError("holds")
 
-    monkeypatch.setattr(source_sync, "_turn_holds", _holds_fail)
+    monkeypatch.setattr(source_sync, "turn_holds", _holds_fail)
     r.at(52)  # derived again at day 26: due again
     asyncio.run(source_sync.run_sync(full=True))
     assert r.revisions == {DOC1: 3} and len(r.purges) == 1

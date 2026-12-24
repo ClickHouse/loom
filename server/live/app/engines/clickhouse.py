@@ -26,10 +26,9 @@ import logging
 import math
 import re
 import time
-from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from decimal import Decimal
 from typing import Any, Final, Literal, NoReturn
 
@@ -37,12 +36,12 @@ from clickhouse_connect.driver.exceptions import ProgrammingError
 
 from server.clients import upstream_draw
 from server.core import upstream_budget
-from server.core.background import TaskSet, create_deferred_task, retrieve_task
+from server.core.background import create_deferred_task, retrieve_task
 from server.core.ch_errors import error_code, error_name, is_transient_network_error
 from server.core.datetimes import utc_now
 from server.core.secrets_at_rest import unseal
-from server.core.single_flight import SingleFlight
 from server.live.app import broker, registrations
+from server.live.app.pinned_clients import Key, PinnedClients
 from server.live.app.registrations import Pinned
 from server.live.domain import checks, digests, guard, jsonrows, outcomes, schema_text, sqltext
 from server.live.domain.guard import GuardPass, GuardRefusal
@@ -56,13 +55,13 @@ from server.live.domain.model import (
     LegContext,
     LegFailure,
     LegStats,
-    Limits,
     Operation,
     SourceRow,
+    estimate_ceiling,
 )
 from server.live.domain.spec import statement_of, window_of
 from server.live.store import remote_clickhouse
-from server.live.store.remote_clickhouse import CREDENTIAL_PURPOSE
+from server.live.store.sources import CREDENTIAL_PURPOSE
 from server.observability import metrics
 from server.settings import settings
 
@@ -179,57 +178,25 @@ def statement_headers(ctx: LegContext) -> dict[str, str]:
 # ---- clients
 
 
-@dataclass(slots=True)
-class _Held:
-    client: Any
-    loop: asyncio.AbstractEventLoop
-    # The blocks reading through the client now; a retired client closes after the last.
-    users: int = 0
-    retired: bool = False
-    # Built for a caller of an older generation than one held: kept by no one but its
-    # users, and retired after the last.
-    stale: bool = False
-
-
-_Key = tuple[str, str, int, str, str]
-
-
-class _Clients:
+class _Clients(PinnedClients[Any]):
     """One long-lived client per (org, source id, generation, host, pinned address), so
     no client is built per principal or per call: the quota key rides each statement.
-    At most `CLIENTS_MAX`, the least recently used evicted. A client of the same source
-    with an older generation, or of the same host at another address, is retired when a
-    newer one is built, and one built for an older generation than one held serves only
-    the callers that asked for it. A retired or evicted client closes once no block reads
-    through it. Building is shared per key, and a failed build is not kept."""
+    At most `CLIENTS_MAX`, the least recently used evicted (`PinnedClients`)."""
+
+    close_task = "live.clickhouse.close"
 
     def __init__(self, max_clients: int = CLIENTS_MAX) -> None:
-        self._held: OrderedDict[_Key, _Held] = OrderedDict()
-        self._building: SingleFlight[_Key, _Held] = SingleFlight()
-        self._closing = TaskSet()
-        self._max = max_clients
+        super().__init__(max_clients)
 
-    async def get(self, row: SourceRow, pinned: Pinned) -> _Held:
-        """The key's client with one more user, counted in the step that finds it live:
-        one retired while its build was awaited is built again, so `release` never
-        meets a client that closed under its user."""
-        key = (row.org, row.source_id, row.generation, pinned.host, pinned.address)
-        while True:
-            held = self._held.get(key)
-            if held is not None and held.loop is asyncio.get_running_loop():
-                self._held.move_to_end(key)
-            else:
-                build = functools.partial(self._build, key, row, pinned)
-                held = await self._building.run(key, build)
-            if not held.retired:
-                held.users += 1
-                return held
+    def key(self, row: SourceRow, pinned: Pinned) -> Key:
+        # Another address the host resolves to builds another client.
+        return (*super().key(row, pinned), pinned.address)
 
-    async def _build(self, key: _Key, row: SourceRow, pinned: Pinned) -> _Held:
+    async def open(self, row: SourceRow, pinned: Pinned) -> Any:
         password = unseal(CREDENTIAL_PURPOSE, row.credential_enc)
         if not password:
             raise LegFailure("unavailable", "registration_refused", breaker=False)
-        client = await remote_clickhouse.client(
+        return await remote_clickhouse.client(
             {
                 "host": pinned.host,
                 "port": row.port,
@@ -241,46 +208,12 @@ class _Clients:
             address=pinned.address,
             read_timeout_s=row.limits.max_execution_s + _READ_SLACK_S,
         )
-        held = _Held(client, asyncio.get_running_loop())
-        org, source_id, generation, host, _ = key
-        if any(k[:2] == (org, source_id) and k[2] > generation for k in self._held):
-            held.stale = True
-            return held
-        replaced = [
-            k
-            for k in self._held
-            if k[:2] == (org, source_id)
-            and (k[2] < generation or (k[2] == generation and k[3] == host))
-        ]
-        for k in replaced:
-            self.retire(self._held.pop(k))
-        self._held[key] = held
-        while len(self._held) > self._max:
-            self.retire(self._held.popitem(last=False)[1])
-        return held
 
-    def retire(self, held: _Held) -> None:
-        held.retired = True
-        if held.users == 0:
-            self._close(held)
-
-    def _close(self, held: _Held) -> None:
-        # A client of another event loop (a test's, ended) cannot close here: dropped.
-        if held.loop is asyncio.get_running_loop():
-            self._closing.spawn(_close(held.client), name="live.clickhouse.close", detached=True)
-
-    def release(self, held: _Held) -> None:
-        held.users -= 1
-        if held.users == 0 and (held.retired or held.stale):
-            # Retired, so a caller of the same build that resumes after this builds again.
-            self.retire(held)
-
-
-async def _close(client: Any) -> None:
-    try:
-        await client.close()
-    except Exception as e:  # noqa: BLE001 — a client that fails to close is dropped all the same
-        log.debug("live clickhouse client close failed: %s", type(e).__name__)
+    async def close(self, client: Any) -> None:
+        try:
+            await client.close()
+        except Exception as e:  # noqa: BLE001 — a client that fails to close is dropped all the same
+            log.debug("live clickhouse client close failed: %s", type(e).__name__)
 
 
 _CLIENTS = _Clients()
@@ -396,6 +329,7 @@ class RowStream:
             "upstream_error",
             detail={"class": outcomes.upstream_class(code), "identifier": ""},
             code=code,
+            answered=code is not None,
         )
 
     async def open(self) -> None:
@@ -581,31 +515,17 @@ def decode_row(types: Sequence[str]) -> Callable[[Sequence[Any]], tuple[JsonValu
 # ---- failures
 
 
-def _declared(row: SourceRow, op: Operation | None) -> frozenset[str]:
-    """The names an error may be reported by: the operation's columns and parameters,
-    and the allowed objects and their columns."""
-    names: set[str] = set()
-    if op is not None:
-        names.update(name for name, _ in op.columns)
-        names.update(p.name for p in op.params)
-    for obj in schema_text.objects_from_json(row.objects_json):
-        names.update((obj.object, obj.object.rpartition(".")[2]))
-        names.update(c.name for c in obj.columns)
-    names.discard("")
-    return frozenset(names)
-
-
 def error_class(
     exc: BaseException, row: SourceRow, op: Operation | None
 ) -> tuple[outcomes.UpstreamClass, str | None]:
     """The class of a statement's failure, and the first quoted name in its text that
-    the source declares (`_declared`), else None. A setting the client judged
+    the source declares (`schema_text.declared_names`), else None. A setting the client judged
     unchangeable is `access_denied`. The text is read for that match only."""
     if isinstance(exc, ProgrammingError):
         cls: outcomes.UpstreamClass = "access_denied"
     else:
         cls = outcomes.upstream_class(error_code(exc))
-    names = _declared(row, op)
+    names = schema_text.declared_names(row.objects_json, op)
     for found in _QUOTED.finditer(str(exc)):
         if (token := found.group(1) or found.group(2)) in names:
             return cls, token
@@ -628,6 +548,7 @@ def _failure(e: Exception, op: Operation | None, row: SourceRow) -> LegFailure:
         "upstream_error",
         detail={"class": cls, "identifier": identifier or ""},
         code=code,
+        answered=code is not None,
     )
 
 
@@ -658,13 +579,6 @@ def _raised(
 
 
 # ---- the estimate
-
-
-def estimate_ceiling(op: Operation | None, limits: Limits) -> int:
-    """The most rows a call may read: the lower of its operation's own bound and the live
-    source's, the live source's alone for an ad hoc statement (`op` None)."""
-    own = op.estimate_max_rows if op is not None else None
-    return min(limits.estimate_max_rows, own or limits.estimate_max_rows)
 
 
 async def estimate(
@@ -781,25 +695,6 @@ async def _cancel_detached(row: SourceRow, ctx: LegContext, qid: str, op: str) -
 # ---- the runners
 
 
-def _distinct_names(header: Sequence[tuple[str, str]]) -> list[tuple[str, str]]:
-    """An ad hoc statement's header with a repeated name told apart by a `_<n>` suffix no
-    other column has (`SELECT n, n` answers `n` and `n_2`): a row is keyed by name."""
-    taken = {name for name, _ in header}
-    if len(taken) == len(header):
-        return list(header)
-    seen: set[str] = set()
-    last: dict[str, int] = {}
-    out: list[tuple[str, str]] = []
-    for name, type_name in header:
-        unique = name
-        while unique in seen or (unique != name and unique in taken):
-            last[name] = last.get(name, 1) + 1
-            unique = f"{name}_{last[name]}"
-        seen.add(unique)
-        out.append((unique, type_name))
-    return out
-
-
 async def _read(
     row: SourceRow,
     ctx: LegContext,
@@ -812,7 +707,7 @@ async def _read(
     call's row bound and `live_result_max_bytes`, and within what the process may hold of
     results. An operation's statement must answer its declared columns
     (`columns_mismatch` else); an ad hoc one answers its own, each name distinct
-    (`_distinct_names`)."""
+    (`jsonrows.distinct_names`)."""
     async with (
         client_for(row, row.host) as client,
         stream_rows(
@@ -831,7 +726,7 @@ async def _read(
                 detail={"class": "columns_mismatch", "identifier": ""},
             )
         builder = jsonrows.TableBuilder(
-            op.columns if op is not None else _distinct_names(stream.header),
+            op.columns if op is not None else jsonrows.distinct_names(stream.header),
             fields=leg.fields,
             max_bytes=settings.live_result_max_bytes,
             max_rows=leg.max_rows,
@@ -952,19 +847,7 @@ async def _after_estimate(
         upstream_calls=before + 1,
         remote_query_id=sent["query_id"],
     )
-    stopped = builder.stopped
-    if stopped == "budget" and builder.rows == 0:
-        return EngineAnswer(stats=stats, state="skipped", reason="budget", estimate=shown)
-    cut = stopped in ("bytes", "budget")
-    return EngineAnswer(
-        table=builder.build(exact=stopped is None),
-        bytes=builder.bytes,
-        stats=stats,
-        state="cut_off" if cut else "searched",
-        reason="bytes" if cut else None,
-        as_of=as_of,
-        estimate=shown,
-    )
+    return builder.answer(stats=stats, as_of=as_of, estimate=shown)
 
 
 async def run_operation(leg: Leg, ctx: LegContext) -> EngineAnswer:
@@ -1187,7 +1070,7 @@ async def run_sql_leg(leg: Leg, ctx: LegContext) -> EngineAnswer:
         )
     except LegFailure as e:
         e.sent_before = before
-        if e.code is not None or (isinstance(e, _Cancelled) and e.confirmed):
+        if e.answered or (isinstance(e, _Cancelled) and e.confirmed):
             e.breaker = False
         raise
     except upstream_budget.Unavailable as e:

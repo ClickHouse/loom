@@ -9,6 +9,7 @@ both at once (the registry test compares them to the schema)."""
 
 from __future__ import annotations
 
+import functools
 import json
 from collections.abc import Container, Mapping, Sequence
 from datetime import datetime
@@ -16,16 +17,17 @@ from typing import Any
 from uuid import UUID
 
 import server.memory.store as store
-from server.core import pg, pg_lease, usage_counters
+from server.core import label_scope, pg, pg_lease, usage_counters
 from server.core.datetimes import fits_datetime_column
 from server.core.errors import ChecksRequiredError, PreconditionFailedError, ValidationError
 from server.core.hashing import hash_text
 from server.core.nesting import MAX_NESTING, nests_past
 from server.identity.app.request_scope import request_narrowed
 from server.memory.app import suite_holds
+from server.memory.domain import protection
 from server.memory.domain.delete_marks import copied_trace, set_aside_marked
 from server.memory.domain.redaction_lineage import is_content_hash
-from server.memory.store import pg_memory
+from server.memory.store import pg_memory, protection_gate
 from server.memory.store.lifecycle import hear_new_rows
 from server.memory.store.rows import identity_key
 from server.settings import settings
@@ -40,9 +42,18 @@ SNAPSHOT_COLUMNS: tuple[str, ...] = tuple(
     c
     for c in persisted_columns()
     # Capture provenance holds only for a write this deployment verified: a restored row
-    # is the restorer's import, of no captured origin, and answers no idempotency key.
+    # is the restorer's import, of no captured origin, and answers no idempotency key. The
+    # payload has no label field: a row that carries one is refused (`snapshot_fields`).
     if c
-    not in ("org", "namespace", "memory_id", "capture_origin", "capture_sha256", "client_op_id")
+    not in (
+        "org",
+        "namespace",
+        "memory_id",
+        "capture_origin",
+        "capture_sha256",
+        "client_op_id",
+        *label_scope.HEAD_COLUMNS,
+    )
 )
 # Columns a snapshot selects as other than themselves: the usage counters a read serves
 # (a statement selecting them joins `usage_counters.usage_join`), and ids and JSON as text.
@@ -56,7 +67,10 @@ _SELECTED_AS = {
     # as the repository projection does (`toString(value_json)`).
     "value_json": "toString(value_json) AS value_json",
 }
-SNAPSHOT_SELECT = ",\n            ".join(_SELECTED_AS.get(c, c) for c in SNAPSHOT_COLUMNS)
+# The label columns too, which `snapshot_fields` reads to refuse a labelled row.
+SNAPSHOT_SELECT = ",\n            ".join(
+    _SELECTED_AS.get(c, c) for c in (*SNAPSHOT_COLUMNS, *label_scope.HEAD_COLUMNS)
+)
 # Columns a restore sets itself; the rest are the source row's.
 RESTORE_IDENTITY_OVERRIDES: frozenset[str] = frozenset(
     {
@@ -84,14 +98,19 @@ async def read_namespace(ch: Any, *, org: str, namespace: str) -> list[dict[str,
     """The namespace's live loom.memory rows, oldest first, with every column
     `snapshot_fields` reads. Under Postgres, the heads the authority holds (every
     persisted column): ClickHouse may not have a committed delete yet, or may never (a
-    parked delivery)."""
+    parked delivery). Only the rows the request's label scope admits: a snapshot exports
+    what its caller may read."""
     if pg.enabled():
+        label = await label_scope.scope(org, [namespace])
         heads: list[dict[str, Any]] = []
         after = None
         while page := await pg_memory.live_heads_in(org, namespace, after=after):
-            heads += page
+            heads += [h for h in page if label_scope.admits(h, label)]
             after = identity_key(page[-1])
         return sorted(heads, key=lambda r: r["created_at"])
+    # `ns` names the namespace of the usage totals joined to the rows.
+    params: dict[str, Any] = {"org": org, "ns": namespace}
+    names = await label_scope.where(params, org=org, targets=[namespace], alias="memory")
     return list(
         await ch.query_all(
             f"""
@@ -101,11 +120,11 @@ async def read_namespace(ch: Any, *, org: str, namespace: str) -> list[dict[str,
             FROM loom.memory FINAL
             {usage_counters.usage_join("namespace")}
             WHERE org = {{org:String}}
-              AND namespace = {{ns:String}}
+              AND {names}
               AND tombstoned_at IS NULL
             ORDER BY created_at
             """,
-            params={"org": org, "ns": namespace},
+            params=params,
         )
     )
 
@@ -113,7 +132,15 @@ async def read_namespace(ch: Any, *, org: str, namespace: str) -> list[dict[str,
 def snapshot_fields(r: Mapping[str, Any], keep: Container[str]) -> dict[str, Any]:
     """One loom.memory row (as `read_namespace` returns it) as payload fields: the
     columns in `keep` (the payload model's fields), None dropped, each coerced to
-    its payload type."""
+    its payload type. A row that carries a label or a removal, which the payload cannot
+    hold, refuses the snapshot: restored without it, the row would read wider."""
+    if label_scope.is_labelled(r):
+        raise PreconditionFailedError(
+            "The namespace holds a memory with a label or a removal, which a snapshot from "
+            "this release does not carry; nothing was exported. Take the snapshot on a "
+            "later release.",
+            reason="labels_not_in_release",
+        )
     data: dict[str, Any] = {"memory_id": str(r["memory_id"])}
     for c in SNAPSHOT_COLUMNS:
         if c not in keep:
@@ -199,6 +226,24 @@ async def without_erased(
     return kept, len(memories) - len(kept)
 
 
+async def without_protected[R: Mapping[str, Any]](
+    rows: Sequence[R], *, ch: Any
+) -> tuple[list[R], int]:
+    """A restore's rows less those over a memory of its target only a person may change,
+    and how many it left out. A target whose rule does not judge the call, as one the
+    restore creates, reads no head."""
+    if not [t for t in protection_gate.asked(rows) if await protection_gate.of(*t, ch=ch)]:
+        return list(rows), 0
+    heads = await store.memory_rows_by_identity_keys(
+        [identity_key(r) for r in rows], ch=ch, sequential=True
+    )
+    protected = {k for k, head in heads.items() if protection.is_protected(head)}
+    kept = [r for r in rows if identity_key(r) not in protected]
+    if left := len(rows) - len(kept):
+        protection_gate.count_skipped("text", left)
+    return kept, len(rows) - len(kept)
+
+
 async def refuse_held(rows: Sequence[Mapping[str, Any]], *, ch: Any) -> None:
     """Refuse a restore whose rows a required regression suite holds, with the 409
     `CHECKS_REQUIRED` of a direct write, before the restore changes anything: its
@@ -215,8 +260,9 @@ async def insert_version_rows(
     rows: Sequence[Mapping[str, Any]],
     *,
     ch: Any,
-) -> bool:
-    """Commit restored version rows; whether some are not yet published. Under Postgres
+) -> tuple[bool, int]:
+    """Commit restored version rows; whether some are not yet published, and how many were
+    left because their memory turned protected since the restore judged them. Under Postgres
     they commit in batches of LOOM_PG_RESTORE_BATCH_ROWS; once one's publication is
     pending, the rest are only committed, and the delivery worker publishes them.
     ClickHouse batches keep Keeper admission within a holder's work budget. A restore
@@ -228,22 +274,15 @@ async def insert_version_rows(
     from server.memory.app.embed_queue import queue_written
 
     policy = await blacklist_guard.enforce_rows(rows)
-    if not pg.enabled():
-        step = settings.ch_restore_batch_rows
-        for start in range(0, len(rows), step):
-            batch = rows[start : start + step]
-            await store.insert_memory_versions(batch, ch=ch)
-            await queue_written(batch, ch=ch)
-            await hear_new_rows(batch)
-        return False
-    publish_now = True
-    step = settings.pg_restore_batch_rows
-    for start in range(0, len(rows), step):
-        batch = rows[start : start + step]
+    step = settings.pg_restore_batch_rows if pg.enabled() else settings.ch_restore_batch_rows
+    publish_now, left = True, 0
+
+    async def commit(batch: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+        """One pass over a batch: the rows of it that went in."""
+        nonlocal publish_now
+        kept, _ = await without_protected(batch, ch=ch)
         try:
-            await store.insert_memory_versions(batch, ch=ch, publish_now=publish_now, policy=policy)
-            if publish_now:
-                await queue_written(batch, ch=ch)
+            await store.insert_memory_versions(kept, ch=ch, publish_now=publish_now, policy=policy)
         except pg_lease.PublicationPending:
             publish_now = False
         except pg_memory.MemoryErased:
@@ -251,8 +290,16 @@ async def insert_version_rows(
                 "an erasure that removed some of the snapshot's memories from this namespace "
                 "landed while it was restored; restore it again to leave them out"
             ) from None
-        await hear_new_rows(batch)
-    return not publish_now
+        return kept
+
+    for start in range(0, len(rows), step):
+        batch = rows[start : start + step]
+        kept = await protection_gate.rejudged(functools.partial(commit, batch))
+        left += len(batch) - len(kept)
+        if publish_now:
+            await queue_written(kept, ch=ch)
+        await hear_new_rows(kept)
+    return not publish_now, left
 
 
 def checked_rows(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:

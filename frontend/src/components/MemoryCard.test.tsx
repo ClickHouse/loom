@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MemoryListEntry } from "../api";
 import { axeViolations } from "../test/axe";
+import { PROTECTED_TIP } from "../lib/format";
 import { MemoryCard, valuePairs } from "./MemoryCard";
 
 const getMemory = vi.hoisted(() => vi.fn());
@@ -114,6 +115,36 @@ describe("MemoryCard", () => {
     expect(screen.queryByText(/"steps"/)).toBeNull();
   });
 
+  it("shows one badge for the memory's worst code state, and none for current, moved or unknown code", () => {
+    const card = (code_state?: string) =>
+      render(
+        <MemoryCard
+          identity={identity}
+          entry={{ ...entry, code_state }}
+          onSelect={() => {}}
+          active={false}
+          value="oat milk"
+        />,
+      );
+    const words = /Code changed|Possibly renamed|Code removed|Current|Moved/;
+    for (const [state, text] of [
+      ["changed", "Code changed"],
+      ["unresolved", "Possibly renamed"],
+      ["missing", "Code removed"],
+    ]) {
+      card(state);
+      // The badge, then its words for a screen reader, in the button's description.
+      expect(screen.getAllByText(words).map((e) => e.textContent)).toEqual([text, `, ${text}`]);
+      expect(screen.getByRole("button", { name: "prefs/coffee" })).toHaveAccessibleDescription(new RegExp(text));
+      cleanup();
+    }
+    for (const state of ["fresh", "moved", "unlinked", undefined]) {
+      card(state);
+      expect(screen.queryByText(words)).toBeNull();
+      cleanup();
+    }
+  });
+
   it("puts the row's aside after the meta, outside the open button", () => {
     render(
       <MemoryCard
@@ -158,6 +189,23 @@ describe("MemoryCard", () => {
     );
     expect(screen.getByText("Sensitive: open it to read")).toBeTruthy();
     expect(getMemory).not.toHaveBeenCalled();
+  });
+});
+
+describe("MemoryCard protection", () => {
+  afterEach(() => cleanup());
+
+  it("Protected only where the rule covers it", () => {
+    const card = (row: MemoryListEntry) => (
+      <MemoryCard identity={identity} entry={row} onSelect={() => {}} active={false} value="oat milk" />
+    );
+    const { rerender } = render(card(entry));
+    expect(screen.queryByText("Protected")).toBeNull();
+    rerender(card({ ...entry, protected: true }));
+    expect(screen.getByText("Protected")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /prefs\/coffee/ })).toHaveAccessibleDescription(
+      expect.stringContaining(`Protected (${PROTECTED_TIP})`),
+    );
   });
 });
 

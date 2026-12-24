@@ -1,7 +1,7 @@
 """The sealing root's configuration and key manager: readiness refuses a configuration that
-cannot seal, never a key manager that does not answer; an unwrap that fails or hangs leaves
-the root unavailable, raises Health's `sealing_root`, and is tried again only after a backoff;
-and the fleet gate decides when values are sealed under the root."""
+cannot seal, and a server with auth on and no sealing root, never a key manager that does not
+answer; an unwrap that fails or hangs leaves the root unavailable, raises Health's
+`sealing_root`, and is tried again only after a backoff."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ import pytest
 
 from server.auth import sealing
 from server.core import secrets_at_rest
-from server.core.secrets_at_rest import SEALING_MIGRATION, sealing_state
+from server.core.secrets_at_rest import sealing_state
 from server.observability.problems import HealthState, _sealing_problems
 from server.settings import settings
 
@@ -33,7 +33,8 @@ def roots(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         monkeypatch.setattr(settings, name, "")
     monkeypatch.setattr(settings, "sealing_kms_command", "")
     monkeypatch.setattr(settings, "jwt_secret", SIGNING)
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(settings, "identity_provider", "")
     secrets_at_rest._reset_for_tests()
     sealing._reset_for_tests()
     yield
@@ -53,6 +54,9 @@ def _key_manager(monkeypatch: pytest.MonkeyPatch, script: str) -> None:
 @pytest.mark.parametrize(
     ("env", "refusal"),
     [
+        ({}, sealing.NO_ROOT),
+        # Opening values under the previous root alone still seals nothing.
+        ({"sealing_secret_previous": ROOT}, sealing.NO_ROOT),
         (
             {"sealing_secret": ROOT, "sealing_kms_key": "wrapped"},
             "set LOOM_SEALING_SECRET or LOOM_SEALING_KMS_KEY, not both",
@@ -65,12 +69,7 @@ def _key_manager(monkeypatch: pytest.MonkeyPatch, script: str) -> None:
             "the signing root",
         ),
         (
-            {"sealing_secret": ROOT, "jwt_secret_previous": ROOT},
-            "LOOM_SEALING_SECRET equals LOOM_JWT_SECRET_PREVIOUS: the sealing root must differ "
-            "from the signing root",
-        ),
-        (
-            {"sealing_secret_previous": SIGNING},
+            {"sealing_secret": ROOT, "sealing_secret_previous": SIGNING},
             "LOOM_SEALING_SECRET_PREVIOUS equals LOOM_JWT_SECRET: the sealing root must differ "
             "from the signing root",
         ),
@@ -88,11 +87,13 @@ def test_readiness_refuses_a_configuration_that_cannot_seal(
 @pytest.mark.parametrize(
     "env",
     [
-        {},
         {"sealing_secret": ROOT},
-        # The rollback: the root unset, kept as previous so its values still open.
-        {"sealing_secret_previous": ROOT},
+        {"sealing_secret": ROOT, "sealing_secret_previous": "p" * 40},
         {"sealing_kms_key": "wrapped", "sealing_kms_command": '["false"]'},
+        # With auth off a token grants nothing a tokenless call lacks: no root, or one equal
+        # to the signing root, is no refusal.
+        {"auth_required": False},
+        {"auth_required": False, "sealing_secret": SIGNING},
     ],
 )
 def test_readiness_passes_a_configuration_that_can_seal(
@@ -109,7 +110,7 @@ def test_a_key_manager_root_is_read_from_its_stdout_with_the_wrapped_root_on_std
     _key_manager(monkeypatch, "import sys; print(sys.stdin.read().upper() + 'X' * 30)")
     asyncio.run(sealing.unwrap_once())
     assert secrets_at_rest.sealing_root() == "WRAPPED-ROOT" + "X" * 30
-    assert sealing_state() == ("ready", False)
+    assert sealing_state() == "ready"
     assert sealing.readiness_check().ok
 
 
@@ -127,10 +128,10 @@ def test_a_key_manager_that_fails_leaves_readiness_green_and_raises_the_problem(
     _key_manager(monkeypatch, script)
     asyncio.run(sealing.unwrap_once())
     assert secrets_at_rest.sealing_root() == ""
-    assert sealing_state() == ("unavailable", False)
+    assert sealing_state() == "unavailable"
     assert sealing.readiness_check().ok
-    state = HealthState(sealing_state=sealing_state()[0])
-    (problem,) = _sealing_problems(settings, state)
+    state = HealthState(sealing_state=sealing_state())
+    (problem,) = _sealing_problems(state)
     assert (problem.code, problem.severity) == ("sealing_root", "error")
     assert "LOOM_SEALING_KMS_COMMAND" in problem.fix
 
@@ -149,25 +150,28 @@ def test_a_key_manager_root_equal_to_the_signing_root_is_refused(
     )
     # A process whose startup gate passed before this unwrap stays ready: Health names it.
     state = HealthState(sealing_state="unavailable", sealing_refusal=result.reason)
-    (problem,) = _sealing_problems(settings, state)
+    (problem,) = _sealing_problems(state)
     assert (problem.code, problem.severity) == ("sealing_root", "error")
     assert result.reason in problem.message
 
 
+@pytest.mark.parametrize("backoff", [True, False], ids=["counted", "ahead-of-the-boot"])
 def test_a_hung_key_manager_is_stopped_and_the_next_unwrap_waits_its_backoff(
-    monkeypatch: pytest.MonkeyPatch, patched_fleet_at: Any
+    monkeypatch: pytest.MonkeyPatch, backoff: bool
 ) -> None:
     """Many refreshes (one per source turn, one per keyring interval) call a failing key
-    manager once per backoff step, not once each."""
+    manager once per backoff step, not once each. A key manager that did not answer within
+    the bound is counted on the try ahead of the boot's own too (`backoff=False`), so the
+    boot's refresh waits that step instead of holding the boot a second bound."""
     _key_manager(monkeypatch, "import time; time.sleep(30)")
     monkeypatch.setattr(sealing, "_UNWRAP_TIMEOUT_S", 0.2)
     clock = [1000.0]
     # The module's clock only: the event loop keeps its own, which the timeout runs on.
     monkeypatch.setattr(sealing, "time", SimpleNamespace(monotonic=lambda: clock[0]))
     started = time.monotonic()
-    asyncio.run(sealing.unwrap_once())
+    asyncio.run(sealing.unwrap_once(backoff=backoff))
     assert time.monotonic() - started < 10
-    assert sealing_state() == ("unavailable", False)
+    assert sealing_state() == "unavailable"
     calls: list[int] = []
     real = sealing._unwrapped
 
@@ -178,12 +182,29 @@ def test_a_hung_key_manager_is_stopped_and_the_next_unwrap_waits_its_backoff(
     monkeypatch.setattr(sealing, "_unwrapped", counted)
     _key_manager(monkeypatch, f"print({ROOT!r})")
     for _ in range(50):
-        asyncio.run(sealing.refresh(object()))
+        asyncio.run(sealing.refresh())
     assert calls == []
     clock[0] += sealing._BACKOFF_S[0]
-    asyncio.run(sealing.refresh(object()))
+    asyncio.run(sealing.refresh())
     assert calls == [1]
-    assert sealing_state()[0] == "ready"
+    assert sealing_state() == "ready"
+
+
+@pytest.mark.parametrize("backoff", [True, False], ids=["counted", "uncounted"])
+def test_a_try_ahead_of_the_boots_leaves_the_boots_own_try_to_run(
+    monkeypatch: pytest.MonkeyPatch, backoff: bool
+) -> None:
+    """The boot's embedder check before enrolling asks the key manager first, uncounted: a
+    key manager that answers by the boot's own refresh is unwrapped there, not one backoff
+    step and one refresh interval later. A counted failure makes that refresh wait."""
+    clock = [1000.0]
+    monkeypatch.setattr(sealing, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    _key_manager(monkeypatch, "import sys; sys.exit(1)")
+    asyncio.run(sealing.unwrap_once(backoff=backoff))
+    assert sealing_state() == "unavailable"
+    _key_manager(monkeypatch, f"print({ROOT!r})")
+    asyncio.run(sealing.refresh())
+    assert sealing_state() == ("unavailable" if backoff else "ready")
 
 
 def test_a_cancelled_unwrap_stops_the_key_manager(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -225,52 +246,6 @@ def test_the_backoff_lengthens_with_each_failure(monkeypatch: pytest.MonkeyPatch
     assert waits == [*sealing._BACKOFF_S, sealing._BACKOFF_S[-1]]
 
 
-@pytest.mark.parametrize(
-    ("env", "fleet", "seals"),
-    [
-        ({}, True, False),
-        ({"sealing_secret": ROOT}, False, False),
-        ({"sealing_secret": ROOT}, True, True),
-        ({"sealing_secret_previous": ROOT}, True, False),
-    ],
-)
-def test_values_are_sealed_under_the_root_once_every_replica_opens_it(
-    monkeypatch: pytest.MonkeyPatch,
-    patched_fleet_at: Any,
-    env: dict[str, str],
-    fleet: bool,
-    seals: bool,
-) -> None:
-    for name, value in env.items():
-        monkeypatch.setattr(settings, name, value)
-    patched_fleet_at({SEALING_MIGRATION: fleet})
-    asyncio.run(sealing.refresh(object()))
-    assert sealing_state()[1] is seals
-    sealed = secrets_at_rest.seal("credential", "value")
-    assert secrets_at_rest.sealed_root("credential", sealed) == ("sealing" if seals else "jwt")
-
-
-def test_an_auth_on_deployment_without_a_sealing_root_is_warned() -> None:
-    def config(**roots: str) -> SimpleNamespace:
-        base = {"sealing_secret": "", "sealing_kms_key": ""}
-        return SimpleNamespace(auth_actually_required=lambda: True, **(base | roots))
-
-    (problem,) = _sealing_problems(config(), HealthState(sealing_state="none"))
-    assert (problem.code, problem.severity) == ("sealing_root", "warn")
-    assert problem.fix == (
-        "Set a sealing root in two rolls: roll it as LOOM_SEALING_SECRET_PREVIOUS alone, then "
-        "move it to LOOM_SEALING_SECRET in a second roll, then run `loom secrets reseal "
-        "--to-sealing-root` and `loom secrets reseal --check-open`. The next release does not "
-        "start without it."
-    )
-    assert _sealing_problems(config(sealing_secret=ROOT), HealthState()) == []
-    assert _sealing_problems(config(sealing_kms_key="w"), HealthState()) == []
-    off = SimpleNamespace(
-        auth_actually_required=lambda: False, sealing_secret="", sealing_kms_key=""
-    )
-    assert _sealing_problems(off, HealthState()) == []
-
-
 def test_the_key_manager_runs_without_loom_settings_in_its_environment(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -290,7 +265,7 @@ def test_the_key_manager_runs_without_loom_settings_in_its_environment(
 
 
 def test_an_unwrap_after_a_failure_reads_the_snapshots_again(
-    monkeypatch: pytest.MonkeyPatch, patched_fleet_at: Any
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A snapshot loaded while the key manager had not answered holds the values under the
     root unopened: it is read again once the key manager answers, and not after an unwrap
@@ -305,23 +280,23 @@ def test_an_unwrap_after_a_failure_reads_the_snapshots_again(
     sealing.on_unwrap(reopen)
     sealing.on_unwrap(reopen)  # registered once
     _key_manager(monkeypatch, f"print({ROOT!r})")
-    asyncio.run(sealing.refresh(object()))
-    assert sealing_state()[0] == "ready" and reopened == []
+    asyncio.run(sealing.refresh())
+    assert sealing_state() == "ready" and reopened == []
 
     secrets_at_rest._reset_for_tests()
     _key_manager(monkeypatch, "import sys; sys.exit(1)")
-    asyncio.run(sealing.refresh(object()))
-    assert sealing_state()[0] == "unavailable" and reopened == []
+    asyncio.run(sealing.refresh())
+    assert sealing_state() == "unavailable" and reopened == []
     _key_manager(monkeypatch, f"print({ROOT!r})")
     clock[0] += sealing._BACKOFF_S[0]
-    asyncio.run(sealing.refresh(object()))
-    assert sealing_state()[0] == "ready" and reopened == [1]
-    asyncio.run(sealing.refresh(object()))
+    asyncio.run(sealing.refresh())
+    assert sealing_state() == "ready" and reopened == [1]
+    asyncio.run(sealing.refresh())
     assert reopened == [1]
 
 
 def test_a_process_that_starts_while_the_key_manager_is_down_serves_and_opens_later(
-    monkeypatch: pytest.MonkeyPatch, patched_fleet_at: Any
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The key manager exits 1 at start. The boot does not stop: the saved model
     configuration under the root holds model work, the tracker sources and the repositories
@@ -339,8 +314,7 @@ def test_a_process_that_starts_while_the_key_manager_is_down_serves_and_opens_la
 
     # Sealed under the root by a replica that holds it.
     monkeypatch.setattr(settings, "sealing_secret", ROOT)
-    patched_fleet_at({SEALING_MIGRATION: True})
-    asyncio.run(sealing.refresh(object()))
+    asyncio.run(sealing.refresh())
     envelope = secrets_at_rest.seal(provider_credentials._PURPOSE, "{}")
     password = registry_sources.encrypt_password("tracker-password")
     token = repo_registry.encrypt_token("repo-token")
@@ -352,6 +326,7 @@ def test_a_process_that_starts_while_the_key_manager_is_down_serves_and_opens_la
     monkeypatch.setattr(provider_runtime, "configurations", AsyncMock(return_value=[config]))
     monkeypatch.setattr(provider_runtime, "get_model_work_gate", lambda: gate)
     monkeypatch.setattr(provider_runtime, "_maintenance_config_id", None)
+    monkeypatch.setattr(provider_runtime, "_sealed_held", False)
     monkeypatch.setattr(provider_runtime, "_applied_version", "")
     monkeypatch.setattr(provider_runtime, "_environment_settings", None)
     source = {
@@ -392,16 +367,16 @@ def test_a_process_that_starts_while_the_key_manager_is_down_serves_and_opens_la
         return src.password, cfg.github_token
 
     async def boot_then_answer() -> list[tuple[str, str]]:
-        loop = await boot.open_sealed_values()
+        (loop,) = await boot.open_sealed_values()
         try:
             await registry_sources.refresh_db_sources(force=True)
             await repo_registry.read_registry()
             seen = [opened()]
-            assert gate.closed and sealing_state()[0] == "unavailable"
+            assert gate.closed and sealing_state() == "unavailable"
             assert sealing.readiness_check().ok and registry_sources.readiness_check().ok
             _key_manager(monkeypatch, f"print({ROOT!r})")
             clock[0] += sealing._BACKOFF_S[0]
-            await sealing.refresh(object())
+            await sealing.refresh()
             return [*seen, opened()]
         finally:
             loop.cancel()
@@ -416,11 +391,24 @@ def test_a_process_that_starts_while_the_key_manager_is_down_serves_and_opens_la
     keyring.refresh.assert_awaited_once()
 
 
+@pytest.mark.parametrize("root", [ROOT, ""])
+def test_no_refresh_loop_runs_without_a_key_managers_root(
+    monkeypatch: pytest.MonkeyPatch, root: str
+) -> None:
+    """Fails when a process whose sealing root is LOOM_SEALING_SECRET, or none, keeps a loop
+    that never has anything to do."""
+    monkeypatch.setattr(settings, "sealing_secret", root)
+    refreshed = AsyncMock()
+    monkeypatch.setattr(sealing, "refresh", refreshed)
+    assert asyncio.run(sealing.start_refresh_loop()) is None
+    refreshed.assert_not_awaited()
+
+
 def test_unsealable_signing_keys_are_told_by_the_roots_configured(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Once a sealing root is configured no remedy names LOOM_JWT_SECRET alone, and while the
-    key manager has not answered the keys point at the `sealing_root` problem."""
+    """No remedy names LOOM_JWT_SECRET, and while the key manager has not answered the keys
+    point at the `sealing_root` problem."""
     from server.observability.problems import _keyring_problems
 
     keyring = {"loaded": True, "signing_kid": "k1", "unsealable": ["k2"], "root_row": "match"}
@@ -429,7 +417,6 @@ def test_unsealable_signing_keys_are_told_by_the_roots_configured(
         found = _keyring_problems(HealthState(keyring=keyring, sealing_state=state))
         return next(p for p in found if p.code == "signing_keys_unsealable")
 
-    assert "LOOM_JWT_SECRET or LOOM_JWT_SECRET_PREVIOUS" in told("none").fix
     monkeypatch.setattr(settings, "sealing_secret", ROOT)
     held = told("ready")
     assert "LOOM_SEALING_SECRET or LOOM_SEALING_SECRET_PREVIOUS" in held.fix
@@ -454,19 +441,21 @@ def test_a_command_that_meets_the_unwrapped_root_ends_in_one_line(
         raise secrets_at_rest.SealingUnavailable()
 
     args = argparse.Namespace(cmd="tracker-feed", func=command)
+    _key_manager(monkeypatch, "raise SystemExit(1)")
     assert dispatch._dispatch(args) == 2
     assert capsys.readouterr().err == f"  ✗ {secrets_at_rest.SealingUnavailable()}\n"
+    monkeypatch.setattr(settings, "sealing_kms_key", "")
     monkeypatch.setattr(settings, "sealing_secret", SIGNING)
     assert dispatch._dispatch(args) == 2
     assert "LOOM_SEALING_SECRET equals LOOM_JWT_SECRET" in capsys.readouterr().err
 
 
 def test_a_code_command_unwraps_the_root_before_it_opens_the_model_configuration(
-    monkeypatch: pytest.MonkeyPatch, patched_fleet_at: Any
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """`model_command`, which every command that opens the saved model configuration enters
     (`loom code` among them, through `code_run._then_disconnect`), unwraps the key manager's
-    root and takes the seal target first, so a configuration sealed under the root opens."""
+    root first, so a configuration sealed under the root opens."""
     from contextlib import asynccontextmanager
 
     from server.cli import _ch, code_run
@@ -475,8 +464,7 @@ def test_a_code_command_unwraps_the_root_before_it_opens_the_model_configuration
     from server.insights.app import provider_command
 
     _key_manager(monkeypatch, f"import sys; sys.stdin.read(); print({ROOT!r})")
-    patched_fleet_at({SEALING_MIGRATION: True})
-    seen: list[tuple[str, bool]] = []
+    seen: list[str] = []
 
     async def load() -> None:
         seen.append(sealing_state())
@@ -499,4 +487,17 @@ def test_a_code_command_unwraps_the_root_before_it_opens_the_model_configuration
         return 0
 
     assert asyncio.run(code_run._then_disconnect(subcommand())) == 0
-    assert seen == [("ready", True)]
+    assert seen == ["ready"]
+
+
+def test_health_raises_a_refused_configuration_and_a_key_manager_that_has_not_answered() -> None:
+    """A root that is held, or none with auth off, raises nothing; with auth on and no root
+    the refusal readiness gives is named."""
+    assert _sealing_problems(HealthState(sealing_state="none")) == []
+    assert _sealing_problems(HealthState(sealing_state="ready")) == []
+    (problem,) = _sealing_problems(HealthState(sealing_state="unavailable"))
+    assert (problem.code, problem.severity) == ("sealing_root", "error")
+    refused = HealthState(sealing_state="none", sealing_refusal=sealing.NO_ROOT)
+    (problem,) = _sealing_problems(refused)
+    assert (problem.code, problem.severity) == ("sealing_root", "error")
+    assert sealing.NO_ROOT in problem.message

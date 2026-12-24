@@ -8,10 +8,10 @@ batches of 25 to 200 files.
 `RoundReads` wraps the repository for one round of files: `prefetch` parses the round's
 sources (the parse `ingest_file` would do; it is handed over so no file is parsed
 twice), reads the live rows each path's key-diffs compare with (edges, symbols, declined
-sites, caller guards, facets, and the contract facts of the paths that can state one,
-none in an edges-only round) in batches of 100 paths a statement (two for the symbols),
-then the candidates of every call name in the round in one more, and answers the
-per-file reads from memory. The declined-site table leads with `callee_name`, so a
+sites, caller guards, facets, and the contract and registration facts of the paths that
+can state one, none in an edges-only round) in batches of 100 paths a statement (two for
+the symbols), then the candidates of every call name in the round in one more, and answers
+the per-file reads from memory. The declined-site table leads with `callee_name`, so a
 per-path read scans the namespace's slice per file; the round pays that once. Anything
 not prefetched delegates to the repository: a name the round did not collect (one a
 header supplied) is read on the miss, a path outside the round is read per file, and
@@ -21,15 +21,15 @@ redefined (headers before sources); a `code_edges` insert drops its paths. Prefe
 failures fail open to the per-file reads.
 
 With `embedding_model` the prefetch also reads the round's chunk index, the chunk index,
-contract rows and file rows of the paths it did not parse (`parse_for_round` gives none
-for a file the ingest stops at before parsing; `ingest_file` reads those rows for the
-ones it tombstones), and with `reuse_from` the vectors that namespace holds for the
-round's paths with no live chunk yet, up to `code_ingest_round_write_rows` of them; a
-larger round reads them per file.
+contract rows, registration rows and file rows of the paths it did not parse
+(`parse_for_round` gives none for a file the ingest stops at before parsing; `ingest_file`
+reads those rows for the ones it tombstones), and with `reuse_from` the vectors that
+namespace holds for the round's paths with no live chunk yet, up to
+`code_ingest_round_write_rows` of them; a larger round reads them per file.
 
 A round of paths whose rows arrive ready-made, an index another Loom instance ships,
 opens with `prefetch_live` instead: the same reads of the live rows, every path's file
-row and chunk index, and nothing parsed.
+row and chunk index, the registration rows of the paths it retires, and nothing parsed.
 
 The round's writes are buffered. A read keyed by name, qualified name, symbol or
 callee edge writes the buffer first only when an unwritten row carries one of its keys
@@ -51,6 +51,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from server.code.domain.contracts import is_contract_path
+from server.code.domain.extract.registrations import FACT_LANGS
 from server.code.store.index.symbols import NameCandidates
 
 logger = logging.getLogger("loom.code_index.round_reads")
@@ -122,6 +123,7 @@ class RoundReads:
         self._guards: dict[str, list[dict[str, Any]]] = {}
         self._facets: dict[str, list[dict[str, Any]]] = {}
         self._contracts: dict[str, list[dict[str, Any]]] = {}
+        self._registrations: dict[str, list[dict[str, Any]]] = {}
         self._files: dict[str, list[dict[str, Any]]] = {}
         # The reuse namespace's vectors per path, and the (namespace, model) they are of.
         self._reuse: dict[str, list[dict[str, Any]]] = {}
@@ -380,14 +382,18 @@ class RoundReads:
             logger.debug("round reads: name prefetch skipped (%s)", exc)
             self._names, self._read_names, self._known = {}, {}, set()
 
-    async def prefetch_live(self, paths: list[str], embedding_model: str) -> None:
+    async def prefetch_live(
+        self, paths: list[str], embedding_model: str, *, retired: list[str]
+    ) -> None:
         """The round-wide reads for paths whose rows arrive ready-made: no parse and no
         name table; every path's contract facts, file row and chunk index besides
-        `_read_live_rows`. Never raises: a read that fails leaves the per-file read."""
+        `_read_live_rows`, and the registration facts of the `retired` ones, since no index
+        ships any. Never raises: a read that fails leaves the per-file read."""
         if not paths:
             return
         await self._read_live_rows(paths, edges_only=False)
         self._contracts = await self._round_read("live_contracts_for_paths", paths)
+        await self._prefetch_registrations(retired)
         self._files = await self._round_read("live_files_for_paths", paths)
         index = await self._round_read("live_chunk_index_for_paths", paths, embedding_model)
         for path, rows in index.items():
@@ -395,9 +401,9 @@ class RoundReads:
 
     async def _read_live_rows(self, paths: list[str], *, edges_only: bool) -> None:
         """The round-wide reads of the live rows each path's key-diffs compare with:
-        edges, symbols, declined sites, caller guards and facets, and the contract facts
-        of the parsed paths that can state one (`is_contract_path`) unless the round is
-        edges-only, whose files reconcile none."""
+        edges, symbols, declined sites, caller guards and facets, and the contract and
+        registration facts of the parsed paths that can state one (`is_contract_path`,
+        `FACT_LANGS`) unless the round is edges-only, whose files reconcile none."""
         self._edges = await self._round_read("live_edges_for_paths", paths, self._tier)
         self._symbols = await self._round_read("live_symbols_for_paths", paths, self._tier)
         self._misses = await self._round_read("live_call_misses_for_paths", paths)
@@ -412,16 +418,27 @@ class RoundReads:
         ]
         if contract_paths:
             self._contracts = await self._round_read("live_contracts_for_paths", contract_paths)
+        await self._prefetch_registrations(
+            [p for p, (pf, _) in self.parsed.items() if pf is not None and pf.lang in FACT_LANGS]
+        )
+
+    async def _prefetch_registrations(self, paths: list[str]) -> None:
+        from server.settings import settings
+
+        if paths and settings.code_registration_facts:
+            self._registrations.update(
+                await self._round_read("live_registrations_for_paths", paths)
+            )
 
     async def _prefetch_chunk_rows(
         self, paths: list[str], model: str, *, edges_only: bool, reuse_from: str
     ) -> None:
         """The chunk index each file's content-addressed reconcile compares on, the
-        contract and file rows of the paths the round did not parse (`parse_for_round`
-        gave none), and the vectors `reuse_from` holds for the paths with no live chunk
-        yet (every chunk of those is new, so each would ask). An edges-only round reads
-        no chunk index but an unparsed path's, which `ingest_file` reads for one it
-        tombstones."""
+        contract, registration and file rows of the paths the round did not parse
+        (`parse_for_round` gave none), and the vectors `reuse_from` holds for the paths
+        with no live chunk yet (every chunk of those is new, so each would ask). An
+        edges-only round reads no chunk index but an unparsed path's, which `ingest_file`
+        reads for one it tombstones."""
         unparsed = [p for p in paths if p not in self.parsed]
         indexed = unparsed if edges_only else paths
         if indexed:
@@ -430,6 +447,7 @@ class RoundReads:
                 self._chunk_index.setdefault((path, model), rows)
         if unparsed:
             self._contracts.update(await self._round_read("live_contracts_for_paths", unparsed))
+            await self._prefetch_registrations(unparsed)
             self._files = await self._round_read("live_files_for_paths", unparsed)
         fresh = [p for p in self.parsed if self._chunk_index.get((p, model), None) == []]
         if edges_only or not fresh or not reuse_from or reuse_from == self._ns:
@@ -504,6 +522,13 @@ class RoundReads:
 
     async def live_contracts_for_path(self, org: str, ns: str, path: str) -> list[dict[str, Any]]:
         return await self._per_path(self._contracts, "live_contracts_for_path", org, ns, path)
+
+    async def live_registrations_for_path(
+        self, org: str, ns: str, path: str
+    ) -> list[dict[str, Any]]:
+        return await self._per_path(
+            self._registrations, "live_registrations_for_path", org, ns, path
+        )
 
     async def live_files_for_path(self, org: str, ns: str, path: str) -> list[dict[str, Any]]:
         return await self._per_path(self._files, "live_files_for_path", org, ns, path)

@@ -26,6 +26,7 @@ from server.core.errors import (
     OverloadedError,
     ValidationError,
 )
+from server.core.secrets_at_rest import seal
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
     KnowledgeSourceAddOutput,
@@ -192,7 +193,7 @@ async def _approve(
             source,
             registrant_subject=subject,
             approval_enc=approval,
-            secret_enc=ops._sealed(ops._SECRET_PURPOSE, credential),
+            secret_enc=seal(ops._SECRET_PURPOSE, credential),
             credential_enc="",
         )
         await draft.validate()

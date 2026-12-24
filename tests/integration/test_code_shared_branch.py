@@ -297,6 +297,36 @@ async def test_a_search_over_two_shared_branches_names_the_branch_of_each_hit(
     assert (main.namespace, "src/a.py") in hits and (feat.namespace, "src/a.py") in hits
 
 
+async def test_the_withheld_count_reads_a_shared_branch_through_its_view(
+    env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What an audience withheld from a search counts a shared branch's matches as it counts
+    those of a branch with rows of its own: a chunk two branches share once for each, a chunk
+    of one branch for it alone, each branch up to the cap."""
+    from server.embedding.embedder import get_embedder
+
+    repo, entries, work = env
+    main, feat, own = entries["main"], entries["feat"], entries["full"]
+    _share(monkeypatch, main, feat)
+    main_sha = _commit(work, _MAIN)
+    _git(work, "checkout", "-q", "-b", "feat")
+    feat_sha = _commit(work, _FEAT)
+    await _build_full(repo, main, main_sha)
+    await _build_full(repo, feat, feat_sha)
+    await _build_full(repo, own, feat_sha)
+    model = get_embedder().model_name
+
+    async def counted(token: str, cap: int = 50) -> dict[str, int]:
+        return await repo.lexical_candidate_counts(
+            main.org, [main.namespace, feat.namespace, own.namespace], model, [token], cap=cap
+        )
+
+    held = await counted("run_a")
+    assert held[main.namespace] == held[feat.namespace] == held[own.namespace] > 0
+    assert set(await counted("extra")) == {feat.namespace, own.namespace}
+    assert set((await counted("run_a", cap=1)).values()) == {1}
+
+
 @pytest.mark.parametrize("coded", [True, False], ids=["coded", "plain"])
 async def test_a_model_routed_to_its_own_table_has_member_rows_and_store_rows(
     env, monkeypatch: pytest.MonkeyPatch, coded: bool

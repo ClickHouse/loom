@@ -431,9 +431,13 @@ def test_a_retirement_that_spends_the_budget_starts_no_reconcile(
     async def rechunk(*a: Any, **k: Any) -> None:
         calls.append("rechunk")
 
+    async def fill(*a: Any, **k: Any) -> None:
+        calls.append("registrations")
+
     monkeypatch.setattr(w, "_retire_refused", retire)
     monkeypatch.setattr(w, "_maybe_reconcile", reconcile_)
     monkeypatch.setattr(w, "_maybe_rechunk", rechunk)
+    monkeypatch.setattr(w, "fill_registrations", fill)
     result = ingest_budget.CodeIngestResult()
     asyncio.run(w._steady_state(object(), _cfg(), "h", result, budget=budget))
     assert calls == ["retire"] and result.partial
@@ -443,7 +447,7 @@ def test_a_retirement_that_spends_the_budget_starts_no_reconcile(
     asyncio.run(
         w._steady_state(object(), _cfg(), "h", ingest_budget.CodeIngestResult(), budget=left)
     )
-    assert calls == ["retire", "reconcile", "rechunk"]
+    assert calls == ["retire", "reconcile", "rechunk", "registrations"]
 
 
 # ---------------------------------------------------------------------------
@@ -595,6 +599,16 @@ class _ReadRepo:
     async def live_call_guards_for_path(self, *_: Any) -> list[dict[str, Any]]:
         self.reads.append("code_caller_guards")
         return []
+
+    async def live_registrations_for_path(self, *_: Any) -> list[dict[str, Any]]:
+        self.reads.append("code_registrations")
+        return []
+
+    async def live_registrations_for_paths(
+        self, org: str, ns: str, paths: list[str]
+    ) -> dict[str, Any]:
+        self.reads.append(f"code_registrations:batch:{','.join(sorted(paths))}")
+        return {p: [] for p in paths}
 
     async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
         self.inserts.append((table, rows))
@@ -855,6 +869,7 @@ def _no_rechunk(monkeypatch: pytest.MonkeyPatch) -> None:
         return None
 
     monkeypatch.setattr(w, "_maybe_rechunk", rechunk)
+    monkeypatch.setattr(settings, "code_registration_facts", False)
 
 
 def test_a_pass_resumes_the_dependents_a_stopped_retirement_left_with_no_refused_path_left(

@@ -10,9 +10,8 @@ This tutorial builds a small agent with the Python SDK. It continues from the
 [quickstart](./quickstart.md): the stack runs on `http://localhost:7777` and the Python
 SDK is installed ([quickstart step 5](./quickstart.md#5-first-memory-from-python)). Every
 step runs on the stock stack. Meaningful extraction and grounded `memory.ask` answers
-need a configured real LLM; ranking is meaningful on the released stack's local embedder,
-not on a checkout's fake one
-([providers](../operations/deployment.md#providers)).
+need a configured real LLM; ranking is meaningful on the stock local embedder, not on a
+`fake-ngram-*` one ([providers](../operations/deployment.md#providers)).
 
 ## 1. Give the agent an identity
 
@@ -45,8 +44,8 @@ def make_agent() -> Agent:
   from the script, with a warning, because per-agent cost, provenance and advice need to
   tell bots apart.
 - **`consumer`** names the product this process speaks for and is stamped on every
-  request. A search counts as a ranking signal only when the reader names a consumer and
-  ties the read to a run or session, so set it from the start.
+  request. A search earns a recall credit only when the reader names a consumer and ties
+  the read to a run or session, so set it from the start.
 - The token comes from `api_key=`, then `LOOM_API_KEY`, then `~/.loom/token`. None is
   needed in single-user mode.
 

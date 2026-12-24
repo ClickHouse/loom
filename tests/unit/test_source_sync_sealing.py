@@ -29,10 +29,10 @@ ORGS = ("acme", "o2", "o3", "o4", "o5")
 def unwrapped_once(world: _World, monkeypatch: pytest.MonkeyPatch) -> Iterator[list[int]]:
     """50 sources across five orgs, each credential sealed under a key manager's root,
     which this process then no longer holds. Returns the key manager's calls."""
+    monkeypatch.setattr(settings, "sealing_secret", "")
     monkeypatch.setattr(settings, "sealing_kms_key", "wrapped")
     monkeypatch.setattr(settings, "sealing_kms_command", '["false"]')
     secrets_at_rest.set_sealing_root(ROOT)
-    secrets_at_rest.set_seal_target(True)
     world.sources = [
         dataclasses.replace(
             _source(

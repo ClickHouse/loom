@@ -16,7 +16,7 @@ from typing import Any, get_args
 
 import pytest
 
-from server.auth import bot_flags
+from server.auth import bot_flags, consent
 from server.code.app import repo_admin
 from server.code.domain import inheritance
 from server.core import governance_fields as gf
@@ -32,6 +32,7 @@ from server.knowledge.domain.source_rules import RULE_KINDS
 from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS
 from server.operations.base import GRANT_ROLES
 from server.settings import Settings
+from tests.unit.schema_ddl import pg_column_lines
 
 SCHEMAS = Path(__file__).resolve().parents[2] / "schemas"
 SCHEMA = (SCHEMAS / "schema.sql").read_text()
@@ -110,19 +111,6 @@ def _defaults(table: str, columns: list[tuple[str, str]]) -> dict[str, Any]:
     }
 
 
-def _pg_column_lines(table: str) -> list[tuple[str, str]]:
-    """Each column of `table` in schemas/pg_migrations, created or added later, with the
-    rest of its definition."""
-    out: list[tuple[str, str]] = []
-    for path in sorted((SCHEMAS / "pg_migrations").glob("*.sql")):
-        text = path.read_text()
-        name = re.escape(table)
-        if m := re.search(rf"CREATE TABLE IF NOT EXISTS {name} \((.*?)\n\)", text, re.S):
-            out += re.findall(r"(?m)^\s{4}(\w+) (.*)$", m[1])
-        out += re.findall(rf"ALTER TABLE {name}\s+ADD COLUMN IF NOT EXISTS (\w+) ([^;]*)", text)
-    return out
-
-
 @pytest.mark.parametrize("table", sorted(gf.TABLE_KEYS))
 def test_a_tables_defaults_are_its_schema_defaults(table: str) -> None:
     """Each governed or write-once column whose DEFAULT is not its type's empty value is in
@@ -139,7 +127,7 @@ def test_a_postgres_head_commits_the_tables_defaults(table: str) -> None:
     schemas/pg_migrations, and the grant head at its own (`pg_grants.head_values`): the
     table's `defaults`, as in ClickHouse."""
     defaults = dict(gf.TABLE_KEYS[table].defaults)
-    assert _defaults(table, _pg_column_lines(table)) == defaults
+    assert _defaults(table, pg_column_lines(table)) == defaults
     if table == "loom.namespace_grants":
         head = {c: v for c, v in pg_grants._DEFAULTS.items() if c in _compared(table) and v}
         assert head == defaults
@@ -350,6 +338,58 @@ def test_a_placed_hold_restricts_and_a_release_widens() -> None:
 def test_a_hold_target_added_restricts() -> None:
     found = classify("loom.legal_holds", _hold(), _hold(targets=["doc:a", "doc:b"], version=2))
     assert found.restrictive == {"targets": {"added": ["doc:b"]}}
+
+
+def _consent(audiences: list[str], version: int = 1) -> dict[str, Any]:
+    return {
+        "org": "acme",
+        "bot_id": "helpdesk",
+        "person_id": "ada@example.com",
+        "consent_id": "c" * 32,
+        "ns_roles": [("support", "viewer")],
+        "audiences": audiences,
+        "granted_at": NOW,
+        "expires_at": NOW,
+        "revoked": 0,
+        "revoked_by": "",
+        "revoked_at": None,
+        "version": version,
+    }
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "effect", "fragment"),
+    [
+        # None binds nothing: the first audience restricts, the last one removed widens.
+        ([], ["group:g"], "restrictive", {"added": ["group:g"]}),
+        (["group:g"], [], "widening", {"removed": ["group:g"]}),
+        (["group:g"], ["group:g", "group:h"], "widening", {"added": ["group:h"]}),
+        (["group:g", "group:h"], ["group:g"], "restrictive", {"removed": ["group:h"]}),
+    ],
+)
+def test_a_consents_first_audience_restricts_and_its_last_one_removed_widens(
+    old: list[str], new: list[str], effect: str, fragment: dict[str, list[str]]
+) -> None:
+    found = classify("loom.delegation_consents", _consent(old), _consent(new, version=2))
+    assert getattr(found, effect) == {"audiences": fragment}
+    assert not getattr(found, "widening" if effect == "restrictive" else "restrictive")
+    assert found.filed_on == {effect: "org"}
+
+
+def test_a_new_consent_that_names_audiences_restricts_nothing_that_existed() -> None:
+    """A new row records only what it widens: its first audience narrows no token issued
+    before it, since none was."""
+    found = classify("loom.delegation_consents", None, _consent(["group:g"]))
+    assert found.restrictive == {}
+    assert "kind" in found.widening and "audiences" not in found.widening
+
+
+def test_a_consents_audiences_changed_both_ways_record_each_side() -> None:
+    found = classify(
+        "loom.delegation_consents", _consent(["group:g"]), _consent(["group:h"], version=2)
+    )
+    assert found.widening == {"audiences": {"added": ["group:h"]}}
+    assert found.restrictive == {"audiences": {"removed": ["group:g"]}}
 
 
 def test_a_revocation_row_restricts_and_files_on_the_deployment() -> None:
@@ -668,8 +708,13 @@ def test_a_collection_move_compares_the_parents_reach(
         "loom.collections", {**row, "parent": ("team", old)}, {**row, "parent": ("lab", new)}
     )
     assert {e for e in ("restrictive", "widening") if getattr(found, e)} == effects
-    fragment = (found.restrictive or found.widening)["parent"]
-    assert fragment == {"old_parent": "team", "new_parent": "lab"}
+    moved = {"old_parent": "team", "new_parent": "lab"}
+    if effects == {"restrictive", "widening"}:
+        # Its detach restricts, and its attach under the new parent widens.
+        assert found.restrictive["parent"] == {**moved, "new_parent": ""}
+        assert found.widening["parent"] == moved
+    else:
+        assert (found.restrictive or found.widening)["parent"] == moved
 
 
 def test_a_presence_record_never_carries_the_value() -> None:
@@ -734,6 +779,8 @@ def _written() -> dict[tuple[str, str], Collection[str | int]]:
         ("loom.namespaces", "visibility"): get_args(VisibilityStr),
         ("loom.namespaces", "join_policy"): (join_policy.INHERIT, *join_policy.EXPLICIT_POLICIES),
         ("loom.namespaces", "classification"): namespace_classification.CLASSIFICATIONS,
+        # The stored words of the rule (schemas/migrations/364_context_plane_columns.sql).
+        ("loom.namespaces", "memory_protection"): ("", "people"),
         ("loom.legal_holds", "state"): HOLD_STATES,
         ("loom.knowledge_sources", "access"): (NAMESPACE_ACCESS, MIRRORED_ACCESS),
         ("loom.code_repos", "classification"): repo_admin._CLASSIFICATIONS,
@@ -752,6 +799,11 @@ def _written() -> dict[tuple[str, str], Collection[str | int]]:
         ("loom.speaker_suppressions", "state"): ("active", "removed"),
         ("loom.machine_identities", "acting_for"): tuple(bot_flags._ACTING_FOR),
         ("loom.machine_identities", "delegation"): get_args(bot_flags.Delegation),
+        ("loom.delegation_consents", "kind"): (
+            consent.PERSON,
+            consent.ADMIN_GROUP,
+            consent.OPT_OUT,
+        ),
     }
 
 
@@ -765,6 +817,62 @@ def test_every_value_a_writer_commits_is_listed() -> None:
     for key, values in written.items():
         missing = sorted(set(values) - set(gf.GOVERNED_FIELDS[key].values))
         assert not missing, f"{key}: list {missing} with their effects"
+
+
+def _consent_row(kind: str, **kw: Any) -> dict[str, Any]:
+    return {
+        "org": "acme",
+        "bot_id": "helpdesk",
+        "person_id": "" if kind == consent.ADMIN_GROUP else "ada",
+        "consent_id": "c" * 32,
+        "kind": kind,
+        "group_name": "support-team" if kind == consent.ADMIN_GROUP else "",
+        "ns_roles": [] if kind == consent.OPT_OUT else [("support", "viewer")],
+        "granted_by": "ada",
+        "granted_at": NOW,
+        "expires_at": NOW + timedelta(days=30),
+        "revoked": 0,
+        "revoked_by": "",
+        "revoked_at": None,
+        "version": 1,
+        **kw,
+    }
+
+
+@pytest.mark.parametrize("kind", [consent.PERSON, consent.ADMIN_GROUP])
+def test_a_new_consent_or_group_consent_widens(kind: str) -> None:
+    found = classify("loom.delegation_consents", None, _consent_row(kind))
+    assert set(found.widening) == {"kind", "ns_roles"} and not found.restrictive
+    assert found.filed_on == {"widening": "org"}
+    assert not (found.unclassified or found.unlisted)
+
+
+def test_a_new_opt_out_restricts() -> None:
+    """An opt-out is a row of its own: its creation restricts, as a revoke does, so its
+    record is written before it."""
+    found = classify("loom.delegation_consents", None, _consent_row(consent.OPT_OUT))
+    assert found.restrictive == {"kind": {"old": None, "new": "opt_out"}}
+    assert not found.widening and found.filed_on == {"restrictive": "org"}
+
+
+def test_a_group_consent_is_made_again_by_its_own_op() -> None:
+    """A restore that drops a group consent names the op an org admin sets it with again,
+    and a person's consent the person's approval."""
+    rule = gf.GOVERNED_FIELDS[("loom.delegation_consents", "kind")]
+    assert rule.redo_by_value == {
+        consent.PERSON: "delegation.grant",
+        consent.ADMIN_GROUP: "delegation.admin_consent.set",
+    }
+    assert rule.filed_on == "org"
+
+
+def test_a_tombstone_of_a_group_consent_restricts_and_a_later_end_widens() -> None:
+    old = _consent_row(consent.ADMIN_GROUP)
+    revoked = classify("loom.delegation_consents", old, {**old, "revoked": 1, "version": 2})
+    assert set(revoked.restrictive) == {"revoked"} and not revoked.widening
+    later = {**old, "expires_at": NOW + timedelta(days=60), "version": 2}
+    renewed = classify("loom.delegation_consents", old, later)
+    assert set(renewed.widening) == {"expires_at"} and not renewed.restrictive
 
 
 def test_a_branch_taking_its_trunks_readers_widens_and_leaving_them_restricts() -> None:

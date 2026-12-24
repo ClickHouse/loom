@@ -41,6 +41,7 @@ from server.code.domain.index.repos import (
     configured_repos,
     derived_once,
 )
+from server.core.ascii_case import ascii_lower
 from server.identity.app.request_scope import request_narrowed, request_scope
 from server.memory.api.models_admin import EventStaleSample
 from server.memory.api.models_context import OutOfDateItem, OutOfDateSlot
@@ -69,7 +70,6 @@ from server.memory.domain.event_refs import (
     to_event_ref,
     to_flag,
 )
-from server.memory.domain.fact_scope import ascii_lower
 from server.memory.domain.request_repo import current_request_client
 from server.memory.store import code_links as link_store
 from server.memory.store import event_refs as store

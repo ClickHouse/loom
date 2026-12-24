@@ -19,6 +19,7 @@ from server.code.store.index import content_store
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.sql import _gather_batched, _scope_sql, skip_tests_sql
 from server.code.store.index.symbol_rank import SYMBOL_NOISE_PATH_RE
+from server.core.background import gather_or_cancel
 from server.core.datetimes import naive_utc_now as _now
 from server.core.repo_base import query_all_sliced
 
@@ -131,6 +132,67 @@ class SearchMixin(CodeRepoBase):
                 **scope_params,
             },
         )
+
+    async def lexical_candidate_counts(
+        self,
+        org: str,
+        namespaces: list[str],
+        model: str,
+        tokens: list[str],
+        *,
+        path_prefix: str = "",
+        scope: SearchScope | None = None,
+        cap: int = 200,
+        settings: dict[str, Any] | None = None,
+    ) -> dict[str, int]:
+        """How many chunks of each of `namespaces` hold one of `tokens`, at most `cap`
+        each: the lexical leg's candidates there, as `lexical_search_chunks` gates and
+        narrows them, with no score. What an audience withheld from a search is counted
+        with it, in one statement over the text index that reads `namespace` and
+        `lexemes`, plus `path` and `content` when the search narrows by path or pattern,
+        and sorts nothing. A shared branch is counted by a statement of its own, through
+        its view of the store. The parameters are this statement's own."""
+        if not tokens or not namespaces:
+            return {}
+        gate = (
+            "AND hasAnyTokens(lexemes, {wh_gate:String})"
+            if all(tok.strip("_") for tok in tokens)
+            else ""
+        )
+        where_prefix = "AND startsWith(path, {wh_prefix:String})" if path_prefix else ""
+        scope_sql, scope_params = _scope_sql(scope)
+        sql = f"""
+            SELECT namespace, count() AS n FROM (
+                SELECT namespace FROM loom.code_chunks FINAL
+                WHERE org = {{org:String}} AND namespace IN {{wh_ns:Array(String)}}
+                  AND embedding_model = {{model:String}} AND tombstoned_at IS NULL
+                  {gate}
+                  AND arrayExists(tok -> countSubstrings(concat(' ', lexemes, ' '),
+                                                         concat(' ', tok, ' ')) > 0,
+                                  {{wh_tokens:Array(String)}})
+                  {where_prefix}
+                  {scope_sql}
+                LIMIT {{wh_cap:UInt32}} BY namespace)
+            GROUP BY namespace
+            """
+        params = {
+            "org": org,
+            "model": model,
+            "wh_tokens": tokens,
+            "wh_cap": cap,
+            **({"wh_gate": " ".join(tokens)} if gate else {}),
+            **({"wh_prefix": path_prefix} if path_prefix else {}),
+            **scope_params,
+        }
+        sources = [content_store.chunk_source(org, ns) for ns in namespaces]
+        shared = [s for s in sources if s.shared]
+        reads = [s.bind(sql, {**params, "wh_ns": [s.namespace]}) for s in shared]
+        if own := [s.namespace for s in sources if not s.shared]:
+            reads.append((sql, {**params, "wh_ns": own}))
+        found = await gather_or_cancel(
+            *(self._ch.query_all(sql, bound, settings=settings) for sql, bound in reads)
+        )
+        return {str(r["namespace"]): int(r["n"]) for rows in found for r in rows}
 
     async def definition_chunks(
         self,

@@ -9,8 +9,9 @@ and ask it a question.
   2. ask: `knowledge.synthesize` over that one document — the op that
      synthesizes over knowledge (`memory.ask` reads the memory plane; its
      `source="chunk"` hits are memory chunks, not documents). When
-     `/v1/health` says `fake_llm`, synthesis would only echo, so the demo
-     runs `knowledge.search` instead, prints the top three hits with their
+     `/v1/health` says `fake_llm`, synthesis would only echo, and when it says
+     `llm_jobs_enabled: false` (LOOM_LLM_PROVIDER=none) no model answers, so the
+     demo runs `knowledge.search` instead, prints the top three hits with their
      scores and says what a real answer needs;
   3. print the answer and the evidence rows (file#chunk, section, score,
      excerpt) as a compact table;
@@ -86,7 +87,7 @@ def _http_summary(op: str, status: int) -> str:
     return f"{op}: HTTP {status}"
 
 
-def _explain_http(op: str, status: int, body: dict[str, Any], base_url: str) -> str:
+def explain_http(op: str, status: int, body: dict[str, Any], base_url: str) -> str:
     detail = body.get("detail") or body.get("error") or body.get("message") or ""
     if isinstance(detail, dict):
         detail = detail.get("message") or json.dumps(detail)
@@ -149,7 +150,7 @@ def ingest_file(
         f"{base_url}/v1/knowledge.upload?{urlencode(params)}", path.read_bytes(), token
     )
     if status != 201:
-        return source_uri, up, _explain_http("knowledge.upload", status, up, base_url)
+        return source_uri, up, explain_http("knowledge.upload", status, up, base_url)
     body = {
         "org": org,
         "namespace": namespace,
@@ -161,7 +162,7 @@ def ingest_file(
     }
     status, job = _post_json(base_url, "knowledge.ingest", body, token)
     if status != 200:
-        return source_uri, job, _explain_http("knowledge.ingest", status, job, base_url)
+        return source_uri, job, explain_http("knowledge.ingest", status, job, base_url)
     ask = {"org": org, "namespace": namespace, "ingestion_id": job.get("ingestion_id", "")}
     deadline = _monotonic() + INGEST_WAIT_S
     while True:
@@ -170,7 +171,7 @@ def ingest_file(
             return (
                 source_uri,
                 state,
-                _explain_http("knowledge.ingest_status", status, state, base_url),
+                explain_http("knowledge.ingest_status", status, state, base_url),
             )
         done = not state.get("found") or state.get("state") in _INGEST_DONE
         if done or _monotonic() >= deadline:
@@ -215,7 +216,7 @@ def search_evidence(
     }
     status, out = _post_json(base_url, "knowledge.search", body, token)
     if status != 200:
-        return [], _explain_http("knowledge.search", status, out, base_url)
+        return [], explain_http("knowledge.search", status, out, base_url)
     results = out.get("results")
     return (results if isinstance(results, list) else []), ""
 
@@ -226,7 +227,7 @@ def synthesize(
     body = {"org": org, "namespace": namespace, "source_uris": [source_uri], "task": question}
     status, out = _post_json(base_url, "knowledge.synthesize", body, token, timeout=180.0)
     if status != 200:
-        return {}, _explain_http("knowledge.synthesize", status, out, base_url)
+        return {}, explain_http("knowledge.synthesize", status, out, base_url)
     return out, ""
 
 
@@ -314,10 +315,14 @@ def _resolve_file(args: argparse.Namespace) -> Path | None:
     return None
 
 
-def _print_hits_only(hits: list[dict[str, Any]], question: str, *, fake_llm: bool) -> None:
+def _print_hits_only(
+    hits: list[dict[str, Any]], question: str, *, fake_llm: bool, no_llm: bool = False
+) -> None:
     print(f"\nTop {len(hits)} knowledge hits for {question!r}:")
     print(format_evidence(hits, set()) if hits else "  (no hits)")
-    if fake_llm:
+    if no_llm:
+        print("\n! no server-side LLM job runs (LOOM_LLM_PROVIDER=none): hits only, no answer")
+    elif fake_llm:
         print(f"\n! this stack runs the fake LLM — {REAL_LLM_HINT}")
 
 
@@ -329,13 +334,14 @@ def _cmd_demo(args: argparse.Namespace) -> int:
 
     status, health = _get_json(f"{base_url}/v1/health", token)
     if status != 200 or not health:
-        print(f"✗ {_explain_http('GET /v1/health', status, health, base_url)}", file=sys.stderr)
+        print(f"✗ {explain_http('GET /v1/health', status, health, base_url)}", file=sys.stderr)
         return 1
     org, namespace, why = resolve_identity(args, token, base_url)
     if not namespace:
         print(f"✗ {why}", file=sys.stderr)
         return 2
     fake_llm = bool(health.get("fake_llm"))
+    no_llm = health.get("llm_jobs_enabled", True) is False
 
     path = _resolve_file(args)
     if path is None or not path.is_file():
@@ -348,9 +354,10 @@ def _cmd_demo(args: argparse.Namespace) -> int:
         return 2
     path = path.resolve()
 
+    llm_model = str(health.get("llm_model") or "real")
     print(
         f"→ {server_shown(base_url)}  org={org} namespace={namespace} token={token_from} "
-        f"llm={'fake' if fake_llm else str(health.get('llm_model') or 'real')}"
+        f"llm={'fake' if fake_llm else 'none' if no_llm else llm_model}"
     )
     source_uri, out, err = ingest_file(
         base_url=base_url,
@@ -380,8 +387,8 @@ def _cmd_demo(args: argparse.Namespace) -> int:
     if err:
         print(f"✗ {err}", file=sys.stderr)
         return 1
-    if fake_llm or args.search_only:
-        _print_hits_only(hits, args.question, fake_llm=fake_llm)
+    if fake_llm or no_llm or args.search_only:
+        _print_hits_only(hits, args.question, fake_llm=fake_llm, no_llm=no_llm)
         return 0
 
     synth, err = synthesize(

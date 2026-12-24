@@ -144,6 +144,22 @@ def _numbers_and_flags(outcome: Any) -> dict[str, Any]:
 # pass may declare with `pass_context.public_counts`. A private pass's row carries them
 # beside its code, so a key here holds a number that names no org, namespace or source.
 PUBLIC_COUNTS: dict[str, frozenset[str]] = {
+    "governance_journal_drainer": frozenset(
+        {
+            "configured",
+            "audit_key_gone",
+            "store_fault",
+            "store_failed",
+            "appended",
+            "stragglers",
+            "dropped_days",
+            "genesis_waiting",
+            "undrained",
+            "oldest_undrained_seconds",
+            "lag_seconds",
+            "head_seq",
+        }
+    ),
     "knowledge_source_retire": frozenset({"expired_silent", "expired_waiting", "silent_over_day"}),
     "decision_cascade": frozenset(
         {
@@ -173,6 +189,18 @@ PUBLIC_COUNTS: dict[str, frozenset[str]] = {
     "knowledge_document_purge": frozenset({"purged", "deferred", "left", "records_cleared"}),
     "link_suggestions": frozenset({"done", "skipped", "failed", "suggested", "capped_namespaces"}),
     "discussion_turn_backfill": frozenset({"turn", "marker", "section", "pending"}),
+    "knowledge_item_derive": frozenset(
+        {
+            "sources",
+            "examined",
+            "derived",
+            "rewritten",
+            "key_texts_read",
+            "unprocessed",
+            "busy",
+            "aliases_written",
+        }
+    ),
     "knowledge_store_check": frozenset({"checked", "missing", "failed"}),
     "knowledge_source_probes": frozenset({"planned", "probed", "failed", "skipped", "left"}),
     "knowledge_source_governance": frozenset(
@@ -206,6 +234,8 @@ PUBLIC_COUNTS: dict[str, frozenset[str]] = {
             "rolling_overdue",
             "advice_namespaces",
             "advice_moves",
+            "revocations_done",
+            "revocations_pending",
         }
     ),
     "audit_verifier": frozenset({"lag_seconds", "pending_windows", "windows_closed"}),

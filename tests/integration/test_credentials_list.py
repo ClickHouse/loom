@@ -207,7 +207,7 @@ async def test_an_org_admin_lists_a_stored_credential_and_never_its_value(
         ns,
     )
     assert row["holder"] == {"kind": "source", "namespace": ns, "name": "chat"}
-    assert row["held_by"] == "loom" and row["root"] == "jwt" and row["proof"] == ""
+    assert row["held_by"] == "loom" and row["root"] == "sealing" and row["proof"] == ""
     assert row["age_days"] == 0 and row["sealed_at"] and not row["overdue"]
     assert [(u["kind"], u["namespace"], u["name"]) for u in row["uses"]] == [("source", ns, "chat")]
     assert row["scope"] == ["slack"] and row["uses_total"] == 1
@@ -358,7 +358,9 @@ async def test_a_platform_admin_lists_the_audit_key_by_age_and_never_its_private
     from server.core import audit_keys
     from server.core.ch import get_client
 
-    await audit_keys.ensure()
+    # `keep=None` blanks no retired key's private part: this process cannot tell which key
+    # the server under test, on this ClickHouse, still signs its governance journal with.
+    await audit_keys.ensure(keep=None)
     sealed = await get_client().query_all(
         "SELECT sealed_private FROM loom.audit_keys FINAL WHERE sealed_private != ''"
     )

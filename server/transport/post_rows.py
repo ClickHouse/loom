@@ -140,7 +140,8 @@ async def post_handler_rows(
     """The rows one successful call leaves, for either transport. `org` /
     `namespace` are the tenant the gate authorized (the request's, else the
     plane default a code.* / tracker.* op was admitted under); the audit and
-    budget rows name it. `response_body` and `replay_headers` are what a
+    budget rows name it, or the namespace the call's rows are filed in
+    (`request_work.filed_in`). `response_body` and `replay_headers` are what a
     replay of this call's idempotency key answers with."""
     from server.observability.budgets import judged_budget_ms, loom_ms
     from server.transport._common import emit_budget_violation, emit_op_audit
@@ -148,6 +149,8 @@ async def post_handler_rows(
     if write_deadline.passed():
         log.warning("%s rows after %s not written: past its write deadline", transport, op.name)
         return
+    if filed := request_work.filed_in():
+        org, namespace = filed
     rows: list[tuple[str, Awaitable[Any]]] = []
     try:
         # Per consumer, then per op, then the declaration, plus the gates' own waits.
@@ -193,8 +196,9 @@ async def post_handler_rows(
     recorded = _recorded_namespace(op, org)
     checks = _recorded_checks(op, org, recorded) if recorded is not None else None
     # The gate gave no scope to a call with no key, a read-only op or one that keeps no
-    # replay. An answer rebuilt from what an earlier send committed is not stored: each
-    # resend rebuilds it, and so is answered and counted as a committed replay.
+    # replay of the call. An answer rebuilt from what an earlier send committed is not
+    # stored: each resend rebuilds it, and so is answered and counted as a committed
+    # replay.
     if (
         idem_scope is not None
         and idem_body_hash is not None
@@ -218,6 +222,7 @@ async def post_handler_rows(
                     response_headers=replay_headers,
                     row_namespace=recorded,
                     handler_checks=checks,
+                    served_namespaces=request_work.served_namespaces(),
                 ),
             )
         )

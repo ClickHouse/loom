@@ -40,6 +40,7 @@ from server.code.domain.extract.lang_reference import (
 from server.code.domain.index import path_snapshot as fmt
 from server.code.domain.index import repos, tier_health
 from server.code.domain.index import state as index_state
+from server.code.store.index import build_row
 from server.code.workers import paths_apply as worker
 from server.core import org_registry
 from server.core.ch import sequential_reads_active
@@ -847,9 +848,9 @@ def _rounds_read(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
     rounds: list[list[str]] = []
     read_round = apply.RoundReads.prefetch_live
 
-    async def prefetch_live(self: Any, paths: list[str], embedding_model: str) -> None:
+    async def prefetch_live(self: Any, paths: list[str], model: str, **retired: Any) -> None:
         rounds.append(list(paths))
-        await read_round(self, paths, embedding_model)
+        await read_round(self, paths, model, **retired)
 
     monkeypatch.setattr(apply.RoundReads, "prefetch_live", prefetch_live)
     return rounds
@@ -894,6 +895,37 @@ async def test_a_path_named_again_ends_as_its_last_record_says(
         assert await _shipped_back(env.store, "src/a.py") == later
     names = sorted(r["name"] for r in env.store.live("code_symbols", ORG, NS))
     assert names == (["h", "i"] if last == "a deletion" else ["g", "h", "i", "k"])
+
+
+async def test_a_round_reads_the_registration_facts_of_the_paths_it_retires_alone(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No index ships registration facts, so only a path that goes needs its rows, which an
+    entry indexed here before it turned external still has."""
+    asked: list[list[str]] = []
+    read = env.store.live_registrations_for_paths
+
+    async def recorded(org: str, ns: str, paths: list[str]) -> Any:
+        asked.append(paths)
+        return await read(org, ns, paths)
+
+    monkeypatch.setattr(env.store, "live_registrations_for_paths", recorded)
+    first = [_file(f"src/{name}.py", name, commit=A) for name in "abc"]
+    assert await _apply(env, _ship(env, 1, first, commit_sha=A)) == "applied"
+    await env.store.insert_rows(
+        "code_registrations",
+        [
+            build_row("code_registrations", org=ORG, namespace=NS, role="file", path=record.path)
+            for record in first
+        ],
+    )
+
+    delta = [fmt.deleted_record("src/a.py"), _file("src/b.py", "b", "d", commit=B)]
+    assert await _apply(env, _ship(env, 2, delta, commit_sha=B, base_sha=A)) == "applied"
+    assert await _apply(env, _ship(env, 3, [_file("src/c.py", "c")])) == "applied"
+    assert asked == [["src/a.py"], ["src/b.py"]]
+    gone = [r["path"] for r in env.store.written("code_registrations") if r["tombstoned_at"]]
+    assert gone == ["src/a.py", "src/b.py"]
 
 
 async def test_a_pass_cut_before_a_path_named_again_continues_at_its_record(env: Any) -> None:

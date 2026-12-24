@@ -24,7 +24,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from server.core.read_envelope import Envelope, NextCall
+from server.core.read_envelope import AudienceEcho, Envelope, NextCall
 from server.knowledge.api.models_catalog import (
     CardLifecycle,
     CardLintFinding,
@@ -542,7 +542,9 @@ def test_each_dashboard_type_names_its_server_models_fields() -> None:
             found: set[str] = set()
             _keys(page, model, found)
             assert found >= set(model.model_fields) - {"continued"}, name
-    # The answer's own fields, less the envelope's the dashboard does not read.
+    # The answer's own fields, less the envelope's and the audience echo's, which the
+    # dashboard does not read.
     output = set(KnowledgeCatalogOutput.model_fields)
+    unread = set(Envelope.model_fields) | set(AudienceEcho.model_fields)
     assert interfaces["KnowledgeCatalogOutput"] <= output
-    assert output - set(Envelope.model_fields) <= interfaces["KnowledgeCatalogOutput"]
+    assert output - unread <= interfaces["KnowledgeCatalogOutput"]

@@ -321,18 +321,23 @@ DERIVED = {
     "code_symbol_ids": "filled by a materialized view from each symbol insert, an apply's too",
     "code_symbol_names": "filled by a materialized view from each symbol insert, an apply's too",
     "code_chunks_prefix": "the vector twin of code_chunks, keyed by chunk id",
+    "code_chunk_members": "the chunks a branch that shares its repository's store holds; an "
+    "entry indexed elsewhere has rows of its own",
     "code_test_map": "the graph-stats pass's rollup over index rows; a ranking weight",
     "code_symbol_stats": "the graph-stats pass's rollup over index rows; a ranking weight",
     "code_unit_risk": "the graph-stats pass's rollup over index rows; a ranking weight",
     "code_coverage_files": "per-test coverage runs a CI import writes, keyed by path",
     "code_backport_gaps": "the backport sweep's verdicts; code.backport_gaps' `stale` is its age",
     "code_repair_done": "the tombstones a repair of an entry indexed here wrote, by head",
+    "code_registrations": "read from the source by a pass of an entry indexed here; an entry "
+    "indexed elsewhere has no rows",
 }
 # no freshness-bearing answer reads them as index rows
 UNREAD = {
     "code_index_state": "the state itself, read before and after (`shipments.Round`)",
     "code_repos": "the registry of entries",
     "code_repo_groups": "the registry of repository groups",
+    "code_repo_audience": "the audiences each repository is served to, an access setting",
     "code_coverage_watches": "watch registrations; readiness is the state read's",
     "code_gh_items": "issues and PRs mirrored from the forge",
     "code_pr_history": "merged PRs mirrored from the forge",

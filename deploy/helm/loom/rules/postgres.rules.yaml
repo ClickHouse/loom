@@ -43,6 +43,16 @@ groups:
           summary: "The {{ $labels.table }} retention sweep is behind"
           description: "Rows the sweep would delete have waited longer than one pass and its interval for 15 minutes."
           runbook_url: __RUNBOOK_URL__#loomsweepbehind
+      - alert: LoomContentKeyRetireBehind
+        expr: max(max_over_time(loom_pg_content_keys_overdue_s_seconds{job="__JOB__"}[5m])) > __CONTENT_KEY_RETIRE_BEHIND_SECONDS__
+        for: 30m
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "Content key retirements are behind"
+          description: "Retirement work that key deletes made owed has been past due for longer than the chart's contentKeyRetireBehindSeconds for 30 minutes: the deleted keys stay readable in Postgres's files until it is done."
+          runbook_url: __RUNBOOK_URL__#loomcontentkeyretirebehind
       - alert: LoomSweepRescanStale
         expr: max by (table) (max_over_time(loom_pg_sweep_rescan_age_s_seconds{job="__JOB__"}[5m])) > __SWEEP_RESCAN_ALERT_SECONDS__
         labels:

@@ -116,7 +116,6 @@ def test_other_settings_and_pod_labels_still_render() -> None:
         ("LOOM_EMBEDDING_BASE_URL", "embedding.*"),
         ("LOOM_EMBEDDING_SEND_DIMENSIONS", "embedding.*"),
         ("LOOM_JWT_SECRET", "secrets.jwtSecret"),
-        ("LOOM_JWT_SECRET_PREVIOUS", "secrets.jwtSecretPrevious"),
         ("LOOM_SEALING_SECRET", "secrets.sealingSecret"),
         ("LOOM_SEALING_SECRET_PREVIOUS", "secrets.sealingSecretPrevious"),
     ],

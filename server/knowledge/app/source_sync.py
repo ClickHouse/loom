@@ -163,6 +163,7 @@ from server.core.errors import (
     ChecksRequiredError,
     HoldsUnreadableError,
     LegalHoldError,
+    LLMDisabledError,
     OverloadedError,
     QuotaExceededError,
     ValidationError,
@@ -192,6 +193,7 @@ from server.knowledge.app import (
     source_draw,
     source_freshness,
     source_gate,
+    source_profile,
     suite_checks,
     suppression,
     sync_health,
@@ -218,7 +220,7 @@ from server.knowledge.domain.document_gate import SATISFIED, held_record
 from server.knowledge.domain.item_links import LinkTally
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, source_names_of
 from server.knowledge.domain.mcp_worker_source import HINTED_AT, worker_copied
-from server.knowledge.domain.removals import Decided
+from server.knowledge.domain.removals import Decided, Mechanism
 from server.knowledge.domain.source_controls import (
     RULES_UNREADABLE,
     Change,
@@ -227,6 +229,7 @@ from server.knowledge.domain.source_controls import (
 )
 from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
 from server.knowledge.domain.source_exclusions import ExclusionsUnreadable
+from server.knowledge.domain.source_profile import StoredProfile
 from server.knowledge.domain.source_rules import Fetched, RulesUnreadable, recorded_fields
 from server.knowledge.domain.sources import (
     BUDGET_UNAVAILABLE,
@@ -263,6 +266,7 @@ from server.knowledge.domain.sources import (
     owner_only,
     private_slack,
     prompt_not_before,
+    propose_item,
     served,
     slack_mirrored,
     source_key,
@@ -311,7 +315,7 @@ _PICTURES_CHECKED = "pictures_checked"
 _CHECKS_AT_ONCE = 10  # not a setting: a bound on one turn's requests at once
 # How far behind the listing's start the stamp stays: a file the store stamps just
 # before the listing but indexes just after it is listed again next turn.
-_STAMP_SKEW_S = 60.0  # not a setting: a margin on the store's own indexing delay
+STAMP_SKEW_S = 60.0  # not a setting: a margin on the store's own indexing delay
 # How long before the pass's deadline a document's model reads stop, so its writes,
 # their audit rows and the turn's state write finish inside the pass.
 _MINE_MARGIN_S = 30.0  # not a setting: time for the writes after the last read
@@ -357,8 +361,8 @@ class SourceGone(Exception):
 
 
 class NotDue(Exception):
-    """The source's last turn is younger than half the sync interval, or held its upstream
-    past now: no turn starts."""
+    """The source's last turn is younger than half the sync interval, held its upstream
+    past now, or its admin paused it since the pass read it: no turn starts."""
 
 
 class StartBusy(Exception):
@@ -478,6 +482,9 @@ class TurnResult:
     deferred: int = 0
     unconverted: int = 0
     skipped: int = 0
+    # Listed items `sync_item` skipped unfetched: their stored copy has the listed revision
+    # and address. The turn's own count, for a kind's log line; not recorded.
+    unchanged: int = 0
     # Files written with their comments cut at the bound, or without them unread.
     comments_cut: int = 0
     comments_unread: int = 0
@@ -507,7 +514,8 @@ class TurnResult:
     # None after a read of the listed addresses alone, and once the turn is recorded.
     copies: list[dict[str, str]] | None = None
     # The addresses the turn wrote, and those an item moved away from (`_retire_moved`):
-    # `copies` was read before both, so `retire_absent` leaves them.
+    # `copies` was read before both, so `retire_absent` leaves them. It adds those it
+    # retires, so what follows it in the turn leaves them too.
     addresses_touched: set[str] = field(default_factory=set)
     # New files held back past the room.
     held: int = 0
@@ -517,7 +525,7 @@ class TurnResult:
     # (`_org_full`); None: no limit to hold back for.
     org_room: int | None | _Unread = _Unread.UNREAD
     # What legal holds cover where the source's documents live, read once a turn when a
-    # retirement first asks (`_turn_holds`); None: they could not be read.
+    # retirement first asks (`turn_holds`); None: they could not be read.
     holds: HeldSet | None | _Unread = _Unread.UNREAD
     # Why files were unconverted: reason -> count.
     reasons: dict[str, int] = field(default_factory=dict)
@@ -552,6 +560,10 @@ class TurnResult:
     # The turn began a walk that lists the source in full over many turns (a Slack
     # channel's): like a full turn, it starts a full listing (`changes_from`).
     walk_began: bool = False
+    # A kind that lists each item whole at its own times (github): this turn ended such a
+    # listing, and every item has had one, so the copies' fields are read as after a full
+    # listing (`catalog_probe.record_fields`).
+    listed_whole: bool = False
     # A kind's own bookkeeping, written into the sync state as it is.
     kind_state: dict[str, Any] = field(default_factory=dict)
     # A mirrored source's mirror, once its turn knows it: the state the turn derived
@@ -622,8 +634,10 @@ class TurnResult:
             # A request's stamp: only an admin's act after the answer releases the
             # source, and a request the turn read is before it.
             at = source_ops._request_stamp()
+            # Ahead of `disabled`, since `fail` changes no status once it is set; a status
+            # other than `failed` replaces whatever the turn ended before.
+            self.fail(UPSTREAM_DISABLED, disabled_error(reason))
             self.disabled = {"reason": reason, "action": DISABLED_ACTION, "at": at}
-            self.status, self.error = UPSTREAM_DISABLED, disabled_error(reason)
 
     def answered(self) -> None:
         """An item was fetched and written: the dependencies its write exercised
@@ -737,6 +751,11 @@ class PassResult:
     flagged_pinned: int = 0
     unextracted: int = 0
     extract_deferred: int = 0
+    # Unmined Slack documents the extraction leg held back: their channel's members were
+    # not told that a model reads it (`notice`), or the source records no entry for it
+    # (`no_entry`; `slack.mining_hold`). Counted once a pass, whatever their quiet time.
+    mining_held_notice: int = 0
+    mining_held_no_entry: int = 0
     # Sources whose turn ended with a status other than ok or failed outright, plus one
     # for each document's failed extraction try.
     failed: int = 0
@@ -796,6 +815,8 @@ class Pass:
     # deadline or for a failed connection: no later turn of the pass sends them one, so a
     # worker that hangs costs the pass one deadline and not one a source.
     unwatched: set[UUID] = field(default_factory=set)
+    # Each source's link profile, read once a pass (`source_profile.pass_profiles`).
+    profiles: dict[tuple[str, str, str], StoredProfile] = field(default_factory=dict)
 
     def cut_by(self) -> str:
         """Which of the pass's bounds is reached: the document bound before the time
@@ -1162,9 +1183,12 @@ async def _active(found: list[KnowledgeSource]) -> list[KnowledgeSource]:
 
 async def _usable(active: list[KnowledgeSource]) -> list[KnowledgeSource]:
     """The sources a pass syncs of those of active namespaces (`_active`): those it syncs
-    (`_syncable`), a slack source of private channels only while it may be read
-    (`_readable`)."""
-    return [s for s in active if _syncable(s) and await _readable(s)]
+    (`_syncable`) that their admin has not paused, judged on the registry row the pass
+    read, a slack source of private channels only while it may be read (`_readable`). A
+    paused source's freshness is judged `paused`, which the freshness gauges leave out
+    (`source_freshness.publish`), and nothing of its sync state changes, so its first turn
+    after the resume starts from its stored cursor and serves a request that waited."""
+    return [s for s in active if _syncable(s) and not s.paused and await _readable(s)]
 
 
 async def _readable(src: KnowledgeSource) -> bool:
@@ -1315,9 +1339,10 @@ async def _turn_start(
     order the turns: another copy's turn, a request or an update may have written
     since, and a turn run on the older copy would write its waits and bookkeeping
     back over them. SourceGone when the source was removed or replaced since the pass
-    read it; NotDue when a namespace source was turned within half the interval
-    (`_turned_lately`) or its upstream is held (`_upstream_held`), each judged on this
-    fresh read; StartBusy when the sources lease stays busy past its wait. A pass's
+    read it; NotDue when its admin paused it since, or when a namespace source was
+    turned within half the interval (`_turned_lately`) or its upstream is held
+    (`_upstream_held`), each judged on this fresh read; StartBusy when the sources lease
+    stays busy past its wait. A pass's
     turn of a source the request worker serves clears the source's pending marker: the
     turn serves the request, which then starts no second one."""
     async with contextlib.AsyncExitStack() as held:
@@ -1333,6 +1358,8 @@ async def _turn_start(
             fresh = await _registered(src)
             if fresh is None:
                 raise SourceGone(_cursor_of(src))
+            if fresh.paused:
+                raise NotDue(_cursor_of(src))
             state = await _due_state(src, fresh)
             marked = served(fresh) and await request_markers.read(src.org, src.namespace, src.name)
             if marked and not await source_ops.erasure_open(src.org, src.namespace):
@@ -1398,10 +1425,10 @@ async def _prompt_start(src: KnowledgeSource) -> tuple[KnowledgeSource, dict[str
     copy's turn took it), and the marker stays (`wait_s`) while an erasure of the
     namespace will still run or the gap since the source's last turn has not passed.
     The marker is cleared, with no turn, when no prompt turn serves it: a source that
-    is gone, not shown to every reader of its namespace or one of private channels
-    that may not be read (`_readable`), an inactive namespace, a state with no request,
-    a last turn that did not end ok. A request, if there is one, then stays for the
-    pass."""
+    is gone, paused, not shown to every reader of its namespace or one of private
+    channels that may not be read (`_readable`), an inactive namespace, a state with no
+    request, a last turn that did not end ok. A request, if there is one, then stays for
+    the pass, which serves a paused source's once it is resumed."""
     org, ns, name = src.org, src.namespace, src.name
     if not await request_markers.read(org, ns, name):
         raise NoPromptTurn
@@ -1413,6 +1440,7 @@ async def _prompt_start(src: KnowledgeSource) -> tuple[KnowledgeSource, dict[str
     if (
         fresh is not None
         and served(fresh)
+        and not fresh.paused
         and await _readable(fresh)
         and not await store.inactive_namespaces([(org, ns)])
     ):
@@ -1488,8 +1516,9 @@ async def _sync_turn(
         log.info("knowledge_source_sync: %s was removed before its turn", _cursor_of(src))
         return None
     except (NotDue, StartBusy) as e:
-        # Turned within half the interval or its upstream held (NotDue), or other turns
-        # held the namespace's sources lease past the start's wait (StartBusy).
+        # Turned within half the interval, its upstream held or paused since the pass
+        # read it (NotDue), or other turns held the namespace's sources lease past the
+        # start's wait (StartBusy).
         log.debug(
             "knowledge_source_sync: %s does not turn now (%s)", _cursor_of(src), type(e).__name__
         )
@@ -1516,7 +1545,7 @@ async def _sync_turn(
         if turn.status != "ok":
             _mirror_failure(src, result)
         return turn
-    if turn.full and turn.complete and turn.status == "ok":
+    if (turn.full or turn.listed_whole) and turn.complete and turn.status == "ok":
         # Past the turn's lease, read beside the pass: the fields of the copies a whole
         # listing left.
         catalog_probe.record_fields(src, read=turn.documents_seen)
@@ -1551,6 +1580,7 @@ async def _kind_turn(
             discussion_writes.turn_reads(),
             screening.sync_turn(policy) as screened,
             item_links_write.tally_into(links),
+            source_profile.pass_profiles(run.profiles),
         ):
             turn = await _turn_of(src)(src, await _read_held(src, state), run)
             await revalidation.run_phase(src, state, run, turn)
@@ -1821,6 +1851,10 @@ def _turn_of(src: KnowledgeSource) -> Callable[..., Awaitable[TurnResult]]:
         # `_syncable` keeps such a source out; reaching here is a bug, never a folder turn.
         raise ValueError(f"this build does not sync a {src.access} {src.kind!r} source")
     kind = src.kind
+    if kind == "github":
+        from server.knowledge.app import source_sync_github
+
+        return source_sync_github.turn
     if kind == "linear":
         from server.knowledge.app import source_sync_linear
 
@@ -2178,7 +2212,7 @@ async def purge_replaced(src: KnowledgeSource, turn: TurnResult) -> None:
     ready = [u for u, (revision, _) in queue.items() if revision != _HEAD_UNREAD]
     if not ready:
         return
-    held = await _turn_holds(src, turn)
+    held = await turn_holds(src, turn)
     if held is None:
         return
     for uri in [u for u in ready if held.covers(src.name, u)]:
@@ -2302,9 +2336,11 @@ def newest_first(
 ) -> list[Any]:
     """Listed items by their revision time, newest first: the `modifiedTime` of each item,
     or of the listed metadata `key` gives for it, an item without one last and ties in
-    listing order. Every kind's turn handles its items in this order: a turn cut at its
-    document bound has written the newest, and its next turn, which lists again, starts at
-    the newest it did not write, so an item edited meanwhile moves to the front."""
+    listing order. Every kind's turn handles its items in this order (a github turn lists
+    each repository from its stamp, oldest change first, and resumes at its last whole page
+    instead): a turn cut at its document bound has written the newest, and its next turn,
+    which lists again, starts at the newest it did not write, so an item edited meanwhile
+    moves to the front."""
     return sorted(items, key=lambda item: str(key(item).get("modifiedTime") or ""), reverse=True)
 
 
@@ -2433,7 +2469,7 @@ def capped(newest: str, listed_at: datetime) -> str:
     listed again rather than skipped by the next incremental turn."""
     if not newest:
         return ""
-    cap = listed_at - timedelta(seconds=_STAMP_SKEW_S)
+    cap = listed_at - timedelta(seconds=STAMP_SKEW_S)
     try:
         seen = datetime.fromisoformat(newest)
     except ValueError:
@@ -2506,10 +2542,15 @@ async def retire_absent(
     gone: Callable[[str], Awaitable[bool | None]],
     run: Pass,
     turn: TurnResult,
-) -> None:
+    *,
+    copies: Sequence[dict[str, str]] | None = None,
+    mechanism_of: Callable[[str], Mechanism] | None = None,
+) -> bool:
     """Retire the source's documents whose item a complete listing lacks, or that
     sit at an address that is no longer their item's. `listed` maps each listed
-    item's id to its address. An item missing from the listing is looked up first
+    item's id to its address; `copies` are the documents judged, those of the part of
+    the source the listing covered, every one the turn read (`turn.copies`) when not
+    given. An item missing from the listing is looked up first
     with `gone(id)`: a listing paged while items changed can miss one, so only an
     item the store reports gone counts. `gone` answers False when the lookup fails
     (nothing is retired) and None when the turn must stop (it records why), which ends
@@ -2521,18 +2562,22 @@ async def retire_absent(
     nothing. The turn's read of every copy (`turn.copies`)
     predates its writes, so an address the turn wrote, or retired as an item's old one,
     is left alone. Each retirement and deferral records how it was decided: an item the
-    listing lacks by the listing (its count and digest), one listed at another address by
-    that lookup. The confirmed ones are retired a page at a time once the lookups end,
-    even when the lookups spent the pass's time: each already counted in the pass's
-    document bound, which bounds them as it bounds the lookups. A stop asked for ends
-    them (`PassStopped`)."""
-    docs = turn.copies
+    listing lacks by the listing (its count and digest), or by `mechanism_of(id)` when
+    given, for a caller whose `listed` is no complete listing and whose `copies` beyond it
+    are its own candidates; one listed at another address by that lookup. The confirmed
+    ones are retired a page at a time once the lookups end, even when the lookups spent
+    the pass's time: each already counted in the pass's document bound, which bounds them
+    as it bounds the lookups. A stop asked for ends them (`PassStopped`). The addresses
+    retired join `turn.addresses_touched`. Answers whether every document judged was
+    decided: False when unread holds decided none, or when the pass bound or a stop `gone`
+    answered ended the lookups early."""
+    docs = turn.copies if copies is None else copies
     if docs is None:
         # A full turn reads every copy before it lists; a keyed read cannot say what is absent.
         raise RuntimeError("retire_absent needs the turn's read of every copy")
-    held = await _turn_holds(src, turn)
+    held = await turn_holds(src, turn)
     if held is None:
-        return
+        return False
     namespace = home(src)[0]
     waiting = await document_removals.deferred_uris(src.org, namespace, source_name=src.name)
     relisted = {
@@ -2554,10 +2599,11 @@ async def retire_absent(
         )
     except HoldsUnreadable as e:
         log.warning("source %s: document heads unread, nothing retired: %s", src.source_id, e)
-        return
-    listing: Decided | None = None  # computed once, for the first item the listing decides
+        return False
+    decisions: dict[Mechanism, Decided] = {}  # one per mechanism, the listing's digest once
     moved = document_removals.decided_for(src, "lookup")
     doomed: dict[Decided, list[str]] = {}
+    whole = True  # no bound or stop ended the lookups before the last document
     for doc in absent:
         uri = doc["source_uri"]
         if uri in kept and uri in waiting:
@@ -2565,17 +2611,23 @@ async def retire_absent(
         address = listed.get(doc["file_id"])
         if bound := run.cut_by():
             turn.mark(TurnMark.PASS_BOUND, bound=bound)
+            whole = False
             break
         run.left -= 1
         decided = moved
         if address is None:
             found_gone = await gone(doc["file_id"])
             if found_gone is None:
+                whole = False
                 break
             if not found_gone:
                 continue
-            listing = listing or document_removals.decided_for(src, "listing", listed=listed.keys())
-            decided = listing
+            mechanism = mechanism_of(doc["file_id"]) if mechanism_of is not None else "listing"
+            if mechanism not in decisions:
+                decisions[mechanism] = document_removals.decided_for(
+                    src, mechanism, listed=listed.keys()
+                )
+            decided = decisions[mechanism]
         if uri in kept:
             turn.deferred += await _defer_retired(src, {uri: kept[uri]}, decided, run.pass_id)
             continue
@@ -2588,6 +2640,8 @@ async def retire_absent(
                 src, page, cause="store_retired", decided=decided, pass_id=run.pass_id
             )
             turn.removed += len(done)
+            turn.addresses_touched.update(done)
+    return whole
 
 
 async def _cancel_relisted(src: KnowledgeSource, uris: set[str], pass_id: str) -> None:
@@ -2661,7 +2715,7 @@ async def _retire_moved(src: KnowledgeSource, uri: str, run: Pass, turn: TurnRes
         uri,
         document_removals.decided_for(src, "lookup"),
         run.pass_id,
-        await _turn_holds(src, turn),
+        await turn_holds(src, turn),
     )
     turn.removed += retired
     turn.deferred += deferred
@@ -2825,9 +2879,11 @@ async def sync_item(
     the turn must stop listing); then it costs one of the pass bound and
     `fetch_and_write` runs, answering `written`, `unchanged` (fetched again and nothing
     to write), `skipped`, `waiting`, `given_up` or `stop`; only a new item `written`
-    takes room under the bound. A written item that moved to a new address has its old
-    one retired. With `refetch`, a stored copy at this revision is fetched again all
-    the same (a kind's own conversion changed, a page read too soon after its edit).
+    takes room under the bound. An item that moved to a new address owns `moved` aliases
+    from its earlier addresses before the fetch (`item_links_write.record_move`), and
+    once written has its old one retired. With `refetch`, a stored copy at this revision
+    is fetched again all the same (a kind's own conversion changed, a page read too soon
+    after its edit).
     In a gated turn, right after the address check, an item the gate keeps out (past the
     source's retention, or matched by an exclusion rule) is recorded in `kept_out` and
     never fetched or written; `meta` is the listing's own description of it, else
@@ -2851,6 +2907,7 @@ async def sync_item(
     if _gate_keeps(src, f, uri, prior, turn, unchanged=unchanged, meta=meta):
         return True  # never fetched, never written, none of the pass bound
     if unchanged:
+        turn.unchanged += 1
         turn.waits.pop(file_id, None)
         _forget_held(turn, file_id)
         if prior and prior.get("links_behind"):
@@ -2901,8 +2958,7 @@ async def sync_item(
         return False
     if (kept := await _rechecked(src, f, uri, prior, turn, meta)) is not None:
         return kept
-    run.left -= 1
-    outcome = await streak_checked(src, turn, await fetch_and_write())
+    outcome = await streak_checked(src, turn, await _fetched(src, uri, prior, run, fetch_and_write))
     if outcome == "stop":
         return False
     if outcome not in ("waiting", "given_up"):
@@ -2914,6 +2970,22 @@ async def sync_item(
     if outcome == "written":
         await _written(src, uri, prior, run, turn)
     return True
+
+
+async def _fetched(
+    src: KnowledgeSource,
+    uri: str,
+    prior: dict[str, str] | None,
+    run: Pass,
+    fetch_and_write: Callable[[], Awaitable[str]],
+) -> str:
+    """The item's fetch and write, which cost one of the pass bound. An item that moved
+    records its `moved` aliases first: no text a later derive reads holds the move, and
+    a failure fails the turn, so the next pass meets the move again."""
+    run.left -= 1
+    if prior and prior["source_uri"] != uri:
+        await item_links_write.record_move(src, prior["source_uri"], uri)
+    return await fetch_and_write()
 
 
 def _fetches_stopped(run: Pass, turn: TurnResult) -> bool:
@@ -3332,6 +3404,14 @@ def _stopped_disabled(turn: TurnResult) -> bool:
     return True
 
 
+def forget_files(turn: TurnResult, file_ids: Iterable[str]) -> None:
+    """Drop the waits and the records of held writes of files a kind's turn settles
+    without `sync_item`: ones its own rule leaves out, or its listing no longer names."""
+    for file_id in file_ids:
+        turn.waits.pop(file_id, None)
+        _forget_held(turn, file_id)
+
+
 def give_up(f: dict[str, Any], turn: TurnResult, reason: str) -> str:
     """A file refused for good: unconverted now, and recorded as given up on its
     revision, so later passes skip it without a fetch or any of the bound until it
@@ -3633,21 +3713,20 @@ async def write_document(
     suppressor: suppression.Suppressor | None = None,
 ) -> bool:
     """Write one item (`f`: its `id`, `name`, `modifiedTime`, with an original its
-    `mimeType`, and what the upstream says of it: `createdTime`, `author` and
-    `item_type`, each stamped when known (`source_fields.stamped`); a chat item's
-    `channel_name`) at `uri` in the source's home (`domain.home`) with
-    `knowledge.upsert`, as the sync worker: tagged `source-kind:design_doc`,
-    `source:<name>`, in a mirror `source-id:<id>`, and the managed tags of its card and
-    facets (`card_tags.stamp`: a served source's `repo:<id>` among them), class
-    `imported`, with the source's kind and name, the item's id and revision and the
-    conversion in its metadata, and the permission list its turn read (`unread` outside a
-    mirror). The item's link at the store
-    (`webViewLink`) and its change time (`modifiedTime`) are the document's source link
-    and source date when a write would store them (`source_fields`); an item whose link
-    or revision is not one is written without. False, writing nothing, when another
-    writer took the address, or the source's exclusion list came to name it, while the
-    item was fetched: the check before the fetch is seconds old by now. `hidden`: the
-    passages an extracted file hid, stored with the text; its description is taken from
+    `mimeType`, and what the upstream says of it: `createdTime`, `author` and `item_type`,
+    each stamped when known (`source_fields.stamped`); a chat item's `channel_name`) at
+    `uri` in the source's home (`domain.home`) with `knowledge.upsert`, as the sync worker:
+    tagged `source-kind:design_doc`, `source:<name>`, in a mirror `source-id:<id>`, its
+    kind's own tags (`kind_tags`), and the managed tags of its card and facets
+    (`card_tags.stamp`: a served source's `repo:<id>` among them), class `imported`, with
+    the source's kind and name, the item's id and revision and the conversion in its
+    metadata, and the permission list its turn read (`unread` outside a mirror). The item's
+    link at the store (`webViewLink`) and its change time (`modifiedTime`) are the
+    document's source link and source date when a write would store them (`source_fields`);
+    an item whose link or revision is not one is written without. False, writing nothing,
+    when another writer took the address, or the source's exclusion list came to name it,
+    while the item was fetched: the check before the fetch is seconds old by now. `hidden`:
+    the passages an extracted file hid, stored with the text; its description is taken from
     the text without them. `turn_map`: a meeting or chat item's, stored after its row
     (`discussion_writes.write_item`). `source_date`: the item's time, stored as the source
     date instead of `modifiedTime`. `description`: stored as given instead of one taken
@@ -3673,6 +3752,7 @@ async def write_document(
     tags = ["source-kind:design_doc", source_tag(src.name)]
     if not served(src):
         tags.append(tag)  # its `source-id:<id>`
+    tags.extend(kind_tags)
     # A rolling source's copy says so, and when it was derived: its window counts from then.
     window = rolling.rolling_of(src)
     metadata: dict[str, Any] = {
@@ -3775,7 +3855,7 @@ async def _held_or_none(src: KnowledgeSource) -> HeldSet | None:
         return None
 
 
-async def _turn_holds(src: KnowledgeSource, turn: TurnResult) -> HeldSet | None:
+async def turn_holds(src: KnowledgeSource, turn: TurnResult) -> HeldSet | None:
     """The gate's held set in a gated turn, else `_held_or_none`, read once a turn."""
     if (gate := source_gate.current()) is not None:
         return gate.held
@@ -3913,6 +3993,7 @@ async def _write_state(
             )
         current = states.get(src.name) or {}
         unfollowed = follow_item(fresh.items) is None
+        proposing = propose_item(fresh.items) is not None
         if _mirrored(src):
             await _write_mirrored_state(src, read, turn, current, mirror_row, unfollowed=unfollowed)
             return
@@ -3922,7 +4003,9 @@ async def _write_state(
         if (held := _upstream_kept(turn, asked)) is not None:
             detail["dependency_hold"] = held
         if unfollowed:
-            slack_follow.clear_follow_state(detail)
+            slack_follow.clear_follow_state(detail, proposing=proposing)
+        if not proposing:
+            slack_follow.clear_propose_state(detail)
         for key in stale_walk_keys(fresh):
             detail.pop(key, None)
         # With the turn's own stamp, on every turn: a reader is shown the reason of the
@@ -4053,6 +4136,7 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
         detail["dependency_hold"] = turn.dependency_hold
     else:
         detail.pop("dependency_hold", None)
+    _count_extractors(detail, turn)
     detail.update(turn.kind_state)
     if turn.rederived:
         prior = detail.get(rolling.REDERIVED_KEY)
@@ -4097,6 +4181,17 @@ def _date_first_full(detail: dict[str, Any], turn: TurnResult, now: str) -> None
     walked = turn.kind_state.get("full_listed_at")
     if (turn.full and turn.complete) or (walked and walked != detail.get("full_listed_at")):
         detail.setdefault(FIRST_FULL_KEY, now)
+
+
+def _count_extractors(detail: dict[str, Any], turn: TurnResult) -> None:
+    """Each reference extractor's counts since its version first ran, in the sync state
+    `detail`: a new version's label starts at zero, and a label the turn's derives no
+    longer run is dropped."""
+    extractors = turn.links.extractor_counts(detail.get("extractor_counts"))
+    if extractors:
+        detail["extractor_counts"] = extractors
+    else:
+        detail.pop("extractor_counts", None)
 
 
 def _ok_at(stored: Mapping[str, Any], turn: TurnResult, now: str) -> str:
@@ -4391,13 +4486,36 @@ def _unmined(
     return sorted(todo, key=order)
 
 
-def _ripe_of(src: KnowledgeSource, now: datetime) -> Callable[[dict[str, str]], bool] | None:
+def _ripe_of(
+    src: KnowledgeSource, now: datetime, held: Collection[str] = ()
+) -> Callable[[dict[str, str]], bool] | None:
     """Which of a source's documents may be mined now: a Slack thread or channel-day only
     once its last message is six hours old, so a conversation still going is mined once
-    it settles. None for every other kind: all of them."""
+    it settles, and none whose address is `held` (`_held_of`). None for every other kind:
+    all of them."""
     if src.kind != "slack":
         return None
-    return lambda d: slack_domain.quiet_enough(d["source_revision"], now)
+    return lambda d: (
+        d["source_uri"] not in held and slack_domain.quiet_enough(d["source_revision"], now)
+    )
+
+
+def _held_of(
+    src: KnowledgeSource, docs: list[dict[str, str]], detail: dict[str, Any]
+) -> dict[str, slack_domain.MiningHold]:
+    """The source's unmined documents the extraction leg holds back, address -> why
+    (`slack.mining_hold_of`, from the sync state's `detail`): a Slack document whose
+    channel's members were not told that a model reads it. {} for every other kind."""
+    if src.kind != "slack":
+        return {}
+    hold = slack_domain.mining_hold_of(detail, source_mines=mines(src))
+    mined = _mined_of(detail)
+    return {
+        d["source_uri"]: why
+        for d in docs
+        if mined.get(d["source_uri"]) != _mined_revision(d)
+        and (why := hold(slack_domain.channel_of(d["source_uri"])))
+    }
 
 
 @dataclass
@@ -4417,10 +4535,11 @@ class _Mined:
     # The first failed document's reason.
     error: str = ""
     # Why the turn left documents for a later pass (`over_cap`, `held:<code>`,
-    # `pass_bound`).
+    # `pass_bound`, `no_model`).
     deferred: str = ""
-    # What stops the whole leg: `held:<code>` for a hold on every org's calls, or
-    # `stopped` when the pass was stopped mid-write.
+    # What stops the whole leg: `held:<code>` for a hold on every org's calls, `no_model`
+    # for LOOM_LLM_PROVIDER=none applied mid-leg, or `stopped` when the pass was stopped
+    # mid-write.
     stop: str = ""
     # The run stopped writing because the source's lease was lost: this source's turn
     # ends with nothing recorded, and the leg goes on to the next source.
@@ -4454,7 +4573,11 @@ async def _extract_pending(order: list[KnowledgeSource], run: Pass, result: Pass
                 result.failed += 1
                 result.mining.handled(src, kind=type(e).__name__, failed_whole=True)
                 continue
-            todo = _unmined(docs, detail, ripe=_ripe_of(src, datetime.now(UTC)))
+            held = _held_of(src, docs, detail)
+            reasons = Counter(held.values())
+            result.mining_held_notice += reasons["notice"]
+            result.mining_held_no_entry += reasons["no_entry"]
+            todo = _unmined(docs, detail, ripe=_ripe_of(src, datetime.now(UTC), held))
             # A source with nothing to mine and no stale count to clear needs no write.
             if todo or detail.get("pending_extract"):
                 queues.append((src, docs, todo))
@@ -4462,7 +4585,10 @@ async def _extract_pending(order: list[KnowledgeSource], run: Pass, result: Pass
         return
     stop = ""
     if error := no_model_error():
-        log.warning("knowledge_source_sync: no decisions mined: %s", error)
+        # Under LOOM_LLM_PROVIDER=none the operator chose no model, and the queue never
+        # empties: a warning would repeat on every pass. A missing key is a fault.
+        level = logging.INFO if settings.llm_disabled() else logging.WARNING
+        log.log(level, "knowledge_source_sync: no decisions mined: %s", error)
         stop = "no_model"
     off: frozenset[str] = frozenset()
     try:
@@ -4564,7 +4690,8 @@ async def _extract_source(
                     )
                 detail = json_object((states.get(src.name) or {}).get("detail", ""))
                 mined.waits = _extract_waits(detail)
-                todo = _unmined(docs, detail, ripe=_ripe_of(src, datetime.now(UTC)))
+                held = _held_of(src, docs, detail)
+                todo = _unmined(docs, detail, ripe=_ripe_of(src, datetime.now(UTC), held))
 
                 def may_write() -> bool:
                     return lease.held and not pass_context.stop_requested()
@@ -4618,6 +4745,11 @@ async def _extract_all(
     may_write: Callable[[], bool],
 ) -> None:
     for doc in todo:
+        if settings.llm_disabled():
+            # LOOM_LLM_PROVIDER=none applied mid-pass: the rest waits, as at the leg's
+            # start, with no try spent and no later source mined
+            mined.deferred = mined.stop = "no_model"
+            return
         if not _time_for_one(run):
             result.cut_on(run.cut_by() or CUT_TIME)
             mined.deferred = "pass_bound"
@@ -4655,11 +4787,16 @@ async def _extract_one(
     read_s = _read_deadline(run) - time.monotonic()
     try:
         report = await asyncio.create_task(_mine(src, uri, _read_deadline(run), may_write))
+    except LLMDisabledError:
+        report = None  # its client refused under a `none` applied since the leg's check
     except Exception as e:  # noqa: BLE001 — one document's failure must not stop the others
         log.warning("knowledge_source_sync: mining %s failed: %s", uri, e)
         mined.tries += 1
         _extract_failed(mined, uri, revision, f"failed:{type(e).__name__}")
         return True
+    if report is None or (report.error and settings.llm_disabled()):
+        mined.deferred = mined.stop = "no_model"  # a wait, not a try: the document is unmined
+        return False
     if report.held is not None or report.write_stopped:
         # A wait, not a try: the document stays unmined, what it wrote stays, and the
         # counts of the last turn that tried one stand.
@@ -4718,6 +4855,8 @@ async def _mine(
             read_deadline=read_deadline,
             may_write=may_write,
             writes=writes,
+            # `_extract_source` left out the documents the channels' notices hold back.
+            notice_checked=True,
         )
     finally:
         try:
@@ -4816,6 +4955,7 @@ async def _write_mined(
 __all__ = [
     "CHECKS_HELD_REASON",
     "REQUEST_WORKER",
+    "STAMP_SKEW_S",
     "WORKER",
     "NoPromptTurn",
     "Pass",
@@ -4826,6 +4966,7 @@ __all__ = [
     "client_error",
     "counted",
     "file_gone",
+    "forget_files",
     "full_due",
     "give_up",
     "hold_for_checks",
@@ -4844,6 +4985,7 @@ __all__ = [
     "stored_copies_with_room",
     "sync_file",
     "sync_item",
+    "turn_holds",
     "valid_stamp",
     "vendor_failure",
     "wait",

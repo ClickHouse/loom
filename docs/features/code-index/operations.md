@@ -11,16 +11,23 @@ the `X-Loom-Code-Scope: <org>/<namespace>` header the coding-agent plugins send 
 current checkout, and otherwise the deployment's default code namespace
 (`LOOM_CODE_ORG` / `LOOM_CODE_NAMESPACE`). Explicit arguments win, and authorization
 runs on the named namespace either way: a header naming a namespace the token cannot
-read is refused, never widened. With no default set, a call that names no namespace is
-refused with a validation error, or with `IDENTITY_INCOMPLETE` for a namespace-scoped
-token. Either refusal names the code namespaces the caller can read in the org the call
-acts in, the ones `code.repos` lists to it as readable: up to 20, sorted, in the message
-and in `detail.namespaces` (`namespaces` in an MCP result). A caller that reads none gets
-an empty list and is pointed to `code.repos`. The names are read within a rate limit of
-the caller's own: each lookup draws the `code` buckets on a slot per caller, and
-the org's. Past it, or when the listing cannot be read, the refusal points to
-`code.repos` and carries no `namespaces`: a missing list means the names were not read,
-an empty one that the caller reads none.
+read is refused, never widened. With no default set, or one the caller cannot read, a code
+read of an MCP client that says nothing of its checkout runs on the only repository its
+caller reads, and the answer says so ([a connection bound to no
+repository](../../reference/mcp.md#sessions-and-identity)). Any other call that names no
+namespace is refused with a validation error, or with `IDENTITY_INCOMPLETE` for a
+namespace-scoped token. Where the deployment sets a default the caller cannot read, an MCP
+client bound to no repository that reads several gets `IDENTITY_INCOMPLETE` whatever its
+token, and any other call is refused on that default (`AUTH_INSUFFICIENT`). The validation
+error and `IDENTITY_INCOMPLETE` name the code namespaces the caller can read in the org the
+call acts in, the ones `code.repos` lists to it as readable: up to 20, sorted, in the
+message and in `detail.namespaces` (`namespaces` in an MCP result). To an MCP client bound
+to no repository the message names up to three and says how to bind it. A caller that
+reads none gets an empty list and is pointed to `code.repos`. The names are read within a
+rate limit of the caller's own: each lookup draws the `code` buckets on a slot per caller,
+and the org's. Past it, or when the listing cannot be read, the refusal points to
+`code.repos` and carries no `namespaces`: a missing list means the names were not read, an
+empty one that the caller reads none.
 
 Over MCP, a `namespace` that is no namespace runs on the one it names: a repository's
 name, or an indexed namespace's name with a longer or shorter commit hash, when the
@@ -93,8 +100,10 @@ are served over HTTP and the SDKs only: `code.outcome`, `code.changed_paths`,
 **CLI.** `loom lookup def <name>`, `loom lookup callers <name>` and
 `loom lookup outline <path>` print the places `code.symbol`, `code.callers` and
 `code.outline` answer, one `path:line` a line, and exit 3 for an ambiguous name and 4 when
-the index holds nothing to print ([CLI reference](../../reference/cli.md#commands));
-`loom call <op>` reaches every other search and read op and prints its answer as JSON.
+the index holds nothing to print ([CLI reference](../../reference/cli.md#commands)). The
+places are those of the indexed commit: `loom lookup` sends no edited files. To include your
+edits, call the op [with your edited files](freshness.md#ask-with-your-edited-files).
+`loom call <op>` reaches every search and read op and prints its answer as JSON.
 `loom agent-use` prints the
 adoption report ([agent-use.md](agent-use.md#compare-repositories-from-the-terminal)).
 `loom code …` (`init`, `backfill`,
@@ -617,7 +626,9 @@ lesson that check found `fresh` or `moved` reads `code_state: "unknown"`, carrie
 no `rev` or `code_moved`, and its `use_guidance` never reads
 `follow_if_applicable`. A lesson the check found `changed`, `unresolved` or
 `missing` reads as on trunk and still asks for a check. `unlinked` and an empty
-`code_state` report no check, so they read the same on every branch.
+`code_state` report no check, so they read the same on every branch. A lesson names the
+changed code that its linked code calls or reads (`dependencies_changed`,
+`dependencies_note`) on an answer from the trunk only, a `code.symbol` lesson too.
 
 A `code.symbol` lesson compares the branch's own definition with the text the
 memory was written against. Where the branch's files cannot be read, the lesson
@@ -672,6 +683,10 @@ two matching `lines` of at most 120 characters:
 - The reply has no `next_cursor` unless the call passes `cursor`, a fresh index is
   `as_of.commit` alone, and `abstain` and `matched_files` appear when set. A stale or
   lagging index keeps every `as_of` field.
+- `search_note` is on a search at `retrieval_risk: "high"` that found at least three
+  places, when at most three directories hold 60% of them. It names the directories, to
+  search again with `path_prefix`. A directory the call's `path_prefix` is already in is
+  not counted.
 - `has_more` without a cursor: a larger `token_budget` returns the places the budget
   cut, a larger `top_k` the results after them, and `bodies: "auto"` a cursor to page
   with. A call that passes `cursor` keeps every place of its page, over the budget if
@@ -904,9 +919,23 @@ missing one, and a role that could not be checked answers 503.
 | `code.rename_plan`      | rename a definition: a diff for `git apply`, and the references the plan could not bind                                                                                                                                                |
 
 `code.callers` / `code.callees` take `min_confidence` to drop parser-tier edges below a
-grade (compiler edges are always 1.0) and `include_ambiguous` to add the call sites the
-resolver declined as a separate `candidate_sites` block. Read `epistemic` and `causes`
-on the answer ([overview.md](overview.md#reading-an-answer)).
+grade (compiler edges are always 1.0). `candidate_sites` lists apart from the edges the
+call sites that may call the function: those the resolver declined, and in JavaScript,
+TypeScript and Python those that send an event or a signal the function handles
+(`reason: "same_event"`). `code.callees` lists there the calls of the function that the
+resolver declined, and the functions that handle an event or a signal it sends.
+`include_ambiguous: false` leaves the block out. Read `epistemic` and `causes` on the answer
+([overview.md](overview.md#reading-an-answer)).
+
+`code.symbol` and `code.callers` list in `registrations` where a function is put in a table,
+handed to an event emitter or added to a list, in C, C++, JavaScript, TypeScript and Python:
+"registered in `redisCommandTable` (field `proc` of `struct redisCommand`) at
+`server.c:210`". Such a function can be called although no caller is indexed. When the
+place can mean several functions, the text says so ("one of 3 functions named `init`"). Only
+the repository's functions are counted, so a function of a library is taken for the one of
+the repository that has its name. At most 20 are listed and `registrations_more` counts the
+rest, a floor when more than 200 places have the name. They are in no count: `code.impact`,
+`code.test_gate` and fan-in do not know them.
 
 `code.callers` and `code.impact` take `repo_group` to add a `cross_repo` block: the call
 sites in the group's other repositories that reach the target through an HTTP route it

@@ -48,6 +48,7 @@ def _client(monkeypatch: pytest.MonkeyPatch):
         *,
         schema_profile: str | None = None,
         client_name: str | None = None,
+        code_line: str = "",
     ) -> str:
         return "PRIMER"
 
@@ -104,6 +105,7 @@ def test_initialize_echoes_the_clients_version_when_served(monkeypatch: pytest.M
         *,
         schema_profile: str | None = None,
         client_name: str | None = None,
+        code_line: str = "",
     ) -> str:
         return ""
 
@@ -122,6 +124,7 @@ def test_initialize_answers_the_latest_served_version_to_an_unknown_one(
         *,
         schema_profile: str | None = None,
         client_name: str | None = None,
+        code_line: str = "",
     ) -> str:
         return ""
 
@@ -144,6 +147,7 @@ def test_discover_lists_served_versions_capabilities_identity_and_instructions(
         *,
         schema_profile: str | None = None,
         client_name: str | None = None,
+        code_line: str = "",
     ) -> str:
         return "SESSION-START-PRIMER"
 
@@ -171,6 +175,7 @@ def test_discover_is_answered_whatever_version_the_probe_names(
         *,
         schema_profile: str | None = None,
         client_name: str | None = None,
+        code_line: str = "",
     ) -> str:
         raise RuntimeError("CH down")
 

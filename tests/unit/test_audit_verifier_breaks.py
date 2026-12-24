@@ -12,7 +12,8 @@ import pytest
 
 from server.core.ch import sequential_reads_active
 from server.insights.domain import audit_verify as v
-from server.insights.store.audit import TAMPER_EVENT
+from server.insights.domain.audit_chain import epoch
+from server.insights.store.audit import TAMPER_EVENT, row_key
 from server.insights.workers import audit_verifier as mod
 from server.settings import settings
 from server.workers import pass_context
@@ -60,12 +61,12 @@ class _Log:
         assert sequential_reads_active()
         self.pages.append((span, after))
         a, b = span
-        rows = sorted((r for r in self.rows if a <= mod._epoch(r["ts"]) < b), key=mod._row_key)
+        rows = sorted((r for r in self.rows if a <= epoch(r["ts"]) < b), key=row_key)
         if after is not None:
-            rows = [r for r in rows if mod._row_key(r) > list(after)]
+            rows = [r for r in rows if row_key(r) > list(after)]
         page = rows[:limit]
         # WITH TIES
-        while len(page) < len(rows) and mod._row_key(rows[len(page)]) == mod._row_key(page[-1]):
+        while len(page) < len(rows) and row_key(rows[len(page)]) == row_key(page[-1]):
             page.append(rows[len(page)])
         return page
 
@@ -432,3 +433,55 @@ def test_the_history_read_uses_the_sort_key_prefix() -> None:
 
     src = inspect.getsource(audit_repo.reported_tamper_keys)
     assert "org = '-' AND namespace = '-' AND event_type = {et:String}" in src
+
+
+@pytest.mark.asyncio
+async def test_the_checkpoint_leg_hands_its_windows_to_the_outbox_after_sealing(
+    log: _Log, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With a journal store, the records go after the leg seals, even when sealing then
+    failed, and the progress row keeps the newest window handed: the next leg hands only
+    the windows after it, and a refused outbox leaves it where it was."""
+    from server.core.store import governance_outbox
+    from server.insights.domain.audit_checkpoints import Checkpoint
+    from server.insights.store import audit as audit_repo
+
+    monkeypatch.setattr(settings, "document_object_store", "s3")
+    monkeypatch.setattr(settings, "governance_journal_store", "")
+    sealed: list[Checkpoint] = []
+    order: list[str] = []
+    outbox: list[dict[str, Any]] = []
+
+    async def _leg(cfg: Any, result: Any, **_: Any) -> None:
+        order.append("seal")
+        start = datetime.fromtimestamp(LAST + L * len(sealed), tz=UTC).replace(tzinfo=None)
+        sealed.append(Checkpoint(start, start, 0, "d", "", f"{len(sealed):064d}"))
+        raise RuntimeError("the receipts read failed after the insert")
+
+    async def _between(start: datetime, end: Any, *, limit: int | None = None) -> list[Any]:
+        found = [cp for cp in sealed if cp.window_start >= start]
+        return [cp for cp in found if end is None or cp.window_start < end][:limit]
+
+    async def _insert(rows: list[dict[str, Any]], **_: Any) -> None:
+        order.append("journal")
+        outbox.extend(rows)
+
+    monkeypatch.setattr(mod, "run_checkpoints", _leg)
+    monkeypatch.setattr(audit_repo, "checkpoints_between", _between)
+    monkeypatch.setattr(governance_outbox, "insert_ch", _insert)
+    res, ctx = await _pass()
+    assert order == ["seal", "journal"] and ctx.first()[0] == "checkpoints"
+    assert res.checkpoints_journalled == 1
+    assert log.progress().journalled_through == LAST  # type: ignore[union-attr]
+    res, _ = await _pass()
+    assert res.checkpoints_journalled == 1
+    assert [json.loads(r["body"])["window_start"] for r in outbox] == [LAST, LAST + L]
+    assert log.progress().journalled_through == LAST + L  # type: ignore[union-attr]
+
+    async def _refuse(rows: list[dict[str, Any]], **_: Any) -> None:
+        raise RuntimeError("outbox down")
+
+    monkeypatch.setattr(governance_outbox, "insert_ch", _refuse)
+    res, ctx = await _pass()
+    assert res.checkpoints_journalled == 0 and ctx.count == 2
+    assert log.progress().journalled_through == LAST + L  # type: ignore[union-attr]

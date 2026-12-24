@@ -180,7 +180,7 @@ def consent_body(org: str, ns: str) -> dict[str, Any]:
     return {
         "org": org,
         "namespace": ns,
-        "owner_email": "bench@loom.local",
+        "owner_email": "",  # no owner: the token that registers it is its admin
         "description": "sensitivity_leakage.py synthetic contact-detail bench",
         "capture_generation_io": True,
     }

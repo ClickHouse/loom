@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol
 
+from server.core import label_scope
 from server.core.repo_base import _default_client
 from server.core.vectors.search_settings import vector_search_settings
 from server.identity.domain.read_scope import ReadFilters, scope_where
@@ -78,7 +79,6 @@ async def vector_search(
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "org": q.org,
-        "ns": q.namespace,
         "model": q.embedding_model,
         "q": q.query_vec,
         "lim": int(q.top_k),
@@ -86,7 +86,7 @@ async def vector_search(
     }
     where = [
         "org = {org:String}",
-        "namespace = {ns:String}",
+        await label_scope.where(params, org=q.org, targets=[q.namespace]),
         "embedding_model = {model:String}",
         "embedding_dim > 0",
         "tombstoned_at IS NULL",

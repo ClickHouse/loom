@@ -66,6 +66,10 @@ the text of a version, and what this module scrubs:
     a `dropped` version with both blanked, and every older version that still holds
     either, a decided suggestion's earlier pending ones included, is deleted
     (`link_suggestions.scrub_redacted`), unless the live head holds the text too.
+  loom.memory_change_requests, what agents asked a person to change on the memory: a
+    request quotes or answers the memory's text, so every request and decision on the key
+    is deleted (`change_requests.purge_keys`), one on another version or an earlier or
+    later memory of the key too.
   The user's profiles built from the memory: a profile worker writes what a
     model made of the user's facts and names the facts it read in the row's
     trace (`profile.fold:<label>:<memory ids>`). Every version whose trace
@@ -113,7 +117,7 @@ from datetime import datetime
 from typing import Any, NamedTuple
 from uuid import UUID
 
-from server.core import pg
+from server.core import label_scope, pg
 from server.core.ch import sequential_reads
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client
@@ -202,14 +206,15 @@ _BUILT_FROM = f"""namespace = {{ns:String}} AND agent = '-' AND user_id = {{u:St
 # A version the scrub has yet to clear: not redacted, or redacted with its rejection
 # reason left, as a build one release behind leaves it.
 _UNSCRUBBED = "(redacted_at IS NULL OR rejection_reason != '')"
-# The named version and the later versions of its key that copy its text (`copies`,
-# `redaction_lineage.later_copies`), by the key; the profile versions built from the
-# memory. The named version takes the latest call's time and reason; a copy or a profile
-# version already scrubbed keeps its first.
+# The named version and the later versions of its key that copy its text, by the key; the
+# profile versions built from the memory. The copies (`redaction_lineage.later_copies`) are
+# a contiguous run of the key's versions, so they bind as a range ending at {last}: a list
+# outgrows a form field. The named version takes the latest call's time and reason; a copy
+# or a profile version already scrubbed keeps its first.
 _REDACTED_ROWS = (
     "org = {org:String}\n"
     "  AND ((" + _KEY + " AND (version = {v:UInt64}"
-    " OR (version IN {copies:Array(UInt64)} AND " + _UNSCRUBBED + ")))"
+    " OR (version > {v:UInt64} AND version <= {last:UInt64} AND " + _UNSCRUBBED + ")))"
     " OR (" + _UNSCRUBBED + " AND " + _BUILT_FROM + "))"
 )
 
@@ -313,15 +318,20 @@ async def keys_redacted(
     org: str, namespace: str, keys: list[str], *, ch: _CHClient | None = None
 ) -> bool:
     """Whether any of `keys` in `namespace` has a redacted version. Read sequentially:
-    a stamp another replica just wrote must be seen."""
+    a stamp another replica just wrote must be seen. A guard: every version of the
+    namespace's names counts, one the request may not read too."""
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "keys": keys}
+    sql = await label_scope.filled(
+        "SELECT 1 AS hit FROM loom.memory_versions "
+        "WHERE org = {org:String} AND /*key*/ "
+        "AND memory_key IN {keys:Array(String)} AND redacted_at IS NOT NULL LIMIT 1",
+        params,
+        org=org,
+        targets=[namespace],
+    )
     with sequential_reads():
-        row = await ch.query_one(
-            "SELECT 1 AS hit FROM loom.memory_versions "
-            "WHERE org = {org:String} AND namespace = {ns:String} "
-            "AND memory_key IN {keys:Array(String)} AND redacted_at IS NOT NULL LIMIT 1",
-            params={"org": org, "ns": namespace, "keys": keys},
-        )
+        row = await ch.query_one(sql, params=params)
     return row is not None
 
 
@@ -387,7 +397,7 @@ async def redact_versions(
         "key": memory_key,
         "mid": memory_id,
         "v": version,
-        "copies": copies,
+        "last": max(copies, default=version),
         "ts": when,
         "rb": reason_blob,
     }

@@ -169,7 +169,7 @@ class _ScrubCH:
 
 def test_the_scrub_waits_for_the_running_refresh_then_deletes_the_users_rows() -> None:
     ch = _ScrubCH()
-    assert asyncio.run(steps_memory.scrub_events_by_user("o", "alice", ch=ch)) == 3
+    assert asyncio.run(steps_memory.scrub_events_by_user("o", "alice", ["alice"], ch=ch)) == 3
     *scrubs, wait, delete = ch.executed
     assert [m.split()[2] for m in scrubs] == ["loom.agent_events", "loom.agent_events_private"]
     assert wait == "SYSTEM WAIT VIEW loom.agent_spend_hourly_refresh"
@@ -184,11 +184,11 @@ def test_the_scrub_waits_for_the_running_refresh_then_deletes_the_users_rows() -
 def test_a_failed_latest_refresh_ends_the_wait_and_other_errors_fail_the_step() -> None:
     """REFRESH_FAILED says no refresh is running, so the delete goes ahead."""
     ch = _ScrubCH(wait_code=steps_memory._REFRESH_FAILED)
-    assert asyncio.run(steps_memory.scrub_events_by_user("o", "alice", ch=ch)) == 3
+    assert asyncio.run(steps_memory.scrub_events_by_user("o", "alice", ["alice"], ch=ch)) == 3
     assert ch.executed[-1].startswith("ALTER TABLE loom.agent_spend_hourly DELETE")
     ch = _ScrubCH(wait_code=241)  # MEMORY_LIMIT_EXCEEDED
     with pytest.raises(DatabaseError, match="Code: 241"):
-        asyncio.run(steps_memory.scrub_events_by_user("o", "alice", ch=ch))
+        asyncio.run(steps_memory.scrub_events_by_user("o", "alice", ["alice"], ch=ch))
     assert not ch.executed[-1].startswith("ALTER TABLE loom.agent_spend_hourly")
 
 
@@ -201,7 +201,7 @@ def test_a_revoked_refresh_grant_fails_the_step_and_names_the_grant() -> None:
 
     ch = _ScrubCH(wait_code=497)
     with pytest.raises(steps_memory.RefreshGrantMissing) as e:
-        asyncio.run(steps_memory.scrub_events_by_user("org-7f3", "alice", ch=ch))
+        asyncio.run(steps_memory.scrub_events_by_user("org-7f3", "alice", ["alice"], ch=ch))
     assert isinstance(e.value.__cause__, DatabaseError)
     assert not ch.executed[-1].startswith("ALTER TABLE loom.agent_spend_hourly")
     line = str(e.value)

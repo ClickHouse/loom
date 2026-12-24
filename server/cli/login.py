@@ -1,8 +1,8 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
 copy-rule | proposals | review | history | corrections | reports | worklist | holds | audit |
-erasure | sources | live | memory | namespace | instructions | repo-group | docs | agent-use |
-rename-plan | lookup | suites | definitions | ontology | learnings | stewardship | tasks |
-git-hook | runs | guardrails | why | pr | catch-up | questions | parity`:
+compliance | erasure | sources | live | memory | namespace | instructions | repo-group | docs |
+agent-use | rename-plan | lookup | suites | definitions | ontology | facts | learnings |
+stewardship | tasks | git-hook | runs | guardrails | why | pr | catch-up | questions | parity`:
 use a Loom server from the terminal with the session `loom login` stores. They are the
 Python SDK's commands (`loom.cli`), so the CLI and `loom.login()` share one implementation and one
 credentials file; `main` hands their arguments straight to the SDK's parser.
@@ -45,7 +45,11 @@ SDK_COMMANDS = {
     "kind's rows (`loom worklist --help`).",
     "holds": "Place, change, list, read and release a namespace's legal holds, with what each "
     "covers and what a release lets run (`loom holds --help`).",
-    "audit": "Check whether and why one document was deleted (`loom audit --help`).",
+    "audit": "Check whether and why one document was deleted, and print a team vocabulary "
+    "term's history (`loom audit --help`).",
+    "compliance": "Export an org's evidence pack and verify a pack offline (loom compliance "
+    "--help); the operator's loom compliance verify-chain checks the audit chain with "
+    "database access.",
     "erasure": "Erase or export what is filed under a user id or namespaces; preview one "
     "person's words and items across a namespace's sources, with the accounts matched, what "
     "could not be checked, names they may appear under and titles that name them, and erase "
@@ -61,7 +65,8 @@ SDK_COMMANDS = {
     "memory.set|get|search`); preview one change over a set of memories and apply a plan "
     "file; preview the merges of an agent's near-duplicates and merge the clusters named by "
     "hash; make a memory kept for one session, branch or person apply everywhere; list, "
-    "dismiss and undecline user corrections; write a live copy of a memory into another "
+    "dismiss and undecline user corrections; list the memories to consider removing, and "
+    "expire them or lower their confidence; write a live copy of a memory into another "
     "namespace now (`loom memory --help`).",
     "namespace": "List the namespaces you reach, show and set a namespace's settings, list "
     "and apply its tune drafts, take a namespace up, join one and decide join requests "
@@ -87,6 +92,8 @@ SDK_COMMANDS = {
     "ontology": "List, read and edit a namespace's team vocabulary (usage notes, aliases, code "
     "refs, transitive verbs), follow a transitive relation, confirm stale terms and try a "
     "prompt (`loom ontology --help`).",
+    "facts": "Read a namespace's entity graph under its registered relation names: facts, "
+    "an entity's neighbours, a walk and a path (`loom facts --help`).",
     "learnings": "List the candidates that wait for review in a namespace, read one whole, "
     "and accept, reject or rewrite it, a curator's draft by the hash of the text read "
     "(`loom learnings --help`).",
@@ -114,6 +121,19 @@ SDK_COMMANDS = {
     "parity": "Replay a baseline system's recorded queries under read-only tokens and report "
     "coverage, recall and identifier parity (`loom parity --help`).",
 }
+# The SDK families whose name a server command family shares: `loom --help` lists the
+# server's parser, whose help is the SDK's line, and `main` hands every subcommand but the
+# server's own to the SDK.
+SHARED_FAMILIES = frozenset({"compliance"})
+# The server's own subcommand of a shared family. It reads the server's ClickHouse, so it
+# runs with the checkout's .env, as every server command does.
+VERIFY_CHAIN = ["compliance", "verify-chain"]
+
+
+def runs_sdk_command(argv: list[str]) -> bool:
+    """Whether `loom <argv>` is the SDK's command, which runs with the user's session and
+    never the checkout's .env: one of `SDK_COMMANDS`, less `VERIFY_CHAIN`."""
+    return bool(argv) and argv[0] in SDK_COMMANDS and argv[:2] != VERIFY_CHAIN
 
 
 def run_sdk_command(argv: list[str]) -> int:
@@ -130,5 +150,10 @@ def run_sdk_command(argv: list[str]) -> int:
 
 
 def add_login_parsers(sub: Any) -> None:
+    """A parser per SDK command, for `loom --help`. A name a server parser registered first
+    keeps that parser: argparse refuses a second one, which would stop every command from
+    building its parser."""
     for name, help_text in SDK_COMMANDS.items():
+        if name in sub.choices:
+            continue
         sub.add_parser(name, help=help_text, add_help=False)

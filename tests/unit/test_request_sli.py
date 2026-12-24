@@ -190,7 +190,7 @@ def test_the_codes_the_transports_record_through_a_name_are_the_caller_s() -> No
         gates.ROLE_REFUSAL_CODE,
         "IDEMPOTENT_IN_PROGRESS",
         "IDEMPOTENT_CONFLICT",
-        nr.unknown_result("nope", [])["structuredContent"]["code"],
+        nr.unknown_result("nope", [], "o")["structuredContent"]["code"],
         _not_accessible_result("loom_memory_get", None, "n", org="o")["structuredContent"]["code"],
         _not_accessible_result("loom_code_search", None, "code-x", org="o")["structuredContent"][
             "code"
@@ -407,7 +407,7 @@ def _mcp_refusals_before_dispatch(monkeypatch) -> None:
     monkeypatch.setattr(nr, "known_namespaces", lambda org: {"code-x"})
     monkeypatch.setattr(nr, "match", lambda *a, **k: None)
     monkeypatch.setattr(nr, "default_branches", lambda org: {})
-    monkeypatch.setattr(nr, "suggestable", lambda *a: [])
+    monkeypatch.setattr(nr, "suggestable", lambda *a, **k: [])
     monkeypatch.setattr(access_refusal, "reason_fields", lambda ns, **_k: {})
     for refuse in refusals:
         _previous_entry()
@@ -827,7 +827,7 @@ def test_mcp_s_screen_records_an_unverifiable_refusal_as_the_server_s(monkeypatc
     monkeypatch.setattr(nr, "known_namespaces", lambda org: {"code-x"})
     monkeypatch.setattr(nr, "match", lambda ns, *a, **k: "code-x" if ns == "code-x-main" else None)
     monkeypatch.setattr(nr, "default_branches", lambda org: {})
-    monkeypatch.setattr(nr, "suggestable", lambda *a: [])
+    monkeypatch.setattr(nr, "suggestable", lambda *a, **k: [])
     monkeypatch.setattr(access_refusal, "reason_fields", lambda ns, **_k: {})
     seen: list[str] = []
 
@@ -1335,6 +1335,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/memory/app/event_ref_reads.py", "out_of_date_slot", never),
         # The memory is readable without guidance about its supporting source.
         ("server/memory/app/use_guidance.py", "_readable_documents", never),
+        # A label removal whose namespace's grant cannot be read hides the rows that carry
+        # it, and marks the request the server's.
+        ("server/auth/namespace_labels.py", "_scope", cond),
         ("server/code/app/repo_scope.py", "readable_repo_namespace", never),
         ("server/code/app/answers.py", "_inject_memory_context", never),
         ("server/memory/app/code_grounding.py", "_authorized_code_target", never),
@@ -1380,8 +1383,14 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/tasks/app/questions.py", "_reads_decisions", cond),
         ("server/identity/app/registration.py", "refused_as_in_use", cond),
         ("server/identity/app/registration.py", "namespace_claimable", cond),
+        # Who may revoke a consent, which answers as missing to a caller who may not: a
+        # check that could not be read, with none passing, marks.
+        ("server/identity/app/delegation.py", "_revoker", cond),
         # The admin check of an audit document check: an unverified verdict marks.
         ("server/insights/app/audit.py", "_require_admin", cond),
+        # The admin check of the read receipts of a namespace an `audit.reads` call names:
+        # an unverified verdict refuses and marks.
+        ("server/insights/app/reads.py", "_admin_on", cond),
         # A namespace a sync records in or names as unwritable: an unverified verdict marks.
         ("server/memory/app/instructions.py", "_reaches", cond),
         # Who may switch a namespace's recording: an unread admin check marks.
@@ -1459,6 +1468,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/knowledge/app/marks_confirm.py", "_require_readers", never),
         ("server/knowledge/app/protection.py", "_require_remover", never),
         ("server/knowledge/app/decision_confirm.py", "_readable", never),
+        # whoami's ceiling access, a route with no ledger row: an unread restricted verdict
+        # answers 503 AUTH_UNAVAILABLE, never a shorter list.
+        ("server/auth/ceiling_access.py", "_restricted_admitted", never),
         # (OVERLOADED, retried: the trunk's maintainer check of the draft targets)
         ("server/code/app/draft_targets.py", "handle_code_draft_targets", never),
         # (the report queue's role, which decides whose reports are listed)
@@ -1792,7 +1804,7 @@ def test_an_org_rollup_is_marked_only_when_emptied_whole_for_want_of_a_read(
     )
 
     async def _member_scope(readable: list[str], read_fails: bool) -> tuple[bool, bool]:
-        async def _mine(org: str) -> list[str]:
+        async def _mine(org: str, **_: Any) -> list[str]:
             if read_fails:
                 fail_closed.note_unreadable()
             return readable
@@ -1907,7 +1919,7 @@ def test_the_member_scoped_org_rollups_mark_a_scope_emptied_by_a_failed_read(
 
     read_fails = {"value": False}
 
-    async def _mine(org: str) -> list[str]:
+    async def _mine(org: str, **_: Any) -> list[str]:
         if read_fails["value"]:
             fail_closed.note_unreadable()
         return []

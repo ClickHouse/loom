@@ -71,7 +71,7 @@ def _refuse_unstorable(values: Any, what: str) -> None:
 async def save_client(client_id: str, redirect_uris: list[str], name: str, unused_s: int) -> None:
     """A newly registered client, kept `unused_s` unless a sign-in uses it."""
     _refuse_unstorable([client_id, redirect_uris, name], "client registration")
-    await pg.execute(
+    await pg.execute_in_transaction(
         "INSERT INTO loom.oauth_state (org, record_type, id, redirect_uris, client_name, "
         f"expires_at) VALUES ('', 'client', $1, $2::text[], $3, {NOW_S} + $4)",
         client_id,
@@ -111,7 +111,7 @@ async def save_refresh_grant(rid: str, row: dict[str, Any]) -> None:
     values = [row[c] for c in _GRANT_COLUMNS]
     _refuse_unstorable([row["org"], rid, values], "sign-in session")
     sets = ", ".join(f"{c} = EXCLUDED.{c}" for c in _GRANT_COLUMNS)
-    await pg.execute(
+    await pg.execute_in_transaction(
         "INSERT INTO loom.oauth_state (org, record_type, id, "
         f"{', '.join(_GRANT_COLUMNS)}) VALUES ($1, 'session_refresh', $2, "
         f"{', '.join(f'${i}' for i in range(3, len(_GRANT_COLUMNS) + 3))}) "
@@ -141,7 +141,7 @@ async def owe_revocation(family: str, reason: str, until: int) -> None:
     from server.auth.pg_revocation import NEXT_SEQ  # which imports this module's NOW_S
 
     _refuse_unstorable([family, reason], "owed revocation")
-    await pg.execute(
+    await pg.execute_in_transaction(
         f"{NEXT_SEQ}INSERT INTO loom.oauth_state "
         "(org, record_type, id, client_name, expires_at, seq) "
         "VALUES ('', 'revocation_owed', $1, $2, $3, (SELECT seq FROM s)) "
@@ -153,18 +153,20 @@ async def owe_revocation(family: str, reason: str, until: int) -> None:
     )
 
 
-async def session_families(subject: str) -> dict[str, int]:
-    """Each session of `subject` that holds an unexpired refresh token, and when its newest
-    grant was written (epoch seconds)."""
-    if pg.unstorable(subject):
+async def session_families(subject: str, *, org: str = "") -> dict[str, int]:
+    """Each session of `subject` in `org` ('' for any org) that holds an unexpired refresh
+    token, and when its newest grant was written (epoch seconds)."""
+    if pg.unstorable(subject) or pg.unstorable(org):
         return {}
+    in_org = " AND org = $2" if org else ""
     rows = await pg.fetch(
         # Whole seconds down, as ClickHouse's DateTime stores them: a session written in the
         # second of a cutoff is before it.
         "SELECT family, floor(extract(epoch FROM max(created_at)))::bigint AS at "
-        f"FROM loom.oauth_state WHERE record_type = 'session_refresh' AND subject = $1 "
+        f"FROM loom.oauth_state WHERE record_type = 'session_refresh' AND subject = $1{in_org} "
         f"AND family <> '' AND expires_at > {NOW_S} GROUP BY family",
         subject,
+        *([org] if org else []),
     )
     return {str(r["family"]): int(r["at"]) for r in rows}
 

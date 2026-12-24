@@ -93,7 +93,9 @@ async def test_a_removed_source_keeps_every_column_but_its_password(org: str) ->
     await rs.refresh_db_sources(force=True)
     before = await _head(rs.TABLE, org, "widgets")
     assert rs.decrypt_password(before["password_enc"]) == "example-password"
-    assert await rs.deactivate_source(org, "widgets")
+    registered = rs.find(org, "widgets")
+    assert registered is not None
+    await rs.deactivate_source(registered)
     after = await _head(rs.TABLE, org, "widgets")
     changed = {"active", "password_enc", "updated_at", "version"}
     assert {k: v for k, v in after.items() if k not in changed} == {
@@ -159,10 +161,10 @@ async def test_a_reseal_clears_a_removed_rows_password_and_seals_an_active_rows_
 
     # Roots of this test alone, so the reseal of the shared table writes only its rows.
     old_root, new_root = (f"{kind}-root-{os.urandom(8).hex()}" for kind in ("old", "new"))
-    monkeypatch.setattr(settings, "jwt_secret", old_root)
+    monkeypatch.setattr(settings, "sealing_secret", old_root)
     stale = rs.encrypt_password("example-password")
-    monkeypatch.setattr(settings, "jwt_secret", new_root)
-    monkeypatch.setattr(settings, "jwt_secret_previous", old_root)
+    monkeypatch.setattr(settings, "sealing_secret", new_root)
+    monkeypatch.setattr(settings, "sealing_secret_previous", old_root)
     client = _default_client()
     await client.insert(
         rs.TABLE,
@@ -176,14 +178,13 @@ async def test_a_reseal_clears_a_removed_rows_password_and_seals_an_active_rows_
     async def _nothing(ch: Any) -> None:
         return None
 
-    # The tracker registry's entry alone; the root record and model changes are another test's.
+    # The tracker registry's entry alone; model changes are another test's.
     monkeypatch.setattr(secrets, "STORED", [c for c in secrets.STORED if c.table == rs.TABLE])
-    monkeypatch.setattr(secrets, "_check_previous", _nothing)
     monkeypatch.setattr(secrets, "_refuse_pending_model_change", _nothing)
     counts, *_ = await secrets.reseal_all(client, dry_run=False)
     assert counts == {"loom.qa_sources.password_enc": 2}
     live = await _head(rs.TABLE, org, "live")
     assert live["version"] == 11 and live["password_enc"] != stale
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
     assert rs.decrypt_password(live["password_enc"]) == "example-password"
     assert await _head(rs.TABLE, org, "removed") == {**removed, "password_enc": "", "version": 11}

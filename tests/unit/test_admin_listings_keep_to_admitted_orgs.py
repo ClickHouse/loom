@@ -34,11 +34,13 @@ from fastapi.testclient import TestClient
 
 from server.auth import login, machines, revocation, scim, tenancy
 from server.auth.jwt import AuthInfo, mint_token
+from server.auth.org_view import OrgWideView
 from server.code.app import memory_links as code
 from server.code.domain.index.state import StateEntry
 from server.core.errors import register_exception_handler
 from server.core.principals import org_of_end_user_revocation
-from server.identity.app import admin_account_routes
+from server.identity.app import admin_account_routes, bot_view
+from server.identity.store import bot_use
 from server.insights.app import admin_routes
 from server.knowledge.app import anchor_pass
 from server.knowledge.domain.anchor_check import PASS_KEY, PassDetail
@@ -80,7 +82,16 @@ def auth_on(monkeypatch: pytest.MonkeyPatch) -> None:
     async def listed() -> list[dict[str, Any]]:
         return [_bot(name, org) for name, org in _BOTS]
 
+    async def view_for(info: Any, org: str) -> OrgWideView:
+        return OrgWideView(hidden=frozenset(), readable=None)
+
+    async def use_in_view(org: str, bots: Any, **_: Any) -> dict[str, Any]:
+        return {}
+
     monkeypatch.setattr(machines, "listed", listed)
+    # The bots listing cuts nothing here: what it lists is the orgs' rows.
+    monkeypatch.setattr(bot_view, "view_for", view_for)
+    monkeypatch.setattr(bot_use, "use_in_view", use_in_view)
     monkeypatch.setattr(type(admin_routes.settings), "auth_actually_required", lambda self: True)
     _refusing(monkeypatch)
 
@@ -105,6 +116,7 @@ def _refusing(
 def _client() -> TestClient:
     app = FastAPI()
     app.include_router(admin_account_routes.router)
+    app.include_router(admin_account_routes.org_router)
     app.include_router(admin_routes.admin_router)
     register_exception_handler(app)
     return TestClient(app)
@@ -447,6 +459,48 @@ async def test_the_statements_org_is_the_handlers_for_every_stored_key_form(
         ("org_admin", ""): "globex",  # the row builder reads the whole rest as the org
     }
     assert sorted(await revocation.named_orgs()) == ["acme", "globex"]
+
+
+@needs_clickhouse
+async def test_the_statement_reads_back_the_org_of_a_revocation_in_one_org(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A revocation in one org encodes its org's `%` and `/` (`revocation.in_org_key`).
+    Fails when the statement or the row builder reads the org back under another spelling
+    than it was revoked in, or a listing kept to one org lists another org's row."""
+    orgs = ["acme", "Acme Corp/eu", "a%2Fb"]
+    keys = [
+        key
+        for org in orgs
+        for key in (
+            revocation.in_org_key(org, "ida"),
+            revocation.CUTOFF_PREFIX + revocation.in_org_key(org, "ida"),
+        )
+    ]
+    kept = KeptCH(tmp_path, ddl("revoked_tokens"), ddl("machine_identities"))
+    await kept.insert(
+        "loom.revoked_tokens",
+        [
+            {"jti": key, "expires_at": "2105-01-01 00:00:00.000", "version": n + 1}
+            for n, key in enumerate(keys)
+        ],
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: kept)
+    in_statement = {
+        r["jti"]: r["org"]
+        for r in await kept.query_all(
+            f"SELECT jti, {revocation._NAMED_ORG} AS org FROM loom.revoked_tokens FINAL",
+            revocation._NAMED_ORG_PARAMS,
+        )
+    }
+    assert in_statement == {key: revocation.in_org_of(key) for key in keys}
+    assert {key: revocation._key_org(key) for key in keys} == in_statement
+    for org in orgs:
+        listed = await revocation.list_active("ida", orgs=[org])
+        assert sorted((r["kind"], r["org"]) for r in listed) == [
+            ("cutoff", org),
+            ("revocation", org),
+        ]
 
 
 @needs_clickhouse

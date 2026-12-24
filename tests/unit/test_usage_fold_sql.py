@@ -69,6 +69,38 @@ async def test_the_identity_read_returns_only_the_memories_of_the_batch(tmp_path
     ]
 
 
+async def test_cancelled_harm_is_a_retraction(tmp_path: Path) -> None:
+    """Only a use, a citation or evidence moves the clock. A compensation marks the memory
+    retracted when the label it cancels ranks, `harm` too, and not when it ranks nothing."""
+    kept = KeptCH(tmp_path, ddl("memory"), *EVENTS)
+    await _memory(kept, ("o", "a", "k1", MID), ("o", "a", "k2", MID2))
+    used, later = "2026-01-05 10:00:00", "2026-01-08 10:00:00"
+    values = [(MID2, "used", 1, used)]
+    values += [
+        (MID2, kind, 1, later) for kind in ("misled", "likely_used", "acted", "contradicted")
+    ]
+    for mid in (MID, MID2):
+        values.append((mid, "harm", 1, later))
+    values += [(MID, "harm", -1, later), (MID2, "likely_used", -1, later)]
+    await kept.execute(
+        "INSERT INTO loom.memory_usage_events (memory_id, org, namespace, event_type, "
+        "event_count, ts, credited_at, run_id, actor) VALUES "
+        + ", ".join(
+            f"('{mid}', 'o', 'a', '{kind}', {n}, '{at}', '{at}', 'r1', 'process:sa:bot')"
+            for mid, kind, n, at in values
+        )
+    )
+    rows = await kept.query_all(
+        usage_fold.IDENTITY_STATEMENT,
+        params=usage_fold._scope_params([("o", "a", MID), ("o", "a", MID2)]),
+    )
+    read = {r["memory_key"]: (int(r["retractions"]), r["last_credited"]) for r in rows}
+    assert read == {
+        "k1": (1, UNIX_EPOCH.replace(tzinfo=None)),
+        "k2": (0, datetime(2026, 1, 5, 10)),
+    }
+
+
 @pytest.fixture
 def fold_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     async def _no_acted(_ch: Any, _result: Any, **_kw: Any) -> None:
@@ -118,13 +150,13 @@ async def test_late_same_second_totals_are_folded_on_the_next_pass(fold_db: Kept
     await _memory(kept, ("o", "a", "k", MID))
     await _usage(kept, recall=1, evidence=1)
     await usage_fold.run_pass(ch=kept)
-    assert (await _reinforced(kept))[("o", "a", "k")] == 1 + 1 + 1
+    assert (await _reinforced(kept))[("o", "a", "k")] == 1 + 1
 
     await _usage(kept, recall=2, evidence=3)  # Same bumped_at, a later visible part.
     await usage_fold.run_pass(ch=kept)
-    assert (await _reinforced(kept))[("o", "a", "k")] == 1 + 3 + 4
+    assert (await _reinforced(kept))[("o", "a", "k")] == 1 + 4
     await usage_fold.run_pass(ch=kept)  # Absolute targets never double-count.
-    assert (await _reinforced(kept))[("o", "a", "k")] == 1 + 3 + 4
+    assert (await _reinforced(kept))[("o", "a", "k")] == 1 + 4
 
 
 @pytest.mark.parametrize("handover", [False, True], ids=["one-pass", "handover-between-batches"])
@@ -137,7 +169,7 @@ async def test_timestamp_ties_larger_than_the_cap_are_not_skipped(
     mids = [f"6b47c9b7-0000-0000-0000-{i:012d}" for i in range(1, 6)]
     await _memory(kept, *(("o", "a", mid, mid) for mid in mids))
     for mid in mids:
-        await _usage(kept, mid=mid, recall=1)
+        await _usage(kept, mid=mid, evidence=1)
     cfg = usage_fold.UsageFoldConfig(
         max_memories_per_pass=2, pass_time_budget_seconds=0 if handover else 120
     )
@@ -189,7 +221,7 @@ async def test_completed_scan_persists_its_reset_before_same_second_repairs(
     mids = [f"6b47c9b7-0000-0000-0000-{i:012d}" for i in range(1, 4)]
     await _memory(kept, *(("o", "a", mid, mid) for mid in mids))
     for mid in mids:
-        await _usage(kept, mid=mid, recall=1)
+        await _usage(kept, mid=mid, evidence=1)
     status_store.reset_for_tests(client=kept)
     try:
         first = await _supervised_fold(
@@ -197,7 +229,7 @@ async def test_completed_scan_persists_its_reset_before_same_second_repairs(
         )
         assert first.folded == 2
         assert (await _supervised_fold(kept)).folded == 1
-        await _usage(kept, mid=mids[0], recall=1)
+        await _usage(kept, mid=mids[0], evidence=1)
         usage_fold.reset_watermark()  # A restarted supervisor reads the stored reset.
         await _supervised_fold(kept)
         assert (await _reinforced(kept))[("o", "a", mids[0])] == 1 + 2
@@ -218,7 +250,7 @@ async def test_long_identity_ties_resume_through_the_bounded_status_cursor(
     mids = [f"6b47c9b7-0000-0000-0000-{i:012d}" for i in range(1, 6)]
     await _memory(kept, *((org, namespace, mid, mid) for mid in mids))
     for mid in mids:
-        await _usage(kept, mid=mid, recall=1, org=org, namespace=namespace)
+        await _usage(kept, mid=mid, evidence=1, org=org, namespace=namespace)
     cfg = usage_fold.UsageFoldConfig(max_memories_per_pass=2, pass_time_budget_seconds=0)
     status_store.reset_for_tests(client=kept)
     try:
@@ -267,7 +299,7 @@ async def test_a_cold_start_folds_a_retraction_the_last_leader_had_not_reached(
         )
         assert [int(r["reinforcement_count"]) for r in boosted] != [1]
         await _used(kept, MID, -1, SEEN + timedelta(days=1))
-        await _usage(kept, mid=MID2, recall=1, at=SEEN + timedelta(days=2))
+        await _usage(kept, mid=MID2, evidence=1, at=SEEN + timedelta(days=2))
         usage_fold.reset_watermark()  # The fold's leader moves to a new process.
         await _supervised_fold(kept)
         rows = await kept.query_all(

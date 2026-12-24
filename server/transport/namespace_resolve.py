@@ -16,10 +16,12 @@ elsewhere, so:
   indexed one resolves the same way, when the caller reads exactly one such
   namespace (`revision_matches`).
 - Any other unknown name gets "no namespace 'X'" and the nearest namespaces
-  the caller can read, never the claim text.
+  the caller can read, never the claim text; a code read gets those near it, if any, in
+  a plain answer (`code_answers.unknown_namespace`).
 - The claim text stays for a real refusal on a namespace that exists, except a
-  restricted or closed one the listings and the join keep from the caller (`kept_from`):
-  it is answered as a name that does not exist, and no near name resolves to it.
+  restricted or closed one the listings and the join keep from the caller
+  (`namespace_membership.kept_from`): it is answered as a name that does not exist, and
+  no near name resolves to it.
 
 The resolvers read the process's configured repositories and tracker namespaces (no
 ClickHouse read); `kept_from` reads the directory row of a refused namespace that is
@@ -30,7 +32,6 @@ rows there (grants and pending requests) under each of their spellings.
 from __future__ import annotations
 
 import difflib
-import logging
 import re
 from collections.abc import Awaitable, Callable, Iterable
 from contextvars import ContextVar
@@ -43,8 +44,6 @@ if TYPE_CHECKING:  # the registry reads are lazy: no import cycle at runtime
     from server.tracker.domain.namespaces import TrackerNamespace
 
 UNKNOWN_NAMESPACE = "UNKNOWN_NAMESPACE"
-
-log = logging.getLogger(__name__)
 
 # the {from, to} of this request's resolution, attached to its result
 RESOLVED: ContextVar[dict[str, str] | None] = ContextVar("loom_namespace_resolved", default=None)
@@ -244,24 +243,38 @@ def revision_matches(name: str, known: Iterable[str]) -> list[str]:
     return out
 
 
-def suggest(name: str, readable: list[str], *, limit: int = 3) -> list[str]:
-    """The readable namespaces nearest `name`: a substring match first, then
-    difflib's close matches, then the first readable ones (the checkout's
-    code scope leads `readable`)."""
+_CODE_PREFIX = "code-"
+
+
+def _stem(name: str) -> str:
+    """`name` without what says nothing of the repository it means: the prefix every code
+    namespace has, and the commit hash one may end in."""
     n = _norm(name)
-    sub = [ns for ns in readable if n and n in _norm(ns)]
-    close = difflib.get_close_matches(n, [_norm(r) for r in readable], n=limit, cutoff=0.5)
-    by_norm = {_norm(r): r for r in readable}
-    out = list(dict.fromkeys([*sub, *[by_norm[c] for c in close if c in by_norm], *readable]))
-    return out[:limit]
+    at_commit = _REVISION.match(n)
+    return (at_commit[1] if at_commit else n).removeprefix(_CODE_PREFIX)
 
 
-def suggestable(org: str, names: Callable[[str, str], bool]) -> list[str]:
-    """The namespaces a refusal may name to this caller: the configured code and tracker
-    namespaces, a restricted one, or one that may be closed (`may_be_closed`), only where
-    `names(org, namespace)` says the token's claim names it literally
-    (`authz.names_namespace`: a `*` claim names none, as the restricted gate reads it),
-    and the checkout's own code scope first when it is one of them. The scope is the
+def suggest(name: str, readable: list[str], *, limit: int = 3, fill: bool = True) -> list[str]:
+    """The readable namespaces nearest `name`: a substring match first (none for a part of
+    the prefix, which every code namespace holds), then difflib's close matches of what
+    sets the names apart (`_stem`), then, to `fill` the list, the first readable ones (the
+    checkout's code scope leads `readable`)."""
+    n = _norm(name)
+    sub = [ns for ns in readable if n not in _CODE_PREFIX and n in _norm(ns)]
+    stems: dict[str, list[str]] = {}
+    for ns in readable:
+        stems.setdefault(_stem(ns), []).append(ns)
+    near = difflib.get_close_matches(_stem(name), stems, n=limit, cutoff=0.5)
+    close = [ns for stem in near for ns in stems[stem]]
+    return list(dict.fromkeys([*sub, *close, *(readable if fill else ())]))[:limit]
+
+
+def suggestable(org: str, names: Callable[[str, str], bool], *, trackers: bool = True) -> list[str]:
+    """The namespaces a refusal may name to this caller: the configured code and, with
+    `trackers`, tracker namespaces, a restricted one, or one that may be closed
+    (`may_be_closed`), only where `names(org, namespace)` says the token's claim names it
+    literally (`authz.names_namespace`: a `*` claim names none, as the restricted gate reads
+    it), and the checkout's own code scope first when it is one of them. The scope is the
     client's header, so it counts only as any other name does."""
     from server.code.domain.index.repos import derived_once
     from server.code.domain.scope import current_code_scope
@@ -281,7 +294,7 @@ def suggestable(org: str, names: Callable[[str, str], bool]) -> list[str]:
             )
             if names(org, r.namespace) or not (restricted or may_be_closed(r.org, r.namespace)):
                 out.append(r.namespace)
-        for t in _tracker_namespaces(org):
+        for t in _tracker_namespaces(org) if trackers else ():
             ns = t.namespace
             # `restricted` is the source's credential flag; the row's classification
             # outlives it.
@@ -294,71 +307,6 @@ def suggestable(org: str, names: Callable[[str, str], bool]) -> list[str]:
     return list(dict.fromkeys(out))
 
 
-async def kept_from(auth: Any, org: str, namespace: str) -> tuple[bool, bool]:
-    """Whether a configured `namespace` of `org` that the gate refused to the caller is
-    answered as a name that does not exist, as `code.repos` and the join answer it: a
-    restricted one is when it has no active directory row, or, unless it is a repository
-    whose rule resolves to approval (`join_policy.listed_when_restricted`), when the caller
-    (a delegated token, neither its creator nor itself) holds no grant or request there
-    (`namespace_membership.holds_live_row`); a closed one is when the caller holds none
-    there either and the token's claim does not name it (`authz.names_namespace`: such a
-    token knows the name, and the gate's refusal, which names it too, tells it nothing
-    new); any other is not. Beside it, whether a read it needed failed, which keeps the
-    name from the caller too. A namespace the cached classification and the repository
-    entries call standard, and that the snapshot holds as not closed (`may_be_closed`),
-    reads nothing."""
-    from server.auth.authz import may_be_restricted, names_namespace
-    from server.core.logging_config import log_value
-    from server.identity.app.namespace_classification import (
-        RESTRICTED,
-        is_restricted_cached,
-        may_be_closed,
-    )
-    from server.identity.app.namespace_membership import holds_live_row
-    from server.identity.app.registration import namespace_row
-    from server.identity.domain.join_policy import (
-        CLOSED,
-        effective_join_policy,
-        listed_when_restricted,
-    )
-
-    if not await may_be_restricted(org, namespace) and not may_be_closed(org, namespace):
-        return False, False
-    try:
-        row = await namespace_row(org, namespace)
-    except Exception as e:  # noqa: BLE001 — an unread rule keeps the name, as the listing does
-        log.warning(
-            "directory row of %s/%s unread: %s", log_value(org), log_value(namespace), log_value(e)
-        )
-        return True, True
-    # `may_be_restricted` is True while the classification cannot be read, and
-    # `may_be_closed` while the snapshot holds nothing: the repository entry, the last
-    # snapshot and the row just read decide then.
-    row = row or {}
-    restricted = is_restricted_cached(org, namespace) or row.get("classification") == RESTRICTED
-    active = bool(row.get("active"))
-    policy = effective_join_policy(row)
-    if not (restricted or (active and policy == CLOSED)):
-        return False, False
-    if not active:
-        return True, False  # the join takes nothing there, and `code.repos` lists nothing
-    if restricted and listed_when_restricted(str(row.get("kind") or "memory"), policy):
-        return False, False
-    if not restricted and names_namespace(auth, org, namespace):
-        return False, False
-    subjects = [str(getattr(auth, k, "") or "") for k in ("creator", "subject")]
-    try:
-        for subject in dict.fromkeys(filter(None, subjects)):
-            if await holds_live_row(org, namespace, subject):
-                return False, False
-        return True, False
-    except Exception as e:  # noqa: BLE001 — an unread standing keeps the name, as the listing does
-        log.warning(
-            "standing on %s/%s unread: %s", log_value(org), log_value(namespace), log_value(e)
-        )
-        return True, True
-
-
 def default_branches(org: str) -> set[str]:
     """The code namespaces that index their repository's default branch."""
     return {
@@ -368,13 +316,22 @@ def default_branches(org: str) -> set[str]:
     }
 
 
-def unknown_result(name: str, suggestions: list[str]) -> dict[str, Any]:
-    """The tool result for a namespace no repository or tracker has."""
-    named = " / ".join(repr(s) for s in suggestions)
-    hint = f"Did you mean {named}? Pass one of those. " if suggestions else ""
-    msg = (
-        f"no namespace {name!r}: no indexed repository or tracker record has that name. "
-        f"{hint}On a code tool, omit `namespace` to use this checkout's repository."
-    )
+def unknown_result(name: str, suggestions: list[str], org: str) -> dict[str, Any]:
+    """The tool result for a namespace no repository or tracker has. A code read gets
+    `code_answers.unknown_namespace` instead. `org`: the org the call acts in, whose
+    default a code tool that names no namespace reads."""
+    from server.code.app.source import served_default
+    from server.code.domain.scope import current_code_scope
+
+    said = [f"no namespace {name!r}: no indexed repository or tracker record has that name."]
+    if suggestions:
+        named = " / ".join(repr(s) for s in suggestions)
+        said.append(f"Did you mean {named}? Pass one of those.")
+    # What a code tool reads without the name; with neither, nothing.
+    if current_code_scope():
+        said.append("On a code tool, omit `namespace` to use this checkout's repository.")
+    elif served_default(org):
+        said.append("On a code tool, omit `namespace` to use this server's default repository.")
+    msg = " ".join(said)
     body = {"error": msg, "code": UNKNOWN_NAMESPACE, "namespace": name, "did_you_mean": suggestions}
     return {"content": [{"type": "text", "text": msg}], "isError": True, "structuredContent": body}

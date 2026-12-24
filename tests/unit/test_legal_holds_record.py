@@ -327,6 +327,7 @@ def test_the_write_back_inserts_only_the_recorded_rows_clickhouse_is_behind_on(
             Behind(ORG, NS, 2, "released", "released since"),
             Behind(ORG, NS, 3, "active", "changed since"),
         ],
+        tuple(rows[:3]),  # what a dry run reads as written back
     )
 
 

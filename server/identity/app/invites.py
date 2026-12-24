@@ -75,7 +75,12 @@ from server.identity.api.models_grants import (
     _InviteEntry,
 )
 from server.identity.app import mail
-from server.identity.app.grants import enforce_principal_target, public_reserved, store_grant
+from server.identity.app.grants import (
+    enforce_principal_target,
+    listed_subject,
+    public_reserved,
+    store_grant,
+)
 from server.identity.domain import invites as domain
 from server.identity.domain.grants import GrantState
 from server.identity.domain.join_policy import CODE_KIND, code_role_ceiling_violation, role_word
@@ -162,8 +167,7 @@ async def _held(org: str, person: str) -> str | None:
 
     if "@" in person:
         return await verified_owner(org, person)
-    handle = await namespaces_repo.account_handle(org, person)
-    return handle or await grants_repo.granted_spelling(org, person)
+    return await listed_subject(org, person)
 
 
 async def handle_grants_invite(input: GrantsInviteInput) -> GrantsInviteOutput:

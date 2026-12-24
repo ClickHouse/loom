@@ -51,7 +51,7 @@ from server.knowledge.store import item_links as store
 from server.knowledge.store.documents import DocumentRow
 from server.knowledge.store.item_links import alias_row, link_row
 from server.memory.domain.provenance import pipeline_actor_var
-from tests.fixtures.links.index_analysis import assert_key_read
+from tests.fixtures.links.index_analysis import assert_statement_key_read
 from tests.fixtures.links.relation_seed_world import world as relation_world
 from tests.integration._in_process import stores
 from tests.integration._resources import unique_org
@@ -96,7 +96,9 @@ def writers(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(item_links_write, "links_open", opened)
     monkeypatch.setattr(item_links_write, "may_hold_rows", opened)
     monkeypatch.setattr(item_links_write, "load_relations", registry)
-    monkeypatch.setattr(item_links_write, "_CONTRIBUTORS", (Contributor(("field:",), _refs),))
+    monkeypatch.setattr(
+        item_links_write, "_CONTRIBUTORS", (Contributor("links", ("field:",), _refs),)
+    )
     token = pipeline_actor_var.set(REMOVER)
     yield
     pipeline_actor_var.reset(token)
@@ -350,7 +352,7 @@ async def test_owned_reads_are_keyed_by_owner(ch_client: Any) -> None:
     asked = owners[::2_000]
     params = {"org": org, "ns": ns, "owners": asked}
     for sql in (store._LIVE_OWNED, store._LIVE_ALIASES):
-        read = assert_key_read(
+        read = assert_statement_key_read(
             ch_client,
             sql,
             params,

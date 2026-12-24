@@ -19,6 +19,7 @@ from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any, TypedDict
 
 from server.code.domain.index.repo_documents import KIND_TAG
+from server.core import label_scope, leg_work
 from server.core.background import gather_or_cancel
 from server.core.diagnostics import private_work
 from server.core.read_envelope import CoverageNotes
@@ -53,6 +54,8 @@ class RepoSearchRequest:
     extra: SearchRequest | None
     repo_namespace: str
     extra_deadline: float
+    # Whether resolving the repository's search failed, which leaves no `extra`
+    dropped: bool = False
 
     @property
     def namespaces(self) -> list[str]:
@@ -72,6 +75,7 @@ class RepoSearchRequest:
             resize(self.extra, max(1, min(top_k, 20))) if self.extra is not None else None,
             self.repo_namespace,
             asyncio.get_running_loop().time() + settings.knowledge_repo_docs_timeout_s,
+            self.dropped,
         )
 
 
@@ -82,6 +86,8 @@ class RepoSearch:
     extra: CheckedSearch | None
     # The notes its legs made while they ran, their renders' groups among them
     held: degradations.Held = dataclasses.field(default_factory=lambda: degradations.Held([]))
+    # Whether the repository's leg was dropped and the answer may say so (`_note_dropped`)
+    dropped: bool = False
 
     _lost: bool = dataclasses.field(default=False, init=False)
     _base_used: bool = dataclasses.field(default=False, init=False)
@@ -131,7 +137,7 @@ class RepoSearch:
                     else:
                         await extra.current()
         except Exception as e:  # noqa: BLE001 — an additive renewal failure leaves the base search intact
-            _note_dropped("repo_docs_dropped", e, marked=self.base.marked)
+            self.dropped = _note_dropped("repo_docs_dropped", e, marked=self.base.marked)
             self._lost |= extra.lost
             extra.discard()
             self.extra = None
@@ -218,6 +224,8 @@ class RepoSearch:
             )
             # A repository ranking that read a sample leaves the merged answer incomplete.
             output._lexical = lexical_leg.first_path([output._lexical, self.extra.output._lexical])
+            # A cold repository read makes the merged answer's reads cold.
+            output._tier = leg_work.colder([output._tier, self.extra.output._tier])
             # Both searches take the same literal fields: they differ only when one's
             # literal leg failed.
             if self.extra.output._literal == "dropped":
@@ -229,6 +237,9 @@ class RepoSearch:
             output.applied = output.applied + [
                 a for a in self.extra.output.applied if a not in output.applied
             ]
+        elif self.dropped:
+            output = output.model_copy()
+            output._repo_dropped = True
         used = {id(hit) for hit in sources}
         self._base_used = self.base.metadata_uses_mirrors or any(
             id(hit) in used for hit in self.base.output.results
@@ -288,50 +299,57 @@ async def resolve_repo_search(
 ) -> RepoSearchRequest:
     """The search `input` asks for, over `scope` when given (`resolve_search`), and the
     search of `repo_namespace`'s documents that joins it. They do not join a search with
-    a source filter, since they belong to no source, nor one ordered by date: ranked by
-    relevance and past its cursor, they would break its order and come back on every
-    page."""
+    a source filter, since they belong to no source, nor one with a link filter, which is
+    compiled over the base scope alone, nor one ordered by date: ranked by relevance and
+    past its cursor, they would break its order and come back on every page."""
     from server.knowledge.app.knowledge_search import resolve_search
 
     input = input.model_copy(deep=True)
     base = await resolve_search(input, scope=scope)
-    extra = None
+    extra, dropped = None, False
     deadline = asyncio.get_running_loop().time() + settings.knowledge_repo_docs_timeout_s
-    joins = not (input.sources or input.kinds) and input.order != "recent"
+    linked = input.linked_to is not None or input.not_linked is not None
+    joins = not (input.sources or input.kinds or linked) and input.order != "recent"
     if repo_namespace and input.query.strip() and joins:
         try:
             async with asyncio.timeout_at(deadline):
                 extra = await resolve_search(repo_input(input, repo_namespace))
         except Exception:  # noqa: BLE001 — an additive scope failure leaves the base search intact
             degradations.partial("knowledge", "repo_docs_dropped")
+            dropped = True
             log.info("repo docs search did not answer")
-    return RepoSearchRequest(base, extra, repo_namespace, deadline)
+    return RepoSearchRequest(base, extra, repo_namespace, deadline, dropped)
 
 
-def _note_dropped(effect: str, e: BaseException, *, marked: bool) -> None:
+def _note_dropped(effect: str, e: BaseException, *, marked: bool) -> bool:
     """Name a dropped additive leg, except a timeout under a plan that reads mirrors: the
     leg's mirror candidate checks run inside its bound, and how long they take depends on
-    documents the caller may not see, of which `degraded` says nothing
-    (docs/architecture/document-sources.md). The leg is dropped either way."""
-    if not (marked and isinstance(e, TimeoutError)):
-        degradations.partial("knowledge", effect)
+    documents the caller may not see, of which the answer says nothing
+    (docs/architecture/document-sources.md). The leg is dropped either way. Whether it
+    named it: an empty answer's `searched` counts a leg it did not name as read."""
+    if marked and isinstance(e, TimeoutError):
+        return False
+    degradations.partial("knowledge", effect)
+    return True
 
 
-async def search_repo_docs(request: RepoSearchRequest, plan: ReadPlan) -> CheckedSearch | None:
-    """Run the resolved additive leg within its remaining scope-and-search budget."""
+async def search_repo_docs(
+    request: RepoSearchRequest, plan: ReadPlan
+) -> tuple[CheckedSearch | None, bool]:
+    """Run the resolved additive leg within its remaining scope-and-search budget: its
+    search, None when none joins or it was dropped, and `RepoSearch.dropped`."""
     from server.knowledge.app.knowledge_search import run_checked_search
 
     if request.extra is None:
-        return None
+        return None, request.dropped
     try:
         if asyncio.get_running_loop().time() >= request.extra_deadline:
             raise TimeoutError()
         async with asyncio.timeout_at(request.extra_deadline):
-            return await run_checked_search(request.extra, plan)
+            return await run_checked_search(request.extra, plan), False
     except Exception as e:  # noqa: BLE001 — a failed additive search cannot expose private details
-        _note_dropped("repo_docs_dropped", e, marked=plan.marked)
         log.info("repo docs search did not answer")
-        return None
+        return None, _note_dropped("repo_docs_dropped", e, marked=plan.marked)
 
 
 async def run_repo_search(request: RepoSearchRequest, plan: ReadPlan) -> RepoSearch:
@@ -343,11 +361,12 @@ async def run_repo_search(request: RepoSearchRequest, plan: ReadPlan) -> RepoSea
         # A search that fails lists nothing its legs noted: the caller names the failure.
         with degradations.scoped() as legs:
             request = await _rewritten(request)
-            base, extra = await gather_or_cancel(
-                run_checked_search(request.base, plan), search_repo_docs(request, plan)
+            reads: tuple[Coroutine[Any, Any, Any], ...] = (
+                run_checked_search(request.base, plan),
+                search_repo_docs(request, plan),
             )
-        assert base is not None
-        return RepoSearch(request, base, extra, degradations.hold(legs))
+            base, (extra, dropped) = await gather_or_cancel(*reads)
+        return RepoSearch(request, base, extra, degradations.hold(legs), dropped)
 
 
 async def _rewritten(request: RepoSearchRequest) -> RepoSearchRequest:
@@ -468,7 +487,8 @@ class RepoDoc(TypedDict):
 
 DOCS_SECTION_MAX_TOKENS = 300
 DOCS_SECTION_MAX_DOCS = 12
-# (org, code namespace, limit) -> the unmarked listing's documents.
+# (org, code namespace, limit) -> the documents of an unmarked listing read under the plain
+# namespace filter, the same for every reader of the namespace.
 _LIST_CACHE: TtlCache[tuple[str, str, int], list[RepoDoc]] = TtlCache(
     lambda: settings.knowledge_repo_docs_list_ttl_s, name="knowledge.repo_docs", maxsize=10_000
 )
@@ -516,7 +536,10 @@ async def list_repo_docs(
             )
             plan = await prepare(org, list(request.namespaces))
             marked = plan.marked
-            if not plan.marked:
+            # A reader whose label scope narrows the listing neither reads nor fills the
+            # cache, so no reader is served another's rows.
+            shared = not marked and (await label_scope.scope(org, request.namespaces)).plain
+            if shared:
                 hit = _LIST_CACHE.get((org, ns, limit))
                 if hit is not None:
                     return RepoListing(ns, list(hit))
@@ -533,7 +556,7 @@ async def list_repo_docs(
         RepoDoc(source_uri=r.source_uri, title=r.title, description=r.description)
         for r in checked.output.rows
     ]
-    if not plan.marked:
+    if shared:
         _LIST_CACHE.put((org, ns, limit), docs)
     proof = checked.proofs
     if proof is not None:

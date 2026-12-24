@@ -210,7 +210,8 @@ async def test_a_failed_worker_erasure_still_stops_and_revokes_every_account(
     async def account_lease(*args: object) -> AsyncIterator[None]:
         yield
 
-    async def stop_locked(current: ConnectedAccount) -> ConnectedAccount:
+    async def stop_locked(current: ConnectedAccount, *, revoked: bool) -> ConnectedAccount:
+        assert revoked  # a principal's revocation revokes the account's grant
         done.append("stopped")
         return current
 
@@ -1032,17 +1033,18 @@ async def test_an_owners_deletion_deletes_its_worker_rows_inside_its_journal_pat
             await credentials.revoke_for_owner("team", "person", before=None, until=until)
 
 
-async def test_a_reseal_leases_only_the_accounts_not_under_the_current_seal_root(
+async def test_a_reseal_leases_only_the_accounts_not_under_the_sealing_root(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A reseal runs on every chart upgrade once a sealing root is set: an account the page
-    holds under the current seal root is neither leased nor read again, and one under the
-    root it replaced is resealed from its re-read under the lease."""
+    """A reseal runs on every chart upgrade: an account the page holds under the sealing
+    root is neither leased nor read again, and one under the root it replaced is resealed
+    from its re-read under the lease."""
     from server.core.secrets_at_rest import seal
 
     old = seal(CREDENTIAL_PURPOSE, "old-token")
-    monkeypatch.setattr(accounts.settings, "jwt_secret_previous", accounts.settings.jwt_secret)
-    monkeypatch.setattr(accounts.settings, "jwt_secret", "a-replacement-root-of-enough-length-01")
+    settings = accounts.settings
+    monkeypatch.setattr(settings, "sealing_secret_previous", settings.sealing_secret)
+    monkeypatch.setattr(settings, "sealing_secret", "a-replacement-root-of-enough-length-01")
     moved = ConnectedAccount("team", "ana", "gdrive", "c-1", credential_enc=old)
     kept = ConnectedAccount(
         "team", "bo", "gdrive", "c-2", credential_enc=seal(CREDENTIAL_PURPOSE, "current-token")

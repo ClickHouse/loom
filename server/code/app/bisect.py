@@ -910,29 +910,9 @@ async def _run_bisect(
         widened=plan.widened,
     )
     causes = _say_where_from(causes, tracker_ns=tracker_ns, candidates_from=candidates_from)
-    trace_run_id = new_trace_run_id()
-    schedule_code_trace(
-        org=org,
-        ns=ns,
-        op="code.bisect_candidates",
-        query=" ".join(frames) or " ".join(plan.paths[:5]) or " ".join(plan.scope_patterns) or "-",
-        route="bisect",
-        returned_ids=[str(c.pr_number) for c in ranked],
-        returned_paths=plan.paths[:20],
-        returned_scores=[c.score for c in ranked],
-        top_k=input.limit,
-        tokens_returned=0,
-        abstain=verdict == bi.UNKNOWN,
-        retrieval_risk="low",
-        embedding_model="",
-        started_monotonic=started,
-        trace_run_id=trace_run_id,
-        consumer=input.consumer,
-        agent=input.agent,
-        user_id=input.user_id,
-        verdict=verdict,
+    trace_run_id = _trace_bisect(
+        input, org, ns, plan, ranked, frames=frames, verdict=verdict, started=started
     )
-    set_code_span_attributes(route="bisect", results=len(ranked), consumer=input.consumer)
     cut = list(_CUT.get() or [])
     out = CodeBisectCandidatesOutput(
         verdict=verdict,
@@ -973,6 +953,45 @@ async def _run_bisect(
     )
     out._read_in = _read_in(ranked, rows, candidates_from, tracker_ns)
     return out
+
+
+def _trace_bisect(
+    input: Any,
+    org: str,
+    ns: str,
+    plan: ScanPlan,
+    ranked: Sequence[bi.Candidate],
+    *,
+    frames: list[str],
+    verdict: str,
+    started: float,
+) -> str:
+    """The trace run id of the answer's trace row, scheduled with the ranked candidates and
+    the verdict; the span is stamped with the route and the result count."""
+    trace_run_id = new_trace_run_id()
+    schedule_code_trace(
+        org=org,
+        ns=ns,
+        op="code.bisect_candidates",
+        query=" ".join(frames) or " ".join(plan.paths[:5]) or " ".join(plan.scope_patterns) or "-",
+        route="bisect",
+        returned_ids=[str(c.pr_number) for c in ranked],
+        returned_paths=plan.paths[:20],
+        returned_scores=[c.score for c in ranked],
+        top_k=input.limit,
+        tokens_returned=0,
+        abstain=verdict == bi.UNKNOWN,
+        retrieval_risk="low",
+        embedding_model="",
+        started_monotonic=started,
+        trace_run_id=trace_run_id,
+        consumer=input.consumer,
+        agent=input.agent,
+        user_id=input.user_id,
+        verdict=verdict,
+    )
+    set_code_span_attributes(route="bisect", results=len(ranked), consumer=input.consumer)
+    return trace_run_id
 
 
 def _read_in(

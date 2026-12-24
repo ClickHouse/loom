@@ -13,8 +13,14 @@ export interface TraversalNode {
   hop: number;
   cumulative_weight: number;
   via_co_occur: number;
+  // Typed walk only: the edge's relation under its registered name, and its direction
+  // relative to the parent as that name reads it.
   via_relation: string;
   via_direction: string;
+  // Some fact behind the edge is stored the other way, under `read_from`, the relation's
+  // inverse; absent when false and from a server a release behind.
+  via_inverse?: boolean;
+  read_from?: string | null;
   community_id: number | null;
   // Typed walk only: "extracted" | "inferred" | "facet"; "" on co-occurrence.
   via_provenance?: string;
@@ -27,8 +33,9 @@ export interface TraversalNode {
   hub?: boolean;
   // The node's co-occurrence degree as the hub policy read it; 0 when off.
   degree?: number;
-  // A closure only: the stored facts from the seed to this node, in order; entity_a is the
-  // end nearer the seed, direction "out" when entity_a is the subject.
+  // A closure only: the facts from the seed to this node, in order, each served under the
+  // relation asked; entity_a is the end nearer the seed, direction "out" when entity_a is
+  // the subject as served.
   chain?: PathEdge[];
 }
 
@@ -152,6 +159,9 @@ export interface PathEdge {
   co_occur: number;
   valid_from: string | null;
   valid_to: string | null;
+  // As on TraversalNode.
+  via_inverse?: boolean;
+  read_from?: string | null;
 }
 export interface PathResponse {
   entity_a: string;
@@ -220,6 +230,11 @@ export interface FactRow {
   // newer value of this single-valued relation; absent from a server a release behind.
   current?: boolean;
   not_current_reason?: string | null;
+  // `relation` is the registered name. Some fact behind the row is stored the other way,
+  // under `read_from`, the relation's inverse; absent when false and from a server a
+  // release behind. The API's `relation_stored` is not read: no view shows a stored verb.
+  via_inverse?: boolean;
+  read_from?: string | null;
 }
 
 export async function listFacts(

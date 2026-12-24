@@ -468,3 +468,88 @@ async def test_a_row_that_holds_again_under_postgres_is_settled_once_it_is_publi
     await held_again(org)
     await _settled()
     assert await _until(lambda: _homes(org), lambda got: got == {"paris"}) == {"paris"}
+
+
+# Written before `client_of` is an alias of `customer_of`, `client_of` is stored as
+# stated; once it is one, a write stores either verb under `customer_of`'s form.
+BOB = ("acme", "client_of", "bob")
+DAVE = ("acme", "client_of", "dave")
+CAROL = ("acme", "customer_of", "carol")
+
+
+async def _customer_of_declared(org: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An admin registers `customer_of`, single-valued, with the alias `client_of`."""
+    from server.auth import machines
+    from server.auth.context import current_auth, set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.identity.api.models_namespace_catalog import NamespaceRegisterOntologyInput
+    from server.identity.app.namespace_ontology import handle_namespace_register_ontology
+    from server.operations.base import Role
+
+    async def fleet_at(_ch: Any, _migration: int) -> bool:
+        return True  # this process is no replica of a fleet
+
+    monkeypatch.setattr(machines, "fleet_at", fleet_at)
+    before = current_auth()
+    set_current_auth(
+        AuthInfo(
+            subject="settle",
+            org=org,
+            namespaces=(NS,),
+            roles=(Role.ADMIN,),
+            is_service_account=False,
+        )
+    )
+    try:
+        await handle_namespace_register_ontology(
+            NamespaceRegisterOntologyInput(
+                org=org,
+                namespace=NS,
+                kind="relation_verb",
+                name="customer_of",
+                aliases=["client_of"],
+                cardinality="one",
+            )
+        )
+    finally:
+        set_current_auth(before)
+
+
+async def _clients(org: str) -> set[tuple[str, str]]:
+    """Acme's (relation, object) facts `facts.list` serves now."""
+    return {(r.relation, r.object) for r in (await _list(org, subject="acme")).rows}
+
+
+async def test_a_value_closed_under_another_form_of_its_verb_returns_when_its_closer_goes(
+    org, monkeypatch
+) -> None:
+    # Fails when the settle reads only the deleted row's form of the verb: `bob`, closed
+    # under `client_of` by `carol` under the verb's own form, stays closed though its
+    # row is live, and the relation is left empty.
+    await _set(org, "acme-1", "Acme is a client of Bob", BOB)
+    await _customer_of_declared(org, monkeypatch)
+    await _set(org, "acme-2", "Acme is a customer of Carol", CAROL)
+    assert await _clients(org) == {("custom_of", "carol")}
+
+    await _delete(org, "acme-2")
+    await _settled()
+    assert await _clients(org) == {("client_of", "bob")}
+
+
+async def test_a_revision_that_drops_an_alias_forms_value_keeps_the_verbs_current_one(
+    org, ch, monkeypatch
+) -> None:
+    # Fails when the close of a dropped value reads only its own form of the verb: it
+    # finds no current `client_of` value and states `bob` again, though `carol` is the
+    # verb's current value under its own form (the restatement's repair then closes
+    # `bob` as it starts).
+    await _set(org, "acme-1", "Acme is a client of Bob", BOB)
+    await _set(org, "acme-3", "Acme is a client of Dave", DAVE)
+    await _customer_of_declared(org, monkeypatch)
+    await _set(org, "acme-2", "Acme is a customer of Carol", CAROL)
+    assert await _clients(org) == {("custom_of", "carol")}
+
+    await _set(org, "acme-3", "Acme opened an office in Oslo")
+    await _settled()
+    assert await _clients(org) == {("custom_of", "carol")}
+    assert await _restated(ch, org) == []

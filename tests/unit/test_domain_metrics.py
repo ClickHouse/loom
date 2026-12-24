@@ -82,6 +82,7 @@ def instruments(monkeypatch):
         "_memory_drops",
         "_assistant_turn_key_unchecked",
         "_assistant_duplicate_turns",
+        "_run_reads_incomplete",
     )
     recs = {n: _Recorder() for n in names}
     for n, r in recs.items():
@@ -121,8 +122,10 @@ def test_no_unbounded_attribute_keys(instruments) -> None:
     m.record_memory_write(outcome="conflicted")
     m.record_duplicate_turn("running")
     m.record_turn_key_unchecked()
+    m.count_run_reads_incomplete(reason="store_unavailable", marked=False)
     attrs = _all_attrs(instruments)
     assert attrs, "nothing recorded — fixture wiring is wrong"
+    assert instruments["_run_reads_incomplete"].calls, "the run record counter was not called"
     for a in attrs:
         extra = set(a) - _ALLOWED_KEYS
         assert not extra, f"unbounded attribute key(s) introduced: {extra}"
@@ -755,6 +758,17 @@ def test_a_second_read_of_a_graph_hop_is_counted_by_operation(monkeypatch) -> No
     m.record_graph_support_reread(op="facts.path")  # no instrument: nothing is raised
 
 
+def test_an_oriented_read_is_counted_with_no_label(monkeypatch) -> None:
+    # Fails when the count carries a label: the read's relation or namespace would make a
+    # series per tenant.
+    counter = _Recorder()
+    monkeypatch.setattr(m, "_oriented_reads", counter)
+    m.record_oriented_read()
+    assert counter.calls == [(1, {})]
+    monkeypatch.setattr(m, "_oriented_reads", None)
+    m.record_oriented_read()  # no instrument: nothing is raised
+
+
 # A tenant or caller-reported label: one series per tenant, and a name erasure cannot reach.
 _TENANT_KEYS = {
     "loom.org",
@@ -873,6 +887,29 @@ def test_revalidation_recording_never_raises(monkeypatch) -> None:
 
     monkeypatch.setattr(m, "_revalidation", Broken())
     m.record_revalidation("notion", {"checked": 1})
+
+
+def test_ontology_notes_count_by_reason_and_folds_by_nothing(monkeypatch) -> None:
+    notes, folds = _Recorder(), _Recorder()
+    monkeypatch.setattr(m, "_ontology_notes", notes)
+    monkeypatch.setattr(m, "_ontology_fold", folds)
+    m.record_ontology_notes("alias", 2)
+    m.record_ontology_notes("unregistered", 0)
+    m.record_ontology_fold(3)
+    m.record_ontology_fold(0)
+    assert notes.calls == [(2, {"reason": "alias"})]
+    assert folds.calls == [(3, {})]
+
+
+def test_ontology_write_recording_never_raises(monkeypatch) -> None:
+    class Broken:
+        def add(self, *_: object, **__: object) -> None:
+            raise RuntimeError("the exporter broke")
+
+    monkeypatch.setattr(m, "_ontology_notes", Broken())
+    monkeypatch.setattr(m, "_ontology_fold", Broken())
+    m.record_ontology_notes("alias")
+    m.record_ontology_fold(1)
 
 
 def test_source_qualification_counts_by_stage_word_and_outcome_only(monkeypatch) -> None:

@@ -142,7 +142,7 @@ def test_a_forge_entry_off_github_never_inherits_the_deployment_github_token(
             "namespace": "code-e",
             "repo": "proj/gadgets",
             "forge": "git",
-            "git_remote": "https://jdoe@bitbucket.example.com/scm/proj/gadgets.git",
+            "git_remote": "https://bitbucket.example.com/scm/proj/gadgets.git?ref=main",
         },
         # An alias of github.com reads no history and no API: nothing needs the token.
         {

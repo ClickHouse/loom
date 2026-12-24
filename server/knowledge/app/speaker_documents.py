@@ -17,7 +17,7 @@ from collections import Counter
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from server.clients import slack
 from server.core.background import bounded_gather
@@ -521,7 +521,8 @@ async def resolve_slack_org(
     whose token cannot read emails, or whose workspace did not answer, is a miss of its
     namespace; one whose workspace did not answer, or that holds no usable token, is
     `unanswered`. A token's calls draw from the budget of the served source with the
-    lowest id that holds it."""
+    lowest id that holds it, one its admin did not pause first. A paused source's token is
+    still asked, since an erasure must not lose a person's member ids to a pause."""
     wanted = sorted(set(emails))
     if not wanted and not names_wanted:
         return SlackResolution({})
@@ -530,7 +531,9 @@ async def resolve_slack_org(
     unanswered = {(s.namespace, s.name) for s in srcs.slack} - read
     if not tokens:
         return SlackResolution({}, unanswered=tuple(sorted(unanswered)))
-    drawers = {token: min(held, key=lambda s: s.source_id) for token, held in tokens.items()}
+    drawers = {
+        token: min(held, key=lambda s: (s.paused, s.source_id)) for token, held in tokens.items()
+    }
     answers = await asyncio.gather(
         *(_workspace(token, drawers[token], deadline) for token in tokens)
     )
@@ -666,6 +669,21 @@ async def matching_by_hash(
     return [u for u, _ in found]
 
 
+async def named_in_any_version(
+    org: str, ns: str, person: HashedPerson, *, limit: int, after: str = ""
+) -> list[str]:
+    """S6a: the addresses of `ns` any stored version of which names the person by email,
+    Slack id or upstream id, whatever its head holds now, by address after `after`."""
+    return await store.named_in_any_version(
+        org,
+        ns,
+        prefix=key_prefix(org),
+        hashes=person.emails | person.slack_ids | person.uids,
+        limit=limit,
+        after=after,
+    )
+
+
 RETAINED_ROWS = 64  # not a setting: rows below a head the saga's rewrite reads an address
 RETAINED_ROW_BYTES = 1_000_000  # not a setting: bytes of one such row it reads
 # not a setting: bytes one read of a page's copies carries, whatever its addresses hold
@@ -705,13 +723,26 @@ async def source_kinds(org: str, namespaces: Sequence[str]) -> list[str]:
     return sorted({s.kind for s in await sources_store.active_sources_in(org, list(namespaces))})
 
 
-async def version_heads(org: str, ns: str, uris: Sequence[str]) -> dict[str, int]:
-    """Each address's head revision, which the versions below it are purged under; an
-    address with no row is absent."""
+class VersionHead(NamedTuple):
+    """An address's head, a deleted one included: its revision and its document's id."""
+
+    revision: int
+    doc_id: str
+
+
+async def version_head_ids(org: str, ns: str, uris: Sequence[str]) -> dict[str, VersionHead]:
+    """Each address's head, a deleted one included, with the id of its document: a
+    document written at the address since has another; an address with no row is absent."""
     if not uris:
         return {}
     facts = await document_state.head_facts(org, ns, uris)
-    return {u: f.revision for u, f in facts.items()}
+    return {u: VersionHead(f.revision, f.doc_id) for u, f in facts.items()}
+
+
+async def version_heads(org: str, ns: str, uris: Sequence[str]) -> dict[str, int]:
+    """Each address's head revision, which the versions below it are purged under; an
+    address with no row is absent."""
+    return {u: h.revision for u, h in (await version_head_ids(org, ns, uris)).items()}
 
 
 async def head_titles(org: str, ns: str, uris: Sequence[str]) -> dict[str, str]:
@@ -941,11 +972,16 @@ async def purge_older_versions(
     """Every version below each address's head (`below`), clean later ones included, and
     a `knowledge.document.purged` row naming `cause`, `older_versions` and `pass_id` (the
     id of the erasure, run or held item that purged) for each address done: the head
-    stays."""
+    stays. An erasure's receipt counts the content keys the purge deletes."""
     if not below:
         return PurgeResult(done=[], left=[], statements=0)
     res = await document_purge.purge_documents(
-        org, ns, sorted(below), below_revision=dict(below), vectors="now"
+        org,
+        ns,
+        sorted(below),
+        below_revision=dict(below),
+        vectors="now",
+        sagas=[pass_id] if cause == "erasure" else [],
     )
     await removal_audit.audit_removed(
         [_removed_row(org, ns, u, cause, older_versions=True) for u in res.done],
@@ -1002,22 +1038,26 @@ def _removed_row(
 
 
 async def remove_deleted(
-    org: str, ns: str, uris: Sequence[str], *, erasure_id: str, held: HeldSet
+    org: str, ns: str, docs: Mapping[str, str], *, erasure_id: str, held: HeldSet
 ) -> document_removals.RemoveResult:
-    """A privacy removal record (cause `erasure`) for each deleted document of `uris`, so
-    `knowledge.restore` answers it purged and the whole purge may run."""
-    if not uris:
+    """A privacy removal record (cause `erasure`) for each deleted document of `docs`
+    (address -> the doc_id read at its head), so `knowledge.restore` answers it purged and
+    the whole purge may run. An address whose head is another document by now is left
+    alone and answered in `moved`: the removal record names the head it finds, and the
+    erasure's one record of the address would name what was written there since."""
+    if not docs:
         return document_removals.RemoveResult()
     return await document_removals.privacy_remove(
         org,
         ns,
-        list(uris),
+        sorted(docs),
         cause="erasure",
         source=None,
         pass_id=erasure_id,
         actor=SPEAKER_ERASURE_ACTOR,
         held=held,
         decided=document_removals.decided_for(None, "erasure"),
+        expected=docs,
     )
 
 
@@ -1055,6 +1095,7 @@ async def purge_deleted(
         removed_doc_ids=removed_ids,
         removed_at=removed_at,
         vectors="now",
+        sagas=[erasure_id],
     )
     if res.unremoved:
         again = [by_uri[u] for u in res.unremoved if u in by_uri]
@@ -1072,6 +1113,15 @@ async def purge_deleted(
     )
     left = sorted({*res.left, *res.unremoved, *(set(docs) - set(wanted))})
     return PurgeResult(done=done, left=left, statements=res.statements)
+
+
+async def unrecorded_removals(org: str, ns: str, docs: Mapping[str, str]) -> set[str]:
+    """The addresses of `docs` (address -> a deleted document's doc_id) that hold no
+    privacy record of that document: its removal was never written."""
+    if not docs:
+        return set()
+    records = await document_removals.removed_records_of(org, ns, sorted(docs))
+    return set(docs) - set(_erasure_records(records, docs))
 
 
 async def deleted_residue(org: str, ns: str, docs: Mapping[str, str]) -> dict[str, int]:

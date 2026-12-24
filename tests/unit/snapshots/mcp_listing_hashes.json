@@ -1,5 +1,6 @@
 {
-  "context standard": "3eb944578c0b4a5c0ef7c9dee6d0aebd44833fc4732a1840375c6e7e09936443",
-  "coding+context plugin on-demand": "988fa1eb5a8956ca7d9722b6c59558612a589271a27ff5f75477fe7663092e09",
-  "coding plugin on-demand": "1b097d4755de50e8a4636fbf9e51eb2e617b31bfe69c01efa4e01a0aa65f7d85"
+  "context standard": "20a45790f28d77aa17eaeb84f2738b6e0c669e518daa0e047efc4aba3478313b",
+  "coding+context plugin on-demand": "e93bec8f14668edc82ebf54ea8e4cbf8ebfdcee53bfc7015abd41c6f715fb5d3",
+  "coding+context plugin code mode on-demand": "0ea94e90ca7e3909747a0797c4e92b02aa77d6b085127bbcfc173d35c3ee929d",
+  "coding plugin on-demand": "00db077ba11001652e915c1c2239e269807ffb72b7ee326d1b4f3d44b7f30930"
 }

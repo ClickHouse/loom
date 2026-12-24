@@ -72,7 +72,7 @@ import {
   writesDebug,
 } from "./logging.js";
 import type { TokenProvider } from "./machine.js";
-import { checkApplied } from "./not-applied.js";
+import { AUDIENCE_HEADER, checkApplied } from "./not-applied.js";
 import { protectEventStream } from "./protected-stream.js";
 import {
   backoffDelayMs,
@@ -130,6 +130,16 @@ export interface TransportOptions {
   /** Act on behalf of another subject (X-Loom-On-Behalf-Of); needs the impersonation grant. */
   onBehalfOf?: string;
   /**
+   * Who will read every answer (`group:<id>`, `everyone`, `public` or `user:<person>`), sent as
+   * `X-Loom-Audience` with every op call and the assistant's chat: a content read serves only what
+   * both the caller and the audience may read and echoes it, which the not-applied check requires;
+   * any other op ignores it. The routes `get` and `postBytes` reach answer no content and refuse the
+   * header, so they are sent none, nor is any route `stream` or `request` reaches but the assistant's
+   * chat (`takesAudience`): MCP's tool calls take it as an argument, and the evidence pack refuses it.
+   * `LoomClient` and `Agent` default it to `LOOM_AUDIENCE`; blank sends none.
+   */
+  audience?: string;
+  /**
    * Extra headers on every request: an object of header names and values, read by its own
    * properties, or left out (`undefined` or `null`). An array of pairs, a `Headers` object,
    * a `Map`, another iterable or a value that is not an object is refused when the transport
@@ -165,6 +175,10 @@ export interface CallOptions {
    *  A label, never a filter. Not sent for `""`, `"-"`, or an id that is not a header value
    *  (a character outside printable ASCII). */
   runId?: string;
+  /** Who will read this call's answer, sent as `X-Loom-Audience` over the client's `audience`
+   *  (`agent.withAudience` sets it on each call of its block). A content read's answer must
+   *  echo it. Blank sends the client's. */
+  audience?: string;
   signal?: AbortSignal;
   /** Per-call retry override; `{ maxAttempts: 1 }` disables retries for this call. */
   retry?: RetryOverride;
@@ -175,6 +189,46 @@ export interface CallOptions {
 function runLabel(runId: string | undefined): string | undefined {
   const id = (runId ?? "").trim();
   return id && id !== "-" && HEADER_TEXT.test(id) ? id : undefined;
+}
+
+const AUDIENCE_KEY = AUDIENCE_HEADER.toLowerCase();
+
+/**
+ * The headers `request` keeps its own, lower-cased: those it sets (`Accept`, the request id,
+ * the body's `Content-Type`), those the transport builds from its options (the SDK's identity
+ * and `X-Loom-On-Behalf-Of`), the audience, which only the transport's option names, and the
+ * declaration of session protection, which only the constructor makes.
+ */
+const REQUEST_OWNED: ReadonlySet<string> = new Set([
+  "accept",
+  "x-request-id",
+  "content-type",
+  "user-agent",
+  "x-loom-sdk",
+  "x-loom-runtime",
+  "x-loom-on-behalf-of",
+  AUDIENCE_KEY,
+  "x-loom-session-protection",
+]);
+
+/** `headers` without an `X-Loom-Audience` header of any letter case, in place. */
+function dropAudience(headers: Record<string, string>): void {
+  for (const name of Object.keys(headers)) if (name.toLowerCase() === AUDIENCE_KEY) delete headers[name];
+}
+
+/** The assistant's chat route: OpenAI's chat request, answered by the Loom assistant. */
+export const ASSISTANT_ROUTE = "/v1/assistant/chat/completions";
+
+/**
+ * Whether `path`, its query aside, is a route outside the op endpoint that reads
+ * `X-Loom-Audience`, so `stream` and `request` send the transport's audience to it: the
+ * assistant's chat, which refuses one it cannot keep its answer to
+ * (`assistant_audience_unsupported`). Every other route they reach refuses the header
+ * (`audience_unsupported`): MCP, whose tool calls take an audience as an argument, and the
+ * evidence pack, which answers no content.
+ */
+function takesAudience(path: string): boolean {
+  return path.split("?", 1)[0] === ASSISTANT_ROUTE;
 }
 
 /** The option behind each header the SDK builds from one. */
@@ -210,17 +264,17 @@ function namesRuntimeHeader(headers: Record<string, string>): boolean {
 
 /**
  * What a refusal says of the first of `headers` the runtime refuses alone: the option to
- * fix for a header the SDK builds from one, else the `headers` option. Never a header
- * name a caller wrote, and never a value.
+ * fix for a header the SDK builds from one (`option`, else the one `HEADER_OPTION` names),
+ * else the `headers` option. Never a header name a caller wrote, and never a value.
  */
-function refusedHeader(headers: Record<string, string>): string {
+function refusedHeader(headers: Record<string, string>, option?: string): string {
   for (const entry of Object.entries(headers)) {
     try {
       new Headers([entry]);
     } catch {
-      const option = HEADER_OPTION.get(entry[0]);
-      return option
-        ? `the ${option} option holds a character a header cannot carry`
+      const named = option ?? HEADER_OPTION.get(entry[0]);
+      return named
+        ? `the ${named} option holds a character a header cannot carry`
         : "a header of the headers option holds a character it cannot carry";
     }
   }
@@ -231,16 +285,18 @@ function refusedHeader(headers: Record<string, string>): string {
  * Refuse a request whose headers the runtime's own `Headers` cannot carry, then one with
  * a header named as one the runtime keeps for itself, in any letter case, before `fetch`
  * is handed them. A call or a stream whose headers hold such a name is checked first,
- * before a token provider is asked for its token. The error names the option to fix, and
- * the type of the runtime's error or the fixed list of the kept names, and has no cause,
- * so it holds no header name a caller wrote and no value.
+ * before a token provider is asked for its token. The error names the option to fix
+ * (`option`, for headers the caller built from that option alone), and the type of the
+ * runtime's error or the fixed list of the kept names, and has no cause, so it holds no
+ * header name a caller wrote and no value.
  */
-function checkHeaders(op: string, headers: Record<string, string>): void {
+export function checkHeaders(op: string, headers: Record<string, string>, option?: string): void {
   try {
     new Headers(headers);
   } catch (e) {
     const kind = e instanceof Error ? e.name : "Error";
-    throw classed(new LoomError(`${op}: not sent: ${refusedHeader(headers)} (${kind})`, { op }), "input", false);
+    const said = refusedHeader(headers, option);
+    throw classed(new LoomError(`${op}: not sent: ${said} (${kind})`, { op }), "input", false);
   }
   if (namesRuntimeHeader(headers)) {
     const said = `a header of the headers option is one the runtime keeps for itself: ${RUNTIME_HEADERS_SAID}`;
@@ -397,6 +453,22 @@ export class Transport {
       if (name.toLowerCase() === "authorization") delete this.#headers[name];
     this.consumer = opts.consumer ?? "";
     if (opts.onBehalfOf) this.#headers["X-Loom-On-Behalf-Of"] = opts.onBehalfOf;
+    const audience = opts.audience?.trim();
+    if (audience) {
+      // Refused when built, so no request is built on it.
+      if (!HEADER_TEXT.test(audience))
+        throw classed(
+          new LoomError(
+            "Transport: audience (or LOOM_AUDIENCE) must be printable ASCII: " +
+              "it holds a line break or another character outside printable ASCII",
+          ),
+          "input",
+          false,
+        );
+      // One value: the server reads the audience header once.
+      dropAudience(this.#headers);
+      this.#headers[AUDIENCE_HEADER] = audience;
+    }
     if (opts.declareSessionProtection) {
       // The declaration promises what only a handle enforces.
       if (!opts.sessionProtection)
@@ -425,6 +497,15 @@ export class Transport {
   /** The last X-RateLimit-* reading for an op path, if the server sent one. */
   rateState(op: string): RateState | undefined {
     return this.rate.get(op);
+  }
+
+  /**
+   * Who every answer will reach: the `X-Loom-Audience` header each op call carries, from the
+   * `audience` option or `headers`; `""` for none.
+   */
+  get audience(): string {
+    const name = Object.keys(this.#headers).find((n) => n.toLowerCase() === AUDIENCE_KEY);
+    return name === undefined ? "" : (this.#headers[name] ?? "").trim();
   }
 
   /** The credential fetched per request (a bot's `MachineLogin`), undefined for a static key. */
@@ -471,7 +552,7 @@ export class Transport {
   async postWithMeta<T = unknown>(op: string, body: unknown, opts: CallOptions = {}): Promise<CallResult<T>> {
     const result = await this.send<T>("POST", op, body, opts);
     requireCoverage(op, body, result);
-    checkApplied(op, body, result, this.#headers);
+    checkApplied(op, body, result, this.#headersFor(opts));
     return result;
   }
 
@@ -499,8 +580,9 @@ export class Transport {
   /**
    * One streamed POST to `{baseUrl}{path}`, a route outside the op registry (the
    * assistant's chat): the response once the server answered 2xx, its body for the
-   * caller to read as it arrives. It is not resent after a 429 or a failure: a streamed
-   * answer runs once. A 401 with a token provider is sent once more with a fresh token,
+   * caller to read as it arrives. The transport's audience goes to the assistant's chat
+   * alone, as `request` sends it (`takesAudience`). It is not resent after a 429 or a
+   * failure: a streamed answer runs once. A 401 with a token provider is sent once more with a fresh token,
    * as an op is: the server refuses it before the answer starts. A 4xx/5xx throws its
    * typed error; a redirect is not followed and throws the transport's error for one; a
    * failed connection throws `BackendUnavailable` with code `NETWORK`; an abort through
@@ -517,8 +599,172 @@ export class Transport {
     } = {},
   ): Promise<Response> {
     const roots = responseRoots(this.sessionProtection, opts.capture, opts.observe);
-    const automatic = opts.capture !== undefined;
-    const payload = JSON.stringify(body);
+    const res = await this.open("POST", path, JSON.stringify(body), {
+      headers: opts.headers,
+      signal: opts.signal,
+      accept: "text/event-stream",
+      roots,
+      automatic: opts.capture !== undefined,
+      audience: takesAudience(path),
+    });
+    if (!roots.length) return res;
+    return protectEventStream(res, roots, this.timeoutMs, opts.signal);
+  }
+
+  /**
+   * One request to `{baseUrl}{path}`, a route outside the op registry (`/mcp`): `json` as
+   * the body, `query` as its parameters and `headers` beside the SDK's own. A header of
+   * `headers` never replaces or doubles one the transport sets, `Accept`, `Content-Type`,
+   * `X-Request-Id` and the SDK's identity among them, in any letter case, nor names an
+   * audience or declares session protection, which are the transport's; any other replaces
+   * the client's `headers` option of its name, in any letter case. An `Authorization`
+   * throws the `input` `LoomError` before anything is sent: the transport sends the
+   * credential. It accepts a JSON or an event-stream answer and returns the response once
+   * the server answered 2xx: a JSON answer read whole, a stream for the caller to read as it
+   * arrives. With a session-protection store bound, a JSON answer is observed before it is
+   * returned and a stream as it is read. Each attempt waits `timeoutMs`, or while that is unset the
+   * `clientTimeoutMs` of the op `timeoutOf` names, as a call of that op does, for its JSON
+   * answer or the start of its stream, and then throws `TimeoutError`. It is not resent, but
+   * for a 429, which the server answers before doing anything: that is sent again after the
+   * server's hint, within `ratelimitMaxWaitS`, as an op is. A 401 with a token provider is
+   * sent once more with a fresh token; a 4xx/5xx throws its typed error, as `stream` does.
+   * The transport's `X-Loom-Audience` goes to the assistant's chat alone (`takesAudience`):
+   * MCP takes an audience in a tool call's `audience` argument and refuses the header.
+   */
+  async request(
+    method: "POST" | "DELETE",
+    path: string,
+    opts: {
+      json?: unknown;
+      query?: Record<string, string>;
+      headers?: Record<string, string>;
+      signal?: AbortSignal;
+      timeoutOf?: string;
+    } = {},
+  ): Promise<Response> {
+    const roots = responseRoots(this.sessionProtection);
+    const payload = opts.json === undefined ? undefined : JSON.stringify(opts.json);
+    const query = opts.query ? new URLSearchParams(opts.query).toString() : "";
+    const given = headersOption(opts.headers, path);
+    // The credential is the transport's: a caller's is refused before anything is sent.
+    if (Object.keys(given).some((name) => name.toLowerCase() === "authorization"))
+      throw classed(
+        new LoomError(`${path}: not sent: headers cannot carry a credential: the transport sends it`, { op: path }),
+        "input",
+        false,
+      );
+    // A header name is case-insensitive and a server reads the first of two, so a caller's
+    // header that differs from one the transport sets only in case would replace it. Any
+    // other replaces the client's `headers` option of its name (`open`).
+    const headers = Object.fromEntries(
+      Object.entries(given).filter(([name]) => !REQUEST_OWNED.has(name.toLowerCase())),
+    );
+    const timeoutMs = this.timeoutFor(OP_BY_NAME[opts.timeoutOf as OpName]);
+    const deadline = this.now() + this.ratelimitMaxWaitMs;
+    for (;;) {
+      try {
+        return await this.requestOnce(method, path, payload, { headers, signal: opts.signal, query, roots }, timeoutMs);
+      } catch (e) {
+        const waitMs = e instanceof RateLimited ? Math.max(0, e.retryAfterS) * 1000 : -1;
+        if (waitMs < 0 || this.ratelimitMaxWaitMs <= 0 || this.now() + waitMs > deadline) throw e;
+        this.log.warn(`${path} 429 rate limited; waiting ${waitMs} ms`);
+        await this.sleep(Math.min(waitMs, this.ratelimitMaxWaitMs), opts.signal);
+        if (opts.signal?.aborted)
+          throw classed(new LoomError(`${path}: aborted by caller`, { op: path }), "input", false);
+      }
+    }
+  }
+
+  /**
+   * One attempt of `request`, cut at `timeoutMs` until its answer is in hand: a JSON
+   * answer read whole, or the start of a stream, which the caller's `signal` alone cuts
+   * after that. Past the timeout it throws `TimeoutError`.
+   */
+  private async requestOnce(
+    method: "POST" | "DELETE",
+    path: string,
+    payload: string | undefined,
+    opts: { headers: Record<string, string>; signal?: AbortSignal; query: string; roots: readonly SessionProtection[] },
+    timeoutMs: number,
+  ): Promise<Response> {
+    const { signal, roots } = opts;
+    const ctrl = new AbortController();
+    const onOuter = () => ctrl.abort();
+    if (signal?.aborted) ctrl.abort();
+    signal?.addEventListener("abort", onOuter, { once: true });
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    let streaming = false;
+    try {
+      const res = await this.open(method, path, payload, {
+        headers: opts.headers,
+        signal: ctrl.signal,
+        accept: "application/json, text/event-stream",
+        query: opts.query,
+        roots,
+        automatic: false,
+        audience: takesAudience(path),
+      });
+      const type = (res.headers.get("Content-Type") ?? "").toLowerCase();
+      if (type.includes("text/event-stream")) {
+        // A stream is observed as it is read, as `stream` observes one.
+        streaming = true;
+        return roots.length ? protectEventStream(res, roots, this.timeoutMs, signal) : res;
+      }
+      if (!type.includes("json")) return res;
+      // A bound store observes a JSON answer as it does an op's.
+      const text = roots.length
+        ? decodeAnswer(await boundProtection(res.arrayBuffer(), roots, this.timeoutMs, ctrl.signal))
+        : await readBody(res, ctrl.signal, false);
+      if (roots.length)
+        await boundProtection(observeJsonResponse(text, res.status, roots), roots, this.timeoutMs, ctrl.signal);
+      return new Response(text || null, { status: res.status, statusText: res.statusText, headers: res.headers });
+    } catch (e) {
+      if (!ctrl.signal.aborted || signal?.aborted) throw e;
+      const err = new TimeoutError(`${path}: no response within the request's ${timeoutMs} ms timeout`, {
+        op: path,
+        cause: e,
+      });
+      throw classed(err, "dependency", false);
+    } finally {
+      clearTimeout(timer);
+      if (!streaming) signal?.removeEventListener("abort", onOuter);
+    }
+  }
+
+  /**
+   * The headers a call carries beside the transport's own: the run its `runId` names.
+   * `postWithMeta` and the MCP session both use it, so a call is labelled alike over
+   * either transport.
+   */
+  callHeaders(opts: Pick<CallOptions, "runId"> = {}): Record<string, string> {
+    const run = runLabel(opts.runId);
+    return run ? { "X-Loom-Run-Id": run } : {};
+  }
+
+  /**
+   * One request to `{baseUrl}{path}` outside the op registry, answered 2xx: the open
+   * response, its body unread. A 401 with a token provider is sent once more with a fresh
+   * token: the server refuses it before anything runs. A 4xx/5xx throws its typed error; a
+   * redirect is not followed and throws the transport's error for one; a failed connection
+   * throws `BackendUnavailable` with code `NETWORK`; an abort through `signal`, at any
+   * point, throws "aborted by caller".
+   */
+  private async open(
+    method: "POST" | "DELETE",
+    path: string,
+    payload: string | undefined,
+    opts: {
+      headers?: Record<string, string>;
+      signal?: AbortSignal;
+      accept: string;
+      query?: string;
+      roots: readonly SessionProtection[];
+      automatic: boolean;
+      /** Whether the transport's `X-Loom-Audience` goes out. */
+      audience: boolean;
+    },
+  ): Promise<Response> {
+    const { roots, automatic } = opts;
     if (!path.startsWith("/") || path.startsWith("//"))
       throw classed(new LoomError(`not a path on ${this.baseUrl}: ${path}`), "input", false);
     // Refused before a token is asked for and before a request is built.
@@ -527,7 +773,11 @@ export class Transport {
     // runtime's `Headers` refuses beside it keeps its own refusal.
     const given = { ...this.#headers, ...extra };
     if (namesRuntimeHeader(given)) checkHeaders(path, given);
-    const url = `${this.baseUrl}${path}`;
+    // A header of `extra` replaces the client's of its name in any letter case: a server
+    // reads the first of two.
+    const replaced = new Set(Object.keys(extra).map((name) => name.toLowerCase()));
+    const kept = Object.entries(this.#headers).filter(([name]) => !replaced.has(name.toLowerCase()));
+    const url = `${this.baseUrl}${path}${opts.query ? `?${opts.query}` : ""}`;
     const requestId = randomId();
     const aborted = (cause?: unknown) =>
       classed(new LoomError(`${path}: aborted by caller`, { op: path, cause, requestId }), "input", false);
@@ -536,11 +786,13 @@ export class Transport {
     let refusal: LoomError | undefined;
     for (;;) {
       const headers: Record<string, string> = {
-        ...this.#headers,
+        ...Object.fromEntries(kept),
         ...extra,
-        Accept: "text/event-stream",
+        Accept: opts.accept,
         "X-Request-Id": requestId,
       };
+      if (payload === undefined) delete headers["Content-Type"];
+      if (!opts.audience) dropAudience(headers);
       let bearer = "";
       if (this.#apiKey) headers.Authorization = `Bearer ${this.#apiKey}`;
       else if (provider) {
@@ -553,7 +805,7 @@ export class Transport {
           refusal,
         );
         bearer = token.bearer;
-        if (token.sent) await signedAuthorization(provider, token.sent, "POST", url, headers);
+        if (token.sent) await signedAuthorization(provider, token.sent, method, url, headers);
       }
       if (automatic) await boundProtection(requireAutomaticAllowed(roots, true), roots, this.timeoutMs, opts.signal);
       requireAutomaticLocallyAllowed(roots, automatic);
@@ -561,7 +813,7 @@ export class Transport {
       let res: Response;
       try {
         res = await this.fetchImpl(url, {
-          method: "POST",
+          method,
           headers,
           body: payload,
           redirect: "manual",
@@ -578,10 +830,7 @@ export class Transport {
         throw classed(err, "dependency", false);
       }
       const moved = redirected(res);
-      if (res.ok && !moved) {
-        if (!roots.length) return res;
-        return protectEventStream(res, roots, this.timeoutMs, opts.signal);
-      }
+      if (res.ok && !moved) return res;
       let text = "";
       // With a store bound the body is read through a reader this call holds, so the read is
       // cancelled once its wait is given up: a body that `arrayBuffer()` reads is locked.
@@ -616,6 +865,26 @@ export class Transport {
     }
   }
 
+  /** The client's headers, with the call's own audience in place of the client's. */
+  #headersFor(opts: CallOptions): Record<string, string> {
+    const headers: Record<string, string> = { ...this.#headers };
+    const audience = opts.audience?.trim();
+    if (!audience) return headers;
+    if (!HEADER_TEXT.test(audience))
+      throw classed(
+        new LoomError(
+          "audience must be printable ASCII: it holds a line break or another character outside printable ASCII",
+        ),
+        "input",
+        false,
+      );
+    // One value: the server reads the audience header once.
+    for (const name of Object.keys(headers))
+      if (name.toLowerCase() === AUDIENCE_HEADER.toLowerCase()) delete headers[name];
+    headers[AUDIENCE_HEADER] = audience;
+    return headers;
+  }
+
   private async send<T>(
     method: "GET" | "POST",
     op: string,
@@ -623,7 +892,7 @@ export class Transport {
     opts: CallOptions,
     query = "",
   ): Promise<CallResult<T>> {
-    const headers: Record<string, string> = { ...this.#headers };
+    const headers = this.#headersFor(opts);
     if (this.#apiKey) headers.Authorization = `Bearer ${this.#apiKey}`;
     const given = opts.requestId;
     const requestId = given && REQUEST_ID.test(given) ? given : randomId();
@@ -632,8 +901,7 @@ export class Transport {
       this.log.warn(`${op} requestId is not 1-64 letters, digits, '.', '_' or '-'; a generated id is sent`);
     }
     headers["X-Request-Id"] = requestId;
-    const run = runLabel(opts.runId);
-    if (run) headers["X-Loom-Run-Id"] = run;
+    Object.assign(headers, this.callHeaders(opts));
     const isGet = method === "GET";
     if (isGet) delete headers["Content-Type"];
     const spec = isGet ? undefined : OP_BY_NAME[op as OpName];
@@ -645,6 +913,8 @@ export class Transport {
     // Bytes go as they are; any other body is the op's JSON.
     const raw = body instanceof Uint8Array;
     if (raw) headers["Content-Type"] = "application/octet-stream";
+    // A route outside the op registry (`get`, `postBytes`) answers no content and refuses it.
+    if (isGet || raw) delete headers[AUDIENCE_HEADER];
     const payload = isGet ? undefined : raw ? body : JSON.stringify(this.withConsumer(body));
     const url = `${this.baseUrl}/v1/${op}${query ? `?${query}` : ""}`;
     const policy = resolveRetryPolicy(this.retry, opts.retry, `call ${op}`);
@@ -660,7 +930,7 @@ export class Transport {
       automatic: opts.capture !== undefined,
       idempotent: isGet || spec?.idempotent === true,
       resendable: spec?.idempotent === true && !spec.readOnly,
-      timeoutMs: opts.timeoutMs ?? (this.timeoutUnset ? spec?.clientTimeoutMs : undefined) ?? this.timeoutMs,
+      timeoutMs: opts.timeoutMs ?? this.timeoutFor(spec),
       startedAt: this.now(),
       sent: 0,
       bearer: "",
@@ -711,6 +981,11 @@ export class Transport {
     if (!st || st.remaining > 0 || st.limit <= 0) return;
     const untilReset = st.resetAtMs - this.now();
     if (untilReset > 0) await this.pause(Math.min(untilReset, this.ratelimitMaxWaitMs || untilReset), ctx);
+  }
+
+  /** An attempt's timeout for the op of `spec`: its `clientTimeoutMs` while the client set no `timeoutMs`, else the client's. */
+  private timeoutFor(spec: { readonly clientTimeoutMs?: number } | undefined): number {
+    return (this.timeoutUnset ? spec?.clientTimeoutMs : undefined) ?? this.timeoutMs;
   }
 
   /** Sleep, cut short by the caller's signal, which then rejects the call. */

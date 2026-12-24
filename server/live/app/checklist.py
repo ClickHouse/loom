@@ -47,9 +47,10 @@ from server.core import remote_ch
 from server.core.background import bounded_gather
 from server.core.ch_errors import UNKNOWN_DATABASE_CODE, UNKNOWN_TABLE_CODE, error_code
 from server.core.datetimes import utc_now
-from server.core.errors import ValidationError
+from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.secrets_at_rest import unseal
 from server.live.app import registrations
+from server.live.app.registrations import Pinned
 from server.live.domain import checks, digests
 from server.live.domain.checks import CheckResult
 from server.live.domain.model import Limits, Operation, SourceRow, Spec
@@ -59,7 +60,6 @@ from server.live.store import remote_clickhouse
 from server.live.store.remote_clickhouse import (
     COLUMNS_READ_MAX,
     COLUMNS_SQL,
-    CREDENTIAL_PURPOSE,
     ENABLED_ROLES_SQL,
     GRANTS_SQL,
     MODE_SQL,
@@ -70,10 +70,41 @@ from server.live.store.remote_clickhouse import (
     SETTINGS_SQL,
     TABLES_SQL,
 )
+from server.live.store.sources import CREDENTIAL_PURPOSE
 from server.settings import settings
 from server.tracker.app.onboarding import review_grants
 
 log = logging.getLogger(__name__)
+
+# not a setting: how long a check refused at the login's connection limit asks a client to
+# wait, as long as a few calls take
+CONNECTIONS_IN_USE_RETRY_S: Final = 10
+# A limit of 0 refuses every new login, the check's too, but leaves open the sessions that
+# logged in before it: a check that borrows one fails item 12 on it, and every refusal at
+# the limit, which reads no limit, says so.
+ZERO_LIMIT: Final = (
+    "A connection limit of 0 refuses every new login: set it to a value from 1 to "
+    f"{checks.PG_CONNECTION_LIMIT_MAX}."
+)
+
+
+class ConnectionsInUse(BackendUnavailableError):
+    """The target refused a check's login because every connection the login may hold is
+    in use, and the check either found none of them idle in this process to run on, or
+    passed on one, which proves no new login: no verdict on the registration. Nothing was
+    stored; resend once a connection is free. A limit of 0 is always in use
+    (`ZERO_LIMIT`)."""
+
+    def __init__(
+        self,
+        message: str = (
+            "The login's connection limit is in use, so the check could not log in; nothing was "
+            f"stored. Try again shortly. {ZERO_LIMIT}"
+        ),
+    ) -> None:
+        super().__init__(
+            message, reason="connections_in_use", retry_after_s=CONNECTIONS_IN_USE_RETRY_S
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,10 +138,18 @@ class Candidate:
         }
 
 
+def upstream(c: Candidate | SourceRow) -> tuple[Any, ...]:
+    """Which upstream a source connects to, and as whom: what verifies an `obo` source's
+    grants, so a re-add that changes it gets a new key. TLS is not part of it: the same
+    upstream verifies the grants either way."""
+    return (c.host, c.port, c.login, tuple(sorted(c.replica_hosts)))
+
+
 def target(c: Candidate | SourceRow) -> tuple[Any, ...]:
     """Where, and as whom, a stored secret goes: a credential-less re-add may not change
-    it."""
-    return (c.engine, c.host, c.port, c.secure, c.login, tuple(sorted(c.replica_hosts)))
+    it. The credential mode is part of it: an `obo` source's stored key is never another
+    mode's secret."""
+    return (c.engine, c.credential_mode, c.secure, *upstream(c))
 
 
 def candidate_of(row: SourceRow) -> Candidate:
@@ -142,23 +181,24 @@ def _login_refusal(e: BaseException) -> str:
     return checks.LOGIN_FAILED
 
 
-async def _vetted(org: str, hosts: Sequence[str]) -> tuple[str, list[str]]:
-    """Item 1 on `hosts`: (the first refusal in host order, "" when none; each host's
-    vetted address). The hosts are vetted at once, so a slow resolver costs the slowest
-    lookup."""
+async def _vetted(org: str, hosts: Sequence[str]) -> tuple[str, list[tuple[str, ...]]]:
+    """Item 1 on `hosts`: (the first refusal in host order, "" when none; every address
+    each host resolved to, the one to pin first). The hosts are vetted at once, so a slow
+    resolver costs the slowest lookup."""
     vetted = await asyncio.gather(*(registrations.vet(org, h) for h in hosts))
-    return next((r for r, _ in vetted if r), ""), [address for _, address in vetted]
+    return next((r for r, _ in vetted if r), ""), [found for _, found in vetted]
 
 
-async def _reach(c: Candidate) -> tuple[list[CheckResult], str]:
-    """Items 1 and 2: (results, the vetted address the login goes to, "" when one failed)."""
-    refusal, addresses = await _vetted(c.org, (c.host, *c.replica_hosts))
+async def reach(c: Candidate) -> tuple[list[CheckResult], Pinned | None]:
+    """Items 1 and 2: (results, the host the login goes to, pinned to its first vetted
+    address; None when one failed)."""
+    refusal, found = await _vetted(c.org, (c.host, *c.replica_hosts))
     if refusal:
-        return [checks.result("host", False, detail=refusal)], ""
+        return [checks.result("host", False, detail=refusal)], None
     results = [checks.result("host", True)]
-    if not (c.secure or all(ipaddress.ip_address(a).is_loopback for a in addresses)):
-        return [*results, checks.result("tls", False)], ""
-    return [*results, checks.result("tls", True)], addresses[0]
+    if not (c.secure or all(ipaddress.ip_address(f[0]).is_loopback for f in found)):
+        return [*results, checks.result("tls", False)], None
+    return [*results, checks.result("tls", True)], Pinned(c.host, found[0][0], "", found[0])
 
 
 async def run_full(
@@ -169,13 +209,15 @@ async def run_full(
     connection: a target lost after the login fails the items it no longer answers, each
     in its fixed words. `principal`: the principal set the run is for, whose tag the
     target counts its statements under."""
-    results, address = await _reach(c)
-    if not address:
+    results, pinned = await reach(c)
+    if pinned is None:
         return results, "", "[]"
     async with AsyncExitStack() as stack:
         try:
             client = await stack.enter_async_context(
-                remote_clickhouse.connection(c.connection(), password=password, address=address)
+                remote_clickhouse.connection(
+                    c.connection(), password=password, address=pinned.address
+                )
             )
             answer = await remote_clickhouse.query(client, "SELECT version() AS v")
         except (DatabaseError, TimeoutError) as e:

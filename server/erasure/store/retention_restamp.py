@@ -238,25 +238,3 @@ async def patch_limit(table: str, *, ch: _CHClient | None = None) -> int:
     """`max_uncompressed_bytes_in_patches` of `table`: its own setting, else the
     server's."""
     return await table_setting(ch or _default_client(), table, "max_uncompressed_bytes_in_patches")
-
-
-async def patched_partitions(
-    table: str, *, older_than_s: int | None = None, ch: _CHClient | None = None
-) -> list[str]:
-    """The partitions of `table` with an active patch part, or with one older than
-    `older_than_s`."""
-    ch = ch or _default_client()
-    db, name = split_table(table)
-    age = ""
-    params: dict[str, Any] = {"db": db, "t": name}
-    if older_than_s is not None:
-        age = " HAVING min(modification_time) < now() - toIntervalSecond({age:UInt32})"
-        params["age"] = older_than_s
-    rows = await ch.query_all(
-        # A patch part's partition id is `patch-<hash>-<partition id>`.
-        "SELECT replaceRegexpOne(partition_id, '^patch-[0-9a-f]+-', '') AS p FROM system.parts"
-        " WHERE database = {db:String} AND table = {t:String} AND active"
-        f" AND startsWith(name, 'patch-') GROUP BY p{age} ORDER BY p",
-        params=params,
-    )
-    return [str(r["p"]) for r in rows]

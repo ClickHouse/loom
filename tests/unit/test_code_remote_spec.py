@@ -1489,7 +1489,7 @@ def test_an_entry_is_named_through_the_one_function_of_its_remote_and_its_name()
     reference a request, a document, a command, a checkout or a benchmark seed names is
     reduced by `identity_parts` and hashed by `reference_tag`. The count is every call
     site: a new one is a new reader of an entry's id, and is added here."""
-    assert _entry_loads(SERVER.parent) == (15, [])
+    assert _entry_loads(SERVER.parent) == (16, [])
 
 
 # A module of a source tree and the lines of it the walk names; none for a module that
@@ -1630,15 +1630,16 @@ def test_the_walk_names_each_other_way_to_reach_the_registry_reduction(tmp_path:
 
 # The two client packages: the commands of the Python SDK and of the server package.
 CLIENTS = ("sdk/python/loom", "server/cli")
-# Each function of CLIENTS that asks git for the URL of a remote, with the function of
-# the one reduction its value goes through there, before a part of it is compared, sent
-# or printed: sdk/python/loom/_checkout.py holds the SDK's, and
-# server/code/domain/index/remote.py the server package's.
+# Each function of CLIENTS that asks git for the URL of a remote, with the function its
+# value goes through there, before a part of it is compared, sent or printed: the
+# reading of a checkout's remote, which names no repository for one whose text before
+# its host holds a `/` or a square bracket. sdk/python/loom/_checkout.py holds the
+# SDK's, and server/code/domain/index/remote.py the server package's.
 REMOTE_READERS = {
-    ("sdk/python/loom/_checkout.py", "origin_repo"): "without_user_info",
-    ("sdk/python/loom/_checkout.py", "push_remote"): "canonical_remote",
-    ("server/cli/native_memory.py", "checkout_remote"): "without_user_info",
-    ("server/cli/doctor_client.py", "_checkout_slug"): "identity_parts",
+    ("sdk/python/loom/_checkout.py", "origin_repo"): "checkout_reference",
+    ("sdk/python/loom/_checkout.py", "push_remote"): "checkout_reference",
+    ("server/cli/native_memory.py", "checkout_remote"): "checkout_reference",
+    ("server/cli/doctor_client.py", "_checkout_slug"): "checkout_reference",
 }
 # The functions of CLIENTS that cut a `.git` suffix, which a pattern that takes an owner
 # or a name out of a remote does: the SDK's reduction, and the comparison of the source

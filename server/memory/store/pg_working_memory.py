@@ -15,7 +15,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from server.core import pg
+from server.core import label_scope, pg
 from server.core.datetimes import as_aware_utc, to_naive_utc_second
 from server.core.errors import ValidationError
 from server.identity.domain.read_scope import ReadFilters, pg_scope_and
@@ -25,10 +25,17 @@ from server.memory.store.rows import next_version, version_over
 IDENTITY = ("org", "namespace", "agent", "user_id", "session_id", "run_id")
 KEY = (*IDENTITY, "block_key")
 COLUMNS = (*KEY, "content", "char_limit", "created_at", "updated_at", "version")
+# The columns the first boot copies from ClickHouse: a block's label too, which a write
+# here keeps (`write` sets none of them).
+COPIED = (*COLUMNS, *label_scope.HEAD_COLUMNS)
 
 # The version of the placeholder a write inserts for a missing block, which no committed row
 # holds: a copied block is stored at version 1 at least.
 _PLACEHOLDER_VERSION = 0
+
+# What a read takes for `label_scope.admits`: a block's namespace and its label columns.
+_LABEL_COLUMNS = ("namespace", "label_set_id", "reach_removed")
+_LABEL = ", ".join(_LABEL_COLUMNS)
 
 _KEY_WHERE = " AND ".join(f"{c} = ${i}" for i, c in enumerate(KEY, start=1))
 # A missing block inserted as a placeholder, or the stored one locked, in one statement:
@@ -96,9 +103,17 @@ async def write(
     return row
 
 
+async def _admitted(org: str, namespace: str, rows: Sequence[Any]) -> list[dict[str, Any]]:
+    """The blocks of `rows`, read in `namespace`, that the request's label scope admits. A
+    block it leaves out reads as missing, and takes a place of the read's limit."""
+    scope = await label_scope.scope(org, [namespace])
+    return [_block(r) for r in map(dict, rows) if label_scope.admits(r, scope)]
+
+
 def _block(row: Mapping[str, Any]) -> dict[str, Any]:
-    """A read row as the ClickHouse read returns it: times as naive UTC to the second."""
-    out = dict(row)
+    """A read row as the ClickHouse read returns it: times as naive UTC to the second, and
+    no label column."""
+    out = {c: v for c, v in dict(row).items() if c not in _LABEL_COLUMNS}
     for c in ("created_at", "updated_at"):
         if out.get(c) is not None:
             out[c] = to_naive_utc_second(out[c])
@@ -106,21 +121,26 @@ def _block(row: Mapping[str, Any]) -> dict[str, Any]:
 
 
 async def get(identity: Mapping[str, Any], block_key: str) -> dict[str, Any] | None:
-    """The block's row; None for a missing block or a key no row can hold."""
+    """The block's row; None for a missing block, a key no row can hold, or a block the
+    request's label scope leaves out."""
     if unstorable_key(identity, block_key):
         return None
     row = await pg.fetchrow(
-        "SELECT block_key, content, char_limit, version, created_at, updated_at "
+        f"SELECT block_key, content, char_limit, version, created_at, updated_at, {_LABEL} "
         f"FROM loom.working_memory WHERE {_KEY_WHERE}",
         *_key(identity, block_key),
     )
-    return None if row is None else _block(row)
+    if row is None:
+        return None
+    scope = await label_scope.scope(str(identity["org"]), [str(identity["namespace"])])
+    return _block(row) if label_scope.admits(dict(row), scope) else None
 
 
 async def blocks(
     identity: Mapping[str, Any], block_keys: Sequence[str], limit: int
 ) -> list[dict[str, Any]]:
-    """The identity's blocks in `block_key` order, only `block_keys` when given."""
+    """The identity's blocks in `block_key` order, only `block_keys` when given, those the
+    request's label scope admits."""
     if unstorable_key(identity, ""):
         return []
     args: list[Any] = [str(identity[c]) for c in IDENTITY]
@@ -130,27 +150,28 @@ async def blocks(
         where += f" AND block_key = ANY(${len(args)}::text[])"
     args.append(limit)
     rows = await pg.fetch(
-        "SELECT block_key, content, char_limit, version, updated_at FROM loom.working_memory "
-        f"WHERE {where} ORDER BY block_key LIMIT ${len(args)}",
+        f"SELECT block_key, content, char_limit, version, updated_at, {_LABEL} "
+        f"FROM loom.working_memory WHERE {where} ORDER BY block_key LIMIT ${len(args)}",
         *args,
     )
-    return [_block(r) for r in rows]
+    return await _admitted(str(identity["org"]), str(identity["namespace"]), rows)
 
 
 async def _newest(
-    where: str, args: list[Any], scope: ReadFilters, limit: int
+    where: str, args: list[Any], scope: ReadFilters, limit: int, *, org: str, namespace: str
 ) -> list[dict[str, Any]]:
-    """Blocks matching `where`, newest first, inside the read scope `scope`."""
+    """Blocks matching `where`, newest first, inside the read scope `scope`, those the
+    request's label scope of `namespace` admits."""
     where += pg_scope_and(scope, args)
     if pg.unstorable(args):
         return []  # no row holds what Postgres cannot store
     args.append(limit)
     rows = await pg.fetch(
-        "SELECT block_key, content, version, updated_at FROM loom.working_memory "
+        f"SELECT block_key, content, version, updated_at, {_LABEL} FROM loom.working_memory "
         f"WHERE {where} ORDER BY updated_at DESC, block_key LIMIT ${len(args)}",
         *args,
     )
-    return [_block(r) for r in rows]
+    return await _admitted(org, namespace, rows)
 
 
 async def run_blocks(
@@ -158,7 +179,9 @@ async def run_blocks(
 ) -> list[dict[str, Any]]:
     """The run's blocks (`working_memory_by_run`), newest first."""
     where = "org = $1 AND namespace = $2 AND run_id = $3 AND run_id <> '-'"
-    return await _newest(where, [org, namespace, run_id], scope, limit)
+    return await _newest(
+        where, [org, namespace, run_id], scope, limit, org=org, namespace=namespace
+    )
 
 
 async def session_blocks(
@@ -181,24 +204,43 @@ async def session_blocks(
     if agent:
         args.append(agent)
         where += f" AND agent = ${len(args)}"
-    return await _newest(where, args, scope, limit)
+    return await _newest(where, args, scope, limit, org=org, namespace=namespace)
+
+
+# The copy's insert. Each block's label lists ride as one jsonb array per block: an array of
+# arrays must be rectangular.
+_COPY = (
+    f"INSERT INTO loom.working_memory ({', '.join(COPIED)}) "
+    "SELECT org, namespace, agent, user_id, session_id, run_id, block_key, content, "
+    "char_limit, created_at, updated_at, version, "
+    "ARRAY(SELECT jsonb_array_elements_text(inputs)), label_set_id, "
+    "ARRAY(SELECT jsonb_array_elements_text(removed)), derived_from_run "
+    "FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], "
+    "$7::text[], $8::text[], $9::int[], $10::timestamptz[], $11::timestamptz[], "
+    "$12::bigint[], $13::jsonb[], $14::bigint[], $15::jsonb[], $16::text[]) "
+    "AS c(org, namespace, agent, user_id, session_id, run_id, block_key, content, "
+    "char_limit, created_at, updated_at, version, inputs, label_set_id, removed, "
+    "derived_from_run) ON CONFLICT DO NOTHING"
+)
 
 
 async def copy(conn: Any, rows: Sequence[Mapping[str, Any]]) -> int:
-    """Insert copied rows, each kept as it is if its block is already stored; the rows
-    inserted. Every key and text is storable, and the times naive UTC."""
+    """Insert copied rows with their labels, each kept as it is if its block is already
+    stored; the rows inserted. Every key and text is storable, and the times naive UTC."""
     if not rows:
         return 0
     columns = [[r[c] for r in rows] for c in KEY + ("content",)]
+    labels = [label_scope.carried(r) for r in rows]
     status = await conn.execute(
-        f"INSERT INTO loom.working_memory ({', '.join(COLUMNS)}) "
-        "SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], "
-        "$6::text[], $7::text[], $8::text[], $9::int[], $10::timestamptz[], "
-        "$11::timestamptz[], $12::bigint[]) ON CONFLICT DO NOTHING",
+        _COPY,
         *columns,
         [int(r["char_limit"]) for r in rows],
         [as_aware_utc(r["created_at"]) for r in rows],
         [as_aware_utc(r["updated_at"]) for r in rows],
         [int(r["version"]) for r in rows],
+        [label["input_namespaces"] for label in labels],
+        [label_scope.as_bigint(label["label_set_id"]) for label in labels],
+        [label["reach_removed"] for label in labels],
+        [label["derived_from_run"] for label in labels],
     )
     return int(status.split()[-1])

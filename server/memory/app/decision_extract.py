@@ -109,6 +109,7 @@ from server.core.pg_lease import PublicationPending
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.app import discussion_reads
 from server.knowledge.domain.discussion import TurnMap
+from server.knowledge.domain.slack import MiningHold
 from server.llm import customer
 from server.memory.api.models_decision import DecisionRecordInput
 from server.memory.app import decision_lineage
@@ -162,6 +163,13 @@ EXTRACTED_CONFIDENCE = 0.5
 # The edge states of a row the run reads as its own on this document: a deleted edge names
 # no address and a refused one a decision a person marked wrong.
 _OWN_EDGE_STATES = ("live", "kept", "retired")
+# What lets a Slack copy `extract_document` refused be mined, by why its channel's notice
+# holds it (`slack_sources.copy_mining_hold`).
+_NOTICE_HELD: Final[dict[MiningHold, str]] = {
+    "notice": "post the source's notice that names decision mining in the channel and "
+    "confirm it first",
+    "no_entry": "its source records no notice confirmed for the channel",
+}
 
 
 # What a candidate did to the namespace.
@@ -371,11 +379,17 @@ def no_model_error() -> str:
     decisions pass grounding by construction and would be recorded as the
     document's. That is so when a keyed provider has no key (the client falls back to the
     fake) or when nothing chose a provider (it resolves to `fake`). A provider set to
-    `fake` explicitly, with LOOM_LLM_PROVIDER, runs."""
+    `fake` explicitly, with LOOM_LLM_PROVIDER, runs. Under LOOM_LLM_PROVIDER=none there
+    is no model to read with."""
     from server.llm.client import provider_key_missing
     from server.settings import settings
 
     provider = settings.llm_provider
+    if settings.llm_disabled():
+        return (
+            "LOOM_LLM_PROVIDER=none: no server-side LLM job runs, so decisions are not "
+            "read from documents or pull requests"
+        )
     if provider_key_missing(provider):
         return (
             f"LOOM_LLM_PROVIDER={provider} has no API key set, so the run would read the "
@@ -590,6 +604,7 @@ async def extract_document(
     read_deadline: float | None = None,
     may_write: Callable[[], bool] | None = None,
     writes: TaskSet | None = None,
+    notice_checked: bool = False,
 ) -> ExtractReport:
     """Mine `source_uri`, a document in `namespace`, into decision records; `repo` names
     the repository its code names resolve in and `into` where the rows go (`_target`).
@@ -601,9 +616,12 @@ async def extract_document(
     in `writes` (a fresh set when none is given) for `finish_writes`. A copy of a rolling
     source (`document_reads.rolling_window`) is refused before any chunk read or model
     call, a dry run too: a decision would outlive the copy's window, and the model's
-    answer cache would keep text derived from it."""
+    answer cache would keep text derived from it. So is a Slack copy whose channel's
+    members were not told that a model reads it (`slack_sources.copy_mining_hold`), unless
+    `notice_checked`: the sync worker's leg left such copies out already."""
     from server.knowledge.api.models_knowledge import KnowledgeGetInput
     from server.knowledge.app.document_reads import document_chunks, ordinary_get, rolling_window
+    from server.knowledge.app.slack_sources import copy_mining_hold
 
     report = ExtractReport(source_uri, dry_run)
     if error := no_model_error():
@@ -628,6 +646,14 @@ async def extract_document(
                 f"{str(meta.get('source_name') or '')!r}: its terms (source_terms: rolling) "
                 f"bound each derived copy to a {window.days}-day window, so it is not mined "
                 "for decisions"
+            )
+            return report
+        if not notice_checked and (
+            hold := await copy_mining_hold(org, namespace, source_uri, meta)
+        ):
+            report.error = (
+                f"{source_uri!r} is a copy of a Slack channel whose members were not told that "
+                f"a model reads it, so it is not mined for decisions: {_NOTICE_HELD[hold]}"
             )
             return report
         chunks = await document_chunks(org, namespace, source_uri)
@@ -1436,7 +1462,9 @@ async def _deleted_by_person(
             if (v := last.get(k)) is not None
             and deleted_by_principal(lineage.cited[k], v.memory_id, v.tombstoned, v.trace)
         ]
-        history = await records.decision_record_history(org, t.rows_namespace, gone) if gone else {}
+        history = (
+            await records.held_decision_record_history(org, t.rows_namespace, gone) if gone else {}
+        )
     out: list[_Deleted] = []
     for key in gone:
         if (h := history.get(key)) is not None:
@@ -2131,6 +2159,7 @@ async def _reconcile(
     rec = RecordReport(
         key, "written", record_body(inp), signals, unresolved, quotes=tuple(cand.quotes())
     )
+    names = cand.named_entities()
     writer = await live_writer_record(org, namespace, key)
     if writer is None:
         peer = await _frozen_restatement(org, namespace, key, inp)
@@ -2207,22 +2236,39 @@ async def _reconcile(
                 await _reconcile_tags(rec, row, dry_run, t.row_tag)
             return rec
         rec.action = "revised"
+        names = names or _kept_names(row, record, inp, cand, state.edges[key])
     if not dry_run:
-        await _record_decision(inp, key)
+        await _record_decision(inp, key, names)
     return rec
 
 
-async def _record_decision(inp: DecisionRecordInput, key: str) -> None:
-    """decision.record of `inp` under `key`, then its audit row. A decision whose
-    publication is pending under Postgres is committed with its record, edges and
-    supersedes, so it is audited as written."""
+def _kept_names(
+    row: MemoryRow,
+    record: dict[str, Any],
+    inp: DecisionRecordInput,
+    cand: dx.Candidate,
+    edge: LineageEdge,
+) -> list[str]:
+    """The row's names that a re-record whose read named none keeps (`svc.kept_names`):
+    each one except those the stored edge's quotes or the stored record wrote and the new
+    quotes and record no longer write. memory.set keeps a head's entities over the same
+    text, so a name is dropped here or not at all; with none left it keeps them all."""
+    before = [*(q.text for q in edge.quotes), *svc.label_fields(record)]
+    after = [*cand.naming_quotes(), *svc.label_fields(record_body(inp))]
+    return svc.kept_names(row.entities, before, after)
+
+
+async def _record_decision(inp: DecisionRecordInput, key: str, entities: list[str]) -> None:
+    """decision.record of `inp` under `key` with the `entities` its quotes name, then its
+    audit row. A decision whose publication is pending under Postgres is committed with its
+    record, edges and supersedes, so it is audited as written."""
     from server.memory.app.decision import handle_decision_record
 
     # decision.record takes no precondition: a decision.outcome that lands between the run's
     # read and this write is replaced by the new record, outcome and all. The extractor's
     # decision answers no question, whichever transport runs the pass.
     try:
-        await handle_decision_record(inp, provenance=DecisionProvenance())
+        await handle_decision_record(inp, provenance=DecisionProvenance(), entities=entities)
     except PublicationPending:
         log.warning("decisions extract: %s is written; its publication is pending", key)
     await _audit("decision.record", inp)
@@ -2760,7 +2806,8 @@ async def _put_back(report: ExtractReport, row: MemoryRow, edge: LineageEdge) ->
     version keeps the edge dropped: none (a namespace erasure or a purge took the key's
     versions and the edge's quotes), a cascade tombstone, a standing row (rewritten, which
     the next run's backfill gives an edge), or a `memory.delete_version` tombstone, which
-    may be another run's retire of the row and would then read as a person's delete. A
+    may be another run's retire of the row and would then read as a person's delete (a
+    delete's marker only: no run withdraws, so a withdrawal's tombstone is a principal's). A
     principal's own `memory.delete_version` that wins the race, a delete ClickHouse does
     not hold yet (the Postgres authority's publisher lag) and a put-back that fails
     (reported as refused) leave the edge dropped too: nothing writes it again, so that

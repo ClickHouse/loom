@@ -2,9 +2,10 @@
 (`sync_health.source_health`). Pure: no I/O.
 
 A source assigned to a worker is judged by its worker's turns, and its administrator's
-pause is the assignment's; every other source by Loom's own turns. An upstream budget
-pause counts only where the caller read it (`budget_paused_until`): a search never reads
-the budget store, and the card shows the pause as the source's `rate`.
+pause is the assignment's; every other source by Loom's own turns, and a native source's
+pause is its row's (`KnowledgeSource.paused`). An upstream budget pause counts only where
+the caller read it (`budget_paused_until`): a search never reads the budget store, and the
+card shows the pause as the source's `rate`.
 """
 
 from __future__ import annotations
@@ -41,8 +42,11 @@ def source_state(
 
 
 def _paused(src: KnowledgeSource) -> bool:
-    """Whether `src` is an assignment its administrator paused; a row whose assignment
-    does not decode is not paused, and its state decides."""
+    """Whether an administrator paused `src`: a native source by its row, an assignment by
+    its config; a row whose assignment does not decode is not paused, and its state
+    decides."""
+    if src.paused:
+        return True
     if not is_assigned(src) or src.worker_history is None:
         return False
     try:

@@ -441,10 +441,10 @@ async def test_a_sync_run_is_reported_on_the_sources_list_row(feed_record, monke
 
 
 async def test_a_root_replacement_waits_for_one_sync_of_each_feed_repository(
-    feed_record, monkeypatch, patched_fleet_at
+    feed_record, monkeypatch
 ):
     """A feed token lies in the team's record, which the reseal does not read: each
-    repository's own sync seals it again under the current sealing root. One repository's
+    repository's own sync seals it again under the sealing root. One repository's
     sync makes the source's `credentials.list` row show a successful run after the root
     was replaced while another repository's token still opens only under the previous
     root, so that row is no evidence that the previous root may go: every repository the
@@ -457,7 +457,6 @@ async def test_a_root_replacement_waits_for_one_sync_of_each_feed_repository(
     from server.auth import sealing
     from server.cli import tracker_feed as cli
     from server.core import secrets_at_rest
-    from server.core.secrets_at_rest import SEALING_MIGRATION
     from server.identity.api.models_credentials import CredentialHolder, CredentialsListInput
     from server.identity.app.credentials import handle_credentials_list
     from server.settings import settings
@@ -547,9 +546,7 @@ async def test_a_root_replacement_waits_for_one_sync_of_each_feed_repository(
     monkeypatch.setattr(settings, "sealing_secret", old)
     monkeypatch.setattr(settings, "sealing_secret_previous", "")
     monkeypatch.setattr(settings, "sealing_kms_key", "")
-    patched_fleet_at({SEALING_MIGRATION: True})
     try:
-        await sealing.refresh(f.deployment)
         _endpoint, allowed, open_repos, _reader = cli._registered(args(a))
         assert allowed == {a, b, c, d}
         configured = dict(
@@ -568,7 +565,6 @@ async def test_a_root_replacement_waits_for_one_sync_of_each_feed_repository(
         # stay under the previous root.
         monkeypatch.setattr(settings, "sealing_secret", new)
         monkeypatch.setattr(settings, "sealing_secret_previous", old)
-        await sealing.refresh(f.deployment)
         replaced = datetime.now(UTC).replace(microsecond=0)
         assert [await root(repo) for repo in (a, b)] == ["sealing_previous"] * 2
 

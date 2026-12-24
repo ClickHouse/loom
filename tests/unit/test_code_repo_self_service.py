@@ -12,7 +12,8 @@ import json
 import os
 import pwd
 import re
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import nullcontext
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -36,6 +37,8 @@ from server.code.domain.index.remote import entry_tag, reference_tag
 from server.core.errors import (
     AuthInsufficientError,
     ErasureRunningError,
+    GrantBusyError,
+    LoomServerError,
     RepoQuotaError,
     ValidationError,
 )
@@ -73,6 +76,12 @@ def test_repo_and_branch_validation() -> None:
     assert not reg.valid_branch("-flag")
     assert not reg.valid_branch("a..b")
     assert not reg.valid_branch("x.lock")
+
+
+@pytest.mark.parametrize("branch", ["main\n", "release/26.8\n"])
+def test_a_branch_with_a_final_newline_is_refused(branch: str) -> None:
+    # `$` alone matches before a final newline; the name lands in git refspecs.
+    assert not reg.valid_branch(branch)
 
 
 def _digest(identity: bytes) -> str:
@@ -161,9 +170,9 @@ def test_token_round_trips_and_is_not_plaintext(monkeypatch: pytest.MonkeyPatch)
 def test_rotated_secret_makes_the_token_unusable_not_fatal(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.settings import settings
 
-    monkeypatch.setattr(settings, "jwt_secret", "one")
+    monkeypatch.setattr(settings, "sealing_secret", "one")
     enc = reg.encrypt_token("ghp_abc123")
-    monkeypatch.setattr(settings, "jwt_secret", "two")
+    monkeypatch.setattr(settings, "sealing_secret", "two")
     assert reg.decrypt_token(enc) == ""
 
 
@@ -342,8 +351,10 @@ class _CH:
         return None
 
     async def query_all(
-        self, sql: str, params: dict[str, Any] | None = None
+        self, sql: str, params: dict[str, Any] | None = None, **_settings: Any
     ) -> list[dict[str, Any]]:
+        if "loom.code_repo_audience" in sql:  # no repository names an audience
+            return []
         if "loom.namespaces" in sql:  # the restricted or closed directory rows, as selected
             return [
                 {
@@ -378,6 +389,7 @@ def _every_server_runs_this_build(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def plane(monkeypatch: pytest.MonkeyPatch):
     import server.core.ch as ch_mod
+    import server.identity.app.namespace_classification as nc
     from server.identity.store import grants as grants_repo
     from server.settings import settings
 
@@ -395,6 +407,7 @@ def plane(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(settings, "code_self_service_max_repos", 3)
     monkeypatch.setattr(settings, "jwt_secret", "unit-test-secret")
     reg.reset_for_tests()
+    nc.reset()  # this process's classification snapshot outlives a test
     # Every serving build runs the migration that takes the branch claim.
     from server.auth import machines
 
@@ -483,6 +496,7 @@ def plane(monkeypatch: pytest.MonkeyPatch):
     )
     set_current_auth(None)
     reg.reset_for_tests()
+    nc.reset()
 
 
 @pytest.mark.asyncio
@@ -1035,7 +1049,7 @@ def _asked(
 async def test_a_branch_of_an_entry_whose_stored_token_no_longer_opens_is_refused(
     plane, monkeypatch
 ) -> None:
-    """Fails when a branch is registered from an entry whose sealed token the root secret
+    """Fails when a branch is registered from an entry whose sealed token the sealing root
     no longer opens (its row would hold no token), or the remote is asked first."""
     from server.settings import settings
 
@@ -1043,8 +1057,8 @@ async def test_a_branch_of_an_entry_whose_stored_token_no_longer_opens_is_refuse
         CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", access_token="ghp_one")
     )
     asked = _asked(monkeypatch)
-    monkeypatch.setattr(settings, "jwt_secret", "another-root-secret")
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    monkeypatch.setattr(settings, "sealing_secret", "another-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
 
     with pytest.raises(ValidationError) as ei:
         await admin.handle_code_repo_add_branch(
@@ -1065,16 +1079,16 @@ async def test_a_branch_of_an_entry_whose_stored_token_no_longer_opens_is_refuse
 async def test_a_branch_of_an_entry_whose_token_the_previous_secret_opens_is_sealed_under_the_root(
     plane, monkeypatch
 ) -> None:
-    """Fails when, during a rotation of the root secret, a branch is refused or its row's
-    token does not open with the root secret alone."""
+    """Fails when, during a rotation of the sealing root, a branch is refused or its row's
+    token does not open with the sealing root alone."""
     from server.settings import settings
 
     await admin.handle_code_repo_add(
         CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", access_token="ghp_one")
     )
     asked = _asked(monkeypatch)
-    monkeypatch.setattr(settings, "jwt_secret", "another-root-secret")
-    monkeypatch.setattr(settings, "jwt_secret_previous", "unit-test-secret")
+    monkeypatch.setattr(settings, "sealing_secret_previous", settings.sealing_secret)
+    monkeypatch.setattr(settings, "sealing_secret", "another-root-secret")
 
     await admin.handle_code_repo_add_branch(
         CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
@@ -1082,7 +1096,7 @@ async def test_a_branch_of_an_entry_whose_token_the_previous_secret_opens_is_sea
 
     branch = _registered(plane)[-1]
     assert asked == [("acme/widgets", "ghp_one")] and branch["git_branch"] == "release/1.2"
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
     assert reg.decrypt_token(branch["github_token_enc"]) == "ghp_one"
 
 
@@ -1481,6 +1495,317 @@ async def test_a_branch_copied_from_one_registered_before_its_trunk_is_stored_un
     )
 
 
+_STANDARD_OPEN = {"join_policy": "open"}
+_STANDARD_APPROVAL = {"join_policy": "approval"}
+_RESTRICTED = {"classification": "restricted"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("trunk", "source", "asked", "column"),
+    [
+        (_STANDARD_OPEN, _STANDARD_OPEN, True, 1),
+        (_RESTRICTED, _RESTRICTED, True, 1),
+        (_RESTRICTED, _STANDARD_OPEN, True, 2),
+        (_STANDARD_OPEN, _RESTRICTED, True, 2),
+        (_STANDARD_OPEN, _STANDARD_APPROVAL, True, 2),
+        (_RESTRICTED, _STANDARD_OPEN, False, 0),
+    ],
+    ids=[
+        "standard-as-its-trunk",
+        "restricted-as-its-trunk",
+        "standard-under-a-restricted-trunk",
+        "restricted-under-a-standard-trunk",
+        "under-a-stricter-join-rule",
+        "set-apart-and-not-asked",
+    ],
+)
+async def test_a_branch_added_from_one_set_apart_from_its_trunk_is_stored_undecided(
+    plane, trunk: dict[str, str], source: dict[str, str], asked: bool, column: int
+) -> None:
+    """Fails when a branch added from an entry that keeps its own readers, classified
+    otherwise than its trunk or under a stricter join rule, is stored taking the trunk's
+    readers: once a change of its own access ends the difference, which asks for no
+    preview, it would take the readers of a restricted trunk. The entry's own value is
+    yes, so its access alone decides. A copy of an entry that stands as its trunk does
+    stores true. A copy of one set apart is stored undecided, which the refresher decides
+    by the rule, and false where the call says so."""
+    await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", **trunk)
+    )
+    await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="develop", **source)
+    )
+    _registered(plane)[-1]["inherits_trunk_access"] = 1
+    await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(
+            org=ORG,
+            namespace="code-widgets-develop",
+            branch="release/1.2",
+            inherits_trunk_access=asked,
+        )
+    )
+    *_, added_from, branch = _registered(plane)
+    assert (branch["namespace"], branch["inherits_trunk_access"]) == (
+        "code-widgets-release-1-2",
+        column,
+    )
+    # The branch takes the access of the entry it is added from.
+    assert (branch["classification"], branch["join_policy"]) == (
+        added_from["classification"],
+        added_from["join_policy"],
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("access", [_STANDARD_OPEN, _RESTRICTED], ids=["standard", "restricted"])
+@pytest.mark.parametrize(
+    ("held", "column"), [(0, 2), (2, 2), (1, 1)], ids=["off", "undecided", "yes"]
+)
+async def test_a_branch_added_from_one_that_keeps_its_own_readers_by_its_value_is_stored_undecided(
+    plane, access: dict[str, str], held: int, column: int
+) -> None:
+    """Fails when a branch added from an entry whose own value is off or undecided is
+    stored taking the trunk's readers, who do not read that entry. The entry stands with
+    its trunk's access, so its value alone keeps it apart. A copy of it is stored
+    undecided, which the refresher decides by the rule. A copy of an entry whose value is
+    yes stores true."""
+    for branch in ("main", "develop"):
+        await admin.handle_code_repo_add(
+            CodeRepoAddInput(org=ORG, repo="acme/widgets", branch=branch, **access)
+        )
+    _registered(plane)[-1]["inherits_trunk_access"] = held
+    await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(
+            org=ORG,
+            namespace="code-widgets-develop",
+            branch="release/1.2",
+            inherits_trunk_access=True,
+        )
+    )
+    trunk, added_from, added = _registered(plane)
+    assert (added_from["namespace"], added_from["inherits_trunk_access"]) == (
+        "code-widgets-develop",
+        held,
+    )
+    assert (added["namespace"], added["inherits_trunk_access"]) == (
+        "code-widgets-release-1-2",
+        column,
+    )
+    # The entry it is added from, and so the branch, stands with the trunk's access.
+    for row in (added_from, added):
+        assert (row["classification"], row["join_policy"]) == (
+            trunk["classification"],
+            trunk["join_policy"],
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "access",
+    [{"public": True}, {"classification": "restricted"}],
+    ids=["standard", "restricted"],
+)
+@pytest.mark.parametrize(
+    ("key", "column"),
+    [({}, 2), ({"inherits_trunk_access": True}, 1)],
+    ids=["sets-none", "sets-true"],
+)
+async def test_a_branch_added_from_an_operator_branch_that_sets_no_value_is_stored_undecided(
+    plane,
+    monkeypatch: pytest.MonkeyPatch,
+    access: dict[str, Any],
+    key: dict[str, bool],
+    column: int,
+) -> None:
+    """Fails when a branch added from an operator's branch entry that sets no
+    `inherits_trunk_access` is stored taking the trunk's readers: that entry has no
+    decided value, so its copy is stored undecided. A copy of an operator's branch entry
+    that sets true, with its trunk's access, stores true."""
+    from server.settings import settings
+
+    entries = [
+        {"namespace": "code-widgets", "repo": "acme/widgets", "git_branch": "main", **access},
+        {
+            "namespace": "code-widgets-develop",
+            "repo": "acme/widgets",
+            "git_branch": "develop",
+            **access,
+            **key,
+        },
+    ]
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps(entries))
+    reg.reset_for_tests()
+    plane.ch.heads.update({"code-widgets": "a" * 40, "code-widgets-develop": "b" * 40})
+
+    out = await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(
+            org=ORG,
+            namespace="code-widgets-develop",
+            branch="release/1.2",
+            inherits_trunk_access=True,
+        )
+    )
+
+    (added,) = _registered(plane)
+    assert (added["namespace"], added["inherits_trunk_access"]) == (
+        "code-widgets-release-1-2",
+        column,
+    )
+    assert out.classification == access.get("classification", "standard")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("held", [0, 2], ids=["off", "undecided"])
+async def test_a_branch_added_from_the_trunk_is_stored_true_whatever_the_trunk_s_own_row_holds(
+    plane, held: int
+) -> None:
+    """A trunk takes no readers but its own, so the value its row holds decides nothing: a
+    branch added from it with true stores true."""
+    await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", join_policy="open")
+    )
+    _registered(plane)[-1]["inherits_trunk_access"] = held
+    await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(
+            org=ORG, namespace="code-widgets", branch="release/1.2", inherits_trunk_access=True
+        )
+    )
+    trunk, added = _registered(plane)
+    assert (trunk["namespace"], trunk["inherits_trunk_access"]) == ("code-widgets", held)
+    assert (added["namespace"], added["inherits_trunk_access"]) == ("code-widgets-release-1-2", 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "access",
+    [{"public": True}, {"classification": "restricted"}],
+    ids=["standard", "restricted"],
+)
+async def test_a_branch_added_from_a_second_entry_on_a_trunk_name_is_stored_undecided(
+    plane, monkeypatch: pytest.MonkeyPatch, access: dict[str, Any]
+) -> None:
+    """Fails when a branch added from an entry on `main` beside the repository's trunk,
+    the operator's entry on `master`, is stored taking the trunk's readers. An entry on
+    `master` or `main` that is not the trunk is no branch of it: it keeps its own readers
+    whatever value it stores, here the yes its own add from the trunk gave it, and stands
+    with the trunk's access. So its copy is stored undecided, which the refresher decides
+    by the rule."""
+    from server.settings import settings
+
+    trunk = {"namespace": "code-ch-widgets", "repo": "acme/widgets", "git_branch": "master"}
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps([{**trunk, **access}]))
+    reg.reset_for_tests()
+    plane.ch.heads.update({"code-ch-widgets": "a" * 40})
+    await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(org=ORG, namespace="code-ch-widgets", branch="main")
+    )
+    (second,) = _registered(plane)
+    assert (second["namespace"], second["inherits_trunk_access"]) == ("code-widgets", 1)
+
+    out = await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(
+            org=ORG, namespace="code-widgets", branch="release/1.2", inherits_trunk_access=True
+        )
+    )
+
+    *_, added = _registered(plane)
+    assert (added["namespace"], added["inherits_trunk_access"]) == ("code-widgets-release-1-2", 2)
+    assert out.classification == access.get("classification", "standard")
+
+
+@pytest.mark.asyncio
+async def test_a_branch_added_while_its_trunk_is_removed_is_stored_undecided(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a branch added from a branch that takes its trunk's readers is stored
+    yes although the trunk, which this process still lists, has no rows left to compare
+    the branch's access with."""
+    for branch in ("main", "develop"):
+        await admin.handle_code_repo_add(
+            CodeRepoAddInput(org=ORG, repo="acme/widgets", branch=branch, join_policy="open")
+        )
+    _registered(plane)[-1]["inherits_trunk_access"] = 1
+    asked_of: list[str] = []
+
+    async def _removed(_ch: Any, trunk: Any) -> None:
+        asked_of.append(trunk.namespace)
+
+    monkeypatch.setattr(admin, "_trunk_standing", _removed)
+    await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(
+            org=ORG,
+            namespace="code-widgets-develop",
+            branch="release/1.2",
+            inherits_trunk_access=True,
+        )
+    )
+    *_, added = _registered(plane)
+    # The add reads what the branch takes before the remote is asked and under the claim.
+    assert asked_of == ["code-widgets", "code-widgets"]
+    assert (added["namespace"], added["inherits_trunk_access"]) == ("code-widgets-release-1-2", 2)
+
+
+@pytest.mark.parametrize(
+    ("key", "row", "held"),
+    [
+        (True, {"inherits_trunk_access": 0}, 0),
+        (False, {"inherits_trunk_access": 1}, 1),
+        (True, {"inherits_trunk_access": 2}, 1),
+        (None, {"inherits_trunk_access": 2}, 2),
+        (True, None, 1),
+        (None, None, 2),
+    ],
+    ids=[
+        "its-row-decided-off-over-a-key-of-true",
+        "its-row-decided-yes-over-a-key-of-false",
+        "its-row-undecided-under-a-key-of-true",
+        "its-row-undecided-and-no-key",
+        "no-row-under-a-key-of-true",
+        "no-row-and-no-key",
+    ],
+)
+def test_an_entry_s_value_is_its_row_s_where_decided_else_its_operator_key(
+    key: bool | None, row: dict[str, int] | None, held: int
+) -> None:
+    """Fails when an operator entry under an access row that decided its value is read
+    by the entry's key, or a row that decided nothing hides the key."""
+    cfg = SimpleNamespace(inherits_trunk_access=key)
+    assert admin._held_inheritance(cfg, row) == held
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("trunk", "column"),
+    [(_STANDARD_OPEN, 2), (_RESTRICTED, 1)],
+    ids=["given-another-access", "given-that-access"],
+)
+async def test_a_branch_whose_name_is_taken_back_restricted_keeps_true_only_for_that_access(
+    plane, monkeypatch: pytest.MonkeyPatch, trunk: dict[str, str], column: int
+) -> None:
+    """Fails when a branch given true for the access of the entry it is added from keeps
+    it under a name taken back restricted: the add registers the restriction the name
+    held, which sets the branch apart from its standard trunk, so the rule decides. Also
+    fails when a branch added from a restricted trunk, which is given the access the name
+    held, loses the true decided for it."""
+    rows = _directory(monkeypatch)
+    written_again = AsyncMock()
+    monkeypatch.setattr("server.code.app.index.registry.register_taken_back", written_again)
+    await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", **trunk)
+    )
+    rows["code-widgets-release-1-2"] = {
+        "active": False,
+        "classification": "restricted",
+        "join_policy": "approval",
+    }
+    out = await admin.handle_code_repo_add_branch(_release())
+    branch = _registered(plane)[-1]
+    assert (out.classification, out.join_policy) == ("restricted", "approval")
+    assert (branch["classification"], branch["inherits_trunk_access"]) == ("restricted", column)
+    written_again.assert_awaited_once()
+
+
 @pytest.mark.asyncio
 async def test_a_branch_of_a_self_service_source_ignores_an_operator_entry_of_its_name(
     plane, links, monkeypatch
@@ -1807,7 +2132,9 @@ async def test_a_branch_of_an_entry_restricted_by_its_directory_row_is_restricte
     plane, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The entry's own classification says standard and it is public, but its
-    directory row restricts it: the new branch is restricted and not open."""
+    directory row restricts it: the new branch is restricted and not open. Fails also
+    when the branch, restricted by the snapshot while its trunk's two rows stand
+    standard, is stored taking the trunk's readers."""
     from server.auth.directory import ClassificationUnavailable
     from server.core.errors import BackendUnavailableError
     from server.identity.app import namespace_classification as nc
@@ -1830,6 +2157,8 @@ async def test_a_branch_of_an_entry_restricted_by_its_directory_row_is_restricte
     rows = [r for t, rows in plane.ch.inserted if t == "loom.code_repos" for r in rows]
     assert rows[-1]["classification"] == "restricted"
     assert rows[-1]["join_policy"] == "approval"
+    # The snapshot restricts the branch while the trunk's two rows stand standard.
+    assert rows[-1]["inherits_trunk_access"] == 2
     # restricted by a row newer than this process's snapshot
     directory["state"] = "stale"
 
@@ -1885,6 +2214,968 @@ async def test_a_branch_of_a_closed_entry_is_closed(plane, monkeypatch: pytest.M
     assert out.join_policy == "closed"
     rows = [r for t, rows in plane.ch.inserted if t == "loom.code_repos" for r in rows]
     assert rows[-1]["join_policy"] == "closed"
+
+
+# --- the entry changes while a branch add waits on its remote ------------------------------
+
+
+def _directory(monkeypatch: pytest.MonkeyPatch) -> dict[str, dict[str, Any]]:
+    """The directory rows the repository handlers read, by namespace: none until a test
+    stores one."""
+    rows: dict[str, dict[str, Any]] = {}
+
+    async def _row(_ch: Any, org: str, namespace: str) -> dict[str, Any] | None:
+        return rows.get(namespace)
+
+    monkeypatch.setattr(admin, "_directory_row", _row)
+    return rows
+
+
+def _while_the_remote_is_asked(
+    monkeypatch: pytest.MonkeyPatch, change: Callable[[], None]
+) -> list[tuple[str, str]]:
+    """The remote answers once `change` ran: a write to the entry lands while the branch
+    add waits on its remote. Returns each (repository, token) the remote was asked with."""
+    asked: list[tuple[str, str]] = []
+
+    async def _remote(repo: str, branch: str, token: str, **_: Any) -> str:
+        asked.append((repo, token))
+        change()
+        return "abc123def456" + "0" * 28
+
+    monkeypatch.setattr(reg, "remote_has_branch", _remote)
+    return asked
+
+
+def _release(namespace: str = "code-widgets") -> CodeRepoAddBranchInput:
+    return CodeRepoAddBranchInput(org=ORG, namespace=namespace, branch="release/1.2")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "stores",
+    [("registry",), ("directory",), ("registry", "directory")],
+    ids=["its-registry-row", "its-directory-row", "both-rows"],
+)
+async def test_a_branch_of_an_entry_restricted_while_its_remote_is_asked_is_restricted(
+    plane, monkeypatch: pytest.MonkeyPatch, stores: tuple[str, ...]
+) -> None:
+    """Fails when a branch is registered with the access its entry held before the remote
+    was asked. The entry is restricted, by approval, while the remote answers: the branch
+    of a private repository would be standard and open to the org."""
+    await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", join_policy="open")
+    )
+    directory = _directory(monkeypatch)
+    access = {"classification": "restricted", "join_policy": "approval"}
+
+    def restrict() -> None:
+        if "registry" in stores:
+            _registered(plane)[0].update(access)
+        if "directory" in stores:
+            directory["code-widgets"] = {
+                "org": ORG,
+                "namespace": "code-widgets",
+                "kind": "code",
+                **access,
+            }
+
+    asked = _while_the_remote_is_asked(monkeypatch, restrict)
+
+    out = await admin.handle_code_repo_add_branch(_release())
+
+    branch = _registered(plane)[-1]
+    assert asked == [("acme/widgets", "")] and branch["git_branch"] == "release/1.2"
+    assert (out.classification, out.join_policy) == ("restricted", "approval")
+    assert (branch["classification"], branch["join_policy"]) == ("restricted", "approval")
+
+
+@pytest.mark.asyncio
+async def test_a_branch_of_an_entry_closed_while_its_remote_is_asked_is_closed(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the branch of an entry closed while the remote answers takes a join
+    request, or is open to the org."""
+    await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", join_policy="open")
+    )
+    directory = _directory(monkeypatch)
+
+    def close() -> None:
+        _registered(plane)[0].update({"join_policy": "closed"})
+        directory["code-widgets"] = {
+            "org": ORG,
+            "namespace": "code-widgets",
+            "kind": "code",
+            "classification": "standard",
+            "join_policy": "closed",
+        }
+
+    _while_the_remote_is_asked(monkeypatch, close)
+
+    out = await admin.handle_code_repo_add_branch(_release())
+
+    branch = _registered(plane)[-1]
+    assert branch["git_branch"] == "release/1.2"
+    assert (out.join_policy, branch["join_policy"]) == ("closed", "closed")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"github_token_enc": "ghp_two"},
+        {"repo": "acme/gadgets", "git_remote": _GADGETS},
+        {"git_proxy_identity": "acme.widgets-indexer"},
+        {"indexer": "external"},
+        {"name_stem": "widgets"},
+    ],
+    ids=["its-token", "its-remote", "its-git-proxy-identity", "its-indexer", "its-name-stem"],
+)
+async def test_a_branch_is_not_registered_where_what_its_remote_was_asked_with_changed(
+    plane, monkeypatch: pytest.MonkeyPatch, change: dict[str, str]
+) -> None:
+    """Fails when a branch is registered although its entry's token, remote or git proxy
+    identity changed while the remote answered, the entry became another instance's to
+    index, or the stem its branches are named with changed: the answer was for another
+    remote or credential, and the branch's row would store the one the entry holds no
+    more, one no remote was asked with, or a namespace named by another stem. The call
+    answers GRANT_BUSY, to be sent again, and holds no claim after it."""
+    from server.auth import grant_claims
+    from tests.unit.claims_fake import MemoryClaims
+
+    claims = MemoryClaims()
+    monkeypatch.setattr(grant_claims, "take", claims.take)
+    await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", access_token="ghp_one")
+    )
+
+    def write() -> None:
+        row = dict(change)
+        if "github_token_enc" in row:
+            row["github_token_enc"] = reg.encrypt_token(row["github_token_enc"])
+        _registered(plane)[0].update(row)
+
+    asked = _while_the_remote_is_asked(monkeypatch, write)
+
+    with pytest.raises(GrantBusyError) as ei:
+        await admin.handle_code_repo_add_branch(_release())
+
+    assert ei.value.to_detail()["code"] == "GRANT_BUSY"
+    assert asked == [("acme/widgets", "ghp_one")]
+    assert [r["namespace"] for r in _registered(plane)] == ["code-widgets"]
+    assert not claims.held
+
+
+@pytest.mark.asyncio
+async def test_a_branch_of_an_entry_removed_while_its_remote_is_asked_is_not_registered(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a branch of an entry removed while the remote answers is registered: an
+    index of a repository its maintainer has just retired. The refusal holds no claim
+    after it."""
+    from server.auth import grant_claims
+    from tests.unit.claims_fake import MemoryClaims
+
+    claims = MemoryClaims()
+    monkeypatch.setattr(grant_claims, "take", claims.take)
+    await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", access_token="ghp_one")
+    )
+
+    def remove() -> None:
+        _registered(plane)[0].update({"active": False, "github_token_enc": ""})
+
+    asked = _while_the_remote_is_asked(monkeypatch, remove)
+
+    with pytest.raises(ValidationError) as ei:
+        await admin.handle_code_repo_add_branch(_release())
+
+    assert ei.value.to_detail()["code"] == "NOT_A_REPO"
+    assert asked == [("acme/widgets", "ghp_one")]
+    assert [r["namespace"] for r in _registered(plane)] == ["code-widgets"]
+    assert not claims.held
+
+
+@pytest.mark.asyncio
+async def test_a_branch_of_an_operator_entry_retired_while_its_remote_is_asked_is_not_registered(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a branch of an operator-configured entry a maintainer retired while the
+    remote answers is registered."""
+    retired = {
+        "org": ORG,
+        "namespace": "code-clickhouse",
+        "repo": "ClickHouse/ClickHouse",
+        "row_kind": "page",
+        "active": False,
+    }
+    asked = _while_the_remote_is_asked(
+        monkeypatch, lambda: plane.ch.inserted.append(("loom.code_repos", [retired]))
+    )
+
+    with pytest.raises(ValidationError) as ei:
+        await admin.handle_code_repo_add_branch(_release("code-clickhouse"))
+
+    assert ei.value.to_detail()["code"] == "NOT_A_REPO"
+    assert len(asked) == 1 and _registered(plane) == [retired]
+
+
+@pytest.mark.asyncio
+async def test_a_branch_takes_the_path_rules_its_entry_holds_once_its_remote_answered(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a branch indexes the paths its entry held before the remote was asked:
+    the two would index other paths."""
+    await admin.handle_code_repo_add(
+        CodeRepoAddInput(
+            org=ORG,
+            repo="acme/widgets",
+            branch="main",
+            path_prefixes=["src/"],
+            exclude=["src/x/**"],
+        )
+    )
+    rules = {"path_prefixes": ["lib/"], "exclude": ["lib/gen/**"], "exclude_generated": False}
+    _while_the_remote_is_asked(monkeypatch, lambda: _registered(plane)[0].update(rules))
+
+    await admin.handle_code_repo_add_branch(_release())
+
+    branch = _registered(plane)[-1]
+    assert branch["git_branch"] == "release/1.2"
+    assert {field: branch[field] for field in rules} == rules
+
+
+@pytest.mark.asyncio
+async def test_a_branch_of_an_entry_nothing_changed_takes_what_the_entry_holds(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a branch of an entry no writer touched is refused, or is registered with
+    anything but the entry's remote, access, token, path rules and name."""
+    await admin.handle_code_repo_add(
+        CodeRepoAddInput(
+            org=ORG,
+            repo="acme/widgets",
+            branch="main",
+            name="gears",
+            join_policy="approval",
+            access_token="ghp_one",
+            path_prefixes=["src/"],
+            exclude=["src/x/**"],
+        )
+    )
+    asked = _while_the_remote_is_asked(monkeypatch, lambda: None)
+
+    out = await admin.handle_code_repo_add_branch(_release("code-gears"))
+
+    entry, branch = _registered(plane)
+    assert asked == [("acme/widgets", "ghp_one")]
+    assert (out.namespace, out.classification, out.join_policy) == (
+        "code-gears-release-1-2",
+        "standard",
+        "approval",
+    )
+    inherited = (
+        "repo",
+        "git_remote",
+        "classification",
+        "join_policy",
+        "path_prefixes",
+        "exclude",
+        "exclude_generated",
+        "scip_producer",
+        "git_proxy_identity",
+        "name_stem",
+    )
+    assert {field: branch[field] for field in inherited} == {f: entry[f] for f in inherited}
+    assert reg.decrypt_token(branch["github_token_enc"]) == "ghp_one"
+    assert (branch["namespace"], branch["git_branch"], branch["base_namespace"]) == (
+        "code-gears-release-1-2",
+        "release/1.2",
+        "code-gears",
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_branch_add_reads_its_entry_s_directory_row_in_order(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the directory row that decides a branch's classification and join rule is
+    read without sequential consistency, or with the condition cache on: a lagging or a
+    short answer would register the branch wider than its entry."""
+    import server.core.ch as ch_mod
+
+    await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main"))
+    sent: list[dict[str, Any]] = []
+    answer = plane.ch.query_one
+
+    async def _recorded(sql: str, params: dict[str, Any] | None = None) -> Any:
+        row_read = sql.lstrip().startswith("SELECT * FROM loom.namespaces")
+        if row_read and (params or {}).get("ns") == "code-widgets":
+            sent.append(ch_mod.query_settings())
+        return await answer(sql, params)
+
+    monkeypatch.setattr(plane.ch, "query_one", _recorded)
+
+    await admin.handle_code_repo_add_branch(_release())
+
+    assert sent, "the entry's directory row was not read"
+    for settings_sent in sent:
+        assert settings_sent.get("select_sequential_consistency") == 1
+        assert settings_sent.get("use_query_condition_cache") == 0
+
+
+@pytest.mark.asyncio
+async def test_a_branch_add_reads_its_trunk_s_rows_in_order(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the trunk's directory row or registry row, by which an add from another
+    branch that takes the trunk's readers decides whether the new branch is set apart
+    from its trunk, is not read, or is read without sequential consistency or with the
+    condition cache on: a lagging or a short answer would store true for a branch whose
+    trunk was restricted since."""
+    import server.core.ch as ch_mod
+
+    for branch in ("main", "develop"):
+        await admin.handle_code_repo_add(
+            CodeRepoAddInput(org=ORG, repo="acme/widgets", branch=branch)
+        )
+    _registered(plane)[-1]["inherits_trunk_access"] = 1  # develop takes the trunk's readers
+    sent: dict[str, list[dict[str, Any]]] = {"loom.namespaces": [], "loom.code_repos": []}
+    answer = plane.ch.query_one
+
+    async def _recorded(sql: str, params: dict[str, Any] | None = None) -> Any:
+        if (params or {}).get("ns") == "code-widgets":
+            for table, settings_sent in sent.items():
+                if sql.lstrip().startswith(f"SELECT * FROM {table}"):
+                    settings_sent.append(ch_mod.query_settings())
+        return await answer(sql, params)
+
+    monkeypatch.setattr(plane.ch, "query_one", _recorded)
+
+    await admin.handle_code_repo_add_branch(_release("code-widgets-develop"))
+
+    for table, settings_sent in sent.items():
+        assert settings_sent, f"the trunk's {table} row was not read"
+        for one in settings_sent:
+            assert one.get("select_sequential_consistency") == 1
+            assert one.get("use_query_condition_cache") == 0
+
+
+@pytest.mark.asyncio
+async def test_a_branch_of_an_operator_entry_takes_the_access_row_written_while_its_remote_is_asked(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a branch of an operator-configured entry is registered under the access
+    the entry held before the remote was asked, or with anything but the configured token.
+    A maintainer restricts the entry while the remote answers: the branch would be
+    standard and open to the org."""
+    from server.settings import settings
+
+    entry = {
+        "namespace": "code-clickhouse",
+        "repo": "ClickHouse/ClickHouse",
+        "github_token": "ghp_configured",
+        "public": True,
+    }
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps([entry]))
+    reg.reset_for_tests()
+    access = {
+        "org": ORG,
+        "namespace": "code-clickhouse",
+        "repo": "ClickHouse/ClickHouse",
+        "row_kind": "access",
+        "classification": "restricted",
+        "join_policy": "approval",
+        "active": True,
+    }
+    asked = _while_the_remote_is_asked(
+        monkeypatch, lambda: plane.ch.inserted.append(("loom.code_repos", [access]))
+    )
+
+    out = await admin.handle_code_repo_add_branch(_release("code-clickhouse"))
+
+    branch = _registered(plane)[-1]
+    assert asked == [("ClickHouse/ClickHouse", "ghp_configured")]
+    assert branch["git_branch"] == "release/1.2"
+    assert (out.classification, out.join_policy) == ("restricted", "approval")
+    assert (branch["classification"], branch["join_policy"]) == ("restricted", "approval")
+    assert reg.decrypt_token(branch["github_token_enc"]) == "ghp_configured"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("source", "branch", "added"),
+    [
+        ("code-widgets", "release/1.2", "code-widgets-release-1-2"),
+        ("code-widgets-develop", "main", "code-widgets"),
+    ],
+    ids=["the-entry-s-name-first", "the-branch-s-name-first"],
+)
+async def test_a_branch_add_holds_its_entry_s_account_claim_beside_its_own(
+    plane, monkeypatch: pytest.MonkeyPatch, source: str, branch: str, added: str
+) -> None:
+    """Fails when a branch is registered without the account claim every writer of its
+    entry holds, when what it takes from the entry is not read again under that claim, or
+    when the claims are taken in another order: the repository branch's first, then the
+    two namespaces' by name, as every holder of several account claims takes them."""
+    from server.auth import grant_claims
+    from tests.unit.claims_fake import MemoryClaims
+
+    claims = MemoryClaims()
+    monkeypatch.setattr(grant_claims, "take", claims.take)
+
+    def _account(namespace: str) -> str:
+        return grant_claims._account(ORG, namespace)[0]
+
+    first = "main" if source == "code-widgets" else "develop"
+    await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo="acme/widgets", branch=first))
+    claims.taken.clear()
+    held_at_read: list[set[str]] = []
+    base = reg.branch_base
+
+    async def _base(cfg: Any) -> Any:
+        held_at_read.append({name for name in claims.held if name.startswith("account:")})
+        return await base(cfg)
+
+    monkeypatch.setattr(reg, "branch_base", _base)
+
+    out = await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(org=ORG, namespace=source, branch=branch)
+    )
+
+    assert out.namespace == added
+    of_branch = _account(
+        admin._branch_claim_key("acme/widgets", reg.remote_for("acme/widgets"), branch)
+    )
+    accounts = [name for name in claims.taken if name.startswith("account:")]
+    assert accounts == [of_branch, *(_account(ns) for ns in sorted([source, added]))]
+    # Before the remote is asked under no claim, then under all three.
+    assert held_at_read == [set(), set(accounts)]
+    assert not claims.held
+
+
+@pytest.mark.asyncio
+async def test_a_branch_add_that_cannot_hold_its_entry_s_account_claim_registers_nothing(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a branch is registered while another change holds its entry's account
+    claim past the wait, or when the refused add leaves a grant or a claim of its own.
+    The call answers GRANT_BUSY, to be sent again."""
+    from server.auth import grant_claims
+    from tests.unit.claims_fake import MemoryClaims
+
+    claims = MemoryClaims()
+    monkeypatch.setattr(grant_claims, "take", claims.take)
+    await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main"))
+    of_entry = grant_claims._account(ORG, "code-widgets")[0]
+    claims.held.add(of_entry)  # another change of the entry runs
+    monkeypatch.setattr(grant_claims, "WAIT_S", 0.05)
+    asked = _while_the_remote_is_asked(monkeypatch, lambda: None)
+    granted = len(plane.grants)
+
+    with pytest.raises(GrantBusyError) as ei:
+        await admin.handle_code_repo_add_branch(_release())
+
+    assert ei.value.to_detail()["code"] == "GRANT_BUSY"
+    assert len(asked) == 1
+    assert [r["namespace"] for r in _registered(plane)] == ["code-widgets"]
+    assert len(plane.grants) == granted
+    assert claims.held == {of_entry}
+
+
+@pytest.mark.asyncio
+async def test_a_branch_add_whose_read_under_the_claims_fails_registers_nothing(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a branch is registered although its entry's directory row could not be
+    read under the claims, with the access read before the remote was asked, or when the
+    failed add leaves a grant or a claim."""
+    from server.auth import grant_claims
+    from server.core.errors import BackendUnavailableError
+    from tests.unit.claims_fake import MemoryClaims
+
+    claims = MemoryClaims()
+    monkeypatch.setattr(grant_claims, "take", claims.take)
+    await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main"))
+    of_entry = grant_claims._account(ORG, "code-widgets")[0]
+    held_at_read: list[bool] = []
+
+    async def _row(_ch: Any, org: str, namespace: str) -> dict[str, Any] | None:
+        held_at_read.append(of_entry in claims.held)
+        if held_at_read[-1]:
+            raise BackendUnavailableError("directory down")
+        return None
+
+    monkeypatch.setattr(admin, "_directory_row", _row)
+    granted = len(plane.grants)
+
+    with pytest.raises(BackendUnavailableError):
+        await admin.handle_code_repo_add_branch(_release())
+
+    # Before the remote is asked the entry's row is read once, for its access, which is
+    # the trunk's, the entry being the trunk; under the claim the read fails.
+    assert held_at_read == [False, True]
+    assert [r["namespace"] for r in _registered(plane)] == ["code-widgets"]
+    assert len(plane.grants) == granted
+    assert not claims.held
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["CREDENTIAL_REFUSED", "sealing_unavailable"])
+async def test_a_branch_whose_entry_s_token_stops_opening_while_its_remote_is_asked_is_not_registered(
+    plane, monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    """Fails when a branch is registered although its entry's stored token, read again
+    under the claims, opens with no root of this process (`CREDENTIAL_REFUSED`) or waits
+    for the sealing root (503): the branch's row would store no token, or the one the
+    remote was asked with. The refusal is that read's, and leaves no grant and no claim."""
+    from server.auth import grant_claims
+    from server.core.secrets_at_rest import SealingUnavailable
+    from server.settings import settings
+    from tests.unit.claims_fake import MemoryClaims
+
+    claims = MemoryClaims()
+    monkeypatch.setattr(grant_claims, "take", claims.take)
+    await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", access_token="ghp_one")
+    )
+    of_entry = grant_claims._account(ORG, "code-widgets")[0]
+    refused_at_read: list[tuple[bool, str]] = []  # the entry's claim held, the refusal
+    base = reg.branch_base
+
+    async def _base(cfg: Any) -> Any:
+        try:
+            entry = await base(cfg)
+        except LoomServerError as e:
+            refused_at_read.append((of_entry in claims.held, str(e.to_detail().get("code"))))
+            raise
+        refused_at_read.append((of_entry in claims.held, ""))
+        return entry
+
+    monkeypatch.setattr(reg, "branch_base", _base)
+
+    def waits(*_: Any, **__: Any) -> str:
+        raise SealingUnavailable()
+
+    def stops_opening() -> None:
+        if answer == "CREDENTIAL_REFUSED":
+            monkeypatch.setattr(settings, "sealing_secret", "another-root-secret")
+            monkeypatch.setattr(settings, "sealing_secret_previous", "")
+        else:
+            monkeypatch.setattr(reg, "unseal", waits)
+
+    asked = _while_the_remote_is_asked(monkeypatch, stops_opening)
+    granted = len(plane.grants)
+
+    with pytest.raises(LoomServerError) as ei:
+        await admin.handle_code_repo_add_branch(_release())
+
+    refused = ei.value.to_detail()
+    if answer == "CREDENTIAL_REFUSED":
+        assert (ei.value.status_code, refused["code"]) == (422, "CREDENTIAL_REFUSED")
+    else:
+        assert isinstance(ei.value, SealingUnavailable)
+        assert (ei.value.status_code, refused["reason"]) == (503, "sealing_unavailable")
+    assert asked == [("acme/widgets", "ghp_one")]
+    # The read before the remote was asked answered; the one under the claims refused.
+    assert refused_at_read == [(False, ""), (True, str(refused["code"]))]
+    assert [r["namespace"] for r in _registered(plane)] == ["code-widgets"]
+    assert len(plane.grants) == granted
+    assert not claims.held
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("of_registry_row", "of_directory_row"),
+    [("open", "approval"), ("approval", "open"), ("closed", "approval")],
+    ids=[
+        "its-directory-row-asks-for-approval",
+        "its-registry-row-asks-for-approval",
+        "its-registry-row-alone-is-closed",
+    ],
+)
+async def test_a_branch_is_open_to_join_only_where_both_of_its_entry_s_rows_are(
+    plane, monkeypatch: pytest.MonkeyPatch, of_registry_row: str, of_directory_row: str
+) -> None:
+    """Fails when a branch is open to join although one of its entry's rows asks for
+    approval, or closed although its entry's directory row is not. The directory row is
+    the rule a join of the entry reads: a branch open beside it would be joined without
+    the approval the entry asks for, and one closed beside it would refuse the join
+    request the entry takes. An entry keeps no `closed` of its registry row, so a
+    registry row closed over a directory row by approval gives a branch by approval.
+    Fails also when a branch registered by approval beside a trunk that stands open by
+    its directory row is stored taking the trunk's readers."""
+    added_as = "approval" if of_registry_row == "closed" else of_registry_row
+    await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", join_policy=added_as)
+    )
+    # `code.repo.add` takes no `closed`: the row holds it as an access change stores it.
+    _registered(plane)[0]["join_policy"] = of_registry_row
+    _directory(monkeypatch)["code-widgets"] = {
+        "org": ORG,
+        "namespace": "code-widgets",
+        "kind": "code",
+        "classification": "standard",
+        "join_policy": of_directory_row,
+    }
+
+    out = await admin.handle_code_repo_add_branch(_release())
+
+    branch = _registered(plane)[-1]
+    assert branch["git_branch"] == "release/1.2"
+    assert (out.classification, out.join_policy) == ("standard", "approval")
+    assert (branch["classification"], branch["join_policy"]) == ("standard", "approval")
+    # Registered by approval, it is set apart from a trunk that stands open by its
+    # directory row, and takes the readers of one that stands by approval.
+    assert branch["inherits_trunk_access"] == (2 if of_directory_row == "open" else 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("configured", [False, True], ids=["added-from-the-page", "an-operator-s"])
+async def test_a_branch_of_an_entry_closed_by_its_registry_row_alone_is_closed(
+    plane, monkeypatch: pytest.MonkeyPatch, configured: bool
+) -> None:
+    """Fails when the branch of an entry that its registry row closes, and that has no
+    directory row, takes join requests: the entry keeps no `closed` of that row, so by
+    the entry alone the branch is joined by approval. With no directory row to hold the
+    rule a join reads, the registry row read with the entry does. The entry is one added
+    from the page, or an operator's under its maintainer's access row."""
+    if configured:
+        source = "code-clickhouse"
+        access = {
+            "org": ORG,
+            "namespace": source,
+            "repo": "ClickHouse/ClickHouse",
+            "row_kind": "access",
+            "classification": "standard",
+            "join_policy": "closed",
+            "active": True,
+        }
+        plane.ch.inserted.append(("loom.code_repos", [access]))
+    else:
+        source = "code-widgets"
+        await admin.handle_code_repo_add(
+            CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", join_policy="approval")
+        )
+        # `code.repo.add` takes no `closed`: the row holds it as an access change stores it.
+        _registered(plane)[0]["join_policy"] = "closed"
+    assert _directory(monkeypatch) == {}
+
+    out = await admin.handle_code_repo_add_branch(_release(source))
+
+    branch = _registered(plane)[-1]
+    assert branch["git_branch"] == "release/1.2"
+    assert (out.classification, out.join_policy) == ("standard", "closed")
+    assert (branch["classification"], branch["join_policy"]) == ("standard", "closed")
+
+
+@pytest.mark.asyncio
+async def test_a_branch_add_cut_off_at_its_write_leaves_its_entry_s_claim_to_expire(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a branch add cut off at its write releases a claim it holds: the insert
+    may still land with the access the add read, so the entry's account claim, the
+    branch's own and the repository branch's are left to expire. Until then an access
+    change of the entry and another branch add from it answer GRANT_BUSY and write
+    nothing."""
+    from server.auth import grant_claims
+    from tests.unit.claims_fake import MemoryClaims
+
+    claims = MemoryClaims()
+    monkeypatch.setattr(grant_claims, "take", claims.take)
+    await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", join_policy="open")
+    )
+    _access_writes(plane, monkeypatch)
+    sent = asyncio.Event()
+
+    async def _never_answered(**_: Any) -> None:
+        sent.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(reg, "insert_entry", _never_answered)
+    add = asyncio.create_task(admin.handle_code_repo_add_branch(_release()))
+    await asyncio.wait_for(sent.wait(), 30)
+    added = "code-widgets-release-1-2"
+    (write,) = [t for t in asyncio.all_tasks() if t.get_name() == f"code.repo.add {added}"]
+    write.cancel()  # the server stops without waiting for the insert's answer
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(add, 30)
+
+    remote = reg.remote_for("acme/widgets")
+    of_branch = admin._branch_claim_key("acme/widgets", remote, "release/1.2")
+    left = {grant_claims._account(ORG, name)[0] for name in ("code-widgets", added, of_branch)}
+    assert claims.held == left
+    monkeypatch.setattr(grant_claims, "WAIT_S", 0.05)
+    with pytest.raises(GrantBusyError):
+        await _restrict_widgets()
+    with pytest.raises(GrantBusyError):
+        await admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.3")
+        )
+    assert [r["namespace"] for r in _registered(plane)] == ["code-widgets"]
+    assert _access_of(plane, "code-widgets") == ("standard", "open")
+    assert claims.held == left
+
+
+def _access_writes(plane: Any, monkeypatch: pytest.MonkeyPatch) -> dict[str, dict[str, Any]]:
+    """`code.repo.set_access` over the plane's rows, for an entry `code-widgets` that is
+    standard and open: the handler, its claims, its reads of the registry and its order
+    are real. Its directory write and its registry write change the stored rows in
+    place; the mirror's mode, the maintainer sync and this process's classification
+    snapshot are left alone, and `code.repos` lists every branch to the caller. Returns
+    the directory rows by namespace."""
+    from server.code.app import repos as listing
+    from server.code.app.index import maintainers
+    from server.identity.app import namespace_classification as nc
+
+    nc.reset()  # this process's classification snapshot outlives a test
+    monkeypatch.setattr(nc, "note_restricted", lambda org, ns: None)
+    # As if each index had rows of its own: `PIN_FIRST` and the refresh lease have tests.
+    monkeypatch.setattr(admin, "_shares_store", AsyncMock(return_value=False))
+    monkeypatch.setattr(admin, "_free_store_of", AsyncMock())
+    monkeypatch.setattr(admin, "refresh_claim", lambda org, namespace: nullcontext())
+    monkeypatch.setattr(nc, "note_code_join", lambda org, ns, policy: None)
+    directory = _directory(monkeypatch)
+    directory["code-widgets"] = {
+        "org": ORG,
+        "namespace": "code-widgets",
+        "kind": "code",
+        "classification": "standard",
+        "join_policy": "open",
+    }
+
+    async def _write_directory(
+        _ch: Any, cfg: Any, row: dict[str, Any], changes: dict[str, Any]
+    ) -> None:
+        directory[cfg.namespace] = {**row, **changes}
+
+    async def _upsert(cfg: Any, *, classification: str, join_policy: str, **_: Any) -> None:
+        stored = next(r for r in _registered(plane) if r["namespace"] == cfg.namespace)
+        stored.update({"classification": classification, "join_policy": join_policy})
+
+    async def _no_sync(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def _all_listed(_auth: Any, _org: str, names: Any) -> dict[str, bool | None]:
+        return dict.fromkeys(names, True)
+
+    monkeypatch.setattr(listing, "listing_gates", _all_listed)
+    monkeypatch.setattr(admin, "_write_directory_access", _write_directory)
+    monkeypatch.setattr(reg, "upsert_access", _upsert)
+    monkeypatch.setattr(admin, "restrict_entry", lambda cfg: None)
+    monkeypatch.setattr(maintainers, "sync_quietly", _no_sync)
+    return directory
+
+
+def _restrict_widgets() -> Any:
+    from server.code.api.models_repos import CodeRepoSetAccessInput
+
+    return admin.handle_code_repo_set_access(
+        CodeRepoSetAccessInput(
+            org=ORG, namespace="code-widgets", classification="restricted", join_policy="approval"
+        )
+    )
+
+
+def _access_of(plane: Any, namespace: str) -> tuple[str, str]:
+    row = [r for r in _registered(plane) if r["namespace"] == namespace][-1]
+    return str(row["classification"]), str(row["join_policy"])
+
+
+@pytest.mark.asyncio
+async def test_a_branch_of_a_trunk_restricted_while_its_remote_is_asked_is_restricted(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a branch is registered standard and open although `code.repo.set_access`
+    restricted its trunk, to its end, while the branch add waited on its remote."""
+    await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", join_policy="open")
+    )
+    _access_writes(plane, monkeypatch)
+    answers: list[Any] = []
+
+    async def _remote(repo: str, branch: str, token: str, **_: Any) -> str:
+        answers.append(await _restrict_widgets())
+        return "abc123def456" + "0" * 28
+
+    monkeypatch.setattr(reg, "remote_has_branch", _remote)
+
+    out = await admin.handle_code_repo_add_branch(_release())
+
+    assert [a.classification for a in answers] == ["restricted"]
+    assert _access_of(plane, "code-widgets") == ("restricted", "approval")
+    assert (out.classification, out.join_policy) == ("restricted", "approval")
+    assert _access_of(plane, "code-widgets-release-1-2") == ("restricted", "approval")
+
+
+@pytest.mark.asyncio
+async def test_a_trunk_is_not_restricted_past_a_branch_registered_while_the_call_waits(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `code.repo.set_access` restricts a trunk alone although a branch was
+    registered from it, standard and open, since the call found the trunk's branches.
+    A branch add holds the trunk's account claim, its row not yet written; the access
+    call finds no branch and waits on that claim; the add ends. The call then reads the
+    registry in order under the trunk's claims, finds the branch and answers GRANT_BUSY
+    with the trunk as it was. Sent again, it restricts the branch, whose join rule this
+    process's classification snapshot does not hold, and then the trunk."""
+    import server.core.ch as ch_mod
+    from server.auth import grant_claims
+    from tests.unit.claims_fake import MemoryClaims
+
+    claims = MemoryClaims()
+    await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", join_policy="open")
+    )
+    directory = _access_writes(plane, monkeypatch)
+    of_trunk = grant_claims._account(ORG, "code-widgets")[0]
+    waited = asyncio.Event()
+
+    async def _take(name: str, **kw: Any) -> Any:
+        if name == of_trunk and name in claims.held:
+            waited.set()
+        return await claims.take(name, **kw)
+
+    monkeypatch.setattr(grant_claims, "take", _take)
+    entered, go = asyncio.Event(), asyncio.Event()
+    insert = reg.insert_entry
+    held_at_insert: list[bool] = []
+
+    async def _paused(**kw: Any) -> None:
+        held_at_insert.append(of_trunk in claims.held)
+        entered.set()
+        await go.wait()
+        await insert(**kw)
+
+    monkeypatch.setattr(reg, "insert_entry", _paused)
+    registry_reads: list[tuple[Any, dict[str, Any]]] = []  # the task, the settings sent
+    answer = plane.ch.query_all
+
+    async def _recorded(sql: str, params: dict[str, Any] | None = None, **settings: Any) -> Any:
+        if "loom.code_repos" in sql and "count() AS n" not in sql:
+            registry_reads.append((asyncio.current_task(), ch_mod.query_settings()))
+        return await answer(sql, params, **settings)
+
+    monkeypatch.setattr(plane.ch, "query_all", _recorded)
+
+    add = asyncio.create_task(admin.handle_code_repo_add_branch(_release()))
+    await asyncio.wait_for(entered.wait(), 30)
+    assert held_at_insert == [True]  # the claim the access call is to wait on
+    restrict = asyncio.create_task(_restrict_widgets())
+    await asyncio.wait_for(waited.wait(), 30)
+    assert not restrict.done()
+    go.set()
+    branch = await asyncio.wait_for(add, 30)
+    with pytest.raises(GrantBusyError) as ei:
+        await asyncio.wait_for(restrict, 30)
+
+    assert ei.value.to_detail()["code"] == "GRANT_BUSY"
+    assert (branch.classification, branch.join_policy) == ("standard", "open")
+    assert _access_of(plane, "code-widgets-release-1-2") == ("standard", "open")
+    # The trunk is as it was, in both of its rows.
+    assert _access_of(plane, "code-widgets") == ("standard", "open")
+    row = directory["code-widgets"]
+    assert (row["classification"], row["join_policy"]) == ("standard", "open")
+    # The access call read the registry twice: at its start, and in order under the
+    # trunk's claims, which found the branch.
+    sent = [settings_sent for task, settings_sent in registry_reads if task is restrict]
+    assert len(sent) == 2 and sent[-1].get("select_sequential_consistency") == 1
+    assert not claims.held
+
+    # The branch's directory row, as its registration writes it.
+    of_branch = {**directory["code-widgets"], "namespace": "code-widgets-release-1-2"}
+    directory["code-widgets-release-1-2"] = of_branch
+    again = await _restrict_widgets()
+
+    assert _access_of(plane, "code-widgets-release-1-2") == ("restricted", "approval")
+    assert _access_of(plane, "code-widgets") == ("restricted", "approval")
+    assert (again.applied_to, again.left_unchanged) == (["code-widgets-release-1-2"], [])
+    assert not claims.held
+
+
+@pytest.mark.asyncio
+async def test_a_trunk_is_not_restricted_past_a_branch_registered_from_one_of_its_branches(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `code.repo.set_access` restricts a trunk although a branch was
+    registered, standard and open, from one of the trunk's branches since the call found
+    them. The add holds the account claim of the branch it is added from, not the
+    trunk's, its row not yet written; the access call finds one branch and waits on that
+    branch's claim; the add ends. The call then restricts the branch it found, reads the
+    registry under the trunk's claims, finds the other and answers GRANT_BUSY with the
+    trunk as it was. Sent again, it restricts the branch registered meanwhile, leaves
+    the one it restricted before, and restricts the trunk."""
+    from server.auth import grant_claims
+    from server.core.listed_names import quoted_name
+    from tests.unit.claims_fake import MemoryClaims
+
+    claims = MemoryClaims()
+    await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", join_policy="open")
+    )
+    directory = _access_writes(plane, monkeypatch)
+    source = (await admin.handle_code_repo_add_branch(_release())).namespace
+    directory[source] = {**directory["code-widgets"], "namespace": source}
+    of_trunk = grant_claims._account(ORG, "code-widgets")[0]
+    of_source = grant_claims._account(ORG, source)[0]
+    waited = asyncio.Event()
+
+    async def _take(name: str, **kw: Any) -> Any:
+        if name == of_source and name in claims.held:
+            waited.set()
+        return await claims.take(name, **kw)
+
+    monkeypatch.setattr(grant_claims, "take", _take)
+    entered, go = asyncio.Event(), asyncio.Event()
+    insert = reg.insert_entry
+    held_at_insert: list[tuple[bool, bool]] = []
+
+    async def _paused(**kw: Any) -> None:
+        held_at_insert.append((of_source in claims.held, of_trunk in claims.held))
+        entered.set()
+        await go.wait()
+        await insert(**kw)
+
+    monkeypatch.setattr(reg, "insert_entry", _paused)
+
+    add = asyncio.create_task(
+        admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(org=ORG, namespace=source, branch="release/1.3")
+        )
+    )
+    await asyncio.wait_for(entered.wait(), 30)
+    assert held_at_insert == [(True, False)]  # the source branch's claim, not the trunk's
+    restrict = asyncio.create_task(_restrict_widgets())
+    await asyncio.wait_for(waited.wait(), 30)
+    assert not restrict.done()
+    go.set()
+    branch = await asyncio.wait_for(add, 30)
+    with pytest.raises(GrantBusyError) as ei:
+        await asyncio.wait_for(restrict, 30)
+
+    assert ei.value.to_detail()["message"] == (
+        f"the branches of {quoted_name('code-widgets')} changed while this call ran; send it again"
+    )
+    assert (branch.classification, branch.join_policy) == ("standard", "open")
+    assert _access_of(plane, branch.namespace) == ("standard", "open")
+    # The branch the call found is narrower than the trunk, which is as it was.
+    assert _access_of(plane, source) == ("restricted", "approval")
+    assert _access_of(plane, "code-widgets") == ("standard", "open")
+    row = directory["code-widgets"]
+    assert (row["classification"], row["join_policy"]) == ("standard", "open")
+    assert not claims.held
+
+    # The new branch's directory row, as its registration writes it.
+    directory[branch.namespace] = {**directory["code-widgets"], "namespace": branch.namespace}
+    again = await _restrict_widgets()
+
+    assert _access_of(plane, branch.namespace) == ("restricted", "approval")
+    assert _access_of(plane, source) == ("restricted", "approval")
+    assert _access_of(plane, "code-widgets") == ("restricted", "approval")
+    assert (again.applied_to, again.left_unchanged) == ([branch.namespace], [source])
+    assert not claims.held
 
 
 @pytest.mark.asyncio
@@ -2990,32 +4281,33 @@ async def test_under_the_git_waiver_a_file_url_with_no_authority_is_read_by_a_pl
 
 
 _TAKES_NO_BRANCH = (
-    "'code-widgets' takes no branch: the URL of the operator's entry holds user info that "
-    "can be a credential, which a branch would store and show; ask the operator to take it "
-    "out of the URL (an HTTPS token goes in the entry's github_token)"
+    "'code-widgets' takes no branch: the file URL of the operator's entry holds user info "
+    "that can be a credential, which a branch would store and show; ask the operator to "
+    "rewrite it as a path on the server"
 )
 _CANNOT_HOLD = (
     "'code-widgets' takes no branch: the remote of the operator's entry is one code.repo.add "
     "does not take, which a branch would copy; ask the operator to rewrite it as a path on "
     "the server or as a remote code.repo.add takes"
 )
+# URLs an operator's entry is not read with: the parser refuses each for a credential.
 _CREDENTIAL_URLS = {
     "user-and-token": "https://x-access-token:ghp_operator@github.com/acme/widgets.git",
     "token-as-user": "https://ghp_operator@github.com/acme/widgets.git",
     "ssh-password": "ssh://git:ghp_operator@git.example.com/acme/widgets.git",
-    "file-url-user-info": "file://ghp_operator@host/srv/mirrors/widgets.git",
 }
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("remote", _CREDENTIAL_URLS.values(), ids=_CREDENTIAL_URLS)
-async def test_a_branch_of_an_operator_entry_whose_url_holds_a_credential_is_refused(
-    plane, monkeypatch: pytest.MonkeyPatch, remote: str
+async def test_a_branch_of_an_operator_entry_whose_file_url_holds_user_info_is_refused(
+    plane, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An operator's remote can carry a credential in its URL, which the clone uses. A
-    branch of that entry is refused before any job: its row and the answer would hold
-    the URL. The sentence names the entry the caller named and whose URL it is, and
-    shows nothing of the URL."""
+    """An operator's entry keeps a `file` URL as written, user info in its authority
+    included: the loader's check reads https and ssh URLs alone. A branch of that entry
+    is refused before any job: its row and the answer would hold the URL. The sentence
+    names the entry the caller named and whose URL it is, and shows nothing of the
+    URL."""
+    remote = "file://ghp_operator@host/srv/mirrors/widgets.git"
     started = _operator_entry(monkeypatch, plane, remote, "acme/widgets")
     with pytest.raises(ValidationError) as ei:
         await admin.handle_code_repo_add_branch(
@@ -3023,6 +4315,25 @@ async def test_a_branch_of_an_operator_entry_whose_url_holds_a_credential_is_ref
         )
     assert ei.value.to_detail()["code"] == "REMOTE_REFUSED"
     assert ei.value.to_detail()["message"] == _TAKES_NO_BRANCH
+    assert started == [] and _registered(plane) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("remote", _CREDENTIAL_URLS.values(), ids=_CREDENTIAL_URLS)
+async def test_an_operator_entry_whose_url_holds_a_credential_is_no_entry_to_add_a_branch_to(
+    plane, monkeypatch: pytest.MonkeyPatch, remote: str
+) -> None:
+    """An operator's entry whose URL holds a user name under https, or a password, is not
+    read, so its namespace names no entry: a branch of it answers as for a namespace
+    that is no repository index, before any job, stores no row and shows nothing of the
+    URL."""
+    started = _operator_entry(monkeypatch, plane, remote, "acme/widgets")
+    with pytest.raises(ValidationError) as ei:
+        await admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
+        )
+    assert ei.value.to_detail()["code"] == "NOT_A_REPO"
+    assert ei.value.to_detail()["message"] == "code-widgets is not a repository index"
     assert started == [] and _registered(plane) == []
 
 
@@ -4306,6 +5617,46 @@ async def test_a_branch_added_to_an_entry_added_by_path_takes_the_rule_its_sourc
     assert cfg is not None and gitrepo.is_path_entry(cfg) and cfg.public
 
 
+@pytest.mark.asyncio
+async def test_a_branch_of_an_entry_added_by_path_restricted_while_its_path_is_read_is_restricted(
+    plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when a branch of an entry added by path is registered with the access its
+    entry held before its path was read, or without its entry's account claim. The entry
+    is restricted while the path is read: the branch would be standard. The claims are
+    the name's with no branch, the branch's, then the two namespaces' by name."""
+    from server.auth import grant_claims
+    from server.identity.app import namespace_classification as nc
+    from tests.unit.claims_fake import MemoryClaims
+
+    nc.reset()  # this process's classification snapshot outlives a test
+    _started, _listed, added, _release = await _added_by_path(plane, monkeypatch, tmp_path)
+    claims = MemoryClaims()
+    monkeypatch.setattr(grant_claims, "take", claims.take)
+    access = {"classification": "restricted", "join_policy": "approval"}
+    asked = _while_the_remote_is_asked(monkeypatch, lambda: _registered(plane)[0].update(access))
+
+    with single_user.from_peer():
+        out = await admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(org=ORG, namespace=added.namespace, branch="release/1.2")
+        )
+
+    branch = _registered(plane)[-1]
+    assert asked == [(added.repo, "")] and branch["git_branch"] == "release/1.2"
+    assert (out.classification, out.join_policy) == ("restricted", "approval")
+    assert (branch["classification"], branch["join_policy"]) == ("restricted", "approval")
+
+    def _account(name: str) -> str:
+        return grant_claims._account(ORG, name)[0]
+
+    assert [name for name in claims.taken if name.startswith("account:")] == [
+        _account(admin._branch_claim_key(added.repo, added.remote, "")),
+        _account(admin._branch_claim_key(added.repo, added.remote, "release/1.2")),
+        *(_account(ns) for ns in sorted([added.namespace, out.namespace])),
+    ]
+    assert not claims.held
+
+
 # What an add answers for a path that gets the name another entry holds.
 _NAME_HELD = "another entry already holds the name this checkout gets; rename the checkout's folder"
 _ONE_NAME = "local/0123456789/widgets"
@@ -4827,7 +6178,7 @@ async def test_a_second_checkout_of_one_directory_name_asks_for_the_namespace_of
     assert detail["code"] == "REPO_EXISTS"
     assert detail["message"] == (
         f"the namespace code-widgets that {path_repo_name(str(other))} @ main would get is "
-        "taken in this org"
+        "taken in this org; give the index another name"
     )
     assert (first.repo, first.namespace) == (path_repo_name(str(source)), "code-widgets")
     assert (second.repo, second.namespace, second.remote_head) == (

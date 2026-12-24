@@ -10,12 +10,13 @@ import logging
 import re
 from typing import Any
 
-from server.core import tenant_slots
+from server.core import label_scope, tenant_slots
 from server.core.background import create_deferred_task
 from server.core.hashing import hash_text
 from server.core.vectors.private_first import each
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.search.context import SearchContext
+from server.memory.app.search.filters import leg_input
 from server.memory.app.search.scope import _retain_task_result
 from server.memory.app.search.scoring import _anchor_rank_score, rows_per_key
 from server.memory.app.search.sql import (
@@ -264,7 +265,6 @@ async def _key_match_rows(
     async def _rows_for_ns(ns: str) -> tuple[str, list[dict[str, Any]], bool]:
         params: dict[str, Any] = {
             "org": input.org,
-            "ns": ns,
             "stems": stems,
             "limit": limit,
             # a key holds a row per writer and session: as many as the window keeps
@@ -273,7 +273,9 @@ async def _key_match_rows(
             "model": ctx.embedder.model_name,
             "min_strength": float(_settings_km.memory_search_key_match_min_strength),
         }
-        where = _key_match_where(input, params)
+        label = await label_scope.scope(input.org, [ns])
+        where = _key_match_where(leg_input(input, ns), params, label)
+        names = label_scope.key_sql(label, params, alias="")
         # Key parts are stemmed in ClickHouse with the same Snowball the
         # query side used, so "worktree_path" meets "worktree path". Each
         # stem is weighted by its inverse frequency across the namespace's
@@ -290,23 +292,24 @@ async def _key_match_rows(
             params["pool_keys"] = keys
             params["limit"] = len(keys)
             params.pop("qv", None)  # no vector column is read: the vector literal stays home
-            sql = key_match_component_sql(" AND ".join(where))
+            sql = key_match_component_sql(" AND ".join(where), names)
             scan: contextlib.AbstractContextManager[None] = contextlib.nullcontext()
         else:
             # A keys-only pass first (no FINAL; lossless, every version of a row has the
             # same key); the wide statement runs only when some key can qualify. A failed
             # pre-check falls through to the full arm.
+            probe_params: dict[str, Any] = {"org": input.org, "stems": stems}
+            probe_names = label_scope.key_sql(label, probe_params, alias="")
             try:
                 probe = await _ch.query_all(
-                    key_match_precheck_sql(),
-                    params={"org": input.org, "ns": ns, "stems": stems},
+                    key_match_precheck_sql(probe_names), params=probe_params
                 )
             except Exception as e:  # noqa: BLE001 — additive arm
                 log.warning("key-match pre-check failed for ns=%s (non-fatal): %s", ns, e)
                 probe = [{"any_key": 1}]
             if not probe:
                 return ns, [], True
-            sql = key_match_sql(" AND ".join(where))
+            sql = key_match_sql(" AND ".join(where), names)
             # The wide read scans the namespace's vectors, on the request's slot; a
             # refusal drops the namespace's rows, as any error does.
             scan = tenant_slots.vector_scan(input.org)

@@ -48,9 +48,14 @@ OWN_REASON = {
 }
 
 # The governance journal names every governed table in its inventory and its guard
-# (`server.core.governance_fields`, `server.core.governance_journal`): each table with a
-# head lists the same functions, of which `_stored` alone reads the rows.
+# (`server.core.governance_fields`, `server.core.governance_journal`), as do the backup
+# groups, the drainer's coverage and the journal replay of `loom reconcile`
+# (`server.core.governance_replay`, `server.cli.journal_replay`): each table with a head
+# lists the same functions, each a mention that reads no row.
 _INVENTORY = "mention: the governance inventory's tables"
+_REMOVALS = "mention: the removal paths' tables (REMOVAL_PATHS)"
+_RULES = "mention: the governed fields' rules a replay plans a version by"
+_KEYS = "mention: the table's key in the governance inventory"
 GOVERNANCE_SITES = {
     **{
         f"server/core/governance_fields.py::{name}": _INVENTORY
@@ -82,11 +87,35 @@ GOVERNANCE_SITES = {
             "ungoverned",
         )
     },
-    "server/core/governance_journal.py::_stored": "pg: the stored rows a governed write compares, from the head on the caller's connection",
+    "server/cli/journal_replay.py::_unfit": f"{_KEYS}, which a record's entry names",
+    "server/cli/journal_replay.py::family": "mention: the governance inventory's tables, a record kind's family",
+    "server/cli/journal_replay.py::groups_of": _REMOVALS,
+    "server/cli/journal_replay.py::unreplayed": _REMOVALS,
+    "server/core/backup_groups.py::group_of": "mention: the backup groups' table lists",
+    "server/core/governance_journal.py::refuse_keyed_apart": "mention: the Postgres heads (PG_GOVERNANCE_TABLES), by which it refuses a head keyed apart under Postgres",
+    "server/core/governance_replay.py::_field_updates": _RULES,
+    "server/core/governance_replay.py::_new_row": _RULES,
+    "server/core/governance_replay.py::head_store": "mention: the Postgres heads (PG_GOVERNANCE_TABLES), where a replay finds the table's head",
+    "server/core/governance_replay.py::key_of": _KEYS,
+    "server/core/governance_replay.py::pg_unwritable": f"{_KEYS}, whether its Postgres head takes a replayed version",
+    "server/storage/retention_state.py::reset_after_restore": "mention: the backup groups' table lists, bound to the retention ledgers' reset",
+    "server/workers/governance_journal_drainer.py::coverage_steps": "mention: the governed fields a coverage record lists",
+}
+# The governance journal's read and write of a head with the ClickHouse table's key
+# (`TABLE_KEYS` `in_postgres`): the registry's, the grants' and the tree's.
+KEYED_HEAD_SITES = {
+    "server/core/governance_journal.py::stored_rows": (
+        "pg: the stored rows a governed write compares and a replay plans over, from the head "
+        "(on the caller's connection when it holds one)"
+    ),
+    "server/core/governance_replay.py::pg_update": (
+        "pg: the version-guarded update write_pg runs on the head, a replayed version"
+    ),
 }
 
 SITES = {
     **GOVERNANCE_SITES,
+    **KEYED_HEAD_SITES,
     "server/auth/agents.py::_made": "ch_only: the head's writer or reader under Postgres",
     "server/auth/agents.py::ensure_namespace": "ch_only: the head's writer or reader under Postgres",
     "server/auth/alias_rows.py::_accounts_in_clickhouse": "ch_only: pg_alias_rows.accounts joins the heads under Postgres",
@@ -94,6 +123,8 @@ SITES = {
     "server/auth/aliases.py::_account_held": "pg: the heads joined",
     "server/auth/aliases.py::_rows_in_clickhouse": "ch_only: _rows_in_postgres joins the heads under Postgres",
     "server/auth/aliases.py::_rows_in_postgres": "pg: the heads joined",
+    "server/auth/aliases.py::_ties_in_clickhouse": "ch_only: _ties_in_postgres joins the heads under Postgres",
+    "server/auth/aliases.py::_ties_in_postgres": "pg: the heads joined",
     "server/auth/aliases.py::held_by_loom_principal": "ch_only: pg_grants.subject_held and _account_held read the heads under Postgres",
     "server/auth/default_namespace.py::_warn_on_stranded_namespaces": "ch_only: the head's writer or reader under Postgres",
     "server/auth/default_namespace.py::ensure_default_namespace_cached": "ch_only: the head's writer or reader under Postgres",
@@ -153,8 +184,10 @@ SITES = {
     "server/cli/instance_import.py::_insert_admitted": "ch_only: the head's writer or reader under Postgres",
     "server/cli/instance_import.py::_narrow": "ch_only: the head's writer or reader under Postgres",
     "server/cli/instance_import.py::load_target": "ch_only: the head's writer or reader under Postgres",
+    "server/cli/journal_replay.py::rebuild_mirrors": "pg: the restore's rebuild of the mirror from the head a replay wrote (pg_registry.rebuild_mirror)",
     "server/code/app/index/ingest_pass.py::_inactive_namespaces": "ch_only: the head's writer or reader under Postgres",
     "server/code/app/repos.py::_policy_rows": "ch_only: the head's writer or reader under Postgres",
+    "server/core/governance_replay.py::version_column": "mention: the version column a replay writes for a table not versioned by `version` (VERSION_COLUMNS)",
     "server/core/grant_cache.py::_pg_read_sql": "pg: the heads joined",
     "server/core/grant_cache.py::_read": "ch_only: _read_in_postgres joins the heads under Postgres",
     "server/core/pg_registry.py::_copy_page": "copy: the boot copy",
@@ -218,7 +251,8 @@ SITES = {
     "server/identity/app/namespace_visibility.py::visibility_map": "ch_only: the head's writer or reader under Postgres",
     "server/identity/app/password_link.py::sso_accounts": "ch_only: the head's writer or reader under Postgres",
     "server/identity/app/traffic_class_registry.py::registry_class": "ch_only: the head's writer or reader under Postgres",
-    "server/identity/store/grants.py::_persons": "pg: the heads joined",
+    "server/identity/store/grants.py::_person_of": "pg: the heads joined",
+    "server/identity/store/grants.py::covering": "ch_only: _pg_covering on the heads under Postgres",
     "server/identity/store/grants.py::member_count": "ch_only: _persons and the grants head under Postgres",
     "server/identity/store/grants.py::pending_to_decide": "ch_only: _PG_PENDING reads the heads under Postgres",
     "server/identity/store/grants.py::people_page": "ch_only: _persons and the grants head under Postgres",
@@ -284,6 +318,8 @@ SITES = {
     "server/memory/store/curator.py::opted_in": "ch_only: the head's writer or reader under Postgres",
     "server/memory/store/curator.py::pass_mode": "ch_only: the head's writer or reader under Postgres",
     "server/memory/store/past_time.py::bounds_and_heads": "ch_only: no memory window under Postgres",
+    "server/memory/store/private_notes.py::owned_namespaces": "ch_only: pg_registry.select reads the head under Postgres",
+    "server/memory/store/protected_reads.py::namespaces_with_rule": "ch_only: pg_registry.select reads the head under Postgres",
     "server/memory/store/profile_schemas.py::list_active": "skip: waits for a later pass; beside profile_schemas",
     "server/memory/store/reminders.py::named_inboxes": "ch_only: the head's writer or reader under Postgres",
     "server/memory/store/reminders.py::reminder_inbox": "ch_only: the head's writer or reader under Postgres",
@@ -311,9 +347,13 @@ SITES = {
 GRANTS = "loom.namespace_grants"
 GRANT_SITES = {
     **GOVERNANCE_SITES,
+    **KEYED_HEAD_SITES,
     "server/auth/agents.py::_granted": "ch_only: the head under Postgres",
     "server/auth/aliases.py::held_by_loom_principal": "ch_only: pg_grants.subject_held reads the head under Postgres",
+    "server/auth/aliases.py::_ties_in_clickhouse": "ch_only: _ties_in_postgres reads the granted addresses on the head under Postgres",
+    "server/auth/aliases.py::_ties_in_postgres": "pg: the head, the addresses granted on some namespaces",
     "server/auth/authz.py::read_grant_role": "ch_only: the head under Postgres",
+    "server/auth/ceiling_access.py::namespaces_granted_to_people_or_groups": "ch_only: _PG_GRANTED reads the head under Postgres",
     "server/auth/context.py::_granted_namespaces": "ch_only: the head under Postgres",
     "server/auth/delegation.py::_clickhouse_account": "ch_only: _PG_ACCOUNT reads the heads under Postgres",
     "server/auth/delegation.py::_creator_account": "pg: the heads joined (_PG_ACCOUNT)",
@@ -382,12 +422,13 @@ GRANT_SITES = {
     "server/identity/app/namespace_snapshot.py::handle_namespace_snapshot": "ch_only: the head under Postgres",
     "server/identity/app/token_grants.py::_live_grants": "ch_only: the head under Postgres",
     "server/identity/store/grants.py::_governed": "mention: the table its governed write classifies",
-    "server/identity/store/grants.py::_persons": "pg: the head",
+    "server/identity/store/grants.py::_granted_subjects": "pg: the head",
     "server/identity/store/grants.py::_pg_people": "pg: the head",
     "server/identity/store/grants.py::_pg_state": "pg: the head",
     "server/identity/store/grants.py::active_on": "ch_only: the head under Postgres",
     "server/identity/store/grants.py::active_admin_subjects": "ch_only: the head under Postgres",
     "server/identity/store/grants.py::count_active_admins": "ch_only: the head under Postgres",
+    "server/identity/store/grants.py::covering": "ch_only: _pg_covering on the head under Postgres",
     "server/identity/store/grants.py::find_active_grant": "ch_only: the head under Postgres",
     "server/identity/store/grants.py::find_any_grant": "ch_only: the head under Postgres",
     "server/identity/store/grants.py::granted_spelling": "ch_only: the head under Postgres",
@@ -418,14 +459,23 @@ GRANT_KINDS = ("pg", "copy", "ch_only", "builder", "mention")
 GROUPS = "loom.principal_groups"
 GROUP_SITES = {
     **GOVERNANCE_SITES,
-    "server/auth/sharing.py::_load_groups": "ch_only: _member_groups and _live_groups read the head under Postgres",
+    # The groups' head is keyed apart from the ClickHouse table (`TABLE_KEYS` `in_postgres`
+    # unset): under Postgres `stored_rows` refuses a group, whose governed write passes the
+    # head's row as its stored row, and a replay skips or lists a group's record
+    # (`governance_replay.head_store`, `governance_replay.pg_unwritable`).
+    "server/core/governance_journal.py::stored_rows": "ch_only: refused under Postgres (refuse_keyed_apart), where scim_groups._write passes the head's row (pg_groups.group) and a replay skips or lists a group's record (head_store, pg_unwritable)",
+    "server/core/governance_replay.py::pg_update": "mention: the table's key in the governance inventory, write_pg never updating a group's head (pg_unwritable)",
+    "server/auth/sharing.py::_load_groups": "ch_only: _member_groups, _live_groups and pg_groups.listed read the head under Postgres",
+    "server/auth/sharing.py::group_names": "ch_only: the head under Postgres",
     "server/cli/cell_scan.py::pg_classified": "mention: the Postgres tables a cell scan classifies",
     "server/core/pg_groups.py::_copy_group": "copy: the boot copy",
+    "server/core/pg_groups.py::display_names": "pg: the head's own statements",
     "server/core/pg_groups.py::group": "pg: the head's own statements",
     "server/core/pg_groups.py::group_page": "pg: the head's own statements",
     "server/core/pg_groups.py::group_values": "mention: the table's name in a refusal",
     "server/core/pg_groups.py::groups_copy_step": "copy: the boot copy",
     "server/core/pg_groups.py::groups_with_members": "pg: the head's own statements",
+    "server/core/pg_groups.py::listed": "pg: the head's own statements",
     "server/core/pg_groups.py::member_groups": "pg: the head's own statements",
     "server/core/pg_groups.py::memberships": "pg: the head's own statements",
     "server/core/pg_groups.py::remove_member": "pg: the head's own statements",
@@ -452,10 +502,13 @@ MEMBERS = "loom.principal_group_members"
 MEMBER_SITES = {
     "server/cli/cell_scan.py::pg_classified": "mention: the Postgres tables a cell scan classifies",
     "server/core/governance_journal.py::_pg_targets": "mention: the Postgres heads the governance guard checks",
+    "server/core/governance_journal.py::refuse_keyed_apart": "mention: the Postgres heads (PG_GOVERNANCE_TABLES), by which it refuses a head keyed apart under Postgres",
+    "server/core/governance_replay.py::head_store": "mention: the Postgres heads (PG_GOVERNANCE_TABLES), where a replay finds the table's head",
     "server/core/pg_groups.py::_copy_group": "copy: the boot copy",
     "server/core/pg_groups.py::group": "pg: the head's own statements",
     "server/core/pg_groups.py::group_page": "pg: the head's own statements",
     "server/core/pg_groups.py::groups_with_members": "pg: the head's own statements",
+    "server/core/pg_groups.py::listed": "pg: the head's own statements",
     "server/core/pg_groups.py::member_groups": "pg: the head's own statements",
     "server/core/pg_groups.py::memberships": "pg: the head's own statements",
     "server/core/pg_groups.py::remove_member": "pg: the head's own statements",
@@ -467,6 +520,7 @@ MEMBER_SITES = {
 COLLECTIONS = "loom.collections"
 COLLECTION_SITES = {
     **GOVERNANCE_SITES,
+    **KEYED_HEAD_SITES,
     "server/auth/sharing.py::tree_rows": "ch_only: the head under Postgres",
     "server/cli/cell_scan.py::pg_classified": "mention: the Postgres tables a cell scan classifies",
     "server/core/pg_groups.py::_copy_collection": "copy: the boot copy",
@@ -533,6 +587,7 @@ BRANCHED_BY: dict[str, tuple[str, ...]] = {
         "server/auth/alias_rows.py::admitted",
     ),
     "server/auth/aliases.py::_rows_in_clickhouse": ("server/auth/aliases.py::_rows",),
+    "server/auth/aliases.py::_ties_in_clickhouse": ("server/auth/aliases.py::_tie_rows",),
     "server/auth/context.py::_granted_namespaces": (
         "server/auth/context.py::resolve_my_namespaces",
         "server/auth/context.py::_delegated_namespaces",
@@ -590,6 +645,7 @@ BRANCHED_BY: dict[str, tuple[str, ...]] = {
     "server/auth/sharing.py::_load_groups": (
         "server/auth/sharing.py::groups_of",
         "server/auth/sharing.py::groups_with_members",
+        "server/auth/sharing.py::listed_in",
     ),
     "server/identity/app/scim_groups.py::_stored_version": (
         "server/identity/app/scim_groups.py::create_group",

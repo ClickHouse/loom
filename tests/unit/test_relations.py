@@ -15,6 +15,7 @@ from server.identity.domain.relations import (
     Normalised,
     Refusal,
     RelationDef,
+    RelationIndex,
     check_attributes,
     check_definition,
     fold,
@@ -22,6 +23,7 @@ from server.identity.domain.relations import (
     index,
     normalise,
     settle_authority,
+    unknown_text,
 )
 
 SEED = index([])
@@ -493,3 +495,19 @@ def test_the_authority_settles_by_ceiling_class_policy_and_basis(
         settle_authority(rel, policy_matched=policy_matched, basis=basis, ceiling=ceiling)
         == settled
     )  # type: ignore[arg-type]
+
+
+def test_unknown_text_names_the_registered_relations() -> None:
+    def text(names: list[str]) -> str:
+        defs = {n: RelationDef(n) for n in names}
+        defs["gone"] = RelationDef("gone", status="tombstoned")
+        return unknown_text("shuts", RelationIndex(defs, {}))
+
+    assert text(["closes", "blocks", "after"]) == (
+        "relation shuts is not registered here. Registered: after, blocks, closes "
+        "(namespace.list_ontology)."
+    )
+    many = text([f"r{i:02d}" for i in range(20)])
+    assert many.endswith("r13, r14, r15 and 4 more (namespace.list_ontology).")
+    assert "r16" not in many and "gone" not in many
+    assert text([]).endswith("Registered: none (namespace.list_ontology).")

@@ -1287,6 +1287,23 @@ describe("SourcesList", () => {
     expect(copyCountsLine({ expired_sources_week: 3, silent_sources: 0 })).toBe("Copies expired this week: 3 sources.");
   });
 
+  it("a source no longer listed shows its purge after a revocation", async () => {
+    const revocation = {
+      state: "pending" as const,
+      learned_at: "2026-04-01T09:00:00+00:00",
+      due_by: "2026-04-01T10:00:00+00:00",
+    };
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [ASSIGNED],
+      revoked_sources: [{ name: "drive-notes", revocation }],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+    expect(
+      await screen.findByText("drive-notes: Purging after revocation, due Apr 1, 2026, 10:00 UTC"),
+    ).toBeInTheDocument();
+  });
+
   it("the line is absent at zero and from an older server", async () => {
     for (const copy_counts of [{ expired_sources_week: 0, silent_sources: 0 }, undefined]) {
       sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [ASSIGNED], copy_counts });
@@ -3667,6 +3684,7 @@ describe("a source's retention", () => {
     ["slack", "No retention: kept while Slack has them"],
     ["notion", "No retention: kept while Notion has them"],
     ["linear", "No retention: kept while Linear has them"],
+    ["github", "No retention: kept while GitHub has them"],
   ])("labels a %s source with no retention", async (kind, label) => {
     sources.listKnowledgeSources.mockResolvedValue(listed({ kind, retention_days: 0 }));
     render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);

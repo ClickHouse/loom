@@ -21,7 +21,7 @@ from server.core.errors import ValidationError
 from server.core.logging_config import request_id_var
 from server.core.read_envelope import ReplyBudget
 from server.live.api.models import LiveCallEstimate, LiveCallIn, LiveCallResult, LiveQueryInput
-from server.live.app import broker, query, registrations
+from server.live.app import broker, engines, query, registrations
 from server.live.domain import jsonrows, outcomes
 from server.live.domain.model import (
     EngineAnswer,
@@ -29,6 +29,7 @@ from server.live.domain.model import (
     Leg,
     LegContext,
     LegFailure,
+    LegResult,
     LegStats,
     Param,
     Registration,
@@ -615,8 +616,10 @@ async def test_an_unknown_identifier_names_the_schema_card_that_lists_it(
 
 
 async def test_an_engine_this_build_does_not_run_is_registration_refused(
-    caller: ScriptedReach, store: Store
+    caller: ScriptedReach, store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # A build that predates the engine, serving beside one that registered it.
+    monkeypatch.delitem(engines.ENGINES, "postgres")
     store.held[("team", "events")] = replace(store.held[("team", "events")], engine="postgres")
     out = await query.handle_live_query(_input(_call()))
     [call] = out.calls
@@ -653,6 +656,32 @@ async def test_a_source_whose_checks_are_pending_is_not_serving(
     assert (call.status, call.reason) == ("unavailable", "registration_refused")
     assert call.rewrite == {"text": outcomes.REGISTRATION_REFUSED.format(name="events")}
     assert engine.calls == []
+
+
+def test_an_unreadable_key_says_how_to_fix_it() -> None:
+    """An `obo` source whose sealed key cannot be read is fixed by a re-add, whose new key
+    its upstream pins."""
+    result = LegResult(
+        id="live:events",
+        namespace="team",
+        registration_id="src-events",
+        source_name="events",
+        engine="clickhouse",
+        operation_id="recent",
+        credential_mode="obo",
+        state="unavailable",
+        reason="credential",
+        rows=0,
+        bytes=0,
+        locators=(),
+    )
+    assert query._rewrite("events", result) == {
+        "text": (
+            "Live source events is not serving: its stored key could not be read. A "
+            "namespace admin removes the source and adds it again, which makes a new key, "
+            "then pins its new public key and its new audience upstream."
+        )
+    }
 
 
 @pytest.mark.parametrize(
@@ -748,6 +777,20 @@ async def test_coverage_names_one_leg_per_call(caller: ScriptedReach, store: Sto
         "live:team/nowhere/daily": "not_found",
     }
     assert not out.coverage.complete
+
+
+async def test_the_answer_names_the_legs_its_calls_served_for_their_receipts(
+    caller: ScriptedReach, store: Store, engine: TableEngine
+) -> None:
+    """The read receipts of the answer are written from `_live_legs`: the leg of each call
+    that answered rows, and none for a call whose leg failed or that ran no leg."""
+    engine.failures["c1"] = LegFailure("rate_limited", None, retry_after_s=5.0, breaker=False)
+    out = await query.handle_live_query(
+        _input(_call(), _call("team/orders/daily"), _call("team/nowhere/daily"))
+    )
+    assert [c.status for c in out.calls] == ["ok", "rate_limited", "not_found"]
+    served = [(leg.id, leg.namespace, leg.source_name, leg.rows) for leg in out._live_legs]
+    assert served == [("c0", "team", "events", 1)]
 
 
 # ---- routed calls

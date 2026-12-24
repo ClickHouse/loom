@@ -634,20 +634,41 @@ func TestTheAudienceHeaderCountsInAnyCase(t *testing.T) {
 		t.Fatal("the audience header is read by its name in any case, and only when it is not blank")
 	}
 	request := []byte(`{"query":"q"}`)
-	check := func(answer string) *Error {
-		return notApplied("memory.search", 200, request, []byte(answer), header, "rid")
+	check := func(op, answer string) *Error {
+		return notApplied(op, 200, request, []byte(answer), header, "rid")
 	}
-	if e := check(`{"results":[]}`); e != nil {
-		t.Fatalf("memory.search names no audience in its row, so it is not checked: %v", e)
+	if e := check("ops.capabilities", `{}`); e != nil {
+		t.Fatalf("ops.capabilities names no audience in its row, so it is not checked: %v", e)
 	}
-	kept := appliedFieldOperations["memory.search"]
-	appliedFieldOperations["memory.search"] = []appliedField{{"audience", "audience"}}
-	t.Cleanup(func() { appliedFieldOperations["memory.search"] = kept })
-	e := check(`{"results":[]}`)
+	e := check("memory.search", `{"results":[]}`)
 	if e == nil || !reflect.DeepEqual(e.Fields(), []string{"audience"}) || e.Stored() || e.Status != 200 || e.RequestID != "rid" {
 		t.Fatalf("error = %+v, want audience not applied on a read", e)
 	}
-	if e := check(`{"results":[],"audience":["group:g1"]}`); e != nil {
+	if e := check("memory.search", `{"results":[],"audience":"group:g1"}`); e != nil {
 		t.Fatalf("an echoed audience was applied: %v", e)
+	}
+}
+
+func TestAnAudienceAnOlderServerIgnoredIsNotAppliedAndItsEchoReturns(t *testing.T) {
+	// A build before audiences names the field in ignored_args and echoes none.
+	for _, tc := range []struct {
+		name   string
+		header http.Header
+		body   map[string]any
+	}{
+		{"field", nil, map[string]any{"query": "renewal", "audience": "group:g"}},
+		{"header", http.Header{"X-Loom-Audience": {"group:g"}}, map[string]any{"query": "renewal"}},
+	} {
+		request, err := json.Marshal(tc.body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		older := notApplied("search.query", 200, request, []byte(`{"results":[],"ignored_args":["audience"]}`), tc.header, "rid")
+		if older == nil || !reflect.DeepEqual(older.Fields(), []string{"audience"}) || older.Stored() {
+			t.Fatalf("%s: error = %+v, want audience not applied", tc.name, older)
+		}
+		if e := notApplied("search.query", 200, request, []byte(`{"results":[],"audience":"group:g"}`), tc.header, "rid"); e != nil {
+			t.Fatalf("%s: an echoed audience was applied: %v", tc.name, e)
+		}
 	}
 }

@@ -28,12 +28,14 @@ from pydantic import (
 
 from server.core.content_tag import CONTENT
 from server.core.naming import SENTINEL
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_common import IdentityName
 from server.memory.api.models_upstream import NotLive, SettledNote
 from server.memory.domain import record_kinds
 from server.memory.domain.record_kinds import Kind, Outcome, SetAsideReason
-from server.memory.domain.sensitivity import Sensitivity
+from server.memory.domain.sensitivity import Sensitivity, holds_high_text
 from server.operations.arguments import PerItemInput
+from server.operations.base import LEDGER_WITHHELD, LedgerWithheld
 
 
 class SetAside(BaseModel):
@@ -158,7 +160,7 @@ class KindRecordInput(BaseModel):
     # and the name's words joined by -.
     memory_key: str = Field(default="", max_length=256)
     # A short name, the row's title.
-    name: _Name
+    name: Annotated[_Name, LEDGER_WITHHELD]
     # Keys of memories this rests on; each becomes a watched depends_on edge, and a change
     # to one flags this row.
     depends_on: list[str] = Field(default_factory=list, max_length=20)
@@ -168,28 +170,28 @@ class KindRecordInput(BaseModel):
     sensitivity: Sensitivity | None = None
 
 
-class HypothesisRecordInput(KindRecordInput, PerItemInput):
+class HypothesisRecordInput(KindRecordInput, PerItemInput, AudienceInput):
     # The claim, as one or two sentences.
-    claim: _Sentences
+    claim: Annotated[_Sentences, LEDGER_WITHHELD]
     # What result would show the claim wrong.
-    refutation_criterion: _Condition = ""
+    refutation_criterion: Annotated[_Condition, LEDGER_WITHHELD] = ""
     # Why the team expects it to hold.
-    rationale: _Rationale = ""
+    rationale: Annotated[_Rationale, LEDGER_WITHHELD] = ""
     # open, supported or refuted, stated by the hypothesis's writer; unset keeps a status
     # already set, and a first record, or one over a row nothing assessed, reads the
     # evidence at the key.
     status: Literal["open", "supported", "refuted"] | None = None
 
 
-class RequirementRecordInput(KindRecordInput, PerItemInput):
+class RequirementRecordInput(KindRecordInput, PerItemInput, AudienceInput):
     # What is required, as one or two sentences.
-    statement: _Sentences
+    statement: Annotated[_Sentences, LEDGER_WITHHELD]
     # Why it is required.
-    rationale: _Rationale = ""
+    rationale: Annotated[_Rationale, LEDGER_WITHHELD] = ""
     # Where it comes from: a customer, a contract, a regulation, a person.
-    source: _Line = ""
+    source: Annotated[_Line, LEDGER_WITHHELD] = ""
     # When it does not apply.
-    exception: _Condition = ""
+    exception: Annotated[_Condition, LEDGER_WITHHELD] = ""
     # Keys of memories it is derived from; each becomes a watched derived_from edge.
     derived_from: list[str] = Field(default_factory=list, max_length=20)
 
@@ -201,20 +203,22 @@ class TestedHypothesis(BaseModel):
     outcome: Outcome
 
 
-class ExperimentRecordInput(KindRecordInput, PerItemInput):
+class ExperimentRecordInput(KindRecordInput, PerItemInput, AudienceInput):
     # What was tried.
-    tried: _Sentences
+    tried: Annotated[_Sentences, LEDGER_WITHHELD]
     # The conditions it ran under: data, load, versions.
-    conditions: _Paragraph = ""
+    conditions: Annotated[_Paragraph, LEDGER_WITHHELD] = ""
     # What happened; '' while planned.
-    result: _Rationale = ""
+    result: Annotated[_Rationale, LEDGER_WITHHELD] = ""
     # planned or done.
     status: Literal["planned", "done"]
     # The hypotheses it tests, each with its outcome; a planned experiment takes only
     # inconclusive.
     tests: list[TestedHypothesis] = Field(default_factory=list, max_length=20)
     # Links, run ids or file paths behind the result.
-    evidence_refs: list[_Ref] = Field(default_factory=list, max_length=20)
+    evidence_refs: Annotated[list[_Ref], LEDGER_WITHHELD] = Field(
+        default_factory=list, max_length=20
+    )
 
 
 class KindRecordOutput(BaseModel):
@@ -258,20 +262,33 @@ class KindRecordOutput(BaseModel):
     next: str = ""
 
 
-class HypothesisRecordOutput(KindRecordOutput):
+class HypothesisRecordOutput(KindRecordOutput, AudienceEcho):
     pass
 
 
-class RequirementRecordOutput(KindRecordOutput):
+class RequirementRecordOutput(KindRecordOutput, AudienceEcho):
     pass
 
 
-class ExperimentRecordOutput(KindRecordOutput):
+class ExperimentRecordOutput(KindRecordOutput, AudienceEcho):
     # Tested keys with no live row you can read; no edge was written for them.
     tests_missing: list[str] = Field(default_factory=list)
 
 
-class MemorySetAsideInput(PerItemInput):
+def _note_reads_high(value: Any) -> bool:
+    """Whether a set-aside note reads as high as sent or as the row keeps it
+    (`record_kinds.clean_note`), which is the text the handler refuses."""
+    if isinstance(value, str) and holds_high_text(record_kinds.clean_note(value)):
+        return True
+    return holds_high_text(value)
+
+
+# A set-aside note that reads as high is refused, so only a refused call holds one: its
+# ledger row keeps only the note's length.
+HIGH_NOTE = LedgerWithheld(_note_reads_high)
+
+
+class MemorySetAsideInput(PerItemInput, AudienceInput):
     org: str
     namespace: str
     # The caller's identity, for which rows it may change: team rows and its own.
@@ -285,7 +302,7 @@ class MemorySetAsideInput(PerItemInput):
     # Why: priority, constraint, scope, premise or other; required unless restore.
     reason: SetAsideReason | None = None
     # A note kept on one line and cut to 300 characters; required with reason other.
-    note: str = Field(default="", max_length=2000)
+    note: Annotated[str, HIGH_NOTE] = Field(default="", max_length=2000)
     # True takes the row back: its set-aside is removed and its status stays.
     restore: bool = False
 
@@ -300,7 +317,7 @@ class SetAsideRow(BaseModel):
     changed: bool
 
 
-class MemorySetAsideOutput(BaseModel):
+class MemorySetAsideOutput(AudienceEcho):
     # The key sent.
     memory_key: str
     # Every row at the key this call wrote or found already as asked: the team's rows and

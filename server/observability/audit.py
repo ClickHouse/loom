@@ -10,14 +10,18 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import hmac
 import json
 import logging
+import re
 from datetime import UTC, date, datetime
 from enum import Enum
 from types import UnionType
 from typing import Any, Literal, Union, get_args, get_origin
+from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import BaseModel
+from pydantic.fields import FieldInfo
 
 from server.core.background import TaskSet
 from server.core.ch import get_client
@@ -26,6 +30,7 @@ from server.core.hashing import sha256_value
 from server.core.repo_base import _CHClient
 from server.observability import pg_pipeline
 from server.observability.instance import stamp_row
+from server.operations.base import LedgerWithheld
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -308,6 +313,26 @@ def is_credential(name: str) -> bool:
     return bool(_CREDENTIAL_WORDS & parts) or any(key in name for key in _CREDENTIAL_KEYS)
 
 
+# `is_credential` reads a field name in lower snake case; a key a caller wrote holds the
+# caller's own spelling. Each pattern is one reading of where the words of a name break.
+# All three break at a character that is no ASCII letter or digit (`client-secret`,
+# `X-Api-Key`). The first also breaks at a capital after a lower-case letter or a digit
+# and at the last capital of a run before a lower-case letter (`apiKey`, `DBPassword`);
+# the second keeps a run of capitals whole before a lower-case word (`APIkey`,
+# `DBpassword`); the third breaks at no capital (`passWord`, `PASSword`).
+_WORD_BREAKS = (
+    re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|[^A-Za-z0-9]+"),
+    re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z][A-Z])(?=[a-z])|[^A-Za-z0-9]+"),
+    re.compile(r"[^A-Za-z0-9]+"),
+)
+
+
+def marks_credential(key: str) -> bool:
+    """True for a key, as a caller spelled it, that marks a credential on any reading of
+    where its words break."""
+    return any(is_credential(breaks.sub("_", key).lower()) for breaks in _WORD_BREAKS)
+
+
 def is_vocabulary(annotation: Any) -> bool:
     """True for a Literal or Enum annotation, alone, in a list or inside Optional/Union."""
     origin = get_origin(annotation)
@@ -344,47 +369,171 @@ def _nested_model(annotation: Any) -> type[BaseModel] | None:
     return None
 
 
+def _chars(value: Any) -> int:
+    """A string's characters, else its compact JSON's."""
+    if isinstance(value, str):
+        return len(value)
+    return len(json.dumps(value, separators=(",", ":"), ensure_ascii=False))
+
+
 def digest(value: Any) -> dict[str, Any]:
     """A value's `sha256_value` (so a memory value's matches its `content_sha256`) and
     length: a string's characters, else its compact JSON's."""
-    size = (
-        len(value)
-        if isinstance(value, str)
-        else len(json.dumps(value, separators=(",", ":"), ensure_ascii=False))
-    )
-    return {"sha256": sha256_value(value), "chars": size}
+    return {"sha256": sha256_value(value), "chars": _chars(value)}
 
 
-def _shape(model: type[BaseModel], dumped: dict[str, Any]) -> dict[str, Any]:
+def keyed(label: bytes, value: str) -> str:
+    """The hex HMAC-SHA-256 of `value` (UTF-8) under a key that is the HMAC-SHA-256 of
+    `label` under the root secret (`jwt_secret`): a reader of the row without the secret can
+    neither reverse it nor confirm a guess of it, as a list of addresses would an unkeyed
+    hash, provided they cannot make the server hash a value they choose under the same
+    label and scope and read the result back; a caller who can confirms their guesses.
+    So each use has its own label, and a use that hashes a value its caller chooses binds
+    into `value` the scope its rows are read in (`grants.resolve`: the org and the
+    namespace), so a guess hashed in one scope matches no row of another. SCIM hashes the
+    subjects the server resolves, which no reader of its rows chooses, so it binds none. A
+    rotated secret gives every value another digest, so rows written before and after the
+    rotation no longer match."""
+    key = hmac.new(settings.jwt_secret.encode(), label, hashlib.sha256).digest()
+    return hmac.new(key, value.encode(), hashlib.sha256).hexdigest()
+
+
+# The most characters a subject keeps of one identifier it names in clear, so a row stays
+# small whatever a stored value holds.
+# not a setting: it bounds one audit row, and no deployment gains from another value
+NAMED_CHARS = 256
+
+
+def _kept(text: str) -> dict[str, Any]:
+    """`text` cut to `NAMED_CHARS` characters, with its digest: two values with one
+    beginning read apart."""
+    cut = text if len(text) <= NAMED_CHARS else text[: NAMED_CHARS - 1] + "…"
+    return {"text": cut, **digest(text)}
+
+
+def named(value: Any) -> Any:
+    """An identifier a subject names in clear because it is configuration and no secret (a
+    token issuer, an audience, a client id, a mail domain): text as given up to
+    `NAMED_CHARS` characters. A longer one is `{"text", "sha256", "chars"}`: its first
+    characters ending in `…`, and the digest of the whole. Any other value as given."""
+    if not isinstance(value, str) or len(value) <= NAMED_CHARS:
+        return value
+    return _kept(value)
+
+
+def named_if(value: Any, matched: bool) -> Any:
+    """`named(value)` for a name a call sent that `matched` something stored, else None,
+    with no hash and no length: text that named nothing can be a pasted secret, and an
+    unkeyed hash of a short secret confirms a guess of it."""
+    return named(value) if matched else None
+
+
+def named_url(value: Any) -> Any:
+    """A URL a subject names in clear (a key URL, an identity provider's issuer): as
+    `named` keeps it when it holds no userinfo, query or fragment. Those can carry a
+    credential, which the row leaves out and does not hash: a hash beside the rest of the
+    URL confirms a guess of it. A URL with one is `{"text", "sha256", "chars"}` of its
+    scheme, host, port and path alone, so two URLs that differ only in the parts left out
+    read alike. Text that is no URL with a scheme and a host is None, with no hash and no
+    length: any part of it can be the credential. Any other value as given."""
+    if not isinstance(value, str):
+        return value
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return None
+    _userinfo, at, host_port = parts.netloc.rpartition("@")
+    if not parts.scheme or not host_port:
+        return None
+    if not (at or parts.query or parts.fragment):
+        return named(value)
+    # The scheme as the value spells it, as a URL kept whole has it: `urlsplit` lower-cases
+    # its own.
+    spelled = value.partition(":")[0]
+    scheme = spelled if spelled.lower() == parts.scheme else parts.scheme
+    return _kept(urlunsplit((scheme, host_port, parts.path, "", "")))
+
+
+def _shape(
+    model: type[BaseModel], dumped: dict[str, Any], *, hashed: bool = True
+) -> dict[str, Any]:
+    """`dumped`, a dump of `model`, as `input_subject` keeps it; with `hashed` False, a
+    value it would hash is kept as its length alone."""
     fields = model.model_fields
     subject: dict[str, Any] = {}
     for name, value in dumped.items():
         field = fields.get(name)
         annotation = field.annotation if field is not None else None
-        # A nested model is shaped field by field; a free-form dict (a record's fields)
-        # has no model and is hashed whole below.
+        # A field named for a SHA-256 (`if_match_sha256`, `approved_sha256`) holds a hash
+        # of a stored text, which a reader who guesses the text computes too.
+        withheld = names_a_hash(name) or (field is not None and _withholds(field))
+        # A nested model is shaped field by field, a withheld one with no hash; a free-form
+        # dict (a record's fields) has no model and is hashed whole below.
         nested = _nested_model(annotation)
         if nested is not None and isinstance(value, dict):
-            subject[name] = _shape(nested, value)
+            subject[name] = _shape(nested, value, hashed=hashed and not withheld)
             continue
-        keep = (
-            value in (None, "", [], {})
-            or (annotation is not None and _is_number_or_time(annotation))
-            or (
-                (name in _NAMING_FIELDS or name.endswith(_NAMING_SUFFIXES))
-                and not is_credential(name)
+        keep = value in (None, "", [], {}) or (
+            not withheld
+            and (
+                (annotation is not None and _is_number_or_time(annotation))
+                or (
+                    (name in _NAMING_FIELDS or name.endswith(_NAMING_SUFFIXES))
+                    and not is_credential(name)
+                )
+                or (annotation is not None and is_vocabulary(annotation))
             )
-            or (annotation is not None and is_vocabulary(annotation))
         )
-        subject[name] = value if keep else digest(value)
+        if keep:
+            subject[name] = value
+        elif hashed and not withheld:
+            # An entry's hash (`conflicts.bulk_accept`'s `items[].memory_sha256`) would
+            # stay inside the digest of the list that holds it.
+            subject[name] = digest(hashes_as_lengths(value))
+        else:
+            subject[name] = {"chars": _chars(value)}
     return subject
+
+
+def names_a_hash(name: Any) -> bool:
+    """Whether a field's or a key's name says it holds a SHA-256 (`if_match_sha256`,
+    `preview_sha256`): the hash the server answered of a stored text, which a reader who
+    guesses the text computes too. An audit subject keeps such a value as its length alone
+    (`hashes_as_lengths`), and a ledger row leaves it out (`event_args.read_args`)."""
+    return isinstance(name, str) and name.endswith("sha256")
+
+
+def hashes_as_lengths(value: Any) -> Any:
+    """`value` with what each key that `names_a_hash` holds, at any depth of its objects
+    and lists, as its length alone when not empty: for a subject an op builds from its
+    input itself, and for a value `input_subject` hashes."""
+    if isinstance(value, dict):
+        return {
+            key: {"chars": _chars(item)}
+            if names_a_hash(key) and item not in (None, "", [], {})
+            else hashes_as_lengths(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [hashes_as_lengths(item) for item in value]
+    return value
+
+
+def _withholds(field: FieldInfo) -> bool:
+    """Whether the op marks the field `LedgerWithheld`: text a secret's screen or the `high`
+    tier can keep from a reader of the audit log, which any viewer of the namespace has."""
+    return any(isinstance(mark, LedgerWithheld) for mark in field.metadata)
 
 
 def input_subject(input_obj: BaseModel) -> dict[str, Any]:
     """The audit subject of a validated op input that declares no `audit_subject`. Kept as
     sent: empty values, numbers, booleans, dates and times, Literal or Enum values, and
-    naming fields not named as a credential. A nested model is shaped by the same rule;
-    every other value (a free-form dict included) becomes its SHA-256 and length."""
+    naming fields not named as a credential. A nested model is shaped by the same rule.
+    Every other value (a free-form dict included) becomes its SHA-256 and length, but in a
+    field marked `LedgerWithheld`, whatever was sent: there it becomes its length alone,
+    and so does the field itself unless it holds a model, since an unkeyed hash of a short
+    secret confirms a guess of it. A field named for a SHA-256 (`names_a_hash`) keeps its
+    length alone too, at any depth: it holds such a hash already."""
     return _shape(type(input_obj), input_obj.model_dump(mode="json"))
 
 
@@ -447,7 +596,7 @@ def _current_token_id() -> str:
 def row_matches_hash(row: dict[str, Any]) -> bool:
     """True if `row`'s stored `row_hash` matches a recompute over its
     canonical content. Single source of truth for tamper detection —
-    `verify_audit_hashes()`, the audit_verifier worker, and the dev CLI all
+    `verify_audit_hashes()`, the audit_verifier worker, and `loom compliance verify-chain` all
     call this. `ts` may be a datetime or an already-canonical string.
     """
     ts_str = _ts_canonical_form(row["ts"]) if isinstance(row["ts"], datetime) else str(row["ts"])

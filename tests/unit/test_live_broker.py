@@ -309,8 +309,9 @@ async def test_a_headless_caller_skips_a_connected_leg_by_identity(
 ) -> None:
     counted: list[dict[str, Any]] = []
     monkeypatch.setattr(broker.metrics, "record_live_leg", lambda **kw: counted.append(kw))
-    connected = leg(registration(credential_mode="connected"), engine)
-    [result] = await broker.run([connected], time.monotonic() + 2, reach(headless=True))
+    connected = leg(registration(credential_mode="connected", owner="alice"), engine)
+    bot = reach(subject="sa:bot", person="", acting_bot="bot")
+    [result] = await broker.run([connected], time.monotonic() + 2, bot)
     assert (result.state, result.reason) == ("skipped", "identity")
     assert engine.calls["live:docs"] == 0
     assert [(c["state"], c["reason"]) for c in counted] == [("skipped", "identity")]
@@ -450,7 +451,7 @@ async def test_every_classification_reads_before_any_leg_starts(
             read_done.append(time.monotonic())
             return True
 
-    slow = SlowReach(org="acme", subject="alice@example.com", principal="p", headless=False)
+    slow = SlowReach(org="acme", subject="alice@example.com", principal="p")
     legs = [leg(registration(f"r{n}", namespace=f"ns{n}"), engine) for n in range(3)]
     legs.append(leg(registration("k", namespace="known"), engine))
     await broker.run(legs, time.monotonic() + 3, slow)
@@ -525,14 +526,15 @@ async def test_a_private_leg_leaves_a_row_that_names_its_source_and_nothing_it_r
     """Fails when a leg run under private work writes its state, reason, counts or time,
     or its breaker's transitions, to the audit log, where every reader of the source's
     namespace lists them: they say what a person's own account answered."""
-    answers = registration("answers", credential_mode="connected")
-    fails = registration("fails", credential_mode="connected")
+    answers = registration("answers", credential_mode="connected", owner="alice@example.com")
+    fails = registration("fails", credential_mode="connected", owner="alice@example.com")
     engine.script("live:answers", Answer(items=2))
     engine.script("live:fails", Fail())
     with private_work():
         for _ in range(3):
             legs = [leg(answers, engine), leg(fails, engine)]
-            results = await broker.run(legs, time.monotonic() + 2, reach())
+            owner = reach(reader="alice@example.com")
+            results = await broker.run(legs, time.monotonic() + 2, owner)
     await _drain()
     assert [(r.state, r.rows) for r in results] == [("searched", 2), ("unavailable", 0)]
     assert broker._breaker(fails).state == "OPEN"
@@ -550,6 +552,35 @@ async def test_a_private_leg_leaves_a_row_that_names_its_source_and_nothing_it_r
         for reg in (answers, fails)
     ]
     assert {r["namespace"] for r in rows} == {"team"}
+
+
+async def test_a_leg_with_an_audit_namespace_files_its_row_there_with_its_outcome(
+    engine: ScriptedEngine, rows: list[dict[str, Any]]
+) -> None:
+    """Fails when a leg that names an audit namespace (a permission recheck's, under the
+    copy's mirror) is filed under its registration's namespace, where a reader of the
+    collection lists it, names its item, or loses its outcome codes under private work,
+    which the recheck gauge reads; and when a leg without one leaves its registration's
+    namespace."""
+    mirror = "acl-" + "0" * 24
+    rechecked = replace(
+        leg(registration("rechecked"), engine),
+        kind="verify",
+        locator="doc://item",
+        audit_namespace=mirror,
+    )
+    plain = leg(registration("plain"), engine)
+    engine.script(rechecked.id, Fail())
+    with private_work():
+        await broker.run([rechecked, plain], time.monotonic() + 2, reach())
+    await _drain()
+    filed = {r["subject"]["source_name"]: r for r in rows if r["event"] == "live.leg"}
+    assert filed["rechecked"]["namespace"] == mirror
+    assert filed["plain"]["namespace"] == "team"
+    subject = filed["rechecked"]["subject"]
+    assert (subject["state"], subject["reason"]) == ("unavailable", "upstream_error")
+    assert "locators" not in subject and "doc://item" not in json.dumps(subject)
+    assert "state" not in filed["plain"]["subject"]
 
 
 async def test_service_legs_are_audited_as_service_runs_and_kept_out_of_the_request(

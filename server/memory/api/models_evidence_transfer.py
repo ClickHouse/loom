@@ -8,8 +8,10 @@ from typing import Annotated
 from pydantic import BaseModel, Field, model_validator
 
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.domain.okf_evidence import IMPORT_MAX_ITEMS
 from server.operations.arguments import PerItemInput
+from server.operations.base import LEDGER_WITHHELD
 from server.operations.reply_shape import ReplyResume
 
 
@@ -55,7 +57,7 @@ class EvidenceEdge(BaseModel):
     created_at: str = ""
 
 
-class MemoryExportEvidenceInput(ReplyResume, PerItemInput):
+class MemoryExportEvidenceInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
     # `edges` pages the namespace's live operator_edges.
@@ -79,7 +81,7 @@ class MemoryExportEvidenceInput(ReplyResume, PerItemInput):
         return self
 
 
-class MemoryExportEvidenceOutput(BaseModel):
+class MemoryExportEvidenceOutput(AudienceEcho):
     # `kind: chunks`: live chunks ordered by session then chunk index, each with its links.
     chunks: list[EvidenceChunk] = Field(default_factory=list)
     # `kind: digests`: the latest live digest per session, ordered by session id.
@@ -105,10 +107,14 @@ class MemoryImportEvidenceInput(BaseModel):
     # Chunks to re-embed and insert (≤256); empty-content or session-less ones are skipped,
     # one that reads as high is inserted without a vector, and a key cut between
     # two calls' chunks is not found.
-    chunks: list[EvidenceChunk] = Field(default_factory=list, max_length=IMPORT_MAX_ITEMS)
+    chunks: Annotated[list[EvidenceChunk], LEDGER_WITHHELD] = Field(
+        default_factory=list, max_length=IMPORT_MAX_ITEMS
+    )
     # Session digests to re-embed and insert (≤256); only exact extractive summaries
     # with complete, currently eligible source proof are written.
-    digests: list[EvidenceDigest] = Field(default_factory=list, max_length=IMPORT_MAX_ITEMS)
+    digests: Annotated[list[EvidenceDigest], LEDGER_WITHHELD] = Field(
+        default_factory=list, max_length=IMPORT_MAX_ITEMS
+    )
     # Stamped into memory_chunks.source_url when the chunk carries none.
     source_trace: str = Field(default="okf-import", max_length=512)
 
@@ -133,3 +139,11 @@ class MemoryImportEvidenceOutput(BaseModel):
     # long for its regexes; sent in a smaller request they are checked, unless one is
     # too long alone, which must be shortened.
     unchecked: int = 0
+    # Chunks left out because they hold a text a previous deletion refuses, each as
+    # `session_id:chunk_index` and counted in `skipped`; two sent chunks can share an id,
+    # which is listed once for each one left out.
+    forgotten_chunks: list[str] = Field(default_factory=list)
+    # Digests left out because they hold a text a previous deletion refuses, each as its
+    # `session_id` and counted in `skipped`; two sent digests can share a session id, which
+    # is listed once for each one left out.
+    forgotten_digests: list[str] = Field(default_factory=list)

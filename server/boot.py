@@ -1,9 +1,10 @@
-"""The lifespan's boot and shutdown steps: the fenced boot migration, the seal of the rows
-stored plain and the pg_repack check, the leader's tracker namespace rows, the one-shot boot
+"""The lifespan's boot and shutdown steps: the embedder check before the process enrolls,
+the fenced boot migration, the seal of the rows stored plain, the model configuration's load
+and the embedder check after it, the leader's tracker namespace rows, the one-shot boot
 tasks, the revocation snapshot and signing keyring, the embedder build and the startup heap
 freeze, the supervisor lease loop, the provider report, the vector capability probes, the
-similarity-gate calibration and the write drain before the ClickHouse client closes.
-`server.main.lifespan` runs them in order."""
+similarity-gate calibration, the saved model configuration's refresh, and the write drain
+before the ClickHouse client closes. `server.main.lifespan` runs them in order."""
 
 from __future__ import annotations
 
@@ -14,7 +15,7 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from server.core.background import register_deferred_task
 from server.core.logging_config import log_value
@@ -25,7 +26,9 @@ if TYPE_CHECKING:
     from server.core.leases import Lease
     from server.core.mode_steps import Split, Step
     from server.core.seal import SealedTable
+    from server.embedding.embedder import EmbedderExtraMissing, EmbedderKeyMissing
     from server.erasure.domain.scopes import Unfinished
+    from server.insights.api.models_provider_setup import ProviderSetupInput
 
 # What a process that skipped the boot step is serving without — the pending migration files
 # named at boot, carried by /v1/health.
@@ -392,12 +395,8 @@ def require_local_rerank_package() -> None:
     such search would go without its rerank. The settings load leaves this to the server,
     so a script that only reads the settings runs without the package. Settings only: run
     before anything touches a store."""
-    from server.settings import local_rerank_refusal
-
-    served = settings.local_reranker_aliases()
-    for env, name in settings.rerank_defaults().items():
-        if refusal := local_rerank_refusal(name, served):
-            raise RuntimeError(f"refusing to start: {env}={name}: {refusal}")
+    if refusal := settings.rerank_default_refusal():
+        raise RuntimeError(f"refusing to start: {refusal}")
 
 
 def warn_body_pools(memory: float | None = None) -> bool:
@@ -446,13 +445,11 @@ async def start_postgres(ch: Any) -> None:
     ClickHouse records (`pg_profile.check_recorded_deployment`), then open it, apply its
     migrations and check its commit durability (`pg_profile.start`), then ready the memory
     journal (`pg_journal.start`) before this process's first commit and before its workers
-    start, drop the scratch table of a reconcile cut off (`restore_backlog.drop_leftover`)
-    before an erasure can run, and check that its erasures and purges can rewrite a table of
-    keys (`key_rewrite.check_pg_repack`): a problem `/v1/health` names, not a refused boot,
-    since only a rewrite of a table that holds deleted keys needs it. Before the ClickHouse
+    start, and drop the scratch table of a reconcile cut off
+    (`restore_backlog.drop_leftover`) before an erasure can run. Before the ClickHouse
     migrations: their fence, the provider configuration lock, is a `loom.leases` row, and
     Postgres's own migrations take no lease."""
-    from server.core import key_rewrite, pg, pg_profile
+    from server.core import pg, pg_profile
 
     global SKIPPED_PG_MIGRATIONS
     if pg.enabled():
@@ -464,7 +461,6 @@ async def start_postgres(ch: Any) -> None:
         # exist before this process's first commit, whether a worker keeps them or not.
         await pg_journal.start(migrating=settings.boot_migrate)
         await restore_backlog.drop_leftover(ch)
-        await key_rewrite.check_pg_repack()
 
 
 def sealed_tables() -> tuple[SealedTable, ...]:
@@ -1292,24 +1288,52 @@ async def _provider_configuration_exists(ch: Any) -> bool:
     return bool(exists["n"] == 1)
 
 
+async def held_configurations(ch: Any) -> tuple[list[dict[str, Any]], bool]:
+    """The model provider configurations, newest first, from the store that holds them
+    now, and whether that is ClickHouse under the Postgres authority: until
+    `COPY_PROVIDERS` has passed, the Postgres table holds none of them, so a saved or
+    pending configuration would read as absent there."""
+    from server.core import mode_steps, pg
+    from server.core.ch import sequential_reads
+    from server.insights.store import provider_configuration
+
+    uncopied = pg.enabled() and bool(await mode_steps.open_steps([COPY_PROVIDERS]))
+    # In order: a replica that has not seen a committed or pending row would answer as if
+    # there were none.
+    with sequential_reads():
+        if uncopied:
+            return await provider_configuration.clickhouse_configurations(ch), True
+        return await provider_configuration.configurations(ch=ch), False
+
+
+async def held_configuration_rows(ch: Any) -> list[dict[str, Any]]:
+    """The rows of `held_configurations`; an empty list when there is no table or database
+    yet, as before the first migrations nothing is saved. Any other failure is raised, for
+    the caller to grade. The boot's embedder check before enrolling
+    (`require_embedder_before_enrolling`) and `loom doctor` both read them."""
+    from server.core.ch import BEFORE_MIGRATIONS_CODES
+    from server.core.ch_errors import error_code
+
+    try:
+        rows, _ = await held_configurations(ch)
+    except Exception as e:
+        if error_code(e) in BEFORE_MIGRATIONS_CODES:
+            return []
+        raise
+    return rows
+
+
 async def _admit(ch: Any, *, discard_failed: bool) -> dict[str, Any] | None:
     """Refuse the files while a model change is pending; with `discard_failed`, return one
     that failed before publication for the caller to discard. Under Postgres, until
     `COPY_PROVIDERS` has passed, admit on the ClickHouse rows and copy them only once
     admitted."""
-    from server.core import mode_steps, pg
-    from server.core.ch import query_tag, sequential_reads
+    from server.core import mode_steps
+    from server.core.ch import query_tag
     from server.erasure.domain.scopes import Unfinished
     from server.insights.domain.provider_setup import pending_configuration
-    from server.insights.store import provider_configuration
 
-    uncopied = pg.enabled() and bool(await mode_steps.open_steps([COPY_PROVIDERS]))
-    # In order: a replica that has not seen the pending row would let the DDL through.
-    with sequential_reads():
-        if uncopied:
-            rows = await provider_configuration.clickhouse_configurations(ch)
-        else:
-            rows = await provider_configuration.configurations(ch=ch)
+    rows, uncopied = await held_configurations(ch)
     pending = pending_configuration(rows)
     if pending is not None and not (discard_failed and _before_publication(pending)):
         raise RuntimeError(
@@ -1451,9 +1475,9 @@ async def provider_report() -> None:
     One INFO line naming the LLM provider/model an unset
     LOOM_LLM_PROVIDER was inferred to and from what (silent when explicit).
     Then the embedder dim probe, which catches a LOOM_EMBEDDING_MODEL vs
-    LOOM_EMBEDDING_DIM mismatch; it falls back gracefully for a fake/keyless
-    embedder. Last, a warning per knowledge window setting past the embedder's
-    limit, which its windows are cut at instead.
+    LOOM_EMBEDDING_DIM mismatch; when the probe fails, the width stays
+    LOOM_EMBEDDING_DIM. Last, a warning per knowledge window setting past the
+    embedder's limit, which its windows are cut at instead.
     """
     from server.embedding import embedder as _embedder_mod
     from server.llm.client import log_conflict_resolver_resolution, log_llm_provider_resolution
@@ -1602,6 +1626,28 @@ async def ensure_default_namespace() -> None:
     from server.auth.default_namespace import ensure_default_namespace_cached
 
     await ensure_default_namespace_cached()
+    await _warn_of_resting_protection()
+
+
+async def _warn_of_resting_protection() -> None:
+    """Say that the memory protection stored for these namespaces keeps nothing while the
+    server requires no sign-in: no call can be told from a person's."""
+    from server.memory.store import protected_reads
+
+    log = logging.getLogger(__name__)
+    named = 10  # not a setting: the namespaces the line names
+    try:
+        found = await protected_reads.namespaces_with_rule(named + 1)
+    except Exception as e:  # noqa: BLE001 — a log line never fails the start
+        log.warning("memory protection not read at start: %s", type(e).__name__)
+        return
+    if found:
+        log.warning(
+            "sign-in is off, so memory_protection keeps nothing in %s%s: any caller changes "
+            "a pinned or verified memory there. It holds again once sign-in is required.",
+            ", ".join(found[:named]),
+            " and more" if len(found) > named else "",
+        )
 
 
 def start_probe_listener() -> Listener | None:
@@ -1617,20 +1663,22 @@ def start_probe_listener() -> Listener | None:
     return cell_probe.start_listener()
 
 
-async def open_sealed_values() -> asyncio.Task[None]:
+async def open_sealed_values() -> list[asyncio.Task[None]]:
     """Start the sealing root's refresh (`server.auth.sealing`), then load the active model
-    configuration, the first stored value a process opens: every read after this may unseal
-    one. While the key manager has not unwrapped the root, a configuration sealed under it
-    holds model work until the refresh loop applies it, and the snapshots of stored values
-    load those under it unopened until `reopen_sealed_snapshots` reads them again. The
-    refresh's task."""
+    configuration and refuse an embedder that cannot embed with it
+    (`load_model_configuration`); the configuration is the first stored value a process
+    opens: every read after this may unseal one. While this process does not hold the
+    root, a configuration sealed under it holds model work until the refresh loop
+    applies it, and the snapshots of stored values load those under it unopened until
+    `reopen_sealed_snapshots` reads them again. The refresh's task, tracked by the
+    process's retirement gate; none without a key manager's root."""
     from server.auth import sealing
-    from server.insights.app.provider_runtime import load_active_configuration
+    from server.core.retirement import get_gate
 
     sealing.on_unwrap(reopen_sealed_snapshots)
     task = await sealing.start_refresh_loop()
-    await load_active_configuration(hold_sealed=True)
-    return task
+    await load_model_configuration()
+    return [get_gate().track(task)] if task else []
 
 
 async def reopen_sealed_snapshots() -> None:
@@ -1650,12 +1698,14 @@ async def reopen_sealed_snapshots() -> None:
 
 async def start_token_state() -> list[asyncio.Task[None]]:
     """Every process that verifies tokens loads the revocation snapshot, the
-    signing keyring and the grant watermark at boot and re-reads them on their cadence.
-    An issuer's keys are fetched at their first use (`server.auth.issuer_keys`)."""
-    from server.auth import keyring, revocation
+    signing keyring and the grant watermark at boot and re-reads them on their cadence,
+    and installs the loader of its reads' label scope. An issuer's keys are fetched at
+    their first use (`server.auth.issuer_keys`)."""
+    from server.auth import keyring, namespace_labels, revocation
     from server.core import grant_cache, pg, pg_listen
     from server.core.ch import query_tag
 
+    namespace_labels.install()
     with query_tag("revocation.refresh"):
         await revocation.load_at_boot()
     with query_tag("auth.keyring_refresh"):
@@ -1692,6 +1742,19 @@ async def adopt_runtime_overrides() -> None:
     settings_overrides.adopt(snapshot)
     org_quota.adopt(snapshot)
     tenant_slots.adopt(snapshot)
+
+
+def start_health_snapshots() -> list[asyncio.Task[None]]:
+    """The snapshots every serving process keeps for `/v1/health`: the extractor's
+    hidden-text capabilities (none with no extractor configured), and the security
+    canary's newest round, read each minute for Health and the canary's gauges."""
+    from server.insights.app import security_canary
+    from server.knowledge.app.extractors import capabilities_refresh_loop
+
+    return [
+        asyncio.create_task(capabilities_refresh_loop(), name="extractor-capabilities"),
+        security_canary.start_refresh_loop(),
+    ]
 
 
 def start_transfer_scratch_sweep() -> asyncio.Task[None]:
@@ -1948,8 +2011,15 @@ def register_readiness_checks(ch: Any) -> None:
     the ledger are startup gates, read until they first pass."""
     from server.assistant.app import service as assistant_service
     from server.auth import keyring, revocation, sealing
-    from server.code.app.index import mirrors, repo_registry, sandbox
-    from server.core import deployment_config, grant_cache, model_work_gate, pg_profile, readiness
+    from server.code.app.index import audience_config, mirrors, repo_registry, sandbox
+    from server.core import (
+        deployment_config,
+        grant_cache,
+        label_scope,
+        model_work_gate,
+        pg_profile,
+        readiness,
+    )
     from server.memory.app import embedder_calibration
     from server.tracker.app import registry_sources
 
@@ -1983,9 +2053,11 @@ def register_readiness_checks(ch: Any) -> None:
     readiness.register("revocation", revocation.readiness_check)
     readiness.register("keyring", keyring.readiness_check)
     readiness.register("sealing_root", sealing.readiness_check, startup=True)
+    readiness.register("label_scope", label_scope.readiness_check)
     readiness.register("grant_watermark", grant_cache.readiness_check, required=False)
     readiness.register("tracker_registry", registry_sources.readiness_check)
     readiness.register("code_registry", repo_registry.readiness_check, required=False)
+    readiness.register("code_audience_config", audience_config.readiness_check, required=False)
     readiness.register("runtime_overrides", _overrides_ready)
     readiness.register("calibration", embedder_calibration.readiness_check)
     readiness.register("config_drift", deployment_config.readiness_check)
@@ -2000,6 +2072,21 @@ def register_readiness_checks(ch: Any) -> None:
     # replica at once, and an LB with no ready backend would cut off the
     # /v1/admin/models routes that finish it (the middleware keeps them open).
     readiness.register("model_work_gate", model_work_gate.readiness_check, required=False)
+    # Reported, not required: through a journal store outage every change is still served
+    # and waits in the outbox, so no replica leaves rotation for it.
+    from server.workers import governance_journal_health
+
+    readiness.register(
+        "governance_journal",
+        governance_journal_health.readiness_check,
+        required=False,
+        ttl_s=15.0,
+    )
+    # Reported, not required: a restore that missed its recovery target leaves the
+    # operator a checklist, and every replica serves meanwhile.
+    from server.core import restore_state
+
+    readiness.register(restore_state.CHECK, restore_state.check, required=False, ttl_s=60.0)
     # Only where an assistant is configured: a missing check means none is.
     if settings.assistant_enabled:
         readiness.register("assistant", assistant_service.readiness_check, required=False)
@@ -2045,6 +2132,159 @@ def install_drain_on_sigterm() -> bool:
 
     signal.signal(signal.SIGTERM, _handler)
     return True
+
+
+def _refuse_embedder(refused: EmbedderKeyMissing | EmbedderExtraMissing) -> NoReturn:
+    """Logged first, so the reason heads the startup failure's traceback."""
+    logging.getLogger(__name__).error("Embedder: %s", refused)
+    raise refused
+
+
+async def require_embedder_before_enrolling(ch: Any) -> None:
+    """Raise, before this process enrolls as a provider participant, what the boot's step
+    after enrolling (`load_model_configuration`) raises, where the environment's embedder
+    cannot embed and the configurations (`held_configuration_rows`) tell that the served
+    one cannot either: the environment's serves (nothing saved in Settings → Models & keys
+    is committed, a reset to the environment's is, or there is no table or database yet),
+    or the committed saved configuration's embedder cannot embed with the keys it holds and
+    the environment's (`_saved_refusal`). A committed row the load refuses to start on
+    raises its RuntimeError first (`provider_runtime.committed_setup`): an envelope that
+    does not open, or a reset whose embedding settings differ from the environment's.
+    The committed envelope may be sealed under a sealing root, which the key manager is
+    asked to unwrap first (`sealing.unwrap_once`), a failure left uncounted so the boot's
+    sealing refresh after enrolling asks again at once, unless the key manager did not
+    answer within the bound, which counts. Return otherwise; rows that cannot be read,
+    and an envelope sealed under a root this process does not hold, leave the refusal to
+    `require_embedder`, which stays the authority: a configuration committed after this
+    read decides there.
+    Under the Postgres authority it reads Postgres before `require_storage_authority`, so
+    it first refuses a Postgres that is not the deployment ClickHouse records, as
+    `start_postgres` does: another deployment's configurations would decide the refusal.
+    Under the ClickHouse authority it first refuses a ClickHouse that records another
+    authority, as `require_storage_authority` does. Neither writes. Why it runs before
+    enrolling: docs/architecture/llm-architecture.md#selection."""
+    from server.auth import sealing
+    from server.core import pg, pg_profile
+    from server.core.error_summary import error_summary
+    from server.core.secrets_at_rest import SealingUnavailable
+    from server.embedding.embedder import served_refusal
+    from server.insights.app.provider_runtime import committed_setup
+    from server.insights.domain.provider_setup import committed_configuration
+
+    if (refused := served_refusal()) is None:
+        return
+    await pg_profile.check_recorded_deployment(ch)
+    try:
+        if not pg.enabled():
+            # Another authority's record refuses here, as `require_storage_authority` does
+            # after the migrations: ClickHouse's rows are then a copy no server reads.
+            await pg_profile.recorded_authority(ch)
+        rows = await held_configuration_rows(ch)
+    except pg.AuthorityMismatch:
+        raise
+    except Exception as e:  # noqa: BLE001 — rows that cannot be read leave the refusal to require_embedder
+        logging.getLogger(__name__).warning(
+            "embedder check before enrolling: saved configurations unread (%s); "
+            "the check after enrolling decides",
+            # Its type and code alone: a malformed DSN's error can quote its password.
+            error_summary(e),
+        )
+        return
+    active = committed_configuration(rows)
+    if active is not None:
+        if active["state"] != "environment":  # a reset opens no envelope
+            await sealing.unwrap_once(backoff=False)
+        try:
+            # As the load: `committed_setup` raises where it refuses to start, and answers
+            # None for a reset, where the environment's refusal stands.
+            setup = committed_setup(active)
+        except SealingUnavailable as e:
+            logging.getLogger(__name__).warning(
+                "embedder check before enrolling: the saved model configuration is sealed "
+                "under a sealing root this process does not hold (%s); the check after "
+                "enrolling decides",
+                sealing.configuration_refusal() or e,
+            )
+            return
+        if setup is not None:
+            refused = _saved_refusal(setup)
+    if refused is not None:
+        _refuse_embedder(refused)
+
+
+def _saved_refusal(setup: ProviderSetupInput) -> EmbedderKeyMissing | EmbedderExtraMissing | None:
+    """What `require_embedder` raises once the committed saved configuration `setup`, opened
+    from its envelope, loads, read as `loom doctor` reads it: its embedder graded over the
+    keys it holds and then the environment's (`provider_runtime.setup_embedder`). None
+    where that embedder embeds, and where the gateway check refuses the configuration: its
+    keys are not installed then, model work is held and `require_embedder` lets the
+    process start."""
+    from server.embedding.embedder import embedder_refused
+    from server.insights.app.provider_runtime import gateway_refusal, setup_embedder
+
+    if gateway_refusal(setup):
+        return None
+    served = setup_embedder(setup)
+    if served.reason is None:
+        return None
+    return embedder_refused(served.model, setup.embedding.provider, served.reason, served)
+
+
+def require_embedder() -> None:
+    """Refuse to start a process whose served embedder cannot embed (`served_refusal`),
+    rather than serve with every embedding call failing. Runs once the saved model
+    configuration is loaded, the first point its keys are known. In the server,
+    `require_embedder_before_enrolling` has refused before enrolling where the
+    configurations it read tell the same refusal.
+
+    Skipped while the gateway check refuses the committed configuration: its keys are
+    not installed, model work is held until a replacement is saved, so nothing embeds,
+    and the process has to start for the dashboard that saves the replacement. Skipped
+    too while the committed configuration is sealed under a sealing root this process does
+    not hold (`provider_runtime.sealed_configuration_held`): its embedder is not
+    known, and model work is held until the refresh loop opens and applies it."""
+    from server.embedding.embedder import served_refusal
+    from server.insights.app.provider_runtime import (
+        refused_configuration,
+        sealed_configuration_held,
+        sealed_configuration_unread,
+    )
+
+    if refusal := refused_configuration():
+        logging.getLogger(__name__).warning(
+            "Embedder not checked: model work is held, as the saved model configuration "
+            "is not applied: %s",
+            refusal,
+        )
+        return
+    if sealed_configuration_held():
+        logging.getLogger(__name__).warning(
+            "Embedder not checked: model work is held while the saved model configuration "
+            "is sealed under a sealing root this process does not hold (%s)",
+            sealed_configuration_unread(),
+        )
+        return
+    if (refused := served_refusal()) is not None:
+        _refuse_embedder(refused)
+
+
+async def load_model_configuration() -> None:
+    """Install the model configuration that serves (`load_active_configuration`), then
+    refuse an embedder that cannot embed with it (`require_embedder`). The server's
+    lifespan and the workers child run it through `open_sealed_values`, before they take or
+    follow the workers lease; a configuration sealed under a root this process does not
+    hold holds model work instead of raising (`hold_sealed`)."""
+    from server.insights.app.provider_runtime import load_active_configuration
+
+    await load_active_configuration(hold_sealed=True)
+    require_embedder()
+
+
+def start_configuration_refresh() -> asyncio.Task[None]:
+    """Every process re-reads the saved model configuration on a timer (`refresh_loop`)."""
+    from server.insights.app.provider_runtime import refresh_loop
+
+    return asyncio.create_task(refresh_loop(), name="provider-configuration-refresh")
 
 
 def build_embedder() -> None:

@@ -1,15 +1,18 @@
-"""The chat app on its first platform: direct messages in, verified answers out."""
+"""The chat app on its first platform: direct messages and mentions in, verified answers
+out."""
 
 from __future__ import annotations
 
 import time
-from collections import OrderedDict
 from collections.abc import AsyncIterator, Mapping
 from typing import Any, Final
 
 from loom_chat_app import inventory
 from loom_chat_app.adapters.base import (
     POST_TYPE,
+    ConversationInfo,
+    ConversationKind,
+    ConversationRef,
     FoundPost,
     MessageRef,
     Person,
@@ -22,8 +25,10 @@ from loom_chat_app.adapters.slack import blocks, scopes
 from loom_chat_app.adapters.slack.calls import PlatformError, WebApi
 from loom_chat_app.adapters.slack.events import NAME, SocketEvents
 from loom_chat_app.renderer import ir
+from loom_chat_app.ttl_cache import TtlCache
 
 PERSON_TTL_S: Final = 600.0
+PEOPLE_MAX: Final = 10_000
 REPLIES_PAGE: Final = 200
 # What `conversations.replies` answers for a message or thread that is gone.
 _GONE: Final = frozenset({"thread_not_found", "message_not_found"})
@@ -34,6 +39,8 @@ _now = time.monotonic
 def _person(user_id: str, user: Mapping[str, Any]) -> Person:
     profile = user.get("profile")
     profile = profile if isinstance(profile, Mapping) else {}
+    enterprise = user.get("enterprise_user")
+    enterprise = enterprise if isinstance(enterprise, Mapping) else {}
     email = str(profile.get("email") or "")
     return Person(
         user_id=user_id,
@@ -45,6 +52,26 @@ def _person(user_id: str, user: Mapping[str, Any]) -> Person:
         deactivated=bool(user.get("deleted")),
         external=bool(user.get("is_stranger")),
         display_name=str(profile.get("display_name") or user.get("real_name") or ""),
+        workspace=str(user.get("team_id") or ""),
+        organisation=str(enterprise.get("enterprise_id") or ""),
+    )
+
+
+def _kind(channel: Mapping[str, Any]) -> ConversationKind:
+    if channel.get("is_im"):
+        return "direct"
+    if channel.get("is_mpim"):
+        return "group_direct"
+    return "private" if channel.get("is_private") else "public"
+
+
+def _shared(channel: Mapping[str, Any]) -> bool:
+    """Shared with, or pending to, another organisation: a share within the
+    organisation's own workspaces is not."""
+    return bool(
+        channel.get("is_ext_shared")
+        or channel.get("is_pending_ext_shared")
+        or (channel.get("is_shared") and not channel.get("is_org_shared"))
     )
 
 
@@ -54,16 +81,17 @@ class SlackAdapter:
     def __init__(self, web: WebApi) -> None:
         self._web = web
         self._events = SocketEvents(web)
-        # (read at, person) by user id, oldest read first.
-        self._people: OrderedDict[str, tuple[float, Person]] = OrderedDict()
-        self._own_bot_id = ""
+        self._people: TtlCache[str, Person] = TtlCache(PERSON_TTL_S, PEOPLE_MAX, clock=_now)
+        self._own: tuple[str, str] | None = None  # the app's bot id and organisation
 
-    @property
-    def connected(self) -> bool:
-        return self._events.connected
+    def down_for(self) -> float:
+        return self._events.down_for()
 
     def scopes_used(self) -> frozenset[str]:
         return scopes.needed_scopes()
+
+    async def granted_scopes(self) -> frozenset[str]:
+        return await self._web.granted_scopes()
 
     def events(self) -> AsyncIterator[PlatformEvent]:
         return self._events.events()
@@ -72,25 +100,41 @@ class SlackAdapter:
         await self._events.ack(event.delivery_tag)
 
     async def person(self, user_id: str) -> Person:
-        cached = self._people.get(user_id)
-        if cached is not None and _now() - cached[0] < PERSON_TTL_S:
-            return cached[1]
+        found = self._people.get(user_id)
+        if found is not None:
+            return found
         user = (await self._web.call("users.info", user=user_id)).get("user")
         if not isinstance(user, Mapping):
             raise PlatformError("invalid_response")
         found = _person(user_id, user)
-        self._remember(user_id, found)
+        self._people.put(user_id, found)
         return found
 
-    def _remember(self, user_id: str, person: Person) -> None:
-        """Keep `person` for `PERSON_TTL_S`, dropping every entry that expired: the
-        oldest reads come first, so the expired ones are at the front."""
-        now = _now()
-        people = self._people
-        people.pop(user_id, None)
-        while people and now - next(iter(people.values()))[0] >= PERSON_TTL_S:
-            people.popitem(last=False)
-        people[user_id] = (now, person)
+    async def conversation(self, ref: ConversationRef) -> ConversationInfo:
+        channel = (await self._web.call("conversations.info", channel=ref.conversation)).get(
+            "channel"
+        )
+        if not isinstance(channel, Mapping):
+            raise PlatformError("invalid_response")
+        kind = _kind(channel)
+        external = _shared(channel)
+        if kind == "direct" and not external:
+            # The other party of a direct conversation with the app is the asker.
+            other = await self.person(str(channel.get("user") or ""))
+            external = other.external or not await self._same_organisation(other, ref.workspace)
+        return ConversationInfo(kind, external)
+
+    async def _same_organisation(self, person: Person, workspace: str) -> bool:
+        """Whether `person` belongs to the event's workspace, or to the organisation of
+        several workspaces the app is installed in, within which a channel is not shared
+        either (`_shared`). A record that names no workspace belongs to neither: what
+        cannot be read never admits."""
+        if not person.workspace:
+            return False
+        if person.workspace == workspace:
+            return True
+        organisation = (await self._install())[1]
+        return bool(organisation) and person.organisation == organisation
 
     async def message(self, ref: MessageRef) -> ThreadMessage | None:
         # The thread's root always comes first, so the message is picked by its key.
@@ -138,10 +182,27 @@ class SlackAdapter:
         resp = await self._web.call("chat.postMessage", **body)
         return Posted(str(resp.get("channel") or target.conversation), str(resp.get("ts") or ""))
 
+    async def post_private(self, target: Target, user_id: str, payload: ir.Rendered) -> None:
+        if not isinstance(payload, ir.Rendered) or payload.entry not in inventory.ids():
+            raise TypeError("only an inventory payload is posted")
+        body: dict[str, Any] = {**payload.body, "channel": target.conversation, "user": user_id}
+        if target.thread_key:
+            body["thread_ts"] = target.thread_key
+        await self._web.call("chat.postEphemeral", **body)
+
+    async def mark(self, ref: MessageRef, mark: str) -> None:
+        try:
+            await self._web.call(
+                "reactions.add", channel=ref.conversation, timestamp=ref.key, name=mark
+            )
+        except PlatformError as e:
+            if e.code != "already_reacted":
+                raise
+
     async def find_post(self, target: Target, turn_id: str) -> list[FoundPost]:
         if not target.thread_key:
             return []
-        own = await self._bot_id()
+        own = (await self._install())[0]
         found: list[FoundPost] = []
         cursor = ""
         while True:
@@ -167,13 +228,16 @@ class SlackAdapter:
             if not cursor:
                 return found
 
-    async def _bot_id(self) -> str:
-        """The app's own bot id, read once."""
-        if not self._own_bot_id:
-            self._own_bot_id = str((await self._web.call("auth.test")).get("bot_id") or "")
-            if not self._own_bot_id:
+    async def _install(self) -> tuple[str, str]:
+        """The app's own bot id and the organisation of several workspaces it is
+        installed in ('' outside one), read once."""
+        if self._own is None:
+            resp = await self._web.call("auth.test")
+            bot_id = str(resp.get("bot_id") or "")
+            if not bot_id:
                 raise PlatformError("invalid_response")
-        return self._own_bot_id
+            self._own = (bot_id, str(resp.get("enterprise_id") or ""))
+        return self._own
 
 
 def _answer_post(item: object, own_bot_id: str, turn_id: str) -> tuple[str, str] | None:

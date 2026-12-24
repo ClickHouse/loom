@@ -511,16 +511,35 @@ UNTIMED_MEMOS: dict[str, str] = {
     "server/code/domain/extract/bounded_parse.py::_grammar": "none: a grammar",
     "server/code/domain/extract/lang_python.py::_reexport_facts": "stamped: a Python module's text",
     "server/code/domain/extract/lang_typescript_nodes.py::_parser": "none: a grammar",
+    "server/code/domain/extract/overlay_sites.py::_part_of": "none: a grammar's node type",
+    "server/code/domain/extract/registrations_events.py::_query": (
+        "none: a grammar and a query pattern the code names"
+    ),
+    "server/code/domain/index/repos.py::_credential_in_remote": "none: a setting's value",
     "server/core/ch_names.py::_tokens": "none: the database names the settings give",
+    "server/core/credential_fields.py::_fields": "none: a model class",
+    "server/core/credential_fields.py::carries_credential": "none: a model class",
     "server/core/governance_journal.py::_ch_target": "none: a statement, values bound apart",
     "server/core/governance_journal.py::_pg_targets": "none: a statement, values bound apart",
-    "server/core/idempotency.py::_carries_credential": "none: a model class",
     "server/core/object_store.py::_client_for": "none: an endpoint and timeouts the settings give",
     "server/core/pg_mirrors.py::_table_pattern": "none: a table the code names and a database",
+    "server/core/secrets_at_rest.py::_fernet": "none: a purpose the code names and a root secret",
     "server/core/vectors/code_tables.py::_parse": "none: a setting's value",
+    "server/core/vectors/index/pg_state.py::_write_slot_sql": "none: a slot `methods.slot` names",
+    "server/core/vectors/index/state.py::_write_slot_sql": (
+        "none: a table and a slot the code names"
+    ),
     "server/core/vectors/index/state.py::sql": "none: an index spec the code declares",
     "server/core/vectors/placeholders.py::_shared_placeholder": "none: a vector dimension",
+    "server/help/app/docs.py::_split_shipped": "none: the path of a page this build ships",
+    "server/help/domain/index.py::_fold_shipped": "none: a word of a page this build ships",
+    "server/identity/domain/relation_map.py::stored_form": (
+        "none: a relation spelling an admin's ontology register names"
+    ),
     "server/knowledge/domain/catalog_card.py::_phrase_patterns": "none: a setting's phrases",
+    "server/knowledge/domain/extraction.py::container_of": (
+        "none: a source profile's container rule"
+    ),
     "server/knowledge/domain/near_duplicates.py::projection_matrix": "none: a dimension and a seed",
     "server/knowledge/domain/reference_rules.py::compiled_json": "none: a configured rule",
     "server/knowledge/domain/source_rules.py::occurrence_window": "none: a day and a time zone",
@@ -528,7 +547,10 @@ UNTIMED_MEMOS: dict[str, str] = {
     "server/memory/domain/durable_facts.py::_peer_host_patterns": "none: a setting's value",
     "server/memory/domain/entity_kinds.py::_key_matcher": "none: an admin's entity kind pattern",
     "server/memory/domain/fact_quality.py::_actor_patterns": "none: a setting's value",
-    "server/memory/domain/record_constraints.py::_compiled": "none: an admin's schema pattern",
+    "server/memory/domain/record_constraints.py::_compiled": (
+        "none: the pattern of a schema an admin registered, approved or set"
+    ),
+    "server/observability/event_args.py::_ledger_hidden": "none: a model class",
     "server/operations/arguments.py::known_fields": "none: a model class",
     "server/operations/content.py::_holds_content": "none: a model class",
     "server/operations/content.py::_verdicts": "none: a model class",
@@ -538,11 +560,17 @@ UNTIMED_MEMOS: dict[str, str] = {
     "server/settings/catalog.py::_end_user_issuers": "none: a setting's value",
     "server/settings/catalog.py::_identity_headers": "none: a setting's value",
     "server/settings/catalog.py::_identity_refusals": "none: a setting's value",
+    "server/settings/catalog.py::_local_roots": "none: a setting's value",
+    "server/settings/catalog.py::_security_event_transmitters": "none: a setting's value",
     "server/settings/catalog.py::parse_insecure_allowed": "none: a setting's value",
+    "server/settings/catalog.py::rerank_endpoints": "none: two settings' values",
+    "server/settings/catalog.py::rerank_options": "none: a setting's value",
+    "server/settings/catalog.py::rerank_tokens": "none: a setting's value",
     "server/tracker/domain/bisect.py::_bot_signature_res": "none: a setting's value",
     "server/transport/epoch_nulls.py::_plan": "none: a model class",
     "server/transport/lean_results.py::coverage_field": "none: a model class",
     "server/transport/mcp_schemas.py::_generated_schema": "none: a model class",
+    "server/transport/mcp_schemas.py::_structured_output_schema": "none: a model class",
     "server/transport/next_render.py::continuation_places": "none: an op name",
     "server/workers/registry.py::_docstring_sentence": "none: a module and a function of the code",
 }

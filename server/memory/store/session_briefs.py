@@ -24,6 +24,7 @@ from datetime import datetime
 from hashlib import sha256
 from typing import Any, Literal
 
+from server.core import label_scope
 from server.core.ch import own_write_reads
 from server.core.ch_writes import (
     batched_insert_settings,
@@ -86,6 +87,7 @@ COLUMNS: tuple[str, ...] = (
     "created_at",
     "updated_at",
     "tombstoned_at",
+    *label_scope.HEAD_COLUMNS,
 )
 
 _DEFAULTS: dict[str, Any] = {
@@ -115,6 +117,7 @@ _DEFAULTS: dict[str, Any] = {
     "actor": "",
     "source_class": "derived",
     "tombstoned_at": None,
+    **label_scope.head_defaults(),
 }
 
 _SELECT = ", ".join(COLUMNS) + ", version"
@@ -155,10 +158,30 @@ async def insert_committed(ch: Any, row: dict[str, Any]) -> None:
 async def current(
     ch: Any, org: str, namespace: str, brief_key: str, *, scope: ReadFilters
 ) -> dict[str, Any] | None:
-    """The newest version of one brief, tombstoned or not (a save after a
-    delete continues the revision count), inside the read `scope`. Read with
-    sequential consistency: the previous save is often seconds old
+    """The newest version of one brief, tombstoned or not, inside the read `scope`, when
+    the request's label scope admits it (after FINAL, so a hidden newest version reads as
+    no brief). Read with sequential consistency: the previous save is often seconds old
     (PreCompact, then SessionEnd)."""
+    params: dict[str, Any] = {"org": org, "key": brief_key}
+    names = await label_scope.where(params, org=org, targets=[namespace])
+    with own_write_reads():
+        row = await ch.query_one(
+            f"""
+            SELECT {_SELECT}
+            FROM {TABLE} FINAL
+            WHERE org = {{org:String}} AND {names}
+              AND brief_key = {{key:String}}{scope_and(scope, params)}
+            LIMIT 1
+            """,
+            params=params,
+        )
+    return dict(row) if row else None
+
+
+async def held_current(ch: Any, org: str, namespace: str, brief_key: str) -> dict[str, Any] | None:
+    """The newest version of one brief for a save, tombstoned or not, whatever the reader
+    may see: a save after a delete continues the revision count, and the version it writes
+    carries the brief's label columns. Read with sequential consistency, as `current`."""
     params: dict[str, Any] = {"org": org, "ns": namespace, "key": brief_key}
     with own_write_reads():
         row = await ch.query_one(
@@ -166,7 +189,7 @@ async def current(
             SELECT {_SELECT}
             FROM {TABLE} FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND brief_key = {{key:String}}{scope_and(scope, params)}
+              AND brief_key = {{key:String}}
             LIMIT 1
             """,
             params=params,
@@ -194,10 +217,13 @@ async def by_revision(
     scope: ReadFilters,
     snapshot: tuple[int, str] | None = None,
 ) -> dict[str, Any] | None:
-    """Read a revision written after the last delete. Version orders writes
-    even when concurrent saves reuse or move the revision number backwards.
+    """Read a revision written after the last delete, when the request's label scope admits
+    it: a revision row is a version of its brief, so a hidden one reads as missing. Version
+    orders writes even when concurrent saves reuse or move the revision number backwards.
+    The last delete is found by the namespace names alone, so even a hidden delete ends
+    the revisions before it.
     """
-    params: dict[str, Any] = {"org": org, "ns": namespace, "key": brief_key, "rev": int(revision)}
+    params: dict[str, Any] = {"org": org, "key": brief_key, "rev": int(revision)}
     snapshot_clause = ""
     if snapshot is not None:
         params["snapshot"], params["digest"] = snapshot
@@ -208,38 +234,41 @@ async def by_revision(
             "toString(length(rendered)), ':', rendered, "
             "toString(length(sections)), ':', sections)) = unhex({digest:String})"
         )
+    sql = f"""
+        SELECT brief_key, revision, agent, user_id, session_id, head_sha, trigger,
+               author, sections, rendered, events_total, source_chars, brief_chars,
+               actor, updated_at, tombstoned_at, version
+        FROM {REVISIONS}
+        WHERE org = {{org:String}} AND /*label*/
+          AND brief_key = {{key:String}} AND revision = {{rev:UInt32}}{snapshot_clause}
+          AND version > (
+              SELECT max(version) FROM {REVISIONS}
+              WHERE org = {{org:String}} AND /*key*/
+                AND brief_key = {{key:String}} AND tombstoned_at IS NOT NULL
+          )
+          {scope_and(scope, params)}
+        ORDER BY version DESC
+        LIMIT 1
+        """
+    sql = await label_scope.filled(sql, params, org=org, targets=[namespace])
     with own_write_reads():
-        row = await ch.query_one(
-            f"""
-            SELECT brief_key, revision, agent, user_id, session_id, head_sha, trigger,
-                   author, sections, rendered, events_total, source_chars, brief_chars,
-                   actor, updated_at, tombstoned_at, version
-            FROM {REVISIONS}
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND brief_key = {{key:String}} AND revision = {{rev:UInt32}}{snapshot_clause}
-              AND version > (
-                  SELECT max(version) FROM {REVISIONS}
-                  WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                    AND brief_key = {{key:String}} AND tombstoned_at IS NOT NULL
-              )
-              {scope_and(scope, params)}
-            ORDER BY version DESC
-            LIMIT 1
-            """,
-            params=params,
-        )
+        row = await ch.query_one(sql, params=params)
     return dict(row) if row else None
 
 
 async def revision_count(ch: Any, org: str, namespace: str, brief_key: str) -> int:
+    """How many revision numbers the brief's revisions hold that the request's label scope
+    admits: a hidden revision is not counted."""
+    params: dict[str, Any] = {"org": org, "key": brief_key}
+    names = await label_scope.where(params, org=org, targets=[namespace])
     row = await ch.query_one(
         f"""
         SELECT uniqExact(revision) AS n
         FROM {REVISIONS}
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+        WHERE org = {{org:String}} AND {names}
           AND brief_key = {{key:String}}
         """,
-        params={"org": org, "ns": namespace, "key": brief_key},
+        params=params,
     )
     return int((row or {}).get("n") or 0)
 
@@ -252,21 +281,22 @@ async def branch_rows(
     deleted and re-created name starts fresh, and the LIMIT counts only its current life.
     A tombstone always ends an earlier life, so it is left out even when the re-create
     shares its millisecond; an earlier life's save in that millisecond still counts.
-    A detached checkout's `HEAD` and a revision saved before the columns existed name none."""
+    A detached checkout's `HEAD` and a revision saved before the columns existed name none.
+    Only the revisions the request's label scope admits name a branch."""
     keys = list(since)
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
         "keys": keys,
         "since": [since[k] for k in keys],
         "lim": min(64 * len(keys), 3200),
     }
+    names = await label_scope.where(params, org=org, targets=[namespace])
     with own_write_reads():
         rows = await ch.query_all(
             f"""
             SELECT brief_key, repo, branch, min(updated_at) AS first_at
             FROM {REVISIONS}
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+            WHERE org = {{org:String}} AND {names}
               AND brief_key IN {{keys:Array(String)}}
               AND updated_at
                   >= {{since:Array(DateTime64(3))}}[indexOf({{keys:Array(String)}}, brief_key)]
@@ -376,8 +406,9 @@ def _branch_join(f: ListFilters, ranges: str, params: dict[str, Any]) -> tuple[s
     """The join to each brief's newest revision from `f.branch` (and `f.repo`) and its
     predicates: that revision is no older than the head's `created_at`, so a name deleted
     and re-created never matches on its earlier life, and within `f.saved_within_days`.
-    It reads revisions alone and matches `HEAD`, unlike `branch_history`, as the `branch`
-    input field states."""
+    It reads revisions alone, each under the whole label condition (`/*label*/`), so a
+    hidden revision matches no branch, and matches `HEAD`, unlike `branch_history`, as the
+    `branch` input field states."""
     params["branch"] = f.branch
     preds = ["b.branch_at >= h.created_at"]
     if f.saved_within_days:
@@ -390,20 +421,23 @@ def _branch_join(f: ListFilters, ranges: str, params: dict[str, Any]) -> tuple[s
     return (
         f"""
         INNER JOIN (
-            SELECT brief_key, max(updated_at) AS branch_at
+            SELECT namespace, brief_key, max(updated_at) AS branch_at
             FROM {REVISIONS}
-            WHERE org = {{org:String}} AND namespace = {{ns:String}} {ranges}
+            WHERE org = {{org:String}} AND /*label*/ {ranges}
               AND branch = {{branch:String}}{repo} AND tombstoned_at IS NULL
-            GROUP BY brief_key
-        ) AS b ON b.brief_key = h.brief_key""",
+            GROUP BY namespace, brief_key
+        ) AS b ON b.namespace = h.namespace AND b.brief_key = h.brief_key""",
         preds,
     )
 
 
-def _state_join(f: ListFilters, ranges: str, params: dict[str, Any]) -> tuple[str, list[str]]:
-    """The join to each brief's newest mark and its predicate: a mark closes the brief only
-    when no older than the head's `created_at`. With no mark the join's defaults ('' and
-    1970) read open, so `join_use_nulls` stays off."""
+def _state_join(
+    f: ListFilters, ranges: str, params: dict[str, Any], namespace: str
+) -> tuple[str, list[str]]:
+    """The join to each brief's newest mark in `namespace` and its predicate: a mark closes
+    the brief only when no older than the head's `created_at`. With no mark the join's
+    defaults ('' and 1970) read open, so `join_use_nulls` stays off."""
+    params["ns"] = namespace
     params["closed"] = int(f.state == "closed")
     return (
         f"""
@@ -417,14 +451,19 @@ def _state_join(f: ListFilters, ranges: str, params: dict[str, Any]) -> tuple[st
     )
 
 
-def _listing_sql(f: ListFilters, scope: ReadFilters, params: dict[str, Any]) -> str:
-    """Phase 1 of the list: the newest version of each brief, small columns only."""
+def _listing_sql(f: ListFilters, scope: ReadFilters, params: dict[str, Any], namespace: str) -> str:
+    """Phase 1 of the list: the newest version of each brief, small columns only, with the
+    places of the label condition (`label_scope.fill`). The names alone (`/*key*/`) prune
+    the inner read, and the whole condition over `h` (`/*label:h*/`) applies to each
+    brief's newest version, whose label columns the inner read selects while the condition
+    reads them (`/*label_columns*/`). The branch join reads revisions under the whole
+    condition; the marks hold no label column and are read by the namespace's name."""
     ranges = _prefix_ranges(f, params)
-    where = _head_where(f, scope, params)
+    where = ["/*label:h*/", *_head_where(f, scope, params)]
     branch_col = ", b.branch_at AS branch_saved_at" if f.branch else ""
     joined = [_branch_join(f, ranges, params)] if f.branch else []
     if f.state != "any":
-        joined.append(_state_join(f, ranges, params))
+        joined.append(_state_join(f, ranges, params, namespace))
     joins = "".join(sql for sql, _ in joined)
     where += [p for _, preds in joined for p in preds]
     sessions = ", source_sessions" if f.from_session else ""
@@ -438,11 +477,11 @@ def _listing_sql(f: ListFilters, scope: ReadFilters, params: dict[str, Any]) -> 
         FROM (
             SELECT brief_key, revision, project, repo, branch, agent, user_id, session_id,
                    goal, author, actor, brief_chars, created_at, updated_at,
-                   tombstoned_at{sessions}
+                   tombstoned_at, namespace/*label_columns*/{sessions}
             FROM {TABLE}
-            WHERE org = {{org:String}} AND namespace = {{ns:String}} {ranges}
+            WHERE org = {{org:String}} AND /*key*/ {ranges}
             ORDER BY brief_key, version DESC
-            LIMIT 1 BY brief_key
+            LIMIT 1 BY namespace, brief_key
         ) AS h{joins}
         WHERE {" AND ".join(where)}
         ORDER BY h.updated_at DESC
@@ -453,11 +492,14 @@ def _listing_sql(f: ListFilters, scope: ReadFilters, params: dict[str, Any]) -> 
 async def listing(
     ch: Any, org: str, namespace: str, *, filters: ListFilters, limit: int, scope: ReadFilters
 ) -> list[dict[str, Any]]:
-    """Live briefs of a namespace inside the read `scope` that pass `filters`, most
-    recently saved first: each one's newest version, without `sections` or `rendered`.
+    """Live briefs of a namespace inside the read `scope` that pass `filters` and that the
+    request's label scope admits, most recently saved first: each one's newest version,
+    without `sections` or `rendered`.
     With `filters.branch` each row carries `branch_saved_at`."""
-    params: dict[str, Any] = {"org": org, "ns": namespace, "lim": int(limit)}
-    sql = _listing_sql(filters, scope, params)
+    params: dict[str, Any] = {"org": org, "lim": int(limit)}
+    sql = await label_scope.filled(
+        _listing_sql(filters, scope, params, namespace), params, org=org, targets=[namespace]
+    )
     with own_write_reads():
         rows = await ch.query_all(sql, params=params)
     return [dict(r) for r in rows or []]
@@ -466,20 +508,17 @@ async def listing(
 async def sections_for(
     ch: Any, org: str, namespace: str, brief_keys: Sequence[str]
 ) -> dict[str, str]:
-    """Phase 2 of the list: the stored `sections` of each key, by primary key."""
-    params: dict[str, Any] = {
-        "org": org,
-        "ns": namespace,
-        "keys": list(brief_keys),
-        "lim": len(brief_keys),
-    }
+    """Phase 2 of the list: the stored `sections` of each key, by primary key, under the
+    request's label scope, as phase 1 read them."""
+    params: dict[str, Any] = {"org": org, "keys": list(brief_keys), "lim": len(brief_keys)}
+    names = await label_scope.where(params, org=org, targets=[namespace])
     with own_write_reads():
         rows = await ch.query_all(
             f"""
             /* session_brief_list:2 */
             SELECT brief_key, sections
             FROM {TABLE} FINAL
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+            WHERE org = {{org:String}} AND {names}
               AND brief_key IN {{keys:Array(String)}}
             LIMIT {{lim:UInt32}}
             """,

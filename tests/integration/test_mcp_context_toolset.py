@@ -1,12 +1,13 @@
 """`?toolset=context` end to end over MCP, against a live Loom + ClickHouse.
 
-With a writer's token: the listing is `loom_search`, `loom_fetch` and `loom_op`; `loom_op`
-serves a read the listing leaves out and refuses a write and `assistant.ask`, and a direct
-call of the write tool is refused the same way, none of them writing anything, while the
-same token writes over HTTP. An admin's `grants.revoke` through `loom_op` is refused and
-the grant stays. On `?toolset=core+context` the write through `loom_op` lands for the
-writer and is refused for a viewer by role. A viewer of one namespace reads, through
-`loom_fetch`, nothing of a document in a namespace it holds no grant on.
+With a writer's token: the listing is `loom_search`, `loom_fetch`, `loom_query` and
+`loom_op`; `loom_op` serves a read the listing leaves out and refuses a write and
+`assistant.ask`, and a direct call of the write tool is refused the same way, none of them
+writing anything, while the same token writes over HTTP. An admin's `grants.revoke`
+through `loom_op` is refused and the grant stays. On `?toolset=core+context` the write
+through `loom_op` lands for the writer and is refused for a viewer by role. A viewer of one
+namespace reads, through `loom_fetch`, nothing of a document in a namespace it holds no
+grant on.
 """
 
 from __future__ import annotations
@@ -76,7 +77,7 @@ async def test_a_context_connection_reads_and_writes_nothing(
         assert r.status_code == 200, r.text[:400]
 
         tools = [t["name"] for t in (await _rpc(c, writer, "tools/list", {}))["tools"]]
-        assert tools == ["loom_search", "loom_fetch", "loom_op"]
+        assert tools == ["loom_search", "loom_fetch", "loom_query", "loom_op"]
 
         read = await _op(
             c,

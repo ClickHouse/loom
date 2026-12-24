@@ -561,13 +561,15 @@ def _chunk(
     namespace: str = NS,
     tags: str = "[]",
     content: str = "text",
+    reach_removed: tuple[str, ...] = (),
 ) -> str:
-    """One embedded chunk of `uri` written at the stamp `version` under `model`."""
+    """One embedded chunk of `uri` written at the stamp `version` under `model`, carrying
+    the removal entries `reach_removed`."""
     return (
         "INSERT INTO loom.chunks (org, namespace, embedding_model, source_uri, chunk_idx, "
-        f"doc_version, content, tags, embedding_dim, embedding) VALUES ('{org}', "
+        f"doc_version, content, tags, embedding_dim, embedding, reach_removed) VALUES ('{org}', "
         f"'{namespace}', '{model}', '{uri}', 0, {version}, '{content}', {tags}, 3072, "
-        "arrayWithConstant(3072, toBFloat16(0.1)))"
+        f"arrayWithConstant(3072, toBFloat16(0.1)), {list(reach_removed)})"
     )
 
 
@@ -839,6 +841,66 @@ async def test_a_search_and_a_document_read_agree_on_the_ingestions_live_then(
     assert [h.doc_version for h in out.results] == ([] if postgres else [old])
     assert ("cut", None) in [(g.reason, g.count) for g in out.coverage.gaps]
     assert _UNSEARCHED.removeprefix("incomplete: ").removesuffix(".") in out.coverage.summary
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("newest_only", [False, True], ids=["clickhouse", "postgres"])
+async def test_an_ingestion_the_label_condition_hides_is_never_replaced_by_an_older_one(
+    now: datetime, newest_only: bool
+) -> None:
+    """The statements on the real tables, for two documents with two ingestions each live
+    at the time asked: one whose newer ingestion carries a removal entry the reader does
+    not hold, and one whose older ingestion does. Fails when the document read at that
+    time or the search's ingestions serve the older ingestion of the first in place of the
+    hidden one, serve the hidden older ingestion of the second, or change anything for a
+    reader who holds the entry."""
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+
+    entry, other = "r#0:default_label", "notes/older.md"
+    asked = past_time._Asked.at(now - timedelta(days=1))
+    old, new = asked.k - 10, asked.k - 5
+    tables = LocalCH(
+        "SET enable_quantized_codec = 1",
+        ddl("chunks"),
+        ddl("chunk_supersessions"),
+        _chunk(URI, old, TODAYS, content="old"),
+        _chunk(URI, new, TODAYS, content="new", reach_removed=(entry,)),
+        _chunk(other, old, TODAYS, content="old", reach_removed=(entry,)),
+        _chunk(other, new, TODAYS, content="new"),
+    )
+
+    def reader(*unheld: str) -> None:
+        async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+            return LabelScope(targets=targets, unheld={NS: unheld} if unheld else {})
+
+        label_scope.install(loader)
+
+    async def read(uri: str) -> list[str]:
+        rows = await past_store.passages_at(
+            ORG, NS, TODAYS, uri, asked.k, asked.k_s, newest_only=newest_only, ch=tables
+        )
+        return [str(r["content"]) for r in rows]
+
+    async def ingestions() -> list[tuple[str, int, int]]:
+        rows = await past_store.ingestions_at(
+            ORG, NS, TODAYS, [URI, other], asked.k, asked.k_s, ch=tables
+        )
+        return sorted((str(r["source_uri"]), int(r["doc_version"]), int(r["newest"])) for r in rows)
+
+    reader(entry)
+    assert await read(URI) == []
+    assert await read(other) == ["new"]
+    assert await ingestions() == [(other, new, new)]
+    reader()
+    both = ["new"] if newest_only else ["old", "new"]
+    assert await read(URI) == both and await read(other) == both
+    assert await ingestions() == [
+        (other, old, new),
+        (other, new, new),
+        (URI, old, new),
+        (URI, new, new),
+    ]
 
 
 # ------------------------------------------- a search and what ranked its lexical leg

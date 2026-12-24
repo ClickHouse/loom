@@ -6,7 +6,9 @@ direction, an authority class, the endpoint types allowed at each end, typed att
 and upstream spellings (aliases). A namespace entry of a seed name replaces the seed
 entry; one whose relation fields are all at their defaults (a memory verb registered
 under a seed name) takes the seed's fields with its own status, description and
-cardinality. Memory verbs ignore the relation fields.
+cardinality. A memory verb's aliases count for declared cardinality, for a closure and for
+the ontology warnings, and a closure also accepts its inverse (`relation_map`); the other
+relation fields apply to links only.
 
 Pure: `server/identity/app/namespace_ontology.py` reads the rows, and link writers and
 readers call `normalise`, `check_attributes` and `settle_authority` over the index it
@@ -53,6 +55,9 @@ ADDRESS_CHARS: Final = 2_048
 AUTHORITY_CLASSES: Final = ("", "strong", "lead")
 ATTRIBUTE_TYPES: Final = ("keyword", "enum", "number", "datetime", "boolean", "address")
 Origin = Literal["seed", "namespace"]
+
+# not a setting: the relation names one `relation_unknown` refusal lists
+UNKNOWN_NAMES_LISTED: Final = 16
 
 # What NAME_RE takes, in the words of a refusal.
 NAME_RULE: Final = (
@@ -471,6 +476,20 @@ def normalise(
     if not allowed(to_end, rel.to_types):
         return Refusal("endpoint_type", "to", to_end)
     return Normalised(rel.name, from_address, to_address, swapped, rel)
+
+
+def unknown_text(name: str, ix: RelationIndex) -> str:
+    """The one text of a `relation_unknown` refusal of a name a caller sent: the names the
+    namespace reads links under, sorted, the first UNKNOWN_NAMES_LISTED of them, and the
+    op that lists them all. A caller prefixes it with where the name was sent."""
+    names = sorted(n for n, rel in ix.relations.items() if rel.status == "accepted")
+    listed = ", ".join(names[:UNKNOWN_NAMES_LISTED])
+    if len(names) > UNKNOWN_NAMES_LISTED:
+        listed += f" and {len(names) - UNKNOWN_NAMES_LISTED} more"
+    return (
+        f"relation {name} is not registered here. Registered: {listed or 'none'} "
+        "(namespace.list_ontology)."
+    )
 
 
 def check_attributes(rel: RelationDef, attrs: Mapping[str, object]) -> Mapping[str, str] | Refusal:

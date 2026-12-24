@@ -12,19 +12,38 @@ from server.code.app import repo_admin
 from server.core.errors import ValidationError
 
 
+def _given(*, name_stem: str = "", base_namespace: str = "") -> repo_admin.EntryKeywords:
+    """The keywords a plain add gives `_register` for a standard, open entry of the whole
+    tree with no token."""
+    return repo_admin.EntryKeywords(
+        classification="standard",
+        join_policy="open",
+        github_token="",
+        path_prefixes=[],
+        exclude=[],
+        name_stem=name_stem,
+        base_namespace=base_namespace,
+    )
+
+
 @pytest.mark.asyncio
 async def test_a_name_taken_during_the_probe_writes_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The free-name check runs again under the account's claim, which sign-up and
-    namespace.register hold: one that took the name meanwhile wins."""
+    namespace.register hold: one that took the name meanwhile wins. The refusal of an add
+    says to give the index another name; that of an entry another Loom instance indexes
+    says both entries get the other namespace, since a shipment fits no other; a branch
+    added from an entry takes that entry's stem, so its refusal offers none."""
     held: list[str] = []
 
     @asynccontextmanager
     async def _account_change(org: str, namespace: str) -> Any:
         held.append(namespace)
-        yield
-        held.pop()
+        try:
+            yield
+        finally:
+            held.pop()
 
     async def _taken(org: str, namespace: str) -> bool:
         # Asked under the account claim, inside the branch's.
@@ -44,22 +63,40 @@ async def test_a_name_taken_during_the_probe_writes_nothing(
     monkeypatch.setattr(repo_admin.reg, "insert_entry", insert)
     make = AsyncMock()
     monkeypatch.setattr("server.identity.app.registration.grant_self_admin", make)
-    with pytest.raises(ValidationError) as ei:
-        await repo_admin._register(
-            org="dev",
-            namespace="code-x",
-            repo="o/x",
-            git_remote="https://github.com/o/x",
-            provider="github",
-            branch="main",
-            classification="standard",
-            join_policy="open",
-            github_token="",
-            path_prefixes=[],
-            exclude=[],
-            remote_head="abc",
-        )
-    assert ei.value.to_detail()["code"] == "REPO_EXISTS"
+
+    async def refusal(indexer: str = "local", base_namespace: str = "") -> dict[str, Any]:
+        with pytest.raises(ValidationError) as ei:
+            await repo_admin._register(
+                org="dev",
+                namespace="code-x",
+                repo="o/x",
+                git_remote="https://github.com/o/x",
+                provider="github",
+                branch="main",
+                remote_head="abc",
+                indexer=indexer,
+                entry=_given(base_namespace=base_namespace),
+            )
+        return ei.value.to_detail()
+
+    of_an_add = await refusal()
+    assert of_an_add["code"] == "REPO_EXISTS"
+    assert of_an_add["message"] == (
+        "o/x @ main is code-x, already in use here (join it if it is indexed); give the "
+        "index another name"
+    )
+    of_an_external_add = await refusal(indexer="external")
+    assert of_an_external_add["code"] == "REPO_EXISTS"
+    assert of_an_external_add["message"] == (
+        "o/x @ main is code-x, already in use here (join it if it is indexed); a shipment "
+        "fits an entry only under the namespace of the indexer's own entry, so give both "
+        "entries the same other namespace"
+    )
+    of_a_branch = await refusal(base_namespace="code-x-trunk")
+    assert of_a_branch["code"] == "REPO_EXISTS"
+    assert of_a_branch["message"] == (
+        "o/x @ main is code-x, already in use here (join it if it is indexed)"
+    )
     insert.assert_not_awaited()
     emptied.assert_not_awaited()  # another's tracker links are left alone
     make.assert_not_awaited()
@@ -119,12 +156,8 @@ async def test_no_claim_is_waited_on_under_the_account_claim(
         git_remote="https://github.com/o/x",
         provider="github",
         branch="main",
-        classification="standard",
-        join_policy="open",
-        github_token="",
-        path_prefixes=[],
-        exclude=[],
         remote_head="abc",
+        entry=_given(),
     )
     # The grant first: a replica that has not loaded the entry still sees the name in use.
     assert events == [
@@ -175,13 +208,8 @@ async def test_a_branch_already_indexed_under_another_name_is_refused_under_its_
             git_remote="https://github.com/o/x",
             provider="github",
             branch="main",
-            classification="standard",
-            join_policy="open",
-            github_token="",
-            path_prefixes=[],
-            exclude=[],
             remote_head="abc",
-            name_stem="right",
+            entry=_given(name_stem="right"),
         )
     assert ei.value.to_detail()["code"] == "REPO_EXISTS"
     assert claims == [repo_admin._branch_claim_key("o/x", "https://github.com/o/x", "main")]
@@ -218,12 +246,8 @@ async def test_a_registry_that_cannot_be_read_stops_the_add_before_the_namespace
             git_remote="https://github.com/o/x",
             provider="github",
             branch="main",
-            classification="standard",
-            join_policy="open",
-            github_token="",
-            path_prefixes=[],
-            exclude=[],
             remote_head="abc",
+            entry=_given(),
         )
     assert len(claims) == 1  # the branch's only
     indexed.assert_not_called()
@@ -303,11 +327,7 @@ async def test_a_failed_tracker_read_or_grant_write_leaves_no_entry_to_retry_aga
             git_remote="https://github.com/o/x",
             provider="github",
             branch="main",
-            classification="standard",
-            join_policy="open",
-            github_token="",
-            path_prefixes=[],
-            exclude=[],
             remote_head="abc",
+            entry=_given(),
         )
     inserted.assert_not_awaited()

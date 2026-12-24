@@ -28,7 +28,8 @@ from server.memory.app.search.scoring import per_key_fetch
 from server.memory.app.search.telemetry import credit_merged_hits
 from server.memory.app.search_tag_filter import stamp_row_tags
 from server.memory.domain import code_change
-from server.memory.domain.search_types import SearchHit
+from server.memory.domain.search_types import Looked, SearchHit
+from server.observability import degradations
 from tests.unit._search_plan import NO_DEADLINE, answered, search_plan, turns_found
 from tests.unit.checked_repo_search_fakes import install_repo_search
 from tests.unit.memory_search_fakes import install_search_fakes
@@ -359,10 +360,23 @@ async def test_a_failing_slow_or_abstaining_decision_search_leaves_the_base(
     monkeypatch.setattr(
         "server.memory.app.search.handle_memory_search", _search(PLANES, [], delay=0.05)
     )
-    assert await repo_decisions.search_repo_decisions(BASE, TRUNK) is None
+    assert await repo_decisions.search_repo_decisions(BASE, TRUNK) == "dropped"
     # the decision search abstains: its hits are not an answer
-    monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search({}, []))
+    empty = _search({}, [])
+    monkeypatch.setattr("server.memory.app.search.handle_memory_search", empty)
+    degradations.begin()
     assert await repo_decisions.search_repo_decisions(BASE, TRUNK) is None
+    assert degradations.current() == []
+
+    # its vector leg failed open: that it found none says nothing
+    async def fails_open(inp: MemorySearchInput) -> MemorySearchOutput:
+        out = await empty(inp)
+        out._looked = Looked(failed=[TRUNK])
+        return out
+
+    monkeypatch.setattr("server.memory.app.search.handle_memory_search", fails_open)
+    assert await repo_decisions.search_repo_decisions(BASE, TRUNK) == "dropped"
+    assert degradations.current() == ["loom_search: repo_decisions_dropped (vector_leg_empty)"]
 
 
 @pytest.mark.asyncio
@@ -417,9 +431,9 @@ async def test_the_decision_search_is_merged_llm_free_and_carries_the_tokens_rea
         assert (settled.top_k, settled.legs, settled.memory_type) == (fetch, ["memory"], "decision")
         assert settled.floor_mode == "drop"
         assert _is_llm_free(settled) and settled._merged_into_parent
-        # an own_user token that names no user is refused, and the leg answers nothing
+        # an own_user token that names no user is refused, and the leg is dropped
         set_current_auth(unresolvable)
-        assert await repo_decisions.search_repo_decisions(BASE, TRUNK) is None
+        assert await repo_decisions.search_repo_decisions(BASE, TRUNK) == "dropped"
     finally:
         set_current_auth(None)
 
@@ -1368,3 +1382,34 @@ async def test_a_fact_the_search_ranked_down_never_leads_from_the_top(
     out = MemorySearchOutput(results=[*rows, far], embedding_model="fake")
     payload = await _assemble(monkeypatch, out, namespace_scope="this")
     assert _lead(payload) == lead
+
+
+def test_the_reads_a_memory_section_names_carry_the_audience_the_search_named() -> None:
+    """Fails when the memory section's next page, or the read of the document a decision's
+    quote was said in, drops the audience the search was cut to: the reader's next call
+    would find the page expired or read for the caller alone."""
+    from datetime import UTC, datetime
+
+    from server.auth import reach
+    from server.memory.api.models_trust import QuoteOut
+    from server.memory.app.decision_trust import TrustFields
+
+    trust = TrustFields(
+        origin="meeting",
+        quote=QuoteOut(text="we ship on friday", said_at=datetime(2026, 1, 2, tzinfo=UTC)),
+        source_title="Planning",
+        quote_source=("team", "meetings/planning.md"),
+    )
+    dumped = {"results": [], "next_page": "page/abc@0"}
+    with reach.bound(reach.Reach(org="acme", audience=reach.parse_audience("group:g"))):
+        section = fanout.memory_section(dict(dumped), "launch", "team")
+        quote = fanout.decision_quote(trust)
+    assert section["cut"]["next"]["arguments"]["audience"] == "group:g"
+    assert quote is not None and quote.next is not None
+    assert quote.next.arguments == {
+        "source_uri": "meetings/planning.md",
+        "namespace": "team",
+        "audience": "group:g",
+    }
+    plain = fanout.memory_section(dict(dumped), "launch", "team")
+    assert "audience" not in plain["cut"]["next"]["arguments"]

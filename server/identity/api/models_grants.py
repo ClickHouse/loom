@@ -9,15 +9,18 @@ that lead to one; `ops_grants.py` declares each op and the role it needs.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Final, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
-from server.operations.base import GrantRoleStr
+from server.operations.base import LEDGER_HIDDEN, GrantRoleStr
 from server.operations.read_projection import ProjectedRow
 from server.operations.reply_shape import ReplyResume
 
 GrantStatusStr = Literal["active", "pending"]
+
+# not a setting: the op's wire bound, stated in its input schema, the SDKs and the guide
+RESOLVE_MAX_SUBJECTS: Final = 500
 
 
 class GrantsCreateInput(BaseModel):
@@ -90,6 +93,45 @@ class GrantsListOutput(BaseModel):
     next_cursor: str | None = None
     # True when more people follow this page (`next_cursor` is set).
     truncated: bool = False
+
+
+class GrantsResolveInput(BaseModel):
+    """For each spelling of a person, the live grant on the namespace it folds onto."""
+
+    # The spellings are people's addresses: an input error repeats none of them.
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    org: str
+    namespace: str
+    # The people to look up, each a login handle, an email or a service-account `sub`; 1 to
+    # 500, each answered in the order sent. The audit row keeps each only as a keyed hash,
+    # and the ledger row nothing of them.
+    subjects: Annotated[
+        list[Annotated[str, Field(min_length=1, max_length=320)]], LEDGER_HIDDEN
+    ] = Field(min_length=1, max_length=RESOLVE_MAX_SUBJECTS)
+
+
+class _ResolvedGrant(BaseModel):
+    # The spelling as the request sent it.
+    asked: str
+    # The person's live grant row on the namespace that covers the spelling, named as
+    # grants.list names the person; None when no live row there that the gate reads covers
+    # it (a row stored under an address beyond ASCII that only a verified alias ties admits
+    # nobody).
+    subject: str | None = None
+    # The person's highest active role there, or the role a pending request asks for.
+    role: GrantRoleStr | None = None
+    # `active`, or `pending` while the person holds only a request.
+    status: GrantStatusStr | None = None
+    # When the person's newest grant row there that the gate reads was written (UTC).
+    granted_at: datetime | None = None
+    # Who wrote that row.
+    granted_by: str | None = None
+
+
+class GrantsResolveOutput(BaseModel):
+    # One entry per spelling sent, in the order sent, a repeat answered each time it is sent.
+    rows: list[_ResolvedGrant]
 
 
 class GrantsPendingForMeInput(ReplyResume):

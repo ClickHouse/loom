@@ -206,8 +206,9 @@ LOOM_AUTH_REQUIRED=true
 LOOM_SELF_SIGNUP=open
 ```
 
-Keep the generated `COMPOSE_PROJECT_NAME` and `LOOM_JWT_SECRET`. Then pull and start
-the stack (with your own ClickHouse, run `ch-setup` first, as the installer said):
+Keep the generated `COMPOSE_PROJECT_NAME`, `LOOM_JWT_SECRET` and `LOOM_SEALING_SECRET`.
+Then pull and start the stack (with your own ClickHouse, run `ch-setup` first, as the
+installer said):
 
 ```bash
 docker compose --project-directory "$HOME/.loom" pull
@@ -243,7 +244,10 @@ loom up
 
 1. Creates the two files git does not track: `.env` from `.env.example`, and
    `deploy/clickhouse-config/named_collections.xml` from its template. It never
-   overwrites either; it gives an existing `.env` without an extractor token one.
+   overwrites either; it gives an existing `.env` without an extractor token one. An
+   existing `.env` without `LOOM_SEALING_SECRET` gets its `LOOM_JWT_SECRET` as one with
+   auth off; with auth on `loom up` stops and prints how to move the stored credentials
+   first.
 2. Runs the dev compose stack with `--build`.
 3. Polls `http://localhost:7777/v1/health` until the server is ready, printing the
    pending-migration count. It gives up after `--timeout` (300 s) with the last health
@@ -282,17 +286,16 @@ The checkout and release-bundle `.env` templates both select single-user mode.
 The release bundle sets `LOOM_IDENTITY_PROVIDER=single-user` explicitly; the checkout
 leaves it empty and infers the same mode from `LOOM_AUTH_REQUIRED=false`.
 
-| Setting                                                                      | Value         | Effect                                                                                                                              |
-| ---------------------------------------------------------------------------- | ------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `LOOM_AUTH_REQUIRED=false`, `LOOM_IDENTITY_PROVIDER=single-user` (or empty)  | `single-user` | No login. Default namespace `dev/local`. SDK and MCP calls need no token.                                                           |
-| `LOOM_LLM_PROVIDER=fake`, `LOOM_LLM_MODEL=fake-echo-1`                       | fake LLM      | Deterministic output for development and tests; extraction can synthesize facts. Meaningful extraction needs a configured real LLM. |
-| `LOOM_EMBEDDING_MODEL=local`, `LOOM_EMBEDDING_DIM=384` (release bundle)      | bge-small     | Semantic search on CPU, from the model files the image carries.                                                                     |
-| `LOOM_EMBEDDING_MODEL=fake-ngram-3072`, `LOOM_EMBEDDING_DIM=3072` (checkout) | fake embedder | Search ranks by character n-grams. Enough to check wiring, not recall.                                                              |
+| Setting                                                                     | Value         | Effect                                                                                                                              |
+| --------------------------------------------------------------------------- | ------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_AUTH_REQUIRED=false`, `LOOM_IDENTITY_PROVIDER=single-user` (or empty) | `single-user` | No login. Default namespace `dev/local`. SDK and MCP calls need no token.                                                           |
+| `LOOM_LLM_PROVIDER=fake`, `LOOM_LLM_MODEL=fake-echo-1`                      | fake LLM      | Deterministic output for development and tests; extraction can synthesize facts. Meaningful extraction needs a configured real LLM. |
+| `LOOM_EMBEDDING_MODEL=local`, `LOOM_EMBEDDING_DIM=384`                      | bge-small     | Semantic search on CPU, from the model files the image carries; a server run from source fetches them on first use.                 |
 
 Both installers generate a unique `COMPOSE_PROJECT_NAME`, a random JWT signing secret, a
-random extractor token, and `LOOM_BIND_HOST=127.0.0.1`. Separate clones therefore do not
-silently share ClickHouse volumes, and Loom plus ClickHouse are reachable only from this
-computer.
+random sealing root, a random extractor token, and `LOOM_BIND_HOST=127.0.0.1`. Separate
+clones therefore do not silently share ClickHouse volumes, and Loom plus ClickHouse are
+reachable only from this computer.
 
 For real providers, open **Settings → Models & keys**, choose your providers and models,
 enter their API keys, then click **Test & apply**. One OpenAI API key can serve both the
@@ -305,10 +308,10 @@ covers recovery if a later edit prevents startup.
 
 To use the environment on one server, replace the provider lines in `~/.loom/.env`
 (released stack) or `.env` (checkout). A key alone leaves the stock providers in use.
-Keep `LOOM_JWT_SECRET` and the existing `LOOM_EMBEDDING_DIM` (384 on the released
-stack, 3072 in a checkout). The model below accepts both widths. To change width
-when local MergeTree tables already hold vectors, use **Settings → Models & keys**
-to [rebuild the tables](./models-and-keys.md).
+Keep `LOOM_JWT_SECRET` and the existing `LOOM_EMBEDDING_DIM` (384 in a stock `.env`).
+The model below accepts 384 and 3072. To change width when local MergeTree tables
+already hold vectors, use **Settings → Models & keys** to [rebuild the
+tables](./models-and-keys.md).
 
 ```dotenv
 LOOM_EMBEDDING_PROVIDER=openai
@@ -327,8 +330,8 @@ intended. It publishes the container's settings and lets the server take the
 workers lease. Skip publication if there is no drift.
 
 Once the server is ready, run `loom reembed` to rebuild stored memory vectors.
-This also applies if adding a missing key switched the server from the fake
-embedder to the configured model without drift. Rebuilding can incur provider charges.
+Rebuilding can incur provider charges. A hosted embedder whose key is missing
+refuses to start, and the server log names the key.
 
 ```bash
 # Released stack
@@ -382,8 +385,10 @@ docker compose --project-directory "$HOME/.loom" exec loom loom doctor
 
 - `/v1/health` says `status: ok` when ClickHouse is reachable and no problem other
   than `code_tier_failing` (a repository's failing code-index tier) is an error.
-  `fake_embedding`, `fake_llm` and `providers_degraded` say which mode you are in;
-  `problems` lists each issue with its fix; `schema.pending` lists unapplied migrations.
+  `fake_embedding`, `fake_llm` and `providers_degraded` say which mode you are in, and
+  `llm_jobs_enabled: false` says no server-side LLM job runs, by choice
+  (`LOOM_LLM_PROVIDER=none`); `problems` lists each issue with its fix; `schema.pending`
+  lists unapplied migrations.
 - `loom doctor` prints one line per server-side check. `--json` gives JSON. From a source
   checkout stack, run `docker compose --env-file .env -f compose.yaml -f dev/docker-compose.dev.yml exec loom loom doctor`.
 
@@ -407,7 +412,8 @@ LOOM_SELF_SIGNUP=open
 
 Setting only `LOOM_AUTH_REQUIRED=true` is insufficient when `single-user` is explicitly
 selected: that mode keeps authentication off. Keep the installer's generated
-`LOOM_JWT_SECRET` and existing volumes, then recreate the server to load the environment:
+`LOOM_JWT_SECRET`, `LOOM_SEALING_SECRET` and existing volumes, then recreate the server
+to load the environment:
 
 ```bash
 # Released stack:
@@ -654,11 +660,11 @@ docker compose --project-directory "$HOME/.loom" exec loom loom code init --name
 docker compose --project-directory "$HOME/.loom" exec loom loom code backfill --namespace code-myrepo --org dev --embed
 ```
 
-`backfill --embed` runs on the released stack's local embedder. Under a fake embedder (a
-checkout's `.env`, or an upgraded install that still names `fake-ngram-*`) it refuses and
-exits; to try the wiring anyway, add `--allow-fake-embedder`. Choosing a model later in
-**Settings → Models & keys** re-embeds the code index; after an `.env` change it needs its
-own re-embedding, as [Models and keys](./models-and-keys.md) describes.
+`backfill --embed` runs on the stock local embedder. Under a fake embedder (an `.env`
+that names `fake-ngram-*`) it refuses and exits; to try the wiring anyway, add
+`--allow-fake-embedder`. Choosing a model later in **Settings → Models & keys**
+re-embeds the code index; after an `.env` change it needs its own re-embedding, as
+[Models and keys](./models-and-keys.md) describes.
 
 In multi-user mode a listed repository has no maintainer, so without `"public":true` a
 reader's join request waits with nobody to approve it. After `loom code init`, give
@@ -705,6 +711,8 @@ the answer and the chunks it cited. With the fake LLM it prints the top
 
 ## Next
 
+- [Evaluate team memory with one command](../guides/evaluate-team-memory.md): check that
+  agents share, change, protect and export one decision on this stack.
 - [Evaluate Loom](evaluate.md): turn this smoke test into a workload-specific quality,
   latency and cost evaluation.
 - [Connect a coding agent](connect-a-coding-agent.md): Claude Code, Codex or Cursor

@@ -63,7 +63,6 @@ from bench.scale_load import (
     EMBED_DIM,
     EMBED_MODEL,
     LoopResult,
-    _env,
     _pct,
     _save,
     bar_verdict,
@@ -71,6 +70,7 @@ from bench.scale_load import (
     call_outcome,
     ch_client,
     flush_logs,
+    harness_env,
     op_reads,
     open_loop_at,
     rate_shortfall,
@@ -1241,7 +1241,7 @@ def _print_row(name: str, row: dict[str, Any]) -> None:
 
 def run_load(args: argparse.Namespace) -> int:
     """The `load-mix` leg, from its parsed arguments: the exit status."""
-    env = _env(args.env)
+    env = harness_env(args.env)
     base_url = args.base_url or env.get("LOOM_BASE_URL", "")
     if not base_url:
         raise SetupRefused("no server: pass --base-url or set LOOM_BASE_URL")

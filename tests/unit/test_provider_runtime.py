@@ -1,14 +1,20 @@
 """Saved credentials are applied before clients and jobs use model settings."""
 
 import asyncio
+import importlib.machinery
 import json
+import logging
 import os
+import sys
+import types
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
 
+from server.core import secrets_at_rest
 from server.core.background import TaskSet
 from server.core.embedding_space import fingerprint as embedding_space_fingerprint
 from server.core.model_work_gate import ModelWorkGate
@@ -19,6 +25,7 @@ from server.insights.app import provider_runtime as runtime
 from server.insights.domain.provider_rebuild import REBUILD_TABLES
 from server.insights.domain.provider_rebuild_manifest import RebuildManifest, RebuildTablePlan
 from server.observability.problems import HealthState, collect_problems
+from server.workers import registry
 
 
 @pytest.fixture(autouse=True)
@@ -28,6 +35,8 @@ def clean_runtime(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(runtime, "_environment_settings", None)
     monkeypatch.setattr(runtime, "_maintenance_config_id", None)
     monkeypatch.setattr(runtime, "_refused", "")
+    monkeypatch.setattr(runtime, "_sealed_held", False)
+    monkeypatch.setattr(runtime, "_held_unopened", False)
     gate = ModelWorkGate()
     monkeypatch.setattr(runtime, "get_model_work_gate", lambda: gate)
     monkeypatch.setattr(runtime, "_refresh_calibration", AsyncMock())
@@ -233,6 +242,199 @@ def test_environment_reset_restores_models_and_removes_saved_credentials(monkeyp
     assert saved_key_presence() == {}
 
 
+def test_over_none_the_inferred_conflict_resolver_follows_the_applied_llm(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Resolved off at load from the environment's `none`, the switch follows the LLM a
+    # saved configuration applies, at boot (after the load) as at runtime, and goes back
+    # with a reset to the environment.
+    from server.settings import Settings
+
+    for var in ("LOOM_LLM_MODEL", "LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED"):
+        monkeypatch.delenv(var, raising=False)
+    loaded = Settings(_env_file=None, llm_provider="none")
+    monkeypatch.setattr(runtime, "settings", loaded)
+    monkeypatch.setattr(registry, "settings", loaded)
+    assert loaded.memory_conflict_resolver_enabled is False
+    # The supervisor reads the enabled set when it starts: the worker starts beside `none`
+    # and `needs_llm` holds its passes, so an LLM coming into force runs them with no
+    # restart.
+    assert "conflict_resolver" in registry.enabled_worker_names()
+    assert registry.worker_meta()["conflict_resolver"]["llm_off"] is True
+    runtime.apply_configuration(setup_input())
+    assert (loaded.llm_provider, loaded.memory_conflict_resolver_enabled) == ("anthropic", True)
+    meta = registry.worker_meta()["conflict_resolver"]
+    assert (meta["enabled"], meta["llm_off"]) == (True, False)
+    runtime.apply_environment_configuration()
+    assert (loaded.llm_provider, loaded.memory_conflict_resolver_enabled) == ("none", False)
+    assert registry.worker_meta()["conflict_resolver"]["llm_off"] is True
+
+
+def test_over_none_an_embedding_only_save_keeps_none_and_the_switch_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A configuration that omits the LLM keeps the environment's: after a saved LLM it puts
+    # `none` back in force, as a reset does, and the switch follows it off.
+    from server.settings import Settings
+
+    for var in ("LOOM_LLM_MODEL", "LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED"):
+        monkeypatch.delenv(var, raising=False)
+    loaded = Settings(_env_file=None, llm_provider="none")
+    monkeypatch.setattr(runtime, "settings", loaded)
+    monkeypatch.setattr(registry, "settings", loaded)
+    embedding_only = ProviderSetupInput.model_validate(
+        {"embedding": {"provider": "local", "model": "local"}}
+    )
+    runtime.apply_configuration(embedding_only)
+    assert (loaded.llm_provider, loaded.memory_conflict_resolver_enabled) == ("none", False)
+    assert registry.worker_meta()["conflict_resolver"]["llm_off"] is True
+    runtime.apply_configuration(setup_input())
+    assert (loaded.llm_provider, loaded.memory_conflict_resolver_enabled) == ("anthropic", True)
+    runtime.apply_configuration(embedding_only)
+    assert (loaded.llm_provider, loaded.memory_conflict_resolver_enabled) == ("none", False)
+    assert registry.worker_meta()["conflict_resolver"]["llm_off"] is True
+
+
+@pytest.mark.parametrize(
+    ("saved", "model", "keys"),
+    [
+        ("anthropic", "claude-test", {"anthropic": "saved-llm-key"}),
+        ("openai", "gpt-test", {"openai": "saved-llm-key"}),
+    ],
+)
+def test_over_none_a_save_resolves_the_switch_as_a_load_of_the_same_llm_would(
+    monkeypatch: pytest.MonkeyPatch, saved: str, model: str, keys: dict[str, str]
+) -> None:
+    # The rule reads the providers of the LLM and of LOOM_CONFLICT_RESOLVER_MODEL, never a
+    # key. Models & keys does not set that model (an OpenAI one by default), so a saved
+    # Anthropic LLM with no OpenAI key turns the switch on as a load of it does: writes
+    # are marked and wait for that key (`conflict_resolver.model_missing`).
+    from server.llm.client import provider_key_missing
+    from server.settings import Settings
+
+    for var in ("LOOM_LLM_MODEL", "LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED", "OPENAI_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    loaded = Settings(_env_file=None, llm_provider="none")
+    monkeypatch.setattr(runtime, "settings", loaded)
+    runtime.apply_configuration(
+        ProviderSetupInput.model_validate(
+            {
+                "llm": {"provider": saved, "model": model},
+                "embedding": {"provider": "local", "model": "local"},
+                "keys": keys,
+            }
+        )
+    )
+    same_load = Settings(_env_file=None, llm_provider=saved, llm_model=model)
+    assert loaded.memory_conflict_resolver_enabled is True
+    assert same_load.memory_conflict_resolver_enabled is True
+    assert loaded.conflict_resolver_provider() == same_load.conflict_resolver_provider()
+    assert loaded.conflict_resolver_provider() == "openai"
+    assert provider_key_missing("openai") is (saved == "anthropic")
+
+
+def test_over_none_a_save_keeps_the_switch_off_for_a_fake_resolver_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The save follows the load rule both ways: a fake LOOM_CONFLICT_RESOLVER_MODEL keeps
+    # the unset switch off under a saved LLM, as a load of that LLM does.
+    from server.settings import Settings
+
+    for var in ("LOOM_LLM_MODEL", "LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("LOOM_CONFLICT_RESOLVER_MODEL", "fake-echo-1")
+    loaded = Settings(_env_file=None, llm_provider="none")
+    monkeypatch.setattr(runtime, "settings", loaded)
+    runtime.apply_configuration(setup_input())
+    same_load = Settings(_env_file=None, llm_provider="anthropic", llm_model="claude-test")
+    assert loaded.memory_conflict_resolver_enabled is False
+    assert same_load.memory_conflict_resolver_enabled is False
+
+
+async def test_over_none_a_save_that_leaves_the_switch_off_idles_the_started_resolver(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The worker starts beside `none` while its unset switch waits for an LLM. A saved LLM
+    # with a fake resolver model leaves the switch off and `needs_llm` no longer holds the
+    # passes: each one idles, reading no row and reporting no model unavailable.
+    import server.settings as settings_module
+    from server.memory.app import conflict_resolver as resolver
+    from server.memory.store import conflict_resolver as queue
+    from server.memory.workers import conflict_resolver as worker
+    from server.settings import Settings
+    from server.workers import pass_context
+
+    for var in ("LOOM_LLM_MODEL", "LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("LOOM_CONFLICT_RESOLVER_MODEL", "fake-echo-1")
+    loaded = Settings(_env_file=None, llm_provider="none")
+    for module in (runtime, registry, worker, resolver, settings_module):
+        monkeypatch.setattr(module, "settings", loaded)
+    assert "conflict_resolver" in registry.enabled_worker_names()
+    runtime.apply_configuration(setup_input())
+    assert loaded.memory_conflict_resolver_enabled is False
+    assert registry.worker_meta()["conflict_resolver"]["llm_off"] is False
+    # What a pass that did not read the switch would report.
+    assert resolver.model_missing() == "no key for fake-echo-1"
+
+    async def read(**kw: object) -> list[object]:
+        raise AssertionError("the queue was read")
+
+    for name in ("queued_namespaces", "owed_rows", "unjudged_conflicted_rows"):
+        monkeypatch.setattr(queue, name, read)
+    monkeypatch.setattr(worker, "_state", worker._State())
+    caplog.set_level(logging.DEBUG, logger=worker.log.name)
+    with pass_context.ensure_pass(worker.NAME) as ctx:
+        out = await worker.run_pass()
+    assert ctx.idle is True
+    assert out == resolver.Counts().as_dict()
+    assert (worker._state.unavailable, worker._state.no_key) == (None, False)
+    assert [r.getMessage() for r in caplog.records if r.name == worker.log.name] == []
+
+
+@pytest.mark.parametrize(("environment_provider", "at_load"), [("fake", False), ("openai", True)])
+def test_over_any_other_environment_the_inferred_switch_keeps_its_load_time_answer(
+    monkeypatch: pytest.MonkeyPatch, environment_provider: str, at_load: bool
+) -> None:
+    # A saved LLM over a `fake` environment does not start the resolver, nor does a
+    # saved `fake` stop it over a real one: only the operator's setting moves it there.
+    from server.settings import Settings
+
+    for var in ("LOOM_LLM_MODEL", "LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED"):
+        monkeypatch.delenv(var, raising=False)
+    loaded = Settings(_env_file=None, llm_provider=environment_provider)
+    monkeypatch.setattr(runtime, "settings", loaded)
+    monkeypatch.setattr(registry, "settings", loaded)
+    assert loaded.memory_conflict_resolver_enabled is at_load
+    assert ("conflict_resolver" in registry.enabled_worker_names()) is at_load
+    saved = setup_input()
+    saved.llm.provider = "openai" if environment_provider == "fake" else "fake"
+    runtime.apply_configuration(saved)
+    assert loaded.memory_conflict_resolver_enabled is at_load
+    runtime.apply_environment_configuration()
+    assert loaded.memory_conflict_resolver_enabled is at_load
+
+
+def test_an_explicit_conflict_resolver_switch_ignores_the_applied_llm(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Over `none`, where an unset switch follows the applied LLM, the operator's explicit
+    # `false` stays through a save and a reset.
+    from server.settings import Settings
+
+    for var in ("LOOM_LLM_MODEL", "LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED"):
+        monkeypatch.delenv(var, raising=False)
+    pinned = Settings(_env_file=None, llm_provider="none", memory_conflict_resolver_enabled=False)
+    monkeypatch.setattr(runtime, "settings", pinned)
+    monkeypatch.setattr(registry, "settings", pinned)
+    assert "conflict_resolver" not in registry.enabled_worker_names()
+    runtime.apply_configuration(setup_input())
+    assert (pinned.llm_provider, pinned.memory_conflict_resolver_enabled) == ("anthropic", False)
+    assert "conflict_resolver" not in registry.enabled_worker_names()
+    runtime.apply_environment_configuration()
+    assert (pinned.llm_provider, pinned.memory_conflict_resolver_enabled) == ("none", False)
+
+
 @pytest.mark.asyncio
 async def test_reset_revision_does_not_resurrect_an_older_dashboard_save(monkeypatch):
     monkeypatch.setattr(
@@ -294,6 +496,54 @@ def test_apply_single_provider_settings_and_reset_clients(monkeypatch: pytest.Mo
     assert provider_key("anthropic") == "saved-llm-key"
     llm_reset.assert_called_once()
     embedding_reset.assert_called_once()
+
+
+def _local_setup(model: str) -> ProviderSetupInput:
+    from server.settings.catalog import LOCAL_EMBEDDING_MODELS
+
+    width = LOCAL_EMBEDDING_MODELS[model.removeprefix("local:")][1]
+    return ProviderSetupInput.model_validate(
+        {
+            "llm": {"provider": "anthropic", "model": "claude-test"},
+            "embedding": {"provider": "local", "model": model, "dimensions": width},
+            "keys": {"anthropic": "saved-llm-key"},
+        }
+    )
+
+
+def test_an_apply_keeps_the_served_local_embedder_only_while_its_settings_name_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an apply path resets the embedder before it sets the new settings, which
+    the reset reads: a switch to another local model would keep the old embedder, and
+    searches would embed with its vectors against rows rebuilt for the new one. A save or
+    a reset that keeps the local model keeps its loaded embedder. A stand-in `fastembed`:
+    building the embedder loads no model, and CI's unit job runs without the extra."""
+    from server.embedding.local import LocalEmbedder
+
+    fastembed = types.ModuleType("fastembed")
+    # A spec, as an installed package has, so `importlib.util.find_spec` finds it.
+    fastembed.__spec__ = importlib.machinery.ModuleSpec("fastembed", None)
+    fastembed.TextEmbedding = object  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "fastembed", fastembed)
+    monkeypatch.setattr(runtime.embedder, "settings", runtime.settings)
+    minilm = _local_setup("local:minilm")
+    runtime.settings.embedding_provider = "local"
+    runtime.settings.embedding_model = "local:minilm"
+    runtime.settings.embedding_dim = minilm.embedding.dimensions
+    runtime.environment_settings()  # captured as the environment's
+    served = runtime.embedder.get_embedder()
+    assert isinstance(served, LocalEmbedder)
+
+    runtime.apply_configuration(minilm)  # a new LLM or key, the same embedder
+    assert runtime.embedder.built_embedder() is served
+    runtime.apply_environment_configuration()
+    assert runtime.embedder.built_embedder() is served
+    runtime.apply_configuration(_local_setup("local:bge-small"))
+    assert runtime.embedder.built_embedder() is None
+    assert runtime.embedder.get_embedder().model_name == "local:bge-small"
+    runtime.apply_environment_configuration()
+    assert runtime.embedder.built_embedder() is None
 
 
 def test_health_recognizes_saved_keys_without_environment(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -399,13 +649,96 @@ async def test_a_configuration_under_an_unwrapped_sealing_root_holds_model_work_
     gate = runtime.get_model_work_gate()
     with pytest.raises(SealingUnavailable):
         await runtime.load_active_configuration()
-    assert not gate.closed
+    assert not gate.closed and runtime.sealed_configuration_held() is False
     await runtime.load_active_configuration(hold_sealed=True)
     assert gate.closed and runtime._applied_version == ""
+    assert runtime.sealed_configuration_held() is True
     unwrapped = True
     await runtime.load_active_configuration()
     assert runtime.settings.embedding_model == "text-embedding-test"
     assert runtime._applied_version == "125" and not gate.closed
+    assert runtime.sealed_configuration_held() is False
+
+
+@pytest.mark.asyncio
+async def test_a_configuration_held_sealed_whose_root_opens_no_envelope_is_held_unopened(
+    monkeypatch,
+):
+    """Where the root the key manager answers does not open the envelope (a key rotated
+    without the previous root kept), the refresh pass's load raises the load's refusal:
+    the configuration is no longer held sealed but unopened, with model work still held,
+    so `/v1/health` names an envelope that does not open rather than a sealing root the
+    process lacks, through every refresh that refuses it, until one opens it. Fails with
+    the sealed hold left set after that refusal, or the unopened state not kept or not
+    cleared."""
+    from server.core.secrets_at_rest import SealingUnavailable
+
+    row = {"config_id": "sealed", "state": "active", "version": 126, "envelope": "saved"}
+    monkeypatch.setattr(runtime, "configurations", AsyncMock(return_value=[row]))
+    unwrapped = False
+
+    def open_configuration(envelope: str) -> ProviderSetupInput:
+        if not unwrapped:
+            raise SealingUnavailable()
+        raise ValueError("no root opens it")
+
+    monkeypatch.setattr(runtime, "open_configuration", open_configuration)
+    await runtime.load_active_configuration(hold_sealed=True)
+    assert runtime.sealed_configuration_held() is True
+    assert runtime.held_configuration_unopened() is False
+    assert runtime.configuration_served() is None
+    unwrapped = True
+    for _ in range(2):  # each refresh pass that refuses it
+        with pytest.raises(RuntimeError):
+            await runtime.load_active_configuration()
+        assert runtime.sealed_configuration_held() is False
+        assert runtime.sealed_configuration_unread() == ""
+        assert runtime.held_configuration_unopened() is True
+        assert runtime.configuration_served() is False
+        assert runtime.get_model_work_gate().closed
+    monkeypatch.setattr(runtime, "open_configuration", lambda envelope: setup_input())
+    await runtime.load_active_configuration()
+    assert runtime.held_configuration_unopened() is False
+    assert runtime.configuration_served() is True
+    assert runtime._applied_version == "126" and not runtime.get_model_work_gate().closed
+
+
+@pytest.mark.asyncio
+async def test_a_refused_envelope_never_held_sealed_is_not_held_unopened(monkeypatch):
+    """A load that refuses an envelope no root opens, with no sealed hold before it, raises
+    as the boot's load does and leaves the unopened state unset: that state names a hold
+    only a process held sealed is in. Fails with the state set by any refusal."""
+    row = {"config_id": "saved", "state": "active", "version": 128, "envelope": "saved"}
+    monkeypatch.setattr(runtime, "configurations", AsyncMock(return_value=[row]))
+    unopened = Mock(side_effect=ValueError("no root opens it"))
+    monkeypatch.setattr(runtime, "open_configuration", unopened)
+    with pytest.raises(RuntimeError):
+        await runtime.load_active_configuration()
+    assert runtime.held_configuration_unopened() is False
+    assert runtime.configuration_served() is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("drifted", [True, False])
+async def test_a_reset_committed_over_an_unopened_hold_ends_it(monkeypatch, drifted):
+    """A reset committed over a configuration held unopened ends that state, whether the
+    load refuses it (other embedding settings than the environment's, which no sealing
+    root explains) or applies it. Fails with the unopened state kept past the reset."""
+    monkeypatch.setattr(runtime, "_held_unopened", True)
+    row: dict[str, Any] = {"config_id": "reset", "state": "environment", "version": 127}
+    if drifted:
+        expected = runtime.environment_settings()
+        expected["embedding_provider"] = "openai"
+        expected["embedding_model"] = "different-vector-space"
+        row["progress"] = json.dumps({"environment": json.dumps(expected)})
+    monkeypatch.setattr(runtime, "configurations", AsyncMock(return_value=[row]))
+    if drifted:
+        with pytest.raises(RuntimeError, match="Environment embedding settings differ"):
+            await runtime.load_active_configuration()
+    else:
+        await runtime.load_active_configuration()
+    assert runtime.held_configuration_unopened() is False
+    assert runtime.configuration_served() is True
 
 
 @pytest.mark.asyncio
@@ -529,6 +862,9 @@ async def test_unrelated_commit_cannot_reopen_an_unfinished_transition(monkeypat
 
 @pytest.mark.asyncio
 async def test_unreadable_configuration_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the refusal leaks the envelope's detail, or sends the operator to the
+    signing root, which opens no stored value, in place of the sealing root."""
+    monkeypatch.setattr(secrets_at_rest.settings, "sealing_kms_key", "")
     monkeypatch.setattr(
         runtime,
         "configurations",
@@ -539,7 +875,10 @@ async def test_unreadable_configuration_fails_closed(monkeypatch: pytest.MonkeyP
     )
     with pytest.raises(RuntimeError) as error:
         await runtime.load_active_configuration()
-    assert "secret detail" not in str(error.value)
+    message = str(error.value)
+    assert "secret detail" not in message and "signing" not in message
+    assert "as LOOM_SEALING_SECRET or LOOM_SEALING_SECRET_PREVIOUS" in message
+    assert "run `loom secrets reseal` on the release that saved them" in message
 
 
 def _behind_the_gateway(settings) -> None:

@@ -136,14 +136,19 @@ async def test_a_value_update_retires_its_peer_only_as_the_postgres_head_holds_i
     from server.memory.store import pg_memory
     from server.settings import settings
 
-    peer = {"agent": "a", "user_id": "u", "session_id": "-", "memory_key": "user_running_pb"}
+    peer = {
+        "namespace": "ns",
+        "agent": "a",
+        "user_id": "u",
+        "session_id": "-",
+        "memory_key": "user_running_pb",
+    }
     writes: list[str] = []
 
     async def fake_write(org: str, ids: list[str], update: Any, **kw: Any) -> int:
         row = SimpleNamespace(
             **peer,
             memory_id=ids[0],
-            namespace="ns",
             memory_type="semantic",
             value=json.loads(_EARLIER if stored_at_write == "scoped" else stored_at_write),
             pinned=0,
@@ -159,7 +164,8 @@ async def test_a_value_update_retires_its_peer_only_as_the_postgres_head_holds_i
 
     async def heads(keys: Any, **_k: Any) -> dict[Any, Any]:
         head = {**peer, "memory_id": "p1", "value": head_holds, "tags": []}
-        return {0: {**head, "memory_type": "semantic", "valid_at": datetime(2023, 5, 23)}}
+        head |= {"namespace": keys[0][1], "memory_type": "semantic"}
+        return {0: {**head, "valid_at": datetime(2023, 5, 23)}}
 
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     monkeypatch.setattr(pg_memory, "heads_by_keys", heads)
@@ -562,6 +568,16 @@ async def test_a_set_fact_with_an_end_and_no_start_is_dated_by_its_end(
             serialized_value="Checkout uses Adyen until March",
             embedding=[0.1, 0.2],
             peer_rows=None,
+            # The row the write built from `inp` before its verdict, as far as it reads it.
+            memory_row={
+                "memory_type": "semantic",
+                "tags": [],
+                "pinned": 0,
+                "content_sha256": "s",
+                "verified_by": "",
+                "verified_sha256": "",
+                "source_trace": "",
+            },
         )
         with pytest.raises(_Stop):
             await set_commit._set_conflict_verdict(w, cfg())

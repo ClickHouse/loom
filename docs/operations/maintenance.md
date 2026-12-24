@@ -51,16 +51,25 @@ before ClickHouse applies it; watch `system.mutations`.
   ([session commands](../reference/cli.md)). It re-embeds one namespace's memories from
   their stored values: those with no vector of the configured model (another model's, or
   a stub still waiting or marked `embed_failed_at` after its attempts ran out), or every
-  one with `force:=true`. Each call reads up to `limit` memories, newest first; pass its
-  `next_cursor` back as `cursor` until it comes back null. A memory whose text the model
-  does not take (too long by Loom's own count, or refused by the provider with a 400,
-  403, 413 or 422) is left as it was and counted in `left_out`, and the walk goes on past
-  it. Any other failure, or a provider that refuses a short probe word too, fails the
-  call: run it again with the same `cursor` once the cause is fixed. A page that would
-  outlast the call's [write deadline](../architecture/failure-and-recovery.md#the-write-deadline)
-  ends early, at the last memory it embedded or left out, and its `next_cursor` goes on from
-  there. One that neither embedded nor left out a memory by then, or that would start with a
-  minute or less left, fails with 504: run it again, with a smaller `limit` if it fails again.
+  one with `force:=true`, newest first; then, in key order, the memories and shared copies
+  whose vector of that model embeds an excerpt that holds a non-ASCII character as its
+  JSON escape (`\u00e9` where a write cuts `é`). It writes search documents only, never a
+  memory version. Each call reads up to `limit` rows, and in the second part the excerpts
+  of up to 50,000 vectors in key order, so a page can come back short or empty before the
+  walk ends; pass its `next_cursor` back as `cursor` until it comes back null. A memory
+  whose text the model does not take (too long by Loom's own count, or refused by the
+  provider with a 400, 403, 413 or 422) is left as it was and counted in `left_out`, and
+  the walk goes on past it. Any other failure, or a provider that refuses a short probe
+  word too, fails the call: run it again with the same `cursor` once the cause is fixed. A
+  page that would outlast the call's
+  [write deadline](../architecture/failure-and-recovery.md#the-write-deadline) ends early,
+  at the last memory it embedded or left out, and its `next_cursor` goes on from there.
+  One that neither embedded nor left out a memory by then, or that would start with a
+  minute or less left, fails with 504: run it again, with a smaller `limit` if it fails
+  again. To check one memory after `loom reembed` or `memory.reindex`, read it with
+  `loom call memory.get --org <org> --namespace <ns> memory_key=<key> include_embedding_models:=true`:
+  `embedding_models` lists the models holding a vector of its current text, and vector
+  search finds it only when the configured model is among them.
 - **A model of another width.** On ClickHouse 26.8 or later a fresh install codes its
   vector columns (`Quantized`) where `enable_quantized_codec` can be on
   ([ClickHouse](../architecture/clickhouse.md#gated-clickhouse-settings)), and a coded
@@ -211,6 +220,9 @@ table the last census found rows in runs again even if the checkpoint lists it a
 and so do a user erasure's rewrite of the user's name on other writers' documents
 (`document_people.scrub`) and the record of the documents the steps skipped under a
 legal hold (`erasure_hold_waits.record`).
+Under the Postgres authority a run again of an abandoned saga also runs each Postgres
+step the erasure's Postgres ledger row does not record, and `idempotency.delete` and a
+user erasure's `namespaces.forget_optout_adder`, which mark nothing.
 `--skip-external` (with `--resume`, failed `namespace_list` sagas only; refused with
 `--completed-since` and `--purge`) finishes the Loom tables when an external backend
 keeps failing. `--completed-since <ISO timestamp>` takes the completed sagas whose
@@ -220,7 +232,7 @@ whose census a read receipt landed after. The command selects an erasure by the 
 its census, which precedes its completion. To reach the erasures completed since a
 moment, pass a time well before it: an earlier time only re-verifies more erasures,
 oldest first. For those it counts, and with `--resume`
-deletes, three things in the saga's scope: the orphan row links (rows of
+deletes, these in the saga's scope: the orphan row links (rows of
 `entity_triple_rows`, `entity_edge_rows` and `entity_type_rows` whose memory has no live
 row and no row written since the saga's census), the read receipts that landed after the
 census: a namespace's stamped before the second its census finished in, a user's stamped
@@ -242,9 +254,22 @@ is in force; where the erasure holds no `waiting` row for it, the same command r
 `--resume` after the hold is released counts the document in both stores and rewrites
 it. With `--resume` it rewrites them to `<erased>` under the saga's
 `document_people.scrub`, the heads and owed rows first, when either store counts one.
+Both rewrites run beside one read of the user's held documents, made after the count and
+before the first rewrite, so a held document both stores name the user on at that read
+keeps the name in both, and the count of what is left leaves out the held documents that
+read's filter keeps.
 The line's `rewrote` adds ClickHouse's versions and the values rewritten in Postgres,
-one per person column of a head or owed row, so it can be larger than the count. A user
-saga's receipt count reads every receipt of the org under the DDL deadline
+one per person column of a head or owed row, so it can be larger than the count.
+For a saga whose copy step was run by a build that did not re-centre the clusters
+(`chunk_ivf.delete` in its `steps_completed`, where this build's step is
+`chunk_ivf.recentre`), it also counts the clustered document copies of the scope (of
+every namespace of the org, for a user) whose centroids were all last trained, or
+re-centred whole, before the census, and those that still hold a copy row of the scope
+written before it: such an erasure may have left them computed from erased vectors.
+With `--resume` each is re-centred from the rows left, one namespace at a time under
+its clusters lease and beside the documents a legal hold covers, and those rows are deleted
+([clusters of the coded copy](../architecture/clickhouse.md#clusters-of-the-coded-copy)).
+A user saga's receipt count reads every receipt of the org under the DDL deadline
 (`LOOM_CH_TIMEOUT_DDL_S`), once per saga; with `--resume`, when it finds rows, the
 step's delete and a recount read them again: `--org` and `--id` narrow a run. A user
 saga whose directory cannot be read is reported and skipped, and the run exits 1. With
@@ -265,18 +290,25 @@ Postgres, so such a run needs `LOOM_PG_DSN`, and without it ends with that error
 first completed user saga.
 
 For a completed user saga, `--completed-since` also counts the memories of any writer that
-name the user as their verifier in an attestation made before the census, which an erasure
-run by a build without `verified_by.scrub` left, and with `--resume` rewrites them to
-`<erased>` through the saga's `pg_verified_by.scrub` and `verified_by.scrub` steps, bounded
-to that time ([the saga](../features/memory/retention-and-erasure.md#the-saga)). Every user
-erasure such a build completed left them, so after upgrading run it from the oldest
-completed user saga the ledger holds, at most 90 days back. A user erasure older than that
-is reached only by issuing its `erasure.request` again, which starts a new saga: it erases
-everything the user holds then, what they wrote after the first erasure included.
+name the user from before the census as their verifier, the holder of their lock or who
+settled a conflict over them, or as the writer of a version of a memory not their own,
+which an erasure run by a build without `memory_principals.scrub` left, and with
+`--resume` rewrites them to `<erased>` through the saga's `pg_memory_principals.scrub` and
+`memory_principals.scrub` steps, bounded to that time
+([the saga](../features/memory/retention-and-erasure.md#the-saga)). Every user erasure
+such a build completed left them, so after upgrading run it from the oldest completed user
+saga the ledger holds, at most 90 days back. A user erasure older than that is reached
+only by issuing its `erasure.request` again, which starts a new saga: it erases
+everything the user holds then, what they wrote after the first erasure included. The
+command judges whose memory it is when it runs, as the saga did: when another principal
+revised a memory after the erasure left it as the user's own, the memory is that
+principal's, and the user's versions of it are counted and rewritten too. Nothing else
+rewrites them: they keep the user's name until a run after that revision, and only while
+the ledger holds the saga.
 
 The repair reads the user's spellings from the directory when it runs, as the saga's
 census does, and once a user saga has run `personal.retire` the directory ties the user to
-their user id alone. An attestation, or a name in a document, made under another spelling
+their user id alone. A name on a memory or in a document under another spelling
 the person used, such as the address they signed in with, is then neither counted nor
 rewritten by `--completed-since`. Issue an `erasure.request` with that spelling as its
 `user_id` to reach it: that saga also erases what is filed under the spelling.

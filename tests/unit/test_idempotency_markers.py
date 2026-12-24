@@ -49,6 +49,7 @@ def _row(body: str, *, expires_at: datetime | None = None) -> dict[str, Any]:
         "expires_at": expires_at or naive_utc_now() + timedelta(hours=1),
         "row_namespace": "",
         "handler_checks": {},
+        "served_namespaces": [],
     }
 
 

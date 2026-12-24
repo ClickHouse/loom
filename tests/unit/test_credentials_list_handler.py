@@ -6,6 +6,7 @@ told only for a row shown."""
 from __future__ import annotations
 
 import base64
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -13,6 +14,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError as PydanticValidationError
 
+from server.auth import fail_closed
 from server.auth.consent import Consent
 from server.core import admission, ch_params, pg
 from server.core.admission import PayloadTooLargeError
@@ -184,9 +186,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             )
         ]
 
-    async def org_wide_view(auth: Any, org: str) -> Any:
-        if state["untold"]:
+    async def org_wide_view(auth: Any, org: str, **_: Any) -> Any:
+        if state["untold"] == "none":
             return None
+        if state["untold"] == "cut":
+            fail_closed.note_unreadable()  # `sharing.readable` failed: no shared collection
         return SimpleNamespace(hidden=frozenset(state["hidden"]), readable=None)
 
     async def row_in_scope(org: str, ns: str, role: Any, **_: Any) -> bool:
@@ -202,7 +206,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return ()
 
     state.update(
-        untold=False,
+        untold="",
+        unverified=0,
         asked=[],
         named={},
         limits=[],
@@ -221,6 +226,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(handler.source_credentials, "references", references)
     monkeypatch.setattr(handler.machines, "listed", bots)
     monkeypatch.setattr(handler.tracker_sources, "credential_facts", facts)
+    monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
+    monkeypatch.setattr(
+        fail_closed,
+        "note_answered_unverified",
+        lambda: state.update(unverified=state["unverified"] + 1),
+    )
     monkeypatch.setattr(handler.org_view, "org_wide_view", org_wide_view)
     monkeypatch.setattr(handler.org_view, "admits_org_wide", lambda ns, v: ns not in v.hidden)
     monkeypatch.setattr(handler.authz, "row_in_scope", row_in_scope)
@@ -322,7 +333,11 @@ async def test_a_platform_admin_sees_a_bot_keys_every_role(world: dict[str, Any]
 
 @pytest.mark.parametrize(
     ("opens", "state", "root"),
-    [("none", "unavailable", None), ("none", "ready", "none"), ("jwt", "unavailable", "jwt")],
+    [
+        ("none", "unavailable", None),
+        ("none", "ready", "none"),
+        ("sealing_previous", "unavailable", "sealing_previous"),
+    ],
 )
 async def test_a_value_no_held_root_opens_while_the_key_manager_is_down_has_no_root(
     world: dict[str, Any],
@@ -336,7 +351,7 @@ async def test_a_value_no_held_root_opens_while_the_key_manager_is_down_has_no_r
     ask an admin to enter it again during an outage."""
     _as(world, "platform")
     monkeypatch.setattr(handler, "sealed_root", lambda purpose, enc, keys=None: opens)
-    monkeypatch.setattr(handler, "sealing_state", lambda: (state, False))
+    monkeypatch.setattr(handler, "sealing_state", lambda: state)
     out = await _list()
     sealed = [
         c for c in out.credentials if c.kind in ("source", "tracker_source") and c.held_by == "loom"
@@ -357,15 +372,37 @@ async def test_the_deployment_and_another_org_need_a_platform_admin(world: dict[
         await _list(org="globex")
 
 
-async def test_an_untold_view_lists_no_namespace_row_and_no_use(world: dict[str, Any]) -> None:
+@pytest.mark.parametrize("untold", ["none", "cut"])
+async def test_an_untold_view_lists_no_namespace_row_and_no_use(
+    world: dict[str, Any], untold: str
+) -> None:
+    """Fails when a view a failed read cut (`cut`) is listed as whole rather than as one
+    that cannot be told (`none`): a namespace it leaves out was not read as out of view.
+    The cut answer counts as the server's; a view of None is marked where its read failed,
+    which this fake skips."""
     _as(world, "org_admin")
-    world["untold"] = True
+    world["untold"] = untold
     out = await _list()
     assert all(c.owner_scope != "namespace" for c in out.credentials)
     assert all(c.uses == [] and c.scope == [] for c in out.credentials)
     # No delegation: none is read while the view cannot be told.
     assert all(c.kind != "delegation" for c in out.credentials)
     assert world["consent_views"] == []
+    assert world["unverified"] == (1 if untold == "cut" else 0)
+
+
+async def test_a_failure_noted_earlier_in_the_request_does_not_cut_the_view(
+    world: dict[str, Any],
+) -> None:
+    """Fails when a failure another check noted before the view was read is taken as the
+    view's own: the org admin would be listed as if its view could not be told."""
+    _as(world, "org_admin")
+    whole = [c.credential_id for c in (await _list()).credentials]
+    fail_closed.note_unreadable()  # another check's read, earlier in the request
+    noted = await _list()
+    assert [c.credential_id for c in noted.credentials] == whole
+    assert any(c.owner_scope == "namespace" for c in noted.credentials)
+    assert fail_closed.unreadable() and world["unverified"] == 0
 
 
 async def test_a_page_walk_visits_the_rows_one_listing_returns(world: dict[str, Any]) -> None:

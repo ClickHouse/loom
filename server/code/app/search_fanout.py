@@ -14,7 +14,28 @@ gets only what is left of that budget, so queueing never stretches the reply pas
 (`fanout_timeout_ms`, `budget_left`). Every namespace is authorized before anything
 runs, because the transport bound only `namespace`: one unreadable namespace refuses
 the whole request; nothing is silently dropped. A repository group's members arrive
-authorized (`groups.scope_of`), up to 16 of them.
+authorized (`groups.scope_of`, on the caller's own grants), up to 16 of them. Each
+namespace authorized here counts as one the reply serves from (`request_work.note_served`),
+whatever its search finds: the run's record of its reads names every namespace the answer
+speaks of.
+
+Under an audience that narrows what the caller reads, the list is authorized on the
+caller's own grants, then cut to the namespaces the audience reads, and only those are
+searched. The rest are counted, not searched: their lexical candidates, at most `_POOL`
+each, on the lexemes each one's lexical leg would search for the question alone (while
+`code_search_query_max_tokens` is above 0, the rarest there of a question past it), one
+statement for the namespaces that search the same lexemes, inside the fan-out's deadline
+and under the request's query tag with a step of their own. Each statement of the count
+is best effort (`ch.best_effort`): it is sent only when one of the slots the counts of a
+process share (an eighth of the pool) and a pool slot are free at once, and is otherwise
+refused, which leaves the namespaces uncounted; a count sends at most half those slots'
+statements at once, so two counts fit in them. The reply's coverage marks the code leg
+partly read and carries the count as `withheld.audience`, left out when it is zero or
+was not counted. docs/architecture/sharing.md ("Audiences and code") says when the count
+is a lower bound. A count not made (`legs="vector"` runs no lexical leg), refused a
+slot, failed or not finished in time is named in `degraded`
+(`code_index: audience_uncounted`), so a reply with no count says whether the count
+found none or went uncounted. A count names no namespace, row or score.
 
 The fan-out itself is not memoized and writes no trace row of its own: each
 per-namespace call goes through the ordinary handler and keeps its memo, its trace row
@@ -25,26 +46,39 @@ pool.
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
-from functools import partial
+from functools import cache, partial
 from typing import TYPE_CHECKING, Any, Literal
 
+from server.auth import reach
 from server.code.api.models_search import CodeSearchInput, CodeSearchOutput
 from server.code.app import shipments
 from server.code.app.search_legs import resolve_deadline_ms
 from server.code.domain import deadline as code_deadline
 from server.code.domain.repo_groups import MAX_GROUP_MEMBERS
-from server.core import cut_deadline
-from server.core.ch import stops_when_cut
+from server.core import cut_deadline, request_work
+from server.core.background import gather_or_cancel
+from server.core.ch import (
+    BestEffortClaim,
+    BestEffortSlots,
+    BusyError,
+    best_effort,
+    query_step_tag,
+    stops_when_cut,
+)
+from server.core.errors import BackendTimeoutError
 from server.core.listed_names import quoted_name, quoted_names
+from server.core.read_envelope import LegCoverage, present_coverage
 from server.memory.domain.rerank_names import BUILTIN_PICK
 from server.settings import settings
 
 if TYPE_CHECKING:
     from server.code.domain.units import CodeUnit
+    from server.code.store.index import CodeRepo
 
 SingleSearch = Callable[["CodeSearchInput"], Awaitable["CodeSearchOutput"]]
 
@@ -56,12 +90,48 @@ _RISK_ORDER: dict[str, int] = {"low": 0, "medium": 1, "high": 2, "abstain": 3}
 # (output, wall ms) per namespace that answered inside the deadline
 Answered = dict[str, tuple["CodeSearchOutput", int]]
 
+log = logging.getLogger(__name__)
+
+# Why a count went uncounted, in `degraded`.
+_LATE = "the count did not finish in time"
+_BUSY = "the ClickHouse slots for best-effort work are busy"
+
+# The abstain reason when the audience reads none of the namespaces named.
+_NONE_FOR_AUDIENCE = "the audience reads none of the namespaces named"
+
 
 async def bounded[T](slots: asyncio.Semaphore, make: Callable[[], Awaitable[T]]) -> T:
     """`make()` once a slot is free. The call is made only then, so a task cancelled
     while it waits leaves no coroutine that was never awaited."""
     async with slots:
         return await make()
+
+
+class _Skipped(Exception):
+    """A call `_capped` did not make, since another of its calls had failed."""
+
+
+async def _capped[T](makes: list[Callable[[], Awaitable[T]]]) -> list[T]:
+    """`make()` of each, in order, `_count_width()` at once and each made only once its
+    slot is free. The first to fail cancels those running (`gather_or_cancel`), and a call
+    whose slot that failure freed is not made."""
+    slots = asyncio.Semaphore(_count_width())
+    failed = False
+
+    async def one(make: Callable[[], Awaitable[T]]) -> T:
+        nonlocal failed
+        async with slots:
+            # Set before the slot is released, so the waiter it wakes sees it; that
+            # waiter's error comes after the failure's, which is the one raised.
+            if failed:
+                raise _Skipped
+            try:
+                return await make()
+            except Exception:
+                failed = True
+                raise
+
+    return await gather_or_cancel(*(one(make) for make in makes))
 
 
 async def normalize(inp: CodeSearchInput) -> CodeSearchInput:
@@ -76,6 +146,22 @@ async def normalize(inp: CodeSearchInput) -> CodeSearchInput:
     return inp.model_copy(update={"namespace": inp.namespaces[0], "namespaces": []})
 
 
+async def group_scope(inp: CodeSearchInput) -> tuple[str, list[str]]:
+    """(org, members) of a search given `repo_group` (`groups.scope_of`), authorized on the
+    caller's own grants: under an audience, a member the audience does not read is then
+    withheld and counted by `fan_out` rather than refusing the group. A group left with
+    one member is searched as that namespace, so the member is authorized again under the
+    audience, as a one-entry list is (`normalize`)."""
+    from server.code.app import groups
+
+    bound = reach.current()
+    with reach.caller_only(bound):
+        org, members = await groups.scope_of(inp, op="code.search")
+    if len(members) == 1 and bound is not None and bound.narrowed:
+        await authorize(org, members)
+    return org, members
+
+
 async def fan_out(
     inp: CodeSearchInput, single: SingleSearch, *, group: str = ""
 ) -> CodeSearchOutput:
@@ -85,10 +171,20 @@ async def fan_out(
     from server.code.app.spans import set_code_span_attributes
 
     namespaces = list(inp.namespaces)
+    members = len(namespaces)
     org, _ = resolve_code_identity(inp.org, namespaces[0])
+    r = reach.current()
     if not group:
-        await authorize(org, namespaces)
+        with reach.caller_only(r):
+            await authorize(org, namespaces)
     validate(inp, namespaces, cap=MAX_GROUP_MEMBERS if group else None)
+    withheld: list[str] = []
+    if r is not None and r.narrowed:
+        allowed = await reach.audience_allows(org, namespaces, r.audience)
+        withheld = [ns for ns in namespaces if ns not in allowed]
+        namespaces = [ns for ns in namespaces if ns in allowed]
+        for ns in withheld:
+            reach.note_withheld(ns)
     # The listwise pick's word is of one ranking's first unit, and its call takes most of
     # the fan-out's deadline: the namespaces are searched without it.
     if inp.rerank == BUILTIN_PICK:
@@ -97,12 +193,27 @@ async def fan_out(
     timeout_ms = fanout_timeout_ms(request_budget)
     from server.code.store.index import CodeRepo
 
-    # one state read before the members' first index read, one after the last (shipments)
-    async with shipments.fan_out_round(CodeRepo(), org, namespaces) as rnd:
-        answered, dropped = await run_all(
-            inp, namespaces, single, timeout_ms=timeout_ms, request_budget=request_budget
-        )
-        await settle(rnd, answered)
+    # The count runs beside the searches, under the same deadline.
+    counted = (
+        asyncio.ensure_future(_count_withheld(org, inp, withheld, timeout_ms)) if withheld else None
+    )
+    try:
+        # one state read before the members' first index read, one after the last (shipments)
+        async with shipments.fan_out_round(CodeRepo(), org, namespaces) as rnd:
+            answered, dropped = (
+                await run_all(
+                    inp, namespaces, single, timeout_ms=timeout_ms, request_budget=request_budget
+                )
+                if namespaces
+                else ({}, [])
+            )
+            await settle(rnd, answered)
+        n_withheld = await counted if counted is not None else None
+    except BaseException:
+        # the caller was cancelled or a search failed: the count is not waited for
+        if counted is not None:
+            counted.cancel()
+        raise
     # The per-namespace searches noted their shape in their own tasks; the fan-out is
     # priced as the hybrid it runs, a group's as the waves its members may take
     from server.observability.budget_shape import note_budget_shape
@@ -120,9 +231,11 @@ async def fan_out(
         output_model=CodeSearchOutput,
         group=group,
     )
+    if withheld:
+        _audience_coverage(out, n_withheld)
     set_code_span_attributes(
         fanout=len(namespaces),
-        group_members=len(namespaces) if group else None,
+        group_members=members if group else None,
         fanout_dropped=len(dropped),
         route=out.route,
         results=len(out.results),
@@ -149,10 +262,153 @@ async def settle(rnd: shipments.Round | None, answered: Answered) -> None:
         out.note = "; ".join(n for n in (out.note, note) if n)
 
 
+async def _count_withheld(
+    org: str, inp: CodeSearchInput, withheld: list[str], timeout_ms: int
+) -> int | None:
+    """The lexical candidates of the `withheld` namespaces, at most `_POOL` each, counted
+    on the lexemes each one's lexical leg would search for the question alone
+    (`_leg_tokens`), each statement best effort (`_count_slots`), `_count_width()` at
+    once and bounded by the claim's deadline. None when the search runs no lexical leg
+    (`legs="vector"`), a statement finds the slots for best-effort work busy, or the
+    count, its corpus-statistics reads included, fails or does not finish inside
+    `timeout_ms`: the reply is then served with no count and names
+    `code_index: audience_uncounted` in `degraded`. When the count is a lower bound:
+    docs/architecture/sharing.md, "Audiences and code"."""
+    from server.observability import degradations
+
+    if inp.legs == "vector":
+        # The one request that runs no lexical leg (`_route_before_legs`): what its vector
+        # leg reads is not counted, and a lexical count bounds none of it.
+        degradations.partial("code_index", "audience_uncounted", "the search runs no lexical leg")
+        return None
+    seconds = max(0.001, timeout_ms / 1000.0)
+    width = asyncio.Semaphore(_count_width())
+    # The claim's deadline bounds each statement (`ch.class_timeout_s`).
+    claim = BestEffortClaim(_count_slots(), width, deadline=time.monotonic() + seconds)
+    try:
+        with query_step_tag("audience_count"), best_effort(claim), stops_when_cut():
+            return await asyncio.wait_for(_lexical_candidates(org, inp, withheld), seconds)
+    except (TimeoutError, BackendTimeoutError):
+        # A statement's own bound ends with the claim's deadline, a moment before this
+        # wait's: either one may stop the count first.
+        degradations.partial("code_index", "audience_uncounted", _LATE)
+        return None
+    except BusyError:
+        # At debug level: busy slots skip the count on every narrowed search.
+        log.debug("code.search: no ClickHouse slot free for the audience's withheld count")
+        degradations.partial("code_index", "audience_uncounted", _BUSY)
+        return None
+    except Exception as e:  # noqa: BLE001 — a count that fails leaves the read served
+        log.warning("code.search: the audience's withheld count failed: %s", type(e).__name__)
+        degradations.partial("code_index", "audience_uncounted", e)
+        return None
+
+
+@cache
+def _count_slots() -> BestEffortSlots:
+    """The pool slots the counts of what audiences withheld hold at once, process-wide:
+    as many as the code ops' lead block (`lead.lead_slots`), sized once, since the pool's
+    size is read at startup."""
+    from server.code.app.lead import lead_slots
+
+    return BestEffortSlots(limit=lead_slots())
+
+
+def _count_width() -> int:
+    """The statements one count sends at once: half the counts' slots, as one lead call
+    holds half the lead's (`lead.call_slots`), and at most `fanout_cap()`. Its claim counts
+    its own statements against those slots, so a count as wide as them would refuse any
+    other count; at half, two counts fit, and a count's statements past its width wait for
+    its own."""
+    return min(fanout_cap(), max(1, _count_slots().limit // 2))
+
+
+async def _lexical_candidates(org: str, inp: CodeSearchInput, withheld: list[str]) -> int:
+    """`_count_withheld`'s count: one statement for each list of lexemes the `withheld`
+    namespaces' legs search, naming the namespaces that search it, `_count_width()` at
+    once. A question within the cap is one list, so one statement."""
+    from server.code.app.search.handler import _embedding_model_name
+    from server.code.app.search.shared import _scope_of
+    from server.code.app.search.state import _POOL
+    from server.code.store.index import CodeRepo
+
+    repo = CodeRepo()
+    searched_by: dict[tuple[str, ...], list[str]] = {}
+    for ns, tokens in (await _leg_tokens(repo, org, inp, withheld)).items():
+        if tokens:
+            searched_by.setdefault(tuple(tokens), []).append(ns)
+    if not searched_by:
+        return 0
+    model, scope = inp.embedding_model or _embedding_model_name(), _scope_of(inp)
+    limits = {"timeout_before_checking_execution_speed": 0, "timeout_overflow_mode": "throw"}
+    counts = await _capped(
+        [
+            partial(
+                repo.lexical_candidate_counts,
+                org,
+                names,
+                model,
+                list(tokens),
+                path_prefix=inp.path_prefix,
+                scope=scope,
+                cap=_POOL,
+                settings=limits,
+            )
+            for tokens, names in searched_by.items()
+        ]
+    )
+    return sum(n for found in counts for n in found.values())
+
+
+async def _leg_tokens(
+    repo: CodeRepo, org: str, inp: CodeSearchInput, withheld: list[str]
+) -> dict[str, list[str]]:
+    """The lexemes the lexical leg of each `withheld` namespace would search for the
+    question alone (not the identifiers `expand` adds), planned on the text the search
+    reads (`_search_text`). While `code_search_query_max_tokens` is above 0, a question
+    past it is searched by its rarest lexemes in each namespace, picked from that
+    namespace's corpus statistics (`_lexical_terms`): one `code_corpus_stats` call per
+    namespace, `_count_width()` at once, for the lexemes the process does not hold. That
+    call is one statement, or three for a namespace the hourly snapshot lacks, one of them
+    a `uniqExactMerge` over each lexeme asked: about 512, as the tokenizer stops after the
+    identifier that reaches 512. Any other question takes no read."""
+    from server.code.app.search.lexical import _lexical_terms
+    from server.code.app.search.pipeline import _search_text
+    from server.code.domain.index import query_trim
+
+    text = _search_text(inp.query, inp.report, {})
+    trim = query_trim.plan(text, [], settings.code_search_query_max_tokens, {})
+    if not trim.active:
+        return dict.fromkeys(withheld, trim.tokens)
+    picked = await _capped(
+        [partial(_lexical_terms, repo, org, ns, trim.tokens, {}, trim) for ns in withheld]
+    )
+    return {ns: tokens for ns, (tokens, _idfs) in zip(withheld, picked, strict=True)}
+
+
+def _audience_coverage(out: CodeSearchOutput, n: int | None) -> None:
+    """`out`'s coverage under an audience that cut namespaces: the code leg read partly
+    for the audience, and `n` lexical candidates withheld; no count when `n` is zero or
+    None (not counted, which `_count_withheld` names in `degraded`). An answer with no
+    namespace left to search abstains and says why."""
+    if not out.fanout.get("namespaces"):
+        out.abstain_code = "no_match"
+        out.abstain_reason = _NONE_FOR_AUDIENCE
+        out.calibration_explanation = f"fanout: {_NONE_FOR_AUDIENCE}"
+    out.coverage = present_coverage(
+        [LegCoverage(leg="code", state="partial", reason="audience", hits=len(out.results))],
+        withheld={"audience": n} if n else None,
+        empty=not out.results,
+        view="summary",
+        narrowed=True,
+    )
+
+
 async def authorize(org: str, namespaces: list[str], *, op: str = "code.search") -> None:
     """Fail closed: every namespace must be readable by the principal, else the request
     is refused (403) — never trimmed to the readable subset. Shared with the presence
-    mode of code.symbol / code.grep."""
+    mode of code.symbol / code.grep. Once admitted, each counts as one the reply serves
+    from."""
     from server.auth.authz import row_in_scope, scope_refusal
     from server.operations.base import Role
 
@@ -171,6 +427,8 @@ async def authorize(org: str, namespaces: list[str], *, op: str = "code.search")
             org,
             *refused,
         )
+    for ns in namespaces:
+        request_work.note_served(ns)
 
 
 async def readable_subset(
@@ -180,7 +438,8 @@ async def readable_subset(
     "not_readable"}`. Only for namespaces LOOM added on its own (a release-branch fan-out,
     a trunk or sibling namespace); a list the caller named goes through `authorize`, which
     fails closed. One whose grant could not be read is skipped too and noted
-    (`identity: fanout_unverified`), naming no namespace."""
+    (`identity: fanout_unverified`), naming no namespace. Each readable one counts as one
+    the reply serves from."""
     from server.auth.authz import row_reach
     from server.observability import degradations
     from server.operations.base import Role
@@ -189,6 +448,8 @@ async def readable_subset(
     if None in verdicts:
         degradations.partial("identity", "fanout_unverified")
     readable = [ns for ns, ok in zip(namespaces, verdicts, strict=True) if ok]
+    for ns in readable:
+        request_work.note_served(ns)
     skipped = [
         {"namespace": ns, "reason": "not_readable"}
         for ns, ok in zip(namespaces, verdicts, strict=True)

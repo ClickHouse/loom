@@ -263,6 +263,38 @@ async def test_a_pair_the_resolver_would_not_retire_is_refused(monkeypatch, held
     ]
 
 
+@pytest.mark.asyncio
+async def test_a_pair_over_a_persons_pin_is_counted_as_protected(monkeypatch) -> None:
+    import server.memory.store as memory_repo
+    from server.memory.app import conflicts_ops
+    from server.memory.domain import protection
+    from server.memory.store import key_write_lock, protection_gate
+
+    winner, loser = _row("winner", "loser", "a" * 64, "k1"), _row("loser", "winner", "b" * 64, "k2")
+    loser.pinned = True
+
+    async def get_by_id(memory_id: str, **_kwargs):
+        return {"winner": winner, "loser": loser}[memory_id]
+
+    async def people(org: str, namespace: str, **_kwargs):
+        return frozenset({(org, namespace)})
+
+    @asynccontextmanager
+    async def no_lease(*_key: str) -> AsyncIterator[None]:
+        yield
+
+    monkeypatch.setattr(memory_repo, "get_by_id", get_by_id)
+    monkeypatch.setattr(protection_gate, "of", people)
+    monkeypatch.setattr(key_write_lock.key_write_locks, "hold", no_lease)
+    out = await conflicts_ops.handle_conflicts_bulk_accept(
+        ConflictsBulkAcceptInput(
+            org="org", namespace="ns", items=[_item("winner", "loser", "a" * 64, "b" * 64)]
+        )
+    )
+    assert [(r.status, r.reason) for r in out.results] == [("failed", protection.REASON)]
+    assert out.skipped_protected == 1
+
+
 class _RuleRead:
     """The client the review rule is read through. It fails on the reads numbered in
     `failing`, counted from 1, and finds no namespace row on the others: the rule is off."""
@@ -293,7 +325,7 @@ async def test_an_item_whose_review_rule_read_failed_says_so_and_the_other_items
     from server.memory.app import conflicts_ops, review_routes
     from server.memory.domain import review_policy
     from server.memory.store import conflicts as conflicts_repo
-    from server.memory.store import key_write_lock
+    from server.memory.store import key_write_lock, protection_gate
     from server.observability import audit, degradations
     from server.operations.base import Role
 
@@ -336,6 +368,7 @@ async def test_an_item_whose_review_rule_read_failed_says_so_and_the_other_items
     )
     monkeypatch.setattr(context, "current_auth", lambda: bot)
     monkeypatch.setattr(review_routes, "get_client", lambda: rule_read)
+    monkeypatch.setattr(protection_gate, "_default_client", lambda: rule_read)
     monkeypatch.setattr(memory_repo, "get_by_id", get_by_id)
     monkeypatch.setattr(resolver, "_assertion_order", assertion_order)
     monkeypatch.setattr(resolver, "_undone", lambda *args: False)
@@ -356,9 +389,7 @@ async def test_an_item_whose_review_rule_read_failed_says_so_and_the_other_items
     )
 
     # The 503's own text, and that the item is safe to send again.
-    unread = (
-        "the namespace's review rule could not be read; nothing was written. Send the item again."
-    )
+    unread = "the namespace's rules could not be read; nothing was written. Send the item again."
     assert [(r.memory_id, r.status, r.reason) for r in out.results] == [
         ("w1", "resolved", ""),
         ("w2", "failed", unread),

@@ -118,7 +118,7 @@ def _stamps(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
 def _seen_by(handler_input: Any) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """What a handler sees published, and the reader its receipt names."""
     published = genai.admitted_identity()
-    reader = read_receipts._request_reader(handler_input)
+    reader = read_receipts.receipt_reader(handler_input)
     return (
         tuple(published.get(k, "") for k in READER),
         (reader.agent, reader.user_id, reader.session_id),

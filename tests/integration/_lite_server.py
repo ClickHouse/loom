@@ -571,8 +571,9 @@ def _stop(process: subprocess.Popen[bytes] | None) -> None:
 
 def suite_base(environ: dict[str, str], *, auth: bool = False) -> dict[str, str]:
     """The caller's environment without its stores, storage mode or settings files, plus
-    the suite's (with `auth`, a server that requires a bearer): every process the run
-    starts begins from it."""
+    the suite's (with `auth`, a server that requires a bearer) and a signing and a sealing
+    root unless the caller set them: every process the run starts begins from it, so the
+    tests open what the server seals."""
     stores = ("LOOM_CH_", "LOOM_PG_", "LOOM_ROUTER_PG_")
     base = {k: v for k, v in environ.items() if not k.startswith(stores)}
     for name in ("LOOM_STORAGE", "LOOM_CHDB_PATH", "LOOM_BASE_URL", "LOOM_STORAGE_AUTHORITY"):
@@ -581,6 +582,7 @@ def suite_base(environ: dict[str, str], *, auth: bool = False) -> dict[str, str]
     if auth:
         base.update(_AUTH_ENV)
     base.setdefault("LOOM_JWT_SECRET", secrets.token_hex(32))
+    base.setdefault("LOOM_SEALING_SECRET", secrets.token_hex(32))
     return base
 
 

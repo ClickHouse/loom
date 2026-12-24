@@ -134,7 +134,8 @@ class AgentEvent:
     # (`ledger.turn_identity`); '' when it declared none or a malformed one.
     prompt_id: str = ""
     tool_call_id: str = ""
-    # The bot the call ran as and the principal its answer reached; '' when unrecorded.
+    # The bot behind the call, by its name, and the principal its answer reached; ''
+    # when unrecorded.
     bot: str = ""
     audience: str = ""
     # Model calls with no price for the call's kind (`cost_accumulator.is_priced_for`).

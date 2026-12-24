@@ -11,100 +11,21 @@ import base64
 import contextlib
 import time
 from collections.abc import AsyncIterator, Iterator
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from typing import Any
 
 import pytest
 
-from server.core import audit_keys, leases, secrets_at_rest
-from server.core import ch as ch_module
+from server.core import audit_keys, secrets_at_rest
 from server.core.audit_keys import AuditKeyGone, AuditKeyUnavailable
 from server.settings import settings
+from tests.unit._audit_key_table import REFRESH_S, SEALING, SEALING_FIRST, Table, audit_key_table
 from tests.unit.schema_ddl import column_names
-
-SIGNING = "j" * 40
-SEALING = "s" * 40
-REFRESH_S = 30
-
-
-class Table:
-    """`loom.audit_keys` as ReplacingMergeTree(version) answers under FINAL, on a clock
-    the test moves."""
-
-    def __init__(self) -> None:
-        self.versions: list[dict[str, Any]] = []
-        self.executed: list[tuple[str, dict[str, Any]]] = []
-        self.ahead = timedelta(0)
-        self.fail = False
-
-    def now(self) -> datetime:
-        return datetime.now(UTC).replace(tzinfo=None) + self.ahead
-
-    def newest(self) -> list[dict[str, Any]]:
-        by_kid: dict[str, dict[str, Any]] = {}
-        for row in self.versions:
-            if row["kid"] not in by_kid or row["version"] >= by_kid[row["kid"]]["version"]:
-                by_kid[row["kid"]] = row
-        return sorted(by_kid.values(), key=lambda r: (r["activate_at"], r["kid"]))
-
-    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
-        await asyncio.sleep(0)
-        if self.fail:
-            raise ConnectionError("store down")
-        assert sql == audit_keys._READ_SQL, sql
-        return [r | {"server_now": self.now()} for r in self.newest()]
-
-    async def insert(self, table: str, rows: list[dict[str, Any]], **_: Any) -> None:
-        await asyncio.sleep(0)
-        assert table == audit_keys.TABLE
-        # The real client takes the column list from the first row and refuses a row
-        # whose keys differ from it.
-        assert all(set(row) == set(rows[0]) for row in rows), rows
-        for row in rows:
-            assert set(row) <= {*audit_keys._COLUMNS, "version"}, row
-            self.versions.append({"version": time.time_ns()} | row)
-
-    async def execute(self, sql: str, params: dict[str, Any], **_: Any) -> None:
-        self.executed.append((sql, params))
-        self.versions = [
-            r
-            for r in self.versions
-            if not (r["kid"] == params["kid"] and r["version"] < params["version"])
-        ]
 
 
 @pytest.fixture
 def table(monkeypatch: pytest.MonkeyPatch) -> Iterator[Table]:
-    """The fake table as every process's client, an in-memory cluster lease, the signing
-    root alone, and no cached read."""
-    store = Table()
-    held: set[str] = set()
-
-    @contextlib.asynccontextmanager
-    async def lease(name: str, *, wait_s: float = 0, **_: Any) -> AsyncIterator[None]:
-        while name in held:
-            if not wait_s:
-                raise leases.LeaseBusy(name)
-            await asyncio.sleep(0)
-        held.add(name)
-        try:
-            yield
-        finally:
-            held.discard(name)
-
-    monkeypatch.setattr(ch_module, "get_client", lambda: store)
-    monkeypatch.setattr(leases, "cluster_lease", lease)
-    monkeypatch.setattr(settings, "storage_authority", "clickhouse")
-    monkeypatch.setattr(settings, "jwt_keyring_refresh_seconds", REFRESH_S)
-    monkeypatch.setattr(settings, "jwt_secret", SIGNING)
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
-    for name in ("sealing_secret", "sealing_secret_previous", "sealing_kms_key"):
-        monkeypatch.setattr(settings, name, "")
-    secrets_at_rest._reset_for_tests()
-    audit_keys._reset_for_tests()
-    yield store
-    secrets_at_rest._reset_for_tests()
-    audit_keys._reset_for_tests()
+    yield from audit_key_table(monkeypatch)
 
 
 def _run(coro: Any) -> Any:
@@ -131,7 +52,7 @@ def test_key_hash_and_verifier_key_follow_the_signed_note_format() -> None:
 
 
 def test_a_signed_note_verifies_with_the_public_half_alone(table: Table) -> None:
-    kid = _run(audit_keys.ensure())
+    kid = _run(audit_keys.ensure(keep=()))
     assert kid and kid.startswith("ak-")
     note = _run(audit_keys.sign_note("erased 3 rows\n"))
     body, _, block = note.partition("\n\n")
@@ -160,7 +81,7 @@ def test_a_signed_note_verifies_with_the_public_half_alone(table: Table) -> None
     ],
 )
 def test_a_malformed_signature_block_does_not_verify(table: Table, mangle: Any) -> None:
-    kid = _run(audit_keys.ensure())
+    kid = _run(audit_keys.ensure(keep=()))
     note = _run(audit_keys.sign_note("text\n"))
     assert not audit_keys.verify_note(mangle(note), [_vkeys()[kid]])
 
@@ -168,7 +89,7 @@ def test_a_malformed_signature_block_does_not_verify(table: Table, mangle: Any) 
 def test_a_bad_line_by_a_given_key_fails_the_note_and_another_keys_line_is_skipped(
     table: Table,
 ) -> None:
-    kid = _run(audit_keys.ensure())
+    kid = _run(audit_keys.ensure(keep=()))
     note = _run(audit_keys.sign_note("text\n"))
     vkey = _vkeys()[kid]
     line = note.partition("\n\n")[2]
@@ -188,14 +109,14 @@ def test_signing_fails_closed(table: Table, monkeypatch: pytest.MonkeyPatch) -> 
     with pytest.raises(AuditKeyUnavailable):
         _run(audit_keys.active())
     assert _run(audit_keys.ready()) is False
-    _run(audit_keys.ensure())
+    _run(audit_keys.ensure(keep=()))
     assert _run(audit_keys.ready()) is True
     # The root it was sealed under is gone from this process.
-    monkeypatch.setattr(settings, "jwt_secret", "x" * 40)
+    monkeypatch.setattr(settings, "sealing_secret", "x" * 40)
     with pytest.raises(AuditKeyUnavailable):
         _run(audit_keys.sign_note("text\n"))
     assert _run(audit_keys.ready()) is False
-    monkeypatch.setattr(settings, "jwt_secret", SIGNING)
+    monkeypatch.setattr(settings, "sealing_secret", SEALING_FIRST)
     table.fail = True
     with pytest.raises(AuditKeyUnavailable):
         _run(audit_keys.sign_note("text\n"))
@@ -203,7 +124,7 @@ def test_signing_fails_closed(table: Table, monkeypatch: pytest.MonkeyPatch) -> 
 
 
 def test_a_body_without_its_newline_or_an_empty_kid_list_is_refused(table: Table) -> None:
-    _run(audit_keys.ensure())
+    _run(audit_keys.ensure(keep=()))
     with pytest.raises(ValueError, match="ends in a newline"):
         _run(audit_keys.sign_note("text"))
     with pytest.raises(ValueError, match="names no key"):
@@ -213,8 +134,8 @@ def test_a_body_without_its_newline_or_an_empty_kid_list_is_refused(table: Table
 
 
 def test_a_rotation_signs_later_and_the_retired_key_co_signs_for_its_grace(table: Table) -> None:
-    first = _run(audit_keys.ensure())
-    assert _run(audit_keys.ensure()) is None  # one active: nothing made
+    first = _run(audit_keys.ensure(keep=()))
+    assert _run(audit_keys.ensure(keep=())) is None  # one active: nothing made
     second = _run(audit_keys.rotate())
     rows = {r["kid"]: r for r in table.newest()}
     lead = rows[second]["activate_at"] - rows[second]["created_at"]
@@ -232,11 +153,11 @@ def test_a_rotation_signs_later_and_the_retired_key_co_signs_for_its_grace(table
     both = _run(audit_keys.sign_note("rotated\n", kids=[first, second]))
     assert audit_keys.verify_note(both, [vkeys[first]])
     assert audit_keys.verify_note(both, [vkeys[second]])
-    assert _run(audit_keys.ensure()) is None
+    assert _run(audit_keys.ensure(keep=())) is None
     assert table.executed == []  # within the grace: nothing blanked
 
     table.ahead += timedelta(seconds=audit_keys._RETIRED_SIGN_GRACE_S)
-    assert _run(audit_keys.ensure()) is None
+    assert _run(audit_keys.ensure(keep=())) is None
     blanked = {r["kid"]: r for r in table.newest()}[first]
     assert blanked["sealed_private"] == "" and blanked["public_key"] == rows[first]["public_key"]
     ((sql, params),) = table.executed
@@ -249,14 +170,31 @@ def test_a_rotation_signs_later_and_the_retired_key_co_signs_for_its_grace(table
     assert audit_keys.verify_note(early, [_vkeys()[first]])
 
 
+def test_a_retired_key_a_signer_still_needs_keeps_its_private_part(table: Table) -> None:
+    """Fails when a key past its grace is blanked while the governance journal still signs
+    under it, which must co-sign the record of its rotation; or while the caller could not
+    tell (`keep` None)."""
+    first = _run(audit_keys.ensure(keep=()))
+    _run(audit_keys.rotate())
+    table.ahead = timedelta(seconds=2 * REFRESH_S + 1 + audit_keys._RETIRED_SIGN_GRACE_S)
+    assert _run(audit_keys.ensure(keep=None)) is None
+    assert _run(audit_keys.ensure(keep=[first])) is None
+    assert table.executed == []
+    _run(audit_keys.sign_note("rotated late\n", kids=[first]))
+    _run(audit_keys.ensure(keep=()))
+    with pytest.raises(AuditKeyGone):
+        _run(audit_keys.sign_note("too late\n", kids=[first]))
+
+
 def test_a_reseal_and_a_root_replacement_keep_the_key_signing(
     table: Table, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    kid = _run(audit_keys.ensure())
+    kid = _run(audit_keys.ensure(keep=()))
     sealed = table.newest()[0]["sealed_private"]
-    assert secrets_at_rest.sealed_root("audit_key", sealed) == "jwt"
+    assert secrets_at_rest.sealed_root("audit_key", sealed) == "sealing"
     monkeypatch.setattr(settings, "sealing_secret", SEALING)
-    secrets_at_rest.set_seal_target(True)
+    monkeypatch.setattr(settings, "sealing_secret_previous", SEALING_FIRST)
+    assert secrets_at_rest.sealed_root("audit_key", sealed) == "sealing_previous"
     assert _run(audit_keys.reseal(dry_run=True, ch=table)) == (1, [])
     assert table.newest()[0]["sealed_private"] == sealed
     assert _run(audit_keys.reseal(dry_run=False, ch=table)) == (1, [])
@@ -281,11 +219,11 @@ def test_a_reseal_moves_a_retired_key_still_in_its_grace(
 ) -> None:
     """Fails when the reseal skips a key the inventory leaves out: its private half would
     stay under a root the deployment is retiring."""
-    _run(audit_keys.ensure())
+    _run(audit_keys.ensure(keep=()))
     _run(audit_keys.rotate())
     table.ahead = timedelta(seconds=2 * REFRESH_S + 1)
     monkeypatch.setattr(settings, "sealing_secret", SEALING)
-    secrets_at_rest.set_seal_target(True)
+    monkeypatch.setattr(settings, "sealing_secret_previous", SEALING_FIRST)
     assert _run(audit_keys.reseal(dry_run=False, ch=table)) == (2, [])
     roots = {secrets_at_rest.sealed_root("audit_key", r["sealed_private"]) for r in table.newest()}
     assert roots == {"sealing"}
@@ -297,7 +235,7 @@ def test_only_a_reseal_that_writes_takes_the_lease_and_it_reads_the_keys_again_u
     """Fails when a dry run, or a reseal with no key to move, waits for the audit key's lease
     behind a rotation or the upkeep, or when a reseal writes what it read before it held the
     lease: here another reseal moved the key while this one waited for it."""
-    _run(audit_keys.ensure())
+    _run(audit_keys.ensure(keep=()))
     taken: list[float] = []
 
     @contextlib.asynccontextmanager
@@ -310,7 +248,7 @@ def test_only_a_reseal_that_writes_takes_the_lease_and_it_reads_the_keys_again_u
 
     monkeypatch.setattr(audit_keys, "_held", after_another_reseal)
     monkeypatch.setattr(settings, "sealing_secret", SEALING)
-    secrets_at_rest.set_seal_target(True)
+    monkeypatch.setattr(settings, "sealing_secret_previous", SEALING_FIRST)
     assert _run(audit_keys.reseal(dry_run=True, ch=table)) == (1, [])
     assert taken == []
     assert _run(audit_keys.reseal(dry_run=False, ch=table)) == (0, [])
@@ -321,7 +259,7 @@ def test_only_a_reseal_that_writes_takes_the_lease_and_it_reads_the_keys_again_u
 
 def test_two_processes_ensuring_at_once_make_one_key(table: Table) -> None:
     async def both() -> list[str | None]:
-        return list(await asyncio.gather(audit_keys.ensure(), audit_keys.ensure()))
+        return list(await asyncio.gather(audit_keys.ensure(keep=()), audit_keys.ensure(keep=())))
 
     made = _run(both())
     assert len([m for m in made if m]) == 1
@@ -332,10 +270,10 @@ def test_a_rotation_before_the_first_key_leaves_ensure_nothing_to_make(table: Ta
     """A key made beside the waiting one would stop signing once that one activates, and
     nothing would retire it."""
     kid = _run(audit_keys.rotate())
-    assert _run(audit_keys.ensure()) is None
+    assert _run(audit_keys.ensure(keep=())) is None
     assert [r["kid"] for r in table.newest()] == [kid]
     with pytest.raises(AuditKeyUnavailable):
         _run(audit_keys.active())
     table.ahead = timedelta(seconds=2 * REFRESH_S + 1)
     assert _run(audit_keys.active()).kid == kid
-    assert _run(audit_keys.ensure()) is None
+    assert _run(audit_keys.ensure(keep=())) is None

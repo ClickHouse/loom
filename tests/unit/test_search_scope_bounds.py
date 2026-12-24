@@ -615,7 +615,7 @@ async def test_a_search_with_a_time_field_scans_its_vectors_on_the_requests_slot
 
     store = past_time.store
     monkeypatch.setattr(store, "as_of_set", lambda *args, **kwargs: "as_of")
-    monkeypatch.setattr(store, "vector_leg", lambda *args: ("SELECT 1", {}))
+    monkeypatch.setattr(store, "vector_leg", lambda *args, **kwargs: ("SELECT 1", {}))
     monkeypatch.setattr(store, "codes_settings", no_settings)
     monkeypatch.setattr(store, "candidates", candidates)
     inp = _input().model_copy(update={"search_mode": "semantic"})
@@ -642,7 +642,7 @@ async def test_a_search_with_a_time_field_scans_the_shared_vectors_on_the_reques
         return ""
 
     store = past_time.store
-    monkeypatch.setattr(store, "shared_vector_leg", lambda *args: ("SELECT 1", {}))
+    monkeypatch.setattr(store, "shared_vector_leg", lambda *args, **kwargs: ("SELECT 1", {}))
     monkeypatch.setattr(store, "codes_settings", no_settings)
     monkeypatch.setattr(store, "shared_candidates", candidates)
     inp = _input().model_copy(update={"search_mode": "semantic"})
@@ -701,8 +701,8 @@ async def test_a_refused_time_field_vector_leg_stops_its_words_leg(
 
     store = past_time.store
     monkeypatch.setattr(store, "as_of_set", lambda *args, **kwargs: "as_of")
-    monkeypatch.setattr(store, "vector_leg", lambda *args: ("SELECT 1", {}))
-    monkeypatch.setattr(store, "words_leg", lambda *args: ("SELECT 2", {}))
+    monkeypatch.setattr(store, "vector_leg", lambda *args, **kwargs: ("SELECT 1", {}))
+    monkeypatch.setattr(store, "words_leg", lambda *args, **kwargs: ("SELECT 2", {}))
     monkeypatch.setattr(store, "codes_settings", no_settings)
     monkeypatch.setattr(store, "candidates", candidates)
     monkeypatch.setattr(past_time, "_lexical_score_expr", lambda q, params: "1")
@@ -736,7 +736,7 @@ async def test_a_refused_time_field_shared_vector_leg_stops_its_words_leg(
         return ""
 
     store = past_time.store
-    monkeypatch.setattr(store, "shared_vector_leg", lambda *args: ("SELECT 1", {}))
+    monkeypatch.setattr(store, "shared_vector_leg", lambda *args, **kwargs: ("SELECT 1", {}))
     monkeypatch.setattr(store, "shared_words_leg", lambda *args: ("SELECT 2", {}))
     monkeypatch.setattr(store, "codes_settings", no_settings)
     monkeypatch.setattr(store, "shared_candidates", candidates)
@@ -1008,7 +1008,7 @@ async def test_a_refused_pool_read_drops_its_namespace_alone(
                 return [{"any_key": 1}]
             for _ in range(5):  # a sibling's failure would cancel the read here
                 await asyncio.sleep(0)
-            finished.append(params["ns"])
+            finished.append(params["ls_t0"])
             return []
 
     monkeypatch.setattr(ch_mod, "get_client", lambda: _Ch())

@@ -13,7 +13,15 @@ without that, a call checks the channels and answers the notice, writing nothing
 follow item reads the joined public channels its patterns match: each waits for its
 notice until a person confirms it was posted there (`confirm_channels`, with
 `members_notified`), and is read from that confirmation, so adding or changing the item
-needs no attestation.
+needs no attestation. A propose item offers the workspace's public channels its patterns
+match, joining and reading none: an admin confirms each the same way, and it is read from
+that confirmation once a person adds the app to it.
+
+Each read channel records whether the notice its members were last told named decision
+mining (`mining_notice`). Turning a source's mining on leaves every read channel whose
+notice did not name it read and unmined until an admin confirms, the same way, a notice
+that names it (`mining_pending_notice`); its documents wait in the mining leg
+(`slack.mining_hold`).
 
 A source of private channels (`private_channels`, behind
 `knowledge_slack_private_channels_enabled`) goes only to a restricted namespace, never
@@ -37,14 +45,13 @@ import logging
 import math
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
-from server.auth import authz
-from server.auth.context import current_auth
 from server.auth.directory import ClassificationUnavailable
 from server.clients import slack
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
+from server.core.diagnostics import private_work
 from server.core.errors import (
     BackendUnavailableError,
     BadConfigError,
@@ -62,6 +69,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceChannel,
     KnowledgeSourceFollow,
     KnowledgeSourceProbe,
+    KnowledgeSourcePropose,
     KnowledgeSourceUpdateInput,
     KnowledgeSourceUpdateOutput,
 )
@@ -69,6 +77,7 @@ from server.knowledge.app import (
     mirrors,
     source_controls,
     source_gates,
+    source_items_view,
     source_notices,
     source_probes,
 )
@@ -92,13 +101,18 @@ from server.knowledge.domain.sources import (
     PRIVATE_CHANNEL_ID_RE,
     SLACK_CHANNEL_ID_RE,
     SLACK_FOLLOW_MIGRATION,
+    SLACK_MINING_NOTICE_MIGRATION,
+    SLACK_NAME_RULES_MIGRATION,
     SLACK_PRIVATE_MIGRATION,
     KnowledgeSource,
     channel_items,
     follow_item,
+    propose_item,
+    single_item,
 )
 from server.knowledge.store import sources as store
 from server.memory.app.provenance import writer_actor
+from server.observability import degradations
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -143,14 +157,28 @@ _STATUS_WORDS = {
     "channel_not_found": "deleted in Slack",
 }
 _NAMED = 10  # not a setting: channels one message names
-# The follow fields a followed channel's answer shows.
-_FOLLOW_FIELDS = ("follow", "followed_since", "pending_since", "confirmed_at")
-# The fields of a private source's channel a namespace admin who is not a platform admin
-# is shown: enough to confirm a waiting channel, and no reading position.
-_NAME_ONLY_FIELDS = ("id", "name", "status", "follow", "pending_since", "confirmed_at")
-# How much of a source's channels a caller is shown (`_channel_view`).
-_ChannelView = Literal["full", "names", "none"]
+# The follow fields of a channel neither the follow nor the propose item found: none shows.
+_NOT_FOLLOWED: dict[str, str] = dict.fromkeys(
+    ("follow", "followed_since", "pending_since", "confirmed_at", "proposed_since"), ""
+)
+# The next step of an offered channel an admin confirmed: a person adds the app, since
+# nothing joins a channel; with the app's handle once a sync pass read it. One the app is
+# already in is read at the next sync pass when a place under the follow limit is free,
+# and waits for a place once a sync pass found none.
+ADD_THE_APP = "add the app to the channel"
+READ_AT_NEXT_SYNC = (
+    "the app is in it: the next sync pass reads it if the follow limit leaves a place"
+)
+WAITS_FOR_A_PLACE = (
+    "the app is in it: read once the follow limit (knowledge_source_follow_max_channels) "
+    "leaves a place"
+)
 CONFIRM_ALONE = "confirm_channels goes alone: send the other changes in their own call"
+# An update that turned mining on, to the admin, when read channels wait for the notice.
+MINING_NOTICE_HINT = (
+    "Post this notice in each listed channel, then confirm them; until then they sync "
+    "without being mined."
+)
 NOTICE_CHANGED = "the source's notice changed; post the new notice, then confirm"
 # The sources whose lost config was logged by this process, by source id: once each.
 _CONFIG_LOST: TtlCache[str, bool] = TtlCache(math.inf, name="slack.config_lost", maxsize=10_000)
@@ -188,19 +216,24 @@ async def require_attested(
     channel's notice is confirmed, so it asks none. Another kind takes no attestation."""
     if kind != "slack" or input.dry_run or input.members_notified or not channel_items(items):
         return
-    audience = audience_of(source_ops.sent_options(input.kind_options))
     notice = await notice_for(
         input.org,
         input.namespace,
         backfill_days=backfill_days,
-        # Member access keeps the copies in the mirror, which is never mined.
-        mining=input.mine_decisions and audience != "members",
+        mining=add_mining(input),
         retention_days=retention_days,
-        audience=audience,
+        audience=audience_of(source_ops.sent_options(input.kind_options)),
     )
     raise source_notices.notice_required(
         notice, message=MEMBERS_NOT_NOTIFIED, reason="members_not_notified"
     )
+
+
+def add_mining(input: KnowledgeSourceAddInput) -> bool:
+    """Whether a slack add's notice names decision mining: the switch as sent, and never
+    for member access, which keeps the copies in the mirror, where nothing is mined."""
+    audience = audience_of(source_ops.sent_options(input.kind_options))
+    return input.mine_decisions and audience != "members"
 
 
 def audience_of(options: Mapping[str, Any]) -> str:
@@ -606,12 +639,17 @@ def stamp(items: list[dict[str, Any]], now: datetime) -> list[dict[str, Any]]:
 
 
 def initial_state(
-    items: list[dict[str, Any]], found: source_probes.Probe, config: dict[str, Any]
+    items: list[dict[str, Any]],
+    found: source_probes.Probe,
+    config: dict[str, Any],
+    *,
+    mining: bool,
 ) -> dict[str, Any]:
     """The sync-state keys an add writes for its stamped `items`: an entry per channel
-    item with the name the probe read, and the copy of the config. The follow item's
-    channels get theirs at the first sync turn."""
-    entries = _entries(channel_items(items), found)
+    item with the name the probe read and whether the add's notice named mining
+    (`mining`), and the copy of the config. The follow item's channels get theirs at the
+    first sync turn."""
+    entries = _entries(channel_items(items), found, mining=mining)
     return {"slack_channels": entries, "slack_config": config_copy(config)}
 
 
@@ -621,20 +659,33 @@ def config_copy(config: dict[str, Any]) -> dict[str, Any]:
     return {"team_id": str(config.get("team_id") or ""), "backfill_days": config["backfill_days"]}
 
 
-def _entries(items: list[dict[str, Any]], found: source_probes.Probe) -> dict[str, Any]:
+def _mining_notice(mining: bool) -> str:
+    """The `mining_notice` of a channel whose members were told the notice a call built,
+    which named mining or not (`mining`)."""
+    return "named" if mining else "not_named"
+
+
+def _entries(
+    items: list[dict[str, Any]], found: source_probes.Probe, *, mining: bool
+) -> dict[str, Any]:
     return {
         i["id"]: slack_domain.stored_entry(
-            slack_domain.channel_entry(read_from=i["read_from"], name=found.names.get(i["id"], ""))
+            slack_domain.channel_entry(
+                read_from=i["read_from"],
+                name=found.names.get(i["id"], ""),
+                mining_notice=_mining_notice(mining),
+            )
         )
         for i in items
     }
 
 
 def _read_again(
-    items: list[dict[str, Any]], found: source_probes.Probe, prior: dict[str, Any]
+    items: list[dict[str, Any]], found: source_probes.Probe, prior: dict[str, Any], *, mining: bool
 ) -> dict[str, Any]:
     """The entries of channels read again: started over from their new `read_from`, as
-    the next turn would start them, keeping when each was last seen stopped."""
+    the next turn would start them, keeping when each was last seen stopped, and told the
+    call's notice, which named mining or not (`mining`)."""
     out = {}
     for i in items:
         prev = prior.get(i["id"])
@@ -643,6 +694,7 @@ def _read_again(
             read_from=i["read_from"],
             name=found.names.get(i["id"], "") or entry["name"],
             stopped_at=entry["stopped_at"],
+            mining_notice=_mining_notice(mining),
         )
         out[i["id"]] = slack_domain.stored_entry(started)
     return out
@@ -693,44 +745,162 @@ def channels_answer(
 ) -> list[KnowledgeSourceChannel]:
     """The source's channel items in item order, each with its read floor, and the name,
     status and last completed walk of its sync entry while that entry is the item's (the
-    same `read_from`), else its name and `ok`; then the follow item's channels by state
-    and name, a waiting one whose confirmation of the current `notice` ('' when it was not
-    built) starts its reading shown `reading` from it, and one its patterns no longer
-    match left out (`slack_follow.waits`). Without `every_follow`, only the followed
-    channels read: the others are counted in `follow`."""
+    same `read_from`), else its name and `ok`; then the follow and propose items' channels
+    by state and name, each while the source holds its item. A waiting one whose
+    confirmation of the current `notice` ('' when it was not built) starts its reading is
+    shown `reading` from it, and an offered one it settles `awaiting_member`, with the
+    step that is left (`hint`, `_awaiting_step`); an offered one whose confirmation the
+    notice outlived is shown back to its notice, as the next sync pass sends it; one its
+    patterns no longer match is left out (`slack_follow.waits`,
+    `slack_follow.awaits_confirmation`). A read channel that waits for a notice that names
+    mining (`mining_waiting`) shows status `mining_pending_notice`. Without
+    `every_follow`, only the followed and offered channels read: the others are counted
+    in `follow` and `propose`."""
     entries = _stored_entries(detail)
     cutoff = retention_cutoff(retention_days, utc_now())
+    unmined = mining_waiting(src, detail)
     answer = []
     for item in channel_items(src.items):
         read_from = str(item.get("read_from") or "")
         entry, current = _entry_of(entries, item)
         answer.append(
-            _channel(item["id"], entry, read_from, backfill_days, cutoff, current=current)
+            _channel(
+                item["id"],
+                entry,
+                read_from,
+                backfill_days,
+                cutoff,
+                current=current,
+                unmined=unmined.get(item["id"]),
+            )
         )
-    held = follow_item(src.items)
-    if held is None:
+    rules = slack_follow.rules_by_origin(src.items)
+    if not rules:
         return answer
-    follow = slack_follow.FollowItem.of(held)
     confirmed = slack_follow.confirmations(detail.get("follow_confirmed"))
     digest = source_notices.notice_sha256(notice)
+    hint = f"{ADD_THE_APP}: /invite @{bot}" if (bot := str(detail.get("bot_name") or "")) else ""
     followed = []
     for cid, raw in entries.items():
         entry = slack_domain.channel_entry(raw if isinstance(raw, dict) else None)
-        if entry["follow"] not in slack_domain.FOLLOW_STATES:
+        rule = rules.get(entry["origin"])
+        if entry["follow"] not in slack_domain.FOLLOW_STATES or rule is None:
             continue
-        if entry["follow"] == "pending_notice":
-            if not slack_follow.still_matches(entry, follow):
-                continue  # a resolution that lists it drops it, nothing of it read
-            if conf := slack_follow.starting(entry, confirmed.get(cid), digest):
-                entry |= {"follow": "reading", "read_from": conf.at, "confirmed_at": conf.at}
-        if not every_follow and entry["follow"] != "reading":
+        shown = _followed_shown(entry, confirmed.get(cid), rule, digest)
+        if shown is None or (not every_follow and shown["follow"] != "reading"):
             continue
-        read_from = entry["read_from"] if entry["follow"] == "reading" else ""
+        read_from = shown["read_from"] if shown["follow"] == "reading" else ""
+        step = _awaiting_step(entry, hint) if shown["follow"] == "awaiting_member" else ""
         followed.append(
-            _channel(cid, entry, read_from, backfill_days, cutoff, current=True, followed=True)
+            _channel(
+                cid,
+                shown,
+                read_from,
+                backfill_days,
+                cutoff,
+                current=True,
+                followed=True,
+                hint=step,
+                unmined=unmined.get(cid),
+            )
         )
     order = {state: n for n, state in enumerate(slack_domain.FOLLOW_STATES)}
     return answer + sorted(followed, key=lambda c: (order[c.follow], c.name, c.id))
+
+
+class MiningWait(NamedTuple):
+    """A read channel waiting for a notice that names mining: since when, and its name."""
+
+    since: str
+    name: str
+
+
+def mining_waiting(src: KnowledgeSource, detail: dict[str, Any]) -> dict[str, MiningWait]:
+    """The read channels of `src` that wait for a notice that names mining
+    (`slack_domain.waits_for_mining_notice`) by id, from its sync state's `detail`; {}
+    while the source does not mine. A channel item's entry counts while it is the item's
+    (the same `read_from`), and a followed or offered channel's while the source holds its
+    item. A confirmation no sync turn has taken yet (`slack_domain.MINING_CONFIRMED`)
+    settles a channel at once."""
+    if not domain.mines(src):
+        return {}
+    items = {i["id"]: str(i.get("read_from") or "") for i in channel_items(src.items)}
+    rules = slack_follow.rules_by_origin(src.items)
+    confirmed = slack_follow.confirmations(detail.get(slack_domain.MINING_CONFIRMED))
+    on_at = str(detail.get(slack_domain.MINING_ON_AT) or "")
+    waiting = {}
+    for cid, raw in _stored_entries(detail).items():
+        if not isinstance(raw, dict):
+            continue
+        entry = slack_domain.channel_entry(raw)
+        own = entry["origin"] in rules if entry["follow"] else items.get(cid) == entry["read_from"]
+        conf = confirmed.get(cid)
+        at = conf.at if conf is not None else ""
+        if own and slack_domain.waits_for_mining_notice(entry, confirmed_at=at):
+            waiting[cid] = MiningWait(slack_domain.mining_since(entry, on_at), entry["name"])
+    return waiting
+
+
+async def copy_mining_hold(
+    org: str, namespace: str, source_uri: str, metadata: Mapping[str, Any]
+) -> slack_domain.MiningHold:
+    """Why a Slack copy in `namespace` is not mined now (`slack_domain.mining_hold_of`),
+    from the follow members of the sync state of the source its `source_name` names there
+    (`follow_states`), an entry an older build wrote read by that source's own mining:
+    `notice` while its channel's members were not told that a model reads it, `no_entry`
+    when no such Slack source records an entry for its channel. '' for a document of
+    another address. A failed read raises."""
+    channel = slack_domain.channel_of(source_uri)
+    if not channel:
+        return ""
+    name = str(metadata.get("source_name") or "")
+    src = await store.get_source(org, namespace, name) if name else None
+    if src is None or src.kind != "slack":
+        return "no_entry"
+    detail = (await follow_states(org, namespace, [src])).get(src.source_id, {})
+    return slack_domain.mining_hold_of(detail, source_mines=domain.mines(src))(channel)
+
+
+def _awaiting_step(entry: dict[str, Any], add_the_app: str) -> str:
+    """The step left before a confirmed offer is read, by what the last sync pass recorded
+    on its stored `entry`: a place under the follow limit when that pass left it waiting
+    for one (`slack_follow.waits_for_a_place`), the next sync pass when the app is in it
+    and no pass took its confirmation yet, else adding the app (`add_the_app`, with the
+    app's handle once a pass read it)."""
+    if slack_follow.waits_for_a_place(entry):
+        return WAITS_FOR_A_PLACE
+    return READ_AT_NEXT_SYNC if entry["in_channel"] else add_the_app or ADD_THE_APP
+
+
+def _followed_shown(
+    entry: dict[str, Any],
+    confirmation: slack_follow.Confirmation | None,
+    rule: slack_follow.FollowItem,
+    digest: str,
+) -> dict[str, Any] | None:
+    """A followed or offered channel's entry as an answer shows it, a confirmation that a
+    sync pass has not taken yet applied (`digest`, the current notice's hash); None for
+    one its patterns no longer match before it was read, which a resolution drops,
+    nothing of it read."""
+    state = entry["follow"]
+    if entry["origin"] == slack_follow.PROPOSE:
+        if state in slack_follow.UNREAD_OFFER_STATES:
+            if not slack_follow.still_matches(entry, rule):
+                return None
+            if slack_follow.awaits_member(entry, confirmation, rule, digest):
+                at = confirmation.at if confirmation is not None else ""
+                return entry | {"follow": "awaiting_member", "confirmed_at": at}
+            if state == "awaiting_member":
+                # Its confirmation no longer names the notice: it waits for it again.
+                since = entry["pending_since"] or entry["proposed_since"]
+                return entry | {"follow": "pending_notice", "pending_since": since}
+        return entry
+    if state == "pending_notice":
+        if not slack_follow.still_matches(entry, rule):
+            return None
+        if conf := slack_follow.starting(entry, confirmation, digest):
+            return entry | {"follow": "reading", "read_from": conf.at, "confirmed_at": conf.at}
+    return entry
 
 
 def _channel(
@@ -742,22 +912,37 @@ def _channel(
     *,
     current: bool,
     followed: bool = False,
+    hint: str = "",
+    unmined: MiningWait | None = None,
 ) -> KnowledgeSourceChannel:
     """One channel as an answer shows it, from its entry; `current`: the entry is the
-    item's, so its status and walk show; `followed`: the follow item's, so its follow
-    state shows."""
+    item's, so its status, walk and members read show; `followed`: the follow or propose
+    item's, so its follow state and origin show; `unmined`: it waits for a notice that
+    names mining, shown as its status, since when in `pending_since`."""
     floor = slack_domain.channel_floor(read_from, backfill_days, cutoff) if read_from else None
     seen = slack_domain.parse_ts(entry["oldest_seen"]) if current else None
     beyond = entry["beyond_api_window"] if current else ""
+    shown = entry if followed else _NOT_FOLLOWED
+    status = _shown_status(entry, current)
+    since = shown["pending_since"]
+    if unmined is not None:
+        status, since = slack_domain.MINING_PENDING_NOTICE, unmined.since
     return KnowledgeSourceChannel(
         id=cid,
         name=entry["name"],
-        status=_shown_status(entry, current),
+        status=status,
         read_from=read_from,
         read_floor=floor.isoformat() if floor is not None else "",
         oldest_seen=slack_domain.utc_day(seen).isoformat() if seen is not None else "",
         beyond_api_window=int(beyond) if beyond.isdecimal() else 0,
-        **{k: entry[k] if followed else "" for k in _FOLLOW_FIELDS},
+        follow=shown["follow"],
+        followed_since=shown["followed_since"],
+        pending_since=since,
+        confirmed_at=shown["confirmed_at"],
+        acl_state=entry["acl_state"] if current else "",
+        origin=(entry["origin"] or "follow") if followed else "",
+        proposed_since=shown["proposed_since"],
+        hint=hint,
     )
 
 
@@ -800,22 +985,32 @@ async def listed(
     state: dict[str, str] | None,
     titles: dict[str, str | None],
     view: GovernanceView | None,
+    seen: source_items_view.Seen,
     *,
     whole: bool = False,
 ) -> dict[str, Any]:
-    """`items`, `channels`, `backfill_days`, `read_floor_days`, `notice` and `follow` of a
-    slack source as list and inspect answer them to a caller shown its details, its items
-    and channels as far as its viewer is shown them (`_channel_view`); {} for another
-    kind. `titles` keeps the namespace titles one answer read, so a page reads each once;
-    `view` is the source's governance as the answer read it (its retention and
-    reaction): the notice is '' without it or when its controls did not decode, and the
-    read floor is the window alone. `whole` (inspect): `channels` holds every followed
-    channel and `follow` names the ones past the follow limit; else (list, whose page
-    holds many sources) only the followed channels read, and the rest are counted."""
+    """`items`, `channels`, `backfill_days`, `read_floor_days`, `notice`, `follow` and
+    `propose` of a slack source as list and inspect answer them to a caller shown its
+    details, its items, channels, follow block and offers as far as `seen` shows them
+    (`source_items_view`); {} for another kind. `titles` keeps the namespace titles one
+    answer read, so a page reads each once; `view` is the source's governance as the answer
+    read it (its retention and reaction): the notice is '' without it or when its controls
+    did not decode, and the read floor is the window alone. `whole` (inspect): `channels`
+    holds every followed channel and `follow` names the ones past the follow limit; else
+    (list, whose page holds many sources) only the followed and offered channels read, and
+    the rest are counted. A mirrored source's state that cannot be read is answered as
+    empty, so its channels show as its items name them, with no followed channel, and
+    `seen.op` names it."""
     if src.kind != "slack":
         return {}
     if domain.slack_mirrored(src):
-        state = await state_of(src)
+        try:
+            with private_work():
+                state = await state_of(src)
+        except Exception:  # noqa: BLE001 — a mirror state read must not fail the source answer
+            # No error text: it may name the mirror.
+            degradations.partial(seen.op, "container_state_unread")
+            state = {}
     detail = domain.json_object((state or {}).get("detail", ""))
     backfill = config_of(src, detail)["backfill_days"]
     if src.namespace not in titles:
@@ -849,58 +1044,18 @@ async def listed(
         notice=notice,
         every_follow=whole,
     )
-    seen = await _channel_view(src)
+    shown = seen.view(src, channels)
     return {
-        "items": _shown_items(src.items, seen),
-        "channels": _shown(channels, seen),
+        "items": source_items_view.apply_items(src.items, shown),
+        "channels": source_items_view.apply_channels(channels, shown),
         "backfill_days": backfill,
         "read_floor_days": slack_domain.read_floor_days(backfill, retention),
         "notice": notice,
         "follow": follow_answer(
-            src, detail, notice=notice, skipped_names=whole, names=seen != "none"
+            src, detail, notice=notice, skipped_names=whole, names=shown.shows_follow_names
         ),
+        "propose": propose_answer(src, detail, notice=notice, offers=shown.proposals),
     }
-
-
-async def _channel_view(src: KnowledgeSource) -> _ChannelView:
-    """How much of `src`'s channels the caller is shown: `full` for a public source or a
-    platform admin; for a private source, `names` for a namespace admin (enough to
-    confirm a waiting channel) and `none` for anyone else."""
-    if not domain.private_slack(src) or authz.is_platform_admin(current_auth()):
-        return "full"
-    return "names" if await source_controls.is_admin(src.org, src.namespace) else "none"
-
-
-def _shown(
-    channels: list[KnowledgeSourceChannel], view: _ChannelView
-) -> list[KnowledgeSourceChannel]:
-    """The channel entries a caller with `view` (`_channel_view`) is shown: every one in
-    full, each one's `_NAME_ONLY_FIELDS`, or none."""
-    if view == "full":
-        return channels
-    if view == "none":
-        return []
-    return [
-        KnowledgeSourceChannel(**{k: getattr(c, k) for k in _NAME_ONLY_FIELDS}) for c in channels
-    ]
-
-
-def _shown_items(items: list[dict[str, Any]], view: _ChannelView) -> list[dict[str, Any]]:
-    """A slack source's items as a caller with `view` (`_channel_view`) is shown them:
-    every one in full; each channel item by its id alone, with no reading position, and
-    the follow item, whose patterns the follow block shows an admin; or none."""
-    if view == "full":
-        return items
-    if view == "none":
-        return []
-    return [{"type": "channel", "id": i["id"]} if i.get("type") == "channel" else i for i in items]
-
-
-async def shown_channels(
-    src: KnowledgeSource, channels: list[KnowledgeSourceChannel]
-) -> list[KnowledgeSourceChannel]:
-    """The channel entries the caller is shown of `src` (`_channel_view`)."""
-    return _shown(channels, await _channel_view(src))
 
 
 def follow_answer(
@@ -945,6 +1100,46 @@ def follow_answer(
     )
 
 
+def propose_answer(
+    src: KnowledgeSource, detail: dict[str, Any], *, notice: str, offers: bool
+) -> KnowledgeSourcePropose | None:
+    """A slack source's propose item and its last listing as its sync state holds them,
+    and to a caller shown its offers (`offers`, an admin), how many wait for a
+    confirmation (`slack_follow.awaits_confirmation`), and how many confirmed ones
+    (`slack_follow.awaits_member`) wait for the app or, a sync pass having found no
+    place, for a place under the follow limit (`slack_follow.waits_for_a_place`), a
+    confirmation of the current `notice` ('' when it was not built) applied as
+    `channels_answer` applies it. A confirmed one the app is in that no sync pass took
+    yet is in neither count: the next pass reads it or counts it waiting for a place. A
+    caller below sees the patterns alone. None without a propose item."""
+    item = propose_item(src.items)
+    if item is None:
+        return None
+    rules = slack_follow.FollowItem.of(item)
+    counts = {"proposed": 0, "awaiting": 0, "awaiting_place": 0}
+    if offers:
+        confirmed = slack_follow.confirmations(detail.get("follow_confirmed"))
+        digest = source_notices.notice_sha256(notice)
+        for cid, e in _stored_entries(detail).items():
+            if not isinstance(e, dict):
+                continue
+            if slack_follow.awaits_confirmation(e, confirmed.get(cid), rules, digest):
+                counts["proposed"] += 1
+            elif slack_follow.awaits_member(e, confirmed.get(cid), rules, digest):
+                if slack_follow.waits_for_a_place(e):
+                    counts["awaiting_place"] += 1
+                elif not e.get("in_channel"):
+                    counts["awaiting"] += 1
+    return KnowledgeSourcePropose(
+        include=list(rules.include),
+        exclude=list(rules.exclude),
+        listed_at=str(detail.get("propose_listed_at") or ""),
+        read=str(detail.get("propose_read") or ""),
+        skipped_count=_count(detail.get("propose_skipped_count")) if offers else 0,
+        **counts,
+    )
+
+
 def _count(value: Any) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
 
@@ -964,8 +1159,11 @@ class _Change(NamedTuple):
     # The follow item after the update, and whether the update adds, replaces or removes it.
     follow: dict[str, Any] | None
     follow_changed: bool
-    # The followed channels read, entries by id in name order, while the update keeps the
-    # follow item: a wider window reads further back in them too.
+    # The propose item after the update, and whether the update adds, replaces or removes it.
+    propose: dict[str, Any] | None
+    propose_changed: bool
+    # The followed and offered channels read, entries by id in name order, while the
+    # update keeps the follow or propose item: a wider window reads further back in them.
     followed: dict[str, dict[str, str]]
     repo: str | None
     config: dict[str, Any]
@@ -1012,20 +1210,9 @@ async def _change(
     """What `input` changes of `src`, `added` and `removed_all` its items to add and
     remove and `options` its kind options, parsed: refused before any probe when it cannot
     be made, and every added channel probed and found readable."""
-    if input.include is not None:
-        raise BadConfigError("include: not an option of a slack source")
-    if input.expected_notice_sha256:
-        raise BadConfigError("expected_notice_sha256 goes with confirm_channels")
-    removed = channel_items(removed_all)
-    held = {i["id"]: i for i in channel_items(src.items)}
-    gone = {i["id"] for i in removed}
-    both = [i["id"] for i in channel_items(added) if i["id"] in gone]
-    if both:
-        raise BadConfigError(f"a channel both added and removed: {both[0]}")
-    absent = [i["id"] for i in removed if i["id"] not in held]
-    if absent:
-        raise BadConfigError(f"not a channel of the source: {absent[0]}")
-    follow, follow_changed = _follow_change(src, added, removed_all)
+    removed, held, gone = _channel_changes(src, input, added, removed_all)
+    follow, follow_changed = _single_change(src, added, removed_all, "follow")
+    propose, propose_changed = _single_change(src, added, removed_all, "propose")
     again = domain.channel_ids(input.read_again)
     if unknown := [i for i in again if i not in held]:
         raise BadConfigError(f"read_again: {unknown[0]} is not a channel of this source")
@@ -1040,23 +1227,26 @@ async def _change(
         input.kind_options,
         input.backfill_days,
     )
-    if not (new or removed or again or follow_changed) and all(v is None for v in switches):
+    changed = new or removed or again or follow_changed or propose_changed
+    if not changed and all(v is None for v in switches):
         raise BadConfigError(
-            "name a channel to add, remove or read again, the follow item, optout_reaction, "
-            "mine_decisions, repo, backfill_days or a kind option"
+            "name a channel to add, remove or read again, the follow or propose item, "
+            "optout_reaction, mine_decisions, repo, backfill_days or a kind option"
         )
     await source_ops._require_source_namespace(src.org, src.namespace)
     await source_ops._require_no_erasure(src.org, src.namespace)
     repo = await source_ops._source_repo(src.org, input.repo) if input.repo is not None else None
     kept = [i for i in held.values() if i["id"] not in gone]
-    if not kept and not new and follow is None:
+    singles = (follow is not None) + (propose is not None)
+    if not kept and not new and not singles:
         raise BadConfigError(
-            "that removes every channel and the follow item; knowledge.source.remove ends a source"
+            "that removes every channel and the follow and propose items; "
+            "knowledge.source.remove ends a source"
         )
-    if len(kept) + len(new) + (follow is not None) > MAX_SLACK_CHANNELS:
+    if len(kept) + len(new) + singles > MAX_SLACK_CHANNELS:
         raise BadConfigError(
-            f"at most {MAX_SLACK_CHANNELS} items, channels and the follow item together, for a "
-            "slack source"
+            f"at most {MAX_SLACK_CHANNELS} items, channels and the follow and propose items "
+            "together, for a slack source"
         )
     detail = domain.json_object((await state_of(src)).get("detail", ""))
     config = config_of(src, detail)
@@ -1066,15 +1256,21 @@ async def _change(
     config["backfill_days"] = days
     checks = input.members_notified is not True and bool(channel_items(added) or again)
     controls = await _controls(src) if days > held_days or checks else None
-    followed = _followed_read(detail) if follow is not None else {}
+    followed = _followed_read(detail) if follow is not None or propose is not None else {}
     change = _Change(
         new=new,
         again=again,
         adds=bool(channel_items(added)),
-        removed=[held[i["id"]] for i in removed] + _follow_removed(src, follow, follow_changed),
+        removed=[
+            *(held[i["id"]] for i in removed),
+            *_single_removed(src, follow, follow_changed, "follow"),
+            *_single_removed(src, propose, propose_changed, "propose"),
+        ],
         kept=kept,
         follow=follow,
         follow_changed=follow_changed,
+        propose=propose,
+        propose_changed=propose_changed,
         followed=followed,
         repo=repo,
         config=config,
@@ -1099,36 +1295,59 @@ async def _change(
     return change._replace(adds=True, found=found, probe=probe)
 
 
-def _follow_change(
-    src: KnowledgeSource, added: list[dict[str, Any]], removed: list[dict[str, Any]]
+def _channel_changes(
+    src: KnowledgeSource,
+    input: KnowledgeSourceUpdateInput,
+    added: list[dict[str, Any]],
+    removed_all: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]], set[str]]:
+    """The channel items an update removes, the source's channel items by id and the ids
+    removed; BAD_CONFIG for a field a slack update does not take, a channel both added and
+    removed, and a removed one the source does not hold."""
+    if input.include is not None:
+        raise BadConfigError("include: not an option of a slack source")
+    if input.expected_notice_sha256:
+        raise BadConfigError("expected_notice_sha256 goes with confirm_channels")
+    removed = channel_items(removed_all)
+    held = {i["id"]: i for i in channel_items(src.items)}
+    gone = {i["id"] for i in removed}
+    if both := [i["id"] for i in channel_items(added) if i["id"] in gone]:
+        raise BadConfigError(f"a channel both added and removed: {both[0]}")
+    if absent := [i["id"] for i in removed if i["id"] not in held]:
+        raise BadConfigError(f"not a channel of the source: {absent[0]}")
+    return removed, held, gone
+
+
+def _single_change(
+    src: KnowledgeSource, added: list[dict[str, Any]], removed: list[dict[str, Any]], kind: str
 ) -> tuple[dict[str, Any] | None, bool]:
-    """The follow item after an update and whether the update changes it: one in
-    `added` replaces the held one (its patterns change), one in `removed`, whatever its
-    patterns, removes it. Neither needs a probe or the attestation: nothing of a newly
-    matched channel is read before its notice is confirmed."""
-    held, sent, dropped = follow_item(src.items), follow_item(added), follow_item(removed)
+    """The follow or propose item (`kind`) after an update and whether the update changes
+    it: one in `added` replaces the held one (its patterns change), one in `removed`,
+    whatever its patterns, removes it. Neither needs a probe or the attestation: nothing
+    of a channel either item finds is read before its notice is confirmed."""
+    held, sent, dropped = (single_item(i, kind) for i in (src.items, added, removed))
     if sent is not None and dropped is not None:
-        raise BadConfigError("the follow item both added and removed")
+        raise BadConfigError(f"the {kind} item both added and removed")
     if dropped is not None:
         if held is None:
-            raise BadConfigError("the source holds no follow item")
+            raise BadConfigError(f"the source holds no {kind} item")
         return None, True
     if sent is not None:
         return sent, sent != held
     return held, False
 
 
-def _follow_removed(
-    src: KnowledgeSource, follow: dict[str, Any] | None, changed: bool
+def _single_removed(
+    src: KnowledgeSource, after: dict[str, Any] | None, changed: bool, kind: str
 ) -> list[dict[str, Any]]:
-    """The follow item an update removes, as the source held it."""
-    held = follow_item(src.items)
-    return [held] if held is not None and changed and follow is None else []
+    """The follow or propose item (`kind`) an update removes, as the source held it."""
+    held = single_item(src.items, kind)
+    return [held] if held is not None and changed and after is None else []
 
 
 def _followed_read(detail: dict[str, Any]) -> dict[str, dict[str, str]]:
-    """The follow item's channels read, their entries (defaults filled) by id, in name
-    order."""
+    """The follow and propose items' channels read, their entries (defaults filled) by id,
+    in name order."""
     read = {}
     for cid, raw in _stored_entries(detail).items():
         entry = slack_domain.channel_entry(raw if isinstance(raw, dict) else None)
@@ -1270,7 +1489,10 @@ async def _write(
     None when unchanged) asks for a turn too, so stored threads that carry it leave, and
     so does a changed follow item, so its channels are resolved; a removed one clears its
     state, and the next turn retires its channels' copies. A new backfill window writes
-    its config copy, and asks for a full pass when it moves a channel's read floor down."""
+    its config copy, and asks for a full pass when it moves a channel's read floor down. A
+    changed propose item asks for a turn as the follow item does, and a removed one
+    clears its state; the follow keys the propose item reads too stay while it is held
+    (`slack_follow.cleared_state`)."""
     async with source_ops.sources_lease(src.org, src.namespace):
         # The probe ran outside the lease: what it checked holds only for the source as
         # it was read, so a source another change moved meanwhile is retried.
@@ -1283,7 +1505,8 @@ async def _write(
                 f"source {src.name!r} was removed and added again while its new items were "
                 "probed; update the current source"
             )
-        if source_ops._moved(fresh, src):
+        # The fleet gate and the notice the call attested were judged on `src`'s mining.
+        if source_ops._moved(fresh, src) or fresh.mine_decisions != src.mine_decisions:
             raise OverloadedError("the source changed during the probe; retry", retry_after_s=1)
         # Read before any write, so controls turned unreadable refuse with nothing written.
         controls = await _stored_controls(fresh) if optout is not None else None
@@ -1306,21 +1529,38 @@ async def _write(
         state = await state_of(updated)
         detail = domain.json_object(state.get("detail", ""))
         keys: dict[str, Any] = {}
+        prior = _stored_entries(detail)
+        if _turns_on(fresh, input):
+            # A turn running now writes its channels back as it read them: one marked
+            # here still waits, as every read channel that does not show `named` does.
+            prior = slack_domain.mining_turned_on(prior)
+            keys["slack_channels"] = prior
+            keys[slack_domain.MINING_ON_AT] = slack_domain.iso_second(utc_now())
         if change.found is not None:
-            stored = detail.get("slack_channels")
-            prior = stored if isinstance(stored, dict) else {}
+            # The call's notice named mining as the source now does.
+            mining = domain.mines(updated)
             again = [i for i in channel_items(items) if i["id"] in change.again]
             keys["slack_channels"] = {
                 **prior,
-                **_entries(stamped, change.found),
-                **_read_again(again, change.found, prior),
+                **_entries(stamped, change.found, mining=mining),
+                **_read_again(again, change.found, prior, mining=mining),
             }
-            detail["slack_channels"] = keys["slack_channels"]
+        for key in ("slack_channels", slack_domain.MINING_ON_AT):
+            if key in keys:
+                detail[key] = keys[key]
         if change.backfill_changed:
             keys["slack_config"] = config_copy(updated.config)
         if change.follow_changed and change.follow is None:
-            keys |= slack_follow.cleared_state()
-        asked = change.found is not None or bool(optout) or change.deepens or change.follow_changed
+            keys |= slack_follow.cleared_state(proposing=change.propose is not None)
+        if change.propose_changed and change.propose is None:
+            keys |= slack_follow.cleared_propose_state()
+        asked = (
+            change.found is not None
+            or bool(optout)
+            or change.deepens
+            or change.follow_changed
+            or change.propose_changed
+        )
         # A full pass when a floor moved down: each channel's walk lists down to it. A
         # request that waits is never narrowed, and a turn already running never clears
         # this one (`request_for_change`).
@@ -1330,18 +1570,31 @@ async def _write(
     return updated, detail
 
 
+def _turns_on(src: KnowledgeSource, input: KnowledgeSourceUpdateInput) -> bool:
+    """Whether an update turns the decision mining of `src` (as stored) on."""
+    return input.mine_decisions is True and not src.mine_decisions
+
+
 async def _confirm(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput
 ) -> KnowledgeSourceUpdateOutput:
-    """Start reading follow channels waiting for their notice, after a person posted the
-    source's notice in each: `confirm_channels`, with `members_notified` true and nothing
-    else in the call. Each confirmation is stored with the hash of the notice it was given
-    for (`follow_confirmed`, which no sync turn writes), and the next turn reads each
-    channel from it. Refused with nothing written when the notice cannot be built or
-    changed since the one the person posted (`expected_notice_sha256`), without the
-    attestation (with the notice to post), and when a channel no longer waits: another
-    admin confirmed it, a pattern no longer matches it or the app left it."""
-    await source_gates.require_fleet(SLACK_FOLLOW_MIGRATION)
+    """Start reading follow channels waiting for their notice, confirm the channels a
+    propose item offered, and let the read channels waiting for a notice that names mining
+    be mined, after a person posted the source's notice in each: `confirm_channels`, with
+    `members_notified` true and nothing else in the call. Each confirmation is stored with
+    the hash of the notice it was given for (`follow_confirmed`, and for a channel waiting
+    for the mining notice `slack_domain.MINING_CONFIRMED`; no sync turn writes either), and
+    the next turn reads each waiting channel from it, an offered one once a person adds the
+    app to it, and marks each mining one `named`, keeping its walk. Refused with nothing
+    written when the notice cannot be built or changed since the one the person posted
+    (`expected_notice_sha256`), without the attestation (with the notice to post), and
+    when a channel no longer waits: another admin confirmed it, a pattern no longer
+    matches it or the app left it. A source that holds a propose item waits for its gate
+    too: an older build's turn would clear an offer's confirmation."""
+    proposing = propose_item(src.items) is not None
+    await source_gates.require_fleet(
+        SLACK_NAME_RULES_MIGRATION if proposing else SLACK_FOLLOW_MIGRATION
+    )
     ids = _confirmed_ids(src, input)
     detail = domain.json_object((await state_of(src)).get("detail", ""))
     backfill: int = config_of(src, detail)["backfill_days"]
@@ -1356,18 +1609,7 @@ async def _confirm(
     if expected and expected != digest:
         raise BadConfigError(NOTICE_CHANGED, reason="notice_changed", notice=notice)
     if input.members_notified is not True:
-        entries = _stored_entries(detail)
-        channels = [
-            {
-                "id": i,
-                "name": str((entries.get(i) or {}).get("name") or ""),
-                "status": "pending_notice",
-            }
-            for i in ids
-        ]
-        raise BadConfigError(
-            MEMBERS_NOT_NOTIFIED, reason="members_not_notified", notice=notice, channels=channels
-        )
+        raise _not_notified(src, detail, ids, notice)
     async with source_ops.sources_lease(src.org, src.namespace):
         with sequential_reads():
             fresh = await source_ops._source_or_404(src.org, src.namespace, src.name)
@@ -1378,21 +1620,34 @@ async def _confirm(
                 f"source {src.name!r} was removed and added again; confirm the current "
                 "source's channels"
             )
+        # The notice and its hash were built on `src`'s mining: one turned on meanwhile
+        # would store a notice without mining as the one that names it.
+        if domain.mines(fresh) != domain.mines(src):
+            raise OverloadedError(
+                "the source changed during the confirmation; retry", retry_after_s=1
+            )
         state = await state_of(fresh)
         detail = domain.json_object(state.get("detail", ""))
-        item = follow_item(fresh.items)
-        # A removed follow item's entries wait for nothing, though no turn dropped them yet.
-        entries = _stored_entries(detail) if item is not None else {}
-        follow = slack_follow.FollowItem.of(item or {})
+        rules = slack_follow.rules_by_origin(fresh.items)
+        # A removed item's entries wait for nothing, though no turn dropped them yet.
+        entries = {
+            cid: e
+            for cid, e in _stored_entries(detail).items()
+            if isinstance(e, dict) and str(e.get("origin") or "") in rules
+        }
+        follow = rules.get("", slack_follow.FollowItem())
         confirmed = slack_follow.confirmations(detail.get("follow_confirmed"))
-        _require_waiting(ids, entries, confirmed, follow, digest)
+        unmined = mining_waiting(fresh, detail)
+        for_mining = [cid for cid in ids if cid in unmined]
+        followed = [cid for cid in ids if cid not in unmined]
+        proposed = _require_waiting(followed, entries, confirmed, rules, digest)
         now = slack_domain.iso_second(utc_now())
         kept = {
             cid: {"at": c.at, "notice_sha256": c.notice_sha256}
             for cid, c in confirmed.items()
             if cid in entries
         }
-        kept |= {cid: {"at": now, "notice_sha256": digest} for cid in ids}
+        kept |= {cid: {"at": now, "notice_sha256": digest} for cid in followed}
         waiting, oldest = slack_follow.pending_summary(
             entries,
             slack_follow.confirmations(kept),
@@ -1400,34 +1655,78 @@ async def _confirm(
             digest,
             named=not domain.private_slack(fresh),
         )
-        keys = {
+        keys: dict[str, Any] = {
             "follow_confirmed": kept,
             "follow_pending_count": waiting,
             "follow_pending_oldest": oldest,
         }
+        if for_mining or slack_domain.MINING_CONFIRMED in detail:
+            keys[slack_domain.MINING_CONFIRMED] = _mining_confirmed(
+                detail, for_mining, now, digest, source_mines=domain.mines(fresh)
+            )
         request = await write_own(fresh, state, keys, ask=True)
         await source_ops.start_soon(fresh, state)
         keys |= request
     detail |= keys
     retention = controls.retention_days if controls is not None else 0
+    stored = channels_answer(
+        fresh, detail, backfill_days=backfill, retention_days=retention, notice=notice
+    )
+    view = await source_items_view.update_view(fresh, stored)
     return KnowledgeSourceUpdateOutput(
         name=fresh.name,
-        items=fresh.items,
+        items=source_items_view.apply_items(fresh.items, view),
         include=[],
         config={},
         repo=fresh.repo,
         **source_ops.options_shown(fresh),
         confirmed=ids,
-        channels=await shown_channels(
-            fresh,
-            channels_answer(
-                fresh, detail, backfill_days=backfill, retention_days=retention, notice=notice
-            ),
-        ),
+        proposed_channels=proposed,
+        channels=source_items_view.apply_channels(stored, view),
         backfill_days=backfill,
         read_floor_days=slack_domain.read_floor_days(backfill, retention),
         notice=notice,
     )
+
+
+def _not_notified(
+    src: KnowledgeSource, detail: dict[str, Any], ids: list[str], notice: str
+) -> BadConfigError:
+    """A confirmation's refusal without the attestation: the `notice` to post and each of
+    `ids` with its name and status, from the sync state's `detail`."""
+    entries = _stored_entries(detail)
+    unmined = mining_waiting(src, detail)
+    channels = [
+        {
+            "id": i,
+            "name": str((entries.get(i) or {}).get("name") or ""),
+            # Waiting for its notice or the mining one, or offered by the propose item.
+            "status": slack_domain.MINING_PENDING_NOTICE
+            if i in unmined
+            else str((entries.get(i) or {}).get("follow") or "pending_notice"),
+        }
+        for i in ids
+    ]
+    return BadConfigError(
+        MEMBERS_NOT_NOTIFIED, reason="members_not_notified", notice=notice, channels=channels
+    )
+
+
+def _mining_confirmed(
+    detail: dict[str, Any], for_mining: list[str], now: str, digest: str, *, source_mines: bool
+) -> dict[str, Any]:
+    """The mining confirmations a confirmation writes: the stored ones no sync turn took
+    yet (the channel's entry is not `named`, read as a source that mines when
+    `source_mines`; a turn that takes one names it), and one per id of `for_mining`, given
+    `now` for the notice of hash `digest`."""
+    entries = _stored_entries(detail)
+    held = slack_follow.confirmations(detail.get(slack_domain.MINING_CONFIRMED))
+    kept = {
+        cid: {"at": c.at, "notice_sha256": c.notice_sha256}
+        for cid, c in held.items()
+        if slack_domain.mining_hold(entries, cid, source_mines=source_mines) == "notice"
+    }
+    return kept | {cid: {"at": now, "notice_sha256": digest} for cid in for_mining}
 
 
 def _confirmed_ids(src: KnowledgeSource, input: KnowledgeSourceUpdateInput) -> list[str]:
@@ -1452,43 +1751,55 @@ def _require_waiting(
     ids: list[str],
     entries: dict[str, Any],
     confirmed: dict[str, slack_follow.Confirmation],
-    follow: slack_follow.FollowItem,
+    rules: Mapping[str, slack_follow.FollowItem],
     digest: str,
-) -> None:
-    """BAD_CONFIG `not_pending` naming every one of `ids` that no longer waits for its
-    notice (`slack_follow.waits`), so a client confirms the others again without them.
-    One confirmed for a notice that changed since (`digest` is the current one's hash)
-    still waits; one the `follow` patterns no longer match does not."""
+) -> list[str]:
+    """The ones of `ids` a propose item offered; BAD_CONFIG `not_pending` naming every one
+    that no longer waits for its notice (`slack_follow.waits`) or for an admin's
+    confirmation (`slack_follow.awaits_confirmation`), so a client confirms the others
+    again without them. One confirmed for a notice that changed since (`digest` is the
+    current one's hash) still waits, a confirmed offer that waits for the app included;
+    one its item's patterns (`rules`, by the entry's origin) no longer match does not."""
     stale = []
+    proposed = []
     for cid in ids:
         raw = entries.get(cid)
         entry = raw if isinstance(raw, dict) else {}
-        if not slack_follow.waits(entry, confirmed.get(cid), follow, digest):
-            stale.append(
-                {
-                    "id": cid,
-                    "name": str(entry.get("name") or ""),
-                    "follow": str(entry.get("follow") or ""),
-                }
-            )
+        conf, rule = confirmed.get(cid), rules.get(str(entry.get("origin") or ""))
+        if rule is not None and entry.get("origin") == slack_follow.PROPOSE:
+            if slack_follow.awaits_confirmation(entry, conf, rule, digest):
+                proposed.append(cid)
+                continue
+        elif rule is not None and slack_follow.waits(entry, conf, rule, digest):
+            continue
+        stale.append(
+            {
+                "id": cid,
+                "name": str(entry.get("name") or ""),
+                "follow": str(entry.get("follow") or ""),
+            }
+        )
     if stale:
         raise BadConfigError(
             f"confirm_channels: {len(stale)} of the channels are no longer waiting for their "
-            f"notice ({stale[0]['id']}, ...); confirm the others again without them",
+            f"notice or proposed ({stale[0]['id']}, ...); confirm the others again without them",
             reason="not_pending",
             channels=stale,
         )
+    return proposed
 
 
 async def update(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput
 ) -> KnowledgeSourceUpdateOutput:
-    """Add, remove and read again a slack source's channels, set its follow item, its
-    switches, its backfill window and its opt-out reaction, or confirm the notice of its
-    waiting channels (`_confirm`). Every refusal runs and every added or read-again channel
-    is found readable before the attestation is asked: without `members_notified` true,
-    an update naming channels to add or read again, or widening the window, answers the
-    notice and writes nothing."""
+    """Add, remove and read again a slack source's channels, set its follow and propose
+    items, its switches, its backfill window and its opt-out reaction, or confirm the
+    notice of its waiting and offered channels (`_confirm`). Every refusal runs and every
+    added or read-again channel is found readable before the attestation is asked: without
+    `members_notified` true, an update naming channels to add or read again, or widening
+    the window, answers the notice and writes nothing. Turning mining on waits for every
+    live process to hold unmined the read channels whose members were not told of it; its
+    answer lists them with the notice to post, and says so (`hint`)."""
     if input.confirm_channels:
         return await _confirm(src, input)
     require_private_unchanged(input)
@@ -1497,19 +1808,23 @@ async def update(
     # Refused before the gate; only the sent keys, which the write lays over the stored ones.
     options = kinds.parse_kind_options("slack", sent, prior={})
     # The shapes the call writes: the items after it, the options it sends and the window.
-    # A follow item it removes opens no gate.
+    # A follow or propose item it removes opens no gate.
     private = domain.private_slack(src)
     added = source_ops._items_of("slack", input.add_items, input.add_links, "add_", private=private)
+    domain.require_propose_patterns(added, "add_items")
     removed = source_ops._items_of(
         "slack", input.remove_items, input.remove_links, "remove_", private=private
     )
-    held = src.items if follow_item(removed) is None else channel_items(src.items)
+    dropped = {i["type"] for i in removed if i["type"] != "channel"}
+    held = [i for i in src.items if i["type"] not in dropped]
     config = src.config
     if input.backfill_days is not None:
         config = {**config, "backfill_days": input.backfill_days}
     gate = source_gates.gate_of("slack", [*held, *added], sent, config)
     controls = SOURCE_CONTROLS_MIGRATION if name is not None else 0
-    await source_gates.require_fleet(max(gate, controls))
+    # An older build's mining leg would mine every read channel, whatever its notice said.
+    mining = SLACK_MINING_NOTICE_MIGRATION if _turns_on(src, input) else 0
+    await source_gates.require_fleet(max(gate, controls, mining))
     change = await _change(src, input, added, removed, options)
     await _require_attested_update(src, input, change)
     optout = name if name is not None and await _optout_change(src, input, name) else None
@@ -1521,9 +1836,12 @@ async def update(
     at = slack_domain.iso_second(now)
     items = [{**i, "read_from": at} if i["id"] in change.again else i for i in change.kept]
     items += stamped
-    shown = [*stamped, change.follow] if change.follow_changed and change.follow else stamped
-    if change.follow is not None:
-        items.append(change.follow)
+    singles = [
+        (change.follow, change.follow_changed),
+        (change.propose, change.propose_changed),
+    ]
+    shown = stamped + [i for i, changed in singles if changed and i is not None]
+    items += [i for i, _ in singles if i is not None]
     updated, detail = await _write(src, input, change, items, stamped, optout)
     # The notice as it reads now, so a client can tell when the update changed it.
     in_force = await _controls(updated)
@@ -1536,52 +1854,64 @@ async def update(
         audience=audience_of(updated.kind_options),
     )
     retention = in_force.retention_days if in_force is not None else 0
+    channels = channels_answer(
+        updated, detail, backfill_days=backfill, retention_days=retention, notice=notice
+    )
+    unmined = any(c.status == slack_domain.MINING_PENDING_NOTICE for c in channels)
+    # The channels the call removed are judged as their items were, by id.
+    judged = [*channels, *source_items_view.item_channels(change.removed)]
+    view = await source_items_view.update_view(updated, judged)
     return KnowledgeSourceUpdateOutput(
         name=updated.name,
-        items=updated.items,
+        items=source_items_view.apply_items(updated.items, view),
         include=[],
         config={},
-        added=shown,
-        removed=change.removed,
+        added=source_items_view.apply_items(shown, view),
+        removed=source_items_view.apply_items(change.removed, view),
         probe=change.probe,
         repo=updated.repo,
         **source_ops.options_shown(updated),
-        channels=await shown_channels(
-            updated,
-            channels_answer(
-                updated, detail, backfill_days=backfill, retention_days=retention, notice=notice
-            ),
-        ),
+        channels=source_items_view.apply_channels(channels, view),
         backfill_days=backfill,
         read_floor_days=slack_domain.read_floor_days(backfill, retention),
         notice=notice,
         optout_reaction=optout,
+        hint=MINING_NOTICE_HINT if _turns_on(src, input) and unmined else "",
     )
 
 
 __all__ = [
     "ACCESS_FIXED",
+    "ADD_THE_APP",
     "CONFIRM_ALONE",
     "MEMBERS_NOT_NOTIFIED",
+    "MINING_NOTICE_HINT",
     "NOTICE_CHANGED",
     "OPTOUT_NAME",
     "OPTOUT_SCOPE",
     "PRIVATE_OFF",
+    "READ_AT_NEXT_SYNC",
+    "WAITS_FOR_A_PLACE",
+    "MiningWait",
     "add_answer",
+    "add_mining",
     "audience_of",
     "channels_answer",
     "check_summary",
     "config_copy",
     "config_of",
+    "copy_mining_hold",
     "follow_answer",
     "follow_notice",
     "follow_notice_sha256",
     "follow_states",
     "initial_state",
     "listed",
+    "mining_waiting",
     "notice_for",
     "optout_asked",
     "probe_for_add",
+    "propose_answer",
     "require_add_fields",
     "require_attested",
     "require_channels_readable",
@@ -1589,7 +1919,6 @@ __all__ = [
     "require_private_allowed",
     "require_private_unchanged",
     "require_rule_scopes",
-    "shown_channels",
     "stamp",
     "state_of",
     "update",

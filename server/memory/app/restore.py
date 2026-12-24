@@ -12,7 +12,7 @@ from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from server.core import pg
+from server.core import label_scope, pg
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
@@ -28,15 +28,15 @@ from server.memory.api.models_crud import (
     MemoryRestoreInput,
     MemoryRestoreOutput,
 )
-from server.memory.app import blacklist_guard, graph_write_marks, webhooks
+from server.memory.app import blacklist_guard, graph_write_marks, pin_guard, webhooks
 from server.memory.app.provenance import writer_actor
-from server.memory.domain.excerpt import build_excerpt
-from server.memory.domain.temporal_sql import SERVED_STATUSES
+from server.memory.domain.excerpt import build_excerpt, readable_excerpt
 from server.memory.store import key_write_lock, pg_memory
 from server.memory.store.rows import (
     build_memory_version_row,
     identity_key,
     next_version,
+    served_now,
     version_over,
     version_time,
 )
@@ -391,6 +391,7 @@ async def _write_restore(
         superseded_by="",
         invalid_at=None,
     )
+    await pin_guard.refuse_beside_pin(restore_row, ch=ch)
     policy = await blacklist_guard.enforce_rows([restore_row])
     # The conflict resolver honours the Undo by this record, so it is written first,
     # under the lock, and its failure fails the Undo: no restore it would not see. A
@@ -490,14 +491,6 @@ async def _reopen_facts(
         restored_at=version_time(version),
         restore_id=uuid.uuid5(uuid.NAMESPACE_OID, restore).hex,
     )
-
-
-def served_now(row: MemoryRow) -> bool:
-    """Whether reads serve `row` now: not deleted, a served status, not ended."""
-    if row.tombstoned_at is not None or row.status not in SERVED_STATUSES:
-        return False
-    now = naive_utc_now()
-    return all(end is None or end > now for end in (row.expires_at, row.valid_to))
 
 
 async def _status_before_retirement(row: MemoryRow, *, ch: Any) -> str:
@@ -634,11 +627,20 @@ async def _restore_embedding_mirror(
     )
     if existing_emb_rows:  # a dim-0 stub is restored like a vector
         emb = existing_emb_rows[0]
-        # This row wins FINAL, so it must carry every persisted
-        # column or the schema default shadows the prior value.
-        restored_excerpt = str(emb.get("content_excerpt") or "") or build_excerpt(
+        rebuilt = build_excerpt(
             memory_repo.stored_value_text(existing), memory_key=input.memory_key
         )
+        restored_excerpt = str(emb.get("content_excerpt") or "") or rebuilt
+        embedding, dim = list(emb["embedding"]), int(emb["embedding_dim"] or 0)
+        readable = readable_excerpt(
+            restored_excerpt, memory_type=memory_type, memory_key=input.memory_key
+        )
+        if readable != restored_excerpt:
+            # A vector of an excerpt that holds escapes (`build_excerpt` reads them back) comes
+            # back as a stub of this build's excerpt, which the embedding worker fills.
+            restored_excerpt, embedding, dim = rebuilt, [], 0
+        # This row wins FINAL, so it must carry every persisted
+        # column or the schema default shadows the prior value.
         restore_emb_row = memory_repo.build_embedding_row(
             org=input.org,
             namespace=input.namespace,
@@ -651,8 +653,8 @@ async def _restore_embedding_mirror(
             scope="private",
             content_excerpt=restored_excerpt,
             embedding_model=emb["embedding_model"],
-            embedding_dim=int(emb["embedding_dim"] or 0),
-            embedding=list(emb["embedding"]),
+            embedding_dim=dim,
+            embedding=embedding,
             memory_key_embedding=list(emb.get("memory_key_embedding") or []),
             memory_key_embedding_dim=int(emb.get("key_embedding_dim") or 0),
             confidence=float(existing.confidence),
@@ -680,6 +682,7 @@ async def _restore_embedding_mirror(
             last_reinforced_at=existing.last_reinforced_at,
             mentioned_at=existing.mentioned_at,
             source_resource_id=existing.source_resource_id or "",
+            **label_scope.carried(existing, label_scope.DEPENDENT_COLUMNS),
         )
         from server.memory.store import insert_embedding_rows
 
@@ -694,14 +697,17 @@ def _deleted(tombstoned_at: Any, status: Any) -> bool:
 
 
 async def handle_memory_restore(input: MemoryRestoreInput) -> MemoryRestoreOutput:
-    """Reverse an automatic tombstone or supersession when consent permits it.
+    """Reverse an automatic tombstone, a withdrawal or a supersession when consent permits
+    it.
 
     Within the 14-day grace window, a restorable tombstone is copied forward with
     a higher version and tombstoned_at=NULL on memory and its search mirror, at the
     status it held before its delete (`_status_before_delete`); so is a live head still
     at `tombstoned` (`_deleted`), at any age.
     An older tombstone answers expired=True. Explicit deletion or clearing leaves
-    permanent refusal, so its content cannot be republished.
+    permanent refusal, so its content cannot be republished; a version withdrawn by
+    memory.delete_version (`withdraw_version`) left none, and comes back as an
+    automatic tombstone does.
 
 
     A retired (`superseded`) row is served again by `_restore_superseded`, whose two
@@ -788,6 +794,7 @@ async def handle_memory_restore(input: MemoryRestoreInput) -> MemoryRestoreOutpu
                 else ""
             ),
         )
+        await pin_guard.refuse_beside_pin(restore_row, ch=ch)
         # Its search document mirrors the delete's logic, for every memory type.
         mirror = functools.partial(
             _restore_embedding_mirror,

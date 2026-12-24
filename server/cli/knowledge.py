@@ -45,7 +45,8 @@ def register_knowledge_cli(sub: Any) -> None:
         "LOOM_KNOWLEDGE_SOURCE_SYNC_CAP_SHARE of the namespace's cost cap), each source's turn "
         "bounded, as in a worker pass, by LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_TURN; run "
         "it again to go on. Leaves a manual knowledge_source_sync row in loom.worker_status. "
-        "Exits 1 when a source's turn or a document's extraction failed.",
+        "Exits 1 when a source's turn or a document's extraction failed, and 2, syncing "
+        "nothing, when the embedder lacks its key or package.",
     )
     p_sync.add_argument("--org", required=True, help="The org of the namespace the sources live in")
     p_sync.add_argument("--namespace", required=True, help="The namespace the sources live in")
@@ -84,12 +85,18 @@ def register_knowledge_cli(sub: Any) -> None:
 
 
 def _cmd_sync(args: argparse.Namespace) -> int:
+    from server.embedding.embedder import served_refusal
     from server.knowledge.app.mcp_worker_runtime import source_worker_runtime
     from server.knowledge.app.source_sync import run_sync
     from server.knowledge.domain.sources import CUT_DOCUMENTS, normalize_name
     from server.settings import settings
 
     async def _run(_ch: Any) -> int:
+        # The saved model configuration is loaded: an embedder without its key or package
+        # refuses the command (`one_line_exit`, exit 2), as it refuses the server's start,
+        # where the pass would hold each write as through an embedder outage.
+        if (refused := served_refusal()) is not None:
+            raise refused
         started = time.monotonic()
         # A worker source's copy reads through the provisioned source workers.
         async with source_worker_runtime(settings.knowledge_source_worker_routes_file):

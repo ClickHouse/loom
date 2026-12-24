@@ -673,6 +673,84 @@ async def test_a_stored_clone_reason_is_shown_only_in_a_shape_this_build_writes(
     assert json.loads(status.state["bootstrap_stage"]["detail"]) == {"reason": shown}
 
 
+# A value no service issued, standing where a token would.
+_FAKE_TOKEN = "EXAMPLE-NOT-A-SECRET"
+
+
+@pytest.mark.parametrize(
+    ("stored", "shown"),
+    [
+        (
+            f"https://ci-login:{_FAKE_TOKEN}@git.example/acme/x.git",
+            "https://git.example/acme/x.git",
+        ),
+        (f"https://{_FAKE_TOKEN}@git.example/acme/x.git", "https://git.example/acme/x.git"),
+        (f"ssh://ci-login:{_FAKE_TOKEN}@git.example/acme/x.git", "ssh://git.example/acme/x.git"),
+        ("ssh://ci-login@git.example/acme/x.git", "ssh://git.example/acme/x.git"),
+        ("https://git.example/acme/x.git", "https://git.example/acme/x.git"),
+        ("git@github.com:acme/x.git", "git@github.com:acme/x.git"),
+        ("/srv/mirrors/x.git", "/srv/mirrors/x.git"),
+        ("local/0123456789/x", "local/0123456789/x"),  # the name of an entry added by path
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_stored_remote_is_shown_without_the_user_info_of_its_url(
+    monkeypatch: pytest.MonkeyPatch, stored: str, shown: str
+) -> None:
+    """`code.index_status` returns the `repo_remote` state, and it and `code.repos` the
+    detail of the `cloning` stage. A URL an older build stored with user info, which can
+    be a credential, reads without it in both; any other remote reads as stored."""
+    import json
+
+    import server.auth.context as actx
+    from server.code.api.models_repos import CodeReposInput
+    from server.code.api.models_status import CodeIndexStatusInput
+
+    detail = json.dumps({"remote": stored})
+    monkeypatch.setitem(_STATE, "repo_remote", {"value": stored, "detail": "", "updated_at": "x"})
+    monkeypatch.setitem(
+        _STATE, "bootstrap_stage", {"value": "cloning", "detail": detail, "updated_at": "x"}
+    )
+    monkeypatch.setattr(actx, "current_auth", lambda: None)
+    listed = await repos.handle_code_repos(CodeReposInput(org="clickhouse"))
+    assert json.loads(listed.repos[0].stage_detail) == {"remote": shown}
+    index_status.reset_repo_status_cache()
+    status = await index_status.handle_code_index_status(CodeIndexStatusInput())
+    assert status.state["repo_remote"]["value"] == shown
+    assert json.loads(status.state["bootstrap_stage"]["detail"]) == {"remote": shown}
+    answered = listed.model_dump_json() + status.model_dump_json()
+    assert _FAKE_TOKEN not in answered and "ci-login" not in answered
+
+
+@pytest.mark.asyncio
+async def test_loom_code_stats_prints_a_stored_remote_without_the_user_info_of_its_url(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `loom code stats` prints the stored `repo_remote` with the user info of
+    its URL, or another state value in another text than the stored one: the command
+    reads the rows `code.index_status` returns, and its output is copied from a
+    terminal."""
+    import argparse
+
+    import server.core.ch as ch_mod
+    from server.cli import code_maintenance
+
+    async def _connected(*_args: Any, **_kw: Any) -> None:
+        return None
+
+    stored = f"https://ci-login:{_FAKE_TOKEN}@git.example/acme/x.git"
+    monkeypatch.setitem(_STATE, "repo_remote", {"value": stored, "detail": "", "updated_at": "x"})
+    monkeypatch.setattr(code_maintenance, "connect_declared", _connected)
+    monkeypatch.setattr(code_maintenance, "_identity", lambda args: ("clickhouse", "code-x"))
+    monkeypatch.setattr(ch_mod, "get_client", lambda: None)
+    monkeypatch.setattr(cr, "CodeRepo", _FakeRepo)
+    assert await code_maintenance._stats(argparse.Namespace()) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert f"  {'repo_remote':24} https://git.example/acme/x.git  (x)" in lines
+    assert f"  {'git_head':24} {'a' * 40}  (2026-09-08 10:00:00)" in lines
+    assert not [line for line in lines if _FAKE_TOKEN in line or "ci-login" in line]
+
+
 @pytest.mark.asyncio
 async def test_a_failing_tier_carries_its_error_line(monkeypatch: pytest.MonkeyPatch) -> None:
     """`code.index_status` and `code.repos` give a failing record the line of its error
@@ -1220,6 +1298,33 @@ async def test_index_status_falls_back_to_the_registry_when_the_ledger_is_unavai
     assert (
         "code_pr_history" in out.workers
     )  # rendered from the registry meta, last_run_at empty here
+
+
+@pytest.mark.asyncio
+async def test_a_worker_that_waits_for_an_llm_reads_off_under_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Every pass of code_summary is LLM work: under none the supervisor runs none, and the
+    # status says so as workers.status does.
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.settings import settings
+
+    async def _ledger(days: int = 14):
+        return {}
+
+    monkeypatch.setattr(index_status, "_worker_passes_from_ledger", _ledger)
+    monkeypatch.setattr(settings, "code_summary_enabled", True)
+    monkeypatch.setattr(settings, "llm_provider", "openai")
+    with_llm = await index_status.handle_code_index_status(CodeIndexStatusInput())
+    assert with_llm.workers["code_summary"].enabled is True
+    monkeypatch.setattr(settings, "llm_provider", "none")
+    monkeypatch.setattr(settings, "llm_model", "")
+    index_status.reset_repo_status_cache()  # a status is cached for its TTL
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput())
+    assert out.workers["code_summary"].enabled is False
+    # The code workers with no LLM work read as they do with one.
+    others = {n: w.enabled for n, w in out.workers.items() if n != "code_summary"}
+    assert others == {n: w.enabled for n, w in with_llm.workers.items() if n != "code_summary"}
 
 
 @pytest.mark.asyncio

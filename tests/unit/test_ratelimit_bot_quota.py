@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from server.auth import agents
 from server.core import bot_quota, ratelimit
 from server.core import runtime_overrides as ro
 from server.core.bot_quota import DAY_S, BotQuota
@@ -105,6 +106,25 @@ def test_the_daily_requests_bound_refills_over_the_rolling_day(
         clock.advance(DAY_S / 3 + 1)
         assert not _charge(own).refused
         assert _charge(own).refused
+
+
+@pytest.mark.parametrize("shape", ["own", "delegation", "acting_for"])
+def test_the_daily_cap_refuses_each_token_shape_of_the_bot_alone(
+    limiter: Limiter, shape: str
+) -> None:
+    """The bot's own token, a delegation token that reads as a person for it and a
+    trusted caller acting strictly for a person on its behalf each spend the one daily
+    cap: the fourth call is a 429 that says when to retry, and another bot of the org is
+    admitted."""
+    _adopt(limiter, {(ORG, "b1"): {"daily_requests": 3}})
+    auth = auth_shapes("b1")[shape]
+    assert agents.bot_of(auth) == "b1"
+    assert [_charge(auth).refused for _ in range(3)] == [False, False, False]
+    refused = _charge(auth)
+    assert refused.tier == "bot_daily_requests"
+    err = refused.refusal("rate limit exceeded; retry later")
+    assert err.status_code == 429 and err.to_detail()["retry_after_s"] >= 1
+    assert not _charge(auth_shapes("b2")[shape]).refused
 
 
 def test_another_tiers_refusal_keeps_its_words_for_a_bot_with_a_quota(limiter: Limiter) -> None:

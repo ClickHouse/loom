@@ -32,8 +32,15 @@ from server.core.errors import BACKEND_NOT_NOW, EgressRefused
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.domain.held_scope import HeldScope
 from server.erasure.domain.receipts import NONCURRENT_RESIDUE, BucketReach
-from server.erasure.domain.scopes import SESSION_TABLES, parse_session_scope
-from server.erasure.store import steps_held
+from server.erasure.domain.scopes import (
+    MEMORY_PRINCIPALS,
+    RESOLVER,
+    SESSION_NAMESPACE_COLUMNS,
+    WRITER,
+    parse_session_scope,
+    session_columns,
+)
+from server.erasure.store import memory_names, steps_held
 from server.erasure.store.mutations import (
     DOC_FILTER_KINDS,
     doc_filter_scope,
@@ -44,6 +51,8 @@ from server.erasure.store.mutations import (
 )
 from server.erasure.store.predicates import (
     ANSWER_NS_EQ,
+    CHANGE_REQUEST_DECIDED,
+    CHANGE_REQUEST_PERSON,
     CODE_CALLER_UP_TO,
     CONSENT_NS,
     CONSENT_PERSON,
@@ -65,6 +74,7 @@ from server.erasure.store.predicates import (
     RECEIPT_READER_UP_TO,
     REPORT_PERSON,
     RUN_INTENT_CALLER_UP_TO,
+    RUN_READ_READER_UP_TO,
     RUN_ROW_CALLER_UP_TO,
     RUN_STATE_CALLER_UP_TO,
     STEWARD_OR_ACTOR,
@@ -104,12 +114,13 @@ from server.erasure.store.steps_item_links import (
     LINK_USER,
     SPELLED,
 )
+from server.erasure.store.steps_labels import LABEL_SET_USER
 from server.erasure.store.steps_memory import (
+    PRINCIPAL_TABLES,
     SESSION_OUTCOME_TABLES,
     TERM_AGGREGATE_TABLES,
-    VERIFIER_TABLES,
     catalog_rows_without_bytes,
-    count_verifier,
+    count_principals,
 )
 from server.erasure.store.steps_pg import (
     GONE_ROWS_KEYS,
@@ -121,6 +132,7 @@ from server.erasure.store.steps_pg import (
     erased_messages,
     pg_census,
     pg_people,
+    pg_people_args,
     pg_residue,
 )
 from server.knowledge.domain.legal_holds import HoldsUnreadable
@@ -142,11 +154,14 @@ _OBJECT_OWNER = "documents.tombstone"
 PART_RESIDUE = "objects.code_scip_parts"
 _PART_OWNER = "code_index.purge"
 
-# A user scope's count of the memory versions of any writer that name the user as their
-# verifier (`steps_memory.count_verifier`), by census key, and the step that rewrites them,
+# A user scope's count of the memory versions of any writer that name the user as the
+# principal of an act on the memory (`steps_memory.count_principals`), by census key
+# (`<column>:<table>`, a column of `MEMORY_PRINCIPALS`), and the step that rewrites them,
 # beside the `Substrate` entries of those tables, which count the user's own rows.
-VERIFIER_RESIDUE = {f"verified_by:{t}": t for t in VERIFIER_TABLES}
-_VERIFIER_OWNER = "verified_by.scrub"
+PRINCIPAL_RESIDUE = {f"{c}:{t}": t for t in PRINCIPAL_TABLES for c in MEMORY_PRINCIPALS}
+_PRINCIPAL_OWNER = "memory_principals.scrub"
+# Those of the writer and the resolver, counted on the memories `memory_names` reads.
+_BY_MEMORY_RESIDUE = frozenset(f"{c}:{t}" for t in PRINCIPAL_TABLES for c in (WRITER, RESOLVER))
 
 # Canonical sign-in owners are independent of namespace and end-user scopes.
 # Their private lifecycle physically erases provider identity and credential history;
@@ -205,14 +220,18 @@ class Substrate:
     def predicate(self, scope_type: str) -> str | None:
         """The rows of a scope (namespace|user_id|session), one namespace's by
         `{ns:String}`; None when the scope does not count the table. A session's rows are
-        found by the column `SESSION_TABLES` names, or org-wide for a substrate whose
-        `ns_pred` is "1" (the transfer orgs)."""
+        found by the columns `session_columns` names, in the namespace of the column
+        `SESSION_NAMESPACE_COLUMNS` names, or org-wide for a substrate whose `ns_pred` is
+        "1" (the transfer orgs)."""
         if not self.counted_in(scope_type):
             return None
         if scope_type == "session":
             if not self.session_step:
                 return None
-            return "1" if self.ns_pred == "1" else session_pred(SESSION_TABLES[self.table])
+            if self.ns_pred == "1":
+                return "1"
+            ns_column = SESSION_NAMESPACE_COLUMNS.get(self.table, "namespace")
+            return session_pred(*session_columns(self.table), namespace_column=ns_column)
         return (self.ns_pred or NS_EQ) if scope_type == "namespace" else self.user_pred
 
 
@@ -248,6 +267,7 @@ CODE_INDEX_TABLES: tuple[str, ...] = (
     "loom.code_pr_decision_reads",
     "loom.code_pr_history",
     "loom.code_pr_reviews",
+    "loom.code_registrations",
     "loom.code_repair_done",
     "loom.code_review_briefs",
     "loom.code_scip_batches",
@@ -388,6 +408,16 @@ _CENSUS: tuple[Substrate, ...] = (
         "link_suggestions.delete",
         "link_suggestions.delete",
         session_step="link_suggestions.delete",
+    ),
+    # A request holds the text and the reason an agent sent for a memory: erased with the
+    # memory's user, the asker and either session. The user scope also counts the decisions
+    # the user made, until the step replaces their name in them.
+    Substrate(
+        "loom.memory_change_requests",
+        f"({CHANGE_REQUEST_PERSON} OR {CHANGE_REQUEST_DECIDED})",
+        "change_requests.delete",
+        "change_requests.delete",
+        session_step="change_requests.delete",
     ),
     Substrate(
         "loom.memory_chunks",
@@ -616,6 +646,17 @@ _CENSUS: tuple[Substrate, ...] = (
         "read_receipts.delete",
         speaker_step="speaker.receipts",
     ),
+    # A run's record of the namespaces it read names the reader in `subjects`: a
+    # namespace erasure deletes the reads of the namespace, a user's the reads the user
+    # made or that were made for them, a session's the reads of the session, by the
+    # namespace its requests named as their own.
+    Substrate(
+        "loom.run_reads",
+        RUN_READ_READER_UP_TO,
+        "run_reads.delete",
+        "run_reads.delete",
+        session_step="run_reads.delete",
+    ),
     # The usage ledger names, on an agent's label, the run and the principal that posted
     # it: a namespace erasure deletes the namespace's events, a user's scrubs the labels
     # the user posted (the counts stay, as the totals summed them).
@@ -677,8 +718,9 @@ _CENSUS: tuple[Substrate, ...] = (
     # A replayed response body quotes whatever the op returned. The rows name the
     # org the call acted in, the caller's subject and no end user, and a namespace
     # only in what the answer records for its replay (`row_namespace`, the namespace
-    # that held the row of a call addressed by a row's id, and `handler_checks`, the
-    # namespaces the call's handler checked), so both scopes clear and count the
+    # that held the row of a call addressed by a row's id, `handler_checks`, the
+    # namespaces the call's handler checked, and `served_namespaces`, the ones it noted it
+    # served from), so both scopes clear and count the
     # org's rows (a cache — the cost is one miss per retried key); see
     # delete_idempotency_by_user.
     Substrate(
@@ -751,6 +793,8 @@ _CENSUS: tuple[Substrate, ...] = (
         "memory_webhook_outbox.delete",
         not_residue="event_type = 'memory.erased'",
     ),
+    # Each entity's degree, by name. Namespace axis only, as the map: `entity_names.prune`
+    # deletes a gone name's degree rows with its map rows.
     Substrate("loom.entity_degree", None, "entity_graph.delete", None),
     # In the user scope: a bot rule left with no supporter, and a curator's draft whose
     # missing-knowledge report is gone, each while it still holds its text.
@@ -911,6 +955,20 @@ _CENSUS: tuple[Substrate, ...] = (
     # carry their `user_id`, as term rows carry none. A delete removes a chunk's term rows
     # first and its chunk row last, so a user's chunk row left reopens the step.
     Substrate("loom.chunk_terms", UID, "chunk_terms.erase", "chunk_terms.erase"),
+    # The narrow coded copy of each chunk's vector under the chunk's identity, one row a
+    # version. Deleted by row: by user through `user_bloom`, by namespace, by document
+    # under legal holds.
+    Substrate("loom.chunk_ivf", UID, "chunk_ivf.recentre", "chunk_ivf.recentre"),
+    # Centroids are means of a scope's vectors, with no identity column, so no count
+    # finds a user in them. A namespace erasure deletes them. The user and document
+    # steps `chunk_ivf.recentre` recompute each cluster that holds an erased row from the
+    # rows left before those rows are deleted (every cluster of a namespace that holds a
+    # document of the user, since the copy's retention TTL takes rows unrecorded), then
+    # delete every older generation, and delete and forget the clusters the copy
+    # back-fill trained that no read serves yet.
+    # A held namespace's are computed from the documents its holds keep, so its rows are
+    # not counted (`steps_held.RETRAINED_TABLES`).
+    Substrate("loom.vector_centroids", None, "vector_centroids.delete", None),
     Substrate(
         "loom.documents",
         f"({UID} OR {DOCUMENT_PERSON})",
@@ -1075,17 +1133,23 @@ _CENSUS: tuple[Substrate, ...] = (
     Substrate(
         SPELLING_TABLE, USER_LIVE_SEARCH_NAMESPACES, "term_aggregates.delete", "memory.retire"
     ),
+    # Label state (docs/architecture/labels.md): which label entries each of a shadow's
+    # set ids stands for, and a target's removal entries; namespace names, set ids and
+    # person entries, no content. A user's sets are those that hold the user's person
+    # entry; a removal entry names no person.
+    Substrate("loom.label_sets", LABEL_SET_USER, "label_state.delete", "label_state.delete"),
+    Substrate("loom.label_removals", None, "label_state.delete", None),
 )
 
 # Steps that mutate a table the census does not count, with the reason. The
 # registry test holds each saga's step list to `_CENSUS` owners ∪ these, so a
 # step cannot appear without saying whether the census sees its table.
-#   entity_names.prune               — the alias map rows, their blocking keys and
-#                                       the one-time pass's entries of the names only
-#                                       the user's rows held: namespace-axis census
-#                                       tables, whose user rows the step counts again
-#                                       itself
-#                                       before the user's rows go.
+#   entity_names.prune               — the alias map rows, their blocking keys, the
+#                                       degree rows and the one-time pass's entries of
+#                                       the names only the user's rows held:
+#                                       namespace-axis census tables, whose user rows
+#                                       the step counts again itself before the user's
+#                                       rows go.
 #   agent_events.scrub               — identity scrubbed, rows kept for cost;
 #                                       the user's rows of the hourly spend
 #                                       rollup deleted and counted by the step
@@ -1113,8 +1177,11 @@ _CENSUS: tuple[Substrate, ...] = (
 #                                       replaces whole from the tables the step
 #                                       purges; `refresh_code_views` rebuilds it,
 #                                       and a count before the rebuild finishes
-#                                       would fail an erasure that is done. Every
-#                                       other code table is a census row.
+#                                       would fail an erasure that is done; and
+#                                       loom.code_repo_audience, a code table keyed
+#                                       by namespace that holds audience names, no
+#                                       memory content. Every other code table is a
+#                                       census row.
 STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # A `loom authority migrate` pre-copy's Postgres rows: counted, while the copy
     # exists, by `authority_copy.residue` with the Postgres substrates, not by this
@@ -1122,6 +1189,9 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     "authority_copy.forget": (),
     # Captures retained hash-only consent policy; this auxiliary step erases no table.
     "memory.refusals": (),
+    # Writes each erased namespace's new incarnation (loom.namespace_incarnations, which
+    # holds no memory content); erases no table.
+    "namespace_incarnations.bump": (),
     # Captures again what the removed deliveries landed; erases no table.
     "memory.refusals.delivered": (),
     # Deletes a namespace's vector index state from Postgres, which holds no memory
@@ -1136,9 +1206,9 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # Has each worker delete the token an account row names, then deletes the confirmed
     # rows of `loom.mcp_worker_accounts`, which `pg_knowledge.delete` owns in the census.
     "worker_credentials.revoke": (),
-    # Deletes rows of three census tables of the namespace axis (the alias map, its
-    # blocking keys and the identity decisions) and fails while any of the rows it deleted
-    # is still stored.
+    # Deletes rows of four census tables of the namespace axis (the alias map, its
+    # blocking keys, the degree rows and the identity decisions) and fails while any of
+    # the rows it deleted is still stored.
     "entity_names.prune": (),
     # Rewrites a user's name on rows of `loom.documents`, which `documents.tombstone`
     # owns in the census and whose count includes the versions that name the user, and
@@ -1161,7 +1231,7 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     "session_outcomes.delete": SESSION_OUTCOME_TABLES,
     # The spelling counts are a census row; the other aggregates are not.
     "term_aggregates.delete": tuple(t for t in TERM_AGGREGATE_TABLES if t != SPELLING_TABLE),
-    "code_index.purge": ("loom.code_term_df",),
+    "code_index.purge": ("loom.code_term_df", "loom.code_repo_audience"),
     # Who began each still-open run (KeeperMap: ids and user ids, no run text); dropped
     # beside the runs, not counted. Under the Postgres authority the first boot empties it,
     # and the claims are deleted by `pg_run_claims.delete`, the step right after this one.
@@ -1231,6 +1301,10 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # user erasure blanks the user's name on the decisions they made, as
     # living_documents.delete blanks a rules setter.
     "archive_imports.delete": ("loom.knowledge_source_archive_imports",),
+    # One row per evidence pack export: ids, the window, sections, sizes and the manifest's
+    # digest, and the exporting principal; never pack content. A user erasure blanks the
+    # user's name on the exports they made, as archive_imports.delete blanks a decider.
+    "compliance_exports.scrub": ("loom.compliance_exports",),
     # A matter name and admin subjects; a hold released before its namespace's erasure is
     # scrubbed to its number and its older versions deleted; an active hold outlives the
     # erasure by design, is marked erased_at and is written scrubbed when it is released.
@@ -1275,6 +1349,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.knowledge_mirror_latch": (
         "One deployment-wide enablement timestamp; no identity or content. Tenant erasure "
         "cannot lift protection; only the deployment mirror eraser clears this row last."
+    ),
+    "loom.security_canaries": (
+        "Security canary results: one row per check of a round with its name, pass, fail or "
+        "not_run, and a status code or a reason word; no content, token or secret."
     ),
     "loom.analysis_canary": (
         "One constant row in a reserved scope (org '', namespace '') that insights.query's "
@@ -1323,8 +1401,8 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     # -- configuration, not content ------------------------------------------
     "loom.deployment_config": (
         "The deployment's published settings every replica checks itself against (one "
-        "JSON row, no secrets) — configuration, keyed by name, holding no memory, "
-        "conversation, document or code content."
+        "JSON row, no secrets) and the last restore's times and outcome — configuration, "
+        "keyed by name, holding no memory, conversation, document or code content."
     ),
     "loom.provider_configuration": (
         "Deployment-wide model settings and encrypted API credentials with rebuild "
@@ -1382,7 +1460,14 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.code_repo_groups": "group names and member namespaces; changes are in the audit log",
     # -- no tenant axis: cannot be scoped by namespace or user -----------------
-    "loom.audit_checkpoints": "hash-chain checkpoints over the audit log; digests only.",
+    "loom.audit_checkpoints": (
+        "hash-chain checkpoints over the audit log and the read receipts: window times, "
+        "counts, digests and a note the audit key signs over them; no org, person or content."
+    ),
+    "loom.audit_removal_markers": (
+        "removal markers of the audit chain: stream, record time, record hash, reason, "
+        "removal id; no org, person or content."
+    ),
     "loom.blacklist_version": "singleton version counter for the blacklist cache.",
     "loom.acl_versions": (
         "change counts per org and kind for the grant cache; an org name, a kind and a number."
@@ -1518,6 +1603,11 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "no tenant data."
     ),
     "loom.instances": "one heartbeat row per Loom process: build, fingerprints, host; no content.",
+    "loom.backup_points": (
+        "One row per native backup attempt of a table group: its point, status, migration "
+        "head, table names, sizes and the hash of its path; and one per restore drill: its "
+        "verdict, step timings and counts; no org, namespace or content."
+    ),
     "loom.upstream_budgets_km": (
         "one upstream budget per org, credential id, upstream and method class (KeeperMap): "
         "rates, times, a fencing token, and each drawing principal as a pseudonymous digest, "
@@ -1579,6 +1669,16 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.qa_fail_hours": ("tracker plane: failing tests and PR heads per CI hour; counts only."),
     "loom.qa_rollup_days": ("tracker plane: the roll-up worker's ledger per day; counts only."),
+    "loom.namespace_incarnations": (
+        "a counter per erased namespace: the second its erasure was recorded times 10^9; "
+        "no content. It outlives the erasure, so a label entry of an earlier incarnation is "
+        "held by no reader."
+    ),
+    "loom.namespace_label_settings": (
+        "a namespace's label options: namespace names, bot subjects, a role, two switches "
+        "and who set them; no content. `label_state.delete` deletes a namespace's row with "
+        "it, so a later owner of the name inherits none."
+    ),
 }
 
 
@@ -1829,18 +1929,18 @@ def scope_predicate(table: str, scope_type: str) -> str | None:
     return next((s.predicate(scope_type) for s in _CENSUS if s.table == table), None)
 
 
-def _verifier_keys(scope_type: str) -> list[str]:
-    """`VERIFIER_RESIDUE`'s keys, which only a user scope counts."""
-    return list(VERIFIER_RESIDUE) if scope_type == "user_id" else []
+def _principal_keys(scope_type: str) -> list[str]:
+    """`PRINCIPAL_RESIDUE`'s keys, which only a user scope counts."""
+    return list(PRINCIPAL_RESIDUE) if scope_type == "user_id" else []
 
 
 def census_tables(scope_type: str) -> list[str]:
     """The substrates the census covers for a scope (exposed for tests/docs): the
-    ClickHouse tables, a user's verifier keys (`VERIFIER_RESIDUE`), then the Postgres
+    ClickHouse tables, a user's principal keys (`PRINCIPAL_RESIDUE`), then the Postgres
     authority's (`pg:`)."""
     return [
         *(s.table for s in _CENSUS if s.counted_in(scope_type)),
-        *_verifier_keys(scope_type),
+        *_principal_keys(scope_type),
         *_pg_census(scope_type),
     ]
 
@@ -1888,8 +1988,8 @@ def step_owners(scope_type: str) -> dict[str, tuple[str, ...]]:
         step = s.owner(scope_type)
         if step is not None:
             out.setdefault(step, []).append(s.table)
-    if keys := _verifier_keys(scope_type):
-        out[_VERIFIER_OWNER] = keys
+    if keys := _principal_keys(scope_type):
+        out[_PRINCIPAL_OWNER] = keys
     for table, step in _pg_census(scope_type).items():
         out.setdefault(step, []).append(table)
     return {k: tuple(v) for k, v in out.items()}
@@ -1939,7 +2039,8 @@ def steps_to_reopen(residue: Mapping[str, Any] | str | None, scope_type: str) ->
 
 
 # A speaker census's keys that are not tables, by the step that owns them: rows below a
-# rewritten head (`versions:<table>`), a purged decision's Postgres rows
+# rewritten head, and an `erased` document's removal record not yet written
+# (`versions:<table>`), a purged decision's Postgres rows
 # (`decisions:pg:<table>`), an exclusion rule's note still naming the person
 # (`notes:loom.knowledge_source_rules`), and ledger and spend rollup rows still naming
 # them (`events:<table>`, tables the census does not count in any scope of its own).
@@ -1978,7 +2079,10 @@ async def residue_census(
     extraction jobs alone, and a pre-copy nothing. Decision statements: a short count
     passes an erasure with rows live."""
     with decision_reads():
-        out = await table_residue(org, scope_type, scope_value, ch=ch, spellings=spellings)
+        named = await _user_named(org, scope_type, spellings, ch=ch)
+        out = await table_residue(
+            org, scope_type, scope_value, ch=ch, spellings=spellings, named=named
+        )
         held_ns, held, originals = await _pg_held(
             org, scope_type, scope_value, spellings or (), ch=ch
         )
@@ -1992,13 +2096,25 @@ async def residue_census(
                 held_namespaces=held_ns,
                 held_originals=originals,
                 gone=await _gone_rows(org, scope_type, held_ns, ch=ch),
+                named=named,
             )
         )
         if scope_type != "session":
             out.update(
-                await _pre_copy_residue(org, scope_type, scope_value, spellings or (), ch=ch)
+                await _pre_copy_residue(org, scope_type, scope_value, spellings or (), named, ch=ch)
             )
     return out
+
+
+async def _user_named(
+    org: str, scope_type: str, spellings: Sequence[str] | None, *, ch: _CHClient | None
+) -> memory_names.Named | None:
+    """A user scope's memories whose versions name the user as their writer or in a marker
+    (`memory_names`), which its counts of ClickHouse, of the Postgres authority and of a
+    pre-copy each take: read once a census. None for any other scope."""
+    if scope_type != "user_id":
+        return None
+    return await memory_names.named_memories(org, spellings or (), ch=ch)
 
 
 async def _pre_copy_residue(
@@ -2006,14 +2122,16 @@ async def _pre_copy_residue(
     scope_type: str,
     scope_value: str | Sequence[str],
     spellings: Sequence[str],
+    named: memory_names.Named | None,
     *,
     ch: _CHClient | None,
 ) -> dict[str, int]:
     """A `loom authority migrate` pre-copy's rows of the scope while one exists, nothing
     otherwise, counted as `pg_residue` counts the Postgres authority's: for a user, the
-    document heads that name the user as a person and the memory rows that name them as
-    the verifier too, and never a document a legal hold keeps, which a pass copies again
-    after the erasure's removal."""
+    document heads that name the user as a person and the memory heads that name them as a
+    principal `memory_principals.scrub` rewrites too, the writer by the user's own
+    memories in `named` (`_user_named`), and never a document a legal hold keeps, which a
+    pass copies again after the erasure's removal."""
     copy = await authority_copy.marker(ch)
     if copy is None:
         return {}
@@ -2026,7 +2144,10 @@ async def _pre_copy_residue(
         scope_type,
         scope_value,
         spellings=spellings,
-        named=pg_people("$3"),
+        named=pg_people(),
+        bound=None
+        if named is None
+        else pg_people_args([s for s in spellings if not pg.unstorable(s)], named),
         held=held,
     )
 
@@ -2112,9 +2233,12 @@ async def table_residue(
     *,
     ch: _CHClient | None = None,
     spellings: Sequence[str] | None = None,
+    named: memory_names.Named | None = None,
 ) -> dict[str, int]:
     """Rows still in scope per ClickHouse table, one count() per table: every row, a
-    tombstoned one too, since an erasure deletes them all."""
+    tombstoned one too, since an erasure deletes them all. A user scope counts the writer
+    and the resolver on the memories `named`, read here unless the caller read them
+    (`_user_named`)."""
     if scope_type == "speaker":
         raise TypeError("a speaker census is speaker_saga.speaker_residue")
     ch = ch or _default_client()
@@ -2168,8 +2292,7 @@ async def table_residue(
     if scope_type == "user_id":
         for table, n in (await _erased_message_residue(org, params, ch)).items():
             out[table] += n
-        verifiers = await count_verifier(org, params["spellings"], ch=ch)
-        out.update({key: verifiers[table] for key, table in VERIFIER_RESIDUE.items()})
+        out.update(await count_principals(org, params["spellings"], named=named, ch=ch))
     out.update(await copy_residue(org, scope_type, scope_value, ch=ch))
     return out
 
@@ -2307,10 +2430,23 @@ async def evidence_census(
     it adds to the counts of its tables (`GONE_ROWS_KEYS`), which are short without it. A
     short count above zero is answered: it is a lower bound, as `object_residue`'s is,
     and reopens the table's step. A short count of zero is left out, as an unread
-    store's counts are, so a resume reads the ledger's count of that table.
+    store's counts are, so a resume reads the ledger's count of that table. A user's read
+    of the memories naming them (`_user_named`, which reads the Postgres authority too)
+    that fails costs every count that takes it: Postgres's, a pre-copy's and ClickHouse's
+    of the writer and the resolver, which are left out.
     Returns the counts and each such store's error."""
-    out = await table_residue(org, scope_type, scope_value, ch=ch, spellings=spellings)
     errors: dict[str, Exception] = {}
+    try:
+        named = await _user_named(org, scope_type, spellings, ch=ch)
+    except pg.AuthorityMismatch:
+        raise  # another deployment's database: a refusal, not a store that failed
+    except Exception as e:  # noqa: BLE001 — the other counts stand; the caller reports the error
+        errors[_unread_store(e)] = e
+        out = await table_residue(
+            org, scope_type, scope_value, ch=ch, spellings=spellings, named=memory_names.Named()
+        )
+        return {t: n for t, n in out.items() if t not in _BY_MEMORY_RESIDUE}, errors
+    out = await table_residue(org, scope_type, scope_value, ch=ch, spellings=spellings, named=named)
     try:
         held_ns, held, originals = await _pg_held(
             org, scope_type, scope_value, spellings or (), ch=ch
@@ -2325,13 +2461,14 @@ async def evidence_census(
             held_namespaces=held_ns,
             held_originals=originals,
             gone=GoneRows() if gone is None else gone,
+            named=named,
         )
         if gone is None:
             counts = {t: n for t, n in counts.items() if n or t not in GONE_ROWS_KEYS}
         out.update(counts)
         if scope_type != "session":  # a pre-copy holds nothing of a session
             out.update(
-                await _pre_copy_residue(org, scope_type, scope_value, spellings or (), ch=ch)
+                await _pre_copy_residue(org, scope_type, scope_value, spellings or (), named, ch=ch)
             )
     except pg.AuthorityMismatch:
         raise  # another deployment's database: a refusal, not a store that failed

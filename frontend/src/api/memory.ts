@@ -142,12 +142,14 @@ export async function memoryChanges(
   );
 }
 
-/** Bring a row back live: undo a tombstone within the 14-day grace window, or undo a
- *  supersession (a row Loom retired on its own, or a later write replaced). Returns
- *  restored=true on success, expired=true if the delete window has closed, restored=false
- *  (no-op) if the row was already live or doesn't exist. `from_status` says what it was
- *  restored from ("tombstoned" or "superseded"; empty on a no-op). user_id / session_id
- *  complete the row's identity tuple. */
+/** Bring a row back live: undo a tombstone that refused no text (an expiry, a retirement,
+ *  a conflict drop, a duplicate resolve, a withdrawal) within the 14-day grace window, or
+ *  undo a supersession (a row Loom retired on its own, or a later write replaced). A row
+ *  whose text is refused, by a delete or by an erasure, throws a 422 `VALIDATION_FAILED`
+ *  with reason `forgotten`. Returns restored=true on success, expired=true if the delete
+ *  window has closed, restored=false (no-op) if the row was already live or doesn't exist.
+ *  `from_status` says what it was restored from ("tombstoned" or "superseded"; empty on a
+ *  no-op). user_id / session_id complete the row's identity tuple. */
 export async function restoreMemory(
   id: Identity,
   key: string,
@@ -295,7 +297,13 @@ export function rowIdentity(
 
 /** The `source_trace` prefixes the server writes itself and refuses from a caller
  *  (`server.memory.domain.delete_marks.caller_trace`). */
-const RESERVED_TRACES = ["memory.delete_version:", "copy_rule:", "correction:", "decision_cascade:"];
+const RESERVED_TRACES = [
+  "memory.delete_version:",
+  "memory.withdraw_version:",
+  "copy_rule:",
+  "correction:",
+  "decision_cascade:",
+];
 
 /** The fields of a row read with `getMemory` that a write of a new version of it sends
  *  back. memory.set and memory.pin build the whole version from their input, so a field

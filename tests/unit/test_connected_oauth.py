@@ -409,6 +409,32 @@ async def test_provider_failures_are_redacted_and_never_retried(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "body", "code"),
+    [
+        (400, {"error": "invalid_grant", "error_description": "echoed-secret"}, "grant_refused"),
+        (400, {"error": "unauthorized_client", "error_uri": "echoed-secret"}, "provider_refused"),
+        (400, b"echoed-secret is not json", "provider_refused"),
+        (401, {"error": "invalid_grant"}, "provider_refused"),
+    ],
+    ids=["grant-refused", "client-refused", "unreadable", "client-credentials"],
+)
+async def test_only_a_refused_grant_answers_its_own_code(
+    monkeypatch: pytest.MonkeyPatch, status: int, body: Any, code: str
+) -> None:
+    """Fails when a 400 `invalid_grant`, an expired or revoked refresh token, is not told
+    apart from every other refusal, which stops an account without revoking its grant;
+    when a client fault (another 400 error, the client's own credentials) reads as a
+    refused grant; or when the error body leaks into the error."""
+    content = body if isinstance(body, bytes) else json.dumps(body).encode()
+    async with _wire(monkeypatch, lambda _request: httpx.Response(status, content=content)):
+        with pytest.raises(oauth.OAuthError) as caught:
+            await _client("linear").refresh("refresh-private", scopes=("read",), deadline=130)
+    assert str(caught.value) == code
+    assert "echoed-secret" not in "".join(traceback.format_exception(caught.value))
+
+
+@pytest.mark.asyncio
 async def test_stream_body_stops_at_the_metadata_cap_and_closes_the_response(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

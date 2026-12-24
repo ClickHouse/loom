@@ -12,7 +12,14 @@ from server.auth import bot_flags, machines
 from server.auth.bot_flags import NO_FLAGS, BotFlags
 from server.core.errors import BadConfigError
 from server.identity.app import account_admin
-from server.knowledge.domain.sources import parse_reads_as
+from server.knowledge.domain.sources import (
+    group_of,
+    mapped_groups,
+    mapped_users,
+    parse_reads_as,
+    reads_as_added,
+    user_of,
+)
 
 _KEY = machines.generate_key()[1].decode()
 
@@ -76,6 +83,26 @@ def _bot(**changes: Any) -> machines.Machine:
     return account_admin.bot_from(
         name="triage", org="acme", namespace_roles=["docs=viewer"], public_key_pem=_KEY, **changes
     )
+
+
+def test_a_mapping_names_its_users_and_groups_apart() -> None:
+    mapping = {"desk": ("group:eng", "user:ann@example.com"), "ops": ("user:svc@example.com",)}
+    assert (user_of("user:ann@example.com"), user_of("group:eng")) == ("ann@example.com", "")
+    assert (group_of("group:eng"), group_of("user:ann@example.com")) == ("eng", "")
+    assert mapped_users(mapping) == {"ann@example.com", "svc@example.com"}
+    assert mapped_groups(mapping) == {"eng"}
+    assert mapped_users({}) == mapped_groups({}) == frozenset()
+
+
+def test_what_a_mapping_adds_is_each_label_s_principals_the_held_one_lacks() -> None:
+    """Fails when a kept or removed principal counts as added, so a narrowing would need a
+    dry run, or an added one under a label the held mapping lacks is missed."""
+    held = {"desk": ("group:eng", "user:ann@example.com")}
+    assert reads_as_added({"desk": ("group:eng",)}, held) == {}
+    assert reads_as_added({}, held) == {}
+    assert reads_as_added(
+        {"desk": ("group:eng", "group:ops"), "ops": ("user:ann@example.com",)}, held
+    ) == {"desk": ("group:ops",), "ops": ("user:ann@example.com",)}
 
 
 def test_a_bot_declares_its_labels_on_its_row() -> None:

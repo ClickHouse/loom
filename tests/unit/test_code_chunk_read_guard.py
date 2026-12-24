@@ -22,7 +22,7 @@ _ROOT = Path(__file__).resolve().parents[2]
 # A chunk table named in a statement, or a builder of one.
 _CHUNK = re.compile(
     r"code_chunks|code_chunk_members|code_vector_table|_chunk_table\(|chunk_tables\(|grep_sql\.|"
-    r"_function_chunks|fill_sql"
+    r"_function_chunks|_rows_of\(|fill_sql"
 )
 # The code plane also names a table by a variable.
 _LOCAL = re.compile(r"newest_live|\{table\}|\{t\.table\}")
@@ -49,6 +49,7 @@ _ALL = "works over the rows of every namespace, the store's included"
 _OWN = "acts on the branch's own rows: a shared branch has none"
 _CLASSIFIED: dict[str, str] = {
     "server/code/store/index/search.py:calibration_units": _VIEW,
+    "server/code/store/index/search.py:lexical_candidate_counts": _VIEW,
     "server/code/store/index/search.py:vector_search_chunks": _STORE,
     "server/code/store/index/search.py:vector_shortlist_ids": _STORE,
     "server/code/store/index/search.py:exact_rerank_by_ids": _STORE,
@@ -101,7 +102,6 @@ _CLASSIFIED: dict[str, str] = {
         "instance ships to is added with rows of its own and never shares"
     ),
     "server/code/app/index/store_sweep.py:held_stores": "lists the stores themselves",
-    "server/code/app/index/store_sweep.py:store_tables": "reads the schema, no chunk row",
     "server/code/app/index/store_fill.py:_newest": "reads the newest version of the index's own rows",
     "server/code/app/index/store_fill.py:_next_batch": (
         "lists the files of the index's own rows newer than the marker"

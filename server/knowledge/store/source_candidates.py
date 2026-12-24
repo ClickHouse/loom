@@ -8,6 +8,7 @@ from contextlib import aclosing, asynccontextmanager
 from datetime import datetime
 from typing import Any, Literal, Protocol
 
+from server.core import label_scope
 from server.core.ch import CHClient, get_client, set_query_tag
 from server.knowledge.domain.assigned_source import counted_columns
 from server.knowledge.domain.docset import HOLDS_NEEDLE
@@ -77,7 +78,7 @@ async def chunks(
     if keys and mirrored:
         set_query_tag("knowledge.mirror.hydrate")
     return await chunks_at(
-        keys, HIT_FIELDS, *_scope(org, model, keys, embedded_only=embedded_only), ch=ch
+        keys, HIT_FIELDS, *await _scope(org, model, keys, embedded_only=embedded_only), ch=ch
     )
 
 
@@ -87,24 +88,27 @@ async def chunk_keys(
     """Probe exact live keys without transferring content or context."""
     if keys:
         set_query_tag("knowledge.mirror.search_proof")
-    rows = await chunks_at(keys, "", *_scope(org, model, keys, embedded_only=embedded_only))
+    rows = await chunks_at(keys, "", *await _scope(org, model, keys, embedded_only=embedded_only))
     return [chunk_key(row) for row in rows]
 
 
-def _scope(
+async def _scope(
     org: str, model: str, keys: Sequence[ChunkKey], *, embedded_only: bool
 ) -> tuple[list[str], dict[str, Any]]:
-    """The scope of a read at admitted keys: the live chunks of the keys' namespaces
-    under one model, embedded ones only unless a document read asks for its stubs."""
+    """The scope of a read at admitted keys: the live chunks of the keys' namespaces under
+    one model, in the label scope's condition for them, embedded ones only unless a
+    document read asks for its stubs."""
+    namespaces = sorted({key[0] for key in keys})
+    params: dict[str, Any] = {"org": org, "nss": namespaces, "model": model}
     where = [
         "org = {org:String}",
-        "namespace IN {nss:Array(String)}",
+        await label_scope.where(params, org=org, targets=namespaces),
         "embedding_model = {model:String}",
     ]
     if embedded_only:
         where.append("embedding_dim > 0")
     where.append(live_chunk_sql(namespaces="nss", model="model"))
-    return where, {"org": org, "nss": sorted({key[0] for key in keys}), "model": model}
+    return where, params
 
 
 async def chunks_at(
@@ -192,7 +196,7 @@ def recent_statement(
     *,
     page_k: int | None,
     after: tuple[datetime, str, str, int] | None = None,
-    held: tuple[str, str] | None = None,
+    held: tuple[str, str, str] | None = None,
     stream_k: int | None = None,
     list_all: bool = False,
     written_after: datetime | None = None,

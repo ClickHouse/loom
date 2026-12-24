@@ -22,8 +22,8 @@ from __future__ import annotations
 
 import functools
 import json
-from collections.abc import Iterable, Mapping
-from typing import TYPE_CHECKING, Any, Literal
+from collections.abc import Iterable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from loom.code_tools import CODE_TOOL_SPEC, code_request, fit_code_result
 from loom.errors import LoomError
@@ -33,6 +33,20 @@ if TYPE_CHECKING:
     from loom.agent import Agent
 
 ToolFormat = Literal["anthropic", "openai", "generic"]
+#: The longest string a verb returns to the model, unless `max_result_chars` says otherwise.
+DEFAULT_MAX_RESULT_CHARS = 8_000
+
+
+class ToolSource(Protocol):
+    """What a framework integration reads tools from: `AgentTools`, or a loaded
+    `ToolsetTools` that lists a server's MCP toolset."""
+
+    def definitions(self, fmt: ToolFormat = "generic") -> list[dict[str, Any]]: ...
+
+    def has(self, name: str) -> bool: ...
+
+    async def execute(self, name: str, args: str | Mapping[str, Any] | None) -> str: ...
+
 
 _MEMORY_INSUFFICIENT = json.dumps(
     {"insufficient": True, "metadata_omitted": True, "reason": "max_result_chars"},
@@ -272,7 +286,12 @@ def tool_definitions(
         if keep is not None
         else LOOM_TOOL_SPECS
     )
-    specs = [s for s in available if keep is None or s["name"] in keep]
+    return _shaped([s for s in available if keep is None or s["name"] in keep], fmt)
+
+
+def _shaped(specs: Sequence[Mapping[str, Any]], fmt: ToolFormat) -> list[dict[str, Any]]:
+    """`{name, description, parameters}` specs in a provider's shape, each part passed
+    through as it is."""
     if fmt == "anthropic":
         return [
             {"name": s["name"], "description": s["description"], "input_schema": s["parameters"]}
@@ -295,7 +314,8 @@ def tool_definitions(
 
 
 class AgentTools:
-    """The tools bound to one Agent and scope."""
+    """The tools bound to one Agent and scope, each result capped at `max_result_chars`
+    (None: `DEFAULT_MAX_RESULT_CHARS`)."""
 
     def __init__(
         self,
@@ -305,9 +325,11 @@ class AgentTools:
         session_id: str | None = None,
         run_id: str | None = None,
         only: Iterable[str] | None = None,
-        max_result_chars: int = 8_000,
+        max_result_chars: int | None = None,
         code_namespace: str | None = None,
     ) -> None:
+        if max_result_chars is None:
+            max_result_chars = DEFAULT_MAX_RESULT_CHARS
         self.agent = agent
         self.scope: dict[str, str | None] = {
             "user_id": user_id,
@@ -498,6 +520,36 @@ class AgentTools:
             r = await call("working_memory.append", {"addition": _str(a, "addition")})
             return {"noted": True, "version": r.get("version"), "fill_ratio": r.get("fill_ratio")}
         raise LoomError(f"unknown tool {name}")
+
+
+def framework_tools(
+    agent: Agent,
+    tools: ToolSource | None,
+    *,
+    user_id: str | None,
+    session_id: str | None,
+    run_id: str | None,
+    only: Iterable[str] | None,
+    max_result_chars: int | None,
+) -> ToolSource:
+    """The tools a framework integration serves: `tools` as given, else Loom's verbs bound
+    to the scope (`AgentTools`). `tools` carries its own scope and limits, so naming one
+    beside it raises rather than being dropped."""
+    if tools is None:
+        return AgentTools(
+            agent,
+            user_id=user_id,
+            session_id=session_id,
+            run_id=run_id,
+            only=only,
+            max_result_chars=max_result_chars,
+        )
+    if any(v is not None for v in (user_id, session_id, run_id, only, max_result_chars)):
+        raise LoomError(
+            "user_id, session_id, run_id, only and max_result_chars apply to Loom's verbs; "
+            "tools carries its own scope and limits"
+        )
+    return tools
 
 
 def _undecided_label(hit: Mapping[str, Any]) -> dict[str, Any]:

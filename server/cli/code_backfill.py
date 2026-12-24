@@ -176,8 +176,11 @@ class _Run:
     ) -> _Run:
         from server.code.app.index import gitrepo
         from server.code.app.index.denylist import load_denylist
-        from server.embedding.embedder import get_embedder
+        from server.embedding.embedder import served_model_label
+        from server.settings import settings
 
+        # The label, not the embedder: a run that only indexes needs no embedding key.
+        label = served_model_label(settings.embedding_model)
         return cls(
             repo=repo,
             cfg=cfg,
@@ -185,8 +188,7 @@ class _Run:
             org=org,
             ns=ns,
             head=head,
-            model_name=get_embedder().model_name
-            + str(getattr(args, "embedding_model_suffix", "") or ""),
+            model_name=label + str(getattr(args, "embedding_model_suffix", "") or ""),
             embedder=embedder,
             denylist=await load_denylist(cfg, head, gitrepo.show_file),
             sem=asyncio.Semaphore(max(1, args.concurrency)),
@@ -337,11 +339,12 @@ async def worker_run(args: argparse.Namespace, head: str, started: int) -> _Run:
 
 def _share_cpus(embedder: Any, processes: int) -> None:
     """A local model embeds on this process's share of the CPUs when `processes` embed
-    side by side, as one-thread streams (`LocalEmbedder.one_thread_streams`); a hosted
-    model's calls are left as they are."""
-    streams = getattr(embedder, "one_thread_streams", None)
-    if streams is not None:
-        streams(processes)
+    side by side (`LocalEmbedder.share_cpus`): one with no token budget as one-thread
+    streams, one per CPU of the share, and one with a budget (qwen3-0.6b) on one session
+    with the share as its threads. A hosted model's calls are left as they are."""
+    share = getattr(embedder, "share_cpus", None)
+    if share is not None:
+        share(processes)
 
 
 def _workers_for(
@@ -363,11 +366,13 @@ def _worker_count(
     (`code_backfill_workers.sized`). A run that embeds few of its chunks (`reused`:
     the entry copies their vectors from another namespace, or the namespace is
     already indexed under the run's label) is not counted as one its local model
-    embeds.
+    embeds; the model's token budget and the memory a copy of it holds bound the
+    count either way (its pin).
 
     A run that names no count starts workers only when it runs the edge pass anyway
     (`edge_pass`): batches written side by side owe that pass, and a run that declined
     it, a `--paths-file` repair and a resumed run with none recorded would gain it."""
+    from server.embedding import local
     from server.embedding.embedder import provider_for
     from server.settings import settings
 
@@ -380,7 +385,8 @@ def _worker_count(
     n = code_backfill_workers.sized(
         files,
         hosted=provider not in ("", "local", "fake"),
-        local=provider == "local" and not reused,
+        model=local.pinned(embedder.model_name) if provider == "local" else None,
+        reused=reused,
     )
     if n > 1:
         print(f"workers: {n}, sized from this host (--workers N sets the count)")
@@ -492,15 +498,17 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         print(f"git dir {git_dir} missing — {init_hint(args)}", file=sys.stderr)
         return 2
 
-    from server.embedding.embedder import get_embedder
+    from server.embedding.embedder import get_embedder, served_model_label
+    from server.settings import settings
 
     # Before the lease: a run refused for its embedder does not wait for a refresh first.
     embedder = get_embedder() if args.embed else None
     if embedder is not None:
         if "fake" in embedder.model_name and not getattr(args, "allow_fake_embedder", False):
             print(
-                f"refusing to backfill with the fallback embedder {embedder.model_name!r}: "
-                "the vectors would be unusable. Set OPENAI_API_KEY (or a local model) "
+                f"refusing to backfill with the fake embedder {embedder.model_name!r}: "
+                "the vectors would be unusable. Set LOOM_EMBEDDING_MODEL to a real "
+                "embedder (local, or a hosted model with its key) "
                 "or pass --allow-fake-embedder for a dev run.",
                 file=sys.stderr,
             )
@@ -535,8 +543,8 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     if embedder is not None:
         print(f"embedding inline with {embedder.model_name}")
     else:
-        model = get_embedder().model_name
-        print(f"chunks stored as dim=0 stubs for model {model}; run --phase embed after")
+        label = served_model_label(settings.embedding_model)
+        print(f"chunks stored as dim=0 stubs for model {label}; run --phase embed after")
 
     suffix = str(getattr(args, "embedding_model_suffix", "") or "")
     cursor_key = f"backfill_cursor:index{suffix}"

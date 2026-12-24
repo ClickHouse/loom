@@ -1,11 +1,9 @@
 """Token signing keys: the root secret, and the keys in `loom.signing_keys`.
 
-`LOOM_JWT_SECRET` is the signing root. It signs and verifies as kid `default`.
-The private half of every other signing key is a stored value, sealed as every
-stored credential is (`server/core/secrets_at_rest.py`): under the sealing root
-once one is configured and every replica opens it, else under `LOOM_JWT_SECRET`.
-So a Loom that reaches this ClickHouse with the same roots verifies every token
-any other Loom of the deployment minted.
+`LOOM_JWT_SECRET` signs and verifies as kid `default`. The private half of every
+other signing key is sealed under the sealing root, as every stored credential
+is (`server/core/secrets_at_rest.py`), so a Loom that reaches this ClickHouse with
+the same two roots verifies every token any other Loom of the deployment minted.
 
 Under the Postgres authority the keyring is the Postgres table of that name
 (`server.auth.pg_keyring`, schemas/pg_migrations/080_signing_keys.sql), on the
@@ -28,8 +26,7 @@ commands and `loom mint-token` refuse to run there and `/v1/health` and
 `loom doctor` say so. The workers leader (or a keyring command) writes it.
 
 A PEM RSA `LOOM_JWT_SECRET` signs and verifies RS256 as kid `default` unless
-`default` is retired, and seals stored values as any `LOOM_JWT_SECRET` does while
-no sealing root is the target. A gateway key of kid `default`
+`default` is retired. A gateway key of kid `default`
 (`jwt_public_keys_json`) verifies beside it.
 """
 
@@ -109,7 +106,7 @@ class _View:
 
     keys: dict[str, SigningKey] = dataclasses.field(default_factory=dict)
     retired: frozenset[str] = frozenset()
-    # Kids whose key does not unseal with this root secret.
+    # Kids whose key does not unseal with this sealing root.
     unsealable: frozenset[str] = frozenset()
     # The `default` row: "match" (sealed under this root secret), "other"
     # (another root's), "absent", or None before a read.
@@ -303,7 +300,8 @@ MIN_RSA_BITS = 2048
 
 def root_is_weak(cfg: Any = None) -> bool:
     """Whether LOOM_JWT_SECRET is below the minimum key size: an RSA private key under
-    2048 bits, or any other secret under 32 bytes (it seals stored keys)."""
+    2048 bits, or any other secret under 32 bytes (it signs tokens and seals the handles a
+    caller holds)."""
     secret = str((cfg or settings).jwt_secret)
     key = _pem_root(secret)
     if key is None:
@@ -518,7 +516,7 @@ async def _read(*, ch: _CHClient | None = None) -> _View | None:
     view = dataclasses.replace(view, read_at=time.monotonic(), loaded=True)
     for kid in sorted(view.unsealable - _warned):
         _warned.add(kid)
-        log.warning("signing key %s does not unseal with this root secret; skipped", kid)
+        log.warning("signing key %s does not unseal with this sealing root; skipped", kid)
     if view.root_row == "other" and "root" not in _warned:
         _warned.add("root")
         log.error(
@@ -617,11 +615,6 @@ def _root_record(secret: str | None = None) -> str:
     return _ROOT_PREFIX + mac.hexdigest()
 
 
-def records_root(recorded: str, secret: str) -> bool:
-    """Whether the `default` row's `recorded` value is `secret`'s."""
-    return hmac.compare_digest(recorded, _root_record(secret))
-
-
 def _is_this_root(recorded: str) -> bool:
     return hmac.compare_digest(recorded, _root_record())
 
@@ -665,10 +658,9 @@ def _root_row_values() -> dict[str, Any]:
 
 async def _same_root(ch: _CHClient) -> _View:
     """Refuse a keyring change unless this process read the keyring and holds
-    the root secret it was recorded under: a key sealed with another root does
-    not open on the servers, and which keys sign here is not what they see.
-    Returns the view read: the change judges it, not `_view`, which the
-    refresh loop may replace meanwhile."""
+    the root secret it was recorded under: which keys sign here would not be what
+    the servers see. Returns the view read: the change judges it, not `_view`,
+    which the refresh loop may replace meanwhile."""
     view = await _read(ch=ch)
     if view is None:
         raise ValueError("the keyring could not be read; nothing was changed")

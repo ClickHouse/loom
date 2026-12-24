@@ -21,10 +21,10 @@ import pydantic
 from server.auth import authz, machines, pg_service_accounts, sharing
 from server.auth import context as auth_context
 from server.auth.directory import ClassificationUnavailable, repositories_read_once
-from server.auth.fail_closed import note_answered_unverified
+from server.auth.fail_closed import note_answered_unverified, noting_failures
 from server.auth.jwt import AuthInfo
 from server.code.app.audit_names import listed_namespaces
-from server.core import ch, mode_steps, pg
+from server.core import ch, mode_steps, pg, request_work
 from server.core.ch_params import has_one_of, one_of
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.errors import (
@@ -86,7 +86,13 @@ from server.erasure.domain.scope_sentences import (
 from server.erasure.domain.scopes import (
     SESSION_ERASURE_MIGRATION,
     SPEAKER_ERASURE_MIGRATION,
+    SPEAKER_SCOPE_EMAILS,
+    SPEAKER_SCOPE_EMAILS_BY_PATH,
+    SPEAKER_SCOPE_HELD,
+    SPEAKER_SCOPE_HELD_BY_PATH,
+    SPEAKER_SCOPE_NAMESPACES,
     SpeakerScope,
+    held_speaker_namespaces,
     names_ignored_keys,
     names_purge,
     names_reserved,
@@ -102,6 +108,7 @@ from server.erasure.domain.scopes import (
 )
 from server.erasure.store import exports as erasure_exports
 from server.erasure.store import ledger as erasure_ledger
+from server.erasure.store import pg_ledger as erasure_pg_ledger
 from server.erasure.store import writes_left
 from server.erasure.store.rows import RequestStatusRow
 from server.erasure.store.stamped import may_have_tombstoned
@@ -266,7 +273,7 @@ async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOu
     auth = auth_context.current_auth()
     if input.scope_type == "speaker":
         return await _request_speaker(input, auth)
-    # Only a platform admin's token names a mirror or a code store; with auth off nobody does.
+    # Only a platform admin's token names a reserved name; with auth off nobody does.
     if names_reserved(input.scope_type, input.scope_value) and not authz.is_platform_admin(auth):
         refused = f"{RESERVED_REFUSED}: only a platform admin erases one"
         raise AuthInsufficientError(
@@ -599,13 +606,17 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
     # namespace export is authorized against the namespace itself (a restricted one needs
     # the two-factor ADMIN check). A user export spans every namespace of the org, and a
     # namespace-list export names several: both need the org-wide view, and read less the
-    # restricted namespaces, the repositories its reach does not cover and the collections
-    # this caller may not read (an org admin may erase what it may not read).
+    # restricted namespaces, the repositories its reach does not cover, the namespaces the
+    # gate refuses for their label settings and the collections this caller may
+    # not read (an org admin may erase what it may not read). With auth off no check names
+    # a namespace, so every export leaves the label-hidden ones out by name.
     auth = auth_context.current_auth()
     hidden: set[str] = set()
     # The collections the export may show; None: every one (no auth, a platform admin).
     readable_collections: list[str] | None = None
-    if auth is not None:
+    if auth is None:
+        hidden = set(await auth_context.org_wide_hidden_names(input.org))
+    else:
         if input.scope_type == "namespace":
             try:
                 await authz.check_authorized(
@@ -616,7 +627,7 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
             if input.scope_value == "-":
                 # The org's own audit rows hold the erasures that span namespaces, shown as
                 # an org-wide read shows them (`erasure_audit.erasure_rows_shown`).
-                hidden = set(await auth_context.org_wide_read_hidden(input.org))
+                hidden = set(await auth_context.org_wide_hidden_names(input.org))
                 readable_collections = await auth_context.readable_collections(input.org)
         else:
             if not authz.org_wide_admin(auth, input.org):
@@ -628,7 +639,7 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
                         auth,
                     )
                 )
-            hidden = set(await auth_context.org_wide_read_hidden(input.org))
+            hidden = set(await auth_context.org_wide_hidden_names(input.org))
             if "*" in hidden:  # the restricted set or the registry is unread: an outage
                 raise AuthInsufficientError(
                     f"cannot export {quoted_name(input.org)}: Loom could not tell which "
@@ -713,6 +724,7 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
     await _audit_high_rows(input.org, mem_rows)
     await _audit_high_rows(input.org, conv_rows, _CONVERSATION_SUBJECT)
     await _audit_high_rows(input.org, thread_rows, _THREAD_SUBJECT)
+    _note_exported(input, (mem_rows, know_rows, conv_rows, thread_rows, evt_rows, aud_rows))
 
     counts = {
         "memory": mem_count,
@@ -752,6 +764,23 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
         agent_events=ErasureExportSection(rows=evt_rows, count=evt_count, truncated=evt_trunc),
         audit_log=ErasureExportSection(rows=aud_rows, count=aud_count, truncated=aud_trunc),
     )
+
+
+def _note_exported(
+    input: ErasureExportInput, sections: tuple[list[dict[str, object]], ...]
+) -> None:
+    """Note the namespaces the export serves from as its run's reads
+    (`request_work.note_served`): the one a namespace export names, which its answer
+    speaks of even where it holds no row, and that of each row it serves. The answer can
+    hold every section at `section_limit`, too many values for the record to read back
+    from it."""
+    if input.scope_type == "namespace":
+        request_work.note_served(input.scope_value)
+    for rows in sections:
+        for row in rows:
+            namespace = row.get("namespace")
+            if isinstance(namespace, str):
+                request_work.note_served(namespace)
 
 
 async def _reads_unnamed(auth: AuthInfo | None, row_org: str, namespace: str) -> bool | None:
@@ -832,14 +861,13 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool:
     if auth is None:
         return True
     if scope_type == "speaker":
+        value = str(row["scope_value"])
         try:
-            namespaces: list[str] | None = sorted(
-                parse_speaker_scope(str(row["scope_value"])).namespaces
-            )
+            namespaces, refused = sorted(parse_speaker_scope(value).namespaces), False
         except ValueError:
-            namespaces = None
+            namespaces, refused = sorted(set(held_speaker_namespaces(value))), True
         try:
-            return await saga_visible(auth, row_org, namespaces)
+            return await saga_visible(auth, row_org, namespaces, refused=refused)
         except (ClassificationUnavailable, *BACKEND_NOT_NOW):  # a grant map, as below
             # Refused as the server's, never a 503 or 504 that would tell the id exists.
             note_answered_unverified()
@@ -919,6 +947,8 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
         reference=str(row.get("reference") or ""),
     )
     out.copies_reached = _detail_copies(out.erasure_id, detail, row.get("completed_at"))
+    if pg.enabled() and out.status == "completed":
+        out.keys_retired = await _keys_retired(str(row["org"]), out.erasure_id)
     if scope_type == "speaker":
         _set_speaker_counts(out, _detail_counts(detail))
         _set_speaker_receipt(out, speaker, detail, auth)
@@ -974,6 +1004,17 @@ def _set_hold_fields(
         else [WaitingOnHold(**w) for w in fields.waiting_on_holds]
     )
     out.holds_partial = fields.holds_partial
+
+
+async def _keys_retired(org: str, erasure_id: str) -> bool | None:
+    """The receipt's `keys_retired` from Postgres's ledger; None, noted, when it could not
+    be read: the status answers from ClickHouse's ledger without it."""
+    try:
+        return await erasure_pg_ledger.keys_retired(org, erasure_id)
+    except Exception as e:  # noqa: BLE001 — the status answers without the receipt
+        log.warning("erasure.status: keys_retired unread (%s)", type(e).__name__)
+        degradations.partial("erasure.status", "keys_retired_unread")
+        return None
 
 
 async def _sources_left(org: str) -> tuple[list[SourceWithoutReader] | None, bool]:
@@ -1128,15 +1169,14 @@ def _parse_counts(raw: str | None) -> dict[str, int] | None:
     return {str(k): int(v) for k, v in data.items()} if isinstance(data, dict) else None
 
 
-# The namespaces a speaker or a namespace-list scope names, as the ledger holds both.
-_SCOPE_NS = "JSONExtract(scope_value, 'namespaces', 'Array(String)')"
 # The most namespaces a caller's speaker-saga admin test reads, 16 grants at a time.
 _ADMIN_NAMESPACES_MAX = 2000  # not a setting: bounds the grant checks of one read
 
 
-async def _admin_namespaces(org: str) -> list[str]:
-    """The member namespaces the caller administers, the first _ADMIN_NAMESPACES_MAX."""
-    names = (await auth_context.rollup_member_namespaces(org))[:_ADMIN_NAMESPACES_MAX]
+async def _admin_namespaces(org: str, names: list[str]) -> list[str]:
+    """The first _ADMIN_NAMESPACES_MAX of the caller's member namespaces, `names`, that it
+    administers."""
+    names = names[:_ADMIN_NAMESPACES_MAX]
     out: list[str] = []
     for i in range(0, len(names), 16):
         part = names[i : i + 16]
@@ -1145,23 +1185,64 @@ async def _admin_namespaces(org: str) -> list[str]:
     return out
 
 
+# No speaker saga: a view a failed read cut shows none, as `visible_scopes` serves none.
+_NO_SPEAKER_SAGA = " AND scope_type != 'speaker'"
+
+
 async def _speaker_view(
-    auth: AuthInfo, org: str, hidden: list[str], params: dict[str, object]
+    auth: AuthInfo,
+    org: str,
+    hidden: list[str],
+    cut: bool,
+    params: dict[str, object],
+    *,
+    held: str,
+    shares: list[str] | None = None,
 ) -> str:
     """The set form of `speaker_authz.saga_visible`'s view test: no speaker saga naming a
-    namespace `hidden` from the caller, or a collection it may not read."""
-    named, bound = has_one_of(_SCOPE_NS, hidden, "sp_hidden")
+    namespace `hidden` from the caller, or a collection it may not read, and none whose
+    namespaces cannot be read unless the view hides nothing. No speaker saga
+    (`_NO_SPEAKER_SAGA`) while a read the view needs failed: `cut`, marking the answer the
+    server's, or the read of the collections the caller reads (`_collections_read`).
+    `shares` are those collections when the list already read them.
+
+    The terms read `held`, the namespaces each scope holds, a refused one's included, by
+    path or from a parse as the rest of the caller's filter reads a scope (`_list_scope`)."""
+    if cut:
+        note_answered_unverified()
+        return _NO_SPEAKER_SAGA
+    readable = None  # a platform admin reads every collection
+    if not authz.is_platform_admin(auth):
+        readable = await _collections_read(auth, org) if shares is None else shares
+        if readable is None:
+            return _NO_SPEAKER_SAGA
+    named, bound = has_one_of(held, hidden, "sp_hidden")
     where = f" AND NOT (scope_type = 'speaker' AND {named})"
     params.update(bound)
-    if not authz.is_platform_admin(auth):
+    if readable is not None:
         where += (
             f" AND NOT (scope_type = 'speaker' AND arrayExists(n -> startsWith(n, "
             f"{{sp_col_prefix:String}}) AND NOT has({{sp_col_readable:Array(String)}}, n), "
-            f"{_SCOPE_NS}))"
+            f"{held}))"
         )
         params["sp_col_prefix"] = COLLECTION_PREFIX
-        params["sp_col_readable"] = await sharing.readable(auth, org)
+        params["sp_col_readable"] = readable
+    if hidden or readable is not None:
+        # A refused scope whose namespaces cannot be read is checked against no view.
+        where += f" AND NOT (scope_type = 'speaker' AND empty({held}))"
     return where
+
+
+async def _collections_read(auth: AuthInfo, org: str) -> list[str] | None:
+    """The collections the caller may read, for `erasure.list`'s view; None, marking the
+    answer the server's, when a read they need failed without an outage, which leaves
+    only the caller's own collection (`sharing.readable`): what it leaves out may be a
+    collection the caller reads."""
+    readable, cut = await noting_failures(sharing.readable(auth, org))
+    if cut:
+        note_answered_unverified()
+        return None
+    return readable
 
 
 async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
@@ -1178,27 +1259,45 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
     (`session_owner`), in namespaces it may see. Only a platform admin sees a saga
     whose scope names mirrors and code stores only. A speaker saga is listed exactly when
     `speaker_authz.saga_visible` serves it: to an org-wide admin or an admin of one of its
-    namespaces, whose view reaches all of them."""
+    namespaces, whose view reaches all of them. One whose stored scope the parser refuses
+    for the parts the list reads (its shape, version, keys, namespaces or identifier kinds:
+    `SPEAKER_SCOPE_NAMESPACES`) is listed to an org-wide admin alone, whose view reaches
+    every namespace the scope holds (`SPEAKER_SCOPE_HELD_BY_PATH`); when those cannot be
+    read, only through a view that hides nothing. While a read the view needs failed, the
+    hidden namespaces' or the collections' (`_collections_read`), no speaker saga is listed
+    and the answer is the server's; a `*` claim that is no org admin's, whose namespace
+    sagas the collections filter, lists no saga of any type while they cannot be told, and
+    an org-wide reader none while its hidden namespaces cannot be told at all (`["*"]`), as
+    status serves it no speaker saga then. A flat member's namespaces and its speaker view
+    take one read of the collections it reads. A scoped or delegated token's namespaces are
+    its grants, to which the resolver adds no shared collection, so its list reads the
+    collections only for its speaker view."""
     auth = auth_context.current_auth()
     if auth is None:
         return erasure_ledger.NOT_ONLY_RESERVED, {}
     me = session_owner()
     admin_view = authz.org_wide_admin(auth, org)
     if admin_view or auth_context.flat_star_claim(auth):
-        hidden = await auth_context.org_wide_read_hidden(org)
+        # A namespace whose check failed is hidden (`cut`): its sagas are left out, and the
+        # speaker view marks the answer the server's. Where the shares cannot be read and
+        # nothing is listed, `_collections_read` marks it.
+        hidden, cut = await noting_failures(auth_context.org_wide_read_hidden(org))
         if hidden == ["*"]:
             return None
         params: dict[str, object] = {}
+        shares: list[str] | None = None
         where = "" if authz.is_platform_admin(auth) else erasure_ledger.NOT_ONLY_RESERVED
+        # Only a `*` claim with the admin role lists speaker sagas through an admin term.
+        admin_term = not admin_view and auth.has_role(Role.ADMIN)
         if not admin_view:
             # Namespace sagas and the caller's own session sagas, and with the admin role
-            # (which every namespace grants such a token) speaker sagas whose scope names
-            # namespaces: one that does not parse is an org-wide admin's to read. A
+            # (which every namespace grants such a token) speaker sagas whose stored scope
+            # names namespaces: one that names none is an org-wide admin's to read. A
             # collection's erasures show only to whom the collection shows, and to an org
             # admin, who may request them.
             speaker = (
-                f" OR (scope_type = 'speaker' AND notEmpty({_SCOPE_NS}))"
-                if auth.has_role(Role.ADMIN)
+                f" OR (scope_type = 'speaker' AND notEmpty({SPEAKER_SCOPE_NAMESPACES}))"
+                if admin_term
                 else ""
             )
             where += (
@@ -1208,60 +1307,95 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
                 " OR NOT startsWith(scope_value, {col_prefix:String})"
                 " OR scope_value IN {col_readable:Array(String)})"
             )
+            shares = await _collections_read(auth, org)
+            if shares is None:
+                return None
             params["me"] = me
             params["col_prefix"] = COLLECTION_PREFIX
-            params["col_readable"] = await sharing.readable(auth, org)
+            params["col_readable"] = shares
         if hidden:
             # The three terms read the one set of parameters.
             named, bound = one_of("scope_value", hidden, "hidden")
             in_session, _ = one_of("JSONExtractString(scope_value, 'namespace')", hidden, "hidden")
-            in_list, _ = has_one_of(_SCOPE_NS, hidden, "hidden")
+            in_list, _ = has_one_of(erasure_ledger.LIST_NAMESPACES, hidden, "hidden")
             where += (
                 f" AND NOT ((scope_type = 'namespace' AND {named})"
                 f" OR (scope_type = 'session' AND {in_session})"
                 f" OR (scope_type = 'namespace_list' AND {in_list}))"
             )
             params.update(bound)
-        where += await _speaker_view(auth, org, hidden, params)
+        # An admin term parses each scope, and the view reads the held namespaces from that
+        # parse. A filter with none, an org-wide admin's among them, makes no full parse:
+        # its view reads them by path, as its `person_email` term reads the emails.
+        held = SPEAKER_SCOPE_HELD if admin_term else SPEAKER_SCOPE_HELD_BY_PATH
+        where += await _speaker_view(auth, org, hidden, cut, params, held=held, shares=shares)
         return where, params
-    ns_list = await auth_context.rollup_member_namespaces(org)
+    # A flat token's namespaces hold the collections it reads: one read of them, for its
+    # namespaces and its speaker view alike. A failed one leaves only its own collection:
+    # what that leaves out may be one it reads, so the answer is the server's (marked by
+    # the speaker view, or below). A scoped or delegated token's namespaces are its grants,
+    # to which the resolver adds no shared collection: they take no read of the
+    # collections, and its speaker view reads them itself.
+    shares, shares_cut = (
+        (None, False)
+        if auth.creator or auth.has_ns_roles()
+        else await noting_failures(sharing.readable(auth, org))
+    )
+    ns_list = await auth_context.rollup_member_namespaces(org, shares=shares)
     if not ns_list:
+        if shares_cut:
+            note_answered_unverified()
         return None
-    hidden = await auth_context.restricted_namespaces_hidden_from(org)
+    hidden, cut = await noting_failures(auth_context.restricted_namespaces_hidden_from(org))
     params = {"nslist": ns_list, "me": me}
     speaker = ""
     if hidden != ["*"]:
-        params["admin_ns"] = admin_ns = await _admin_namespaces(org)
-        # A speaker saga is listed as `saga_visible` serves it: through the caller's view,
-        # which also leaves out the repositories the gate does not admit it to.
-        repositories = await auth_context.repositories_hidden(auth, org) if admin_ns else []
-        if repositories != ["*"]:
-            hidden = sorted({*hidden, *repositories})
-            speaker = (
-                f" OR (scope_type = 'speaker' AND hasAny({_SCOPE_NS}, {{admin_ns:Array(String)}}))"
+        params["admin_ns"] = admin_ns = await _admin_namespaces(org, ns_list)
+        if admin_ns:
+            # A speaker saga is listed as `saga_visible` serves it: to an admin of one of
+            # its namespaces, through the caller's view, which also leaves out the
+            # repositories the gate does not admit it to.
+            repositories, repositories_cut = await noting_failures(
+                auth_context.repositories_hidden(auth, org)
             )
+            if repositories != ["*"]:
+                hidden, cut = sorted({*hidden, *repositories}), cut or repositories_cut
+                speaker = (
+                    f" OR (scope_type = 'speaker'"
+                    f" AND hasAny({SPEAKER_SCOPE_NAMESPACES}, {{admin_ns:Array(String)}}))"
+                )
     where = (
         " AND ((scope_type = 'namespace' AND scope_value IN {nslist:Array(String)})"
         " OR (scope_type = 'session' AND requester = {me:String}"
         f" AND JSONExtractString(scope_value, 'namespace') IN {{nslist:Array(String)}}){speaker})"
     )
     if speaker:
-        where += await _speaker_view(auth, org, hidden, params)
+        where += await _speaker_view(
+            auth, org, hidden, cut or shares_cut, params, held=SPEAKER_SCOPE_HELD, shares=shares
+        )
+    elif shares_cut:
+        note_answered_unverified()
     return where, params
 
 
-def _person_where(org: str, email: str, org_admin: bool, params: dict[str, Any]) -> str:
+def _person_where(
+    org: str, email: str, org_admin: bool, params: dict[str, Any], scope_where: str
+) -> str:
     """The rows of one person's erasures: speaker sagas whose stored scope holds the
-    email's hash, and (for an org-wide admin) user sagas of that user id."""
+    email's hash, and (for an org-wide admin) user sagas of that user id. The emails are
+    read from the parse the filter's admin term makes (`SPEAKER_SCOPE_NAMESPACES` in
+    `scope_where`, `_list_scope`'s), and by path in a filter with none, as its view reads
+    the held namespaces."""
     try:
         params["person"] = person_hash(org, "email", email)
     except ValueError:
         params["person"] = ""
     params["person_email"] = email.strip().lower()
     params["org_admin"] = org_admin
+    parsed = SPEAKER_SCOPE_NAMESPACES in scope_where
+    emails = SPEAKER_SCOPE_EMAILS if parsed else SPEAKER_SCOPE_EMAILS_BY_PATH
     return (
-        " AND ((scope_type = 'speaker' AND has(JSONExtract(scope_value, 'identifiers', 'emails',"
-        " 'Array(String)'), {person:String}))"
+        f" AND ((scope_type = 'speaker' AND has({emails}, {{person:String}}))"
         " OR (scope_type = 'user_id' AND lowerUTF8(scope_value) = {person_email:String}"
         " AND {org_admin:Bool}))"
     )
@@ -1269,14 +1403,14 @@ def _person_where(org: str, email: str, org_admin: bool, params: dict[str, Any])
 
 async def _administers_any(auth: AuthInfo | None, org: str, params: Mapping[str, Any]) -> bool:
     """Whether the caller is admin anywhere in `org`; `params` are `_list_scope`'s, whose
-    admin namespaces are not read twice."""
+    member and admin namespaces are not read twice."""
     if auth is None or authz.org_wide_admin(auth, org):
         return True
     if auth_context.flat_star_claim(auth):
         return auth.has_role(Role.ADMIN)
     if "admin_ns" in params:
         return bool(params["admin_ns"])
-    return bool(await _admin_namespaces(org))
+    return bool(await _admin_namespaces(org, params["nslist"]))
 
 
 def _person_key(input: ErasureListInput) -> str:
@@ -1291,8 +1425,11 @@ def _person_key(input: ErasureListInput) -> str:
 
 def _shown_scope_of_row(auth: AuthInfo | None, r: Mapping[str, Any]) -> str:
     if str(r["scope_type"]) == "speaker":
+        namespaces = list(r.get("speaker_namespaces") or [])
+        if not namespaces:  # a scope the parser refuses, shown as erasure.status shows it
+            return summary_of_scope(None)
         return speaker_summary_of(
-            list(r.get("speaker_namespaces") or []),
+            namespaces,
             int(r.get("n_emails") or 0),
             int(r.get("n_slack") or 0),
             int(r.get("n_names") or 0),
@@ -1324,7 +1461,7 @@ async def _erasure_list(input: ErasureListInput) -> ErasureListOutput:
         if not await _administers_any(auth, input.org, params):
             return ErasureListOutput(rows=[])
         org_admin = auth is None or authz.org_wide_admin(auth, input.org)
-        where += _person_where(input.org, input.person_email, org_admin, params)
+        where += _person_where(input.org, input.person_email, org_admin, params, where)
     read = await erasure_ledger.list_requests(
         input.org,
         status=input.status or None,

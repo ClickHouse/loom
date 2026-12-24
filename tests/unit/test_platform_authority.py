@@ -39,8 +39,10 @@ from server.identity.app import conversation_logging, instance_transfers
 from server.identity.app import namespace as namespace_app
 from server.identity.app import namespace_classification as classification
 from server.identity.app import orgs as org_admin
+from server.insights.api.models_audit import AuditListInput
 from server.insights.api.models_usage import UsageMonthInput
 from server.insights.app import admin_routes, usage
+from server.insights.app import audit as audit_app
 from server.knowledge.app import catalog_admin, conversations, sources
 from server.memory.api.models_copy_rules import (
     MemoryCopyRuleDeleteInput,
@@ -421,7 +423,9 @@ async def test_the_screens_note_tells_no_index_it_cannot_read_from_a_missing_nam
     gate. Its note adds nothing that tells that index from a name that does not exist: it
     is the read's, from the token alone, and none above a read. While a self-service
     registry is unread every name is refused as given, so the three answers are one; once
-    it is read, or with self-service off, a missing name is UNKNOWN_NAMESPACE, and so is
+    it is read, or with self-service off, a missing name is UNKNOWN_NAMESPACE to a write
+    and a repository no index holds to a read (no configured name is near it and the
+    client here names no repository of its own, so it is offered no other one), and so is
     the restricted repository, which the listings keep from the caller (it has no
     directory row), while the closed one is refused on its name."""
     from server.identity.app import registration
@@ -454,8 +458,11 @@ async def test_the_screens_note_tells_no_index_it_cannot_read_from_a_missing_nam
                 assert missing == closed, (missing, closed)
                 continue
             unknown = missing["result"]["structuredContent"]
-            assert unknown["code"] == "UNKNOWN_NAMESPACE", unknown
-            assert authz.UNWIELDED_NOTE not in unknown["error"]
+            if op.read_only:
+                assert unknown["abstain_code"] == "repo_not_indexed", unknown
+            else:
+                assert unknown["code"] == "UNKNOWN_NAMESPACE", unknown
+            assert authz.UNWIELDED_NOTE not in json.dumps(unknown)
 
 
 async def test_a_poster_refusal_says_why_only_where_the_wielded_role_writes(
@@ -691,6 +698,11 @@ NOTED: dict[str, Callable[[AuthInfo], Any]] = {
     "usage month": lambda a: _auth_on(
         lambda: usage.handle_usage_month(UsageMonthInput(month="2026-03"))
     ),
+    "mirror purges in the audit log": lambda a: _auth_on(
+        lambda: audit_app._check_mirror_purges(
+            AuditListInput(org=HOME, namespace="team", mirror_purges=True)
+        )
+    ),
     "memory copy, the source": lambda a: _copy("team", "personal"),
     "copy rule save": lambda a: copy_rules.handle_copy_rule_set(
         MemoryCopyRuleSetInput(
@@ -840,6 +852,22 @@ async def test_a_refusal_above_a_read_says_why_only_where_the_caller_reads(
         assert authz.UNWIELDED_NOTE not in await _refusal(writer, refuse)
 
 
+async def _cut_by_the_audience(auth: AuthInfo) -> None:
+    """The gate's audience step on "team", which the caller reads and the request's
+    audience does not."""
+    from server.auth import reach as request_reach
+
+    async def reads_nothing(org: str, audience: request_reach.Audience) -> frozenset[str]:
+        return frozenset()
+
+    group = request_reach.Audience("group", name="g", sent="group:g")
+    with (
+        patch.object(request_reach, "_namespaces", reads_nothing),
+        request_reach.bound(request_reach.Reach(org=HOME, audience=group)),
+    ):
+        await authz._audience_step(auth, Role.VIEWER, HOME, "team")
+
+
 # Every refusal that can say why a held platform_admin does not count, each made where the
 # token is refused: those above a read on "shared", which a handler's check reads.
 NOTE_SITES: dict[str, Callable[[AuthInfo], Any]] = {
@@ -855,6 +883,7 @@ NOTE_SITES: dict[str, Callable[[AuthInfo], Any]] = {
     "trunk readers of a restricted branch": lambda a: repo_admin._require_inheritance_widening(
         HOME, "personal"
     ),
+    "gate, a namespace the audience does not read": _cut_by_the_audience,
     "restricted namespace update": lambda a: namespace_app.require_admin_of_existing(
         {"classification": "restricted"}, HOME, "personal", a.subject, visibility=None
     ),
@@ -909,16 +938,19 @@ NOTE_DECIDERS: dict[str, tuple[str, ...]] = {
     "server/auth/authz.py:_check_provisioning": ("gate, another org",),
     "server/auth/authz.py:_check_restricted.refused": ("restricted gate",),
     "server/auth/authz.py:_claims_refusal": ("gate, a namespace", "gate, a repository"),
+    "server/auth/authz.py:_missing_words": ("gate, a namespace the audience does not read",),
     "server/auth/authz.py:_refusal": ("gate, another org", "gate, a role no namespace binds"),
     "server/auth/authz.py:_refused": ("gate, a namespace", "gate, a repository"),
     "server/auth/authz.py:require_platform_admin": (
         "instance transfer",
         "org administration",
         "usage month",
+        "mirror purges in the audit log",
     ),
     "server/auth/authz.py:scope_refusal": ("coverage watch", "memory copy, the target"),
     "server/auth/authz.py:wielding_admits_read": ("memory verify", "owner report"),
     "server/auth/sharing.py:check": ("collection gate",),
+    "server/auth/sharing.py:missing": ("collection gate",),
     "server/auth/tenancy.py:refused_because": ("watch of another org",),
     "server/code/app/coverage_watch.py:_authorize": (
         "coverage watch",
@@ -947,6 +979,7 @@ NOTE_DECIDERS: dict[str, tuple[str, ...]] = {
     "server/identity/app/instance_transfers.py:_admin": ("instance transfer",),
     "server/identity/app/orgs.py:_admin": ("org administration",),
     "server/insights/app/usage.py:handle_usage_month": ("usage month",),
+    "server/insights/app/audit.py:_check_mirror_purges": ("mirror purges in the audit log",),
     "server/identity/app/namespace.py:admit_restrict": ("namespace restriction",),
     "server/identity/app/namespace.py:require_admin_of_existing": (
         "namespace update",
@@ -960,7 +993,7 @@ NOTE_DECIDERS: dict[str, tuple[str, ...]] = {
     ),
     "server/knowledge/app/catalog_admin.py:_require_card_admin": ("source card update",),
     "server/knowledge/app/sources.py:_require_registrant_or_operator": ("assigned source removal",),
-    "server/knowledge/app/sources.py:_require_source_admin": ("shared source sync",),
+    "server/knowledge/app/sources.py:require_source_admin": ("shared source sync",),
     "server/memory/app/blacklist.py:_require_scope_authority": ("global blacklist pattern",),
     "server/memory/app/copy_ops.py:handle_memory_copy_to": (
         "memory copy, the source",

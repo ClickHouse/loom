@@ -115,10 +115,6 @@ class _Postgres:
             await self.record_root(kid, root_record, force=True)
         self.rows[kid]["retired_at"] = at
 
-    async def root_record(self, kid: str) -> str:
-        self._call("root_record")
-        return str(self.rows.get(kid, {}).get("sealed_key", ""))
-
 
 class _Recorder:
     """A ClickHouse client that records each statement; a statement on anything but
@@ -169,7 +165,7 @@ def postgres(monkeypatch: pytest.MonkeyPatch) -> _Postgres:
     monkeypatch.setattr(settings, "jwt_secret", ROOT_SECRET)
     monkeypatch.setattr(leases, "take", _always_held)
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    for name in ("get", "listing", "store_now", "record_root", "insert", "retire", "root_record"):
+    for name in ("get", "listing", "store_now", "record_root", "insert", "retire"):
         monkeypatch.setattr(pg_keyring, name, getattr(fake, name))
     monkeypatch.setattr(pg_keyring, "rows", fake.rows_)
     keyring._reset_for_tests()
@@ -218,20 +214,20 @@ async def test_retiring_default_with_no_row_writes_the_roots_record_retired(
     assert await keyring.retire("default", ch=_Recorder())
     root = postgres.rows["default"]
     assert root["retired_at"] == postgres.clock
-    assert keyring.records_root(root["sealed_key"], ROOT_SECRET)
+    assert root["sealed_key"] == keyring._root_record(ROOT_SECRET)
 
 
 async def test_record_root_writes_the_record_in_place_and_keeps_a_retirement(
     postgres: _Postgres,
 ) -> None:
     await keyring.record_root(ch=_Recorder())
-    assert keyring.records_root(postgres.rows["default"]["sealed_key"], ROOT_SECRET)
+    assert postgres.rows["default"]["sealed_key"] == keyring._root_record(ROOT_SECRET)
     postgres.rows["default"]["retired_at"] = postgres.clock
     settings.jwt_secret = "n" * 40
     await keyring.record_root(ch=_Recorder())  # one is there: kept
-    assert keyring.records_root(postgres.rows["default"]["sealed_key"], ROOT_SECRET)
+    assert postgres.rows["default"]["sealed_key"] == keyring._root_record(ROOT_SECRET)
     await keyring.record_root(ch=_Recorder(), force=True)
-    assert keyring.records_root(postgres.rows["default"]["sealed_key"], "n" * 40)
+    assert postgres.rows["default"]["sealed_key"] == keyring._root_record("n" * 40)
     assert postgres.rows["default"]["retired_at"] == postgres.clock
 
 
@@ -336,7 +332,7 @@ def test_record_root_runs_once_the_copy_is_done(
         signing_keys, "run_connected", lambda run, **_: asyncio.run(run(_Recorder()))
     )
     assert main(["signing-key", "record-root"]) == 0
-    assert keyring.records_root(postgres.rows["default"]["sealed_key"], ROOT_SECRET)
+    assert postgres.rows["default"]["sealed_key"] == keyring._root_record(ROOT_SECRET)
 
 
 @pytest.mark.parametrize(
@@ -376,7 +372,7 @@ def test_reseal_refuses_while_the_copy_is_pending_naming_a_later_publish(
             raise mode_steps.StepOpen(step)
 
     monkeypatch.setattr(mode_steps, "require_passed", require_passed)
-    monkeypatch.setattr(settings, "jwt_secret_previous", "p" * 40)
+    monkeypatch.setattr(settings, "sealing_secret_previous", "p" * 40)
     monkeypatch.setattr(secrets_cli, "run_connected", lambda go, **_: asyncio.run(go(_Recorder())))
     assert (
         secrets_cli._cmd_reseal(
@@ -411,7 +407,7 @@ def test_a_postgres_not_yet_migrated_refuses_as_a_pending_copy(
         )
 
     monkeypatch.setattr(pg, "fetch", no_table)
-    monkeypatch.setattr(settings, "jwt_secret_previous", "p" * 40)
+    monkeypatch.setattr(settings, "sealing_secret_previous", "p" * 40)
     for module in (signing_keys, secrets_cli):
         monkeypatch.setattr(module, "run_connected", lambda go, **_: asyncio.run(go(_Recorder())))
     assert main(command) == 1
@@ -421,23 +417,9 @@ def test_a_postgres_not_yet_migrated_refuses_as_a_pending_copy(
     assert postgres.calls == []
 
 
-async def test_reseal_checks_the_postgres_root_record_and_filters_default(
-    postgres: _Postgres, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """STORED's signing_keys entry is skipped there; STORED_PG's leaves out `default`,
-    whose value is the root's record, never reported as opening with neither root."""
-    previous, current = "p" * 40, "c" * 40
-    monkeypatch.setattr(settings, "jwt_secret", previous)
-    postgres.add("default", sealed_key=_record(previous), activate_at=datetime(1970, 1, 1))
-    postgres.add("k1", secret="k" * 40)
-    monkeypatch.setattr(settings, "jwt_secret", current)
-    monkeypatch.setattr(settings, "jwt_secret_previous", previous)
-    ch = _Recorder(strict=False)
-    assert await secrets_cli._check_previous(ch)
-    assert not any("signing_keys" in s for s in ch.statements)
-    monkeypatch.setattr(settings, "jwt_secret_previous", "m" * 40)  # mistyped
-    with pytest.raises(secrets_cli.NotTheRoot):
-        await secrets_cli._check_previous(ch)
+def test_the_postgres_signing_keys_entry_leaves_out_the_root_record() -> None:
+    """STORED_PG's signing_keys entry leaves out `default`, whose value is the signing
+    root's record, never reported as opening under no root."""
     entry = next(e for e in secrets_cli.STORED_PG if e.table == "loom.signing_keys")
     assert (entry.key, entry.column, entry.path, entry.purpose, entry.where) == (
         ("kid",),
@@ -461,7 +443,7 @@ async def test_reseal_all_skips_the_clickhouse_signing_keys_under_postgres(
     # The repository registry's head and the audit keys were copied, as a boot leaves them.
     monkeypatch.setattr(mode_steps, "_passed", {pg_code_repos.STEP, audit_keys.STEP})
     ch = _Recorder(strict=False)
-    counts, _, lost, _ = await secrets_cli.reseal_all(ch, dry_run=True)
+    counts, _, lost = await secrets_cli.reseal_all(ch, dry_run=True)
     assert counts == {} and lost == {}
     assert not any("signing_keys" in s for s in ch.statements)
 

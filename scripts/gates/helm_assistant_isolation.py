@@ -19,7 +19,9 @@ ON = (
 
 def render(overlay: str, *sets: str) -> list[dict[str, Any]]:
     args = ["helm", "template", "loom", str(CHART), "-f", str(CHART / overlay)]
-    for value in ("secrets.jwtSecret=" + "j" * 40, *sets):
+    # The EKS overlay's Secret is the operator's, and holds the sealing root.
+    sealing = () if overlay == "values-eks.yaml" else ("secrets.sealingSecret=" + "s" * 40,)
+    for value in ("secrets.jwtSecret=" + "j" * 40, *sealing, *sets):
         args += ["--set", value]
     out = subprocess.run(args, check=True, capture_output=True, text=True).stdout
     return [d for d in yaml.safe_load_all(out) if d]

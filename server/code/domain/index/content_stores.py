@@ -16,7 +16,7 @@ from typing import Any, Final
 
 # A server below this migration does not read or write `loom.code_chunk_members`: a shared
 # branch is added once every live server runs it (`machines.require_fleet`).
-CONTENT_STORE_MIGRATION: Final = 345
+CONTENT_STORE_MIGRATION: Final = 377
 
 # The `loom.code_index_state` key of an index's copy into its store: the newest chunk row
 # version copied (`store_fill`), reset when the index's member rows are freed (`store_sweep`).

@@ -142,6 +142,11 @@ SERVED: dict[str, dict[str, Served]] = {
                     "to one user or session carries none.",
                 ),
                 (" The plugin's `LOOM_PROJECT_SCOPE=tag` mode relies on this.", ""),
+                (  # no hook opens the run
+                    "`run_id` is left out in Claude Code; in Codex it is that of the session's "
+                    "start line.",
+                    "`run_id` is that of a run your `run.begin` returned.",
+                ),
                 (
                     "The plugin's Stop hook (`loom-validate-gate`) runs that call\n"
                     "for you, scoped to the keys this session wrote, and blocks your first stop\n"
@@ -188,17 +193,14 @@ SERVED: dict[str, dict[str, Served]] = {
                     "",
                 ),
                 (
-                    " Follow this routing even\n"
-                    "without hooks. A hook may supply evidence or redirect a local lookup; "
-                    "reuse that\n"
-                    "evidence when it answers the question.\n\n"
-                    "If a hook or the current prompt",
+                    " Follow this routing even without hooks.\n\nIf a hook or the current prompt",
                     "\n\nIf the current prompt",
                 ),
                 (
                     "when the\n  session primer says your checkout is behind, report them",
                     "when your\n  checkout is at another commit, report them",
                 ),
+                (" A\n  `Loom:` line after an answer names files you changed.", ""),
                 (
                     "(Claude Code needs no `run_id`; under Codex pass the run id from the "
                     "session's context)",
