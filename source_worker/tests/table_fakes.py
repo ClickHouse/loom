@@ -204,7 +204,7 @@ class Table(httpx.AsyncBaseTransport):
             return "body"
         if "1 AS found" in statement:
             return "marks"
-        if "SELECT DISTINCT" in statement:
+        if " LIMIT 1 BY " in statement:
             return "held"
         assert "LIMIT {page_rows:UInt32}" in statement, statement
         return "walk" if "DESC LIMIT" in statement else "listing"
@@ -349,11 +349,11 @@ class Table(httpx.AsyncBaseTransport):
         return [] if row is None else [{"found": 1, **self._marks_of(statement, row)}]
 
     def _held(self, statement: str, values: dict[str, str]) -> list[dict[str, Any]]:
-        """The asked ids, `id_<n>`, that a row of the item holds, each once."""
+        """The newest row of the item of each asked id, `id_<n>`, with its marks."""
         asked = {name: value for name, value in values.items() if name.startswith("id_")}
         assert all(f"{{{name}:String}}" in statement for name in asked), statement
-        held = {row.id for row in self._inside(values)} & set(asked.values())
-        return [{"id": key} for key in sorted(held)]
+        rows = (self._one({**values, "id": key}) for key in sorted(set(asked.values())))
+        return [{"id": row.id, **self._marks_of(statement, row)} for row in rows if row]
 
     def source(self, held: Profile, **options: Any) -> TableSource:
         """The reader class of `held` over this table."""

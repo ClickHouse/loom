@@ -1082,19 +1082,19 @@ rows, and `snapshot` only for a table that holds every document.
 - **A snapshot table retires what it no longer holds.** With `deletion_mode: snapshot`,
   a row that is no longer in the table loses its copy when a walk that one turn read
   from the newest row to the oldest, and then the rows written while it ran, no longer
-  names it, and the table, asked by id, holds no row of it. A walk that took more than
-  one turn retires nothing by absence, and neither does one whose listing of the rows
-  written while it ran took the next turn, so a table too large for both in one turn
-  must mark its deleted rows and use `deletion_mode: column`. With `column`, no copy is
-  retired by absence, and the next turn clears a retirement the share guard held for
-  the source, as one held while its profile was `snapshot`.
+  names it, and the table, asked by id, holds no row of it that the source may read. A
+  walk that took more than one turn retires nothing by absence, and neither does one
+  whose listing of the rows written while it ran took the next turn, so a table too
+  large for both in one turn must mark its deleted rows and use `deletion_mode: column`.
+  With `column`, no copy is retired by absence, and the next turn clears a retirement
+  the share guard held for the source, as one held while its profile was `snapshot`.
 - **It asks the table about each copy a walk did not name.** Before it retires any,
-  the turn asks the table which of those ids a row of the item still holds, up to 500
-  short ids a statement and fewer long ones. A deletion that needs more statements than
-  the rest of the turn allows retires nothing: the turn ends with `sync.cut_reason`
-  `absence_check`, and the next full turn walks and asks again from the first id. Its
-  copies stay until the table marks those rows deleted or a turn gets more time
-  (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`).
+  the turn asks the table which of those ids a row of the item that the source may read
+  still holds, up to 500 short ids a statement and fewer long ones. A deletion that
+  needs more statements than the rest of the turn allows retires nothing: the turn ends
+  with `sync.cut_reason` `absence_check`, and the next full turn walks and asks again
+  from the first id. Its copies stay until the table marks those rows deleted or a turn
+  gets more time (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`).
 
 A tag of a row is left out of the upload when it is over 64 characters, starts with
 `source:`, `source-id:` or `source-kind:` in any case, or comes after the row's 32nd

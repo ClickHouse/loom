@@ -68,10 +68,6 @@ def _cursors(table: Table, kind: str) -> list[tuple[str, str]]:
     return [(values["at"], values["id"]) for values in table.of(kind)]
 
 
-def _stamp(at: int) -> str:
-    return f"{at // 1000}.{at % 1000:03d}"
-
-
 # The cursor of a walk's first statement: the last millisecond a `DateTime64(3)` holds.
 _TOP = ("10413791999.999", "")
 # A checkpoint with no walk open whose listing by change starts at the table's start.
@@ -324,10 +320,13 @@ async def test_values_are_parameters_never_spliced(password: Path) -> None:
     assert walk == statement.replace("<past>", "<").replace("<order>", descending).replace(
         "<since>", since
     )
+    # The newest row of each asked id, with its marks.
     assert still == (
-        "SELECT DISTINCT <t>.`item_id` AS id FROM <t> "
+        "SELECT <t>.`item_id` AS id, <t>.`deleted` != 0 AS deleted, "
+        "<t>.`is_private` != 0 AS private FROM <t> "
         "WHERE <t>.`item_id` IN ({id_0:String}, {id_1:String}) "
-        "AND <t>.`repository` = {item:String} FORMAT JSON"
+        "AND <t>.`repository` = {item:String} "
+        "ORDER BY <t>.`changed_at` DESC LIMIT 1 BY <t>.`item_id` FORMAT JSON"
     ).replace("<t>", table_name)
     # A cursor is two parameters: a time that reads the same in every time zone, and the
     # id as ClickHouse reads an escaped value.
@@ -824,7 +823,10 @@ async def test_checkpoint_fits_4096_with_longest_ids(password: Path, key: str) -
     assert cursor == table_reader._Cursor(up=(START_MS, ""), down=(START_MS + 1, other))
     rest = await _pages(table.reader(held), changed.checkpoint)
     assert _ids(rest) == [key, other, key]
-    assert _cursors(table, "walk")[-2:] == [(_stamp(START_MS + 1), other), (_stamp(START_MS), key)]
+    assert _cursors(table, "walk")[-2:] == [
+        (table_reader._stamp(START_MS + 1), other),
+        (table_reader._stamp(START_MS), key),
+    ]
     # Two ids a commit holds are both kept.
     both = table_reader._Cursor(up=(START_MS, key[:300]), down=(START_MS + 1, "b" * 300))
     assert table_reader._decode(table_reader._encode(both)) == both
@@ -1206,11 +1208,11 @@ async def test_an_outage_mid_listing_resumes_from_the_checkpoint(password: Path)
 
     del table.sent[:]
     second = await _turn(loom, table, held)
-    assert _cursors(table, "listing") == [(_stamp(newest - 60_000), "")]
+    assert _cursors(table, "listing") == [(table_reader._stamp(newest - 60_000), "")]
     assert _cursors(table, "walk") == [
-        (_stamp(walked), "row-6"),
-        (_stamp(START_MS + 400_000), "row-4"),
-        (_stamp(START_MS + 200_000), "row-2"),
+        (table_reader._stamp(walked), "row-6"),
+        (table_reader._stamp(START_MS + 400_000), "row-4"),
+        (table_reader._stamp(START_MS + 200_000), "row-2"),
     ]
     assert (second.error, second.counts["uploaded"], second.counts["listed"]) == ("", 5, 6)
     assert sorted(loom.copies) == ["row-0", *(f"row-{n}" for n in range(1, 10))]
@@ -1247,11 +1249,11 @@ async def test_walk_is_newest_first(password: Path) -> None:
     ]
     assert _cursors(table, "walk") == [
         _TOP,
-        (_stamp(START_MS + 400_000), "row-4"),
-        (_stamp(START_MS + 200_000), "row-2"),
+        (table_reader._stamp(START_MS + 400_000), "row-4"),
+        (table_reader._stamp(START_MS + 200_000), "row-2"),
     ]
     # Once the walk ended, the call lists by change from a minute before its first row.
-    assert _cursors(table, "listing") == [(_stamp(START_MS + 500_000 - 60_000), "")]
+    assert _cursors(table, "listing") == [(table_reader._stamp(START_MS + 500_000 - 60_000), "")]
     assert [(page.more, page.complete) for page in pages] == [
         (True, False),
         (True, False),
@@ -1287,7 +1289,7 @@ async def test_incremental_leg_catches_edit_during_walk(password: Path) -> None:
     ]
     assert (ended.items, ended.more) == ([], True)
     assert _ids(walked) == ["row-4", "row-3", "row-1"]
-    assert _cursors(table, "walk")[1] == (_stamp(START_MS + 500_000), "row-5")
+    assert _cursors(table, "walk")[1] == (table_reader._stamp(START_MS + 500_000), "row-5")
     # The next call lists by change from a minute before the edit.
     assert json.loads(pages[-1].checkpoint)["up"] == [edited, ""]
 
@@ -1361,24 +1363,44 @@ async def test_a_full_call_goes_on_with_the_listing_by_change_a_walk_left(passwo
     assert _cursors(table, "walk")[0] == _TOP and again[-1].more
 
 
-async def test_a_copy_an_edit_moved_past_the_walk_is_kept(password: Path) -> None:
+@pytest.mark.parametrize(
+    ("marks", "allow_private", "retired"),
+    [
+        ({}, False, []),
+        ({"private": 1}, True, []),
+        ({"deleted": 1}, False, ["row-1"]),
+        ({"private": 1}, False, ["row-1"]),
+        ({"private": None}, False, ["row-1"]),
+    ],
+)
+async def test_a_copy_an_edit_moved_past_the_walk_is_kept_unless_marked(
+    password: Path, marks: dict[str, Any], allow_private: bool, retired: list[str]
+) -> None:
     """Fails when a full turn retires the copy of a row that an edit moved, while the
-    walk ran, above the walk's cursor and to more than a minute before its first row:
-    neither leg names the row, and only the table, asked by id, shows that it holds it."""
+    walk ran, above the walk's cursor and to more than a minute before its first row, or
+    keeps it when the edit also marked the row deleted, or private under a profile that
+    does not allow private rows: neither leg names the row, and only the table, asked by
+    id, shows whether the source may still read it."""
     rows = _rows(4, apart_ms=100_000)
-    table, loom, held = Table(rows), _Held(), profile(password, page_rows=2)
+    held = profile(password, "deleted", "private", page_rows=2, allow_private=allow_private)
+    table, loom = Table(rows), _Held()
     first = await _turn(loom, table, held)
     assert (first.listing, len(loom.copies)) == ("complete", 4)
     assert table.of("held") == []
 
-    # Once the walk's first page named rows 4 and 3, row 1 is edited to a time between
-    # row 3's and a minute before row 4's.
+    def edit() -> None:
+        # A time between row 3's and a minute before row 4's, with `marks`.
+        for name, value in {"at": START_MS + 320_000, **marks}.items():
+            setattr(rows[0], name, value)
+
+    # Row 1 is edited once the walk's first page named rows 4 and 3.
     del table.sent[:]
-    table.before[("walk", 2)] = lambda: setattr(rows[0], "at", START_MS + 320_000)
+    table.before[("walk", 2)] = edit
     second = await _turn(loom, table, held)
     assert (second.listing, second.counts["listed"]) == ("complete", 3)
     assert table.of("held") == [{"id_0": "row-1"}]
-    assert (second.retired, loom.retired, sorted(loom.copies)) == (0, [], [r.id for r in rows])
+    assert (second.retired, loom.retired) == (len(retired), retired)
+    assert sorted(loom.copies) == [r.id for r in rows if r.id not in retired]
 
 
 async def test_a_row_before_1970_is_not_walked(password: Path) -> None:

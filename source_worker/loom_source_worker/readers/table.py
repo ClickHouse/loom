@@ -330,11 +330,12 @@ class _Statements:
         # scalar of that statement, and again after its last page.
         self.first_page = page(*walk, counted=True)
         self.end_count = f"SELECT count() AS total {scope} FORMAT JSON"
-        # The ids among those the absence check asks about that a row of the item holds,
-        # marked or not: the text before the ids' parameters and after them.
+        # The newest row of the item of each id the absence check asks about, with its
+        # marks: the text before the ids' parameters and after them.
+        held = ", ".join([f"{key} AS id", *marks])
         self._held = (
-            f"SELECT DISTINCT {key} AS id FROM {table} WHERE {key} IN (",
-            f"){inside} FORMAT JSON",
+            f"SELECT {held} FROM {table} WHERE {key} IN (",
+            f"){inside} ORDER BY {at} DESC LIMIT 1 BY {key} FORMAT JSON",
         )
         if config.fields is None:
             self.kept: tuple[str, ...] = ()
@@ -406,8 +407,8 @@ class _Statements:
             )
 
     def held(self, count: int) -> str:
-        """The statement that asks which of `count` ids, the parameters `{id_0:String}`
-        on, rows of the item hold."""
+        """The statement that answers, for each of `count` ids, the parameters
+        `{id_0:String}` on, the newest row of the item that holds it, with its marks."""
         start, end = self._held
         return start + ", ".join(f"{{id_{n}:String}}" for n in range(count)) + end
 
@@ -515,7 +516,7 @@ class _Session:
         }
         query = {
             **(limits if bounded else {}),
-            **{f"param_{name}": value.translate(_ESCAPES) for name, value in values.items()},
+            **dict(_parameter(name, value) for name, value in values.items()),
         }
         request = httpx.Request(
             "POST",
@@ -554,6 +555,12 @@ class _Session:
         finally:
             await response.aclose()
         return _rows(bytes(body))
+
+
+def _parameter(name: str, value: str) -> tuple[str, str]:
+    """A statement's parameter as the request's query carries it: its name, and its value
+    escaped as ClickHouse reads it."""
+    return f"param_{name}", value.translate(_ESCAPES)
 
 
 def _rows(body: bytes) -> list[dict[str, Any]]:
@@ -1097,7 +1104,7 @@ class TableReader:
         size = 0
         for one in document_ids:
             # The parameter as `_send` encodes it, under the longest name, with its "&".
-            chars = len(urlencode({f"param_id_{HELD_IDS}": one.translate(_ESCAPES)})) + 1
+            chars = len(urlencode([_parameter(f"id_{HELD_IDS}", one)])) + 1
             if batch and (len(batch) == HELD_IDS or size + chars > HELD_QUERY_CHARS):
                 yield batch
                 batch, size = [], 0
@@ -1107,9 +1114,11 @@ class TableReader:
             yield batch
 
     async def still_held(self, document_ids: list[str], *, deadline: float) -> set[str]:
-        """The ids of `document_ids` that a row of the item holds, marked or not, in one
-        statement of a batch `held_batches` cut: the absence check reports none of them
-        absent. A failure raises `ReaderError`."""
+        """The ids of `document_ids` whose newest row of the item this source may read,
+        in one statement of a batch `held_batches` cut: the absence check reports none
+        of them absent. A row marked deleted, or private while the profile does not allow
+        private rows, is gone (`_hidden`), so the copy of one an edit marked and moved
+        past the walk is retired too. A failure raises `ReaderError`."""
         values = {f"id_{n}": one for n, one in enumerate(document_ids)}
         found = await self._session.rows(
             self._statements.held(len(document_ids)),
@@ -1117,7 +1126,7 @@ class TableReader:
             most=len(document_ids),
             deadline=deadline,
         )
-        return {_text(row, "id") for row in found} & set(document_ids)
+        return {_text(row, "id") for row in found if not self._hidden(row)} & set(document_ids)
 
 
 class TableSource:

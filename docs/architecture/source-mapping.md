@@ -711,15 +711,16 @@ of order is still named. Any other call lists by change first and then goes on w
 open walk, so a backfill that takes many turns lists the newest rows first and keeps up
 with edits while it runs. A call that ended the walk it started lists by change to the
 end after it, leaving out the rows the walk named in those 60 seconds, and only that
-call's last page is `complete`. That call named each row once, and every row the table
-held while it ran but one that an edit moved, while the walk ran, above the walk's
-cursor and to more than 60 seconds before its first row. So the engine asks the table
-about each copy a complete call did not name (`still_held`), and reports absent only
-those whose id no row of the item holds. A walk that took more than one call is never
-complete, so its turns retire nothing by absence. One call lists 1,000 pages at most and
-leaves `more` true on its last page when rows are left. When that bound cuts the listing
-by change after a walk, the next call, full or not, goes on with that listing instead of
-walking again, and ends the full listing without `complete`.
+call's last page is `complete`. That call named each row once unless it moved during
+the call, and every row the table held while it ran but one that an edit moved, while
+the walk ran, above the walk's cursor and to more than 60 seconds before its first row.
+So the engine asks the table about each copy a complete call did not name
+(`still_held`), and reports absent only those whose id no row of the item that the
+source may read holds. A walk that took more than one call is never complete, so its
+turns retire nothing by absence. One call lists 1,000 pages at most and leaves `more`
+true on its last page when rows are left. When that bound cuts the listing by change
+after a walk, the next call, full or not, goes on with that listing instead of walking
+again, and ends the full listing without `complete`.
 
 The checkpoint is version 2: the listing by change's position and the walk's, each a
 time and an id held in base64, with no walk position when none is open, and whether the
@@ -787,17 +788,21 @@ cannot be applied to raises `profile_refused`, which costs the one document.
 when this reader's listing read a page before it. A row that is absent by its id
 answers `unknown`: only a complete listing shows absence. Every failure but a rate
 limit answers `unknown`; a rate limit raises `rate_limited`, which ends the turn as at
-any step. `still_held` answers which ids of a batch a row of the item holds, marked or
-not, in one statement, each id a parameter. `held_batches` cuts the batches: 500 ids at
-most, under the 1,000 URL fields a ClickHouse server reads by default, whose parameters
-take 32 KiB of the request's URL at most as they are sent, escaped and percent-encoded.
-Short ids go hundreds a statement and ids of the longest size and the most escapes go
-two, and with the longest item the URL stays within the 65,536 characters of query the
-HTTP client sends:
+any step. `still_held` reads the newest row of the item of each id of a batch, with its
+marks, in one statement, each id a parameter, and answers the ids whose row is not
+marked deleted, nor private under a profile without `allow_private`: the copy of a row
+an edit marked while it moved past the walk is reported absent. `held_batches` cuts the
+batches: 500 ids at most, under the 1,000 URL fields a ClickHouse server reads by
+default, whose parameters take 32 KiB of the request's URL at most as they are sent,
+escaped and percent-encoded. Short ids go hundreds a statement and ids of the longest
+size and the most escapes go two, and with the longest item the URL stays within the
+65,536 characters of query the HTTP client sends:
 
 ```sql
-SELECT DISTINCT <id> FROM <database>.<table> [FINAL]
+SELECT <id> AS id[, <deleted> != 0 AS deleted][, <private> != 0 AS private]
+FROM <database>.<table> [FINAL]
 WHERE <id> IN ({id_0:String}, ...) [AND <container> = {item:String}]
+ORDER BY <updated_at> DESC LIMIT 1 BY <id>
 ```
 
 A failure raises its code, which ends the turn before any copy is reported absent.
