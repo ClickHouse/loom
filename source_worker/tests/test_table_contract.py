@@ -17,7 +17,12 @@ import pytest
 from loom_source_worker.readers import table as table_reader
 from loom_source_worker.readers.html_text import Converted
 from loom_source_worker.readers.table import TableSource
-from loom_source_worker.readers.table_contract import ACCESS_COLUMNS, ContractRefused, access_of
+from loom_source_worker.readers.table_contract import (
+    ACCESS_COLUMNS,
+    ContractRefused,
+    access_of,
+    iso_time,
+)
 from loom_source_worker.service_backend import Profile, ServiceBackend, parse_profile
 from loom_source_worker.sync_binding import SyncBinding
 from loom_source_worker.sync_types import ReaderError, SyncAccess
@@ -271,13 +276,27 @@ async def test_a_list_read_again_changes_the_listed_revision(password: Path) -> 
 
 class _Mirrored(_Held):
     """`_Held` whose source is mirrored, trusted for an hour, on a server that stores
-    access lists and dates."""
+    access lists and dates and answers when each copy's list was read."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.checked: dict[str, str] = {}
 
     async def claim(self, readers: list[str], digests: list[str]) -> dict[str, Any]:
         answer = await super().claim(readers, digests)
         answer["source"].update(access="mirrored", permission_lag_bound_s=3600)
         answer["server_features"] = ["access_lists", "put_dates"]
         return answer
+
+    async def stored(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        answer = await super().stored(arguments)
+        for item in answer["items"]:
+            item["access_checked_at"] = self.checked.get(item["document_id"], "")
+        return answer
+
+    async def put(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        self.checked[arguments["document_id"]] = arguments["access"]["checked_at"]
+        return await super().put(arguments)
 
 
 async def test_a_mirrored_turn_sends_each_fresh_list_and_counts_the_rest(password: Path) -> None:
@@ -302,6 +321,28 @@ async def test_a_mirrored_turn_sends_each_fresh_list_and_counts_the_rest(passwor
     assert sent["emails"]["emails"] == ["pat@example.com"] and sent["emails"]["groups"] == []
     assert sent["groups"]["groups"] == ["writers"] and sent["groups"]["emails"] == []
     assert loom.sent("commit")[-1]["counts"]["acl_stale"] == 1
+
+
+async def test_a_copy_at_the_listed_revision_holds_the_newest_list(password: Path) -> None:
+    """Fails when a mirrored turn reads a row again for the list its copy already holds,
+    once that list is past half the bound, or does not send a row whose list alone was
+    read again."""
+    # Read 40 minutes ago: past half the hour the source trusts a list for.
+    now = int(time.time() * 1000)
+    rows = [_acl_row(f"row-{n}", now - 2_400_000, acl_emails=["pat@example.com"]) for n in (1, 2)]
+    rows[1].at = START_MS + 1
+    loom, table, held = _Mirrored(), Table(rows), _per_document(password)
+    assert (await _turn(loom, table, held)).counts["uploaded"] == 2
+    table.sent.clear()
+    counts = (await _turn(loom, table, held)).counts
+    assert (counts["unchanged"], counts["uploaded"]) == (2, 0)
+    assert not table.of("body") and len(loom.sent("put")) == 2
+    rows[0].acl_checked_at = now
+    table.sent.clear()
+    counts = (await _turn(loom, table, held)).counts
+    assert (counts["unchanged"], counts["uploaded"], len(table.of("body"))) == (1, 1, 1)
+    assert loom.sent("put")[-1]["document_id"] == "row-1"
+    assert loom.checked["row-1"] == iso_time(now)
 
 
 async def _listed(reader: Any, *, between: Any = None) -> list[Any]:
