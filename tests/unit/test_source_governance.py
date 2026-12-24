@@ -167,6 +167,29 @@ def test_only_documents_their_heads_still_say_are_due_are_removed(w: GovWorld) -
     assert [call["uris"] for call in w.removals] == [["zoom://d-due"]]
 
 
+IMPORTED = {"source_import_job": "ai_" + "a" * 24}  # a copy an archive import wrote
+
+
+def _chat_copies(w: GovWorld, days_old: float) -> tuple[KnowledgeSource, str, str]:
+    """A chat source's imported thread and live channel-day, both `days_old`."""
+    src = w.source("eng-slack", kind="slack")
+    imported = w.doc(src, "slack://T1/C1/1700000000.000100", days_old, item_type="slack_thread")
+    imported.metadata = dict(IMPORTED)
+    w.doc(src, "slack://T1/C1/day/2023-11-14", days_old, item_type="slack_channel_day")
+    return src, imported.uri, "slack://T1/C1/day/2023-11-14"
+
+
+def test_the_retention_sweep_removes_imported_documents(w: GovWorld) -> None:
+    """Fails when the sweep passes over a copy an archive import wrote
+    (docs/architecture/document-sources.md, "Archive import"): it is removed past
+    retention as a live copy is, with cause `retention`."""
+    src, imported, live = _chat_copies(w, 40)
+    w.retention(src, 30)
+    _pass(w)
+    assert sorted(w.removed()) == sorted([imported, live])
+    assert {c["cause"] for c in w.removals} == {"retention"}
+
+
 def test_a_drive_head_now_out_of_scope_is_not_removed(w: GovWorld) -> None:
     src = w.source("drive", kind="gdrive")
     w.retention(src, 30)  # discussions: transcripts only
@@ -627,6 +650,22 @@ def test_an_applied_rule_change_sweeps_the_rules_matches(w: GovWorld) -> None:
     assert {c["decided"] for c in w.removals} == {Decided("rule")}
     detail = w.detail(src)
     assert detail["swept_rules"] == [rule_id] and detail["rule_removed"] == {rule_id: 2}
+
+
+def test_a_later_rule_removes_imported_copies(w: GovWorld, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a rule's sweep passes over a copy an archive import wrote: it goes
+    with cause `rule`, as a live copy does."""
+
+    async def no_maps(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
+        return {}  # a chat copy is judged on its map: none here, the address decides
+
+    monkeypatch.setattr(source_rules.discussion_turns, "turn_maps_many", no_maps)
+    src, imported, live = _chat_copies(w, 3)
+    rule_id = w.rule(src, "document", {"address": imported})
+    _rule_change(w, src, "pc_1", rule_id)
+    _pass(w)
+    assert w.live(src) == [live]
+    assert {(c["cause"], c["rule_id"]) for c in w.removals} == {("rule", rule_id)}
 
 
 @pytest.mark.parametrize(

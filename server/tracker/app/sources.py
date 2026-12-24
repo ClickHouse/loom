@@ -2020,7 +2020,8 @@ async def _administers_restricted(auth: AuthInfo, org: str, namespace: str) -> b
     """`authz._check_restricted` at admin, mirrored rule for rule but the naming
     rule; the rules and why: docs/architecture/security.md, Restricted namespaces. A
     delegated token's own role there is `writer` at most (`authz.restricted_own_role`), so
-    only a primary token administers one."""
+    only a token with no creator administers one: a flat one, or one whose role map holds
+    the namespace."""
     from server.auth.delegation import write_ceiling
 
     if not settings.restricted_serve or auth.org != org:

@@ -7,10 +7,11 @@ approved versions alone, each text as the card serves it."""
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import copy
 import json
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 from unittest.mock import AsyncMock
@@ -158,6 +159,30 @@ def _http(name: str, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, str]:
     app = FastAPI()
     app.add_api_route(op.http_path, http_mod._make_endpoint(op), methods=["POST"])
     return TestClient(app), op.http_path
+
+
+def _mcp(name: str, monkeypatch: pytest.MonkeyPatch) -> Callable[[dict[str, Any]], Any]:
+    """A call of the op `name`'s MCP tool with the given arguments, with auth off, no
+    caller defaults and no ledger or audit row, answering the call's `result`."""
+    from server.observability import audit
+    from server.transport import mcp_call, mcp_outcome
+
+    async def no_defaults(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(mcp_call, "_caller_defaults", no_defaults)
+    for mod in (mcp_call, mcp_outcome):
+        monkeypatch.setattr(mod, "_emit_mcp_event", lambda *a, **k: None)
+    monkeypatch.setattr(audit, "emit_unawaited", AsyncMock(return_value=None))
+    monkeypatch.setattr(settings, "auth_required", False)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
+    tool = next(op for op in OPERATIONS if op.name == name).mcp_tool_name
+
+    def call(arguments: dict[str, Any]) -> Any:
+        params = {"name": tool, "arguments": arguments}
+        return asyncio.run(mcp_call._call_tool(1, params))["result"]
+
+    return call
 
 
 def _audited(op_name: str, asked: Any, out: Any) -> dict[str, Any]:
@@ -354,6 +379,39 @@ def test_a_nested_key_no_answer_can_show_is_not_named_over_http(
     assert [p["errors"] for p in detail["parts"]] == [[{"loc": "request.links", "msg": msg}]]
     for answer in (checked, refused):
         text = answer.content.decode("utf-8")  # strict: an unpaired surrogate fails it
+        assert "\\ud800" not in text and (not key or key not in text)
+    assert world.written == []
+
+
+@pytest.mark.parametrize(("key", "msg"), _UNSHOWN_LINKS_KEYS)
+def test_a_nested_key_no_answer_can_show_is_not_named_over_mcp(
+    world: _World, monkeypatch: pytest.MonkeyPatch, key: str, msg: str
+) -> None:
+    """Fails when a set over MCP, its arguments holding such a key in a fetch part's
+    `links`, answers the key in a part's error, the refusal's `field` or its `parts`, in
+    the text or the structured content, or answers text that is not UTF-8: a dry run and
+    a set place the error at `request.links`, as over HTTP."""
+    call = _mcp("knowledge.composite.set", monkeypatch)
+    raw = composite_decl()
+    raw["parts"][2]["request"]["links"][key] = 1
+
+    checked = call({**raw, "org": ORG, "dry_run": True})
+    assert checked["isError"] is False
+    parts = checked["structuredContent"]["parts"]
+    errors = [(p["id"], p["errors"]) for p in parts if p.get("errors")]
+    assert errors == [("fixes", [{"loc": "request.links", "msg": msg}])]
+    refused = call({**raw, "org": ORG, "dry_run": False})
+    assert refused["isError"] is True
+    detail = refused["structuredContent"]
+    assert (detail["reason"], detail["part"], detail["field"]) == (
+        "invalid_part",
+        "fixes",
+        "request.links",
+    )
+    assert [p["errors"] for p in detail["parts"]] == [[{"loc": "request.links", "msg": msg}]]
+    for answer in (checked, refused):
+        json.dumps(answer, ensure_ascii=False).encode("utf-8")  # strict: a lone surrogate fails
+        text = json.dumps(answer)
         assert "\\ud800" not in text and (not key or key not in text)
     assert world.written == []
 
