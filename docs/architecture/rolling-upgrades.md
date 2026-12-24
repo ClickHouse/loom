@@ -17326,13 +17326,13 @@ in ClickHouse as before.
      found document's head, or of every revision of one with no head, that a served
      decision edge cites, and records a decision whose quote is the person's turn there,
      whether or not the head still holds them: in `speaker.decisions`, in
-     `speaker.rewrite` before a page's writes, and in the release of a hold before its
-     purge. In each namespace a `speaker` erasure names, N's saga also reads, past the
+     `speaker.purge_versions` before each purge, whichever step or build recorded the
+     document, and in the release of a hold before its purge. In each namespace a `speaker` erasure names, N's saga also reads, past the
      documents the preview listed and never one the request left out, every document any
      stored version of which names the person by email, Slack id or upstream id (S6a),
      as it reads an included mirror. It records `erased` one whose head no longer holds
-     the person, names them by a name alone or has none, once it has judged that
-     document's decisions, purges the versions below its head, or every row under a
+     the person, names them by a name alone or has none, purges the versions below its
+     head, having judged their decisions, or every row under a
      deleted head that does not name them by a name alone, and counts it in
      `copies_purged`; N's census counts such a document the saga did not record and
      reopens `speaker.rewrite`. N-1 judges a decision against the head alone and reads a
@@ -17352,20 +17352,24 @@ in ClickHouse as before.
      N serves again. A scope N-1 stored parses on N: N resumes it reading the scope's
      namespaces by every version from the step it resumes at, and its census, which ends
      every run, counts a document a step N-1 completed left there and reopens
-     `speaker.rewrite`, which judges the decisions of each document it rewrites, removes
-     or records `erased`, at the head and below it, before it does: a decision N-1's
-     `speaker.decisions` judged at the head alone is judged below it too. When N-1 then
-     runs `speaker.purge_versions` of such a saga, it purges the documents N recorded
-     `erased` and counts them in `copies_purged`, as N does. The saga's items keep their
+     `speaker.rewrite`; N's `speaker.purge_versions` judges the decisions mined from the
+     versions it takes before each purge, so a decision N-1's `speaker.decisions` judged
+     at the head alone is judged below it too, whichever build recorded the document.
+     When N-1 then runs `speaker.purge_versions` of such a saga, it purges the documents
+     N recorded `erased` and counts them in `copies_purged`, as N does, but judges no
+     decision below a head. The saga's items keep their
      shape, each build purges the decision keys the other recorded, and the fence form of
      a speaker saga is unchanged, so N-1's fences hold N's sagas as before. After a
      rollback, N-1's release runner judges a held document N recorded `erased` by every
-     match and its decisions at the head alone: it rewrites a head that names the person
-     by a name alone, which N keeps. A saga a build before 376 completed may have left
-     such versions: once N serves alone,
+     match, a name alone included (`_release_plan`): it rewrites a live head that names
+     the person by a name alone, which N keeps, and removes for good such a deleted head,
+     which N recorded with `deleted: false` and keeps (`_release_deleted` hands it to
+     `remove_deleted` and `purge_deleted`); and it purges the versions below a released
+     head having judged its decisions at the head alone. A saga a build before 376
+     completed may have left such versions: once N serves alone,
      `loom erasure-re-verify --completed-since <time> --resume` counts them and runs the
-     steps that own them again, which judge their decisions; a decision whose version
-     that saga purged is found by no build. `tests/unit/test_speaker_prepare_refusals.py`,
+     steps that own them again, whose purge judges their decisions; a decision whose
+     version a build before 376 purged is found by no build. `tests/unit/test_speaker_prepare_refusals.py`,
      `tests/unit/test_speaker_scope.py`, `tests/unit/test_speaker_saga_steps.py`,
      `tests/unit/test_speaker_release_runner.py` and
      `tests/unit/test_speaker_decisions_revisions.py` check N's side; the mixed-version

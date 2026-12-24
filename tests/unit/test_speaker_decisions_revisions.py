@@ -11,13 +11,14 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any
 
 import pytest
 
 from server.memory.app import speaker_decisions
 from server.memory.domain.lineage import LineageEdge
-from server.memory.store import decision_sources
+from server.memory.store import MemoryRow, decision_sources
 from tests.unit import speaker_world as sw
 
 PLANNING = "zoom://acme/meetings/planning"
@@ -36,6 +37,43 @@ def test_a_quote_is_the_persons_turn_only_in_the_map_of_the_revision_its_edge_ci
     assert not speaker_decisions._quotes_turn([edge], {}, {(PLANNING, 3): frozenset({1})})
     assert not speaker_decisions._quotes_turn([edge], {}, {(PLANNING, 2): frozenset({2})})
     assert not speaker_decisions._quotes_turn([edge], {}, {(STANDUP, 2): frozenset({1})})
+
+
+# Fails when the judge of a decision needs a run of the person's words or a label at the
+# head: a document the person reaches only through a version below its head enters the
+# judge with no run and no label there, and the decision quoting their turn in the cited
+# map must still be found, the one quoting another's turn there not.
+def test_a_document_reached_only_below_its_head_is_judged_by_the_cited_turns() -> None:
+    row = MemoryRow(
+        memory_id="m-k1",
+        org=sw.ORG,
+        namespace=sw.NS,
+        agent="loom-decisions",
+        user_id="-",
+        session_id="-",
+        memory_key="k1",
+        memory_type="semantic",
+        value="ship on Friday",
+        confidence=0.8,
+        version=1,
+        pinned=False,
+        created_at=datetime(2026, 1, 5),
+        expires_at=None,
+        entities=[],
+    )
+    record: dict[str, object] = {"outcome": "ship on Friday"}
+    needles = sw.run_of(sw.stored(sw.request())).person.needles
+    rest = (
+        {PLANNING: set()},
+        {STANDUP: frozenset({"ana ruiz"})},
+        {(PLANNING, 2): frozenset({1})},
+        needles,
+        False,
+    )
+    hers, his = _edge(2, 1), _edge(2, 3)
+    [found] = speaker_decisions._judged(hers.key, row, record, [hers], None, *rest)
+    assert found.quoting and not found.naming and found.source_uri == PLANNING
+    assert speaker_decisions._judged(his.key, row, record, [his], None, *rest) == []
 
 
 async def test_served_edges_drop_an_edge_that_no_longer_serves_its_decision(

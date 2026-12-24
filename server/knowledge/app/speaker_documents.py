@@ -278,7 +278,7 @@ async def turn_maps(
 ) -> dict[tuple[str, int], TurnMap]:
     """The stored map of each (address, revision) of `pairs` that has one, turns included:
     a version below a head, whose map a speaker erasure judges the decisions mined from it
-    by. One statement a form field of pairs."""
+    by. One keyed read per form field's worth of pairs (`turn_maps_many`)."""
     return await discussion_reads.turn_maps(org, ns, pairs)
 
 

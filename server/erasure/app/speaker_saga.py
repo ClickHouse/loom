@@ -113,7 +113,7 @@ from server.knowledge.domain.discussion import (
 from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.sources import TURN_LEASE_TTL_S
 from server.memory.app import speaker_decisions
-from server.memory.domain.lineage import LineageEdge, MemoryKey, pr_citation
+from server.memory.domain.lineage import MemoryKey, pr_citation
 from server.observability import audit, degradations
 from server.operations.base import Role
 from server.settings import KEEP_OUT_MAX_SETTING, settings
@@ -353,9 +353,8 @@ class SpeakerRun:
                     shown[uri] = tuple(json.loads(value or "{}").get("matched") or ())
             chosen = dict(shown)
             for uri, labels in self.scope.selection.get(ns, {}).items():
-                chosen[uri] = (
-                    tuple(h for h in labels if h in set(shown[uri])) if uri in shown else labels
-                )
+                offered = frozenset(shown.get(uri, ()))
+                chosen[uri] = tuple(h for h in labels if h in offered) if uri in shown else labels
             self.chosen = (ns, chosen, shown)
         return self.chosen
 
@@ -1118,44 +1117,62 @@ async def _drop_answer_caches(org: str, namespaces: Collection[str]) -> None:
         await namespace_write_marks.bump(org, ns, "erasure")
 
 
-async def _found_for_page(
-    run: SpeakerRun,
+# Whether a turn of the stored map of a version below a head, at an address, is the
+# person's, given what it names them by (`speaker_match.turn_bases`).
+TurnFilter = Callable[[str, Turn, str], bool]
+
+
+async def _judged_decisions(
+    org: str,
     ns: str,
-    sel: Mapping[str, tuple[str, ...]],
-    loaded: Mapping[str, LoadedDoc],
-    headless: Collection[str] = (),
+    person: HashedPerson,
+    *,
+    include_naming: bool,
+    at_heads: Sequence[tuple[LoadedDoc, DocMatch]],
+    below: Mapping[str, int | None],
+    theirs: TurnFilter,
 ) -> list[speaker_decisions.FoundDecision]:
-    """The decisions of a page of documents that quote or name the person: judged by the
-    person's turns, labels and words at each loaded head, and by their turns in the map of
-    each version below it (or of every version of a document in `headless`, which has
-    none) that a decision cites (`_turns_below`), whether or not the head still holds
-    them. One edge read for the page."""
+    """The decisions mined from documents of `ns` that quote or name the person: judged by
+    the person's turns, labels and words at each loaded head of `at_heads` (with the match
+    there), and by their turns (`theirs`) in the map of each version below a head of
+    `below` (address -> its head's revision; None for an address every revision of which
+    goes or has no head) that a decision cites, whether or not the head still holds them.
+    The text below a head is not read: a quote names the turn it was said in. One edge
+    read, then PAGE maps at a time."""
     runs: dict[str, set[tuple[str, ...]]] = {}
     labels: dict[str, frozenset[str]] = {}
     turn_ids: dict[tuple[str, int], frozenset[int]] = {}
-    for d in loaded.values():
-        p = plan_document(run, ns, d, sel)
+    for d, m in at_heads:
         # A decision quotes a turn: a document where the person only attends has none,
         # and `speaker.rewrite` takes them off its participants.
-        if p is None or not p.m.turn_ids:
-            continue
-        _matched(runs, labels, turn_ids, d, p.m)
-    heads: dict[str, int | None] = {u: d.row.revision for u, d in loaded.items()}
-    heads.update(dict.fromkeys(headless))
-    edges = await speaker_decisions.served_edges(run.org, ns, list(heads))
-    for at, mine in (await _turns_below(run, ns, sel, heads, edges)).items():
-        turn_ids[at] = mine
-        runs.setdefault(at[0], set())
+        if m.turn_ids:
+            _matched(runs, labels, turn_ids, d, m)
+    uris = sorted({d.source_uri for d, _m in at_heads} | set(below))
+    edges = await speaker_decisions.served_edges(org, ns, uris)
+    pairs: list[tuple[str, int]] = []
+    for uri, revs in sorted(speaker_decisions.cited_revisions(edges).items()):
+        if uri in below:
+            head = below[uri]
+            pairs += [(uri, rev) for rev in sorted(revs) if head is None or rev < head]
+    for start in range(0, len(pairs), PAGE):
+        maps = await speaker_documents.turn_maps(org, ns, pairs[start : start + PAGE])
+        for (uri, rev), turn_map in maps.items():
+            mine = frozenset(
+                t.turn_id for t, basis in sm.turn_bases(person, turn_map) if theirs(uri, t, basis)
+            )
+            if mine:
+                turn_ids[(uri, rev)] = mine
+                runs.setdefault(uri, set())
     if not runs:
         return []
     return await speaker_decisions.find_decisions(
-        run.org,
+        org,
         ns,
         runs,
         person_labels=labels,
         person_turn_ids=turn_ids,
-        needles=run.person.needles,
-        include_naming=run.scope.include_naming_decisions,
+        needles=person.needles,
+        include_naming=include_naming,
         edges=edges,
     )
 
@@ -1174,43 +1191,75 @@ def _matched(
     turn_ids[(d.source_uri, d.row.revision)] = frozenset(m.turn_ids)
 
 
-async def _turns_below(
+async def _saga_decisions(
     run: SpeakerRun,
     ns: str,
     sel: Mapping[str, tuple[str, ...]],
-    heads: Mapping[str, int | None],
-    edges: Sequence[LineageEdge],
-) -> dict[tuple[str, int], frozenset[int]]:
-    """(address, revision) -> the person's turns in the stored map of each revision below
-    the head of `heads` (address -> its head's revision; None for an address with no head,
-    every revision of which is below) that one of `edges` (the served edges of `heads`)
-    cites. A revision below may label the person otherwise than the head the preview read,
-    and another person by a name the request gives, so a turn there is theirs under a label
-    the selection keeps, or tied to their email, upstream id or Slack id under any label
-    but one the preview showed there and the narrowing dropped: never by a name alone the
-    preview did not show, and in a document found past the preview never by a name alone
-    at all. The text is not read: a quote names the turn it was said in. Read before
-    `speaker.purge_versions` takes those versions, PAGE maps at a time."""
-    pairs: list[tuple[str, int]] = []
-    for uri, revs in sorted(speaker_decisions.cited_revisions(edges).items()):
-        head = heads[uri]
-        pairs += [(uri, rev) for rev in sorted(revs) if head is None or rev < head]
-    shown = await run.shown(ns)
-    out: dict[tuple[str, int], frozenset[int]] = {}
-    for start in range(0, len(pairs), PAGE):
-        maps = await speaker_documents.turn_maps(run.org, ns, pairs[start : start + PAGE])
-        for (uri, rev), turn_map in maps.items():
-            kept = frozenset(sel.get(uri, ()))
-            dropped = frozenset(shown.get(uri, ())) - kept
-            mine = frozenset(
-                t.turn_id
-                for t, basis in sm.turn_bases(run.person, turn_map)
-                if (key := run.person.selection_key(t.speaker)) in kept
-                or (basis in sm.STRONG_BASES and key not in dropped)
-            )
-            if mine:
-                out[(uri, rev)] = mine
-    return out
+    loaded: Mapping[str, LoadedDoc],
+    below: Mapping[str, int | None],
+) -> list[speaker_decisions.FoundDecision]:
+    """`_judged_decisions` for the saga: at each head of `loaded` by its plan, and below
+    the heads of `below` by `_below_the_head`."""
+    at_heads = [
+        (d, p.m) for d in loaded.values() if (p := plan_document(run, ns, d, sel)) is not None
+    ]
+    return await _judged_decisions(
+        run.org,
+        ns,
+        run.person,
+        include_naming=run.scope.include_naming_decisions,
+        at_heads=at_heads,
+        below=below,
+        theirs=_below_the_head(run.person, sel, await run.shown(ns)),
+    )
+
+
+def _below_the_head(
+    person: HashedPerson,
+    sel: Mapping[str, tuple[str, ...]],
+    shown: Mapping[str, tuple[str, ...]],
+) -> TurnFilter:
+    """The saga's judge of a turn in a version below a head. A revision below may label
+    the person otherwise than the head the preview read, and another person by a name the
+    request gives, so a turn there is theirs under a label the selection keeps, or tied to
+    their email, upstream id or Slack id under any label the preview did not show there
+    (one it showed and the selection does not keep, the narrowing dropped): never by a
+    name alone the preview did not show, and in a document found past the preview never by
+    a name alone at all."""
+
+    def theirs(uri: str, t: Turn, basis: str) -> bool:
+        key = person.selection_key(t.speaker)
+        if key in sel.get(uri, ()):
+            return True
+        return basis in sm.STRONG_BASES and key not in shown.get(uri, ())
+
+    return theirs
+
+
+async def _found_for_page(
+    run: SpeakerRun,
+    ns: str,
+    sel: Mapping[str, tuple[str, ...]],
+    loaded: Mapping[str, LoadedDoc],
+    headless: Collection[str] = (),
+) -> list[speaker_decisions.FoundDecision]:
+    """The decisions of a page of documents that quote or name the person, at each loaded
+    head and in each version below it, or every version of a document in `headless`,
+    which has none (`_saga_decisions`). One edge read for the page."""
+    below: dict[str, int | None] = {u: d.row.revision for u, d in loaded.items()}
+    below.update(dict.fromkeys(headless))
+    return await _saga_decisions(run, ns, sel, loaded, below)
+
+
+async def _purge_quoting_below(run: SpeakerRun, ns: str, below: Mapping[str, int | None]) -> None:
+    """Before `speaker.purge_versions` purges below the heads of `below` (None: every
+    row of the address), the decisions mined from those versions that quote the person
+    recorded and purged (`_purge_found`): the maps that tell them go with the versions,
+    and the step that recorded a document may be one that judged its decisions at the
+    head alone (a build N-1, or `speaker.rewrite` after `speaker.decisions` ran)."""
+    if below:
+        found = await _saga_decisions(run, ns, await run.selection(ns), {}, below)
+        await _purge_found(run, ns, found)
 
 
 def _wanted(f: speaker_decisions.FoundDecision, include_naming: bool) -> bool:
@@ -1373,9 +1422,7 @@ async def step_rewrite(run: SpeakerRun) -> int:
     retitled notes, each document recorded with a turn removed is recorded again with no
     turn removed (`_record_kept`) when its head is the revision just above the one
     recorded, has nothing left to change and holds a turn the record names as removed.
-    Page by page: each page's documents are recorded before its writes, and the decisions
-    that quote the person in a document it writes, removes or records `erased`, at its
-    head and below it, recorded and purged before that."""
+    Page by page: each page's documents are recorded before its writes."""
     written = names = 0
     for ns in run.namespaces:
         held = await legal_holds.held_set(run.org, ns)
@@ -1442,11 +1489,7 @@ async def _record_gone(
     which `speaker.purge_versions` purges every version of below its head, and with
     `deleted` the deleted head too (recorded with its doc_id). A document past the
     preview's, of which the preview showed no passage, is `erased`: a stored version that
-    names the person by email, upstream id or Slack id found it (`version_pages`). Before
-    a document is recorded `erased`, the decisions mined from its versions that quote the
-    person are judged, recorded and purged (`_purge_found`): a census reopens only this
-    step and the purge, so a step that found the document after `speaker.decisions` ran,
-    or a saga a build that read heads alone ran that step of, would leave them."""
+    names the person by email, upstream id or Slack id found it (`version_pages`)."""
     todo = sorted(heads)
     for kind in ("document", "deleted", "erased", "already_removed"):
         done = await run.values(kind, ns, todo)
@@ -1468,13 +1511,6 @@ async def _record_gone(
         if deleted and d is not None:
             value.update(deleted=True, doc_id=d.row.doc_id)
         rows.append(("erased", ns, uri, speaker_items.dumps(value)))
-    erased = {u: heads[u] for u in todo if u in holding}
-    if erased:
-        loaded = {u: d for u, d in erased.items() if d is not None}
-        found = await _found_for_page(
-            run, ns, sel, loaded, [u for u, d in erased.items() if d is None]
-        )
-        await _purge_found(run, ns, found)
     await run.record(rows)
 
 
@@ -1623,14 +1659,13 @@ async def _rewrite_retrying(
 async def _late_quoting(
     run: SpeakerRun, ns: str, sel: Mapping[str, tuple[str, ...]], docs: Mapping[str, LoadedDoc]
 ) -> None:
-    """The decisions of the documents a page is about to rewrite or remove that quote the
-    person, at each head and in the versions below it a decision cites (`_found_for_page`),
-    recorded and purged before the writes take source claims: one mined since
-    `speaker.decisions` ran, or one below a head when a build that read heads alone ran
-    that step, would stay otherwise, its version purged. A purged decision serves no edge,
-    so the read finds only those still stored."""
+    """The decisions mined from the current text of the documents a page is about to
+    rewrite since `speaker.decisions` ran: recorded and purged before the rewrites take
+    source claims. Those of the versions below go before their purge
+    (`_purge_quoting_below`). A purged decision serves no edge, so the read finds only
+    those still stored."""
     if docs:
-        await _purge_found(run, ns, await _found_for_page(run, ns, sel, docs))
+        await _purge_found(run, ns, await _saga_decisions(run, ns, sel, docs, {}))
 
 
 async def _purge_found(
@@ -1663,9 +1698,8 @@ async def _remove_deleted(
     held: HeldSet,
     not_live: set[str],
 ) -> int:
-    """Each deleted document of a page holding the person's turns: its decisions judged
-    (`_late_quoting`), then a privacy removal record, so no restore brings it back
-    (`speaker.purge_versions` purges it whole). Never
+    """Each deleted document of a page holding the person's turns: a privacy removal
+    record, so no restore brings it back (`speaker.purge_versions` purges it whole). Never
     rewritten: a new live revision would undelete it. A document whose deleted
     head holds none of the person's turns, or that has no head at all, is judged gone
     (`_record_gone`), the deleted head to go with it; a deleted head past the preview's
@@ -1695,7 +1729,6 @@ async def _remove_deleted(
         {u: loaded[u].source_name for u in waits},
     )
     free = sorted(set(plans) - set(waits))
-    await _late_quoting(run, ns, sel, {u: loaded[u] for u in free})
     await run.record(
         [
             (
@@ -1890,10 +1923,15 @@ _DOCUMENT_COUNTS = (
 
 async def step_purge_versions(run: SpeakerRun) -> int:
     """Every version below each rewritten head, every version of each deleted document
-    removed and of each listed document recorded `erased`, a page of recorded documents
-    (PURGE_BATCH) at a time, in the scope's namespaces and the mirrors included; a hold
-    placed since the rewrite wins. A mirror's documents are counted on its line, each
-    address once (`_purge_namespace`), the scope's in the receipt's counts."""
+    removed, and below the head of each document recorded `erased` (a listed one, one
+    found past the preview, a mirror's), or every row of one with no head or whose
+    deleted head goes, a page of recorded documents (PURGE_BATCH) at a time, in the
+    scope's namespaces and the mirrors included; a hold placed since the rewrite wins.
+    Before each purge, the decisions mined from the versions it takes that quote the
+    person are recorded and purged (`_purge_quoting_below`), whichever step and build
+    recorded the document. A mirror's documents are counted on its line, each address
+    once (`_purge_namespace`), the scope's in the receipt's counts, and `decisions_purged`
+    counts every decision the saga recorded."""
     purged = 0
     totals = dict.fromkeys(_DOCUMENT_COUNTS, 0)
     lines: dict[str, int] = {}
@@ -1909,10 +1947,14 @@ async def step_purge_versions(run: SpeakerRun) -> int:
     # start at this step in another process, and the ledger's detail does not grow with
     # the person's decisions.
     namespaces = set(run.scope.namespaces)
+    decisions = 0
     async for rows in run.recorded("decision", None):
         namespaces.update(ns for _kind, ns, _key, _value in rows)
+        decisions += len(rows)
     await _drop_answer_caches(run.org, namespaces)
     run.counts.update(totals)
+    if not run.replay:
+        run.counts["decisions_purged"] = decisions
     if lines:
         run.detail["mirror_lines"] = lines
     await run.save()
@@ -1939,12 +1981,10 @@ async def _purge_namespace(run: SpeakerRun, ns: str) -> tuple[dict[str, int], in
         heads = await speaker_documents.version_heads(run.org, ns, live)
         part = [u for u in live if u in heads]
         newly = await _held_since(run, ns, part, docs)
+        below = {u: heads[u] for u in part if u not in newly}
+        await _purge_quoting_below(run, ns, below)
         res = await speaker_documents.purge_older_versions(
-            run.org,
-            ns,
-            {u: heads[u] for u in part if u not in newly},
-            pass_id=run.erasure_id,
-            actor=run.actor,
+            run.org, ns, below, pass_id=run.erasure_id, actor=run.actor
         )
         if res.left:
             raise SpeakerPurgeIncomplete(f"{len(res.left)} documents wait for a purge to finish")
@@ -1961,6 +2001,7 @@ async def _purge_namespace(run: SpeakerRun, ns: str) -> tuple[dict[str, int], in
             counted_earlier = await _rewritten(run, ns, await run.values("document", ns, removed))
         doc_ids = {u: str(deleted[u].get("doc_id") or "") for u in removed}
         moved = await _moved(run, ns, doc_ids)
+        await _purge_quoting_below(run, ns, {**dict.fromkeys(doc_ids), **moved})
         results = [
             await speaker_documents.purge_deleted(
                 run.org,
@@ -2016,6 +2057,10 @@ async def _purge_erased(
     free = [u for u in free if u not in newly]
     targets = await _erased_targets(run, ns, erased, free)
     gone, below = targets.gone, dict(targets.below)
+    # A deleted document written over since keeps its new head, which this judges too.
+    await _purge_quoting_below(
+        run, ns, {**dict.fromkeys(gone), **below, **dict.fromkeys(targets.headless)}
+    )
     if gone:
         held = await legal_holds.held_set(run.org, ns)
         res = await speaker_documents.remove_deleted(
@@ -2551,65 +2596,31 @@ async def _found_for_entry(
 ) -> list[speaker_decisions.FoundDecision]:
     """The decisions mined from `d` that quote or name the person: judged by `m`, the
     person's turns at the head, and by their turns in the map of each version below it a
-    decision cites (`_entry_turns_below`). One edge read."""
-    runs: dict[str, set[tuple[str, ...]]] = {}
-    labels: dict[str, frozenset[str]] = {}
-    turn_ids: dict[tuple[str, int], frozenset[int]] = {}
-    if m.turn_ids:
-        _matched(runs, labels, turn_ids, d, m)
-    edges = await speaker_decisions.served_edges(org, namespace, [d.source_uri])
-    for at, mine in (await _entry_turns_below(org, namespace, se, d, edges, mirror)).items():
-        turn_ids[at] = mine
-        runs.setdefault(at[0], set())
-    if not runs:
-        return []
-    return await speaker_decisions.find_decisions(
+    decision cites (`_judged_decisions`, by `_entry_below_the_head`). One edge read."""
+    return await _judged_decisions(
         org,
         namespace,
-        runs,
-        person_labels=labels,
-        person_turn_ids=turn_ids,
-        needles=se.person.needles,
+        se.person,
         include_naming=bool(se.include_naming_decisions),
-        edges=edges,
+        at_heads=[(d, m)],
+        below={d.source_uri: d.row.revision},
+        theirs=_entry_below_the_head(se, mirror),
     )
 
 
-async def _entry_turns_below(
-    org: str,
-    namespace: str,
-    se: SuppressionEntry,
-    d: LoadedDoc,
-    edges: Sequence[LineageEdge],
-    mirror: bool,
-) -> dict[tuple[str, int], frozenset[int]]:
-    """(address, revision) -> the person's turns in the stored map of each revision below
-    the head `d` that one of `edges` cites, as `_turns_below` reads them by the entry: a
-    turn under a label the entry keeps in a document it narrows, else one tied to the
-    person's email, upstream id or Slack id. The entry does not record the labels the
-    preview showed, so a name alone below the head never counts; in an included mirror
-    the entry's choices, those of the namespace it mirrors, do not apply."""
-    revs = speaker_decisions.cited_revisions(edges).get(d.source_uri, set())
-    pairs = [(d.source_uri, rev) for rev in sorted(revs) if rev < d.row.revision]
-    if not pairs:
-        return {}
-    kept = None if mirror else se.selected_for(address_sha256(d.source_uri))
-    out: dict[tuple[str, int], frozenset[int]] = {}
-    for start in range(0, len(pairs), PAGE):
-        maps = await speaker_documents.turn_maps(org, namespace, pairs[start : start + PAGE])
-        for at, turn_map in maps.items():
-            mine = frozenset(
-                t.turn_id
-                for t, basis in sm.turn_bases(se.person, turn_map)
-                if (
-                    basis in sm.STRONG_BASES
-                    if kept is None
-                    else se.person.selection_key(t.speaker) in kept
-                )
-            )
-            if mine:
-                out[at] = mine
-    return out
+def _entry_below_the_head(se: SuppressionEntry, mirror: bool) -> TurnFilter:
+    """The release's judge of a turn in a version below a head, by the entry: a turn
+    under a label the entry keeps in a document it narrows, else one tied to the person's
+    email, upstream id or Slack id. The entry does not record the labels the preview
+    showed, so a name alone below the head never counts; in an included mirror the
+    entry's choices, those of the namespace it mirrors, do not apply."""
+
+    def theirs(uri: str, t: Turn, basis: str) -> bool:
+        if not mirror and (kept := se.selected_for(address_sha256(uri))) is not None:
+            return se.person.selection_key(t.speaker) in kept
+        return basis in sm.STRONG_BASES
+
+    return theirs
 
 
 # ============================================================
