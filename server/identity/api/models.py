@@ -504,7 +504,8 @@ class ProtectedCounts(BaseModel):
 
 class NamespaceGetOutput(AudienceEcho):
     # False when the namespace has no registry row; every other field is then None, or
-    # 0 and false for the recording change time and the ownership fields.
+    # 0 and false for the recording change time and the ownership fields, false for
+    # `memory_protection_ready` and '' for `document_rules_note`.
     found: bool
     namespace: str
     # `memory`, `code` (an indexed repository branch) or `bench` (a throwaway harness).
