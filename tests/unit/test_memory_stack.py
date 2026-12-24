@@ -7,6 +7,7 @@ import hashlib
 import json
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -112,6 +113,27 @@ async def test_marked_pin_is_labelled_and_verify_clears(monkeypatch: pytest.Monk
     entries = await _entries(monkeypatch, _Mirror([pin], [recent, plain]))
     assert [e["memory_key"] for e in entries] == ["auth", "login", "deploys"]
     assert all("event" not in e for e in entries)
+
+
+@pytest.mark.asyncio
+async def test_a_pinned_and_a_recent_entry_name_the_class_of_their_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pinned or recent entry names the class its row stores, and a knowledge one its
+    document's, so the fence reaches a copied entry's text. Fails when an entry names
+    none: a restored pin is then served unfenced."""
+    pin = _row("auth", "Auth is moving to tokens.", pinned=1, source_class="imported")
+    recent = _row("login", "Login takes a passkey.", source_class="asserted")
+    fill = await _fill(monkeypatch, _Mirror([pin], [recent]))
+    assert [(e.memory_key, e.source_class) for e in fill.entries] == [
+        ("auth", "imported"),
+        ("login", "asserted"),
+    ]
+    hit = SimpleNamespace(
+        content="Rotate keys yearly.", source_uri="kb://keys.md", source_class="external"
+    )
+    entries = stack._render(stack._StackFill(budget=1000), [hit]).entries
+    assert [(e.section, e.source_class) for e in entries] == [("knowledge", "external")]
 
 
 @pytest.mark.asyncio

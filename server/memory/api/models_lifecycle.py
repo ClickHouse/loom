@@ -128,6 +128,10 @@ class DefinitionEntry(BaseModel):
     lapse_reason: LapseReason | None = None
     # The names a governed definition loses to another that holds them.
     lost: list[LostName] = Field(default_factory=list)
+    # How the namespace-wide memory the definition was promoted from entered memory, as
+    # its head reads when the head holds the definition's text; else `imported`, so the
+    # names read as copied text. "" for a capped entry.
+    source_class: str = ""
 
 
 class MemoryDefinitionsListOutput(AudienceEcho):
@@ -470,6 +474,9 @@ class MemoryEvidenceItem(BaseModel):
     # True when `thread_id` names a conversation the caller can open; null when the turn's
     # capture named no session, the item is a memory, or its evidence row is not readable.
     recorded: bool | None = None
+    # A `derived` item's source memory's class, as its row stores it; "" for a turn, which
+    # is read as the memory's.
+    source_class: str = ""
 
 
 class MemoryEvidenceOutput(DecisionTrustOptional, AudienceEcho):
@@ -481,6 +488,8 @@ class MemoryEvidenceOutput(DecisionTrustOptional, AudienceEcho):
     memory_id: str = ""
     # The memory's value as text, clipped to 2000 characters.
     value: str = ""
+    # How the memory's content entered memory, as the row stores it; "" when not found.
+    source_class: str = ""
     # One item per live evidence link on this page, ordered by `observed_at`.
     items: list[MemoryEvidenceItem] = Field(default_factory=list)
     # True when the memory has more live links than `limit`.
@@ -531,7 +540,9 @@ class MemoryProvenanceOutput(AudienceEcho):
     actor: str = ""
     # The row's stamped provenance class (`asserted`, `extracted`, …); see `actor` above.
     source_class: str = ""
-    source_label: str = ""  # human-readable origin
+    # The origin in words: Loom's for a trace convention it knows, else the trace as
+    # its writer wrote it (`_source_label`).
+    source_label: Annotated[str, CONTENT] = ""
     # The conversation thread id, set only when `source_trace` is `conversation:<id>`.
     thread_id: str = ""
     # Whether the source conversation is live for the caller: one of its turns is still
@@ -627,6 +638,10 @@ class _StackEntry(DecisionTrustOptional, KindStateOptional):
     # The PR or issue whose merge or close makes a pinned or recent entry out of date; off
     # the wire when none does.
     event: EventFlag | None = None
+    # How the entry's text entered Loom: the memory's class for a pinned, recent or
+    # procedure entry, the document's for a knowledge one; "" for the profile, which is
+    # rendered from many memories.
+    source_class: str = ""
 
     @model_serializer(mode="wrap")
     def _omit_no_event(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:

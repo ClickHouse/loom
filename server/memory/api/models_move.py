@@ -131,6 +131,9 @@ class MemoryMoveOutput(AudienceEcho):
     value_preview: Annotated[str, CONTENT] = ""
     # Dry run only: the source's sensitivity tier ('' | low | medium | high).
     sensitivity: str = ""
+    # Dry run only: the class the destination write carries, the source's when a request
+    # may declare it (`imported`, `external`, `derived`); "" for any other.
+    source_class: str = ""
     # The `depends_on` and `derived_from` edges out of the old key, each copied to the new
     # key with its write time and declaring author, or found there already. An edge into the
     # new key itself is neither copied nor listed: a key never links to itself. Empty when

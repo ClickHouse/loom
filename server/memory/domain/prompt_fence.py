@@ -150,26 +150,31 @@ UNTRUSTED_TEXT_FIELDS: Final = (
     "files",
     "kept_tags",
     # a search hit's explanation, which names the source its writer gave; the source and
-    # the provenance pointer `memory.set` stores as sent, with no format; the reasons a
-    # version stores for its expiry, redaction, lock and rejection: a write that declares
-    # its class sends the expiry's, the expiry sweep's anonymize marker repeats it in the
-    # redaction's (`expiry.plan`), and a restore, an import, writes each as its payload
-    # holds it (`snapshot_rows.restore_rows`); and its type, which a request names freely
+    # the provenance pointer `memory.set` stores as sent, with no format; the reason its
+    # request gave for the expiry it set; and its type, which a request names freely
     # (`MemoryType`), so a copied row's type is its writer's text
     "explanation",
     "source_resource_id",
     "source_trace",
     "expire_reason",
+    "memory_type",
+    # the provenance's words for a trace, which are the trace as written for a convention
+    # Loom does not know (`evidence_reads._source_label`)
+    "source_label",
+    # the reasons a version stores for its redaction, lock and rejection: a restore, an
+    # import, writes each as its payload holds it (`snapshot_rows.restore_rows`), and the
+    # expiry sweep's anonymize marker repeats the expiry reason (`expiry.plan`)
     "redaction_reason",
     "lock_reason",
     "rejection_reason",
-    "memory_type",
     "metadata",
     "properties",
     "change_note",
     "repo_path",
     "local_path",
     "content_preview",
+    # the start of a memory's value a move's dry run and a proposal's replaced row show
+    "value_preview",
     "original_filename",
     "section_content",
     "context_before",
@@ -278,16 +283,7 @@ _DECISION_TEXT: Final = frozenset(
 # shows (`ChainRow.excerpt`, under `rows`); and of a copied memory, a model's correction of
 # its claim for the code a link names (`CodeLink.suggestion`, under `code` and a file
 # read's `code_moved`) and a decision's text before and after a review corrected it
-# (`ReviewEntry.before`, `.after`); the start of a copied memory's text a briefing's
-# anchor and an inspection's newest row show (`BriefEvidence.excerpt` under `evidence`,
-# `InspectRow.excerpt` under `newest`); the evidence of a link a copied memory's
-# provenance lists (`MemoryProvenanceLink.evidence`, under `links`), which a decision's
-# record writes from its scenario, as it writes the link's explanation from its outcome;
-# and a copied definition's names and scope as its value writes them, on a claim of a
-# dispute (`DefinitionClaim.term`, `.aliases`, `.applies_to`, under `claims`), another
-# claim a dispute's detail lists (`OtherClaim.term`, `.applies_to`, under `others`) and
-# the definition that detail is of (`DefinitionDisputeDetail.applies_to`, under
-# `definition_dispute`), whose folded `names` address the dispute as a key does.
+# (`ReviewEntry.before`, `.after`). The entries after `answer` say what each fences.
 # Not every `name`, `revision` or `excerpt`: a source's, a coverage note's or a code
 # place's name is Loom's, and so is a document's revision number and a code chunk's
 # excerpt.
@@ -311,12 +307,24 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "decisions_quoting": frozenset({"outcome"}),
     "decisions_naming": frozenset({"outcome"}),
     "answer": frozenset({"label", "note", "answered_by"}),
+    # the start of a copied memory's text a briefing's anchor shows (`BriefEvidence`)
     "evidence": frozenset({"excerpt"}),
+    # the start of a copied memory's value an inspection's newest row shows (`InspectRow`)
     "newest": frozenset({"excerpt"}),
+    # a link's evidence on a copied memory's provenance, where a decision's record writes
+    # its scenario (`MemoryProvenanceLink`), as it writes its outcome in the explanation
     "links": frozenset({"evidence"}),
+    # a copied definition's names and scope as its value writes them: a dispute's claim
+    # (`DefinitionClaim`), and another claim a dispute's detail lists (`OtherClaim`); the
+    # folded `names` that address the dispute are not fenced
     "claims": frozenset({"term", "aliases", "applies_to"}),
     "others": frozenset({"term", "applies_to"}),
+    # the scope of the definition a dispute's detail is of (`DefinitionDisputeDetail`)
     "definition_dispute": frozenset({"applies_to"}),
+    # a shared definition's names, and the names it loses, as its source writes them
+    # (`DefinitionEntry`, `LostName`), by the class of that source
+    "definitions": frozenset({"term", "aliases"}),
+    "lost": frozenset({"name"}),
 }
 # The fields of `UNTRUSTED_TEXT_FIELDS` left as they are on a record held under one key:
 # the title of an outline's entry, which is the section's heading, held as written in its

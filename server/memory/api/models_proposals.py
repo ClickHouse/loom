@@ -192,6 +192,8 @@ class ReplacedMemory(BaseModel):
     # with the user's, without decision:proposed. [] for a high row, which is never
     # revised.
     kept_tags: Annotated[list[str], CONTENT] = Field(default_factory=list)
+    # How its text entered memory, as the row stores it (`imported`, …).
+    source_class: str = ""
 
 
 class MemoryProposal(BaseModel):

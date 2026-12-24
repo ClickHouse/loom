@@ -112,6 +112,8 @@ class CurrentMemory(BaseModel):
     # Who wrote that version, and when (UTC).
     changed_by: str = ""
     changed_at: datetime | None = None
+    # How that version's text entered memory, as the row stores it (`imported`, …).
+    source_class: str = ""
 
 
 class ChangeSuggestion(BaseModel):

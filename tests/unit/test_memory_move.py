@@ -672,6 +672,16 @@ def test_dry_run_writes_nothing_and_previews_the_destination(
     assert out.value_preview == json.dumps(_OLD_VALUE)[:200]
 
 
+@pytest.mark.parametrize(("stored", "carried"), [("imported", "imported"), ("asserted", "")])
+def test_a_dry_run_names_the_class_the_destination_carries(
+    monkeypatch: pytest.MonkeyPatch, stored: str, carried: str
+) -> None:
+    """A dry run names the class the destination write carries: a copied source's, which
+    the move keeps, so the fence reaches its preview. Fails when the preview names none."""
+    _Harness(monkeypatch, source=_source(source_class=stored))
+    assert _move(_inp(dry_run=True)).source_class == carried
+
+
 def test_a_dry_run_never_previews_a_high_value(monkeypatch: pytest.MonkeyPatch) -> None:
     # A high value is readable by key only, through an audited read.
     _Harness(monkeypatch, source=_source(sensitivity="high"))

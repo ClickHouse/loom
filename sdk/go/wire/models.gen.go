@@ -7714,6 +7714,7 @@ type CurrentMemory struct {
 	VersionText string           `json:"version_text"`
 	ChangedBy   *string          `json:"changed_by,omitempty"`
 	ChangedAt   Optional[string] `json:"changed_at,omitempty"`
+	SourceClass *string          `json:"source_class,omitempty"`
 }
 
 // CurrentRuleView is a model used by Loom operations.
@@ -8249,6 +8250,7 @@ type DefinitionEntry struct {
 	Verdict     Optional[string] `json:"verdict,omitempty"`
 	LapseReason Optional[string] `json:"lapse_reason,omitempty"`
 	Lost        *[]LostName      `json:"lost,omitempty"`
+	SourceClass *string          `json:"source_class,omitempty"`
 }
 
 // DefinitionException is a model used by Loom operations.
@@ -17462,6 +17464,7 @@ type MemoryEvidenceItem struct {
 	ThreadID    *string          `json:"thread_id,omitempty"`
 	MsgID       *string          `json:"msg_id,omitempty"`
 	Recorded    Optional[bool]   `json:"recorded,omitempty"`
+	SourceClass *string          `json:"source_class,omitempty"`
 }
 
 // MemoryEvidenceOutput is the response from memory.evidence.
@@ -17478,6 +17481,7 @@ type MemoryEvidenceOutput struct {
 	MemoryKey    *string                  `json:"memory_key,omitempty"`
 	MemoryID     *string                  `json:"memory_id,omitempty"`
 	Value        *string                  `json:"value,omitempty"`
+	SourceClass  *string                  `json:"source_class,omitempty"`
 	Items        *[]MemoryEvidenceItem    `json:"items,omitempty"`
 	Truncated    *bool                    `json:"truncated,omitempty"`
 	Cited        *int64                   `json:"cited,omitempty"`
@@ -18594,6 +18598,7 @@ type MemoryMoveOutput struct {
 	MemoryType       *string            `json:"memory_type,omitempty"`
 	ValuePreview     *string            `json:"value_preview,omitempty"`
 	Sensitivity      *string            `json:"sensitivity,omitempty"`
+	SourceClass      *string            `json:"source_class,omitempty"`
 	EdgesCarried     *[]CarriedEdge     `json:"edges_carried,omitempty"`
 	EdgesRefreshed   *[]CarriedEdge     `json:"edges_refreshed,omitempty"`
 	OldEdgesKept     *bool              `json:"old_edges_kept,omitempty"`
@@ -24943,6 +24948,7 @@ type ReplacedMemory struct {
 	ValuePreview  *string   `json:"value_preview,omitempty"`
 	ByEdit        *bool     `json:"by_edit,omitempty"`
 	KeptTags      *[]string `json:"kept_tags,omitempty"`
+	SourceClass   *string   `json:"source_class,omitempty"`
 }
 
 // ReplacesOut is a model used by Loom operations.
@@ -27862,6 +27868,7 @@ type StackEntry struct {
 	Actor          *string                  `json:"actor,omitempty"`
 	Namespace      *string                  `json:"namespace,omitempty"`
 	Event          Optional[EventFlag]      `json:"event,omitempty"`
+	SourceClass    *string                  `json:"source_class,omitempty"`
 }
 
 // StackSignatureFacet is a model used by Loom operations.

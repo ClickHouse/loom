@@ -107,6 +107,7 @@ class _Row:
     memory_id = "mem-1"
     value = "User's dog Max is awesome at catching frisbees mid-air."
     sensitivity = ""
+    source_class = "extracted"
 
 
 @pytest.mark.asyncio
@@ -180,6 +181,7 @@ class _DerivedRow:
     memory_id = "mem-d"
     value = "User keeps two dogs, Max and Bowie."
     sensitivity = ""
+    source_class = "derived"
 
 
 @pytest.mark.asyncio
@@ -198,12 +200,14 @@ async def test_derived_links_resolve_to_the_source_memories(
                 "memory_key": "user_dog_max",
                 "value": "User has a dog named Max.",
                 "observed_at": datetime(2026, 9, 1),
+                "source_class": "imported",
             },
             {
                 "eid": "m2",
                 "memory_key": "user_dog_bowie",
                 "value": "User has a dog named Bowie.",
                 "observed_at": datetime(2026, 9, 2),
+                "source_class": "asserted",
             },
         ],
     )
@@ -221,6 +225,10 @@ async def test_derived_links_resolve_to_the_source_memories(
     # A memory is no turn: no conversation to open or to say is missing.
     assert [(it.thread_id, it.recorded) for it in out.items] == [("", None), ("", None)]
     assert out.items[0].role == "memory" and out.items[0].content.startswith("[user_dog_max] ")
+    # Each item names its source memory's class, and the answer the memory's, so the fence
+    # reads a copied source's text as copied whatever the derived row's class.
+    assert [it.source_class for it in out.items] == ["imported", "asserted"]
+    assert out.source_class == "derived"
     # the second read went to loom.memory for the source ids, not to the evidence table
     assert ch.calls[1]["ids"] == ["m1", "m2"]
 

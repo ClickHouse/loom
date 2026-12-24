@@ -534,8 +534,9 @@ def _replaced(head: Any, capture_roles: list[str], *, by_edit: bool) -> Replaced
     text nor its hash, so it is never revised in bulk. `kept_tags` are its own tags with
     the capture's roles, adopted as a keep adopts the capture's."""
     memory_id = str(head.memory_id)
+    source_class = str(head.source_class or "")
     if head.sensitivity == "high":
-        return ReplacedMemory(memory_id=memory_id, by_edit=by_edit)
+        return ReplacedMemory(memory_id=memory_id, by_edit=by_edit, source_class=source_class)
     text = head.value if isinstance(head.value, str) else json.dumps(head.value)
     return ReplacedMemory(
         memory_id=memory_id,
@@ -543,6 +544,7 @@ def _replaced(head: Any, capture_roles: list[str], *, by_edit: bool) -> Replaced
         value_preview=text[:_PREVIEW_CHARS],
         by_edit=by_edit,
         kept_tags=memory_stage.adopted_tags([*head.tags, *capture_roles], roles=("user",)),
+        source_class=source_class,
     )
 
 

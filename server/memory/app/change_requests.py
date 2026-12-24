@@ -504,6 +504,7 @@ def _current(head: MemoryRow) -> CurrentMemory:
         version_text=str(int(head.version)),
         changed_by=str(head.actor or ""),
         changed_at=head.updated_at,
+        source_class=str(head.source_class or ""),
     )
 
 

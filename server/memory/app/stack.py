@@ -345,6 +345,7 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
             use_guidance=use_guidance,
             event=flag,
             kind_state=kind_state(memory_type, r.get("tags") or ()),
+            source_class=str(r.get("source_class") or ""),
         )
         entry._scope_label = line_scope_label(r.get("tags") or ())
         entry._memory_id = str(r["memory_id"])
@@ -444,6 +445,7 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
             use_guidance=use_guidance,
             event=flag,
             kind_state=kind_state(memory_type, r.get("tags") or ()),
+            source_class=str(r.get("source_class") or ""),
         )
         entry._scope_label = line_scope_label(r.get("tags") or ())
         entry._memory_id = str(r["memory_id"])
@@ -511,6 +513,9 @@ async def _stack_procedures(input: MemoryStackInput, fill: _StackFill) -> None:
                     # a procedure can be matched in another of the caller's namespaces
                     namespace=m.namespace if m.namespace != input.namespace else "",
                     use_guidance=getattr(m, "use_guidance", None),
+                    source_class=str(
+                        getattr(getattr(m, "use_guidance", None), "source_class", "") or ""
+                    ),
                 )
             )
     except Exception as e:  # noqa: BLE001 — a failed procedure section must not fail the stack
@@ -558,15 +563,15 @@ def _render(
             break
         address = str(getattr(hit, "source_uri", "") or "")
         stored = getattr(hit, "stored_at", None) or (str(getattr(hit, "namespace", "")), address)
+        source_class = str(getattr(hit, "source_class", "") or "")
         entry = _StackEntry(
             section="knowledge",
             memory_key=address,
             memory_type="knowledge",
             value=value,
             tokens=cost,
-            use_guidance=document_guidance(
-                str(getattr(hit, "source_class", "") or ""), states.get(stored, "")
-            ),
+            use_guidance=document_guidance(source_class, states.get(stored, "")),
+            source_class=source_class,
         )
         # The stack's hits come from its own search, which notes nothing: the entry is
         # where a hit is known to be shown, so its receipt and its revision start here.
