@@ -140,7 +140,15 @@ async def test_pr_files_statement_shape(monkeypatch) -> None:
     seen: dict[str, Any] = {}
 
     async def _rows(
-        tag, sql, params, *, cache_key, budget_ms=None, ttl_s=None, query_settings=None
+        tag,
+        sql,
+        params,
+        *,
+        cache_key,
+        budget_ms=None,
+        ttl_s=None,
+        query_settings=None,
+        bound=None,
     ):
         seen["sql"], seen["params"] = sql, params
         return [{"pr_number": 900, "paths": ["a.cpp"]}]

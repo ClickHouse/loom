@@ -23,7 +23,7 @@ from server.auth.jwt import AuthInfo
 from server.core import leases, request_work, rmt_carry
 from server.core.errors import ErasureRunningError, OverloadedError, ValidationError
 from server.erasure.store import ledger
-from server.identity.domain.read_scope import NARROW_REFUSED_OPS
+from server.identity.domain.read_scope import honours_read_scope
 from server.knowledge.api.models_worker_setup import (
     WorkerPreviewInput,
     WorkerPreviewOutput,
@@ -1006,7 +1006,7 @@ def test_the_setup_ops_need_a_writer_with_a_whole_namespace_token() -> None:
     # Not idempotent: no cached answer replays evidence the proof gave earlier.
     assert not preview_op.idempotent and not preview_op.audit
     assert not register_op.idempotent and register_op.audit
-    assert {preview_op.name, register_op.name} <= NARROW_REFUSED_OPS
+    assert not honours_read_scope(preview_op.name) and not honours_read_scope(register_op.name)
     assert preview_op.maturity == register_op.maturity == "experimental"
 
 

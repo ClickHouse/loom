@@ -6,13 +6,15 @@ exact scope and body; a changed body under the same key is a conflict; an
 expired row is a miss. A keyed call fails closed: a stored answer that cannot be
 read, or an in-progress claim that cannot be taken, refuses it with a retryable 503
 before the handler runs. A failed write of the answer after the handler is a no-op:
-the write has applied.
+the write has applied. Under the Postgres authority a call that stored no answer gives
+its claim up when its tail settles.
 
 The table is faked as a dict with the row semantics `check` reads.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -300,6 +302,78 @@ async def test_a_postgres_that_cannot_answer_refuses_the_call_as_the_store_does(
         await idem.check_owned(owner, "memory.update", idem.hash_body(BODY))
     assert refused.value.status_code == 503 and refused.value.extra["retryable"] is True
     assert refused.value.extra["reason"] == "idempotency_unavailable"
+
+
+class _PgKeys:
+    """`loom.idempotency` under the Postgres authority, as `check_owned` and the release
+    of a claim read and write it: one row a key, with its state and its lease token."""
+
+    def __init__(self) -> None:
+        self.rows: dict[tuple[str, str], dict[str, Any]] = {}
+
+    async def fetchrow(self, sql: str, org: str, key: str) -> dict[str, Any] | None:
+        assert "FROM loom.idempotency" in sql and "FOR UPDATE" in sql
+        return self.rows.get((org, key))
+
+    async def fetchval(self, sql: str, org: str, key: str, *args: Any) -> int | None:
+        """The claim of a key that has no row: `running`, under token 1."""
+        assert sql.startswith("INSERT INTO loom.idempotency")
+        if (org, key) in self.rows:
+            return None
+        claimed = {"request_digest": args[2], "state": "running", "lease_token": 1}
+        self.rows[org, key] = {**claimed, "held": True, "expired": False}
+        return 1
+
+    async def execute(self, sql: str, org: str, key: str, token: int) -> str:
+        """The release: a row still `running` under `token` is deleted."""
+        assert sql.startswith("WITH gone AS (DELETE FROM loom.idempotency")
+        row = self.rows.get((org, key))
+        if row is not None and (row["state"], row["lease_token"]) == ("running", token):
+            del self.rows[org, key]
+        return "UPDATE 0"
+
+
+async def test_a_call_that_stored_no_answer_gives_up_its_claim_under_postgres(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority a keyed call claims its key's row. One that stores no
+    answer, as a call that kept a publication proof does, gives the claim up when its
+    tail settles: the same key sent while it runs is in progress, and sent after it is a
+    miss that claims the row again, so the handler runs."""
+    from contextlib import asynccontextmanager
+
+    from server.core import pg, request_tail
+    from tests.unit.cross_replica_fake import in_request
+
+    keys = _PgKeys()
+
+    @asynccontextmanager
+    async def _transaction() -> Any:
+        yield keys
+
+    async def _unfenced(conn: Any, org: str) -> bool:
+        return True
+
+    monkeypatch.setattr(pg, "transaction", _transaction)
+    monkeypatch.setattr(pg, "try_claim_lock", _unfenced)
+    monkeypatch.setattr(pg, "execute", keys.execute)
+    owner = idem.Scope(key=_key(), org="acme", subject="alice")
+    digest = idem.hash_body(BODY)
+    miss = idem.CacheResult(hit=None, conflict=False)
+
+    with in_request() as tail:
+        assert await idem.check_owned(owner, "memory.set", digest) == miss
+        assert [row["state"] for row in keys.rows.values()] == ["running"]
+        with in_request():
+            busy = await idem.check_owned(owner, "memory.set", digest)
+        assert busy.conflict and busy.in_progress
+        await request_tail.settle(tail)  # the answer starts, and nothing was stored
+    assert keys.rows == {}
+    with in_request() as tail:
+        assert await idem.check_owned(owner, "memory.set", digest) == miss
+        await request_tail.settle(tail)
+    assert keys.rows == {}
+    await asyncio.gather(*idem._releases, return_exceptions=True)  # the renewals, cancelled
 
 
 async def test_a_failed_write_never_raises_and_stores_nothing(

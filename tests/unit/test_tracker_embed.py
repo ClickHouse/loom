@@ -896,6 +896,9 @@ class _Src:
     def repos(self):
         return [REPO]
 
+    async def reads_loom(self) -> bool:
+        return False
+
     async def similar_item(self, org, ns, number):
         return self.item
 

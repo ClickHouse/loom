@@ -9084,6 +9084,9 @@ class TrackerSettings(BaseModel):
     # Process cache TTL for live rows, seconds (upstream refreshes every 5–10 min); an
     # empty result is kept at most 60 s.
     tracker_live_cache_ttl_s: float = 300.0
+    # Seconds a tracker read over Loom's store serves its rows from the process cache; a
+    # deleted or erased document leaves tracker answers within this bound. 0 = no cache.
+    tracker_loom_store_cache_ttl_s: Annotated[float, LIVE] = Field(default=30.0, ge=0.0, le=300.0)
     # Kill switch: off = every tracker read answers `tracker_unavailable`.
     tracker_live_serve: bool = True
     # Budget of the tracker scans that ask for it, the bisect candidate, link and duplicate

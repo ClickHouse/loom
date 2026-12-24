@@ -2229,6 +2229,7 @@ async def _mint(
     ttl = min(settings.auth_delegation_token_ttl_s, int(consent.expires_at.timestamp()) - since)
     jti = new_jti()
     claims = token_claims(person, bot, consent.consent_id, ns_roles, since=since, ttl=ttl)
+    flags = bot_flags.from_row(m)
     if member:
         claims["parents"].append(opt_out_id(consent.org, m["name"], member))
     token = mint_token(
@@ -2237,11 +2238,13 @@ async def _mint(
         list(ns_roles),
         [],
         jti=jti,
-        bot_flags=bot_flags.to_claim(bot_flags.from_row(m)),
+        bot_flags=bot_flags.to_claim(flags),
         cnf_jkt=jkt,
         consent_exp=int(consent.expires_at.timestamp()),
         aud_principal=bound,
         delegation_group=consent.group if member else "",
+        # A public client acts for the person it signed in; any other bot reads as them.
+        credential_kind="public_client" if flags.public_client else "registered_bot",
         **claims,
     )
     await audit.emit(

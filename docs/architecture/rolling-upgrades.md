@@ -18816,6 +18816,50 @@ in ClickHouse as before.
      both (`hold_waits.DERIVED_SCOPES`). `tests/unit/test_speaker_derived_step.py` checks
      the gate.
 
+788. **A tracker binding may read Loom's own store** (`400_tracker_loom_store.sql`:
+     `qa_sources.store`, `qa_sources.store_spec` and the materialized
+     `documents.host_document_id` and `documents.host_created_at`;
+     `store_loom.TRACKER_STORE_MIGRATION`; wire change). N-1 reads every row of
+     `loom.qa_sources` as an external source and leaves a row with no host out of its
+     registry snapshot, so on N-1 a binding on Loom's store serves nothing: its tracker
+     namespaces read as namespaces nobody configured, and every change of the source
+     answers it as unknown. So N's `tracker.source.add` with `store: loom` writes a row
+     only once `machines.require_fleet` says every live process runs migration 400 (503
+     `OVERLOADED`, reason `rollout_incomplete`, `retry_after_s` 30 until then), and no N-1
+     process is live when the first such row exists. N-1 refuses an add that sends no host
+     (`VALIDATION_FAILED`). Every other write of N refuses a binding on Loom's store or
+     keeps its store, and a row N-1 writes holds no `store`, which N reads as `external`.
+     A part written before the migration computes the materialized columns on read until
+     a merge writes them. Rollback: the columns stay, and N-1 ignores them. A binding on
+     Loom's store left in the registry serves nothing on N-1, which cannot remove it, so
+     remove each with `tracker.source.remove` on N before rolling back
+     ([upgrades](../operations/upgrades.md#tracker-bindings-on-looms-store)).
+     `tests/unit/test_tracker_source_add.py` checks N's gate; the mixed-version gate does
+     not check this rule.
+
+789. **A synthesis keeps no stored answer** (no migration; wire change: `replays` of
+     `knowledge.synthesize` in `GET /v1/operations` and `ops.capabilities`). N declares
+     `knowledge.synthesize` `replays=False`: it neither stores the answer of a keyed call
+     nor reads one, so a repeat of the key runs the handler, which answers from the
+     documents its caller may read at that time. N-1 stores the answer for 24 hours and
+     serves it to the same caller with `X-Idempotent-Replay: true`. A call is answered by
+     the build of the replica it reaches: while both serve, a repeat that reaches an N-1
+     replica is served the answer N-1 stored for the key, and one that reaches N runs. N
+     takes no in-progress claim for the op, so a duplicate that reaches N while the first
+     call runs is answered by the handler, where N-1 answers 503
+     `IDEMPOTENT_IN_PROGRESS`; a key reused with another body runs on N and is 409
+     `IDEMPOTENT_CONFLICT` on N-1. Those answers of N-1 are for a key whose first call
+     reached N-1: a first call on N leaves no claim and no answer, so a duplicate or a
+     repeat of it that reaches N-1 runs the handler there, and N-1 stores that call's
+     answer for 24 hours when it succeeds. The op is idempotent, so an SDK resends it
+     after a timeout: N runs the synthesis again, and where the first attempt reached
+     N-1, N-1 answers a resend that carries the call's key 503 `IDEMPOTENT_IN_PROGRESS`
+     or the stored answer. An answer N-1 stored expires unread once every replica runs
+     N, and a rollback needs no step.
+     `tests/unit/test_idempotency_no_replay_ops.py` and
+     `tests/unit/test_idempotency_transport.py` check N's side, and the mixed-version
+     gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

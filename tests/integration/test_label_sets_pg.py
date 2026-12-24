@@ -2,17 +2,22 @@
 (`server.memory.store.label_sets_pg`): `labels.record_write` stores the set under the
 target's shadow and each removal entry once, the loader reads the set back, an id past the
 signed range included, and an entry a count cleared is made live again by the next write
-that relies on it. The first boot's copy (`label_state_boot`) stores each set ClickHouse
-holds as it is, whatever its entry count, and a run again keeps each set already stored.
-Runs in a database of its own; needs LOOM_PG_DSN, and LOOM_CH_HOST for the namespace label
-state a write reads."""
+that relies on it. A user erasure (`server/erasure/store/steps_pg.py`) takes the label sets
+that hold a person entry of the user, plain (`user:<p>`) or in a bot's form
+(`user:<p>/<bot>`), in any case and under any of the user's spellings, with the run reads
+of such an entry; a rerun's count of what was written since finds the same sets, the
+census counts none of them left, and the sets of another person or of namespaces alone
+stay. The first boot's copy (`label_state_boot`) stores each set ClickHouse holds as it is,
+whatever its entry count, and a run again keeps each set already stored. Runs in a database
+of its own; needs LOOM_PG_DSN, and LOOM_CH_HOST for the namespace label state a write
+reads."""
 
 from __future__ import annotations
 
 import contextlib
 import json
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -20,15 +25,18 @@ import pytest
 from server.auth import namespace_labels
 from server.core import boot_copies, grant_cache, label_scope, mode_steps, pg, set_ids
 from server.erasure.domain.scopes import unfinished
-from server.memory.app import label_state_boot, labels
-from server.memory.domain.labels import LabelSet
-from server.memory.store import label_sets_pg
+from server.erasure.store import steps_pg
+from server.memory.app import label_state_boot, labels, run_reads
+from server.memory.domain.labels import Claims, LabelSet, principal_of
+from server.memory.store import label_sets_pg, run_reads_pg
 from server.settings import settings
 from tests.integration import _in_process
 from tests.integration._pg_database import own_database
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.asyncio
+
+BOT = principal_of(Claims("sa:x", token_id="jti-x", is_service_account=True))
 
 
 def _forget() -> None:
@@ -134,6 +142,61 @@ async def test_an_entry_a_count_cleared_is_live_again_after_the_next_write(
         assert await admin.fetchval(cleared, org) is False
         live = await namespace_labels.live_removals(org, "c")
         assert live == frozenset({("e1", 0, "everyone")})
+
+
+# The spellings the directory ties to P1, lower-cased (`saga_steps.folded_spellings`).
+SPELLINGS = ["p1", "p1@example.com"]
+
+
+async def _residue(org: str) -> tuple[int, int]:
+    """The label sets and run reads a census of P1's erasure counts."""
+    held = await steps_pg.pg_residue(org, "user_id", "P1", spellings=SPELLINGS)
+    return held["pg:loom.label_sets"], held[f"pg:{steps_pg._RUN_READS}"]
+
+
+async def test_a_user_erasure_takes_each_form_of_the_persons_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with _authority(monkeypatch) as admin:
+        org = unique_org("label-pg")
+        before = datetime.now(UTC) - timedelta(seconds=1)
+        for set_id, entries in (
+            (1, ["user:p1"]),
+            (2, ["r1#0", "user:P1/sa:x"]),
+            (3, ["user:p10/sa:x"]),
+            (4, ["r1#0"]),
+            # Declared under P1's address.
+            (5, ["user:p1@example.com/sa:x"]),
+            # Written by an older build from a run this build recorded, which appends `#0`.
+            (6, ["user:P1#0"]),
+            (7, ["r1#0", "user:p1/sa:x#0"]),
+        ):
+            await label_sets_pg.insert_set(org, "c~derived", set_id, entries, actor="sa:x")
+        ident = run_reads.Ident(actor="sa:x")
+        # A bot's read of a row labelled for P1 names P1 among its subjects.
+        await run_reads_pg.insert(
+            [
+                run_reads._row(org, "run:x0", "read", "user:p1/sa:x", 0, "user:p1", BOT, ident),
+                run_reads._row(org, "run:x1", "read", "r1", 0, "", BOT, ident),
+            ]
+        )
+        assert await _residue(org) == (5, 1)
+        # A rerun's count of what was written since finds what the step deletes.
+        step = {"pg_label_state.delete"}
+        written = await steps_pg.pg_written_after(
+            org, "user_id", "P1", before, step, spellings=SPELLINGS
+        )
+        assert written == 5
+        assert await steps_pg.delete_pg_label_sets_by_user(org, "P1", SPELLINGS) == 5
+        await steps_pg.delete_pg_run_reads_by_user(org, "P1", SPELLINGS)
+        assert await _residue(org) == (0, 0)
+        kept = (
+            "SELECT array_agg(label_set_id ORDER BY label_set_id) FROM loom.label_sets"
+            " WHERE org = $1"
+        )
+        assert await admin.fetchval(kept, org) == [3, 4]
+        runs = "SELECT array_agg(run_key) FROM loom.run_reads WHERE org = $1"
+        assert await admin.fetchval(runs, org) == ["run:x1"]
 
 
 AT = datetime(2026, 1, 2, 3, 4, 5)  # a ClickHouse DateTime reads back naive, in UTC

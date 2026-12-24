@@ -322,6 +322,7 @@ CACHE_NAMES = frozenset(
         "tracker.dupcheck_fits",
         "tracker.dupcheck_recent",
         "tracker.error_names",
+        "tracker.loom_store_projections",
         "tracker.registered",
         "tracker.source_rows",
         "tracker.upstream_logged",
