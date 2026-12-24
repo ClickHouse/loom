@@ -12715,6 +12715,7 @@ type KnowledgeListInput struct {
 	Since             Optional[string]   `json:"since,omitempty"`
 	Until             Optional[string]   `json:"until,omitempty"`
 	URIPrefix         *[]string          `json:"uri_prefix,omitempty"`
+	URIContains       *string            `json:"uri_contains,omitempty"`
 	IncludeSuperseded *bool              `json:"include_superseded,omitempty"`
 	PropertyEquals    *map[string]string `json:"property_equals,omitempty"`
 	ExcludeReplaced   *bool              `json:"exclude_replaced,omitempty"`

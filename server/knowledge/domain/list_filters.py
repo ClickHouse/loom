@@ -25,6 +25,7 @@ DELIMITER_EXCLUSIVE: tuple[str, ...] = (
     "protected",
     "cause",
     "rests_on",
+    "uri_contains",
 )
 
 # The fields whose value, when not the default, refuses `deleted_only`, in the order a
@@ -53,6 +54,7 @@ DELETED_ONLY_EXCLUSIVE: tuple[str, ...] = (
     "hidden_not_checked",
     "cause",
     "rests_on",
+    "uri_contains",
 )
 # The fields a `deleted_only` page applies: the scope, the page, the projection, the reply
 # budget, and `uri_prefix`, which finds one document's tombstone by its address (a prefix

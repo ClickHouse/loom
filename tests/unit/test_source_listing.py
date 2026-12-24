@@ -447,6 +447,16 @@ async def test_a_copy_lists_its_text_as_changed_at_its_source(world):
     assert list_living._owner(row, {}) == TextOwner(kind="source", source_name="Drive")
 
 
+async def test_a_path_fragment_matches_the_public_address_inside_an_exact_prefix(world):
+    _state, _plan, add = world
+    add("gdrive:Handbook/Bücher_5%", 100)
+    add("gdrive:Handbook/Guide", 90)
+    add("gdrive:Elsewhere/Bücher_5%", 80)
+    selected = await collect(world, uri_prefix=["gdrive:Handbook/"], uri_contains="BÜCHER_5%")
+    assert [row["source_uri"] for row in selected] == ["gdrive:Handbook/Bücher_5%"]
+    assert not await collect(world, uri_prefix=["gdrive:handbook/"], uri_contains="bücher")
+
+
 async def test_empty_uri_prefix_does_not_override_a_nonempty_filter(world):
     _state, _plan, add = world
     add("gdrive:wanted", 100)

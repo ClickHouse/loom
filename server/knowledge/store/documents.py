@@ -1685,10 +1685,14 @@ def source_homes_term(params: dict[str, Any], homes: Sequence[tuple[str, str]]) 
     return f"{any_tag} AND {any_home}"
 
 
-def prefixes_sql(params: dict[str, Any], prefixes: Sequence[str]) -> str:
-    """`prefix_term` as ' AND …'; '' when none."""
+def prefixes_sql(params: dict[str, Any], prefixes: Sequence[str], *, contains: str = "") -> str:
+    """Exact directory prefixes and a literal path fragment, before pagination."""
     term = prefix_term(params, prefixes)
-    return f" AND {term}" if term else ""
+    where = f" AND {term}" if term else ""
+    if contains:
+        params["uri_contains"] = contains
+        where += " AND position(lowerUTF8(source_uri), lowerUTF8({uri_contains:String})) > 0"
+    return where
 
 
 def path_after_sql(params: dict[str, Any], after: PathBound | None) -> str:
@@ -1817,6 +1821,7 @@ async def list_with_chunk_counts(
     tags_none: Sequence[str] = (),
     dated: DateRange | None = None,
     uri_prefixes: list[str] | None = None,
+    uri_contains: str = "",
     order: str = "ingested",
     cursor: Position | None = None,
     limit: int = 50,
@@ -1854,7 +1859,7 @@ async def list_with_chunk_counts(
         tags_none=tags_none,
         dated=dated,
     )
-    extra_where += prefixes_sql(params, uri_prefixes or ())
+    extra_where += prefixes_sql(params, uri_prefixes or (), contains=uri_contains)
     extra_where += hidden_sql(params, hidden)
     extra_where += _past_sql(params, sort_keys, cursor)
     extra_where += property_equals_sql(params, org, namespaces, property_equals)

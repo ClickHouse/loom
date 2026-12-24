@@ -96,6 +96,30 @@ async def test_list_excludes_deleted_by_default(control_plane_url: str) -> None:
 
 
 @pytest.mark.asyncio
+async def test_path_fragments_apply_before_paging_and_preserve_the_original_address(
+    control_plane_url: str,
+) -> None:
+    from loom import Agent
+
+    ns = f"paths-{uuid.uuid4().hex[:6]}"
+    wanted = ["Runbooks/Bücher/Alpha.md", "Runbooks/bücher/Beta.md"]
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
+        for i, uri in enumerate([*wanted, "Elsewhere/Bücher.md", "Runbooks/Draft_1%.md"]):
+            await a.knowledge.add(content=f"Check the service at {i}.", source_uri=uri)
+        for order in ("ingested", "recent"):
+            args = dict(uri_contains="BÜCHER", uri_prefix=["Runbooks/"], limit=1, order=order)
+            first = await a.knowledge.list(**args)
+            assert first["next_cursor"]
+            last = await a.knowledge.list(**args, cursor=first["next_cursor"])
+            assert not last.get("next_cursor")
+            assert sorted(r["source_uri"] for r in first["rows"] + last["rows"]) == wanted
+        assert not (await a.knowledge.list(uri_prefix=["runbooks/"], uri_contains="Bücher"))["rows"]
+        exact = await a.knowledge.list(uri_contains="_1%")
+        assert [r["source_uri"] for r in exact["rows"]] == ["Runbooks/Draft_1%.md"]
+        assert not (await a.knowledge.list(uri_contains="service"))["rows"]
+
+
+@pytest.mark.asyncio
 async def test_list_tag_filter(control_plane_url: str) -> None:
     from loom import Agent
 

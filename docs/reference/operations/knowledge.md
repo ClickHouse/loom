@@ -1218,6 +1218,7 @@ Paginated listing of the documents of one namespace or several, for curation too
 | `since` | `AwareDatetime \| None` | `None` | Documents dated at or after this time, ISO 8601 with an offset: a document's date is its `source_modified_at`, or its write time when it has none. |
 | `until` | `AwareDatetime \| None` | `None` | Documents dated at or before this time, by the date `since` compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). |
 | `uri_prefix` | `list[str]` | *(computed)* | Directory scope: documents whose source_uri starts with one of these prefixes; empty = no prefix filter. |
+| `uri_contains` | `str` | `''` | Match a literal part of the document address in any case. |
 | `include_superseded` | `bool` | `False` | Also list soft-deleted and superseded documents (their `superseded` is True). |
 | `property_equals` | `dict[str, str]` | *(computed)* | Only documents whose frontmatter property equals the value exactly, for every pair (up to 4); reads no document text. |
 | `exclude_replaced` | `bool` | `False` | Leave out the documents a live document replaces (they are live and listed otherwise, only demoted in search); `include_superseded` is the other way round: it brings back deleted documents. |
