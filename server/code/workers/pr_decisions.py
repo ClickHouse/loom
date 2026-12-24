@@ -175,9 +175,13 @@ async def _trunk(
         ch = get_client()
         now = naive_utc_now()
         with own_write_reads():  # the marks this worker wrote a moment ago
-            due = await pr_decision_reads.due(ch, org, ns, now_ns=time.time_ns(), limit=DUE_READ)
-            if not due or not await pr_history_source.settled(cfg, CodeRepo()):
+            # Asked before a row is read: the step may end between the two reads, and a row
+            # listed before it did would be another repository's.
+            if not await pr_history_source.settled(cfg, CodeRepo()):
                 return  # a history of another repository's: its step drops the queued rows
+            due = await pr_decision_reads.due(ch, org, ns, now_ns=time.time_ns(), limit=DUE_READ)
+            if not due:
+                return
             today = await pr_decision_reads.read_today(
                 ch, org, ns, since=now.replace(hour=0, minute=0, second=0, microsecond=0)
             )

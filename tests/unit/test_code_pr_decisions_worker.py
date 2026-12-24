@@ -249,6 +249,26 @@ async def test_rows_queued_from_another_repository_are_not_read(world: World) ->
     assert world.read == [4]
 
 
+async def test_a_step_that_ends_as_the_queue_is_read_lets_no_old_row_through(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the rows are listed before the history is known to be the remote's: the
+    step ends between the two reads, and a row it dropped is read as the remote's PR."""
+    world.entries = [replace(_entry(), git_remote="https://github.com/fork/shop.git")]
+    world.queue.add(4)
+    due = world.queue.due
+
+    async def the_step_ends(*a: Any, **kw: Any) -> list[ReadRow]:
+        rows = await due(*a, **kw)
+        world.queue.rows.clear()
+        world.history_of = "fork/shop"
+        return rows
+
+    monkeypatch.setattr(store, "due", the_step_ends)
+    await worker.run_pass()
+    assert world.read == [] and world.queue.marks == []
+
+
 async def test_too_short_calls_no_model(world: World) -> None:
     """Fails when a description that held only a Loom block or nothing past its title is
     read by the model."""
