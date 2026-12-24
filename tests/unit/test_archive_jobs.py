@@ -317,11 +317,13 @@ def test_which_states_hold_their_upload_parts(state: str, held: bool) -> None:
 
 
 def test_an_undo_s_figures_read_back_from_the_job_s_counts() -> None:
-    figures = aj.UndoCounts(documents=5, removed=3, held=1, rewritten=1)
+    figures = aj.UndoCounts(documents=5, removed=3, held=1, rewritten=1, outcome="undone")
     assert aj.UndoCounts.of({"documents": 9, "undo": figures.to_json()}) == figures
     assert aj.UndoCounts.of({"documents": 9}) is None
-    # A value that is no whole number reads as none.
-    bad = {"undo": {"documents": "5", "removed": True, "held": 1.5, "rewritten": None}}
+    # A figure that is no whole number, or an outcome that is no text, reads as none.
+    bad = {
+        "undo": {"documents": "5", "removed": True, "held": 1.5, "rewritten": None, "outcome": 1}
+    }
     assert aj.UndoCounts.of(bad) == aj.UndoCounts()
 
 

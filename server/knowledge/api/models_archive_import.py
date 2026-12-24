@@ -166,12 +166,18 @@ class ArchiveUndoOut(BaseModel):
     documents: int = Field(
         default=0,
         description="Documents the newest undo dry run counted: those the job wrote whose "
-        "live version still carries the job. The count an undo was confirmed with.",
+        "live version still carries the job. A dry run after an undo counts again, so this "
+        "can differ from confirmed.",
+    )
+    confirmed: int = Field(
+        default=0,
+        description="Documents the last undo was confirmed with, which its removed, held and "
+        "rewritten split once it ends; 0 before any undo.",
     )
     removed: int = Field(
         default=0,
-        description="Documents the last undo removed; importing the archive again writes "
-        "them back.",
+        description="Documents of the job removed while the last undo ran, by the undo or by "
+        "any other removal; importing the archive again writes them back.",
     )
     held: int = Field(
         default=0,
@@ -180,8 +186,14 @@ class ArchiveUndoOut(BaseModel):
     )
     rewritten: int = Field(
         default=0,
-        description="Counted documents that live sync or another path rewrote or removed "
-        "before the last undo reached them.",
+        description="Confirmed documents that live sync or another path rewrote since the "
+        "count, or that were removed before the last undo started.",
+    )
+    outcome: str = Field(
+        default="",
+        description="How the last undo ended: undone; failed after five failing turns in a "
+        "row, or stalled after seven days without progress, both giving the job back the "
+        "state it ended in before; '' while it runs or before any undo.",
     )
     preview_sha256: str = Field(
         default="",
@@ -255,8 +267,8 @@ class KnowledgeSourceArchiveImport(BaseModel):
     )
     undo: ArchiveUndoOut | None = Field(
         None,
-        description="The newest undo dry run's count and hash, and the last undo's figures; "
-        "null before the job's first undo dry run.",
+        description="The newest undo dry run's count and hash, and the last undo's count, "
+        "figures and outcome; null before the job's first undo dry run.",
     )
 
 

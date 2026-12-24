@@ -634,16 +634,16 @@ async def test_a_build_without_the_undo_serves_it_as_another_mode_and_writes_not
 
 async def test_the_view_shows_the_last_undo_s_figures_and_who_decided_it(w: World) -> None:
     job = _done(w)
-    _write(w, job, *_addresses(1))
+    (uri,) = _write(w, job, *_addresses(1))
     sha = await _previewed_undo(w, job)
     await _undo(w, job, sha)
-    counts = '{"documents": 1, "undo": {"documents": 1, "removed": 1, "held": 0, "rewritten": 0}}'
+    undone = {"documents": 1, "removed": 1, "held": 0, "rewritten": 0, "outcome": "undone"}
     w.jobs.seed(
         _job(
             "undone",
             job_id=job.job_id,
             team_id=TEAM,
-            counts=counts,
+            counts=json.dumps({"documents": 1, "undo": undone}),
             checkpoint=f'{{"undo_of": "{NOW.isoformat()}"}}',
         )
     )
@@ -654,13 +654,26 @@ async def test_the_view_shows_the_last_undo_s_figures_and_who_decided_it(w: Worl
     assert shown.undo is not None
     assert shown.undo.model_dump() == {
         "documents": 1,
+        "confirmed": 1,
         "removed": 1,
         "held": 0,
         "rewritten": 0,
+        "outcome": "undone",
         "preview_sha256": "",
         "expires_at": "",
     }
     assert archive_import.view(w.jobs.of(_done(w).job_id), NOW).undo is None
+
+    # A dry run after the undo counts again; the undo's own count stays with its figures.
+    w.jobs.copies[uri].removed_at = NOW
+    again = (await _call(undo_job=job.job_id, dry_run=True)).job.undo
+    assert again is not None
+    assert again.model_dump(include={"documents", "confirmed", "removed", "outcome"}) == {
+        "documents": 0,
+        "confirmed": 1,
+        "removed": 1,
+        "outcome": "undone",
+    }
 
 
 def _moved(row: DecisionRow, by: timedelta) -> DecisionRow:

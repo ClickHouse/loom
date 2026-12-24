@@ -4395,12 +4395,20 @@ holds who decided it and its figures. Each removal spends one of the leg's
 `ARCHIVE_DOCUMENTS_PER_TURN`, never the pass's document bound, and the leg saves its
 figures and position after every 100 addresses, so a killed process repeats one batch at
 most. Past the last copy the undo waits until no document under the prefix owes its
-publication, then ends `undone` with its figures counted again from the store: `removed`
-from the job's tombstones since the undo started, `held` from the copies still carrying
-the job, and `rewritten` the rest of the confirmed count. A failing undo is tried again
-next turn; five failing turns in a row, or seven days with no progress, give the job back
-the ended state it came from, and another undo may follow, as one may after an undo that
-a hold kept documents from.
+publication (`publication_pending`), asking for a turn every request gap
+(`knowledge_source_sync_request_gap_seconds`) meanwhile, since its own last removals are
+usually still owed. It then ends `undone` with its figures counted again from the store:
+`removed` from the job's tombstones since the undo started, whatever removed them,
+`held` from the copies still carrying the job, and `rewritten` the rest of the confirmed
+count. A failing undo is tried again next turn; five failing turns in a row, or seven
+days with no progress, give the job back the ended state it came from, with the undo's
+`outcome` `failed` or `stalled`, and another undo may follow, as one may after an undo
+that a hold kept documents from.
+
+The job answers `undone_by` and an `undo` block: the newest dry run's count (`documents`),
+with its hash and expiry while a confirm may still use them, and the last undo's own
+count (`confirmed`), its `removed`, `held` and `rewritten`, and its `outcome`. A dry run
+after an undo counts again, so `documents` can differ from `confirmed`.
 
 Every end of a job (`done`, `cancelled`, `failed`, `refused`, `undone`) is audited as
 `knowledge.source.archive_import.ended` with its state, error and counts (an undo's with

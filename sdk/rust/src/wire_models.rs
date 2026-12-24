@@ -72772,12 +72772,16 @@ pub struct ArchiveCountsOut {
 pub struct ArchiveUndoOut {
     #[serde(default = "default_archive_undo_out_documents")]
     pub documents: Integer,
+    #[serde(default = "default_archive_undo_out_confirmed")]
+    pub confirmed: Integer,
     #[serde(default = "default_archive_undo_out_removed")]
     pub removed: Integer,
     #[serde(default = "default_archive_undo_out_held")]
     pub held: Integer,
     #[serde(default = "default_archive_undo_out_rewritten")]
     pub rewritten: Integer,
+    #[serde(default = "default_archive_undo_out_outcome")]
+    pub outcome: String,
     #[serde(default = "default_archive_undo_out_preview_sha256")]
     pub preview_sha256: String,
     #[serde(default = "default_archive_undo_out_expires_at")]
@@ -163712,6 +163716,9 @@ fn default_knowledge_source_archive_import_changed_channels() -> Vec<String> {
 fn default_archive_undo_out_documents() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_archive_undo_out_confirmed() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_archive_undo_out_removed() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -163720,6 +163727,9 @@ fn default_archive_undo_out_held() -> Integer {
 }
 fn default_archive_undo_out_rewritten() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_archive_undo_out_outcome() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_archive_undo_out_preview_sha256() -> String {
     serde_json::from_str("\"\"").expect("schema default")

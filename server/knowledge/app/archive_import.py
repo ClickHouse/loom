@@ -528,7 +528,7 @@ async def _undo_confirm(
             found = await _job_of(fresh, input.undo_job)
             if _taken_by_undo(found, input.preview_sha256):
                 return _repeat(fresh, found, now)  # a confirm sent twice at once
-            await _require_undoable(fresh, found, settled=True)
+            await _require_undoable(fresh, found, check_publication=False)
             stored, _ = _stored_preview(found, input.preview_sha256, now)
             others = (v for v in await jobs_of(fresh) if v.job.job_id != found.job.job_id)
             _refuse_open(fresh, others, now)
@@ -568,11 +568,13 @@ async def _job_of(src: KnowledgeSource, job_id: str) -> JobView:
     return found
 
 
-async def _require_undoable(src: KnowledgeSource, found: JobView, *, settled: bool = False) -> None:
+async def _require_undoable(
+    src: KnowledgeSource, found: JobView, *, check_publication: bool = True
+) -> None:
     """Refuse an undo of `found` now: 409 while it is open or stalled, or while it still
-    reads as its preview's outcome (previewed, expired, superseded or refused), and 503
-    while a document under its addresses still owes its publication, unless `settled`
-    already said none does. A job that ended may be undone, one that wrote nothing too."""
+    reads as its preview's outcome (previewed, expired, superseded or refused), and, with
+    `check_publication`, 503 while a document under its addresses still owes its
+    publication. A job that ended may be undone, one that wrote nothing too."""
     job_id = found.job.job_id
     now = utc_instant(utc_now())
     _refuse_open(src, (found,), now)
@@ -591,9 +593,10 @@ async def _require_undoable(src: KnowledgeSource, found: JobView, *, settled: bo
             reason="not_imported",
             job_id=job_id,
         )
-    if not settled and not await publication_settled(src, found.job.team_id):
+    if check_publication and not await publication_settled(src, found.job.team_id):
         raise OverloadedError(
-            "Documents of this source are still being published. Try again in 30 seconds.",
+            "Documents of this source are still being published. Try again in "
+            f"{PUBLICATION_RETRY_S} seconds.",
             retry_after_s=PUBLICATION_RETRY_S,
             reason="publication_pending",
         )
@@ -847,7 +850,8 @@ def view(found: JobView, now: datetime) -> KnowledgeSourceArchiveImport:
 
 def _undo_out(found: JobView, counts: ArchiveCounts, now: datetime) -> ArchiveUndoOut | None:
     """The newest undo dry run's count, with its hash while a confirm may still send it,
-    and the last undo's figures; None before the job's first undo dry run."""
+    and the last undo's count, figures and outcome; None before the job's first undo dry
+    run."""
     counted = found.decisions.get("undo_preview")
     if counted is None:
         return None
@@ -861,9 +865,11 @@ def _undo_out(found: JobView, counts: ArchiveCounts, now: datetime) -> ArchiveUn
     )
     return ArchiveUndoOut(
         documents=undo_documents(counted),
+        confirmed=ran.documents,
         removed=ran.removed,
         held=ran.held,
         rewritten=ran.rewritten,
+        outcome=ran.outcome,
         preview_sha256=counted.preview_sha256 if open_ else "",
         expires_at=sources._iso(expires) if open_ else "",
     )

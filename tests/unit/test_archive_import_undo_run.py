@@ -15,6 +15,7 @@ import pytest
 
 from server.knowledge.app import archive_leg
 from server.knowledge.domain.archive_jobs import (
+    JOB_STALL,
     DecisionRow,
     JobRow,
     UndoCounts,
@@ -137,7 +138,7 @@ async def test_an_undo_retires_each_copy_the_job_wrote_and_ends_undone(
     assert u.turn.writes == []  # an undo writes no document
     # The undo's figures beside the import's own, and the undo taken up.
     assert ArchiveCounts.from_json(row.counts).documents == 3
-    assert _figures(u, job) == UndoCounts(documents=3, removed=3)
+    assert _figures(u, job) == UndoCounts(documents=3, removed=3, outcome="undone")
     assert json.loads(row.checkpoint) == {"undo_of": UNDO_AT.isoformat()}
     assert effective_state(u.jobs.of(job.job_id), NOW) == "undone"
     # Taken up first: the state it came from, the undo it took up and when it started.
@@ -156,7 +157,7 @@ async def test_an_undo_retires_each_copy_the_job_wrote_and_ends_undone(
         "source_name": NAME,
         "job_id": job.job_id,
         "state": "undone",
-        "undo": {"documents": 3, "removed": 3, "held": 0, "rewritten": 0},
+        "undo": {"documents": 3, "removed": 3, "held": 0, "rewritten": 0, "outcome": "undone"},
     }
     assert measured == [{"state": "undone", "seconds": 0.0}]
     assert not u.turn.continues
@@ -173,7 +174,7 @@ async def test_a_copy_live_sync_rewrote_is_kept_and_counted_rewritten(u: World) 
     assert u.row(job).state == "undone"
     assert u.jobs.copies[uris[2]] == FakeCopy("", 2)
     assert _live(u, uris) == [uris[0], uris[2]]
-    assert _figures(u, job) == UndoCounts(documents=4, removed=2, held=0, rewritten=2)
+    assert _figures(u, job) == UndoCounts(documents=4, removed=2, rewritten=2, outcome="undone")
 
 
 async def test_a_held_copy_is_kept_until_an_undo_after_its_release(
@@ -186,7 +187,7 @@ async def test_a_held_copy_is_kept_until_an_undo_after_its_release(
     await _leg(u)
 
     assert _live(u, uris) == [uris[1]]
-    assert _figures(u, job) == UndoCounts(documents=3, removed=2, held=1)
+    assert _figures(u, job) == UndoCounts(documents=3, removed=2, held=1, outcome="undone")
     assert u.row(job).state == "undone"
 
     # Released, then undone again an hour on: its figures are its own.
@@ -199,7 +200,7 @@ async def test_a_held_copy_is_kept_until_an_undo_after_its_release(
     await _leg(u)
 
     assert _live(u, uris) == []
-    assert _figures(u, job) == UndoCounts(documents=1, removed=1)
+    assert _figures(u, job) == UndoCounts(documents=1, removed=1, outcome="undone")
     assert json.loads(u.row(job).checkpoint) == {"undo_of": later.created_at.isoformat()}
 
 
@@ -218,7 +219,7 @@ async def test_an_undo_spends_its_own_allowance_and_goes_on_next_turn(u: World) 
 
     assert await _until_undone(u, job, left=2) == 2
     assert _live(u, uris) == [] and [uri for uri, _ in u.turn.retired] == uris
-    assert _figures(u, job) == UndoCounts(documents=5, removed=5)
+    assert _figures(u, job) == UndoCounts(documents=5, removed=5, outcome="undone")
 
 
 async def test_a_stop_saves_nothing_new_and_asks_for_the_next_turn(u: World) -> None:
@@ -249,7 +250,7 @@ async def test_a_crash_mid_batch_resumes_and_the_end_counts_every_removal(u: Wor
     await _leg(u)
 
     assert u.row(job).state == "undone" and _live(u, uris) == []
-    assert _figures(u, job) == UndoCounts(documents=4, removed=4)
+    assert _figures(u, job) == UndoCounts(documents=4, removed=4, outcome="undone")
     assert [uri for uri, _ in u.turn.retired] == uris  # none removed twice
 
 
@@ -264,9 +265,32 @@ async def test_an_undo_failing_every_turn_gives_the_job_its_ended_state_back(u: 
     row = u.row(job)
     assert row.state == "cancelled" and _live(u, uris) == uris
     assert effective_state(u.jobs.of(job.job_id), NOW) == "cancelled"  # no undo pending
+    assert _figures(u, job) == UndoCounts(documents=2, outcome="failed")
     (event, kw) = u.audits[-1]
     assert event == "knowledge.source.archive_import.ended"
     assert kw["subject"]["undo"] == "failed" and kw["subject"]["state"] == "cancelled"
+
+
+@pytest.mark.parametrize("taken", [False, True], ids=["undo_queued", "undoing"])
+async def test_a_stalled_undo_gives_the_job_its_ended_state_back_and_says_so(
+    u: World, monkeypatch: pytest.MonkeyPatch, taken: bool
+) -> None:
+    uris = _addresses(3)
+    job = _queued(u, uris)
+    if taken:  # taken up, one copy removed, then no turn for JOB_STALL
+        u.turn.left = 1
+        await _leg(u)
+    then = NOW + JOB_STALL + timedelta(hours=1)
+    monkeypatch.setattr(archive_leg, "_now", lambda: then)
+
+    await _leg(u)
+
+    assert u.row(job).state == "done" and len(_live(u, uris)) == 3 - int(taken)
+    assert effective_state(u.jobs.of(job.job_id), then) == "done"  # no undo pending
+    assert _figures(u, job) == UndoCounts(documents=3, removed=int(taken), outcome="stalled")
+    (event, kw) = u.audits[-1]
+    assert event == "knowledge.source.archive_import.ended"
+    assert kw["subject"]["undo"] == "stalled" and kw["subject"]["state"] == "done"
 
 
 async def test_the_end_waits_for_the_job_s_addresses_to_be_published(
@@ -286,7 +310,7 @@ async def test_the_end_waits_for_the_job_s_addresses_to_be_published(
     await _leg(u)
 
     assert u.row(job).state == "undone"
-    assert _figures(u, job) == UndoCounts(documents=2, removed=2)
+    assert _figures(u, job) == UndoCounts(documents=2, removed=2, outcome="undone")
 
 
 @pytest.mark.parametrize("taken", [False, True], ids=["undo_queued", "undoing"])

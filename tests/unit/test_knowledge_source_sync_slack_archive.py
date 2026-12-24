@@ -1162,7 +1162,9 @@ def test_an_undo_retires_the_job_s_copies_and_leaves_live_sync_s(
     assert row.state == "undone"
     assert docs.retired == [OLD_DAY, NEXT_DAY]
     assert live and sorted(uri for uri in docs.rows if uri in live) == live
-    assert UndoCounts.of(json.loads(row.counts)) == UndoCounts(documents=2, removed=2)
+    assert UndoCounts.of(json.loads(row.counts)) == UndoCounts(
+        documents=2, removed=2, outcome="undone"
+    )
     # The undo spends the leg's own allowance, never the pass's document bound.
     ((before, after),) = charged
     assert before == after
@@ -1190,7 +1192,9 @@ def test_an_undo_keeps_a_copy_rewritten_past_its_revision_and_a_held_one(
     row = leg.row(job)
     assert row.state == "undone" and docs.retired == []
     assert {OLD_DAY, NEXT_DAY} <= set(docs.rows)
-    assert UndoCounts.of(json.loads(row.counts)) == UndoCounts(documents=2, held=1, rewritten=1)
+    assert UndoCounts.of(json.loads(row.counts)) == UndoCounts(
+        documents=2, held=1, rewritten=1, outcome="undone"
+    )
 
 
 def test_an_undo_spends_its_own_allowance_and_goes_on_next_turn(

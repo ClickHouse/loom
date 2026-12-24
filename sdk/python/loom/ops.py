@@ -27936,9 +27936,11 @@ class ArchiveChannelCountOut(TypedDict, total=False):
 
 class ArchiveUndoOut(TypedDict, total=False):
     documents: NotRequired[int]
+    confirmed: NotRequired[int]
     removed: NotRequired[int]
     held: NotRequired[int]
     rewritten: NotRequired[int]
+    outcome: NotRequired[str]
     preview_sha256: NotRequired[str]
     expires_at: NotRequired[str]
 

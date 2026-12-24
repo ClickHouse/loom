@@ -19,7 +19,7 @@ from __future__ import annotations
 import re
 import uuid
 from collections.abc import Mapping
-from dataclasses import dataclass, fields
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
@@ -215,25 +215,35 @@ def holds_parts(state: str) -> bool:
 @dataclass(slots=True)
 class UndoCounts:
     """An undo's figures, kept under the job row's `counts["undo"]` beside the import's
-    own: the documents its confirm counted, those it removed, those a legal hold kept, and
-    those live sync or another path rewrote or removed since the count."""
+    own: the documents its confirm counted, those removed while it ran, those a legal hold
+    kept, those rewritten since the count or removed before the undo started, and how it
+    ended: `undone`, or `failed` or `stalled` when it gave the job back the state it ended
+    in before; '' while it runs."""
 
     documents: int = 0
     removed: int = 0
     held: int = 0
     rewritten: int = 0
+    outcome: str = ""
 
-    def to_json(self) -> dict[str, int]:
-        return {f.name: getattr(self, f.name) for f in fields(self)}
+    def to_json(self) -> dict[str, int | str]:
+        return asdict(self)
 
     @classmethod
     def of(cls, counts: Mapping[str, Any]) -> UndoCounts | None:
-        """The figures under `counts["undo"]`; None when the job has none, and 0 for a
-        value that is not a whole number."""
+        """The figures under `counts["undo"]`; None when the job has none, 0 for a figure
+        that is not a whole number and '' for an outcome that is not text."""
         raw = counts.get("undo")
         if not isinstance(raw, Mapping):
             return None
-        return cls(**{f.name: _whole(raw.get(f.name)) for f in fields(cls)})
+        outcome = raw.get("outcome")
+        return cls(
+            documents=_whole(raw.get("documents")),
+            removed=_whole(raw.get("removed")),
+            held=_whole(raw.get("held")),
+            rewritten=_whole(raw.get("rewritten")),
+            outcome=outcome if isinstance(outcome, str) else "",
+        )
 
 
 def _whole(value: Any) -> int:
@@ -246,8 +256,8 @@ def undo_values(job_id: str, source_id: str) -> dict[str, str]:
 
 
 def undo_balance(documents: int, removed: int, held: int) -> int:
-    """The counted documents an undo neither removed nor found held, which live sync or
-    another path rewrote or removed since the count; never below 0."""
+    """The counted documents an undo neither removed nor found held: rewritten since the
+    count by live sync or another path, or removed before the undo started; never below 0."""
     return max(documents - removed - held, 0)
 
 

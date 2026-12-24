@@ -531,9 +531,11 @@ type ArchiveCountsOut struct {
 // ArchiveUndoOut is a model used by Loom operations.
 type ArchiveUndoOut struct {
 	Documents     *int64  `json:"documents,omitempty"`
+	Confirmed     *int64  `json:"confirmed,omitempty"`
 	Removed       *int64  `json:"removed,omitempty"`
 	Held          *int64  `json:"held,omitempty"`
 	Rewritten     *int64  `json:"rewritten,omitempty"`
+	Outcome       *string `json:"outcome,omitempty"`
 	PreviewSHA256 *string `json:"preview_sha256,omitempty"`
 	ExpiresAt     *string `json:"expires_at,omitempty"`
 }

@@ -363,8 +363,9 @@ async def _settle(views: Sequence[JobView], now: datetime) -> None:
 async def _restore(job: _Job, how: str, why: str = "stalled") -> None:
     """A stalled or failing undo's job back in the ended state it had: the stored one when
     the undo never started, else the one the undo recorded. The undo is marked taken up,
-    so no undo is pending, and the counts so far stay. A job with no ended state to go
-    back to is left as it is, as one in a state this build does not know is."""
+    so no undo is pending, and its figures so far stay, with `why` as its outcome. A job
+    with no ended state to go back to is left as it is, as one in a state this build does
+    not know is."""
     row = job.row
     cp = json_object(row.checkpoint)
     state = row.state if how == "undo_queued" else cp.get("undo_from")
@@ -373,7 +374,16 @@ async def _restore(job: _Job, how: str, why: str = "stalled") -> None:
     undo = job.view.decisions.get("undo")
     if undo is not None:
         cp["undo_of"] = undo.created_at.isoformat()
-    await job.write(state=state, checkpoint=json.dumps(cp, sort_keys=True))
+    if how == "undoing":
+        figures = UndoCounts.of(json_object(row.counts)) or UndoCounts()
+    else:  # never taken up: the count it was confirmed with, nothing removed
+        figures = UndoCounts(documents=undo_documents(undo) if undo is not None else 0)
+    figures.outcome = why
+    await job.write(
+        state=state,
+        checkpoint=json.dumps(cp, sort_keys=True),
+        counts=_with_undo(row.counts, figures),
+    )
     log.warning(
         "archive import %s/%s: job %s undo %s, back to %s",
         row.namespace,
@@ -1139,8 +1149,12 @@ async def _finish_undo(turn: ArchiveTurn, job: _Job, undo: UndoCounts) -> bool:
     crash kept off the job row still counts: `removed` from the job's tombstones since the
     undo started, `held` from the copies still carrying the job, and the rest of its count
     `rewritten`. Under the Postgres authority it first waits (`publication_pending`) until
-    ClickHouse holds every address of the job at its newest version. Whether a later turn
-    goes on with it."""
+    ClickHouse holds every address of the job at its newest version, leaving work for the
+    next turn as a walk with work left does, so until then the source runs a turn every
+    request gap (`knowledge_source_sync_request_gap_seconds`): the walk's own last
+    removals are usually still owed here, and waiting for the next scheduled turn would
+    hold the end of every such undo for a whole sync interval. Whether a later turn goes
+    on with it."""
     row = job.row
     if not await archive_import.publication_settled(turn.src, row.team_id):
         await job.pause("publication_pending")
@@ -1150,7 +1164,8 @@ async def _finish_undo(turn: ArchiveTurn, job: _Job, undo: UndoCounts) -> bool:
     started = utc_instant(datetime.fromisoformat(json_object(row.checkpoint)["undo_started_at"]))
     removed = await archive_imports.removed_since(row.org, ns, prefix, tag, row.job_id, started)
     held, _ = await archive_imports.undo_figures(row.org, ns, prefix, tag, row.job_id, b"")
-    final = UndoCounts(undo.documents, removed, held, undo_balance(undo.documents, removed, held))
+    rewritten = undo_balance(undo.documents, removed, held)
+    final = UndoCounts(undo.documents, removed, held, rewritten, outcome="undone")
     if removed + held > undo.documents:  # a restored copy removed a second time
         log.warning(
             "archive import %s/%s: job %s undo removed %d and found %d held, past the %d counted",

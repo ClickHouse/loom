@@ -13326,7 +13326,7 @@ export interface KnowledgeSourceArchiveImport {
   counts?: ArchiveCountsOut;
   /** Channels whose skip reason at the import's end differs from the preview's, sorted; set once the import is done. */
   changed_channels?: string[];
-  /** The newest undo dry run's count and hash, and the last undo's figures; null before the job's first undo dry run. */
+  /** The newest undo dry run's count and hash, and the last undo's count, figures and outcome; null before the job's first undo dry run. */
   undo?: ArchiveUndoOut | null;
 }
 
@@ -13379,14 +13379,18 @@ export interface ArchiveChannelCountOut {
 }
 
 export interface ArchiveUndoOut {
-  /** Documents the newest undo dry run counted: those the job wrote whose live version still carries the job. The count an undo was confirmed with. */
+  /** Documents the newest undo dry run counted: those the job wrote whose live version still carries the job. A dry run after an undo counts again, so this can diffe */
   documents?: number;
-  /** Documents the last undo removed; importing the archive again writes them back. */
+  /** Documents the last undo was confirmed with, which its removed, held and rewritten split once it ends; 0 before any undo. */
+  confirmed?: number;
+  /** Documents of the job removed while the last undo ran, by the undo or by any other removal; importing the archive again writes them back. */
   removed?: number;
   /** Documents a legal hold kept from the last undo, still live and still carrying the job. */
   held?: number;
-  /** Counted documents that live sync or another path rewrote or removed before the last undo reached them. */
+  /** Confirmed documents that live sync or another path rewrote since the count, or that were removed before the last undo started. */
   rewritten?: number;
+  /** How the last undo ended: undone; failed after five failing turns in a row, or stalled after seven days without progress, both giving the job back the state it e */
+  outcome?: string;
   /** The hash an undo confirm sends; '' when the dry run counted nothing, once a confirm used it, or once it expired. */
   preview_sha256?: string;
   /** When preview_sha256 stops being accepted, ISO UTC; '' when there is none. */
