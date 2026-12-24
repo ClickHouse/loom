@@ -169,10 +169,10 @@ async def delete_purged_heads(ch: Any, *, apply: bool, page: int = 2000) -> Purg
         keys = [(h["org"], h["namespace"], h["source_uri"]) for h in heads]
         found = await _matched_by_purges(ch, keys)
         after = keys[-1]
-        matched = sorted(key for key, head in found.items() if head.by_time)
+        timed = sorted(key for key, head in found.items() if head.by_time)
         room = BY_TIME_NAMED - len(by_time)
-        by_time += matched[:room]
-        more += len(matched[room:])
+        by_time += timed[:room]
+        more += len(timed[room:])
         if not apply:
             done += sum(head.purged for head in found.values())
             continue

@@ -2906,7 +2906,8 @@ async def test_the_reconciles_keep_the_head_of_a_document_written_again_after_it
     before = await _head_and_count(org, ns, uri)
     held = await _source_rows(org, ns, uri)
     assert before[0] is not None and before[1] == 1 and held["content_keys"] == 1
-    assert held["knowledge_deliveries"] >= 1 or not not_taken
+    if not_taken:
+        assert held["knowledge_deliveries"] >= 1
 
     assert await reconciled_live("postgres", point, apply=True, ch=stores) == 0
     assert await _head_and_count(org, ns, uri) == before
