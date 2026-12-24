@@ -1181,6 +1181,20 @@ from the upstream ends the turn and rides its last commit, so every caller of
 the budget waits as the upstream asked
 ([upstream budgets](../docs/architecture/upstream-budgets.md#remote-holders)).
 
+A turn sends its uploads in batches (`knowledge.source.worker.put_batch`) when
+the claim answer lists `put_batch`: up to `batch_entries` documents or 16 MiB a
+batch, each sent before the commit that moves the checkpoint past its documents,
+so a turn that stops anywhere loses no upload, and the next turn stores none of
+them twice. A batch carries an `Idempotency-Key` made from the claim and the
+batch's number, and a batch whose answer was lost goes out again once under the
+same key. A batch Loom refuses whole for its size or its input is halved until
+the document at fault goes alone, which is then counted as too large or failed.
+An entry answered `failed` for its own document is counted and the rest go in
+the next batch; one answered `failed` with a wait goes again after that wait,
+and a second wait in the same flush ends the turn as a rate limit does. Against
+a server that answers the op 404, or a claim that does not list the word, the
+turn sends one `knowledge.source.worker.put` a document.
+
 The process reads one settings file, named by the environment variable
 `LOOM_SOURCE_SYNC_CONFIG`. It is a JSON object; an unknown or repeated key
 stops the process.
@@ -1193,7 +1207,8 @@ stops the process.
 | `org`                | The org whose sources the worker claims.                                                   |
 | `profiles_dir`       | The directory of the approved profiles, one a `*.json` file.                               |
 | `poll_seconds`       | The longest wait between two claims, 15 to 3600 seconds. Default 60.                       |
-| `documents_per_turn` | The uploads one turn sends at most, 1 to 1000. Default 40.                                 |
+| `documents_per_turn` | The uploads one turn sends at most, 1 to 10000. Default 500.                               |
+| `batch_entries`      | The uploads one batch carries at most, 1 to 500. Default 500.                              |
 
 Every path is absolute. The token file is a regular file owned by root or the
 worker's user with mode `0400` or `0440`. The worker reads it before each

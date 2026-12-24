@@ -175,6 +175,10 @@ Then it writes from each build and reads from the other, and checks:
   `ignored_args`, N then holds the copy at that revision and searchable, so the
   worker's next turn puts nothing for it, and N stores both with the next revision
   (skipped where N-1 lists `put_dates` or serves no worker turn);
+- a worker turn N claimed lists `put_batch`; a base build that does not serve the op
+  answers a batch 404, the answer on which the worker sends its turn's uploads by put,
+  and stores the batch's document by put, and N stores the document's next revision in
+  a batch (skipped where N-1 lists `put_batch` or serves no worker turn);
 - `cost.summary` grouped by `model` on N books the ledger row of an op each build
   served, which named no model, under `''`, and splits a row written with
   `cost_by_model` into one row per model whose costs sum to the op's, counting the op
@@ -740,6 +744,7 @@ class Scenario:
         self.assignment_preview_unknown_to_base()
         self.qualification_across()
         self.put_dates_across()
+        self.put_batch_across()
         self.links_by_fact_maintained()
         self.cost_by_model_across()
         self.cost_turns_across()
@@ -3253,6 +3258,106 @@ class Scenario:
             with contextlib.suppress(AssertionError):
                 self.call(
                     "N", "knowledge.source.remove", {**source, "confirm": "gate-dates"}, admin
+                )
+
+    def put_batch_across(self) -> None:
+        """A worker turn N claimed lists `put_batch`, so the worker sends its uploads in
+        batches. A base build that does not serve the op answers a batch 404, the answer
+        on which the worker sends the rest of its turn by put, and stores the batch's
+        document by put; N then stores the document's next revision in a batch. A base
+        build whose claim answer lists `put_batch` serves it and is not checked, nor is
+        one that serves no worker turn."""
+        scope = {"org": self.org, "namespace": "mixed-batches"}
+        admin = mint(self.org, scope["namespace"])
+        subject = "sa:mixed-version-batcher"
+        worker = mint(self.org, scope["namespace"], "writer", subject=subject)
+        digest = hashlib.sha256(b"mixed-version put batches").hexdigest()
+        source = {**scope, "name": "gate-batches"}
+        poll = {"org": self.org, "readers": ["pages"], "profile_digests": [digest]}
+        claim = "knowledge.source.worker.claim"
+        put_batch = "knowledge.source.worker.put_batch"
+
+        def upload(revision: str, text: str) -> dict[str, Any]:
+            return {
+                "document_id": "page-1",
+                "revision": revision,
+                "text_sha256": hashlib.sha256(text.encode()).hexdigest(),
+                "title": "Tide table",
+                "mime_type": "text/markdown",
+                "payload": text,
+            }
+
+        try:
+            features = self.base_worker_features(poll, worker)
+            if features is None:
+                print("  skip  put batches: N-1 serves no worker turn")
+                return
+            if "put_batch" in features:
+                print("  skip  put batches: N-1 lists put_batch and serves it")
+                return
+            assign = {
+                **source,
+                "worker_subject": subject,
+                "reader": "pages",
+                "ref": "gate-1",
+                "generation": 1,
+                "profile_digest": digest,
+                "selection": "selected",
+                "items": [{"id": "page-1"}],
+            }
+            self.call("N", "knowledge.source.worker_assign", assign, admin)
+            turn = self.call("N", claim, poll, worker)
+            self.check(
+                "put_batch" in (turn.get("server_features") or []),
+                "N's claim answer lists put_batch, so the worker sends its uploads in batches",
+            )
+            claimed = {**source, "claim": str(turn["claim"])}
+            key = hashlib.sha256(claimed["claim"].encode()).hexdigest()[:32]
+            first = upload("r1", "The tide table lists each slack water.")
+            refused: AssertionError | None = None
+            try:
+                self.builds["N-1"].call(
+                    worker,
+                    put_batch,
+                    {**claimed, "entries": [first]},
+                    {"Idempotency-Key": key + ":1"},
+                )
+            except AssertionError as e:
+                refused = e
+            self.check(
+                refused is not None and _no_such_op(refused, put_batch),
+                "N-1 answers a put_batch 404, so the worker sends its turn's uploads by put",
+            )
+            put = self.call("N-1", "knowledge.source.worker.put", {**claimed, **first}, worker)
+            self.check(
+                put.get("status") == "stored",
+                "N-1 stores the document of the batch it refused by put",
+            )
+            second = upload("r2", "The tide table lists each slack water, by day.")
+            batch = self.builds["N"].call(
+                worker, put_batch, {**claimed, "entries": [second]}, {"Idempotency-Key": key + ":2"}
+            )
+            held = self.call(
+                "N",
+                "knowledge.source.worker.stored",
+                {**claimed, "document_ids": ["page-1"]},
+                worker,
+            ).get("items")
+            self.check(
+                [result.get("status") for result in batch.get("results") or []] == ["stored"]
+                and [(item.get("revision"), item.get("searchable")) for item in held or []]
+                == [("r2", True)],
+                f"N stores the document's next revision in a batch ({batch}, {held})",
+            )
+            done = {**claimed, "seq": 1, "done": True}
+            self.call("N", "knowledge.source.worker.commit", done, worker)
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "each build serves a worker turn's uploads by put, N in batches")
+        finally:
+            with contextlib.suppress(AssertionError):
+                self.call(
+                    "N", "knowledge.source.remove", {**source, "confirm": "gate-batches"}, admin
                 )
 
     def links_by_fact_maintained(self) -> None:

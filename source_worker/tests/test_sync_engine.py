@@ -19,7 +19,7 @@ import json
 import logging
 import os
 from collections import Counter
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any, Literal
 
@@ -168,14 +168,26 @@ class _Server:
         self.features: list[str] | None = None
         self.access: str | None = None
         self.lag_bound_s: int | None = None
+        # Whether put_batch is served: a build before it answers the op as unknown.
+        self.serves_batches = True
+        # Asked for each batch before it runs, with its entries: a refusal of the whole
+        # call to answer in its place, or None.
+        self.batch_refusal: Callable[[list[dict[str, Any]]], ToolResult | None] | None = None
+        # Asked for each batch entry before the put it stands for: a result to answer in
+        # its place, or None. It is given the entry and the batch.
+        self.entry_result: Callable[[dict[str, Any], list[dict[str, Any]]], Any] | None = None
         self.copies: dict[str, dict[str, Any]] = {}
         # How many times each (document id, revision) was written.
         self.writes: Counter[tuple[str, str]] = Counter()
         self.checkpoint = ""
         self.claim = ""
         self.claims = self.seq = 0
-        # Every op the server was sent with its arguments, and the commits it recorded.
+        # Every op the server was sent with its arguments and its idempotency key, the
+        # commits it recorded, and the answer kept for each key, which a call sent again
+        # with it gets in place of a run.
         self.requests: list[tuple[str, dict[str, Any]]] = []
+        self.keys: list[str | None] = []
+        self.replies: dict[str, ToolResult] = {}
         self.commits: list[dict[str, Any]] = []
         # Answers an op gives instead of running, first in first out.
         self.scripted: dict[str, list[ToolResult]] = {}
@@ -206,6 +218,19 @@ class _Server:
     def sent(self, op: str) -> list[dict[str, Any]]:
         return [arguments for name, arguments in self.requests if name == op]
 
+    def keyed(self, op: str) -> list[str | None]:
+        """The idempotency key of each `op` request, in order."""
+        return [key for (name, _), key in zip(self.requests, self.keys, strict=True) if name == op]
+
+    def uploaded(self) -> list[str]:
+        """The document id of each upload sent, by put or in a batch, in order."""
+        return [
+            sent["document_id"]
+            for name, arguments in self.requests
+            for sent in (arguments.get("entries", []) if name == "put_batch" else [arguments])
+            if name in ("put", "put_batch")
+        ]
+
     def observed(self) -> list[tuple[str, str]]:
         return [
             (seen["document_id"], seen["kind"])
@@ -215,7 +240,8 @@ class _Server:
 
     async def call_tool(self, request: dict[str, Any]) -> ToolResult:
         assert set(request) == {"op", "arguments"}
-        name, arguments = request["op"], request["arguments"]
+        name, arguments = request["op"], dict(request["arguments"])
+        key = arguments.pop("_idempotency_key", None)
         async with self.gate:
             if self.unreachable:
                 raise ReaderError("upstream_unavailable")
@@ -225,6 +251,9 @@ class _Server:
             assert arguments["org"] == "acme"
             op = name.removeprefix(_OPS)
             self.requests.append((op, arguments))
+            self.keys.append(key)
+            if key is not None and key in self.replies:
+                return self.replies[key]
             if op == "commit":
                 # A commit carries the next seq of its turn, whether or not it lands; one
                 # sent again after a wait is the same request.
@@ -238,6 +267,8 @@ class _Server:
                 _OUTPUT[name].validate(answer.structured)
                 if self.lean:
                     answer = _ok(_lean(answer.structured, top=True))
+                if key is not None:
+                    self.replies[key] = answer
             if self.seam is not None:
                 self.seam(op, arguments)
             return answer
@@ -338,6 +369,34 @@ class _Server:
         self.copies[key]["mime_type"] = arguments["mime_type"]
         self.writes[key, revision] += 1
         return _ok({"status": "stored", "source_uri": "source://" + key})
+
+    def _put_batch(self, arguments: dict[str, Any]) -> ToolResult:
+        """Each entry as `_put` answers it, or as `entry_result` does, in order, up to the
+        first that fails: those after it are not attempted."""
+        if not self.serves_batches:
+            return _refused("UNKNOWN_OP")
+        if self._lost(arguments):
+            return _refused("CLAIM_LOST")
+        entries = arguments["entries"]
+        scope = {key: value for key, value in arguments.items() if key != "entries"}
+        assert len({entry["document_id"] for entry in entries}) == len(entries)
+        refused = self.batch_refusal(entries) if self.batch_refusal else None
+        if refused is not None:
+            return refused
+        results: list[dict[str, Any]] = []
+        for entry in entries:
+            if results and results[-1]["status"] in ("failed", "not_attempted"):
+                results.append({"status": "not_attempted"})
+                continue
+            result = self.entry_result(entry, entries) if self.entry_result else None
+            if result is None:
+                put = self._put({**scope, **entry})
+                code = put.structured.get("code")
+                result = (
+                    {"status": "failed", "error_code": code} if put.is_error else put.structured
+                )
+            results.append(result)
+        return _ok({"results": results})
 
     def _commit(self, arguments: dict[str, Any]) -> ToolResult:
         if self._lost(arguments):
@@ -503,6 +562,7 @@ async def _turn(
         digests=["d" * 64],
         limits=limits or SyncLimits(),
         now=clock or _Clock(),
+        sleep=server.sleep,
         wall=wall or _Clock(),
     )
 

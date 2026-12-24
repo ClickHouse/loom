@@ -1014,7 +1014,8 @@ async def test_an_origin_outage_resumes_from_the_checkpoint() -> None:
     for _ in range(12):
         del site.requests[:]
         started = loom.checkpoint
-        report = await _turn(loom, site)
+        # Forty uploads a turn: the import spans the turns the failures fall in.
+        report = await _turn(loom, site, documents_per_turn=40)
         errors.append(report.error)
         assert report.retired == 0 and loom.retired == []
         if started:

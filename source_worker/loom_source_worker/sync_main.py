@@ -66,7 +66,9 @@ class _Settings(Strict):
     # The longest wait between two claims, in seconds.
     poll_seconds: Annotated[int, Field(ge=15, le=3600)] = 60
     # The uploads one turn sends at most.
-    documents_per_turn: Annotated[int, Field(ge=1, le=1000)] = 40
+    documents_per_turn: Annotated[int, Field(ge=1, le=10_000)] = 500
+    # The uploads one batch carries at most, to a server that takes batches.
+    batch_entries: Annotated[int, Field(ge=1, le=500)] = 500
 
 
 class _Stopped(Exception):
@@ -98,6 +100,9 @@ class _UntilStopped:
 
     async def put(self, arguments: dict[str, Any]) -> dict[str, Any]:
         return await self._go().put(arguments)
+
+    async def put_batch(self, arguments: dict[str, Any], *, key: str) -> dict[str, Any]:
+        return await self._go().put_batch(arguments, key=key)
 
     async def commit(self, arguments: dict[str, Any]) -> dict[str, Any]:
         return await self._go().commit(arguments)
@@ -234,7 +239,10 @@ async def _run(
             backend,
             readers=backend.readers,
             digests=backend.digests,
-            limits=SyncLimits(documents_per_turn=settings.documents_per_turn),
+            limits=SyncLimits(
+                documents_per_turn=settings.documents_per_turn,
+                batch_entries=settings.batch_entries,
+            ),
             poll_seconds=settings.poll_seconds,
             stop=stop,
         )

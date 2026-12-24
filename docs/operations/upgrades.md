@@ -423,6 +423,18 @@ reader of the namespace reads is made of it. A worker release that sends no list
 a mirrored source's turn at its first upload, which the server answers
 `access_missing`, and stores nothing.
 
+## Batched uploads from source workers
+
+A source worker sends a turn's uploads in batches of up to 500
+(`knowledge.source.worker.put_batch`) to a server whose claim answer lists `put_batch`,
+and its `documents_per_turn` default is 500. While an upgrade rolls, a replica of the
+build before answers the op 404, and the worker sends the rest of that turn by
+`knowledge.source.worker.put`, one document a call: such a turn spends a token of the
+namespace's `source.worker.write` bucket on each upload and can end paced before it
+uploads 500, and the next turn goes on from its checkpoint. Upgrade the worker binary
+before a settings file names `batch_entries`: a worker release without the key stops at
+start on a key it does not know.
+
 ## The permission bound's cap
 
 `LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS`, the cap on how long a mirrored

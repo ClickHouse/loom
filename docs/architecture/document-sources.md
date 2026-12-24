@@ -721,6 +721,22 @@ audit row records the call: the source, the number of copies stored, the writer 
 and by the hash of its address the label of each of the first 200 copies whose label is
 not computed from the writer's reads alone.
 
+**How the worker batches.** `loom-source-sync` queues a turn's uploads while the claim
+answer lists `put_batch` and sends them before each commit, so a checkpoint never passes
+an upload that was not answered: up to `batch_entries` uploads (500) and 16 MiB a call,
+half the default request cap, and a document id that is already queued sends the queue
+first. A call's key is the first 32 hex digits of the SHA-256 of the claim and the
+call's number in the turn, so a key names no claim. A call whose connection failed, or
+answered `IDEMPOTENT_IN_PROGRESS` while its first copy still runs, goes again once under
+its key. A call refused whole with 413 or 422, or an entry answered `BATCH_SPLIT`, is
+sent again in halves until the entry at fault goes alone and is counted as its `put`
+would be. An entry answered `failed` with a code that names its own document is counted
+`failed` and the rest go in the next call; one with `retry_after_s` is waited for once,
+and a second such wait ends the turn as a rate limit does. A 404 for the op sends the
+queue, and the rest of the turn, by `put`. A batch costs one token of the
+`source.worker.write` bucket, as a `put` does, so a turn of 500 uploads spends one
+token where it spent 500.
+
 **What Loom holds.** `stored` answers a page of the source's own key range in address
 order: each copy's `document_id`, `revision`, `content_sha256` and whether it is
 `searchable`, never its text, title or link. A page holds at most 500 items and

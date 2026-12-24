@@ -102,7 +102,8 @@ The settings file, named by `LOOM_SOURCE_SYNC_CONFIG`:
   "org": "acme",
   "profiles_dir": "/etc/loom-source-sync/profiles",
   "poll_seconds": 60,
-  "documents_per_turn": 40
+  "documents_per_turn": 500,
+  "batch_entries": 500
 }
 ```
 
@@ -134,6 +135,11 @@ accounts, each with its own assignments. A subject is offered 2,000 sources at m
   of Loom ended is followed by the wait that answer asked, `poll_seconds` at most.
 - A turn uploads `documents_per_turn` documents at most and ends `importing` when more
   are left; the next turn goes on from the checkpoint.
+- A turn sends its uploads in batches of `batch_entries` documents at most, one write
+  of the namespace's rate each, and sends each batch before the commit that moves the
+  checkpoint past its documents. A Loom that does not serve batches answers the first
+  one 404, and the turn sends its uploads one at a time, one write each
+  ([sync worker](../../source_worker/README.md#running-the-sync-worker)).
 - A document whose upload is over the request cap of Loom (`LOOM_MAX_REQUEST_BYTES`) or
   of a proxy in front of it is counted `too_large`, and the turn goes on.
 - An upload carries the document's text, its media type (`text/plain` or
@@ -490,9 +496,11 @@ loom knowledge source assign --namespace team-docs --name product-docs \
 The first import uploads `documents_per_turn` pages a turn and goes on from the
 checkpoint, which holds a position in the sitemap and no address or text. Each turn
 asks Loom only for the copies of the pages it lists, so a turn sends the same calls at
-the start of an import and at its end. The import is paced by the namespace's write
-rate, one upload every two seconds at the default: about 43,000 uploads a day, so
-50,000 pages, the most a profile lists, take a little over a day.
+the start of an import and at its end. A batch of up to 500 uploads takes one write of
+the namespace's rate, so the import is paced by the sitemap reader's fetches, one page
+every `delay_ms`: at the default of 200 ms, 50,000 pages, the most a profile lists, take
+about three hours. Against a Loom that takes uploads one at a time, each takes a write,
+one every two seconds at the default: about 43,000 uploads a day.
 
 A sitemap source is listed whole each turn. Assigned as above, without
 `changed_since`, it is due once every
@@ -599,7 +607,7 @@ redirect names, such as a PDF, still names that path, and a full listing keeps t
 there. A path that answers 404 or 410, or redirects again, names nothing, so a full
 listing retires a copy there that the sitemap does not name.
 
-After a put answered `over_cap` or `over_budget`, the turn reads no listed page that
+After an upload answered `over_cap` or `over_budget`, the turn reads no listed page that
 holds no copy, since it would store none. When its full listing then leaves a copy
 unnamed, the turn asks where those pages live before it retires anything: one request a
 page and one more for a page that redirects, with no body and no Markdown source read,

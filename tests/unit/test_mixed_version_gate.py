@@ -1704,7 +1704,7 @@ _CLAIM = "knowledge.source.worker.claim"
 _ASSIGN = "knowledge.source.worker_assign"
 
 
-@pytest.mark.parametrize("case", ["qualification_across", "put_dates_across"])
+@pytest.mark.parametrize("case", ["qualification_across", "put_dates_across", "put_batch_across"])
 @pytest.mark.parametrize(
     ("claimed", "failures", "skipped", "turn"),
     [
@@ -1713,9 +1713,13 @@ _ASSIGN = "knowledge.source.worker_assign"
         # A claim it refuses another way is a failure, not a build without the op.
         pytest.param(403, 1, "", [], id="claim-refused"),
         pytest.param(
-            {"server_features": ["contract_v2", "put_dates"]}, 0, "N-1 lists", [], id="base-knows"
+            {"server_features": ["contract_v2", "put_dates", "put_batch"]},
+            0,
+            "N-1 lists",
+            [],
+            id="base-knows",
         ),
-        # One that serves the claim and lists neither word is checked: the turn starts
+        # One that serves the claim and lists none of the words is checked: the turn starts
         # with N's assignment, which this stub refuses.
         pytest.param({"server_features": []}, 1, "", [("N", _ASSIGN)], id="base-lists-neither"),
     ],

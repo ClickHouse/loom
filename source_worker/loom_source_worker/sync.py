@@ -28,6 +28,16 @@ A put carries a document's `created_at` and `source_author` only to a server tha
 them, one whose claim answer lists `put_dates`. An older server would drop both, and the
 document is put again only at its next revision, so it would keep neither until then.
 
+A server whose claim answer lists `put_batch` takes the turn's uploads in batches: each
+waits in the batch until it holds `SyncLimits.batch_entries` of them or the next would
+pass its byte bound, and every batch is sent before a commit moves the checkpoint, so a
+checkpoint never passes an upload that was not answered. Each answer is counted as a put
+of it alone. A batch is sent under its own idempotency key, a digest of the claim and the
+batch's number in the turn: a call whose answer was lost is sent again with the same key
+and answered as the first was, and what an answer left unanswered goes in the next batch,
+under the next key. A server that answers the op as unknown, a replica of an older build
+while builds are replaced, takes the batch and the rest of the turn's uploads by put.
+
 Each call of the reader (a page of the listing, a fetch, a removal or move check) is a
 step the turn's share of its source's upstream budget allows first (`budget.Pacer`). The
 share counts a step once: a step that sends the upstream more than one request sends the
@@ -73,7 +83,15 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple
 from . import field_profile
 from .budget import Pacer, Step
 from .conformance import harness
-from .loom_client import ClaimLost, LoomError, LoomOps, OpsUnavailable, RateLimited
+from .loom_client import (
+    MAX_RATE_WAIT_S,
+    ClaimLost,
+    LoomError,
+    LoomOps,
+    OpsUnavailable,
+    RateLimited,
+    answered_error,
+)
 from .sync_binding import SyncBackend, SyncBinding
 from .sync_types import (
     FollowsMoves,
@@ -114,6 +132,10 @@ ACCESS_LISTS = "access_lists"
 CONTRACT_V2 = "contract_v2"
 # The word that says a put takes `created_at` and `source_author` and stores them.
 PUT_DATES = "put_dates"
+# The word that says the server serves `knowledge.source.worker.put_batch`.
+PUT_BATCH = "put_batch"
+# The JSON of the puts one batch carries at most, in bytes.
+BATCH_BYTES = 16 * 1024 * 1024  # not a setting: half the server's default request cap
 
 _COUNTS = (
     "listed",
@@ -156,14 +178,22 @@ _TURN_ERRORS = frozenset(
         "internal",
     }
 )
-# A put the server refused for the one document it carries: the address is taken, the
-# document is invalid or its source's secret policy refuses a value in it, or a required
-# regression suite holds its text until results for it are recorded. The document is
-# counted failed, the turn goes on, and it is sent again when a listing names it: the next
-# full listing at the latest.
+# A put the server refused for the one document it carries, and the code of a batch entry
+# answered `failed` for itself: the address is taken, the document is invalid, its
+# source's secret policy refuses a value in it or a derived source's document declares
+# no label, or a required regression suite holds its text until results for it are
+# recorded. The document is counted failed, the turn goes on, and it is sent again when a
+# listing names it: the next full listing at the latest.
 _ONE_PUT = frozenset({"CHECKS_REQUIRED", "SOURCE_ADDRESS_TAKEN", "VALIDATION_FAILED"})
 # A put longer than the server, or a limiter in front of it, takes in one request.
 _PUT_TOO_LARGE = "PAYLOAD_TOO_LARGE"
+# The refusals of a whole batch that one of its entries can cause, and what that entry
+# counts once it is sent alone: the request is over a cap, or the op's input refuses a
+# field of the entry.
+_BATCH_REFUSED = {_PUT_TOO_LARGE: "too_large", "VALIDATION_FAILED": "failed"}
+# The entry of a batch's answer that says the embedder refused a window of what is left,
+# without naming it: the server answers it for an entry with others after it.
+_BATCH_SPLIT = "BATCH_SPLIT"
 
 # When the line about a server without the turn ops was last logged, on `now`'s clock.
 _unavailable_logged_at: float | None = None
@@ -175,10 +205,12 @@ _claim_failed_logged_at: dict[str, float] = {}
 class SyncLimits:
     """`documents_per_turn`: uploads one turn sends at most. `max_put_bytes`: the
     longest put the backend's channel carries, as the JSON of its arguments; None for a
-    channel with no cap."""
+    channel with no cap. `batch_entries`: the uploads one put_batch call carries at
+    most, 1 to 500, to a server that serves it."""
 
-    documents_per_turn: int = 40
+    documents_per_turn: int = 500
     max_put_bytes: int | None = None
+    batch_entries: int = 500
 
 
 @dataclass(frozen=True)
@@ -316,6 +348,16 @@ class _LiveOperation:
         return await (send() if upstream is not None else self.live.call(send))
 
 
+class _Upload(NamedTuple):
+    """One upload of the turn: the put's arguments less the turn's own, the length of
+    the put's JSON, and the listed id of a document the upstream moved, whose copy is
+    retired once the source holds the document at its new id ('' for none)."""
+
+    entry: dict[str, Any]
+    size: int
+    retires: str
+
+
 class _Copy(NamedTuple):
     """One copy the source holds: the revision it was uploaded at, whether it can be
     searched, and when its access list was read upstream ('' for none)."""
@@ -396,7 +438,7 @@ async def run_turn(
         )
     try:
         pacer = Pacer(now=now, sleep=sleep, rand=rand)
-        turn = _Turn(loom, backend, claimed, limits, now, pacer, wall=wall)
+        turn = _Turn(loom, backend, claimed, limits, now, pacer, wall=wall, sleep=sleep)
     except LoomError:
         return TurnReport("stopped")
     report = await turn.run()
@@ -432,11 +474,12 @@ class _Turn:
         pacer: Pacer,
         *,
         wall: Callable[[], float],
+        sleep: Callable[[float], Awaitable[None]],
     ) -> None:
         source = _read(claimed, "source", dict)
         items = _read(source, "items", list)
         self._loom, self._backend, self._limits, self._now = loom, backend, limits, now
-        self._wall = wall
+        self._wall, self._sleep = wall, sleep
         self._claim: str = _read(claimed, "claim", str)
         self._binding = SyncBinding(
             org=loom.org,
@@ -497,6 +540,8 @@ class _Turn:
         # order, each with the count that stopped its put (`_count_unsent`): where each
         # lives is asked only when a full listing needs it.
         self._unlocated: list[tuple[str, str]] = []
+        # The observations of the page being read, which its commit carries.
+        self._observed: list[tuple[str, str]] = []
         # What the server serves of the turn protocol: the claim answer's one list,
         # which an older server leaves out.
         answered = claimed.get("server_features")
@@ -508,6 +553,19 @@ class _Turn:
         self._lists = ACCESS_LISTS in features
         # Whether the server stores a put's creation time and author.
         self._dates = PUT_DATES in features
+        # Whether the uploads go in batches: true until a server answers put_batch as an
+        # op it does not serve.
+        self._batching = PUT_BATCH in features
+        # The uploads waiting for the next batch, the document ids they carry, and the
+        # length of their puts' JSON.
+        self._pending: list[_Upload] = []
+        self._pending_ids: set[str] = set()
+        self._pending_bytes = 0
+        self._batch_bytes = min(BATCH_BYTES, limits.max_put_bytes or BATCH_BYTES)
+        # A batch's key is `<prefix>:<number>`: the claim is a bearer secret, so the key
+        # carries a digest of it, and the batches of the turn are numbered from 1.
+        self._key_prefix = hashlib.sha256(self._claim.encode()).hexdigest()[:32]
+        self._batches = 0
         # Only a server that advertises the contract stores a report: an older one is
         # never sent one.
         self._qualify = isinstance(source.get("qualify"), dict) and CONTRACT_V2 in features
@@ -819,11 +877,11 @@ class _Turn:
     async def _sync(self, reader: SourceReader) -> str:
         """List the source, upload what changed and report removals, a commit a page.
         Each page asks for the copies of the documents it names, so a turn's reads
-        follow what it lists and not what the source holds. The answer is the last
-        commit's `listing`: `complete` when the listing reached its end, `partial` when
-        the turn or the reader stopped before it."""
+        follow what it lists and not what the source holds. The uploads waiting for a
+        batch are sent before each commit. The answer is the last commit's `listing`:
+        `complete` when the listing reached its end, `partial` when the turn or the
+        reader stopped before it."""
         seen: set[str] = set()
-        observed: list[tuple[str, str]] = []
         complete = more = False
         pages = reader.list_since(
             self._checkpoint or None, full=self._full, deadline=self._deadline
@@ -843,7 +901,7 @@ class _Turn:
                     self._counts["listed"] += len(page.items)
                     complete, more = page.complete, page.more
                     stored = await self._held(page)
-                    observed = [(gone, "gone") for gone in page.gone if gone in stored]
+                    self._observed = [(gone, "gone") for gone in page.gone if gone in stored]
                     for item in page.items:
                         seen.add(item.id)
                         kind, moved = await self._document(reader, item, stored.get(item.id))
@@ -852,9 +910,10 @@ class _Turn:
                             # check must not report a copy there.
                             seen.add(moved)
                         if kind:
-                            observed.append((item.id, kind))
-                    await self._page(observed, page.checkpoint)
-                    observed = []
+                            self._observed.append((item.id, kind))
+                    await self._flush()
+                    await self._page(self._observed, page.checkpoint)
+                    self._observed = []
                     # Past the last page the deadline cuts only the absence check.
                     if more and self._now() >= self._deadline:
                         raise _Spent
@@ -862,8 +921,9 @@ class _Turn:
         except _Spent:
             # The page that was cut is listed again by the next turn: its checkpoint is
             # not committed, what its documents showed is.
-            if observed:
-                await self._page(observed, self._checkpoint)
+            await self._flush()
+            if self._observed:
+                await self._page(self._observed, self._checkpoint)
             return "partial"
         finally:
             close = getattr(pages, "aclose", None)
@@ -1047,59 +1107,161 @@ class _Turn:
         at_moved = None
         if 0 < len(document.id) <= _ID_CHARS:
             at_moved = (await self._stored([document.id])).get(document.id)
-        capped = counts["over_cap"]
-        stored = await self._put(document, at_moved)
-        if held and counts["over_cap"] > capped:
-            # The limit kept the move out: the copy at the listed id stays as it was made.
-            counts["over_cap_moved"] += 1
-        return ("gone" if held and stored else ""), document.id
+        await self._put(document, at_moved, retires=item.id if held else "")
+        return "", document.id
 
-    async def _put(self, document: SyncDocument, held: _Copy | None) -> bool:
+    async def _put(self, document: SyncDocument, held: _Copy | None, retires: str = "") -> None:
         """Upload `document`, whose stored copy is `held`, unless that copy is current
-        or the turn sends no such put. The answer says whether the source holds the
-        document at its revision now."""
+        or the turn sends no such put: by put, or in the next batch. `retires` is the
+        listed id of a document the upstream moved to `document.id` (`_Upload`)."""
         counts = self._counts
         if self._current(held, document.revision):
             counts["unchanged"] += 1
-            return True
+            self._moved(retires, "unchanged")
+            return
         if document.access is not None and not self._lists:
             counts["withheld_n1"] += 1
-            return False
-        if self._count_unsent(held):
-            return False
+            return
+        if unsent := self._count_unsent(held):
+            self._moved(retires, unsent)
+            return
         try:
-            arguments = {
-                **self._scope(),
-                **upload(
-                    document, with_access=self._mirrored and self._lists, with_dates=self._dates
-                ),
-            }
+            entry = upload(
+                document, with_access=self._mirrored and self._lists, with_dates=self._dates
+            )
         except UnicodeError:  # text that is not UTF-8 is no document
             counts["failed"] += 1
-            return False
+            return
+        size = len(json.dumps({**self._scope(), **entry}))
         most = self._limits.max_put_bytes
-        if most is not None and len(json.dumps(arguments)) > most:
+        if most is not None and size > most:
             counts["too_large"] += 1
-            return False
+            return
         if not await self._backend.still_bound(self._binding):
             raise ReaderError("reconnect_required")
         self._puts += 1
+        one = _Upload(entry, size, retires)
+        if self._batching:
+            await self._queue(one)
+        else:
+            await self._put_one(one)
+
+    async def _put_one(self, one: _Upload) -> None:
+        """Send `one` by put and count its answer."""
         try:
             # The bound above measured the document alone: the put carries no
             # rate-limit answer (`_exchange`).
-            answer = await self._exchange(self._loom.put, arguments)
+            answer = await self._exchange(self._loom.put, {**self._scope(), **one.entry})
         except LoomError as e:
             if e.code == _PUT_TOO_LARGE:
-                counts["too_large"] += 1
-                return False
-            if e.code not in _ONE_PUT:
+                self._counts["too_large"] += 1
+            elif e.code in _ONE_PUT:
+                self._counts["failed"] += 1
+            else:
                 raise
-            counts["failed"] += 1
-            return False
-        status = answer.get("status")
+            return
+        self._settle(answer.get("status"), one.retires)
+
+    async def _queue(self, one: _Upload) -> None:
+        """Hold `one` for the next batch. The batch is sent first when `one` would pass
+        its byte bound or carries a document it holds, since a call names a document
+        once, and once it holds `batch_entries` uploads."""
+        document_id = one.entry["document_id"]
+        if self._pending and (
+            self._pending_bytes + one.size > self._batch_bytes or document_id in self._pending_ids
+        ):
+            await self._flush()
+            if not self._batching:  # the server does not serve batches
+                await self._put_one(one)
+                return
+        self._pending.append(one)
+        self._pending_ids.add(document_id)
+        self._pending_bytes += one.size
+        if len(self._pending) >= self._limits.batch_entries:
+            await self._flush()
+
+    async def _flush(self) -> None:
+        """Send the uploads waiting for a batch, in order, each call under the next key,
+        and count each entry's answer as a put's. A call refused whole for its size or
+        an entry's field is sent again in halves until the entry at fault goes alone and
+        is counted as its put would be; so is what an answer left after `BATCH_SPLIT`.
+        An entry answered `failed` for itself is counted, and the rest go in the next
+        call; one answered `failed` with a wait, for a dependency that cannot answer
+        now, is waited for once a flush, and a second wait ends the turn as a rate
+        limit does. A server that does not serve the op takes these uploads, and the
+        turn's later ones, by put."""
+        pending = self._pending
+        self._pending, self._pending_ids, self._pending_bytes = [], set(), 0
+        take, waited = len(pending), False
+        while pending:
+            batch = pending[:take]
+            self._batches += 1
+            try:
+                answer = await self._loom.put_batch(
+                    {**self._scope(), "entries": [one.entry for one in batch]},
+                    key=f"{self._key_prefix}:{self._batches}",
+                )
+            except OpsUnavailable:  # a replica of an older build answered
+                self._batching = False
+                for one in pending:
+                    await self._put_one(one)
+                return
+            except LoomError as e:
+                if e.code not in _BATCH_REFUSED:
+                    raise
+                if len(batch) > 1:
+                    take = (len(batch) + 1) // 2
+                else:
+                    self._counts[_BATCH_REFUSED[e.code]] += 1
+                    del pending[0]
+                    take = len(pending)
+                continue
+            results = _read(answer, "results", list)
+            done = self._settle_batch(batch, results)
+            del pending[:done]
+            if done == len(batch):
+                continue  # after a split the next part follows at the same size
+            failed = results[done]
+            error = answered_error(failed.get("error_code"))
+            if failed.get("status") != "failed":
+                raise LoomError("UNREADABLE")
+            wait = failed.get("retry_after_s")
+            if error.code in _ONE_PUT:  # that document alone: the rest go whole
+                self._counts["failed"] += 1
+                del pending[0]
+                take = len(pending)
+            elif error.code == _BATCH_SPLIT and len(batch) - done > 1:
+                take = (len(batch) - done + 1) // 2
+            elif type(error) is LoomError and type(wait) is int and wait > 0:
+                # A dependency of the write cannot answer now.
+                if waited or wait > MAX_RATE_WAIT_S:
+                    raise RateLimited(error.code, wait)
+                waited = True
+                await self._sleep(wait)
+            else:
+                raise error
+
+    def _settle_batch(self, batch: list[_Upload], results: list[Any]) -> int:
+        """Settle the uploads of `batch` that `results`, a put_batch answer's, answered
+        before its first entry that failed or was not attempted: their number."""
+        if len(results) != len(batch):
+            raise LoomError("UNREADABLE")
+        done = 0
+        for one, result in zip(batch, results, strict=True):
+            status = result.get("status") if isinstance(result, dict) else None
+            if status in ("failed", "not_attempted"):
+                break
+            self._settle(status, one.retires)
+            done += 1
+        return done
+
+    def _settle(self, status: Any, retires: str) -> None:
+        """Count `status`, what the server answered for one upload, put alone or in a
+        batch, and settle the copy at `retires` (`_moved`)."""
+        counts = self._counts
         if status == "stored":
             counts["uploaded"] += 1
-        elif status in _PUT_COUNTED:
+        elif isinstance(status, str) and status in _PUT_COUNTED:
             counts[status] += 1
             self._at_cap = self._at_cap or status == "over_cap"
             self._over_budget = self._over_budget or status == "over_budget"
@@ -1109,7 +1271,19 @@ class _Turn:
             # A mirrored turn sends each document whose list is due: the turn's deadline
             # bounds those, and its uploads count only what changed.
             self._puts -= 1
-        return status in _PUT_HELD
+        self._moved(retires, status)
+
+    def _moved(self, retires: str, status: str) -> None:
+        """Settle the copy at `retires`, the listed id of a document the upstream moved,
+        by `status`, the outcome of the document's upload at its new id: once the source
+        holds the document there, the copy is reported gone with the page; when the
+        limit kept the move out, the copy stays as it was made."""
+        if not retires:
+            return
+        if status in _PUT_HELD:
+            self._observed.append((retires, "gone"))
+        elif status == "over_cap":
+            self._counts["over_cap_moved"] += 1
 
 
 def upload(document: SyncDocument, *, with_access: bool, with_dates: bool) -> dict[str, Any]:

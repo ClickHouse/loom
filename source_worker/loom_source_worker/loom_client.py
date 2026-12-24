@@ -26,6 +26,8 @@ _OPS = "knowledge.source.worker."
 MAX_RATE_WAIT_S = 60
 # How long `HttpLoom` waits for one answer: a put embeds its document before it answers.
 REQUEST_TIMEOUT_S = 120.0
+# How long a keyed call whose channel failed waits before it is sent again.
+RESEND_AFTER_S = 1.0
 _CODE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 
 
@@ -59,11 +61,21 @@ class RateLimited(LoomError):
 _RAISED: dict[str, type[LoomError]] = {"CLAIM_LOST": ClaimLost, "UNKNOWN_OP": OpsUnavailable}
 # The answers that ask the caller to wait `retry_after_s`: the op's rate class is
 # spent, the server process sheds the worker protocol to keep room for interactive
-# requests, or the model gateway paces the embedding call of a put.
-_WAIT = frozenset({"RATE_LIMITED", "SERVER_BUSY", "MODEL_CALL_DEFERRED"})
+# requests, the model gateway paces the embedding call of a put, or a call sent again
+# with its key reached the server while the first one still runs.
+_WAIT = frozenset({"RATE_LIMITED", "SERVER_BUSY", "MODEL_CALL_DEFERRED", "IDEMPOTENT_IN_PROGRESS"})
 # The code of an HTTP refusal whose body names none: a limiter or a request cap in
 # front of the server, and the transport's own check of a request body.
 _UNCODED = {429: "RATE_LIMITED", 413: "PAYLOAD_TOO_LARGE", 422: "VALIDATION_FAILED"}
+
+
+def answered_error(code: object) -> LoomError:
+    """The error of a failure the server answered with `code`: `ClaimLost` or
+    `OpsUnavailable` for theirs, else `LoomError` with the code, and UNREADABLE for a
+    value that is no code."""
+    if not isinstance(code, str) or not _CODE.fullmatch(code):
+        return LoomError("UNREADABLE")
+    return _RAISED.get(code, LoomError)(code)
 
 
 def _wait_asked(refusal: dict[str, Any], waited: bool) -> int:
@@ -71,20 +83,21 @@ def _wait_asked(refusal: dict[str, Any], waited: bool) -> int:
     refusal raises its `LoomError`, and so does a wait asked a second time or one
     longer than MAX_RATE_WAIT_S."""
     code, wait = refusal.get("code"), refusal.get("retry_after_s")
-    if not isinstance(code, str) or not _CODE.fullmatch(code):
-        raise LoomError("UNREADABLE")
-    if code in _WAIT:
+    error = answered_error(code)
+    if error.code in _WAIT:
         asked = wait if type(wait) is int and wait > 0 else 0
         if waited or not 0 < asked <= MAX_RATE_WAIT_S:
-            raise RateLimited(code, asked)
+            raise RateLimited(error.code, asked)
         return asked
-    raise _RAISED.get(code, LoomError)(code)
+    raise error
 
 
 class LoomOps(Protocol):
-    """The turn ops. `stored`, `put`, `commit` and `renew` take the op's arguments
-    without `org`, which is the client's, and every method answers the op's output,
-    which may leave out an empty string or list. A failed op raises `LoomError`."""
+    """The turn ops. `stored`, `put`, `put_batch`, `commit` and `renew` take the op's
+    arguments without `org`, which is the client's, and every method answers the op's
+    output, which may leave out an empty string or list. A failed op raises `LoomError`.
+    `put_batch` is sent with `key`, the idempotency key of one batch of one turn: the
+    server answers a call sent again with it as it answered the first."""
 
     @property
     def org(self) -> str: ...
@@ -95,6 +108,8 @@ class LoomOps(Protocol):
 
     async def put(self, arguments: dict[str, Any]) -> dict[str, Any]: ...
 
+    async def put_batch(self, arguments: dict[str, Any], *, key: str) -> dict[str, Any]: ...
+
     async def commit(self, arguments: dict[str, Any]) -> dict[str, Any]: ...
 
     async def renew(self, arguments: dict[str, Any]) -> dict[str, Any]: ...
@@ -102,7 +117,10 @@ class LoomOps(Protocol):
 
 class _Ops(ABC):
     """The turn ops over `_send`, which sends one request. An answer that asks the
-    caller to wait is waited out with `sleep` and the op is sent again, once an op."""
+    caller to wait is waited out with `sleep` and the op is sent again, once an op. A
+    keyed op whose channel failed is sent again with its key after RESEND_AFTER_S, once:
+    the answer may be lost and not the write, and the server answers the key's first
+    call again, or runs the op if that call never reached it."""
 
     def __init__(self, org: str, sleep: Callable[[float], Awaitable[None]]) -> None:
         self._org, self._sleep = org, sleep
@@ -112,14 +130,24 @@ class _Ops(ABC):
         return self._org
 
     @abstractmethod
-    async def _send(self, op: str, arguments: dict[str, Any]) -> tuple[dict[str, Any], bool]:
-        """Send `op` once: its answer and False, or the refusal's detail and True."""
+    async def _send(
+        self, op: str, arguments: dict[str, Any], key: str
+    ) -> tuple[dict[str, Any], bool]:
+        """Send `op` once, with the idempotency key `key` unless it is '': its answer and
+        False, or the refusal's detail and True."""
 
-    async def _call(self, op: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    async def _call(self, op: str, arguments: dict[str, Any], key: str = "") -> dict[str, Any]:
         arguments = {"org": self._org, **arguments}
-        waited = False
+        waited = resent = False
         while True:
-            answer, refused = await self._send(op, arguments)
+            try:
+                answer, refused = await self._send(op, arguments, key)
+            except LoomError as e:
+                if not key or resent or e.code != "UNAVAILABLE":
+                    raise
+                resent = True
+                await self._sleep(RESEND_AFTER_S)
+                continue
             if not refused:
                 return answer
             wait = _wait_asked(answer, waited)
@@ -138,6 +166,9 @@ class _Ops(ABC):
     async def put(self, arguments: dict[str, Any]) -> dict[str, Any]:
         return await self._call("put", arguments)
 
+    async def put_batch(self, arguments: dict[str, Any], *, key: str) -> dict[str, Any]:
+        return await self._call("put_batch", arguments, key)
+
     async def commit(self, arguments: dict[str, Any]) -> dict[str, Any]:
         return await self._call("commit", arguments)
 
@@ -152,7 +183,9 @@ class ToolCallerLoom(_Ops):
     as `MODEL_CALL_DEFERRED`, as a JSON-RPC error and not as a result: `call_tool`
     answers a JSON-RPC error whose `data` has a `code` as an error result with that
     `data` as its structured content. It raises `ReaderError` for any other failure of
-    the channel. `sleep` waits out an answer that asks the caller to wait, once an op."""
+    the channel. A call's idempotency key rides in its arguments as `_idempotency_key`,
+    where the op tool reads it. `sleep` waits out an answer that asks the caller to
+    wait, once an op."""
 
     def __init__(
         self,
@@ -164,7 +197,11 @@ class ToolCallerLoom(_Ops):
         super().__init__(org, sleep)
         self._call_tool = call_tool
 
-    async def _send(self, op: str, arguments: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    async def _send(
+        self, op: str, arguments: dict[str, Any], key: str
+    ) -> tuple[dict[str, Any], bool]:
+        if key:
+            arguments = {**arguments, "_idempotency_key": key}
         try:
             result = await self._call_tool({"op": _OPS + op, "arguments": arguments})
         except ReaderError:
@@ -185,8 +222,9 @@ class HttpLoom(_Ops):
 
     A 404 is a server without the op, a 429 whose body names no code a rate limit, a
     413 whose body names none a request over a cap, and a 422 whose body names none the
-    op's refusal of its input. `sleep` waits out an answer that asks the caller to
-    wait, once an op."""
+    op's refusal of its input. A call's idempotency key is sent in its
+    `Idempotency-Key` header. `sleep` waits out an answer that asks the caller to wait,
+    once an op."""
 
     def __init__(
         self,
@@ -212,12 +250,14 @@ class HttpLoom(_Ops):
     async def aclose(self) -> None:
         await self._client.aclose()
 
-    async def _send(self, op: str, arguments: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    async def _send(
+        self, op: str, arguments: dict[str, Any], key: str
+    ) -> tuple[dict[str, Any], bool]:
         try:
-            authorization = {"Authorization": f"Bearer {self._token()}"}
-            response = await self._client.post(
-                f"/v1/{_OPS}{op}", json=arguments, headers=authorization
-            )
+            headers = {"Authorization": f"Bearer {self._token()}"}
+            if key:
+                headers["Idempotency-Key"] = key
+            response = await self._client.post(f"/v1/{_OPS}{op}", json=arguments, headers=headers)
         except (OSError, httpx.HTTPError):  # the token file, or the connection
             raise LoomError("UNAVAILABLE") from None
         status = response.status_code

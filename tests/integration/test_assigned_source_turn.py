@@ -65,6 +65,7 @@ _NO_COUNTS = dict.fromkeys(
     ),
     0,
 )
+PUT, PUT_BATCH = "knowledge.source.worker.put", "knowledge.source.worker.put_batch"
 # The fixtures list four documents: one reads whole, one is cut short and two have no
 # fetch among the fixtures.
 _FIRST = {**_NO_COUNTS, "listed": 4, "uploaded": 1, "too_large": 1, "failed": 2}
@@ -77,8 +78,10 @@ class _Host:
     def __init__(self, base: str, org: str, token: str, mappings: Path) -> None:
         self._base, self._org, self._token, self._mappings = base, org, token, mappings
         self.allowed = frozenset({REF})
-        # The Loom ops the worker sent, by name.
+        # The Loom ops the worker sent, by name, and the document each upload carried, by
+        # put or in a batch.
         self.ops: list[str] = []
+        self.uploads: list[str] = []
         # The calls made on the upstream connection: `list_tools`, and each tool called.
         self.upstream: list[str] = []
         entries = json.loads((_FIXTURES / "tools.json").read_text())
@@ -121,6 +124,11 @@ class _Host:
         names in a JSON-RPC error is answered as an error result, as the worker's client
         expects; any other failure is the channel's."""
         self.ops.append(arguments["op"])
+        sent = arguments["arguments"]
+        if arguments["op"] == PUT_BATCH:
+            self.uploads += [entry["document_id"] for entry in sent["entries"]]
+        elif arguments["op"] == PUT:
+            self.uploads.append(sent["document_id"])
         call = {
             "jsonrpc": "2.0",
             "id": len(self.ops),
@@ -158,7 +166,8 @@ class _Host:
             )
 
     def puts(self) -> int:
-        return self.ops.count("knowledge.source.worker.put")
+        """The documents the worker uploaded, by put or in a batch."""
+        return len(self.uploads)
 
 
 def _assigned(
@@ -610,3 +619,97 @@ async def test_a_mirrored_host_turn_stores_the_list_in_the_mirror(
         "owner": "",
         "unread": False,
     }
+
+
+class _Twenty:
+    """A reader that lists twenty documents on one page and fetches each."""
+
+    budgeted = True
+    ids = [f"page-{n:02d}" for n in range(20)]
+
+    async def list_since(
+        self, checkpoint: str | None, *, full: bool, deadline: float
+    ) -> AsyncIterator[Page]:
+        yield Page([Listed(key, "r1", "", key, "") for key in self.ids], [], "end", True)
+
+    async def fetch(self, document_id: str, *, deadline: float) -> SyncDocument:
+        return SyncDocument(
+            id=document_id,
+            title=f"Runbook {document_id}",
+            text=f"# Runbook {document_id}\n\nBefore a release, {QUERY}.",
+            link="",
+            revision="r1",
+            modified_at="",
+        )
+
+    async def removed(
+        self, document_id: str, *, deadline: float
+    ) -> Literal["gone", "present", "unknown"]:
+        return "unknown"
+
+
+class _BatchlessServer(_Host):
+    """The host of a server whose claim answers list no `put_batch`: a build before the
+    op, or what a worker before it reads of any claim."""
+
+    async def _loom(self, tool: str, arguments: dict[str, Any]) -> ToolResult:
+        result = await super()._loom(tool, arguments)
+        answer = result.structured
+        if arguments["op"] == "knowledge.source.worker.claim" and isinstance(answer, dict):
+            features = [one for one in answer.get("server_features", []) if one != "put_batch"]
+            result = ToolResult({**answer, "server_features": features}, [], result.is_error)
+        return result
+
+
+class _OlderReplica(_Host):
+    """The host of a server whose claims list `put_batch` while a replica of the build
+    before it answers each put_batch, as the op tool answers an op it does not serve."""
+
+    async def _loom(self, tool: str, arguments: dict[str, Any]) -> ToolResult:
+        if arguments["op"] == PUT_BATCH:
+            self.ops.append(PUT_BATCH)
+            return ToolResult({"code": "UNKNOWN_OP", "error": "unknown op"}, [], True)
+        return await super()._loom(tool, arguments)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("host", "batches", "puts"),
+    [(_Host, 1, 0), (_BatchlessServer, 0, 20), (_OlderReplica, 1, 20)],
+    ids=["batches", "no-feature", "older-replica"],
+)
+async def test_worker_version_skew(
+    control_plane_url: str,
+    mint_test_token: Any,
+    ch_client: Any,
+    worker_source_org: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    host: type[_Host],
+    batches: int,
+    puts: int,
+) -> None:
+    """Fails when a worker does not store the twenty documents of a turn: in one batch
+    against a server that serves put_batch, by put against one whose claim lists no
+    `put_batch`, as one before the op answers or a worker before it reads, and by put
+    after a replica of the build before answers its batch as an op it does not serve."""
+    monkeypatch.setattr(
+        "loom_source_worker.host.HostBackend", partial(_PermissionedBackend, _Twenty())
+    )
+    org, _, source_id, worker = _assigned(
+        control_plane_url,
+        mint_test_token,
+        ch_client,
+        worker_source_org,
+        tmp_path,
+        f"host-skew-{host.__name__.strip('_').lower()}",
+        host=host,
+    )
+
+    (turn,) = (await worker.run()).turns
+
+    assert (turn.outcome, turn.listing, turn.error) == ("done", "complete", "")
+    assert turn.counts == {**_NO_COUNTS, "listed": 20, "uploaded": 20}
+    assert (worker.ops.count(PUT_BATCH), worker.ops.count(PUT)) == (batches, puts)
+    stored = sorted(_copy(source_id, key) for key in _Twenty.ids)
+    assert [copy[:2] for copy in _live_copies(ch_client, org)] == [(HOME, uri) for uri in stored]

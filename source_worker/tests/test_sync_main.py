@@ -67,11 +67,13 @@ def test_an_unknown_settings_key_stops_the_process(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """Fails when settings with an unknown or repeated key, a Loom origin that is not
-    https, a poll interval outside 15 to 3600 or a relative path start the process, or
-    the refusal repeats a value."""
+    https, a poll interval outside 15 to 3600, a turn's uploads outside 1 to 10,000, a
+    batch's outside 1 to 500 or a relative path start the process, or the refusal
+    repeats a value."""
     good = _settings(tmp_path)
     parsed = parse_settings(json.dumps(good).encode())
-    assert (parsed.poll_seconds, parsed.documents_per_turn, parsed.loom_ca_file) == (60, 40, None)
+    assert (parsed.poll_seconds, parsed.documents_per_turn, parsed.batch_entries) == (60, 500, 500)
+    assert parsed.loom_ca_file is None
     for changed in (
         {"loom_tokenfile": "/run/token"},
         {"loom_origin": "http://loom.example"},
@@ -80,6 +82,9 @@ def test_an_unknown_settings_key_stops_the_process(
         {"poll_seconds": 3601},
         {"poll_seconds": "60"},
         {"documents_per_turn": 0},
+        {"documents_per_turn": 10_001},
+        {"batch_entries": 0},
+        {"batch_entries": 501},
         {"profiles_dir": "profiles"},
         {"loom_ca_file": "ca.pem"},
         {"org": ""},
@@ -388,6 +393,43 @@ async def test_sigterm_ends_after_the_current_op(caplog: pytest.LogCaptureFixtur
     assert [name for name, _ in loom.ops] == ["claim", "stored", "put"]
     # The turn did not end: the next claim resumes it from the server's checkpoint.
     assert not [record for record in caplog.records if "source turn" in record.message]
+
+
+async def test_a_stop_ends_the_batches_too() -> None:
+    """Fails when the guarded client sends a batch without its key, or one after the
+    process was told to stop."""
+    loom, stop = Loom(), asyncio.Event()
+    guarded = sync_main._UntilStopped(loom, stop)
+    batch = {"namespace": "team", "name": "wiki", "claim": "c", "entries": [{"document_id": "a"}]}
+
+    assert (await guarded.put_batch(batch, key="k:1"))["results"][0]["status"] == "stored"
+    stop.set()
+    with pytest.raises(sync_main._Stopped):
+        await guarded.put_batch(batch, key="k:2")
+    assert loom.keys == ["k:1"]
+
+
+async def test_the_settings_bound_a_turns_batches(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when the process does not run its turns with the settings' uploads a turn
+    and a batch."""
+    settings = parse_settings(
+        json.dumps({**_settings(tmp_path), "documents_per_turn": 900, "batch_entries": 25}).encode()
+    )
+    ran: list[SyncLimits] = []
+
+    async def serve(*_: Any, limits: SyncLimits, **__: Any) -> None:
+        ran.append(limits)
+
+    monkeypatch.setattr(sync_main, "serve", serve)
+    monkeypatch.setattr(sync_main, "stop_on_signals", lambda loop, stop: None)
+    backend = ServiceBackend([])
+    loom = HttpLoom(origin="https://loom.example", org="acme", token=lambda: "token")
+
+    await sync_main._run(settings, loom, backend, asyncio.Event())
+
+    assert ran == [SyncLimits(documents_per_turn=900, batch_entries=25)]
 
 
 def _settings_with_token(tmp_path: Path) -> sync_main._Settings:
