@@ -19112,7 +19112,50 @@ in ClickHouse as before.
      `tests/unit/test_readiness.py` and `tests/unit/test_health_error_text.py` check
      N's side; the mixed-version gate does not check this rule.
 
-799. **A Go module the tier moved past without building** (no migration): N's
+799. **A `knowledge.get` page over MCP is planned as the reply sends it** (no migration; no
+     stored form, wire field or setting differs). N measures what a read of one document
+     takes beside its page's text, and the graph room of a read with `links`, without the
+     empty values the MCP reply leaves out, unless the call asks to explain, comes through
+     the assistant toolset or the answer nests past `MAX_NESTING`, and with what the reply
+     adds from the request: the clamp of `reply_chars`, the `include_per_item` entry, the
+     audience echoed, the request's `degraded` notes, `ignored_args`, the namespace notes
+     and the continuation as the listing names it. N-1 counts every null and leaves those
+     additions to the page margin. So over MCP N serves
+     longer pages than N-1, and at the default `mcp_reply_max_chars` it serves a copied
+     meeting of about 435 to 628 participants with no person keys, which N-1 refuses with
+     `reply_budget_too_small`. Each page names the next by the characters served
+     (`reply_offset`) and the digest of the text (`reply_set`), which both builds read
+     alike, so pages that N and N-1 serve in turn join to the same text; a continuation of
+     such a meeting that reaches N-1 is refused there as its first call is, and a retry
+     that reaches N serves it. HTTP (the graph room of a read without text too), each item
+     of a read of several documents and a page of the passages of a past read are measured
+     as dumped on both builds, every null with them, and leave what the reply adds to the
+     margin. Nothing is stored, so a
+     rollback needs no step. `tests/unit/test_untrusted_fence.py`,
+     `tests/unit/test_item_links_walk.py`, `tests/unit/test_knowledge_get_items.py` and
+     `tests/unit/test_mcp_lean_results.py` check N's side; the mixed-version gate does not
+     check this rule.
+
+800. **`run.complete` answers the id of an MCP session's run as a run that does not
+     exist** (no migration; no stored form, wire field or statement changes): N answers
+     a `run.complete` on an id of the shape of an MCP session's run (`mcp-` and 40 hex
+     digits) with `RESOURCE_NOT_FOUND` (404 over HTTP, an error result with that code
+     over MCP) and leaves the run's row as it is, whether the call names the id in
+     `run_id` or takes it from the `X-Loom-Run-Id` header over MCP, as both builds
+     answer a curator's id
+     ([ids the server reserves](../features/runs.md#ids-the-server-reserves)). N-1
+     accepts the call as a close of, or a report on, the session's run. A call is
+     answered by the build of the replica it reaches, so while both serve, the same
+     call is not found on one replica and lands on another. A run N-1 closed that way is
+     re-opened by the transport as after any close, and what the call wrote stays. The
+     coding plugins and the SDKs complete and claim only runs `run.begin`
+     opened, whose ids never have the shape on either build, so both builds answer
+     their calls alike. Nothing is stored in another form, so a rollback needs no step,
+     and N-1 takes the call again. `tests/unit/test_run_report.py` and
+     `tests/unit/test_mcp_claimed_run.py` check N's side, and the mixed-version gate
+     does not check this rule.
+
+801. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`, a
      `go.work` or `go.work.sum` in its directory or above it, or, below a `go.work` the
@@ -19120,7 +19163,7 @@ in ClickHouse as before.
      value `unbuilt:` and the run's base), before it moves `scip_commit_go`, and a later
      run from that base that builds the module ends the mark, also for a file whose change
      was reverted, which no apply names, unless the file's fast-tier row holds bytes the
-     run's target lacks: the mark then becomes the target's revision mark (rule 800), one
+     run's target lacks: the mark then becomes the target's revision mark (rule 802), one
      an unbuilt mark may have replaced. N-1 reads
      the mark as in force, as it reads any non-empty one, and empties it when it applies
      the file. A base build older than rule 150 neither reads nor empties any mark, and
@@ -19151,7 +19194,7 @@ in ClickHouse as before.
      lacks or the batch's read of the builds' manifests passed 100,000 names before that
      build's. It takes and
      gives up the namespace's
-     file-rows fence (rule 800) before its first read, then inside the fence reads the rows
+     file-rows fence (rule 802) before its first read, then inside the fence reads the rows
      stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -19190,7 +19233,7 @@ in ClickHouse as before.
      module it would run from a commit, or does not run: unless a run of the pass builds
      the module in full, the pass marks each file of the module with compiler rows
      (`scip_stale:go:<path>`, value `unbuilt:` and an empty base) before its move, keeps
-     a mark that stands there other than a revision mark (rule 800), which the move can
+     a mark that stands there other than a revision mark (rule 802), which the move can
      end, ends none of the module's marks after the move, and leaves the module owed in
      full past it. N also keeps each other entry another pass wrote there after its read:
      a module it does not name stays owed from that entry's base past its move unless a
@@ -19296,7 +19339,7 @@ in ClickHouse as before.
      N-1 alone, until a window N runs that changes the file or that config, or N's next
      full run. The mixed-version gate does not check this rule.
 
-800. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+802. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta of any tier but the JVM's marks each file it applied whose fast-tier
      row, no newer than the tier's watermark, was indexed at a commit the delta's commit
      does not contain, with a blob other than the file's there, by the entry's mirror
@@ -19311,7 +19354,7 @@ in ClickHouse as before.
      commit, where N-1 reads the rows by their age. An apply that finds the row covered ends
      the mark, and so does a later N move that finds the row holding the bytes of the mark's
      commit; a Go module that does not build replaces the mark with its unbuilt one (rule
-     799), and so does an uploaded Go batch for a file of a module whose `go.mod` or
+     801), and so does an uploaded Go batch for a file of a module whose `go.mod` or
      `go.sum` changed, or in the directory of a `go.work` or `go.work.sum` that did or below
      it, or in that of any `go.work` of the batch's commit where any `go.mod` or `go.sum`
      changed, and a batch past an unbuilt window for a file it marks. N's fast tier stamps every live file row, and inserts it, inside the namespace's
