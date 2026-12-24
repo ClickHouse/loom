@@ -42,17 +42,25 @@ _PREMISE_EXPLICIT_RE = re.compile(
     r"(supported|unsupported)\s*\**\s*(?:[—:\-–]+\s*(.*))?$",
     re.IGNORECASE,
 )
-# Every other verdict: words that limit it (`partly supported`), or a note, a citation, a
-# stop or more words after it (`supported (as of March), but it no longer holds`). The
-# words are a closed list, so an answer that itself opens with `Premise:` stays as it is.
+# Every other verdict, read without asterisks: words that limit it (`partly supported`), or a
+# note, a citation, a stop or more words after it (`supported (as of March), but it no longer
+# holds`). The words are a closed list, so an answer that itself opens with `Premise:` stays
+# as it is.
 _PREMISE_QUALIFIED_RE = re.compile(
-    r"^\s*\**\s*premise\s*\**\s*:\s*\**\s*(?:(.+?)\s*(?:[—:–]|\s-+)\s*\**\s*)?"
-    r"((?:(?:not|only|partly|partially|mostly|largely|fully|well|still)[\s-]+\**){0,2}"
-    r"(?:un)?supported)\b\**\s*(.*)$",
+    r"^premise\s*:\s*(?:(.+?)\s*(?:[—:–]|\s-+)\s*)?"
+    r"((?:(?:not|no longer|only|partly|partially|mostly|largely|fully|well|still"
+    r"|directly|explicitly|clearly)[\s-]+){0,2}(?:un)?supported)\b\s*(.*)$",
     re.IGNORECASE,
 )
-# The notes and citations right after a verdict, and the punctuation that ends them.
-_NOTES_RE = re.compile(r"^(?:\s*(?:\([^()]*\)|\[[^\[\]]*\]))*[\s*.,;—:\-–]*")
+# What may follow a verdict and limits nothing: `by the memories`, notes and citations, and
+# the punctuation that ends them.
+_NOTES_RE = re.compile(
+    r"^(?:by\b(?:\s+(?:the\s+)?(?:memories|memory|records?)\b)?)?"
+    r"(?:\s*(?:\([^()]*\)|\[[^\[\]]*\]))*[\s.,;—:\-–]*",
+    re.IGNORECASE,
+)
+_SEPARATOR_RE = re.compile(r"(?:[.;,:—–]|\s-)[\s.;,:—–\-]*")
+_CITATION_RE = re.compile(r"\[[^\[\]\s]+\]")
 
 # An answer that already opens with a refusal needs no reordering.
 REFUSAL_OPEN_RE = re.compile(
@@ -96,30 +104,38 @@ def _capitalised(s: str) -> str:
 def split_premise(text: str) -> tuple[str, str | None, str]:
     """Strip a leading ``Premise:`` line. Returns (answer, verdict, sentence):
     verdict is "supported" / "unsupported" or None when no line is present;
-    sentence is the text after the verdict, or after its note, on an unsupported
-    line, or "". A line that says more than its verdict (``partly supported``, words
-    after the note of a ``supported``, or a note with no answer below) opens the
-    answer as a plain sentence, with no verdict."""
+    sentence is the text after the verdict on an unsupported line, or only its refusal
+    when a note or other words come first, or "". A line that says more than its verdict
+    (``partly supported``, words after the note of a ``supported``, or a note with no
+    answer below) opens the answer as a plain sentence, with no verdict."""
     first, _, below = text.partition("\n")
-    rest = below.strip()
+    # With single spaces, as a long run of them would make the patterns backtrack for seconds.
+    first, rest = " ".join(first.split()), below.strip()
     m = _PREMISE_LINE_RE.match(first) or _PREMISE_EXPLICIT_RE.match(first)
     if m:
         return rest, m[1].lower(), (m[2] or "").strip().strip("*").strip()
-    # Without its bold marks, as the cut at the label would leave one of a pair behind, and
-    # with single spaces, as a long run of them would make the pattern backtrack for seconds.
-    m = _PREMISE_QUALIFIED_RE.match(" ".join(first.replace("**", "").split()))
+    # Without asterisks, as the cut at the label would leave one of a bold pair behind.
+    m = _PREMISE_QUALIFIED_RE.match(" ".join(first.replace("*", "").split()))
     if not m:
         return text, None, ""
-    clause, more = (m[1] or "").strip("* "), m[3].strip("* ")
-    verdict, after_notes = m[2].lower().replace("*", ""), _NOTES_RE.sub("", more)
+    clause, verdict, more = (m[1] or "").strip(), m[2].lower(), m[3]
+    after_notes = _NOTES_RE.sub("", more)
+    sentence = ""
     if verdict == "unsupported":
-        return rest, verdict, after_notes
-    if verdict == "supported" and rest and not after_notes:
-        return rest, verdict, ""
-    # Code cannot tell whether the answer below repeats these words, so the reader gets them.
-    said = f"{clause}: {verdict}" if clause else verdict
-    gap = " " if more and more[0] not in ".,;:" else ""
-    return _capitalised(f"{said} by the memories{gap}{more}\n\n{rest}").strip(), None, ""
+        # A few words may stand before the refusal: `as stated — The memories do not record …`.
+        starts = (0, *(sep.end() for sep in _SEPARATOR_RE.finditer(after_notes)))
+        tails = (after_notes[i:] for i in starts)
+        sentence = next(filter(REFUSAL_OPEN_RE.search, tails), "")
+    elif verdict != "supported" or after_notes or not rest:
+        # Code cannot tell whether the answer below repeats these words, so the reader gets them.
+        said = f"{clause}: {verdict}" if clause else verdict
+        source = "" if more.lower().startswith("by ") else " by the memories"
+        gap = " " if more and more[0] not in ".,;:" else ""
+        return _capitalised(f"{said}{source}{gap}{more}\n\n{rest}").strip(), None, ""
+    # An answer that cites nothing is asked again on a stronger model, so it takes the
+    # citations of its line.
+    cites = [] if "[" in rest else [c for c in _CITATION_RE.findall(more) if c not in sentence]
+    return " ".join([rest, *cites]).strip(), verdict, sentence
 
 
 def _as_refusal(sentence: str) -> str:

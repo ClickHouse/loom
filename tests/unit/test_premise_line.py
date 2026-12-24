@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from server.memory.domain import premise_line as pl
@@ -96,10 +98,40 @@ def test_explicit_line_carries_no_speaker_rule() -> None:
         "Premise: the user sleeps in on Sundays — supported [k1] [k2]",
         "Premise: the user sleeps in on Sundays — supported (as of March) [k1].",
         "Premise: the user sleeps in on Sundays — supported.",
+        "Premise: the user sleeps in on Sundays — supported by the memories",
+        "Premise: the user sleeps in on Sundays — supported by [k1].",
     ],
 )
 def test_a_note_after_supported_goes_with_the_line(line: str) -> None:
     assert pl.split_premise(f"{line}\n\nUntil nine. [k]") == ("Until nine. [k]", "supported", "")
+
+
+@pytest.mark.parametrize(
+    ("after", "served"),
+    [
+        ("supported [k1].", "Until nine. [k1]"),
+        ("supported (still true [k1]) [k2]", "Until nine. [k1] [k2]"),
+        # a note in square brackets is no citation
+        ("supported [as of March]", "Until nine."),
+        (
+            "unsupported [k1] — The memories do not record Sundays [k2].",
+            "The memories do not record Sundays [k2]. Until nine. [k1]",
+        ),
+    ],
+)
+def test_an_answer_that_cites_nothing_takes_the_citations_of_its_line(
+    after: str, served: str
+) -> None:
+    text = f"Premise: the user sleeps in on Sundays — {after}\n\nUntil nine."
+    assert pl.apply(*pl.split_premise(text))[0] == served
+
+
+def test_a_long_run_of_spaces_in_the_line_is_read_at_once() -> None:
+    """A pattern that backtracks over the run takes about 5 s."""
+    text = f"Premise:{' ' * 1_200}a detective is hired\n\nA story. [k]"
+    started = time.monotonic()
+    assert pl.split_premise(text) == (text, None, "")
+    assert time.monotonic() - started < 1.0
 
 
 _AWAY = "the user is going away"
@@ -120,6 +152,15 @@ _AWAY = "the user is going away"
         (
             f"{_AWAY} — supported (a key (the spare one) is recorded).",
             "The user is going away: supported by the memories (a key (the spare one) is recorded).",
+        ),
+        # a source the line names stands in place of `by the memories`
+        (
+            f"{_AWAY} — partly supported by the memories (a key).",
+            "The user is going away: partly supported by the memories (a key).",
+        ),
+        (
+            f"{_AWAY} — supported by [k1], not later.",
+            "The user is going away: supported by [k1], not later.",
         ),
         # words before it do
         (
@@ -142,13 +183,25 @@ _AWAY = "the user is going away"
             f"{_AWAY} — not supported (no trip is recorded).",
             "The user is going away: not supported by the memories (no trip is recorded).",
         ),
+        (
+            f"{_AWAY} — no longer supported (it ended in May).",
+            "The user is going away: no longer supported by the memories (it ended in May).",
+        ),
+        (
+            f"{_AWAY} — not explicitly supported.",
+            "The user is going away: not explicitly supported by the memories.",
+        ),
         # a hyphen inside a word is no separator
         (f"{_AWAY} — not-supported", "The user is going away: not-supported by the memories"),
         (f"{_AWAY} — not-**supported**", "The user is going away: not-supported by the memories"),
         (f"{_AWAY} — well-supported", "The user is going away: well-supported by the memories"),
         # no clause
         ("partly supported (a key).", "Partly supported by the memories (a key)."),
-        # bold marks go in pairs
+        # bold and italic marks go in pairs
+        (
+            f"{_AWAY} — *partly* supported (a key).",
+            "The user is going away: partly supported by the memories (a key).",
+        ),
         (
             "**Dana** is away — supported (as of March), but **not** later.",
             "Dana is away: supported by the memories (as of March), but not later.",
@@ -221,6 +274,19 @@ def test_a_note_after_unsupported_keeps_the_refusal_first(after: str, refusal: s
         (", the memories do not record Dana's agency", "The memories do not record Dana's agency."),
         (" [k1] — no memory names Dana's agency", "No memory names Dana's agency."),
         (" as stated; only Priya did.", pl.GENERIC_REFUSAL),
+        # a few words before the refusal go
+        (
+            " by the memories. The memories do not record Dana's agency.",
+            "The memories do not record Dana's agency.",
+        ),
+        (
+            " as stated, for Dana — The memories do not record Dana's agency.",
+            "The memories do not record Dana's agency.",
+        ),
+        (
+            " (a key (the spare one)) — The memories do not record Dana's agency.",
+            "The memories do not record Dana's agency.",
+        ),
     ],
 )
 def test_any_words_after_unsupported_leave_the_refusal_first(after: str, refusal: str) -> None:
