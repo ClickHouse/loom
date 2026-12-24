@@ -1,9 +1,10 @@
 // The Library's Catalogue tab over a fake `fetch`: what a viewer and a namespace admin see
 // of the same catalogue and what each read asks for, the empty state's words and Show
-// Sources for each answer of who adds a source, the reads again on Refresh and after an Edit card dialog closes, a failed read with its request id,
-// a server without the op, every page read through `next.cursor`, and the read again after
-// a move of a card's mode advice is applied, and a composite read's card left to the
-// Composite reads section. The pages are the server-written answers of catalog.fixture.json.
+// Sources for each answer of who adds a source, the reads again on Refresh and after an
+// Edit card dialog closes, a failed read with its request id, a server without the op,
+// every page read through `next.cursor`, and the read again after a move of a card's mode
+// advice is applied, and a composite read's card left to the Composite reads section. The
+// pages are the server-written answers of catalog.fixture.json.
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CatalogCard, KnowledgeCatalogOutput } from "../api/catalog";
@@ -115,7 +116,7 @@ describe("the Catalogue tab", () => {
   // Sources to a reader the Sources tab offers no Add a source, words an instruction while
   // adding is turned off, or makes Show Sources a second primary on the Library page.
   it.each([
-    ["reader", "Add a source from the Sources tab.", true],
+    ["you", "Add a source from the Sources tab.", true],
     ["others", "The namespace's writers and admins add sources.", false],
     [null, null, false],
   ] as const)("says how a source is added when there is none (who adds: %s)", async (whoAdds, line, offered) => {

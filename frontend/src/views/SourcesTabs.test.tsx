@@ -138,7 +138,7 @@ describe("the Sources panel's tabs", () => {
   it("opens the Sources tab from the empty Catalogue's Show Sources, with the focus on its tab", async () => {
     history.replaceState(null, "", "/library?sources=open&sources_tab=catalogue");
     const user = userEvent.setup();
-    render(<main>{tabs(false, "reader")}</main>);
+    render(<main>{tabs(false, "you")}</main>);
     await user.click(await screen.findByRole("button", { name: "Show Sources" }));
     expect(screen.getByRole("tab", { name: "Sources" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByText("The namespace's sources")).toBeInTheDocument();

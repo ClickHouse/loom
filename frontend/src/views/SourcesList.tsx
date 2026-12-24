@@ -1478,7 +1478,7 @@ function ScopedSourcesList({
   // offered here, the writers and admins otherwise, and nothing while adding is turned off,
   // the place takes no new sources, or the list has not been read.
   const whoAdds: WhoAdds =
-    state.kind !== "ready" || !state.accepts || !state.selfService ? null : canAdd ? "reader" : "others";
+    state.kind !== "ready" || !state.accepts || !state.selfService ? null : canAdd ? "you" : "others";
   const label = marks ? `${name}: ${marks}` : name;
   return (
     <>

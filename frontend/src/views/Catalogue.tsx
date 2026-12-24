@@ -16,11 +16,11 @@ const SourceCardDialog = lazy(() => import("../flows/SourceCardDialog").then((m)
 export const CATALOGUE_CUT = "More cards than this view reads. List them all with";
 export const LINT_ABSENT = "Lint findings are not available from this server.";
 
-/** Who the Sources tab lets add a source here: `reader` when it offers this reader Add a
+/** Who the Sources tab lets add a source here: `you` when it offers this reader Add a
  *  source, `others` when only the place's writers and admins can, and null when adding is
  *  turned off on the deployment, the place takes no new sources, or the list has not been
  *  read. */
-export type WhoAdds = "reader" | "others" | null;
+export type WhoAdds = "you" | "others" | null;
 
 type Read =
   | { kind: "loading" }
@@ -125,10 +125,10 @@ export function Catalogue({
         <ListState
           kind="empty"
           icon="cards"
-          // No "yet": a place that takes no new sources gets none.
+          // The title promises no source: a place that takes no new sources gets none.
           title={`No source in this ${noun}`}
           description={
-            whoAdds === "reader"
+            whoAdds === "you"
               ? "Add a source from the Sources tab."
               : whoAdds === "others"
                 ? `The ${noun}'s writers and admins add sources.`
@@ -136,9 +136,7 @@ export function Catalogue({
           }
           // Secondary: the Library page already shows its primary Add, in the header or in
           // the empty Library.
-          action={
-            whoAdds === "reader" ? { label: "Show Sources", onClick: onShowSources, type: "secondary" } : undefined
-          }
+          action={whoAdds === "you" ? { label: "Show Sources", onClick: onShowSources, type: "secondary" } : undefined}
         />
       ) : (
         <>
