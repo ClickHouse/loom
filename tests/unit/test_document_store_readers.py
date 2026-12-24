@@ -134,6 +134,7 @@ READS: dict[str, frozenset[str]] = {
             "parked_count",
             "publication_may_land",
             "purge_residue",
+            "purged_heads",
             "serving",
             "settled_age",
             "unpublished",
@@ -230,7 +231,7 @@ NOT_READS: dict[str, frozenset[str]] = {
             "complete_own",
             "decode_row",
             "delete_pg_knowledge_by_uris",
-            "drop_unbacked",
+            "drop_purged",
             "drop_version",
             "encode_row",
             "failed",
@@ -518,7 +519,10 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.restore._restore": "writer",
     "knowledge.app.restore._undo": "writer",
     "knowledge.app.restore._write_back": "writer",
+    "knowledge.app.restore_reconcile._matched_by_purges": "offline",
+    "knowledge.app.restore_reconcile.delete_purged_heads": "offline",
     "knowledge.app.restore_reconcile.held_sources": "offline",
+    "knowledge.app.restore_reconcile.hold": "offline",
     "knowledge.app.restore_reconcile.hold_documents_behind": "offline",
     # a rolling source's sweep purges the versions below each live head, a withheld one too
     "knowledge.app.rolling_sweep._purge_versions": "retirement and sync",
@@ -553,6 +557,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.speaker_documents.load_current": "erasure",
     "knowledge.app.speaker_documents.load_deleted": "erasure",
     "knowledge.app.speaker_documents.owed_heads": "erasure",
+    "knowledge.app.speaker_documents.unpublished_heads": "erasure",
     # The turn backfill reads a source's stored transcripts to map them, and to apply the
     # namespace's speaker suppression to the maps: a recording or Drive source's copies are
     # never withheld.
@@ -577,6 +582,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.writes._settled_after_head_moved": "writer",
     "knowledge.app.writes._shown_plan": "writer",
     "knowledge.app.writes._unchanged": "writer",
+    "knowledge.app.writes._unpublished_head": "writer",
     "knowledge.app.writes.handle_knowledge_bulk_add": "writer",
     "knowledge.app.writes.handle_knowledge_update_metadata": "writer",
     "knowledge.app.writes.handle_knowledge_upsert": "writer",

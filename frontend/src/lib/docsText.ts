@@ -408,6 +408,17 @@ export const DOCS_TEXT = {
   "ui.item_links.derived.rule_too_long": "{rule} was skipped: its path is longer than this server allows.",
   // A reason this build has no words for, shown by its code after the line.
   "ui.item_links.derived.warning": "{rule} answered fewer links than it could:",
+  // An agent's finding among the links, and Confirm, which makes it a person's decision.
+  "ui.item_links.finding.chip": "Agent finding",
+  "ui.item_links.finding.by": "by {agents}",
+  "ui.item_links.finding.decided": "Decided",
+  "ui.item_links.finding.confirmed_by": "confirmed by {people}",
+  "ui.item_links.finding.confirm": "Confirm",
+  "ui.item_links.finding.confirm_title": "Confirm this finding?",
+  "ui.item_links.finding.confirm_message":
+    'It becomes a decided link between {item} and the finding "{record}", recorded as your decision. It stays until the finding\'s record is erased.',
+  "ui.item_links.finding.changed": "The finding changed since it was shown. The links were read again.",
+  "ui.item_links.finding.not_served": "This server does not confirm findings yet. Try again after the upgrade.",
   // Library › Checks: the document check of the namespace shown.
   "ui.checks.button": "Checks",
   "ui.checks.title": "Document checks",

@@ -14,6 +14,7 @@ from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.identity.api.models import (
     ArchivedOnField,
     DownRankFactorField,
+    FacetPersonGroupingField,
     PreferredNamespacesField,
 )
 from server.identity.api.models_attribution import (
@@ -25,6 +26,7 @@ from server.identity.api.models_attribution import (
     PreviewShaField,
 )
 from server.identity.domain.collection_names import SHAPING
+from server.identity.domain.facet_grouping import GroupingPolicy
 from server.knowledge.api.models_anchors import ClientChannelIn, DocumentRulesOut
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
@@ -169,7 +171,8 @@ class CollectionBudgetSetOutput(BaseModel):
 class CollectionSettingsSetInput(BaseModel):
     """Change only the settings sent of a collection: its archive (the date it is archived
     from, the namespaces that replace it and the factor a down-ranked search multiplies its
-    hits by) and its attribution opt-out list, previewed then confirmed."""
+    hits by), its attribution opt-out list, previewed then confirmed, and whether reads may
+    group by its person facets."""
 
     org: str
     namespace: str
@@ -178,6 +181,7 @@ class CollectionSettingsSetInput(BaseModel):
     archived_down_rank_factor: DownRankFactorField = None
     attribution_opt_out_add: OptOutAddField = None
     attribution_opt_out_remove: OptOutRemoveField = None
+    facet_person_grouping: FacetPersonGroupingField = None
     dry_run: DryRunField = False
     preview_sha256: PreviewShaField = None
 
@@ -282,6 +286,9 @@ class _CollectionEntry(BaseModel):
     # when the server's setting applies.
     archived_down_rank_factor: float | None = None
     attribution_opt_out: OptOutReadField = None
+    # `deny` when facet counts and facets group_by over person-typed fields are refused
+    # here, else `allow`; null when it could not be read.
+    facet_person_grouping: GroupingPolicy | None = None
 
 
 class CollectionListOutput(AudienceEcho):

@@ -1300,7 +1300,7 @@ keep a symbol each, and the name depends on directories alone, so it holds from 
 pass. A reference carries the package of the project it is in, so a call into another
 project resolves by its descriptor alone, and binds no edge when two projects define
 that name. A Scala document's names fold with the fast tier's Scala lane: its path's
-dotted scope, `root.` before an undotted one, then the descriptor chain joined by `.`,
+dotted scope, `/.` before an undotted one, then the descriptor chain joined by `.`,
 without the `<File>$package` object Scala 3 wraps top-level definitions in.
 
 An external producer such as a CI job can upload a delta in parts with

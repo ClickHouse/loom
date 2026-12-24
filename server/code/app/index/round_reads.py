@@ -31,10 +31,13 @@ A round of paths whose rows arrive ready-made, an index another Loom instance sh
 opens with `prefetch_live` instead: the same reads of the live rows, every path's file
 row and chunk index, the registration rows of the paths it retires, and nothing parsed.
 
-The round's writes are buffered. A read keyed by name, qualified name, symbol or
-callee edge writes the buffer first only when an unwritten row carries one of its keys
-(`_BufferedKeys`); any other read of this namespace does when it could see a buffered
-path.
+The round's writes are buffered, and a read of this namespace writes the buffer first
+when it could see a buffered row. `name_candidate_views` (and `name_candidates`, which
+goes through it), `return_types_for_qualified`, `declared_types_for_symbols` and a callee
+read of `edges_for_symbols` do only when an unwritten row carries one of their keys
+(`_BufferedKeys`); a read called with a `path` or `paths` argument does only when it
+names a buffered path; any other read, such as `symbols_by_name` without `path`, does
+whenever the round holds an unwritten row.
 
 Rows are the same either way: the round-wide edge read groups by the same
 full key with `path` in it, and the name read groups per key with no LIMIT,

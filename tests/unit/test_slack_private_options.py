@@ -383,6 +383,9 @@ def test_mcp_names_the_dashboard_and_the_cli_instead_of_taking_the_attestation()
     assert "--namespace <ns> --name <source>" in instead
     assert "--private-channels namespace --audience-attested" in instead
     assert "dashboard" in instead
+    teams = mcp_op._PERSON_FIELD_INSTEAD["private_teams_attested"]
+    assert "the dashboard (Add a source, Private teams)" in teams
+    assert "--private-teams-attested" in teams
 
 
 # ---- confirming a waiting private channel ------------------------------------------------

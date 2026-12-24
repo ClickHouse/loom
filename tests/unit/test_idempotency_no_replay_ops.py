@@ -49,7 +49,7 @@ NO_REPLAY_WRITES = {
     "grants.invite": "an invite link",
     "grants.accept_invite": "the role its caller holds now",
     "delegation.grant": "a consent's code",
-    "delegation.revoke": "whether the consent was live at this call",
+    "delegation.revoke": "a read under the caller's access now",
     "org.scim.issue": "a token, kept out of every store",
     "assistant.ask": "a read under the caller's access now",
     "instance.export": "other orgs' rows",

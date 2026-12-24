@@ -36,14 +36,11 @@ class SessionReach:
 
 
 async def session_reach(org: str, names: Iterable[str]) -> SessionReach:
-    """What the caller may see of sessions in `names`: a namespace it reads that is not
-    another person's own place, which an admin's role does not open either. `names` are
-    the namespaces asked about: those Loom found a session's rows in (session.receipt),
-    the one a listing names or else the caller's runs' (session.list), those a
-    repository's runs ran in (code.agent_sessions) and those a listed session read
-    memories in (`memories_served`). A check that could not be verified counts as a
-    refusal, is noted, and says so (`viewer_unverified`, `admin_unverified`), so an answer
-    it leaves empty can say the request is the server's."""
+    """What the caller may see of sessions in `names`, the namespaces asked about: a
+    namespace it reads that is not another person's own place, which an admin's role does
+    not open either. A check that could not be verified counts as a refusal, is noted, and
+    says so (`viewer_unverified`, `admin_unverified`), so an answer it leaves empty can say
+    the request is the server's."""
     asked = sorted(set(names))
     seen = await bounded_gather(_CHECKS, [row_reach(org, ns, Role.VIEWER) for ns in asked])
     readable = [ns for ns, ok in zip(asked, seen, strict=True) if ok]

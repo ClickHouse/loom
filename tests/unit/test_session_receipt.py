@@ -429,6 +429,30 @@ def test_without_sign_in_both_ops_call_a_session_ones_own(
     assert list_sessions().sessions == []
 
 
+def test_the_sentinel_namespace_lists_ones_own_anywhere(session: Session) -> None:
+    """A namespace of "-" names none, as "" does: the list is the caller's own sessions in
+    each namespace their runs named, while the input keeps the name as it was sent."""
+
+    def states(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if "SELECT DISTINCT namespace" in sql:
+            return [{"namespace": "team"}]
+        row = {
+            "sid": "s",
+            "client_v": "codex",
+            "actor_v": "human:ana",
+            "repo_v": "",
+            "branch_v": "",
+        }
+        return [{**row, "first_at": NOW, "last_at": NOW}]
+
+    session.answers(STATES, states)
+    session.ch.on("AS served", [])
+    assert SessionListInput(org="o", namespace="-").namespace == "-"
+    listed = list_sessions(namespace="-").sessions
+    assert [(s.session_id, s.own) for s in listed] == [("s", True)]
+    assert listed == list_sessions().sessions
+
+
 def test_a_branch_that_names_none_lists_no_session(session: Session) -> None:
     """One of control characters alone is cleaned to nothing, which the statement would read
     as no branch asked for."""

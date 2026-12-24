@@ -39,6 +39,7 @@ import sys
 import time
 import typing
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -2089,11 +2090,17 @@ def _store_links(
     org: str,
     links: list[tuple[str, str, str, str]],
     items: list[tuple[str, str, str, int]],
+    *,
+    declared: tuple[str, str] | None = None,
+    keyed: Sequence[tuple[str, str, str]] = (),
 ) -> None:
     """Link rows as the link writer stores them: each of `links`, (namespace, owning
-    item, source, target), a strong stated `references` link; and each of `items`,
-    (namespace, stored address, the address links name it by, revision), the lookup alias
-    of its own address."""
+    item, source, target), a strong stated `references` link, or with `declared`,
+    (relation, asserter), a strong declared link, as a field rule states one; each of
+    `items`, (namespace, stored address, the address links name it by, revision), the
+    lookup alias of its own address; and each of `keyed`, (namespace, stored address,
+    another address), an `external_key` alias naming the item by that address, as a pull
+    request's derive aliases its commits."""
     from server.core.datetimes import naive_utc_now_ms
     from server.knowledge.domain.item_links import (
         STATED_ASSERTER,
@@ -2108,13 +2115,20 @@ def _store_links(
 
     writer = Writer(actor="human:alice", source_class="derived", user_id="alice")
     now, version = naive_utc_now_ms(), time.time_ns()
+    relation, asserter = declared or ("references", STATED_ASSERTER)
+    basis = Basis.DECLARED if declared else Basis.STATED
+    aliases = [
+        *(
+            (ns, uri, address, revision, AliasReason.LOOKUP_FORM)
+            for ns, uri, address, revision in items
+        ),
+        *((ns, uri, address, 1, AliasReason.EXTERNAL_KEY) for ns, uri, address in keyed),
+    ]
     rows = {
         "loom.item_links": [
             link_row(
                 ItemRef(org, ns, owner, 1),
-                LinkAssertion(
-                    "references", source, target, Basis.STATED, Authority.STRONG, STATED_ASSERTER
-                ),
+                LinkAssertion(relation, source, target, basis, Authority.STRONG, asserter),
                 writer,
                 asserted_at=now,
                 version=version,
@@ -2127,11 +2141,11 @@ def _store_links(
                 writer,
                 alias_address=address,
                 canonical_address=uri,
-                reason=AliasReason.LOOKUP_FORM,
+                reason=reason,
                 asserted_at=now,
                 version=version,
             )
-            for ns, uri, address, revision in items
+            for ns, uri, address, revision, reason in aliases
         ],
     }
     for table, written in rows.items():
@@ -2187,6 +2201,95 @@ def test_a_link_namespace_a_asserts_reaches_no_reader_of_namespace_b(
     graph = r.json()["graph"]
     assert [(e["from"], e["to"]) for e in graph["edges"]] == [(a_doc, b_doc)]
     assert [n["title"] for n in graph["nodes"][1:]] == [f"Runbook {nonce}"]
+
+
+def _two_documents(base: str, seed: _Seed, tokens: dict[str, str], a_title: str) -> tuple[str, str]:
+    """A document of namespace A titled `a_title` and one of B, each added by its
+    namespace's writer; their addresses."""
+    tag = uuid.uuid4().hex[:6]
+    a_doc, b_doc = f"kb://leak-a-{tag}.md", f"kb://leak-b-{tag}.md"
+    for token, ns, uri, title in (
+        (tokens["a_writer"], seed.ns_a, a_doc, a_title),
+        (tokens["b_writer"], seed.ns_b, b_doc, "Notes"),
+    ):
+        body = {"org": seed.org, "namespace": ns, "source_uri": uri, "title": title}
+        r = _past_own_pace(base, token, "knowledge.add", {**body, "content": f"{title}."})
+        assert r.status_code == 200, r.text[:300]
+    return a_doc, b_doc
+
+
+def _no_link_reaches_namespace_a(
+    base: str, seed: _Seed, tokens: dict[str, str], b_doc: str, *hidden: str
+) -> None:
+    """`knowledge.get` of B's document with `links` shows every reader of B, and a token
+    scoped to B whose subject holds a grant on A, no edge, no other node and a degree of
+    0, for any authority, and none of `hidden`."""
+    asked = {"org": seed.org, "namespace": seed.ns_b, "source_uri": b_doc}
+    for who in ("b_viewer", "b_writer", "b_admin", "b_scoped"):
+        for authority in ("strong", "all"):
+            body = {**asked, "links": {"authority": authority, "limit": 1}}
+            r = _past_own_pace(base, tokens[who], "knowledge.get", body)
+            assert r.status_code == 200, f"{who}: {r.status_code} {r.text[:300]}"
+            graph = r.json()["graph"]
+            assert graph["edges"] == [], (who, graph)
+            (node,) = graph["nodes"]
+            assert node["address"] == b_doc and node["degree"] == 0, (who, node)
+            assert not [h for h in hidden if h in r.text], who
+
+
+def test_a_commit_alias_namespace_a_holds_resolves_for_no_reader_of_namespace_b(
+    control_plane_url, seed, tokens, mint_test_token, ch_client
+) -> None:
+    """`knowledge.get` with `links`: B's document links a commit's address, which an
+    `external_key` alias of namespace A names A's document by, as a pull request's derive
+    aliases its commits. A reader of B is shown no edge and nothing of A's document, for
+    any authority; a reader of both namespaces is shown the link to it."""
+    base, nonce = control_plane_url, _canary()
+    a_doc, b_doc = _two_documents(base, seed, tokens, f"Pull request {nonce}")
+    commit = f"github://acme/api/commit/{uuid.uuid4().hex}{uuid.uuid4().hex[:8]}"
+    _store_links(
+        ch_client,
+        seed.org,
+        links=[(seed.ns_b, b_doc, b_doc, commit)],
+        items=[(seed.ns_a, a_doc, a_doc, 1), (seed.ns_b, b_doc, b_doc, 1)],
+        keyed=[(seed.ns_a, a_doc, commit)],
+    )
+    _no_link_reaches_namespace_a(base, seed, tokens, b_doc, nonce, a_doc)
+    both = mint_test_token(
+        org=seed.org, namespaces=[seed.ns_a, seed.ns_b], roles=["viewer"], subject="erin"
+    )
+    asked = {"org": seed.org, "namespace": seed.ns_b, "source_uri": b_doc, "links": {}}
+    r = _past_own_pace(base, both, "knowledge.get", asked)
+    assert r.status_code == 200, r.text[:300]
+    graph = r.json()["graph"]
+    assert [(e["from"], e["to"]) for e in graph["edges"]] == [(b_doc, a_doc)]
+
+
+def test_a_fixes_link_from_namespace_a_shows_a_reader_of_namespace_b_no_end(
+    control_plane_url, seed, tokens, mint_test_token, ch_client
+) -> None:
+    """`knowledge.get` with `links`: B's document holds the `fixes` link a closing
+    reference states, as an issue's field rule writes it, from A's document. A reader of
+    B is shown no edge, no end and no count of it, for any authority; a reader of both
+    namespaces is shown the link."""
+    base, nonce = control_plane_url, _canary()
+    a_doc, b_doc = _two_documents(base, seed, tokens, f"Pull request {nonce}")
+    _store_links(
+        ch_client,
+        seed.org,
+        links=[(seed.ns_b, b_doc, a_doc, b_doc)],
+        items=[(seed.ns_a, a_doc, a_doc, 1), (seed.ns_b, b_doc, b_doc, 1)],
+        declared=("fixes", "field:source_closed_by"),
+    )
+    _no_link_reaches_namespace_a(base, seed, tokens, b_doc, nonce, a_doc)
+    both = mint_test_token(
+        org=seed.org, namespaces=[seed.ns_a, seed.ns_b], roles=["viewer"], subject="erin"
+    )
+    asked = {"org": seed.org, "namespace": seed.ns_b, "source_uri": b_doc, "links": {}}
+    r = _past_own_pace(base, both, "knowledge.get", asked)
+    assert r.status_code == 200, r.text[:300]
+    edges = r.json()["graph"]["edges"]
+    assert [(e["from"], e["to"], e["relation"]) for e in edges] == [(a_doc, b_doc, "fixed_by")]
 
 
 async def test_a_link_toward_a_mirrored_copy_reaches_no_reader_its_list_leaves_out(
@@ -4667,7 +4770,17 @@ def test_a_copy_and_a_stated_memory_name_their_source_only_to_its_readers(
     named = provenance(both)
     assert named["copied_from_namespace"] == seed.ns_a, named
     assert named["copied_from_key"] == f"src/{nonce}", named
-    assert stated(both)[f"held/{nonce}"]["state"] == "readable"
+
+    def listed_both() -> dict[str, Any] | None:
+        sources = stated(both)
+        return sources if len(sources) == 2 else None
+
+    # memory.proposals finds proposals in ClickHouse alone: under the Postgres authority it
+    # lists one once the publication lanes have sent its row there.
+    mine = wait_until(
+        listed_both, max_wait=15, description="the writer's listing to hold both proposals"
+    )
+    assert mine[f"held/{nonce}"]["state"] == "readable"
     for who in ("b_writer", "b_viewer", "b_scoped"):
         out = provenance(tokens[who])
         lineage = [out[f] for f in ("copied_from_namespace", "copied_from_memory_id")]
@@ -15769,12 +15882,33 @@ def test_a_strict_bots_default_search_for_a_person_reads_only_the_persons_share(
         assert r.status_code == 200, r.text[:300]
         assert not seed.leaked(r.text), seed.leaked(r.text)
         assert seed.ns_a not in r.text
-        out = dict(r.json())
-        for leg in out["coverage"]["legs"]:
-            leg.pop("ms", None)
-        return out
+        return _without_per_read(r.json())
 
     assert answer(wide) == answer(narrow)
+
+
+# What changes between two reads of the same rows: wall-clock measures and the
+# read-your-writes flags. sdk/testdata/read_parity/search.query.json marks the timing keys
+# and `read_your_writes_window` volatile too.
+_VARIES_PER_READ = frozenset(
+    {
+        "ms",
+        "fallback_elapsed_ms",
+        "loop_lag_ms",
+        "stage_ms",
+        "read_your_writes_window",
+        "read_your_writes_fresh_hit",
+    }
+)
+
+
+def _without_per_read(value: Any) -> Any:
+    """`value` without the `_VARIES_PER_READ` keys, at any depth."""
+    if isinstance(value, dict):
+        return {k: _without_per_read(v) for k, v in value.items() if k not in _VARIES_PER_READ}
+    if isinstance(value, list):
+        return [_without_per_read(v) for v in value]
+    return value
 
 
 def test_positive_control_the_walks_bot_reads_namespace_a_through_its_grant(
@@ -21998,3 +22132,155 @@ async def test_knowledge_get_links_derived(
         return _no_instant({k: v for k, v in r.json().items() if k != "source_uri"})
 
     assert answered(held) == answered(never), (held.text[:300], never.text[:300])
+
+
+def test_knowledge_links_confirm_out_of_reach_answers_as_missing(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """A person who administers namespace B and holds no role on A confirms a finding of
+    A, naming B: the answer is, byte for byte, the one a finding that does not exist
+    gets, and no confirmation is written. The control: A's admin confirms it. Fails when
+    the confirmation reads a finding outside the namespace it names, or when its answer
+    tells the two apart."""
+    org, tag = unique_org("leak-finding"), uuid.uuid4().hex[:6]
+    ns_a, ns_b = f"found-a-{tag}", f"found-b-{tag}"
+
+    def token(ns: str, role: str, subject: str, *, person: bool = False) -> str:
+        return str(
+            mint_test_token(
+                org=org,
+                namespaces=[ns],
+                roles=[role],
+                subject=subject,
+                is_service_account=not person,
+            )
+        )
+
+    def call(tok: str, op: str, ns: str, **body: Any) -> httpx.Response:
+        payload = {"org": org, "namespace": ns, **body}
+        return past_rate_limit_sync(lambda: _post(control_plane_url, tok, op, payload))
+
+    owner = token(ns_a, "admin", f"owner-{tag}")
+    relation = {"kind": "relation_verb", "name": "suspected_cause", "to_types": ["item:record"]}
+    assert call(owner, "namespace.register_ontology", ns_a, **relation).status_code == 200
+    fields = [
+        {"name": "item", "type": "string", "required": True, "identity": True},
+        {"name": "summary", "type": "string", "required": True},
+    ]
+    link = {"relation": "suspected_cause", "address_field": "item"}
+    schema = {"name": "finding", "fields": fields, "link": link}
+    assert call(owner, "memory_schema.register", ns_a, **schema).status_code == 200
+    values = {"item": {"value": "issue://example/app/2"}, "summary": {"value": "A cause."}}
+    written = call(
+        token(ns_a, "writer", f"bot-{tag}"),
+        "memory.record.write",
+        ns_a,
+        schema_name="finding",
+        fields=values,
+    )
+    assert written.status_code == 200, written.text[:300]
+    finding = written.json()["finding"]
+    real, missing = finding["to_address"], f"record:{ns_a}/finding/absent-{tag}"
+
+    admin_b = token(ns_b, "admin", f"dana-{tag}@example.com", person=True)
+    at = {"from_address": finding["from_address"]}
+    theirs = call(admin_b, "knowledge.links.confirm", ns_b, finding=real, **at)
+    absent = call(admin_b, "knowledge.links.confirm", ns_b, finding=missing, **at)
+    assert theirs.status_code == absent.status_code == 404, theirs.text[:300]
+    assert theirs.text.replace(real, "<id>") == absent.text.replace(missing, "<id>")
+    # B's admin naming A is refused by role, as any op of A's would be.
+    named = call(admin_b, "knowledge.links.confirm", ns_a, finding=real, **at)
+    assert named.status_code == 403, named.text[:300]
+
+    admin_a = token(ns_a, "admin", f"ada-{tag}@example.com", person=True)
+    confirmed = call(admin_a, "knowledge.links.confirm", ns_a, finding=real, **at)
+    assert confirmed.status_code == 200, confirmed.text[:300]
+    assert [a for a in confirmed.json()["asserters"] if a.startswith("person:")] == [
+        f"person:human:ada-{tag}@example.com"
+    ]
+
+
+async def test_person_grouping_denied_where_the_caller_cannot_read_is_never_named(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """Fails when a namespace the caller cannot read takes part in its person-grouping
+    check. A namespace of the org denies grouping by person facets; a reader of another
+    namespace counts its own items by a person field and is answered the counts, the
+    denying namespace named nowhere in the answer. Naming the denying namespace in
+    `namespaces` is answered as naming one that does not exist, with no refusal row
+    written there. The control: a caller who reads both and names the denying one is
+    refused with `person_grouping_denied`, `denied_in` naming it alone, and that refusal
+    is the denying namespace's one row."""
+    from tests.integration._consolidation import process_stores
+    from tests.integration._facet_app import facet, synced
+    from tests.integration._resources import seed_namespaces
+
+    org, tag = unique_org("leak-person-grouping"), uuid.uuid4().hex[:6]
+    pub, restricted = f"pub-{tag}", f"restricted-{tag}"
+    seed_namespaces(
+        ch_client,
+        [
+            {
+                "org": org,
+                "namespace": restricted,
+                "owner_email": "owner@example.com",
+                "active": 1,
+                "facet_person_grouping": "deny",
+            }
+        ],
+    )
+    at = datetime.now(UTC).replace(microsecond=0)
+    items = {
+        f"{pub}/{n}": {"assignee": who, "modified": (at - timedelta(minutes=n)).isoformat()}
+        for n, who in enumerate(("u-ana", "u-bo", "u-ana"), start=1)
+    }
+    async with process_stores(control_plane_url):
+        await synced(ch_client, org, pub, [facet("assignee", "person")], items)
+    count = {"facet_counts": ["assignee"]}
+
+    def reader_of(*namespaces: str) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=list(namespaces),
+            roles=["viewer"],
+            subject=f"reader-{len(namespaces)}-{tag}",
+        )
+
+    outsider, asked = reader_of(pub), {"org": org, "namespace": pub, "query": "checkout", **count}
+    answer = _past_own_pace(control_plane_url, outsider, "knowledge.search", {**asked, "top_k": 10})
+    assert answer.status_code == 200, answer.text[:300]
+    assert [v["count"] for v in answer.json()["facet_counts"]["assignee"]["values"]] == [2, 1]
+    assert restricted not in answer.text
+
+    def naming(namespace: str) -> tuple[int, Any]:
+        """The outsider's answer for a search that names `namespace`: status and code."""
+        r = _past_own_pace(
+            control_plane_url, outsider, "knowledge.search", {**asked, "namespaces": [namespace]}
+        )
+        assert "person_grouping_denied" not in r.text, r.text[:300]
+        return r.status_code, r.json().get("detail", {}).get("code")
+
+    assert naming(restricted) == naming(f"absent-{tag}")
+
+    insider = _past_own_pace(
+        control_plane_url,
+        reader_of(pub, restricted),
+        "knowledge.search",
+        {**asked, "namespaces": [restricted]},
+    )
+    assert insider.status_code == 422, insider.text[:300]
+    detail = insider.json()["detail"]
+    assert (detail["reason"], detail["denied_in"]) == ("person_grouping_denied", [restricted])
+    ch_client.command("SYSTEM FLUSH ASYNC INSERT QUEUE loom.audit_log")
+    admin = mint_test_token(
+        org=org, namespaces=[restricted], roles=["admin"], subject=f"admin-{tag}@example.com"
+    )
+    rows = _past_own_pace(
+        control_plane_url,
+        admin,
+        "audit.list",
+        {"org": org, "namespace": restricted, "event_type": "knowledge.person_grouping_refused"},
+    )
+    assert rows.status_code == 200, rows.text[:300]
+    [row] = rows.json()["rows"]
+    assert row["actor"].endswith(f":reader-2-{tag}"), rows.text[:300]

@@ -282,9 +282,9 @@ def may_cover(scope_type: str, scope_value: str, namespace: str) -> bool:
     may (a caller narrows those by writer); an unreadable list or unknown scope does too.
     A session scope never does: it deletes one session's raw turns, which only memory
     intake waits for (`may_cover_intake`). Nor does a speaker scope: it touches only
-    discussion documents and extractor decisions, whose readers ask
-    `may_cover_documents`; answering True would stop every memory feature of its
-    namespaces while it runs."""
+    discussion documents, extractor decisions and the person's entity rows and mention
+    links, whose readers ask `may_cover_documents` and `may_cover_links`; answering True
+    would stop every memory feature of its namespaces while it runs."""
     if scope_type in ("session", "speaker"):
         return False
     return names_namespace(scope_type, scope_value, namespace) is not False
@@ -299,6 +299,19 @@ def may_cover_documents(scope_type: str, scope_value: str, namespace: str) -> bo
         return may_cover(scope_type, scope_value, namespace)
     try:
         return speaker_fence_of(scope_value).covers(namespace)
+    except ValueError:
+        return True
+
+
+def may_cover_links(scope_type: str, scope_value: str, namespace: str) -> bool:
+    """Whether an erasure of this scope may reach the mention links of `namespace` and
+    their target checks: a speaker scope those its entity step reaches
+    (`SpeakerFence.reaches_entities`; every namespace when its value cannot be read), any
+    other scope as `may_cover`. What the link target check pass asks."""
+    if scope_type != "speaker":
+        return may_cover(scope_type, scope_value, namespace)
+    try:
+        return speaker_fence_of(scope_value).reaches_entities(namespace)
     except ValueError:
         return True
 
@@ -891,6 +904,12 @@ class SpeakerFence:
         """Whether the saga rewrites documents of `namespace`, or purges its decisions in
         a namespace-scoped reach."""
         return namespace in self.namespaces or namespace in self.mirrors
+
+    def reaches_entities(self, namespace: str) -> bool:
+        """Whether the saga erases the person's entity rows and mention links in
+        `namespace`: every namespace under an org-wide confirmation, its own otherwise
+        (`speaker_saga.entity_reach`)."""
+        return self.decisions_reach == "org" or namespace in self.namespaces
 
 
 def speaker_fence_of(scope_value: str) -> SpeakerFence:

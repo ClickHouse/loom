@@ -49,6 +49,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from server.code.domain.extract.lane_units import SiteRule
+from server.code.domain.extract.name_scope import TOP_LEVEL_SCOPE
 from server.code.domain.extract.treesitter import ParsedFile, Symbol
 
 LANG_HCL = "hcl"
@@ -161,7 +162,7 @@ def hcl_scope(path: str) -> str:
     file of one directory shares it (Terraform's unit is the module). A dotted
     directory holds no `/`, so no directory has the top level's scope."""
     d = posixpath.dirname(path).strip("/")
-    return d.replace("/", ".") if d else "/"
+    return d.replace("/", ".") if d else TOP_LEVEL_SCOPE
 
 
 def _tokens(text: str) -> list[_Tok]:

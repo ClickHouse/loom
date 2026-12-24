@@ -914,8 +914,9 @@ async def require_source_admin(
 
 _PRIVATE_TEAMS_FIXED = "private_teams: set when the source is added; add a new source to change it"
 _PRIVATE_TEAMS_UNATTESTED = (
-    "private_teams access namespace: needs private_teams_attested, which a person gives "
-    "with loom knowledge source add --namespace <ns> --name <source> --private-teams-attested"
+    "private_teams access namespace: needs private_teams_attested, which a person gives in "
+    "the dashboard (Add a source, Private teams) or with loom knowledge source add "
+    "--namespace <ns> --name <source> --private-teams-attested"
 )
 
 
@@ -938,17 +939,8 @@ def _require_private_teams(items: Sequence[Mapping[str, Any]], options: Mapping[
     an attestation goes with namespace access alone."""
     _require_team_options(items, options)
     access = domain.private_access("linear", options)
-    if access == "members" and not settings.auth_actually_required():
-        raise BadConfigError(
-            "member access needs sign-in; this deployment runs without auth",
-            reason="members_need_auth",
-        )
-    if access == "members" and not settings.knowledge_mirrored_sources_enabled:
-        raise BadConfigError(
-            "member access keeps each private team's copies in the namespace's mirror, and "
-            "mirrored sources are off on this deployment (knowledge_mirrored_sources_enabled)",
-            reason=domain.REASON_MIRRORED_SOURCES_OFF,
-        )
+    if access == "members" and (refused := _team_members_refusal()) is not None:
+        raise refused
     attested = "private_teams_attested" in options
     if access == "namespace" and not attested:
         raise BadConfigError(_PRIVATE_TEAMS_UNATTESTED, reason="private_teams_not_attested")
@@ -957,6 +949,25 @@ def _require_private_teams(items: Sequence[Mapping[str, Any]], options: Mapping[
             "private_teams_attested goes with private_teams access namespace",
             reason="private_teams_attested",
         )
+
+
+def _team_members_refusal() -> BadConfigError | None:
+    """Why this deployment refuses a tracker source whose private teams are kept for their
+    members, or None where it offers one: its copies live in the namespace's mirror, which
+    needs sign-in and mirrored sources on. The add check and the list's
+    `linear_private_team_members` both read it."""
+    if not settings.auth_actually_required():
+        return BadConfigError(
+            "member access needs sign-in; this deployment runs without auth",
+            reason="members_need_auth",
+        )
+    if not settings.knowledge_mirrored_sources_enabled:
+        return BadConfigError(
+            "member access keeps each private team's copies in the namespace's mirror, and "
+            "mirrored sources are off on this deployment (knowledge_mirrored_sources_enabled)",
+            reason=domain.REASON_MIRRORED_SOURCES_OFF,
+        )
+    return None
 
 
 def _update_options(src: KnowledgeSource, sent: Mapping[str, Any]) -> dict[str, Any]:
@@ -1860,6 +1871,7 @@ async def handle_knowledge_source_list(
     revoked = await _unlisted_revocations(input.org, input.namespace, found, viewer)
     accepts = await place_refusal(input.org, input.namespace) is None
     self_service = bool(settings.knowledge_source_self_service_enabled)
+    offered = await _private_offered(input, accepts and self_service)
     return KnowledgeSourceListOutput(
         accepts_sources=accepts,
         sources=entries,
@@ -1868,7 +1880,8 @@ async def handle_knowledge_source_list(
         copy_counts=_copy_counts(found, entries, now),
         enabled=bool(settings.knowledge_source_sync_enabled),
         self_service=self_service,
-        slack_private_channels=await _private_channels_offered(input, accepts and self_service),
+        slack_private_channels=offered.channels,
+        linear_private_team_members=offered.team_members,
         extractor_defaults=[
             ExtractorDefault(id=r.id, version=r.version)
             for r in sorted(reference_rules.default_rules(), key=lambda r: r.id)
@@ -1914,15 +1927,25 @@ async def _fill_unresolved(
     return [] if note is None else [note]
 
 
-async def _private_channels_offered(input: KnowledgeSourceListInput, adds: bool) -> bool:
-    """Whether a list answers that a slack source of private channels may be added here:
-    the deployment's switch is on and the caller may add sources (`adds`, and namespace
-    administration). Whether the namespace is restricted is namespace.get's to say."""
-    if not (settings.knowledge_slack_private_channels_enabled and adds):
-        return False
+class _PrivateOffered(NamedTuple):
+    channels: bool
+    team_members: bool
+
+
+async def _private_offered(input: KnowledgeSourceListInput, adds: bool) -> _PrivateOffered:
+    """What a list answers may be added here to a caller who may add sources (`adds`, and
+    namespace administration): a slack source of private channels where the deployment's
+    switch is on, and a tracker source whose private teams are kept for their members
+    where the deployment runs what that needs (`_team_members_refusal`). Whether the
+    namespace is restricted is namespace.get's to say."""
+    channels = bool(settings.knowledge_slack_private_channels_enabled)
+    team_members = _team_members_refusal() is None
+    if not (adds and (channels or team_members)):
+        return _PrivateOffered(channels=False, team_members=False)
     from server.knowledge.app import source_controls  # it imports this module
 
-    return await source_controls.is_admin(input.org, input.namespace)
+    admin = await source_controls.is_admin(input.org, input.namespace)
+    return _PrivateOffered(channels=channels and admin, team_members=team_members and admin)
 
 
 async def _facet_fields(org: str, namespace: str) -> list[FacetFieldDeclared] | None:
@@ -2518,11 +2541,12 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
     # retry is no duplicate name. The apply after the store checks again under the lease.
     # A dry run writes no profile row, so it does not wait for the gate.
     await require_source_admin(input.org, input.namespace, source_profile.ADMIN_REASON)
+    merged = profiles.merge(profiles.SourceProfile(), input.profile)
     if not input.dry_run:
         await source_profile.require_open()
-    merged = profiles.merge(profiles.SourceProfile(), input.profile)
-    await source_profile.validate_all(input.org, input.namespace, merged)
+    await source_profile.validate_all(input.org, input.namespace, merged, kind=_kind_of(input))
     if not input.dry_run:
+        await source_profile.require_backports_open(merged)
         await source_profile.require_schemes_open(merged)
     out = await _add(input)
     if input.dry_run:
@@ -2539,6 +2563,11 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
     return out
 
 
+def _kind_of(input: KnowledgeSourceAddInput) -> str:
+    """The kind an add stores: what its profile is checked under and its source holds."""
+    return input.kind.strip().lower()
+
+
 async def _add(input: KnowledgeSourceAddInput) -> KnowledgeSourceAddOutput:
     from server.knowledge.app import slack_sources  # it imports this module
 
@@ -2549,7 +2578,7 @@ async def _add(input: KnowledgeSourceAddInput) -> KnowledgeSourceAddOutput:
             "source name: 2-32 lower-case letters, digits, - or _, starting with a letter",
             code="BAD_NAME",
         )
-    kind = input.kind.strip().lower()
+    kind = _kind_of(input)
     _require_kind(kind)
     controls, rules = _add_controls(input, name, kind), _add_rules(input, name, kind)
     backfill = slack_sources.require_add_fields(input, kind)

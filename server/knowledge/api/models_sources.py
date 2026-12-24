@@ -410,9 +410,10 @@ _PROFILE_IN = (
     "Changes to the source's link profile: metadata fields that declare links, URL links "
     "from text, person edges (off by default), reference extractors and the container "
     "rule bare references resolve in, trusted origins, facet rules that read typed "
-    "field values of each item, machine blocks that set facets and state links, and strip "
-    "rules that remove template text before an item is stored. Each key sent replaces "
-    "that part, a key left out keeps it, [] clears a list and container null clears the "
+    "field values of each item, machine blocks that set facets and state links, strip "
+    "rules that remove template text before an item is stored, and, for a github source, "
+    "backport rules that link a backport to its original. Each key sent replaces that "
+    "part, a key left out keeps it, [] clears a list and container null clears the "
     "container rule. Changing it needs a namespace admin."
 )
 
@@ -531,6 +532,9 @@ class PreviewItem(BaseModel):
     # The item's address; a mirrored copy's without its source suffix.
     source_uri: str
     title: Annotated[str, CONTENT] = ""
+    # How the item's text came to be stored (`imported` for one a source copied), so that
+    # over MCP the text this preview quotes of it is fenced as the item's own text is.
+    source_class: str = ""
     # The links it would gain, at most 20.
     added: list[PreviewLink] = Field(default_factory=list)
     # The links it keeps with a new authority, trust entry or attributes, as they would
@@ -2578,6 +2582,10 @@ class KnowledgeSourceListOutput(AudienceEcho):
     # (LOOM_KNOWLEDGE_SLACK_PRIVATE_CHANNELS_ENABLED) and the caller may add sources here;
     # False otherwise. Whether the namespace is restricted is namespace.get's classification.
     slack_private_channels: bool = False
+    # Whether this deployment lets a linear source keep private teams for their members
+    # (sign-in and LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED) and the caller may add sources
+    # here; False otherwise. The kind option is private_teams access members.
+    linear_private_team_members: bool = False
     revoked_sources: list[KnowledgeSourceRevoked] = Field(
         default_factory=list,
         description="The sources `sources` no longer lists whose copies are being purged "

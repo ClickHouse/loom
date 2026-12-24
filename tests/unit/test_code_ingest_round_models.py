@@ -274,6 +274,35 @@ def test_a_read_that_is_not_path_scoped_flushes_first(monkeypatch: pytest.Monkey
     asyncio.run(run())
 
 
+def test_a_symbol_read_that_leaves_files_out_flushes_first() -> None:
+    """`ids_defined_outside` answers from every file but those it leaves out, so a buffered
+    row of another file can change its answer: the round writes the buffer first."""
+    import inspect
+
+    from server.code.store.index import CodeRepo
+
+    class _Outside(_Probe):
+        async def ids_defined_outside(
+            self, org: str, ns: str, keys: list[tuple[str, str]], excluded: set[str]
+        ) -> set[str]:
+            self.reads.append(f"outside after {len(self.inserts)} inserts")
+            return set()
+
+    real = inspect.signature(CodeRepo.ids_defined_outside).parameters
+    assert list(inspect.signature(_Outside.ids_defined_outside).parameters) == list(real)
+    repo = _Outside()
+    reads = RoundReads(repo, "o", "code-ns")
+    row = {"path": "src/b.cpp", "name": "f", "qualified_name": "pkg::f", "symbol_id": "s1"}
+
+    async def run() -> None:
+        await reads.insert_rows("code_symbols", [row])
+        await reads.ids_defined_outside("o", "code-ns", [("pkg::f", "s1")], {"src/a.cpp"})
+        assert [t for t, _ in repo.inserts] == ["code_symbols"]
+        assert repo.reads == ["outside after 1 inserts"], "written before the read"
+
+    asyncio.run(run())
+
+
 def test_the_row_cap_writes_early(monkeypatch: pytest.MonkeyPatch) -> None:
     repo, reads = _buffered(monkeypatch)
     monkeypatch.setattr(settings, "code_ingest_round_write_rows", 3)

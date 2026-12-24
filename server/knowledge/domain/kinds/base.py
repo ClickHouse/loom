@@ -16,6 +16,7 @@ from server.core.datetimes import parse_iso_aware, utc_now
 from server.core.hashing import sha256_text
 from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.discussion import ItemMeta, TurnMap
+from server.knowledge.domain.item_links import Contribution, DeriveInput
 from server.knowledge.domain.source_contract import WORDS, Terms, Word
 from server.knowledge.domain.source_profile import SourceProfile
 
@@ -114,6 +115,17 @@ class KindSpec:
     # The profile rules the kind ships, which a derive applies under each source's own
     # (`source_profile.with_defaults`); None for a kind that ships none.
     default_profile: SourceProfile | None = None
+    # What a derive asserts of one of the kind's items past its profile's rules: the links
+    # and aliases that take code rather than data, the derive built for a source's profile
+    # with the kind's defaults applied. It is built on the event loop before a wave's
+    # contributors run, since they read only their input: what the derive reads past it,
+    # a setting or a compiled pattern, is read when it is built. None for a kind with none.
+    derive_extra: Callable[[SourceProfile], Callable[[DeriveInput], Contribution]] | None = None
+    # The migration every live replica runs before a derive applies the field rules,
+    # trust entries, extractors and container rule of `default_profile` and runs
+    # `derive_extra` (`machines.fleet_at`): two builds that derive one item under other
+    # rules would each undo the other's links. 0 for none.
+    links_gate: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,8 +149,9 @@ class NativeDocument:
     turn_map: TurnMap | None
     access: AccessList | None  # None: shown to the whole namespace
     counts: Mapping[str, int]  # what the composition left out, by reason
-    # The upstream's own facts of the item its write stores, each under a `source_` key.
-    metadata: Mapping[str, str] = field(default_factory=dict)
+    # The upstream's own facts of the item its write stores, each under a `source_` key: a
+    # text, a count, or a list of texts stored as a JSON array.
+    metadata: Mapping[str, Any] = field(default_factory=dict)
 
 
 def capabilities(**held: Support) -> Mapping[Word, Support]:

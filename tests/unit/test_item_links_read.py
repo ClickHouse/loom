@@ -1455,23 +1455,33 @@ async def test_head_reads_bind_a_hop_in_chunks_that_each_fit_a_form_field(
 
 
 async def test_head_columns_reads_the_columns_asked(monkeypatch: pytest.MonkeyPatch) -> None:
-    seen: list[tuple[bool, Any]] = []
+    seen: list[tuple[bool, Any, bool]] = []
 
     async def newest(
-        org: str, ns: str, uris: list[str], superseded: bool, ch: Any, columns: Any
+        org: str,
+        ns: str,
+        uris: list[str],
+        superseded: bool,
+        ch: Any,
+        columns: Any,
+        own_write: bool = False,
     ) -> Any:
-        seen.append((superseded, columns))
+        seen.append((superseded, columns, own_write))
         return {"a": {"superseded_at": None}, "b": {"superseded_at": AT}}
 
     monkeypatch.setattr(documents, "_newest", newest)
 
     both = await documents.head_columns(ORG, "pub", ["a", "b"], ("title", "version"), deleted=True)
     assert set(both) == {"a", "b"}
-    assert seen[-1] == (True, ("source_uri", "version", "superseded_at", "title"))
+    assert seen[-1] == (True, ("source_uri", "version", "superseded_at", "title"), False)
     assert set(await documents.head_columns(ORG, "pub", ["a", "b"], (), deleted=False)) == {"a"}
+    # `own_write` reaches the read as asked.
+    own = await documents.head_columns(ORG, "pub", ["a"], (), deleted=False, own_write=True)
+    assert set(own) == {"a"}
+    assert seen[-1] == (False, ("source_uri", "version", "superseded_at"), True)
     # `head_labels` is the same read over its own columns.
     assert set(await documents.head_labels(ORG, "pub", ["a", "b"])) == {"a"}
-    assert seen[-1] == (False, documents._HEAD_LABELS)
+    assert seen[-1] == (False, documents._HEAD_LABELS, False)
 
 
 async def test_the_target_check_finds_who_holds_each_key_with_no_reach_filter(

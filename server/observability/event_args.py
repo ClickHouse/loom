@@ -1684,6 +1684,11 @@ UNSERVED_LISTS: dict[str, dict[str, str]] = {
         "columns": "the columns of `rows`",
         "doc_sets": "the document sets the statement read",
     },
+    "knowledge.query": {
+        "columns": "the columns of `rows`",
+        "row_ids": "the dataset row ids of each of `rows`",
+        "incomplete": "why the result may not cover the source, one reason per dataset",
+    },
     "namespace.audit": {"skipped": _SKIPPED},
     "namespace.validate": {"skipped": _SKIPPED},
     "namespace.tune": {

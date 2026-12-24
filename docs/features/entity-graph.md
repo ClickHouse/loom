@@ -271,7 +271,9 @@ a live row states the fact now. An observation with a recorded end counts while 
 of its values, is not deleted, not rejected and not a proposal nobody accepted; for a triple, also while that row is
 not `high` and the version that stated it is not redacted. A deleted row's facts are served at no time. A fact that
 only a value written before rows were linked to facts stated is not served at a past time when that value was
-replaced before the `graph_relink` worker linked its row.
+replaced before the `graph_relink` worker linked its row. An answer read with `as_of` carries a coverage statement
+that names the graph at level `today_only` and is never complete; `known_as_of` is refused
+([past-time reads](./memory/past-time-reads.md#reads-that-filter-todays-state-by-a-date)).
 
 **Single-valued relations.** A `one` relation (employer, location) has one current value. Where a deleted or
 rejected row's value was the current one, the newest value a live row still states is stated again shortly after the

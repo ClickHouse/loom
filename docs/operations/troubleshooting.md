@@ -348,13 +348,14 @@ lists the checks that prove a call reached the intended provider.
   answers as for a missing row rather than a 403 that would confirm the id exists. The
   usual cause is a token without the op's role on the row's namespace. The ops that
   resolve the id before the read also answer so when the caller reaches more than one
-  namespace holding the id, as after a `namespace.restore`.
+  namespace holding the id, as after a `namespace.restore`, and when only a soft-deleted
+  namespace holds it.
   [Row-scoped operations](../architecture/security.md#row-scoped-operations) has the rule
   and its exceptions.
 - **Fix:** use a token with the op's role on the row's namespace
   ([tokens and grants](../guides/tokens-and-grants.md)); for an id in several
-  namespaces, address the row by key in its namespace (`memory.get`, or
-  `memory.update` for a write).
+  namespaces or in a soft-deleted one, address the row by key in its namespace
+  (`memory.get`, or `memory.update` for a write).
 
 ## Schema and upgrades
 

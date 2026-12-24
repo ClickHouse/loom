@@ -4750,6 +4750,11 @@ settings:
   # rest are dropped and counted under their rule (`cap`). [live]
   # knowledge_facets_per_item_max: 64
 
+  # Commits a github pull request is aliased by (merge and head first), 1 to 5,000; each
+  # 100 past the first costs one more GraphQL query, and the rest count as
+  # `commits_omitted`. [live]
+  # knowledge_change_alias_commits_max: 50
+
   # The facet rules one source profile declares, 1 to 2,048; a profile past it is
   # refused with 422 `facet_rules_max`. [live]
   # knowledge_facet_rules_per_source_max: 256
@@ -7960,9 +7965,7 @@ settings:
   # user's erasure lock: an erasure holding one answers it 503 at once. It is also how
   # long a read that judges a head once it settles (a write whose commit answer was
   # lost, a sensitivity relabel's close of its owed facts, by the sweep or the
-  # projection repair) waits on each head's lock, and how long a read that drops a
-  # knowledge head ClickHouse no longer backs waits for each lock it takes (its
-  # namespace's, its org's rows) before it leaves the head to a later read. [restart]
+  # projection repair) waits on each head's lock. [restart]
   # pg_commit_lock_timeout_ms: 2000
 
   # Milliseconds a memory.set or memory.bulk_set keeps re-reaching its verdict while

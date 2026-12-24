@@ -308,12 +308,17 @@ class SpeakerQuotingDecision(BaseModel):
     frozen: bool
     frozen_by: str = ""  # pinned | attested | edited | outcome | restored
     source_uri: str = ""
+    # `imported` or `external` for a decision copied from outside Loom, whose outcome MCP
+    # fences as data; '' otherwise.
+    source_class: str = ""
 
 
 class SpeakerNamingDecision(BaseModel):
     memory_id: str
     namespace: str
     outcome: Annotated[str, CONTENT]
+    # As `SpeakerQuotingDecision.source_class`.
+    source_class: str = ""
 
 
 class SpeakerPreviewNamespace(BaseModel):

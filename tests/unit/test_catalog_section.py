@@ -843,6 +843,8 @@ async def test_a_providers_hit_fetches_the_card_of_its_type(
     card."""
 
     class _Sets:
+        card_type = "repository_set"
+
         async def cards(self, org: str, namespaces: Any, *, names: Any = ()) -> list[CatalogCard]:
             return [
                 CatalogCard(

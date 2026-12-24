@@ -1172,6 +1172,30 @@ Audit one extractor version of a source: read its label counts and Wilson interv
 | `labels_to_pass` | `int \| None` | More correct labels after which the version's links serve strong: those that pass an inline rule, those that lift a shipped rule's share of correct labels to the floor. |
 | `samples` | `list[LinkAuditSample]` | The samples the caller may read: every owner and end readable. |
 
+## `knowledge.links.confirm`
+
+Confirm an agent's finding: the link gains the calling admin's decided assertion.
+
+`POST /v1/knowledge.links.confirm` · not served over MCP · role `admin` · idempotent · audited · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `finding` | `str` | required | The finding's address as the link read shows it: record:&lt;namespace>/&lt;schema>/&lt;key>. |
+| `from_address` | `str` | required | The item address the link shows at its other end; a finding revised since then answers 409 `finding_changed`, naming the address it holds now. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `finding` | `str` | The finding's address, echoed. |
+| `relation` | `str` | The relation as the namespace stores it. |
+| `from_address` | `str` | The link's start, canonical: the item, or the record when the schema's relation is an inverse spelling, whose ends are stored swapped. |
+| `to_address` | `str` | The link's end, canonical: the record, or the item for an inverse spelling. |
+| `basis` | `Literal['decided']` | The confirmation's basis: a person decided it. |
+| `authority` | `Literal['strong', 'lead']` | `strong`, or `lead` for a relation whose links are leads whoever asserts them. |
+| `asserters` | `list[str]` | The live asserters of the link after the write: the agent and each confirming person. |
+| `written` | `bool` | False: the caller's confirmation was already live, and nothing was written. |
+
 ## `knowledge.list`
 
 Paginated listing of the documents of one namespace or several, for curation tools.
@@ -2089,6 +2113,7 @@ A namespace's document sources, each with its sync state and who reads its copie
 | `accepts_sources` | `bool` | False where add would refuse the namespace (PERSONAL_NAMESPACE, NAMESPACE_INACTIVE). |
 | `self_service` | `bool` | Whether knowledge.source.add and rotate answer on this deployment (LOOM_KNOWLEDGE_SOURCE_SELF_SERVICE_ENABLED); the page offers neither when false. |
 | `slack_private_channels` | `bool` | Whether this deployment lets a slack source read private channels (LOOM_KNOWLEDGE_SLACK_PRIVATE_CHANNELS_ENABLED) and the caller may add sources here; False otherwise. |
+| `linear_private_team_members` | `bool` | Whether this deployment lets a linear source keep private teams for their members (sign-in and LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED) and the caller may add sources here; False otherwise. |
 | `revoked_sources` | `list[KnowledgeSourceRevoked]` | The sources `sources` no longer lists whose copies are being purged after a revocation of their credential, such as a connected source whose account was disconnected, by name, 100 at most: an assigned source's to every reader of the… |
 | `extractor_defaults` | `list[ExtractorDefault] \| None` | The reference extractors Loom ships, by id and version, sorted by id: a profile names one as {default: id}. |
 | `facet_fields` | `list[FacetFieldDeclared] \| None` | The facets the namespace's active sources declare, by field, each with the value types they declare it as; empty when none does, null when they could not be read. |

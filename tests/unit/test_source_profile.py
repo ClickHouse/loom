@@ -720,6 +720,24 @@ async def test_preview_writes_nothing_and_hides_unreadable_items(
     assert hidden not in got.model_dump_json()
 
 
+async def test_a_previewed_item_names_the_class_its_stored_row_holds(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each item a preview lists names the class of its stored row, so the MCP fence wraps
+    what the preview quotes of a copied item; a row of no copied class names its own."""
+    copied, written = (f"https://tracker.example.com/acme/{n}" for n in (1, 2))
+    rows = [
+        _ticket(copied, "see fix", parent="40").model_copy(update={"source_class": "imported"}),
+        _ticket(written, "see fix", parent="40").model_copy(update={"source_class": "asserted"}),
+    ]
+    _sampling(monkeypatch, rows)
+    got = await source_profile.preview(SOURCE, _profile(links=[PARENT]))
+    assert [(i.source_uri, i.source_class) for i in got.items] == [
+        (copied, "imported"),
+        (written, "asserted"),
+    ]
+
+
 async def test_preview_leaves_out_an_item_deleted_since_the_sample(
     profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1146,7 +1164,7 @@ async def test_the_listing_shows_a_lap_and_its_counts_only_where_counts_are_show
         "phase": "backfill",
         "profile_version": 2,
         "target_digest": profiles.digest_text(
-            profiles.class_digests(SourceProfile(), item_links_write.applied_classes())
+            item_links_write.applied_digests(SourceProfile(), SourceProfile())
         ),
         "done": 1_200,
         "total": 5_000,
@@ -1204,7 +1222,7 @@ def test_a_profile_without_schemes_keeps_the_digest_and_row_it_had() -> None:
     list leaves both as they were, so no stored profile reads as changed."""
     p = _profile(links=[FIXED_BY])
     before = p.model_dump(mode="json")
-    del before["unresolvable_schemes"]
+    del before["unresolvable_schemes"], before["backports"]  # neither digested while empty
     assert profiles.digest(p) == hashing.sha256_value(before)
     [(_, _, row)] = [e for e in profiles.encode(p, 1, extra={}) if e[0] == "profile"]
     assert "unresolvable_schemes" not in row

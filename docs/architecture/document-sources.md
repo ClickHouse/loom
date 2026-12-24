@@ -394,7 +394,12 @@ A `slack` source's count is its token check, one page of the app's channels and 
 of the channel's last three UTC days (leg 1); the token check has no documented rate.
 A `github` source's count is the installation's token, one page of the repositories the
 installation reaches and one page of issues updated since the last turn for each
-repository, so its count is two more than its repositories.
+repository: two more than its repositories while that page of 100 names every one of
+them, and one more for each further page of the listing or each repository a listing
+that stops early leaves to be looked up. The token request has no documented rate. A
+source with an item that sets `pulls` also ends the turn with its
+[revalidation](#revalidation) pass, which reads again each stored open pull request whose
+copy is due.
 A `selected_refresh` source's count holds the one call that asks its source worker which
 resources the server named as changed
 ([change notices](mcp-source-worker-boundary.md#change-notices)).
@@ -4393,12 +4398,16 @@ deployment's operator creates and installs:
   repository's pull requests. Its listing names it as an issue's names an issue, so its
   revision, ignore lists, waits and retries are an issue's; a changed one is read by
   itself in one GraphQL query (`github_issues.pull_detail`): its state, draft flag,
-  branches, merge time and merge commit, its labels, its latest 100 reviews and its
-  latest 100 comments, then older comment pages as an issue's, until the bodies read,
-  the reviews' included, reach the byte bound. Reviews have no older page: a query that
-  a server error let answer only at a smaller size has them read again by themselves at
-  the size it asked, and the pull request waits unwritten while that read fails, so a
-  copy never holds fewer reviews because a request failed. It is composed as an issue is
+  branches, head and merge commits, merge time, its labels, the first 50 issues it
+  closes, its latest 100 reviews, its latest 100 comments and its latest 100 commits,
+  then older comment pages as an issue's, until the bodies read, the reviews' included,
+  reach the byte bound, and older commit pages until
+  `LOOM_KNOWLEDGE_CHANGE_ALIAS_COMMITS_MAX` commits are read, never more pages than that
+  many commits fill and none past a page with no commit. Reviews have no older page: a
+  query that a server error let answer only at a smaller size has them read again by
+  themselves at the size it asked, and the pull request waits unwritten while that read
+  fails, so a copy never holds fewer reviews because a request failed. It is composed as
+  an issue is
   (`kinds.github_pulls`), with head lines `Pull request: <base> ← <head>` and, once
   merged, `Merged:` and `Merge commit:`; a draft reads `open (draft)`, and its state tag
   is `state:open`, `state:closed` or `state:merged`. Its reviews are turns among its
@@ -4409,17 +4418,63 @@ deployment's operator creates and installs:
   `source_draft`, `source_merged_at`, `source_base_ref`, `source_head_ref` and
   `source_merge_commit`, each only when set, which the kind's default facet rules read
   (`kinds.github.DEFAULT_PROFILE`: `state`, `merged_at`, `base_ref`, `head_ref` and
-  `merge_commit`), and `source_text_sha256`, its composed text's SHA-256. A default rule
-  whose id or field one of the source's own facet rules states, one this build does not
-  read included, is left to the source's rule (`source_profile.default_facets`), and the
-  defaults are never stored, so the profile a source shows holds its own rules alone. The
-  fields of the defaults a source applies are declared as its own rules' fields are
-  (`facet_reads.declared_of`), so a search's `facets` and `facet_counts`, a document
-  set's facet filters and the `facet_fields` of `knowledge.source.list` take them. The
-  sweep never asks for a stored pull
+  `merge_commit`), `source_text_sha256`, its composed text's SHA-256, and the facts its
+  links are derived from (`github_pulls.change_facts`): `source_closes`, the addresses of
+  the issues it closes, each in its own repository, while it is open or merged (one
+  closed unmerged closes nothing), and `source_commits`, its merge commit, its head
+  commit and then its other commits newest first, each once as a lower-case full hash,
+  at most `LOOM_KNOWLEDGE_CHANGE_ALIAS_COMMITS_MAX`, with `source_commits_omitted`
+  counting those that bound and the read left out. A default facet rule whose id or
+  field one of the source's own facet rules states, one this build does not read
+  included, is left to the source's rule (`source_profile.default_facets`), and the
+  defaults are never stored, so the profile a source shows holds its own rules alone.
+  The fields of the default facets a source applies are declared as its own rules'
+  fields are (`facet_reads.declared_of`), so a search's `facets` and `facet_counts`, a
+  document set's facet filters and the `facet_fields` of `knowledge.source.list` take
+  them. The sweep never asks for a stored pull
   request, since GitHub neither deletes nor transfers one; its copy is retired by its
   rule or its repository's scope. Each one written adds 1 to
   `loom.knowledge.change_requests_written`.
+- **Facts that become links.** An issue's comment query also asks, on its first page,
+  its latest 20 duplicate marks and unmarks while its REST `state_reason` is `duplicate`,
+  and, in a repository whose pull requests the turn reads, the first 25 pull requests
+  that close it; an installation that does not read pull requests is never asked them,
+  since GitHub then refuses the whole query. So an issue with no comment costs a query
+  when it has one of these to ask. GitHub answers an item that these facts, or a pull
+  request's closing references, name in a repository the installation may not read as
+  null, with a `FORBIDDEN` or `NOT_FOUND` error at its path beside the rest of the
+  answer. That item is left out and the rest is read (`github_issues._elsewhere`); an
+  error anywhere else, the field itself or its count included, still fails the read.
+  The issue's metadata stores `source_duplicate_of`, each item the latest mark or unmark
+  of this issue names as kept and marks it (at most 5), and `source_closed_by`, the
+  addresses of those pull requests that are open or merged, since GitHub lists one
+  closed unmerged too, each only when it has a value (`kinds.github.issue_facts`). Once
+  every live replica runs `kinds.github.GITHUB_LINKS_MIGRATION`, a derive of a github
+  item applies the kind's default field rules over these keys (`closes`, `closed_by`,
+  whose `fixed_by` is stored as the pull request's `fixes` link, and `duplicate_of`),
+  their trust entries, the `commit_references` extractor and a container rule reading
+  `owner` and `repo` of an issue's or a pull request's address, and runs the kind's own
+  derive (`kinds.github.derive_extra`, built for the source's profile before the wave's
+  contributors run, with the commit bound read and the backport patterns compiled): a
+  pull request a sync wrote aliases each `github://<owner>/<repo>/commit/<hash>` of its
+  `source_commits` to itself (`external_key`), so a commit an item names resolves to the
+  pull request that holds it (one that several hold, to the one that aliased it last),
+  and the source's backport rules link it to the original it carries (`backport_of`,
+  asserter `field:backports`). A backport rule this build cannot compile decides
+  nothing: no later rule is tried, and the stored `field:backports` link is kept as
+  stored, as an extractor's links are when this build does not run it. A read of the
+  pull request's own links takes at most 64 of the addresses it is aliased by
+  (`store.item_links.ALIASES_READ_MAX`),
+  its own lookup alias among them, in key order, so with the commit bound raised past
+  63 a link toward one of its commits, the merge and head commits included, may show
+  on the linking item alone. While the fleet the kind's gate reads cannot be read
+  (`source_profile.kind_gate`), a derive of a github item writes nothing and its record
+  reads `pending`, since a derive under either answer would retract the links and
+  aliases the other asserts. An issue's facts, and so the links of its own, are read
+  again only when its listing names it again, once its `updated_at` moves, as its
+  closing does; a mark taken back that does not move it leaves its link until the
+  issue's next change. A revalidation of an open pull request reads its commits past
+  the detail's own page only when its text changed and it is written again.
 - **Turning pull requests on and off.** The first turn that reads a repository's pull
   requests, after `pulls` is set or the installation gains the permission, lists the
   repository whole from its first issue (`phase: list`), since its listing of changes
@@ -5004,12 +5059,15 @@ projects only. The turn is `source_sync_linear_teams`.
   keeps each private team's copies in the namespace's mirror for the team's members, and
   `access: "namespace"` reads them for every reader of the namespace once the person
   adding the source attests it (`private_teams_attested`, person-only, its statement's
-  SHA-256 recorded in the audit row; `--private-teams-attested` on the CLI). Members
-  access needs sign-in and `knowledge_mirrored_sources_enabled` (`BAD_CONFIG`, reasons
-  `members_need_auth` and `mirrored_sources_off`); namespace access without the
-  attestation, or the attestation without it, is refused (`private_teams_not_attested`,
-  `private_teams_attested`). An update that names either option is refused
-  (`access_fixed`): changing who reads the copies takes a new source.
+  SHA-256 recorded in the audit row; `--private-teams-attested` on the CLI, the
+  dashboard's **Private teams** choice). Members access needs sign-in and
+  `knowledge_mirrored_sources_enabled` (`BAD_CONFIG`, reasons `members_need_auth` and
+  `mirrored_sources_off`); `knowledge.source.list` answers `linear_private_team_members`
+  from the same check, to a caller who may add sources, and the dashboard offers the
+  members choice by it. Namespace access without the attestation, or the attestation
+  without it, is refused (`private_teams_not_attested`, `private_teams_attested`). An
+  update that names either option is refused (`access_fixed`): changing who reads the
+  copies takes a new source.
 - **Members access.** Every turn of a source in the mirror reads private teams' members,
   every page, up to `knowledge_source_acl_max_entries`: a team past it is
   `members_over_limit` and one whose read fails is `unread`, and either admits nobody to

@@ -129,6 +129,7 @@ import { Tip } from "../components/ui/Tooltip";
 import { ListState } from "../components/ui/ListState";
 import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
 import type { SourceDestinations } from "./SourceDestination";
+import type { WhoAdds } from "./Catalogue";
 import { SourcesTabs, sourcesTabOf } from "./SourcesTabs";
 import { sourceColumns } from "../lib/sourceColumns";
 import { docsUrl } from "../lib/docsLinks";
@@ -220,6 +221,8 @@ type State =
       selfService: boolean;
       /** A slack source may read private channels of a restricted place here. */
       slackPrivateChannels: boolean;
+      /** A tracker source may keep its private teams for each team's members here. */
+      linearPrivateTeamMembers: boolean;
       /** How many sources are silent or lost their copies this week, in words; "" for none. */
       copyCounts: string;
       /** How many sources have withheld copies, in words; "" for none. */
@@ -775,6 +778,7 @@ function ScopedSourcesList({
           accepts: r.accepts_sources !== false,
           selfService: r.self_service !== false,
           slackPrivateChannels: r.slack_private_channels === true,
+          linearPrivateTeamMembers: r.linear_private_team_members === true,
           copyCounts: copyCountsLine(r.copy_counts),
           withheld: withheldSourcesWords(r.copy_counts),
           held: absentHeldSourcesWords(r.sources),
@@ -1239,6 +1243,7 @@ function ScopedSourcesList({
             noun={place.noun}
             allowShared={manageable}
             slackPrivateChannels={state.kind === "ready" && state.slackPrivateChannels}
+            linearPrivateTeamMembers={state.kind === "ready" && state.linearPrivateTeamMembers}
             onOpenChange={(v) => {
               if (!v) setAdding(false);
             }}
@@ -1473,6 +1478,11 @@ function ScopedSourcesList({
   // The list this toggle was shown for already says whether a source's copies are
   // withheld and whether one holds a retirement: the mark costs no request.
   const marks = state.kind === "ready" ? [state.withheld, state.held].filter(Boolean).join(", ") : "";
+  // The empty Catalogue words adding a source as this list does: Add a source where it is
+  // offered here, the writers and admins otherwise, and nothing while adding is turned off,
+  // the place takes no new sources, or the list has not been read.
+  const whoAdds: WhoAdds =
+    state.kind !== "ready" || !state.accepts || !state.selfService ? null : canAdd ? "you" : "others";
   const label = marks ? `${name}: ${marks}` : name;
   return (
     <>
@@ -1506,6 +1516,8 @@ function ScopedSourcesList({
               org={org}
               namespace={namespace}
               admin={manageable}
+              noun={place.noun}
+              whoAdds={whoAdds}
               onTabChange={tabMoved}
               onChanged={reload}
             />

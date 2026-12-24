@@ -193,13 +193,13 @@ def test_names_read_as_script_definitions_even_for_a_root_file() -> None:
         pf = parse_ruby(path, b"module A\n  class B\n    def c; end\n  end\nend\n")
         assert {qualified_name_class(s.qualified_name) for s in pf.symbols} == {"script"}, path
     root = parse_ruby("billing.rb", b"def c; end\n")
-    assert root.symbols[0].qualified_name == "root.billing::c"
+    assert root.symbols[0].qualified_name == "/.billing::c"
 
 
 def test_the_singleton_class_of_a_constant_holds_its_singleton_methods() -> None:
     src = b"class << Config\n  def load; end\nend\nclass << config\n  def hidden; end\nend\n"
     # as `def Config.load` reads; an object's singleton class names no definition
-    assert [s.qualified_name for s in parse_ruby("a.rb", src).symbols] == ["root.a::Config.load"]
+    assert [s.qualified_name for s in parse_ruby("a.rb", src).symbols] == ["/.a::Config.load"]
 
 
 def test_a_method_defined_on_an_instance_is_no_method_of_its_class() -> None:
@@ -235,14 +235,14 @@ helper.class_eval do
 end
 """
     assert [s.qualified_name for s in parse_ruby("session.rb", src).symbols] == [
-        "root.session::Session",
-        "root.session::Session#open",
-        "root.session::Session#reset",
-        "root.session::Session.build",
-        "root.session::Session.again",
-        "root.session::Session.made",
-        "root.session::Store#fetch",
-        "root.session::Store.connect",
+        "/.session::Session",
+        "/.session::Session#open",
+        "/.session::Session#reset",
+        "/.session::Session.build",
+        "/.session::Session.again",
+        "/.session::Session.made",
+        "/.session::Store#fetch",
+        "/.session::Store.connect",
     ]
 
 
@@ -267,10 +267,10 @@ end
 """
     pf = parse_ruby("admin.rb", src)
     assert [s.qualified_name for s in pf.symbols] == [
-        "root.admin::Admin",
-        "root.admin::Admin::Panel",
-        "root.admin::Admin::Tools",
-        "root.admin::Admin::Tools.run",
+        "/.admin::Admin",
+        "/.admin::Admin::Panel",
+        "/.admin::Admin::Tools",
+        "/.admin::Admin::Tools.run",
     ]
     assert pf.includes == ["helpers"]
 
@@ -304,11 +304,11 @@ end
 """
     pf = parse_ruby("admin.rb", src)
     assert [s.qualified_name for s in pf.symbols] == [
-        "root.admin::Admin",
-        "root.admin::Top",
-        "root.admin::Admin::Rooted",
-        "root.admin::Admin#build",
-        "root.admin::Admin::Kept",
+        "/.admin::Admin",
+        "/.admin::Top",
+        "/.admin::Admin::Rooted",
+        "/.admin::Admin#build",
+        "/.admin::Admin::Kept",
     ]
     assert pf.includes == ["helpers", "panel"]
 
@@ -330,7 +330,7 @@ def test_a_qualified_class_under_a_hidden_class_is_hidden_too() -> None:
 end
 """
     pf = parse_ruby("admin.rb", src)
-    assert [s.qualified_name for s in pf.symbols] == ["root.admin::Admin", "root.admin::Top"]
+    assert [s.qualified_name for s in pf.symbols] == ["/.admin::Admin", "/.admin::Top"]
 
 
 def test_a_singleton_method_on_a_hidden_class_is_hidden_too() -> None:
@@ -347,9 +347,9 @@ end
 """
     pf = parse_ruby("owner.rb", src)
     assert [s.qualified_name for s in pf.symbols] == [
-        "root.owner::Owner",
-        "root.owner::Owner::Panel",
-        "root.owner::Owner.setup",
+        "/.owner::Owner",
+        "/.owner::Owner::Panel",
+        "/.owner::Owner.setup",
     ]
     assert bind_sites(pf, reference_sites(pf), _table(pf), SITE_RULES) == []
 
@@ -375,10 +375,10 @@ def test_each_unnamed_singleton_class_hides_only_its_own_constants() -> None:
 end
 """
     assert [s.qualified_name for s in parse_ruby("owner.rb", src).symbols] == [
-        "root.owner::Owner",
-        "root.owner::Owner::Panel",
-        "root.owner::Library::Child",
-        "root.owner::Library::Child#kept",
+        "/.owner::Owner",
+        "/.owner::Owner::Panel",
+        "/.owner::Library::Child",
+        "/.owner::Library::Child#kept",
     ]
 
 
@@ -407,10 +407,10 @@ def test_a_block_or_method_body_in_an_unnamed_singleton_class_keeps_its_hidden_c
 end
 """
     assert [s.qualified_name for s in parse_ruby("owner.rb", src).symbols] == [
-        "root.owner::Owner",
-        "root.owner::Owner::Panel",
-        "root.owner::Owner::Target",
-        "root.owner::Owner::Target.build",
+        "/.owner::Owner",
+        "/.owner::Owner::Panel",
+        "/.owner::Owner::Target",
+        "/.owner::Owner::Target.build",
     ]
 
 
@@ -477,12 +477,12 @@ end
 """
     # a class no constant names holds nothing the index can name
     assert [s.qualified_name for s in parse_ruby("geo.rb", src).symbols] == [
-        "root.geo::Geo",
-        "root.geo::Geo::Point#norm",
-        "root.geo::Geo::Shape#area",
-        "root.geo::Geo::Pos.origin",
-        "root.geo::Geo::Mixin#mixed",
-        "root.geo::Geo.build",
+        "/.geo::Geo",
+        "/.geo::Geo::Point#norm",
+        "/.geo::Geo::Shape#area",
+        "/.geo::Geo::Pos.origin",
+        "/.geo::Geo::Mixin#mixed",
+        "/.geo::Geo.build",
     ]
 
 
@@ -504,10 +504,10 @@ end
 """
     # `Origin` holds an instance of the class, which no constant names
     assert [s.qualified_name for s in parse_ruby("geo.rb", src).symbols] == [
-        "root.geo::Geo",
-        "root.geo::Geo::Rooted#r",
-        "root.geo::Geo::Frozen#f",
-        "root.geo::Geo::Lazy#l",
+        "/.geo::Geo",
+        "/.geo::Geo::Rooted#r",
+        "/.geo::Geo::Frozen#f",
+        "/.geo::Geo::Lazy#l",
     ]
 
 
@@ -532,12 +532,12 @@ def test_an_eval_without_a_receiver_defines_on_what_self_is() -> None:
 end
 """
     assert [s.qualified_name for s in parse_ruby("a.rb", src).symbols] == [
-        "root.a::A",
-        "root.a::A.c",
-        "root.a::A#w",
-        "root.a::A.s",
-        "root.a::A.d",
-        "root.a::A#v",
+        "/.a::A",
+        "/.a::A.c",
+        "/.a::A#w",
+        "/.a::A.s",
+        "/.a::A.d",
+        "/.a::A#v",
     ]
 
 
@@ -567,18 +567,18 @@ module Outer
 end
 """
     assert [s.qualified_name for s in parse_ruby("a.rb", src).symbols] == [
-        "root.a::Item",
-        "root.a::Plain",
-        "root.a::Item#top",
-        "root.a::Outer",
-        "root.a::Outer::Item",
-        "root.a::Outer::Item#made",
-        "root.a::Outer::Item.build",
-        "root.a::Outer::Item.make",
-        "root.a::Outer::Inner",
-        "root.a::Outer::Item.seen",
-        "root.a::Outer::Widget#known",
-        "root.a::Item#rooted",
+        "/.a::Item",
+        "/.a::Plain",
+        "/.a::Item#top",
+        "/.a::Outer",
+        "/.a::Outer::Item",
+        "/.a::Outer::Item#made",
+        "/.a::Outer::Item.build",
+        "/.a::Outer::Item.make",
+        "/.a::Outer::Inner",
+        "/.a::Outer::Item.seen",
+        "/.a::Outer::Widget#known",
+        "/.a::Item#rooted",
     ]
 
 
@@ -601,14 +601,14 @@ module Admin
 end
 """
     assert [s.qualified_name for s in parse_ruby("a.rb", src).symbols] == [
-        "root.a::MyGem",
-        "root.a::ActiveRecord::Base#extended",
-        "root.a::ActiveRecord::Base.make",
-        "root.a::Admin",
-        "root.a::Admin::Auth",
-        "root.a::Admin::Auth::User#known",
-        "root.a::Admin::Inner",
-        "root.a::Admin::Auth::User.seen",
+        "/.a::MyGem",
+        "/.a::ActiveRecord::Base#extended",
+        "/.a::ActiveRecord::Base.make",
+        "/.a::Admin",
+        "/.a::Admin::Auth",
+        "/.a::Admin::Auth::User#known",
+        "/.a::Admin::Inner",
+        "/.a::Admin::Auth::User.seen",
     ]
 
 
@@ -628,13 +628,13 @@ module Admin
 end
 """
     assert [s.qualified_name for s in parse_ruby("a.rb", src).symbols] == [
-        "root.a::Auth",
-        "root.a::Admin",
-        "root.a::Auth::User",
-        "root.a::Auth::User#seen",
-        "root.a::ActiveRecord::Base",
-        "root.a::ActiveRecord::Base#extended",
-        "root.a::Auth::User#made",
+        "/.a::Auth",
+        "/.a::Admin",
+        "/.a::Auth::User",
+        "/.a::Auth::User#seen",
+        "/.a::ActiveRecord::Base",
+        "/.a::ActiveRecord::Base#extended",
+        "/.a::Auth::User#made",
     ]
 
 
@@ -648,9 +648,9 @@ module Admin
 end
 """
     assert [s.qualified_name for s in parse_ruby("a.rb", src).symbols] == [
-        "root.a::Auth",
-        "root.a::Admin",
-        "root.a::Auth::Role#label",
+        "/.a::Auth",
+        "/.a::Admin",
+        "/.a::Auth::Role#label",
     ]
 
 
@@ -702,8 +702,8 @@ end
     record = parse_ruby("record.rb", b"def save(r); end\n")
     edges = bind_sites(pf, reference_sites(pf), _table(pf, record), SITE_RULES)
     assert [(e.to_qualified_name, e.line, e.confidence) for e in edges] == [
-        ("root.importer::Importer#validate", 3, 1.0),
-        ("root.importer::Importer#save", 4, 1.0),
+        ("/.importer::Importer#validate", 3, 1.0),
+        ("/.importer::Importer#save", 4, 1.0),
     ]
     # the language's own `save` may be the one a class without its own calls
     lone = parse_ruby("lone.rb", b"class Lone\n  def run\n    save(1)\n  end\nend\n")
@@ -1015,7 +1015,7 @@ def test_a_site_on_the_line_of_a_one_line_class_binds_from_the_class() -> None:
     src = b"class Base; end\nclass One < Base; def x; end; end\n"
     pf = parse_ruby("one.rb", src)
     (edge,) = bind_sites(pf, reference_sites(pf), _table(pf), SITE_RULES)
-    assert (edge.from_qualified_name, edge.to_qualified_name) == ("root.one::One", "root.one::Base")
+    assert (edge.from_qualified_name, edge.to_qualified_name) == ("/.one::One", "/.one::Base")
 
 
 def test_each_site_binds_from_the_definition_its_tree_reads_it_in() -> None:
@@ -1026,8 +1026,8 @@ def test_each_site_binds_from_the_definition_its_tree_reads_it_in() -> None:
     pf = parse_ruby("one.rb", src)
     edges = bind_sites(pf, reference_sites(pf), _table(pf), SITE_RULES)
     assert [(e.from_qualified_name, e.edge_kind, e.to_qualified_name, e.line) for e in edges] == [
-        ("root.one::One", "inherits", "root.one::Base", 3),
-        ("root.one::One#run", "calls", "root.one::target", 3),
+        ("/.one::One", "inherits", "/.one::Base", 3),
+        ("/.one::One#run", "calls", "/.one::target", 3),
     ]
 
 
@@ -1142,8 +1142,8 @@ end
     assert [
         (e.from_qualified_name, e.to_qualified_name, e.edge_kind, e.confidence) for e in edges
     ] == [
-        ("root.zoo::Duck", "root.zoo::Walk", "inherits", 1.0),
-        ("root.zoo::Duck.hatch", "root.zoo::Duck", "calls", 1.0),
+        ("/.zoo::Duck", "/.zoo::Walk", "inherits", 1.0),
+        ("/.zoo::Duck.hatch", "/.zoo::Duck", "calls", 1.0),
     ]
 
 
@@ -1205,7 +1205,7 @@ def test_a_call_binds_to_a_ruby_method_never_to_a_sql_function_the_file_creates(
     assert err == "" and pf is not None
     assert "function" in {s.kind for s in pf.symbols if s.name == "helper" and s.start_line == 3}
     edges = bind_sites(pf, reference_sites(pf), _table(pf), SITE_RULES)
-    expected = [("root.setup::Setup#run", "root.setup::Setup#helper", 1.0)] if method else []
+    expected = [("/.setup::Setup#run", "/.setup::Setup#helper", 1.0)] if method else []
     assert [(e.from_qualified_name, e.to_qualified_name, e.confidence) for e in edges] == expected
 
 
@@ -1504,13 +1504,11 @@ end
 """
     pf, err = parse_for_ingest("setup.rb", src)
     assert err == "" and pf is not None
-    assert {s.qualified_name.split("::")[0] for s in pf.symbols} == {"root.setup"}
+    assert {s.qualified_name.split("::")[0] for s in pf.symbols} == {"/.setup"}
     assert {qualified_name_class(s.qualified_name) for s in pf.symbols} == {"script"}
     # the edge stage names each statement as the parse did
     edges = asyncio.run(_py_island_edges(_Repo(set(), {}), "o", "n", pf))
-    assert [(e.edge_kind, e.to_qualified_name) for e in edges] == [
-        ("writes", "root.setup::entries")
-    ]
+    assert [(e.edge_kind, e.to_qualified_name) for e in edges] == [("writes", "/.setup::entries")]
     assert {e.from_symbol_id for e in edges} <= {s.id for s in pf.symbols}
 
 

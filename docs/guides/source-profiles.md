@@ -27,6 +27,7 @@ worker's.
 | `blocks`               | `[]`    | Block rules: the machine blocks, such as a bot's verdict, read of each item      |
 | `boilerplate`          | `[]`    | Strip rules: template text removed from each item before it is stored            |
 | `unresolvable_schemes` | `[]`    | Schemes whose link targets are never looked up: counted apart, not as unresolved |
+| `backports`            | `[]`    | A `github` source's backport rules: links from a backport to its original        |
 
 A change is a patch. Each key sent replaces that part of the stored profile, a key left
 out keeps what is stored, and `[]` clears a list. So a change of one field rule sends
@@ -494,6 +495,94 @@ A change applies to the links already checked on the worker's next visit of the
 namespace: their rows become `unresolvable`, or are looked up again when a scheme is
 removed. It derives no item again.
 
+## A GitHub source's links
+
+A `github` source's issues and pull requests carry the facts GitHub states of them in
+their metadata, and the kind's default rules turn those facts into links without a
+profile, once every server of the deployment runs a version that derives them:
+
+| Rule id             | Kind        | What it links                                                                       |
+| ------------------- | ----------- | ----------------------------------------------------------------------------------- |
+| `closes`            | field rule  | A pull request to each issue it closes (`source_closes`), under `fixes`             |
+| `closed_by`         | field rule  | An issue to each pull request that closes it (`source_closed_by`), under `fixed_by` |
+| `duplicate_of`      | field rule  | An issue closed as a duplicate to the item kept (`source_duplicate_of`)             |
+| `commit_references` | extractor   | An item to each commit its title or body names by its full hash                     |
+| `backports`         | trust entry | Makes a backport rule's link strong                                                 |
+
+A pull request closes an issue while it is open or merged; one closed unmerged closes
+nothing, on either side. The three field rules have trust entries of the same ids, so
+their links are strong. A `closed_by` link is stored as the pull request's `fixes` link,
+so a pull request and the issue it closes, both stored, state one link with two
+asserters. A default container rule reads `owner` and `repo` of an issue's or a pull
+request's address, so a bare hash resolves in the item's own repository. A field rule or
+extractor of the source's own that takes one of those ids replaces the default field
+rule or extractor of that id, so one id names one rule. A trust entry of its own
+replaces the default trust entry of its id, and a container rule of its own replaces the
+default one. The profile the source shows holds its own rules alone, and a dry run
+previews with the defaults. A key output reads the source's own container rule alone, as
+a write keys its chunks under the source's own rules. A field rule or extractor of the
+source's own with one of those ids, `backports` included, also leaves out the default
+trust entry of that id, so its links, and for `backports` the backport links, are leads
+unless a trust entry of the source's own makes them strong. No shipped extractor takes
+the id of a default field rule or trust entry, so a source that runs the shipped
+`closing_references`, which reads an item's text, keeps the `closes` rule, which reads
+the facts, and its strong link.
+
+Each pull request's commits are aliases of it: its merge commit, its head commit, then
+its other commits newest first, at most `LOOM_KNOWLEDGE_CHANGE_ALIAS_COMMITS_MAX` (50).
+So a `commit_references` link from an issue to `github://acme/api/commit/<hash>` reaches
+the pull request that holds that commit. A commit that several pull requests hold, as
+when a branch is opened again as a new pull request, resolves to the one that aliased it
+last; a derive that keeps an alias keeps the time it was first asserted. The commits
+past that bound are counted `commits_omitted` on the pull request's derivation. A read
+of the pull request's own links takes at most 64 of the addresses it is aliased by, its
+own among them, in key order. With the bound raised past 63, a link from an issue that
+names one of its commits, the merge and head commits included, shows on the issue but
+may not on the pull request.
+
+### Backport rules
+
+`backports` links a pull request that carries another to an older line to the original,
+under `backport_of`:
+
+```json
+{
+  "backports": [
+    {
+      "name": "release-backport",
+      "head_branch": "backport/[^/]+/(?P<n>[0-9]+)",
+      "labels": ["backport"],
+      "reference": "head_branch"
+    }
+  ]
+}
+```
+
+| Field         | What it does                                                                     |
+| ------------- | -------------------------------------------------------------------------------- |
+| `name`        | Unique in the list: a lower-case letter, then up to 47 of them, digits, `-`, `_` |
+| `head_branch` | RE2, matched against the whole head branch name                                  |
+| `title`       | RE2, searched in the title without its `#<n> ` prefix                            |
+| `labels`      | Labels the pull request must carry, compared without case, at most 8             |
+| `reference`   | `head_branch` or `title`: the pattern whose group `n` is the original's number   |
+
+A rule sets `head_branch`, `title` or both, and matches when each pattern it sets does
+and the pull request carries each label. The first rule that matches decides: with the
+rule above, a pull request whose head branch is `backport/v2/12345` and that carries
+`backport` links to `github://<owner>/<repo>/pull/12345` in its own repository. A
+number that is the pull request's own is counted `backport_self`, and one that is no
+earlier pull request's `backport_reference_invalid`; neither asserts a link. A rule
+whose labels the pull request carries and whose pattern this server version cannot
+compile, as when a later version stored it, is counted `backport_rule_unloadable`; no
+later rule is tried, and the backport link the pull request holds stays as it is. A
+profile holds at most 16 rules. An apply or a dry run refuses a repeated name, a rule with no
+pattern, a `reference` that names a pattern the rule does not set, a pattern RE2
+refuses and a `reference` pattern without a group `n`, each as `backport_rule_invalid`
+with `field` naming the rule and its part (`profile.backports[2].title`), and backport
+rules on a source of another kind (`backports_kind`). An apply that stores backport
+rules waits until every server runs a version that derives them (503
+`rollout_incomplete`, retried after 30 seconds).
+
 ## Preview, then apply
 
 A dry run checks the change and previews it on a stable sample of up to 200 of the
@@ -527,8 +616,11 @@ list fewer strips and blocks than a write under the change gives, such as a bloc
 written as an HTML comment, with the links and facet values that block gives. A range
 check in a preview reads the highest number among the sampled items you can read. A dry
 run leaves a [read receipt](../architecture/read-receipts.md) of each item it lists, as
-a read of the item would. A writer of the namespace may preview a change, and a
-namespace administrator applies it. A refused rule names its place, such as
+a read of the item would. Each listed item names its `source_class`, and over MCP what
+the preview quotes of a copied item (its title, matches and the text around them, keys,
+facet values, stripped passages and block authors) is fenced as the item's own text is
+([provenance](../features/provenance.md#copied-text-reaching-a-model)). A writer of the
+namespace may preview a change, and a namespace administrator applies it. A refused rule names its place, such as
 `profile.links[1].relation`. A change that sends neither `extractors` nor `container`
 does not check the stored extractors again, which passed when they were stored: it is
 refused only for a field rule that takes an extractor's id, or for turning
@@ -637,8 +729,8 @@ loom call knowledge.links.audit --namespace eng source=tickets extractor=ticket_
 
 Library → **Sources** → a source's details → **Content** holds **Link profile** for a
 namespace administrator: the two switches, the **Field rules**, **Trust**,
-**Extractors**, **Container** and **Facets** lists, the **Unresolvable schemes** input
-(one a line), and **Dry run** and **Apply**.
+**Extractors**, **Container** and **Facets** lists, **Backport rules** for a GitHub
+source, the **Unresolvable schemes** input (one a line), and **Dry run** and **Apply**.
 **Add rule** opens the list's template as JSON, and a row's menu edits or removes the
 rule; in **Extractors** it also offers each rule Loom ships that the profile does not
 name, added by its id, and in **Facets** a template of each rule kind. **Container**

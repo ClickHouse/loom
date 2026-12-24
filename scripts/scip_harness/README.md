@@ -436,7 +436,7 @@ unreadable pin skips it with its reason, and so does owning no Scala source outs
 meta-build). Without `sbt` on the harness's `PATH` the harness passes `--missing sbt` to
 `jvm_roots.py roots`, and every sbt root is skipped with
 `sbt is not installed for the tier; LOOM_CODE_SCIP_JVM_BIN_DIR`. A Scala document's
-qualified name is its path's dotted scope (`root.` before an undotted one) and the
+qualified name is its path's dotted scope (`/.` before an undotted one) and the
 descriptor chain joined by `.`, without the `<File>$package` object Scala 3 wraps
 top-level definitions in, as the fast tier's Scala lane names it;
 `tests/fixtures/scip_jvm/sbt2` and `sbt3` are a Scala 2 and a Scala 3 build.
@@ -453,7 +453,7 @@ symbol and `.` for one outside any artifact) and the Scala converter's
   `java-mod.src.main.java.example.App::App.main`), so the tiers fold by
   qualified name;
 - a Kotlin document's names are the fast tier's Kotlin lane spelling: the
-  path's `dotted_scope` (`root.` in front of an undotted scope, as for Scala),
+  path's `dotted_scope` (`/.` in front of an undotted scope, as for Scala),
   then the chain joined with `::`
   (`app/src/main/kotlin/com/acme/Item.kt`'s `price` is
   `app.src.main.kotlin.com.acme.Item::Item::price`). The facade of the

@@ -595,7 +595,9 @@ async def test_a_hidden_chunk_takes_no_place_of_a_default_ranking(
 async def test_a_filter_or_a_withheld_source_makes_the_ranking_take_a_key_set() -> None:
     """Fails when a request with a filter beside `shared_only`, or one over a namespace
     in which the copies of a source are withheld, ranks its postings with no key set:
-    the window would hold the ids of chunks the request's scope leaves out."""
+    the window would hold the ids of chunks the request's scope leaves out; or when a
+    request whose only withheld rows are those of namespaces its audience cut, which the
+    ranking does not read, asks for one."""
     none = copy_freshness.Withheld()
     assert not await lexical_leg._narrowed(_q(["deploy"]), none)
     assert not await lexical_leg._narrowed(_q(["deploy"], shared_only=True), none)

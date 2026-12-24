@@ -149,11 +149,6 @@ class SessionListInput(ReplyResume):
         default="", description="next_cursor of the previous page, sent with the same filters."
     )
 
-    @field_validator("namespace")
-    @classmethod
-    def _sentinel_names_none(cls, v: str) -> str:
-        return named(v) or ""
-
 
 class SessionListRow(ProjectedRow):
     session_id: str = Field(description="Pass to session.receipt.")

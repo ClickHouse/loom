@@ -975,6 +975,9 @@ class DeriveInput:
     # the item's machine blocks under its profile's block rules, read in the
     # contributors' step before any contributor runs; None for a profile with none
     blocks: Evaluated | None = None
+    # the source kind's own derive, built for the source's profile (`KindSpec.derive_extra`)
+    # once every live replica runs its gate; None otherwise
+    kind_derive: Callable[[DeriveInput], Contribution] | None = None
 
 
 @dataclass(frozen=True, slots=True)
