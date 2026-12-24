@@ -1499,6 +1499,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/memory/app/user_corrections_ops.py", "handle_user_corrections_dismiss", never),
         # One namespace of a tracker source: marked when the source is refused.
         ("server/tracker/app/sources.py", "_admits", never),
+        # A read namespace of a tracker binding on Loom's store: the add's admin check
+        # and the caller's view check of each read refuse an unverified verdict and mark.
+        ("server/tracker/app/sources.py", "_check_store_spec", cond),
+        ("server/tracker/app/loom_gate.py", "read_scope", cond),
         # An unread grant refuses with a 503 (BACKEND_UNAVAILABLE), which the request's
         # row already counts as the server's.
         ("server/tasks/app/run.py", "_retract_run", never),

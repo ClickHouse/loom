@@ -636,6 +636,7 @@ Create a shared memory workspace within an org; on a new name the caller (a dele
 | `facet_person_grouping` | `Literal['allow', 'deny'] \| None` | `None` | `deny` refuses facet counts and facets group_by over person-typed fields in this namespace, while a filter on one person still works; a new namespace allows them, and null keeps the stored value. |
 | `dry_run` | `bool` | `False` | Answer the preview of the call's previewed changes (the attribution opt-out list) with its `preview_sha256`, and write nothing. |
 | `preview_sha256` | `str \| None` | `None` | The `preview_sha256` the dry run of this same change answered: confirms every previewed change of the call. |
+| `label_person_writes` | `bool \| None` | `None` | Label people's writes in this namespace from their run's reads too. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -650,6 +651,7 @@ Create a shared memory workspace within an org; on a new name the caller (a dele
 | `clean_up_auto` | `Literal['', 'misleading', 'misleading_and_unused']` | The automatic clean-up stored by this write; '' is off. |
 | `document_rules` | `DocumentRulesOut \| None` | The namespace's document rules as stored, when the call named `document_repo`, `document_auto_anchors`, `protected_prefixes` or `document_review`; None otherwise. |
 | `attribution_preview` | `AttributionPreview \| None` | The count of a change to the attribution opt-out list: the dry run's, with the `preview_sha256` that confirms it, or the confirmed change's. |
+| `label_person_writes` | `bool \| None` | Whether people's writes here are labelled from their runs' reads, as this call stores it (a dry run: would store it); None when the call did not name `label_person_writes`. |
 
 ## `namespace.register_category`
 

@@ -1198,7 +1198,10 @@ once its grant is revoked or the namespace closed; nothing is written for either
 `grants.accept_invite`, which the link's secret and its maker's standing admit, keeps no
 stored answer (`replays=False`): its handler answers every repeat. A dry run of
 `knowledge.source.update` answers what its caller may read then, so it keeps none either
-(`dry_run_replays=False`), while the op's other calls keep theirs.
+(`dry_run_replays=False`), while the op's other calls keep theirs. `knowledge.synthesize`
+answers from the documents its caller may read then and keeps none (`replays=False`).
+Whatever an op declares, a call that kept the proof of a mirrored copy for the check
+before its answer is sent stores no answer, so its repeat runs the handler.
 `tracker.source.remove` and `tracker.source.set_mapping` decide a restricted namespace
 by their own rule and record it at admin; the repeat's check also asks that the token
 names the namespace, so a caller whose token does not name it has the call run. A keyed
@@ -1528,7 +1531,25 @@ behavior also applies to platform administrators. No schema or stored-grant migr
 needed. Auth-off behavior is unchanged.
 
 No org-readable rule, `visibility=public` or `org_admin` bypasses the restricted gate. If
-the classification cannot be read, access is denied.
+the classification cannot be read and no snapshot may stand in for it, access is denied.
+
+The gate reads the directory rows' classification from a snapshot of the org's restricted
+rows that each process holds (`server/identity/app/namespace_classification.py`) and
+reads again once it is 30 s old (`_TTL_S`). The process that restricts a namespace adds
+it to its own snapshot at once (`note_restricted`), and to the snapshot that each of its
+reads under way keeps, since such a read may return the rows from before the write. Every
+other process enforces it within 30 s while it can read the classification. A read that
+fails serves the last snapshot while the read that filled it began under
+`LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` ago (600 s), the bound a token check lives with
+while the revocation list cannot be read. Past that the lookup raises
+`ClassificationUnavailable` until a read succeeds, as it does in a process that holds no
+snapshot: every call on a namespace of the org that the restricted check decides (any but
+a collection) is refused, a direct grant's holder included, in the words of any other
+refusal, and counted as the server's failure. So a namespace restricted after the
+snapshot was read stays unenforced on a process that cannot read the classification for
+at most that long. Under the Postgres authority the snapshot is read from the registry's
+head and patched by name from its notices, under the same limit
+([cache generations](storage-layout.md#cache-generations)).
 
 A caller who may not read a restricted namespace is answered as for a name that does not
 exist:

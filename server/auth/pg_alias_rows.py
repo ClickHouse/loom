@@ -37,17 +37,41 @@ async def _ready() -> None:
 
 
 async def held(
-    conn: Any, org: str, addresses: Collection[str], persons: Collection[str]
+    conn: Any,
+    org: str,
+    addresses: Collection[str],
+    persons: Collection[str],
+    *,
+    lock: bool = False,
 ) -> list[dict[str, Any]]:
     """The org's rows, in every state, whose address is one of `addresses` or whose person
-    is one of `persons` (both lower-cased), on `conn` when a transaction passes one."""
+    is one of `persons` (both lower-cased), on `conn` when a transaction passes one; with
+    `lock`, locked for the transaction's write (`FOR UPDATE`)."""
     await _ready()
     fetch = conn.fetch if conn is not None else pg.fetch
     rows = await fetch(
-        f"{_SELECT} WHERE org = $1 AND (address = ANY($2::text[]) OR person = ANY($3::text[]))",
+        f"{_SELECT} WHERE org = $1 AND (address = ANY($2::text[]) OR person = ANY($3::text[]))"
+        + (" ORDER BY person, address FOR UPDATE" if lock else ""),
         org,
         pg.storable(sorted(addresses)),
         pg.storable(sorted(persons)),
+    )
+    return [dict(r) for r in rows]
+
+
+async def directory_page(org: str, after: tuple[str, str], limit: int) -> list[dict[str, Any]]:
+    """Up to `limit` of the org's `directory` rows not `removed`, by (person, address) after
+    `after`."""
+    await _ready()
+    if pg.unstorable(org):
+        return []
+    rows = await pg.fetch(
+        f"{_SELECT} WHERE org = $1 AND origin = 'directory' AND state <> 'removed'"
+        " AND (person, address) > ($2, $3) ORDER BY person, address LIMIT $4",
+        org,
+        after[0],
+        after[1],
+        limit,
     )
     return [dict(r) for r in rows]
 

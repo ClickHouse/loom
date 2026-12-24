@@ -29,12 +29,12 @@ out through `naming.not_reserved_sql`.
 
 ## Columns
 
-| Column             | Type            | Default | Meaning                                                                                |
-| ------------------ | --------------- | ------- | -------------------------------------------------------------------------------------- |
-| `input_namespaces` | `Array(String)` | `[]`    | the sorted entries a reader must hold: `<namespace>#<incarnation>` or `user:<subject>` |
-| `label_set_id`     | `UInt64`        | `0`     | the id of that set of entries in `label_sets`; `0` is an unlabelled row                |
-| `reach_removed`    | `Array(String)` | `[]`    | the removals the row carries, `<namespace>#<incarnation>:<rule>`                       |
-| `derived_from_run` | `String`        | `''`    | the run the row was derived in                                                         |
+| Column             | Type            | Default | Meaning                                                                                                      |
+| ------------------ | --------------- | ------- | ------------------------------------------------------------------------------------------------------------ |
+| `input_namespaces` | `Array(String)` | `[]`    | the sorted entries a reader must hold: `<namespace>#<incarnation>`, `user:<person>` or `user:<person>/<bot>` |
+| `label_set_id`     | `UInt64`        | `0`     | the id of that set of entries in `label_sets`; `0` is an unlabelled row                                      |
+| `reach_removed`    | `Array(String)` | `[]`    | the removals the row carries, `<namespace>#<incarnation>:<rule>`                                             |
+| `derived_from_run` | `String`        | `''`    | the run the row was derived in                                                                               |
 
 The head tables carry all four (`label_scope.LABELLED_TABLES`): `documents`, `memory`,
 `memory_records`, `conversations`, `session_briefs`, `skills`, `knowledge_reports` and
@@ -434,12 +434,45 @@ by hand.
 `memory.set`, `memory.pin` and `knowledge.upsert` compute each write's label once, in the
 op's wire handler, before any lock or retry (`server/memory/app/labels.py`, with the pure
 rules in `server/memory/domain/labels.py`). Internal callers of the same write paths
-compute none. The label is gathered from:
+compute none.
+
+### Writer rules
+
+A write follows the bot rules or the person rules, by the kind of credential its token is
+(`labels.writer_of`). Every token the server mints names its kind in the `ck` claim
+(`principals.CREDENTIAL_KINDS`); `tests/unit/test_credential_kind_claims.py` fails for a
+mint, delegation or hand-built delegation in `server/` that names none. A token without the
+claim, or with a kind this build does not know, is read from its other claims.
+
+| Kind              | Rules  | Token                                                                          |
+| ----------------- | ------ | ------------------------------------------------------------------------------ |
+| `registered_bot`  | bot    | a registered bot's own token, and a delegation token a bot holds for a person  |
+| `agent`           | bot    | an agent's token from agent sign-up                                            |
+| `service_account` | bot    | a service account's token from the dashboard or the admin API                  |
+| `minted`          | bot    | a token `loom mint-token` mints without `--user-token`                         |
+| `workload`        | bot    | an agent's token exchanged under a workload trust                              |
+| `person`          | person | a person's sign-in, and a token minted with `--user-token`                     |
+| `personal_agent`  | person | a personal token that reads as its creator                                     |
+| `public_client`   | person | a public client's delegation token: it acts for the person who signed in to it |
+
+A trusted caller acting for a person (`X-Loom-On-Behalf-Of`) follows the bot rules,
+whatever its token names; an assistant answer's token names its asker's kind.
+
+The label is gathered from:
 
 - for a bot, the reads of the request's run and the runs it continues, when the run is in
   the bot's family; when that record holds no read, the reads of the bot's token run for
-  the write's delegator and audience. A person's runs are not read: the person's own
-  reach stands in for them;
+  the write's delegator and audience. When the run did record reads, the namespaces only
+  the token run read are left out of the label and named in the audit row
+  (`token_run_excluded`, counted as `loom.write.token_run_excluded`);
+- for a person, the same run reads only in a target whose label settings turn on
+  `label_person_writes`, which a namespace admin sets with `namespace.register`
+  (`loom namespace set <ns> label_person_writes=true --apply`); elsewhere the person's own
+  reach stands in for them, and nothing of the run is looked up. In such a target a run
+  that lost reads refuses the write 503 `derivation_pending` until the person writes from
+  a new run, and a personal agent's write that names no run of its own and sends no
+  `derived_from_run`, `derived_from` or `labels` is refused 422 `derivation_required`
+  with `setting: label_person_writes`, on every op;
 - the run the write cites in `derived_from_run`, once the writer may cite it: a run of its
   own family, or of a bot that names the writer its companion writer, begun within
   `LOOM_RUN_READS_RETENTION_DAYS`. Any other run is refused 422 `derivation_unknown`, with
@@ -463,8 +496,42 @@ compute none. The label is gathered from:
 
 Before any of it is read, `@me` in `labels` or `derived_from` is read as the writer's
 personal collection, as the write paths read it, and refused 422 `label_alias` from a
-writer that has none. A shadow name is refused 422 `label_shadow`, and a name that starts
-with `user:`, the prefix of a person's label entry, 422 `label_person`.
+writer that has none. A shadow name is refused 422 `label_shadow`, and a `derived_from`
+item whose namespace starts with `user:`, the prefix of a person's label entry, 422
+`label_person`. In a bot's `labels`, such a name declares a person entry
+([person entries](#person-entries)); a person's label carries none, so in the `labels` of
+a writer under the person rules it is refused 422 `label_person` too, never dropped.
+
+A bot registered with `--declares-derivation` may send `derived_from_complete: true` with
+`derived_from` or `labels`: its label is then built from those alone, and the namespaces
+its runs read beyond them are named in the audit row (`excluded_reads`, counted as
+`loom.write.derivation_declared_complete`). The flag is read from the bot's token, or from
+the bot's row for a delegation or acting-for token. From any other writer it is refused 422
+`declares_derivation_required` before any record is read.
+
+### Person entries
+
+A bot's read for one person (the audience `user:<P>`) answers that person alone, so a
+write it derives from carries the person's entry in the bot's form, `user:<p>/<bot>` (the
+person lower-cased, the bot's run family after the slash): from the write's own audience,
+from the audiences of its run's reads, and from the person entries of the rows it read.
+A companion writer that cites such a run carries the plain `user:<p>`, as does a write from
+a row that carries another bot's form. A person's write carries none: what a person reads
+is theirs to share. A write whose label names more than one person is refused 422
+`label_too_wide` with `cause: persons`; a person entry is never removed, and counts as one
+namespace towards the width.
+
+A write that carries a person entry is that person's row: the write stores the person as
+its `user_id`, spelled as the account stores its login handle, whether or not its address
+is verified, so a user erasure under that handle reaches it. A write that names another concrete user, compared in any
+case, is refused 422 `person_entry_user`; an address is read as the login handle the
+directory ties it to. A person entry a bot's write declares in `labels` names the person
+as a reader is matched: lower-cased, with an address read as the login handle the directory
+ties it to, so the row is served to that person.
+
+A working namespace (its `working_for` names the bot, and it has a default label) is read,
+for that bot, as the namespaces its default label names in place of itself: in the run's
+record of a reply, and in a `derived_from` item read from it.
 
 The removals then drop what every reader of the target reaches anyway, each kept as a
 removal entry (`<entry>:<rule>`): the target itself, a person's own personal collection,
@@ -475,35 +542,41 @@ or `org_readable` for org-readable code).
 The first refusal that applies answers, 422 `VALIDATION_FAILED` with its `reason` and the
 `namespaces` it names, at most 64 of them, its message counting the rest:
 
-| Reason                | When                                                                                                                                                                      |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `derived_from_mirror` | The label would name an access mirror, whose items each have their own readers                                                                                            |
-| `label_too_wide`      | More than `LOOM_WRITE_LABEL_MAX_NAMESPACES` (16) namespaces remain after the removals (`cause: width`), or a run's record holds more reads than one label reads (`reads`) |
-| `derivation_required` | A bot's write declares nothing and its runs recorded no read, or declares `labels: []` after reading other namespaces, which the body names                               |
+| Reason                | When                                                                                                                                                                                                                                                        |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `derived_from_mirror` | The label would name an access mirror, whose items each have their own readers                                                                                                                                                                              |
+| `label_too_wide`      | More than `LOOM_WRITE_LABEL_MAX_NAMESPACES` (16) namespaces remain after the removals (`cause: width`), a run's record holds more reads than one label reads (`reads`), or the label names more than one person (`persons`, `limit` 1)                      |
+| `derivation_required` | A bot's write declares nothing and its runs recorded no read, or declares `labels: []` after reading other namespaces, which the body names; a personal agent's undeclared write into a target that labels people's writes (`setting: label_person_writes`) |
 
 A bot's write that declares nothing and read nothing is stored without a label instead
 on a stable op (`memory.set`), and on every op until every live replica records runs'
 reads (`run_reads.gate`): until then no read is recorded, so an empty record proves
-nothing. Such a write answers `label_checked: false` with `label_unchecked_reason:
-"derivation_required"`, and once stored is counted (`loom.write.derivation_missing`).
-`labels: []` after a recorded read stays refused on every op. A record, label state,
-grant or item that cannot be read refuses the write 503 `BACKEND_UNAVAILABLE` with reason
-`derivation_pending`, retryable after 5 seconds.
+nothing. A refusal that names a `setting` is never stored this way. Such a write answers
+`label_checked: false` with `label_unchecked_reason: "derivation_required"`, and once
+stored is counted (`loom.write.derivation_missing`). `labels: []` after a recorded read
+stays refused on every op. A record, label state, grant or item that cannot be read
+refuses the write 503 `BACKEND_UNAVAILABLE` with reason `derivation_pending`, retryable
+after 5 seconds. A person's run that lost reads refuses it with the same reason, but only
+a new run passes it: it sends no `Retry-After` and is classed `configuration`, so no SDK
+resends it.
 
 For a bot, the label reads one statement for each level of its run's chain and one for its
-token run, without the run's begin row or incomplete markers. The heads of the items of
-each namespace the write cites are read together, eight namespaces at a time, as decision
-statements. The incarnations of the namespaces `labels` declares and of the cited items'
-namespaces are read in one statement, and one more only when a default label names a
-namespace outside them. The target's default label and the grants to everyone in the org
-come from the org's cached values.
+token run, without the run's begin row or incomplete markers. A person's write into a
+target that labels people's writes also reads its run's incomplete markers
+(`run_reads.marked_reads`), since a run that lost reads refuses it. The heads of the items
+of each namespace the write cites are read together, eight namespaces at a time, as
+decision statements. The incarnations of the namespaces `labels` declares and of the cited
+items' namespaces are read in one statement, and one more only when a default label names a
+namespace outside them. The target's default label, whether it labels people's writes, and
+the grants to everyone in the org come from the org's cached values.
 
 A write whose label is empty is stored in its target, with the label's removals in
 `reach_removed`. The audit row of a stored write (`memory.set`'s receipt, and one
 `knowledge.upsert` row per stored upsert) carries the writer rule and kind,
-`label_checked`, the declaration (`external` for content from outside Loom) and the cited
-run, with the `derived_from` references the write sent (`@me` read as the namespace),
-never content.
+`label_checked`, the declaration (`external` for content from outside Loom, `complete` for
+one built from its declarations alone) and the cited run, with `token_run_excluded`,
+`excluded_reads`, a public client's bot (`act`) and the `derived_from` references the
+write sent (`@me` read as the namespace) when there are any, never content.
 
 ## Storing a labelled write
 
@@ -632,8 +705,24 @@ rows: the shadow it stopped in and every shadow after it are capped, and their t
 the subquery; the process keeps the shadow it stopped in and reads the later ones again.
 Under the Postgres memory authority, which keeps the sets in Postgres, no subquery is
 built: the term binds the ids read, so a capped shadow serves only the sets read. A read of
-the sets that fails serves no shadow row and keeps the removal part of the scope. An
-org-wide read never serves a shadow row, an org admin's included: a labelled row is read
+the sets that fails serves no shadow row and keeps the removal part of the scope.
+
+A person entry is held by whom the request reads as, never through a grant
+(`label_scope.entry_admitted`). `user:<p>` and every bot's form of it are held by P read as
+with no audience or the audience `user:<p>`: P's own token or personal token, a delegation
+for P, or a strict caller acting for P (an attribution caller reads as nobody). A bot form
+`user:<p>/<bot>` is also held by that bot's request under the audience exactly `user:<p>`,
+never under no audience, where the bot's answer could reach a group. That request must read
+as nobody (the bot's own token) or as P: a delegation reads no further than its person, so
+a bot acting for P1 under the audience `user:<p2>` holds none of P2's entries. The reader
+is compared by login handle (`aliases.canonical_subject`), lower-cased; the bot by its run
+family, which the memory plane's writer rules give the loader at boot
+(`namespace_labels.install`). The subquery past the bound, and the term of a capped shadow,
+apply the same rule. A person entry the caller holds and a narrowed audience does not, such
+as a person's own rows when they read for a group, is noted as cut by the audience, as such
+a namespace is.
+
+An org-wide read never serves a shadow row, an org admin's included: a labelled row is read
 through a read that names its target. A keyed memory read over a key the target and its
 shadow both hold answers one row, a served one before a retired or proposed one and then
 the newest, as a wildcard read picks it (`WILDCARD_KEY_ORDER`); `memory.get` and
@@ -661,13 +750,14 @@ namespace of each removal entry it carries. A read whose statement did not selec
 label columns records what any row of its namespace could carry: on a shadow, every set
 the request may read there; on a target or shadow, every removal of the target's summary.
 On a capped shadow, whose statements judge its sets in SQL, a set the loader did not read
-records every entry the request held there, which that set is made of. A reply whose
-handler noted no row records, for each shadow the request's label scopes admitted, every
-set the request reads there, which over-records and never under-records. A reply whose
-answer holds no row records none of them: a `memory.get` or `knowledge.get` that found
-nothing, a `memory.search` or `knowledge.search` with no hit, an empty `memory.history`
-page or `memory.timeline`. A `memory.get` miss that names the user who holds the key
-records that row as served, since its hint is read from it.
+records every entry the request held there, which that set is made of; a bot's form of the
+person the request reads as, held by its prefix, is recorded as the person's plain entry. A
+reply whose handler noted no row records, for each shadow the request's label scopes
+admitted, every set the request reads there, which over-records and never under-records. A
+reply whose answer holds no row records none of them: a `memory.get` or `knowledge.get`
+that found nothing, a `memory.search` or `knowledge.search` with no hit, an empty
+`memory.history` page or `memory.timeline`. A `memory.get` miss that names the user who
+holds the key records that row as served, since its hint is read from it.
 Each such fallback is counted once per namespace and reply
 (`loom.run.reads_label_fallback{kind}`, `shadow` or `target`), so a read path that does
 not select the columns shows there ([monitoring](../operations/monitoring.md#watch)). A
@@ -679,8 +769,6 @@ MCP lists `labels` on the memory writes and hides `derived_from`, `derived_from_
 call that sends it is still served. There `memory.set` stores a bot's undeclared write
 that read nothing unchecked, and the one refusal that names `labels` answers a call that
 sent it. Over MCP the `derivation_required` refusal names only `labels`.
-`derived_from_complete` is refused 422 `declares_derivation_required`: no build yet
-computes a label from the declaration alone.
 
 ## Erasure
 
@@ -695,7 +783,10 @@ share an incarnation: a label entry written between them is still held after the
 `label_state.delete` deletes the namespaces' label sets and removal entries and the named
 namespaces' label settings, so a later owner of the name inherits none;
 `pg_label_state.delete` deletes the Postgres twins. A user erasure deletes the label sets
-that hold the user's person entry, in both stores.
+that hold a person entry of the user, plain or in a bot's form, in any case, under any
+spelling the directory ties to the user (an entry declared under an address too), in both
+stores; a run's read of a person entry names that person among its `subjects`, so the
+same erasure reaches it.
 
 ## Rolling upgrades
 
@@ -723,6 +814,20 @@ conflict resolver, which skips no shadow, finds no shadow row to judge, since th
 flags none and leaves none owed. Its copy back-fill, which does not know shadows, may
 begin a walk on one; this build walks no shadow, counts none as a build in flight, and
 empties the copy row of a shadow it meets (`vector_copy_backfill._clear_shadows`).
+
+A token from a build before this one names no credential kind, and its writer rules are
+read from its other claims; a build before this one ignores the `ck` claim. Such a build
+admits no person entry, so it serves no row that carries one, and reads no person's run:
+turn `label_person_writes` on once every replica runs this build, since an older one
+stores a person's write there without its run's reads. It reads a person entry this build
+recorded in a run as it reads a namespace's entry, with `#0` after it, so a bot's write it
+serves from that run carries `user:<p>#0` or `user:<p>/<bot>#0`. This build reads either
+as P's entry for a user erasure and for a write that cites the row
+(`label_scope.person_of`); P reads the row only through the bot form. A user erasure that a build before
+this one runs finds only the plain person entry, so it leaves a label set that holds the
+user's entry in a bot's form, which a write of this build stored, and its census does not
+count it: run a user erasure that ran during the rollout again once every replica runs
+this build.
 
 `ops.capabilities` and `GET /v1/whoami` answer `write_labels: "enforced"` once every
 live build stores labelled writes, that is once each runs this build's migration

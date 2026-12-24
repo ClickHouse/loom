@@ -134,7 +134,8 @@ a document mentions, and run that loop inside `repos.derived_once()`:
   which asks for the repository's entry at each git read and file read, and each link it
   moves for the trunk its memory names;
 - the risk refit of the graph statistics pass (`graph_stats._refit_jit_risk`), which asks
-  each entry for the tracker bound to it and that tracker whether it is restricted;
+  each entry for the tracker bound to it and that tracker whether it is on Loom's store or
+  restricted;
 - the backport-gap pass (`code/workers/backport_gaps.py`), which asks each trunk for the
   tracker bound to it and each fix for its trunk's release branches;
 - a document's decision extraction (`decision_extract.extract_document`), which asks the

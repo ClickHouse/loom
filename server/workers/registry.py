@@ -1510,7 +1510,9 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "orphan_vector_reconcile": "tombstones vectors whose memory is gone: a deletion",
     "delete_version_check": "finishes deletes their writers asked for",
     "erasure_recovery": "resumes erasures their writers asked for: a deletion",
-    "knowledge_source_retire": "finishes queued source deletions",
+    "knowledge_source_retire": (
+        "finishes queued source deletions and retires a removed org identity source's evidence"
+    ),
     "worker_account_link_sweep": "undoes account links that did not complete: a deletion",
     "knowledge_retired_purge": (
         "deletes replaced versions of imported-class documents and old tombstones of what"

@@ -46,7 +46,7 @@ from server.erasure.domain.speaker_match import match_turn_map
 from server.knowledge.api.models_anchors import DerivedFromIn
 from server.knowledge.app import attribution_optout, discussion_writes, suppression
 from server.knowledge.app import source_sync as sync
-from server.knowledge.domain import recording_copies
+from server.knowledge.domain import access_list, recording_copies
 from server.knowledge.domain.attribution_optout import OptOut
 from server.knowledge.domain.discussion import ItemMeta, Participant, TurnMap
 from server.knowledge.domain.recording_copies import (
@@ -196,6 +196,7 @@ async def write_summary(
     turn_map: TurnMap | None = None,
     people: People | None = None,
     copies: Mapping[str, dict[str, str]] | None = None,
+    permissions: access_list.AccessList | None = None,
 ) -> Judged:
     """Copy the summary of the meeting instance `uuid` beside its live transcript copy at
     `transcript_uri`, titled by the map's topic, and answer what that came to. `turn_map`:
@@ -204,7 +205,11 @@ async def write_summary(
     remove, so it is judged with `people` too, read only when the map alone does not
     withhold the summary, a list names anyone, and there is room for a new summary.
     `copies`: the transcript's and the summary's stored copies by address, as the turn
-    read them; None reads them, with the transcript's own write in view.
+    read them; None reads them, with the transcript's own write in view. `permissions`:
+    the access list the transcript was just written with (`unread` for a namespace
+    source's, which every reader of the namespace reads); None takes the stored
+    transcript's (`_transcript_list`), so a mirrored summary is read by whoever reads its
+    transcript.
 
     In order: no live transcript copy writes nothing; a meeting withheld on its map (a
     stored one also when it holds a turn the suppression took out while an entry is
@@ -226,7 +231,7 @@ async def write_summary(
             copies = {
                 d["source_uri"]: d
                 for d in await store.revisions_at(
-                    src.org, namespace, tag, [transcript_uri, address]
+                    src.org, namespace, tag, [transcript_uri, address], access=permissions is None
                 )
             }
     transcript = copies.get(transcript_uri)
@@ -284,6 +289,8 @@ async def write_summary(
         built_from,
     ):
         return "settled"
+    if permissions is None:
+        permissions = await _transcript_list(src, transcript_uri, transcript)
     item["modifiedTime"] = changed
     written = await sync.write_document(
         src,
@@ -301,6 +308,7 @@ async def write_summary(
         derived_from=[DerivedFromIn(source_uri=transcript_uri, revision=revision)],
         source_class="derived",
         author_kind="bot",
+        permissions=permissions,
     )
     if not written:
         return "settled"
@@ -309,6 +317,19 @@ async def write_summary(
     if new:
         sync.took_room(turn)
     return "written"
+
+
+async def _transcript_list(
+    src: KnowledgeSource, transcript_uri: str, transcript: Mapping[str, str]
+) -> access_list.AccessList:
+    """The access list of the stored transcript copy `transcript`: the one its read took,
+    else read now, since an incremental turn's copies hold none. A copy gone meanwhile
+    answers an unread list, which admits nobody."""
+    raw = transcript.get("access_json")
+    if raw is None:
+        found = await store.revisions_at(src.org, *home(src), [transcript_uri], access=True)
+        raw = found[0]["access_json"] if found else ""
+    return access_list.from_json(raw)
 
 
 def judged_key(f: Mapping[str, Any]) -> str:
