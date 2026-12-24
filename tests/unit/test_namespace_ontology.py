@@ -2829,37 +2829,33 @@ async def test_relation_fields_on_a_decision_relation_are_refused_and_nothing_is
     assert table.ch.inserted("namespace_ontology") == []
 
 
-async def test_a_memory_verb_of_a_decision_relations_name_is_stored_and_answered_as_stored(
+async def test_a_decision_relations_row_is_stored_and_answered_as_stored(
     table: Ontology, fleet: list[int], clock: list[datetime]
 ) -> None:
     """Fails when the register answers, and so audits, the seed entry in place of the row
-    it stored, when the row takes the decision relation's fields, or when the plain memory
-    verb, the memory plane's alone, reads as shadowed and so is offered for retire."""
+    it stored, when the row takes the decision relation's fields, when the row reads as
+    shadowed and so is offered to drop, or when memory facts read it before the namespace
+    chooses that."""
     out = await _register(name="restates", description="A memory says another again.")
     [row] = table.final()
-    assert (row["name"], row["inverse"], row["status"]) == ("restates", "", "accepted")
+    assert (row["name"], row["inverse"], row["status"]) == ("restates", "", "follows")
     assert out.entry is not None and out.previous is not None
-    assert (out.entry.origin, out.entry.reserved, out.entry.shadowed) == (
-        "namespace",
-        True,
-        False,
-    )
+    assert (out.entry.origin, out.entry.reserved, out.entry.shadowed) == ("seed", True, False)
     assert (out.entry.description, out.entry.inverse) == ("A memory says another again.", "")
     assert (out.previous.origin, out.previous.inverse) == ("seed", "restated_by")
     assert out.previous.reserved and not out.previous.shadowed
-    # The list still answers the seed entry for the name, and the row under its origin.
+    # The list answers the seed entry for the name.
     [seed] = await _list(names=["restates"])
     assert (seed.origin, seed.to_types, seed.shadowed) == ("seed", ["item:decision"], False)
-    [own] = await _list(origin="namespace", names=["restates"])
-    assert (own.origin, own.reserved, own.description) == (
-        "namespace",
-        True,
-        "A memory says another again.",
-    )
-    # The memory plane reads the row; links read the seed relation.
-    assert onto.OntologyEntry("relation_verb", "restates", "", "") in await onto.load_ontology(
-        "acme", "eng"
-    )
+
+    def verbs(entries: Any) -> list[str]:
+        return [e.name for e in entries if e.kind == "relation_verb"]
+
+    assert verbs(await onto.load_ontology("acme", "eng")) == []
+    # Memory facts read the row once the namespace chooses it; links read the seed relation.
+    clock[0] += timedelta(minutes=1)
+    await _inherited("use_for_memory_facts", name="restates")
+    assert verbs(await onto.load_ontology("acme", "eng")) == ["restates"]
     index = await onto.load_relations("acme", "eng")
     assert index.relations["restates"] == relations.seed_entry("restates")
     subject = onto.register_audit_subject(
@@ -2870,7 +2866,6 @@ async def test_a_memory_verb_of_a_decision_relations_name_is_stored_and_answered
     )
     before, after = subject["before"], subject["after"]
     assert before["reserved"] and after["reserved"]
-    assert (before["origin"], after["origin"]) == ("seed", "namespace")
     assert after["description_chars"] == len("A memory says another again.")
 
 
@@ -2910,39 +2905,21 @@ async def test_a_namespace_relation_of_a_decision_relations_name_reads_as_shadow
     assert (listed["supersedes"].origin, listed["supersedes"].shadowed) == ("seed", True)
     assert listed["supersedes"].inverse == "superseded_by"
     assert not listed["revises"].shadowed and not listed["restates"].shadowed
-    # The namespace's own rows are still what it stored.
-    stored = [e for e in await _list(origin="namespace", status=None) if e.name == "supersedes"]
-    assert [e.inverse for e in stored] == ["replaced_by"]
+    # Every row of a seed relation's name is the seed's term: none lists as the namespace's.
+    assert [e.name for e in await _list(origin="namespace", status=None)] == []
 
-    # Retire it as Structure does: no relation field, the description and cardinality
-    # cleared; the stored relation fields are carried and the write is taken by its status.
+    # Drop the copy as Structure does: follow, with no digest, keeps the row's status.
     clock[0] += timedelta(minutes=1)
-    out = await _register(name="supersedes", description="", cardinality="", status="tombstoned")
-    assert out.previous is not None and out.previous.shadowed
-    assert out.entry is not None and not out.entry.shadowed
-    # The audit row records what the retire changed: the namespace's row, before and after.
-    subject = onto.register_audit_subject(
-        NamespaceRegisterOntologyInput(
-            org="acme", namespace="eng", kind="relation_verb", name="supersedes"
-        ),
-        out.model_dump(),
-    )
-    before, after = subject["before"], subject["after"]
-    assert (before["status"], before["shadowed"], before["inverse"]) == (
-        "accepted",
-        True,
-        "replaced_by",
-    )
-    assert (after["status"], after["shadowed"]) == ("tombstoned", False)
+    assert (await _inherited("follow", name="supersedes")).written
     newest = [r for r in table.final() if r["name"] == "supersedes"]
-    assert [(r["status"], r["inverse"]) for r in newest] == [("tombstoned", "replaced_by")]
+    assert [(r["status"], r["inverse"]) for r in newest] == [("accepted", "")]
     listed = await served()
     assert (listed["supersedes"].status, listed["supersedes"].shadowed) == ("accepted", False)
-    # Restoring it with its relation fields is refused.
+    # Giving it relation fields again is refused.
     clock[0] += timedelta(minutes=1)
-    with pytest.raises(ValidationError) as restore:
-        await _register(name="supersedes", status="accepted")
-    assert restore.value.extra["reason"] == "relation_reserved"
+    with pytest.raises(ValidationError) as again:
+        await _register(name="supersedes", inverse="replaced_by")
+    assert again.value.extra["reason"] == "relation_reserved"
 
 
 async def test_a_namespace_relation_named_as_a_decision_relations_inverse_reads_as_shadowed(
@@ -3018,6 +2995,8 @@ async def test_a_memory_verb_of_a_decision_relations_name_stays_transitive(
     table: Ontology, fleet: list[int], clock: list[datetime]
 ) -> None:
     await _register(name="supersedes", transitive=True)
+    clock[0] += timedelta(minutes=1)
+    await _inherited("use_for_memory_facts", name="supersedes")
     rmap = (await onto.load_snapshot("acme", "eng")).relation_map
     assert rmap.by_stored["supersed"] == ("supersedes", False)
     assert rmap.defs["supersedes"].transitive

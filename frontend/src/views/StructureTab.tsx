@@ -1038,19 +1038,18 @@ function Vocabulary({
     [identity, refresh, settle],
   );
 
-  // A shadowed decision relation's own namespace row, retired from the row's menu once
-  // confirmed. The write sends no relation field, so the stored ones stay and the register
-  // takes it by its status; it clears the description and cardinality, never shown here.
-  // It names no digest: the row listed is the seed's, not the namespace's.
-  const retireOwn = useCallback(
+  // A shadowed decision relation's copy of relation fields, dropped from the row's menu once
+  // confirmed: the row follows the seed again and keeps its description and memory-facts
+  // use. It names no digest: the row listed is the seed's, not the namespace's.
+  const dropCopy = useCallback(
     async (e: OntologyEntry) => {
       const key = termKey(e);
       const name = e.name;
       if (busy.current.has(key)) return;
       const asked = await confirmAction({
-        title: docsText("ui.structure.relation_retire_title", { name }),
-        message: docsText("ui.structure.relation_retire_body", { name }),
-        confirmLabel: docsText("ui.structure.retire"),
+        title: docsText("ui.structure.relation_drop_copy_title", { name }),
+        message: docsText("ui.structure.relation_drop_copy_body", { name }),
+        confirmLabel: docsText("ui.structure.inherited.follow"),
         danger: true,
       });
       if (!asked || busy.current.has(key)) return;
@@ -1058,14 +1057,8 @@ function Vocabulary({
       busy.current.add(key);
       setBusyKeys(new Set(busy.current));
       try {
-        await registerOntologyTerm(identity, {
-          kind: e.kind,
-          name,
-          description: "",
-          cardinality: "",
-          status: "tombstoned",
-        });
-        toast(docsText("ui.structure.relation_retired_own", { name }), "ok");
+        await setInherited(identity, { kind: e.kind, name }, "follow");
+        toast(docsText("ui.structure.relation_dropped_copy", { name }), "ok");
         refresh();
       } catch (err) {
         toastError(docsText("ui.structure.change_failed", { name }), err);
@@ -1305,7 +1298,7 @@ function Vocabulary({
               onToggle={toggle}
               onConfirmed={confirmed}
               onChanged={refresh}
-              onRetireOwn={retireOwn}
+              onDropCopy={dropCopy}
             />
           ))}
         </ul>

@@ -1453,7 +1453,7 @@ describe("StructureTab team vocabulary", () => {
     // A seed relation was never changed here: no 1970 date, no author.
     expect(within(seed).getByText("—")).toBeInTheDocument();
     expect(seed).not.toHaveTextContent("1970");
-    const own = await rowOf("supersedes");
+    const own = await rowOf("replaces");
     expect(within(own).queryByText("Seed")).toBeNull();
     expect(own).toHaveTextContent("by ana@acme.com");
     await userEvent.click(screen.getByRole("button", { name: "Edit fixes" }));
@@ -2209,7 +2209,7 @@ describe("StructureTab team vocabulary", () => {
   describe("a decision relation", () => {
     const RESERVED = "Links under this name are written only by Loom, from decision lineage.";
     const SHADOWED =
-      "This namespace's own supersedes relation is no longer used for links. Register it under another name, point source profiles and schemas at that name, then retire this one from the row's menu.";
+      "This namespace keeps its own copy of the supersedes relation's fields, which links no longer use. Register it under another name, point source profiles and schemas at that name, then drop the copy from the row's menu.";
     const decision = (name: string, inverse: string, extra: Partial<OntologyEntry> = {}) =>
       term("relation_verb", name, {
         ...api.RELATION_DEFAULTS,
@@ -2236,7 +2236,7 @@ describe("StructureTab team vocabulary", () => {
       expect(await axeViolations(container)).toEqual([]);
     });
 
-    it("over the namespace's own row of its name says so, with a menu that retires that row", async () => {
+    it("over the namespace's own row of its name says so, with a menu that drops its copy", async () => {
       listed(decision("supersedes", "superseded_by", { shadowed: true }));
       signIn("admin");
       render(<StructureTab />);
@@ -2248,21 +2248,21 @@ describe("StructureTab team vocabulary", () => {
           .map((b) => b.getAttribute("aria-label")),
       ).toEqual(["Actions for supersedes"]);
       await userEvent.click(within(row).getByRole("button", { name: "Actions for supersedes" }));
-      const retire = await screen.findByRole("menuitem", { name: "Retire this namespace's relation" });
+      const retire = await screen.findByRole("menuitem", { name: "Drop this namespace's copy" });
       expect(retire.className).toMatch(/danger/);
     });
 
-    it("keeps the Retire listed for a writer, unavailable with the role it needs, and sends nothing", async () => {
+    it("keeps Drop listed for a writer, unavailable with the role it needs, and sends nothing", async () => {
       listed(decision("supersedes", "superseded_by", { shadowed: true }));
       signIn("writer");
       render(<StructureTab />);
       await userEvent.click(await screen.findByRole("button", { name: "Actions for supersedes" }));
-      const retire = await screen.findByRole("menuitem", { name: "Retire this namespace's relation" });
+      const retire = await screen.findByRole("menuitem", { name: "Drop this namespace's copy" });
       expect(retire).toHaveAttribute("aria-disabled", "true");
       expect(retire).toHaveAccessibleDescription("Needs admin on team. An admin of it can grant that.");
       await userEvent.click(retire);
       expect(confirmAction).not.toHaveBeenCalled();
-      expect(api.registerOntologyTerm).not.toHaveBeenCalled();
+      expect(api.setInherited).not.toHaveBeenCalled();
     });
 
     it("sends nothing when the confirm is cancelled", async () => {
@@ -2271,37 +2271,34 @@ describe("StructureTab team vocabulary", () => {
       signIn("admin");
       render(<StructureTab />);
       await userEvent.click(await screen.findByRole("button", { name: "Actions for supersedes" }));
-      await userEvent.click(await screen.findByRole("menuitem", { name: "Retire this namespace's relation" }));
+      await userEvent.click(await screen.findByRole("menuitem", { name: "Drop this namespace's copy" }));
       await waitFor(() =>
         expect(confirmAction).toHaveBeenCalledWith({
-          title: "Retire this namespace's supersedes relation?",
-          message:
-            "Links already ignore it. Memory extraction in this namespace also stops using supersedes as a verb.",
-          confirmLabel: "Retire",
+          title: "Drop this namespace's copy of supersedes?",
+          message: "Links already ignore it. The copy's description and memory-facts use stay in this namespace.",
+          confirmLabel: "Follow the seed",
           danger: true,
         }),
       );
-      expect(api.registerOntologyTerm).not.toHaveBeenCalled();
+      expect(api.setInherited).not.toHaveBeenCalled();
     });
 
-    it("retires the namespace's row once confirmed, reads the list again and then shows a plain reserved row", async () => {
+    it("drops the namespace's copy once confirmed, reads the list again and then shows a plain reserved row", async () => {
       listed(decision("supersedes", "superseded_by", { shadowed: true }));
       signIn("admin");
       render(<StructureTab />);
       await userEvent.click(await screen.findByRole("button", { name: "Actions for supersedes" }));
       listed(decision("supersedes", "superseded_by"));
       const reads = vi.mocked(api.listOntology).mock.calls.length;
-      await userEvent.click(await screen.findByRole("menuitem", { name: "Retire this namespace's relation" }));
+      await userEvent.click(await screen.findByRole("menuitem", { name: "Drop this namespace's copy" }));
       await waitFor(() =>
-        expect(api.registerOntologyTerm).toHaveBeenCalledWith(expect.objectContaining(scope), {
-          kind: "relation_verb",
-          name: "supersedes",
-          description: "",
-          cardinality: "",
-          status: "tombstoned",
-        }),
+        expect(api.setInherited).toHaveBeenCalledWith(
+          expect.objectContaining(scope),
+          { kind: "relation_verb", name: "supersedes" },
+          "follow",
+        ),
       );
-      expect(toast).toHaveBeenCalledWith("Retired this namespace's supersedes relation", "ok");
+      expect(toast).toHaveBeenCalledWith("Dropped this namespace's copy of supersedes", "ok");
       await waitFor(() => expect(screen.queryByText(SHADOWED)).toBeNull());
       expect(vi.mocked(api.listOntology).mock.calls.length).toBeGreaterThan(reads);
       const row = await rowWith(RESERVED);
@@ -2370,14 +2367,14 @@ describe("StructureTab team vocabulary", () => {
       expect(within(row).getByRole("button", { name: "Retire amends" })).toBeInTheDocument();
     });
 
-    it("says why the retire failed", async () => {
+    it("says why the drop failed", async () => {
       const refused = new Error("refused");
-      vi.mocked(api.registerOntologyTerm).mockRejectedValueOnce(refused);
+      vi.mocked(api.setInherited).mockRejectedValueOnce(refused);
       listed(decision("supersedes", "superseded_by", { shadowed: true }));
       signIn("admin");
       render(<StructureTab />);
       await userEvent.click(await screen.findByRole("button", { name: "Actions for supersedes" }));
-      await userEvent.click(await screen.findByRole("menuitem", { name: "Retire this namespace's relation" }));
+      await userEvent.click(await screen.findByRole("menuitem", { name: "Drop this namespace's copy" }));
       await waitFor(() => expect(toastError).toHaveBeenCalledWith("Couldn't change supersedes", refused));
       expect(toast).not.toHaveBeenCalled();
     });

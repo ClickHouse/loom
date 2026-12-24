@@ -17,6 +17,8 @@ const entry = (extra: Partial<OntologyEntry> = {}): OntologyEntry => ({
   code_refs_unread: false,
   transitive: false,
   rejected: false,
+  reserved: false,
+  shadowed: false,
   ...RELATION_DEFAULTS,
   origin: "seed",
   memory_facts: false,

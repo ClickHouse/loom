@@ -84,8 +84,8 @@ _TEXT = {
     "not_hidden": "Not changed: {name} is not hidden in {namespace}.",
     "relation_reserved": (
         "Not changed: {name} is a decision relation that Loom writes from decision lineage, "
-        "so {namespace} cannot hide it or keep a copy of it; only its memory-facts use is "
-        "{namespace}'s to choose."
+        "so {namespace} cannot hide or show it; it can drop a copy of its fields with "
+        "follow, and choose its memory-facts use."
     ),
     "pending_copy": (
         "Not changed: {name} is pending in {namespace}; accept it with "
@@ -156,7 +156,7 @@ async def handle_namespace_set_inherited_ontology(
 ) -> NamespaceSetInheritedOntologyOutput:
     if not onto.seed_name(input.kind, input.name):
         await _refuse_own(input)
-    if relations.is_reserved(input.name) and input.action not in MEMORY_FACTS_ACTIONS:
+    if relations.is_reserved(input.name) and input.action in ("hide", "show"):
         # Links read a decision relation as the seed's whatever the namespace stores.
         words = {"name": input.name, "namespace": input.namespace}
         text = _TEXT["relation_reserved"].format(**words)

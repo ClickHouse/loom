@@ -704,8 +704,8 @@ async def test_the_verbs_read_nothing_at_limit_0_or_outside_a_memory_namespace(
     assert verbs == []
 
 
-@pytest.mark.parametrize("action", ["hide", "show", "follow"])
-async def test_a_decision_relation_takes_only_a_memory_facts_action(
+@pytest.mark.parametrize("action", ["hide", "show"])
+async def test_a_decision_relation_is_never_hidden_or_shown(
     table: Ontology, fleet: list[int], action: str
 ) -> None:
     with pytest.raises(ValidationError) as refused:

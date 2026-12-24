@@ -744,16 +744,16 @@ export const DOCS_TEXT = {
   // no longer use, and a namespace relation that lists one of their spellings.
   "ui.structure.relation_reserved": "Links under this name are written only by Loom, from decision lineage.",
   "ui.structure.relation_shadowed":
-    "This namespace's own {name} relation is no longer used for links. Register it under another name, point source profiles and schemas at that name, then retire this one from the row's menu.",
+    "This namespace keeps its own copy of the {name} relation's fields, which links no longer use. Register it under another name, point source profiles and schemas at that name, then drop the copy from the row's menu.",
   "ui.structure.relation_spelling_shadowed":
     "Links no longer use this relation: {name} now spells one of Loom's decision relations. Register it under another name, point source profiles and schemas at that name, then retire this one.",
   "ui.structure.relation_alias_shadowed":
     "Links read {spellings} as one of Loom's decision relations, not as this one. Edit this relation to give it another inverse or alias.",
-  "ui.structure.relation_retire_own": "Retire this namespace's relation",
-  "ui.structure.relation_retire_title": "Retire this namespace's {name} relation?",
-  "ui.structure.relation_retire_body":
-    "Links already ignore it. Memory extraction in this namespace also stops using {name} as a verb.",
-  "ui.structure.relation_retired_own": "Retired this namespace's {name} relation",
+  "ui.structure.relation_drop_copy": "Drop this namespace's copy",
+  "ui.structure.relation_drop_copy_title": "Drop this namespace's copy of {name}?",
+  "ui.structure.relation_drop_copy_body":
+    "Links already ignore it. The copy's description and memory-facts use stay in this namespace.",
+  "ui.structure.relation_dropped_copy": "Dropped this namespace's copy of {name}",
   "ui.structure.title_add": "Add term",
   "ui.structure.title_edit": "{kind} {name}",
   "ui.structure.kind": "Kind",

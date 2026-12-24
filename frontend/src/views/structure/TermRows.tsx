@@ -40,7 +40,7 @@ export type RowAction = "accept" | "reject" | "retire" | "restore" | "restore_pe
  *  button. A seed term is hidden and shown again instead of retired and restored, and its
  *  other changes (`inheritedActions`) are in the menu. A decision relation's row is Loom's:
  *  no edit, no status change and no hide, and when the namespace's own row of its name is
- *  shadowed, that row's Retire in the menu. A namespace relation named as a decision
+ *  shadowed, Drop this namespace's copy in the menu. A namespace relation named as a decision
  *  relation's inverse says that links no longer use it, and one that lists a decision
  *  relation's spelling says which spelling links read as Loom's. */
 export const TermRow = memo(function TermRow({
@@ -61,7 +61,7 @@ export const TermRow = memo(function TermRow({
   onToggle,
   onConfirmed,
   onChanged,
-  onRetireOwn,
+  onDropCopy,
 }: {
   scope: { org: string; namespace: string };
   entry: OntologyEntry;
@@ -84,7 +84,7 @@ export const TermRow = memo(function TermRow({
   onToggle: (key: string) => void;
   onConfirmed: (e: OntologyEntry, answer: ConfirmAnswer, drawn: boolean) => void;
   onChanged: () => void;
-  onRetireOwn: (e: OntologyEntry) => void;
+  onDropCopy: (e: OntologyEntry) => void;
 }) {
   const name = e.name;
   const key = termKey(e);
@@ -121,14 +121,14 @@ export const TermRow = memo(function TermRow({
     : e.hidden
       ? ["show", "ui.structure.inherited.show", "ui.structure.inherited_show_named"]
       : e.status === "pending"
-      ? ["accept", "ui.structure.accept", "ui.structure.accept_named"]
-      : seed
-        ? [null, null, null]
-        : e.status === "accepted"
-          ? ["retire", "ui.structure.retire", "ui.structure.retire_named"]
-          : e.rejected
-            ? ["restore_pending", "ui.structure.restore_pending", "ui.structure.restore_pending_named"]
-            : ["restore", "ui.structure.restore", "ui.structure.restore_named"];
+        ? ["accept", "ui.structure.accept", "ui.structure.accept_named"]
+        : seed
+          ? [null, null, null]
+          : e.status === "accepted"
+            ? ["retire", "ui.structure.retire", "ui.structure.retire_named"]
+            : e.rejected
+              ? ["restore_pending", "ui.structure.restore_pending", "ui.structure.restore_pending_named"]
+              : ["restore", "ui.structure.restore", "ui.structure.restore_named"];
   // An entity type's entity kind, added or edited from the row's menu beside a pending term's
   // Reject, so the row keeps one inline action. On a type whose name no entity address can
   // hold, the item is unavailable with that reason: no field of the editor could fix it.
@@ -142,15 +142,15 @@ export const TermRow = memo(function TermRow({
           },
         ]
       : []),
-    // The namespace's own row of a decision relation's name, retired when it is shadowed.
+    // The namespace's copy of a decision relation's fields, dropped when it is shadowed.
     ...(reserved && e.shadowed
       ? [
           {
-            label: docsText("ui.structure.relation_retire_own"),
+            label: docsText("ui.structure.relation_drop_copy"),
             danger: true,
             reason: registerReason,
             disabled: busy,
-            onSelect: () => onRetireOwn(e),
+            onSelect: () => onDropCopy(e),
           },
         ]
       : []),
@@ -248,7 +248,7 @@ export const TermRow = memo(function TermRow({
           {relation && (
             <span className="text-xs text-text-muted">
               {/* A seed relation the namespace stores no row of was never changed here. */}
-              {seed && e.sha256 === "absent" ? (
+              {seed && (reserved || e.sha256 === "absent") ? (
                 docsText("ui.structure.relation_no_change")
               ) : (
                 <>
