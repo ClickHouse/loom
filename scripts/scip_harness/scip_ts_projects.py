@@ -4394,8 +4394,8 @@ def _generated_members(tree: _Tree, checkout: Path | None, projects: Iterable[st
     reads them, which leaves out, among others, a `.js` or `.d.ts` file beside a `.ts` one
     of its name, a `*.min.js` file, a dot-prefixed name, a nested node_modules and an
     upper-case suffix; or one with a tsconfig.json the tree does not read, which it
-    indexes as it is: one git does not track, or one `_tsconfig_paths` leaves out, below a
-    dot-prefixed directory or a node_modules, that no reference names. The run of such a
+    indexes as it is: one git does not track, or one below a dot-prefixed directory or a
+    node_modules, that no reference or `extends` names (`load_tree`). The run of such a
     member can emit a file of its directory that no file list holds, and the merge keeps
     that document; one no such run emits is retired once each of them ran (`rebuilt_by`).
     A file such a config lists outside its directory is not known as the member's."""
@@ -4408,12 +4408,13 @@ def _generated_members(tree: _Tree, checkout: Path | None, projects: Iterable[st
     ]
 
 
-def _trees_at(checkout: Path, commit: str, directories: Iterable[str]) -> set[str]:
+def _trees_at(checkout: Path, commit: str, directories: Collection[str]) -> set[str]:
     """The `directories` that `commit` holds as a directory, each read as a path from the
     root (`commit:<path>`) by one `git cat-file --batch-check`, not as a pathspec, which
     reads a name such as `:!y` as git's magic: a link, a file or nothing is none. One the
-    batch input cannot name (a newline) counts as held."""
-    held = {directory for directory in directories if "\n" in directory}
+    batch input cannot name counts as held: a newline ends its line, and git strips a
+    carriage return before it."""
+    held = {directory for directory in directories if "\n" in directory or "\r" in directory}
     asked = sorted(set(directories) - held)
     if not asked:
         return held
@@ -4444,9 +4445,8 @@ def taken_over(
     project leaves the pool only with a config that goes, a reference dropped, or a hub,
     `extends` or link change that rebuilds every member. With `base`, the configs are read
     there (`_listed_at`): one the base does not hold owned nothing, but that of a member
-    directory the base holds, indexed there through a config the harness generates or one
-    git did not track (`_generated_members`), gave each file of its directory that no list
-    held, which it leaves as a refused project's or such a member's, and each project the
+    directory the base holds, which the harness indexed there through a config it generates
+    or one git did not track (`_generated_members`), lists that directory, and each project the
     references they name there reach that the pool no longer holds counts too, as it took
     the files it owned out of the pool. A file counts where such a project, as a clean
     holder, comes before the file's owner at the head (`_owner_rank`), among the files
@@ -4499,18 +4499,17 @@ def taken_over(
         else {}
     )
     unheld = list(unlisted)  # sorted, as `tracked` is
-    generated_at_base: list[str] = []
     if base and checkout is not None:
         found = _listed_at(checkout, base, givers, names)
         if found is None:
             return Takeover(set(names) - failing, set(unbuilt))
         listed = found
         if missing := givers.keys() - found.keys():
-            # a member directory the base holds, whose config it does not, ran there through
-            # a config the harness generates, or one git did not track: the merge kept its
-            # documents of the files no list held, and those of the rest from their lists
+            # a member directory the base holds, whose config it does not, was indexed there
+            # through a config the harness generates, or one git did not track: its directory
             members = {project_identity(p, checkout) for p in projects if (checkout / p).is_dir()}
-            generated_at_base = sorted(_trees_at(checkout, base, missing & members))
+            for giver in _trees_at(checkout, base, missing & members):
+                listed[giver] = [giver]
     order = {name: _holder_order(name) for name in {*owner_of.values(), *listed}}
     paths = sorted(owner_of)
     anywhere = {owner for path, owner in owner_of.items() if not project_owns(owner, path)}
@@ -4525,8 +4524,6 @@ def taken_over(
         for path in unheld if directory == "." else _in_or_below(unheld, directory):
             taken.update(unlisted[path] - {giver})
 
-    for giver in generated_at_base:
-        leave(giver, giver)
     for giver, below in listed.items():
         for directory in [project_scope(giver)] if below is None else below:
             for path in paths if directory == "." else _in_or_below(paths, directory):
@@ -4539,8 +4536,7 @@ def taken_over(
             taken.update(
                 owner for owner in anywhere if owner != giver and order[giver] < order[owner]
             )
-            refused.update(path for path in unbuilt if owner_of.get(path) != giver)
-            taken.update(name for held in unlisted.values() for name in held - {giver})
+            leave(giver, ".")
     return Takeover(taken - failing, refused)
 
 

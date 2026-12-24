@@ -971,6 +971,21 @@ def test_a_file_a_config_leaves_to_a_member_the_tree_has_no_config_of_takes_that
     assert refused.read_bytes() == b""
 
 
+def test_the_directories_a_commit_holds_are_read_as_paths(tmp_path: Path) -> None:
+    """`_trees_at` reads each name as a path from the root: `:!y`, git's pathspec magic, is
+    the directory it names, and the root is one. A link to a directory, a file and a name
+    the commit holds nothing at, as a member directory a window adds, are none. A name the
+    batch input cannot carry, one holding a newline or a carriage return, which git strips
+    before the newline, counts as held, held or not."""
+    for directory in ("d", ":!y", "cr\r", "a\nb"):
+        _write(tmp_path, f"{directory}/a.ts", "export const a = 1;\n")
+    (tmp_path / "l").symlink_to("d")
+    _write(tmp_path, "f", "f\n")
+    base = _commit(tmp_path, "base")
+    names = [".", "d", ":!y", "cr\r", "a\nb", "new\nname", "l", "f", "added"]
+    assert _MOD._trees_at(tmp_path, base, names) == {".", "d", ":!y", "cr\r", "a\nb", "new\nname"}
+
+
 def test_a_window_that_drops_a_workspace_member_through_a_manifest_link_keeps_the_full_set(
     tmp_path: Path,
 ) -> None:

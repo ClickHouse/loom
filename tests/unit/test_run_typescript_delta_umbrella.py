@@ -226,9 +226,10 @@ def _run_status(
 
 
 def _runs(log: str) -> list[list[str]]:
-    """Indexer invocations, each a list of argv (tabs, so a path may contain a space)."""
+    """Indexer invocations, each a list of argv (tabs, so a path may contain a space), one
+    a line ended by its newline, as a path may hold a carriage return."""
     runs = []
-    for line in log.splitlines():
+    for line in log.split("\n"):
         if line.startswith("run"):
             runs.append(line.split("\t")[1:])
     return runs
@@ -2386,7 +2387,11 @@ def test_a_changed_config_whose_project_does_not_load_skips_its_own_files_by_its
     assert (delta["deleted_files"], delta["skipped_files"]) == ([], ["bad/b.ts"])
 
 
-@pytest.mark.parametrize(("gen", "inner"), [("gen", "inner"), ("gen", "z"), (":!y", "inner")])
+@pytest.mark.parametrize(
+    ("gen", "inner"),
+    [("gen", "inner"), ("gen", "z"), (":!y", "inner"), ("gen\r", "inner")],
+    ids=["gen-inner", "gen-z", "magic-inner", "cr-inner"],
+)
 def test_a_tsconfig_a_member_with_none_gains_leaves_its_files_to_the_members_below_it(
     tmp_path: Path, gen: str, inner: str
 ) -> None:
@@ -2397,7 +2402,9 @@ def test_a_tsconfig_a_member_with_none_gains_leaves_its_files_to_the_members_bel
     the base counts as listing its directory, so q.ts, left to `gen/inner`, whose run
     would fail, is skipped, kept and marked stale, as a full pass at the head skips it,
     and `gen/z` is rebuilt for it, whose run gives its document, as in a full pass. A
-    member named `:!y` is read as the directory it names, not as git's pathspec magic."""
+    member named `:!y` is read as the directory it names, not as git's pathspec magic, and
+    one whose name ends in a carriage return, which git's batch input cannot name, counts
+    as held."""
     member = f"{gen}/{inner}"
     files = {
         "app/tsconfig.json": json.dumps({"files": ["a.ts"]}),
@@ -2415,7 +2422,7 @@ def test_a_tsconfig_a_member_with_none_gains_leaves_its_files_to_the_members_bel
     head = _commit(repo, "gen gets a tsconfig")
     env = {"SCIP_TS_PROJECTS": f"app {gen} {member}"}
     delta = _compiled_delta(tmp_path, repo, base, head, env)
-    runs = _targets(_runs((tmp_path / "calls").read_text()))
+    runs = _targets(_runs((tmp_path / "calls").read_bytes().decode()))  # a name's CR kept
     q = f"{member}/q.ts"
     if inner == "inner":
         assert runs == [gen]
@@ -2427,28 +2434,34 @@ def test_a_tsconfig_a_member_with_none_gains_leaves_its_files_to_the_members_bel
         assert (delta["deleted_files"], delta["skipped_files"]) == ([], [])
 
 
-def test_a_tsconfig_a_member_with_none_gains_rebuilds_no_project_listing_into_it(
-    tmp_path: Path,
+@pytest.mark.parametrize("named", ["SCIP_TS_PROJECTS", "the root's references"])
+def test_a_tsconfig_a_member_with_none_gains_rebuilds_each_project_listing_into_it(
+    tmp_path: Path, named: str
 ) -> None:
-    """`app` includes `../gen/sub`, so its list holds gen/sub/q.ts at both ends, and the
-    merge kept app's document of q.ts at the base, where `gen` ran through a config the
-    harness generates. The window adds gen's tsconfig.json, listing a.ts alone: it leaves
-    app nothing, and rebuilds `gen` alone."""
-    repo, base = _layout(
-        tmp_path,
-        {
-            "app/tsconfig.json": json.dumps({"include": [".", "../gen/sub"]}),
-            "app/a.ts": "export const a = 1;\n",
-            "gen/a.ts": "export const g = 1;\n",
-            "gen/package.json": json.dumps({"name": "gen"}),
-            "gen/sub/q.ts": "export const q = 1;\n",
-        },
-    )
+    """`app` includes `../gen/sub`, so its list holds gen/sub/q.ts at both ends. At the
+    base `gen` has no tsconfig the commit holds: the harness ran it through one it
+    generates, or through one on disk that git did not track, which the tree reads where a
+    reference names it, and whose list could hold q.ts before app's. The window adds
+    gen's tsconfig.json, listing a.ts alone, and rebuilds `app` beside `gen`: the delta
+    holds the document of q.ts that app's run gives."""
+    files = {
+        "app/tsconfig.json": json.dumps({"include": [".", "../gen/sub"]}),
+        "app/a.ts": "export const a = 1;\n",
+        "gen/a.ts": "export const g = 1;\n",
+        "gen/package.json": json.dumps({"name": "gen"}),
+        "gen/sub/q.ts": "export const q = 1;\n",
+    }
+    env = {"SCIP_TS_PROJECTS": "app gen"}
+    if named != "SCIP_TS_PROJECTS":
+        references = [{"path": "./app"}, {"path": "./gen"}]
+        files["tsconfig.json"] = json.dumps({"files": [], "references": references})
+        env = {}
+    repo, base = _layout(tmp_path, files)
     (repo / "gen/tsconfig.json").write_text(json.dumps({"files": ["a.ts"]}))
     head = _commit(repo, "gen gets a tsconfig")
-    delta = _compiled_delta(tmp_path, repo, base, head, {"SCIP_TS_PROJECTS": "app gen"})
-    assert _targets(_runs((tmp_path / "calls").read_text())) == ["gen"]
-    assert [f["path"] for f in delta["files"]] == ["gen/a.ts"]
+    delta = _compiled_delta(tmp_path, repo, base, head, env)
+    assert _targets(_runs((tmp_path / "calls").read_text())) == ["app", "gen"]
+    assert [f["path"] for f in delta["files"]] == ["app/a.ts", "gen/a.ts", "gen/sub/q.ts"]
     assert (delta["deleted_files"], delta["skipped_files"]) == ([], [])
 
 
