@@ -35,6 +35,9 @@ import {
   exclusionsUnreadable,
   folderIds,
   formFollowStore,
+  groupEvidenceLine,
+  NO_IDENTITY_SOURCE_LINE,
+  noIdentitySource,
   hasExclusionList,
   hasMiningSwitch,
   isRolling,
@@ -2388,5 +2391,25 @@ describe("a private channel's listing state and members read", () => {
 
   it("shows a code this build does not know as it is", () => {
     expect(containerStateWords("withheld")).toBe("withheld");
+  });
+});
+
+describe("groupEvidenceLine", () => {
+  const org = { mode: "org" as const, authoritative_directory: false, identity_source: null, identity_read_at: "" };
+  it("says where group entries find their members", () => {
+    expect(groupEvidenceLine({ ...org, mode: "source" })).toBe("Group entries admit the members this source reads.");
+    expect(groupEvidenceLine(org)).toBe("Group entries admit the members of the org directory's group by group id.");
+    expect(groupEvidenceLine({ ...org, authoritative_directory: true, identity_source: ["it", "directory"] })).toBe(
+      "Group entries admit the members of the org directory's group by group id or address, read from directory in it.",
+    );
+  });
+
+  it("tells only the place's administrator that no identity source is designated", () => {
+    expect(NO_IDENTITY_SOURCE_LINE).toBe("No identity source is designated, so group entries admit nobody.");
+    expect(noIdentitySource(org, true)).toBe(true);
+    // The server names the identity source to the administrator alone.
+    expect(noIdentitySource(org, false)).toBe(false);
+    expect(noIdentitySource({ ...org, identity_source: ["it", "directory"] }, true)).toBe(false);
+    expect(noIdentitySource({ ...org, mode: "source" }, true)).toBe(false);
   });
 });

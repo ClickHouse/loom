@@ -115,6 +115,12 @@ SCOPE_VERSIONS_MIGRATION = 380
 # tests/unit/test_speaker_prepare_refusals.py ties it to the file. Not a setting.
 UNNAMED_LABEL_MIGRATION = 392
 
+# The comment-only migration of the first build whose speaker saga runs `speaker.derived`:
+# a confirmation whose preview record holds a derived document, memory or shadow row is
+# accepted only once every live replica runs it, so no older build resumes the saga without
+# the step. tests/unit/test_speaker_derived_step.py ties it to the file. Not a setting.
+PERSON_DERIVED_MIGRATION = 399
+
 # The most namespaces one speaker preview searches, and one speaker erasure names, as a
 # `namespace_list` erasure's (`NAMESPACE_LIST_MAX`).
 MAX_SPEAKER_NAMESPACES = 500  # not a setting: the wire contract
@@ -538,6 +544,17 @@ class SpeakerScope:
         return tuple(sorted(m for m, choice in self.mirrors.items() if choice == "include"))
 
 
+def in_reach(scope: SpeakerScope, namespace: str) -> bool:
+    """Whether the erasure reaches a decision or derived row of `namespace`: an org-wide
+    admin's reaches every namespace, another's the namespaces it names and the mirrors the
+    request includes."""
+    return (
+        scope.decisions_reach == "org"
+        or namespace in scope.namespaces
+        or namespace in scope.included_mirrors
+    )
+
+
 def _strings(value: object, what: str) -> tuple[str, ...]:
     if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
         raise ValueError(f"speaker scope_value: {what} must be a list of strings")
@@ -818,13 +835,24 @@ class IdentifiedHashes:
 _NONE_IDENTIFIED = IdentifiedHashes()
 
 
-def hashed_identifiers(org: str, scope: SpeakerScope) -> dict[str, list[str]]:
-    """A request's identifiers as its stored form holds them: each kind's `person_hash`
-    values, sorted and distinct."""
+def identifier_hashes(
+    org: str, emails: Iterable[str], slack_ids: Iterable[str], names: Iterable[str]
+) -> dict[str, list[str]]:
+    """A person's clear identifiers as a stored scope holds them: each kind's
+    `person_hash` values, sorted and distinct. What a request stores, and what a preview
+    finds the rows earlier erasures of the person recorded by."""
     return {
-        "emails": sorted({person_hash(org, "email", e) for e in scope.emails}),
-        "slack_user_ids": sorted({person_hash(org, "slack_id", x) for x in scope.slack_user_ids}),
-        "speaker_names": label_hashes(org, scope.speaker_names),
+        "emails": sorted({person_hash(org, "email", e) for e in emails}),
+        "slack_user_ids": sorted({person_hash(org, "slack_id", x) for x in slack_ids}),
+        "speaker_names": label_hashes(org, names),
+    }
+
+
+def hashed_identifiers(org: str, scope: SpeakerScope) -> dict[str, list[str]]:
+    """A request's identifiers as its stored form holds them (`identifier_hashes`), its
+    upstream ids too."""
+    return {
+        **identifier_hashes(org, scope.emails, scope.slack_user_ids, scope.speaker_names),
         _UPSTREAM_IDS: sorted({person_hash(org, "uid", u) for u in scope.upstream_ids}),
     }
 

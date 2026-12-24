@@ -49,6 +49,7 @@ from server.memory.domain.capture_review import (
 )
 from server.memory.domain.delete_marks import copy_rule_of
 from server.memory.domain.proposal_policy import ProposalPolicy
+from server.memory.domain.provenance import fenced_class
 from server.memory.domain.trust import hash_is_set
 from server.memory.store import proposals as proposals_repo
 from server.memory.store.usage import usage_totals
@@ -327,6 +328,7 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
             stage=stage,
             # A proposal is served as one, never as a current row.
             label=served_label.label(stage, said_by, not_current=""),
+            source_class=fenced_class(stated[mid][0]),
         )
         kept.append((proposal, int(r["version"])))
     await _name_copy_sources(input.org, [p for p, _v in kept])
@@ -534,8 +536,9 @@ def _replaced(head: Any, capture_roles: list[str], *, by_edit: bool) -> Replaced
     text nor its hash, so it is never revised in bulk. `kept_tags` are its own tags with
     the capture's roles, adopted as a keep adopts the capture's."""
     memory_id = str(head.memory_id)
+    source_class = fenced_class(str(head.source_class or ""))
     if head.sensitivity == "high":
-        return ReplacedMemory(memory_id=memory_id, by_edit=by_edit)
+        return ReplacedMemory(memory_id=memory_id, by_edit=by_edit, source_class=source_class)
     text = head.value if isinstance(head.value, str) else json.dumps(head.value)
     return ReplacedMemory(
         memory_id=memory_id,
@@ -543,6 +546,7 @@ def _replaced(head: Any, capture_roles: list[str], *, by_edit: bool) -> Replaced
         value_preview=text[:_PREVIEW_CHARS],
         by_edit=by_edit,
         kept_tags=memory_stage.adopted_tags([*head.tags, *capture_roles], roles=("user",)),
+        source_class=source_class,
     )
 
 

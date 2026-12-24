@@ -70,7 +70,9 @@ from server.erasure.store.predicates import (
     LABEL_ACTOR,
     MISS_ASKER,
     NS_EQ,
+    ORG_IDENTITY_MEMBERS,
     ORPHAN_LEARNINGS,
+    OUTSIDE_ROW_USER,
     PAYLOAD_UID,
     PERSON_TASKS,
     PROPOSAL_NS_EQ,
@@ -750,8 +752,18 @@ _CENSUS: tuple[Substrate, ...] = (
     # namespace's refresh marker, which holds a time alone.
     # Derived and rebuilt by the next refresh; no user's content, so no user step.
     Substrate("loom.knowledge_catalog_index", None, "knowledge_catalog_index.delete", None),
-    # Source-scoped ACL evidence, under the mirror: retain none after its erasure.
-    Substrate("loom.knowledge_group_members", None, "knowledge_group_members.delete", None),
+    # Source-scoped ACL evidence, under the mirror: retain none after its erasure. The org
+    # identity source's rows sit under no namespace (org scope), which no namespace erasure
+    # reaches: a user erasure rewrites those naming the user without them and deletes every
+    # older version that does, after writing the user's addresses `erased`, so no later
+    # turn writes them back. Counted with sequential consistency, every version.
+    Substrate(
+        "loom.knowledge_group_members",
+        ORG_IDENTITY_MEMBERS,
+        "knowledge_group_members.delete",
+        "org_identity_members.rewrite",
+        sequential=True,
+    ),
     # A replayed response body quotes whatever the op returned. The rows name the
     # org the call acted in, the caller's subject and no end user, and a namespace
     # only in what the answer records for its replay (`row_namespace`, the namespace
@@ -1066,6 +1078,18 @@ _CENSUS: tuple[Substrate, ...] = (
         ns_step="speaker_suppressions.delete",
         user_step=None,
     ),
+    # The rows a person erasure left outside its reach: keys, bases and org-salted person
+    # and run hashes, no text. A decision's or memory's key holds its agent, user and
+    # session: a user erasure deletes the rows whose key names the user, as it deletes the
+    # user's memories, and a session erasure, which keeps the memories written in the
+    # session, keeps them. A namespace erasure deletes them; a speaker census does not
+    # count them (a record, not content).
+    Substrate(
+        "loom.speaker_outside_rows",
+        OUTSIDE_ROW_USER,
+        "speaker_outside_rows.delete",
+        "speaker_outside_rows.delete",
+    ),
     # The marks of sections that may be stale: their parts hold declarations (document
     # text) and commit authors. A user's open keys and episodes go whole; the events hold
     # no text and go by the user's rows.
@@ -1331,6 +1355,10 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # Connection settings, a sealed credential and the target's schema description; no
     # memory content. Removed so an erased namespace cannot be read again.
     "live_sources.delete": ("loom.live_sources",),
+    # A namespace's composite reads: an admin's descriptions and declarations, no memory
+    # value and no person. Every version is deleted, so an approved one stops serving its
+    # card and no other can be approved again by the digest the audit log keeps.
+    "knowledge_composites.delete": ("loom.knowledge_composites",),
     # A namespace's copy rules: namespace names, typed predicates and the owner's
     # subject; and each rule's last run: times, counts and codes. No memory
     # value in either; deleted for the destination and for the source alike, not counted.
@@ -1460,9 +1488,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.qa_sources": (
         "A tracker source a person registered (host, database, read-only user, "
-        "an encrypted password, the tracker namespaces reading it) — deployment configuration "
-        "keyed by (org, name), holding no memory or record content; retired by active=false, "
-        "a version that keeps no password."
+        "an encrypted password, the tracker namespaces reading it, or for store loom a "
+        "store_spec of namespace names, kinds, facet fields and relation names) — deployment "
+        "configuration keyed by (org, name), holding no memory or record content; retired by "
+        "active=false, a version that keeps no password."
     ),
     "loom.task_inboxes": (
         "An inbox a namespace admin registered (owner agent, posters, "
@@ -1699,10 +1728,6 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.namespace_calibration_result": "calibrated thresholds per namespace; numbers only.",
     "loom.categories": "namespace taxonomy (name, description, summary) authored by the operator",
     "loom.memory_schemas": "admin-authored record schemas.",
-    "loom.knowledge_composites": (
-        "admin-authored composite read declarations; no person: who set, approved or "
-        "removed one is in the audit log."
-    ),
     "loom.memory_schema_fields": "fields of the admin-authored record schemas.",
     "loom.profile_schemas": (
         "admin-authored profile schemas: property names and descriptions; each user's "
@@ -1712,6 +1737,17 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.memory_refusals": (
         "durable deletion consent fingerprints; no removed plaintext or TTL. "
         "Retained so erasure cannot permit the same value to be learned again."
+    ),
+    "loom.org_identity_people": (
+        "org-scoped: each address the org identity source's directory lists or listed, only "
+        "as its keyed hash, with a state. A refusal record that outlives the person on "
+        "purpose: a user erasure writes the user's addresses `erased` "
+        "(`org_identity_members.rewrite`), which keeps them out of every later directory "
+        "turn; deleted with the org."
+    ),
+    "loom.org_identity_groups": (
+        "org-scoped: the org identity source's directory groups, their ids, display names, "
+        "addresses and the ids of the groups they hold; no person. Deleted with the org."
     ),
     # -- tracker plane: org-shared reference data mirrored from CI, not anyone's
     # memory; rebuilt from the source, never read into a memory answer.
@@ -1788,6 +1824,10 @@ PERSON_ID_TABLES: Mapping[str, str] = {
     "loom.namespaces": _PRINCIPALS,
     "loom.oauth_state": _PRINCIPALS,
     "loom.operator_edges": _PRINCIPALS,
+    "loom.org_identity_groups": (
+        "none: the org directory's groups by id, display name and the group's own "
+        "addresses, no person's; their members are rows of loom.knowledge_group_members"
+    ),
     # A Loom user's extra sign-in addresses, which `person_aliases.delete` deletes.
     "loom.person_aliases": _PRINCIPALS,
     "loom.principal_groups": _PRINCIPALS,
@@ -1975,8 +2015,8 @@ async def _pg_registry_count(where: str, *args: Any) -> int:
 
 def _pg_census(scope_type: str) -> dict[str, str]:
     """The Postgres authority's substrates a scope counts, only under that authority: a
-    session's raw turns are ClickHouse's but for its extraction jobs, and its thread head
-    is in Postgres. A speaker census counts its own (`speaker_saga.speaker_residue`)."""
+    session's are `steps_pg.PG_SESSION`. A speaker census counts its own
+    (`speaker_saga.speaker_residue`)."""
     if scope_type == "speaker":
         return {}
     return pg_census(scope_type) if pg.enabled() else {}
@@ -2111,11 +2151,14 @@ def steps_to_reopen(residue: Mapping[str, Any] | str | None, scope_type: str) ->
 # rewritten head, and an `erased` document's removal record not yet written
 # (`versions:<table>`), a purged decision's Postgres rows
 # (`decisions:pg:<table>`), an exclusion rule's note still naming the person
-# (`notes:loom.knowledge_source_rules`), and ledger and spend rollup rows still naming
-# them (`events:<table>`, tables the census does not count in any scope of its own).
+# (`notes:loom.knowledge_source_rules`), ledger and spend rollup rows still naming
+# them (`events:<table>`, tables the census does not count in any scope of its own), and
+# the rows of the derived documents, memories and shadow rows it erased or scrubbed
+# (`derived:<table>`).
 SPEAKER_PREFIXES: dict[str, str] = {
     "versions:": "speaker.purge_versions",
     "decisions:": "speaker.decisions",
+    "derived:": "speaker.derived",
     "notes:": "speaker.rewrite",
     "events:": "speaker.receipts",
 }

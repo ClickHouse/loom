@@ -802,6 +802,7 @@ def test_an_overdue_item_keeps_its_status_pin_expiry_and_rank(
     key = "glossary/sla"
     team.call(
         "memory.pin",
+        team.person("lead", "admin"),
         agent=AGENT,
         memory_key=key,
         value=f"The SLA for premium support is four hours, note {uuid.uuid4().hex}.",

@@ -7,7 +7,7 @@ import pytest
 
 from tests.unit.workflow_expressions import expression_value
 
-OUTPUTS = {("lite", "outputs.engine_published"): "false", ("lite", "result"): "failure"}
+OUTPUTS = {("lite", "outputs.pillow_published"): "false", ("lite", "result"): "failure"}
 INPUTS = {"inputs.release": True, "github.event_name": "push", "inputs.dry_run": None}
 CONTEXT = {"N": lambda job, field: OUTPUTS[job, field], "C": INPUTS.__getitem__}
 
@@ -20,7 +20,7 @@ CONTEXT = {"N": lambda job, field: OUTPUTS[job, field], "C": INPUTS.__getitem__}
         ("${{ inputs.dry_run && 'x' || 'y' }}", "y"),
         ("inputs.dry_run && 'x'", None),
         # needs.X.result and needs.X.outputs.Y read through N.
-        ("needs.lite.outputs.engine_published == 'false'", True),
+        ("needs.lite.outputs.pillow_published == 'false'", True),
         # A lite that did not succeed answers false and never reads the output, which the
         # strict lookup would refuse.
         ("needs.lite.result == 'success' && needs.lite.outputs.unlisted", False),

@@ -163,7 +163,9 @@ async def test_a_source_of_a_deactivated_namespace_raises_none(monkeypatch, acti
     out = await _incidents()
 
     assert [i.subject for i in out.incidents] == ["ops/runbooks"]
-    inactive.assert_awaited_once_with([("acme", "ops"), ("acme", "team")])
+    # The failed imports' read asks the directory too, about no namespace when none failed.
+    asked = [call.args[0] for call in inactive.await_args_list if call.args[0]]
+    assert asked == [[("acme", "ops"), ("acme", "team")]]
     catalog.source_store.coverage_sources_in.assert_awaited_once_with(
         "acme", ["ops", "team"], limit=catalog.catalog_store.STATS_SOURCES_READ_MAX
     )

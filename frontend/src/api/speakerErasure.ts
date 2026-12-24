@@ -163,6 +163,41 @@ export interface SpeakerNamingDecision {
   outcome: string;
 }
 
+/** A document, memory or shadow row built from the person's items, found through the
+ *  `derived_from` link or edge it records. */
+export interface SpeakerDerivedRow {
+  kind: "document" | "memory" | "shadow";
+  /** Where it is served from: a shadow row's target namespace. */
+  namespace: string;
+  /** A document's address, or a memory's key. */
+  key: string;
+  memory_id: string;
+  /** `quotes`: it holds a run of the person's words from one of its sources; `names`: it
+   *  names them and quotes none. */
+  basis: "quotes" | "names";
+  /** The relation and the item address it names. */
+  path: string;
+  /** A document's title or a memory's value, cut to 200 characters. */
+  summary: string;
+}
+
+/** A decision, document, memory or shadow row an earlier erasure of the person left
+ *  outside its reach; this preview's confirmation judges it where its reach holds it. */
+export interface SpeakerOutsideRow {
+  kind: "decision" | "document" | "memory" | "shadow";
+  /** Where it is served from: a shadow row's target namespace. */
+  namespace: string;
+  /** A decision's or memory's key, or a document's address. */
+  key: string;
+  /** A decision's, memory's or shadow row's agent, user and session, which with its
+   *  namespace and key name it; empty for a document. */
+  agent: string;
+  user_id: string;
+  session_id: string;
+  /** `quotes`: it quoted the person's words when it was left; `names`: it named them. */
+  basis: "quotes" | "names";
+}
+
 export interface SpeakerPreviewNamespace {
   namespace: string;
   documents: SpeakerPreviewDocument[];
@@ -184,6 +219,14 @@ export interface SpeakerPreviewNamespace {
   code_rows?: SpeakerCodeRow[];
   code_rows_more?: number;
   mirrors?: SpeakerMirrorLine[];
+  /** Derived rows that quote or name the person, within the erasure's reach and where the
+   *  caller may read them; at most 500 of each kind, each listed once across the blocks. */
+  derived_rows?: SpeakerDerivedRow[];
+  /** Derived rows within the erasure's reach that are not listed: past the 500 of their
+   *  kind, or where the caller may not read them. */
+  derived_more?: number;
+  /** Derived rows that quote or name the person outside the erasure's reach. */
+  derived_outside_scope?: number;
 }
 
 export interface SpeakerPreview {
@@ -208,6 +251,23 @@ export interface SpeakerPreview {
   /** Every form a text may name the person by, emails then ids then names; absent from an
    *  older server's answer during an upgrade. */
   search_forms?: string[];
+  /** How an erasure judges derived rows: the same words on every preview and receipt;
+   *  absent from an older server's answer. */
+  derived_line?: string;
+  /** What the caller's confirmation reaches of the decisions and derived rows counted
+   *  outside its reach: `org` (an org-wide admin's) every one, those it can't read
+   *  included; `scope` only those in the namespaces it names. Absent from an older
+   *  server's answer. */
+  decisions_reach?: "org" | "scope";
+  /** The rows earlier erasures of the person left outside their reach, where the caller
+   *  administers (a shadow row only where it reads every namespace of its label), at
+   *  most 500; the rest counted in `outside_rows_more`. Absent from an older server's
+   *  answer. */
+  outside_rows?: SpeakerOutsideRow[];
+  outside_rows_more?: number;
+  /** Who erases a copy an erasure leaves outside its reach: the same words on every
+   *  preview and receipt. */
+  outside_line?: string;
 }
 
 /** The op's `client_timeout_s` of 60 s plus a margin for the network. */
@@ -413,16 +473,20 @@ export function speakerScopeNamespaces(scopeValue: string): string[] {
   }
 }
 
-/** A speaker erasure's counts in one line: "22 documents, 312 turns, 9 decisions". */
+/** A speaker erasure's counts in one line: "22 documents, 312 turns, 9 decisions", with
+ *  ", 3 derived records" after them when it erased any. */
 export function speakerCountsText(r: {
   documents_rewritten?: number | null;
   turns_removed?: number | null;
   decisions_purged?: number | null;
+  derived_erased?: Record<string, number> | null;
 }): string {
+  const derived = Object.values(r.derived_erased ?? {}).reduce((sum, n) => sum + n, 0);
   return [
     count(r.documents_rewritten ?? 0, "document", "documents"),
     count(r.turns_removed ?? 0, "turn", "turns"),
     count(r.decisions_purged ?? 0, "decision", "decisions"),
+    ...(derived > 0 ? [count(derived, "derived record", "derived records")] : []),
   ].join(", ");
 }
 

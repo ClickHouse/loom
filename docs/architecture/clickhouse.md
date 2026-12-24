@@ -921,7 +921,7 @@ flush never fails a request; a crash loses the queue.
 - **Fixed-length placeholders.** Rows awaiting an embedding store zero vectors with
   `embedding_dim = 0` (`server/core/vectors/placeholders.py`). Every vector leg filters
   `embedding_dim > 0`. A minmax index on `embedding_dim` lets the `embedding_worker`'s
-  stub read skip every granule without a stub.
+  scan for stubs skip every granule without a stub.
 - **No in-place updates on vector tables.** Write, fold, reject and tombstone paths write
   new versions; reinforcement lives in `memory_reinforcement`. A lightweight `UPDATE` on
   `memory_embeddings` would leave a patch part, and the patch-parts probe keeps
@@ -3017,10 +3017,12 @@ and the lineage links `assert_lineage_links` erases.
   ([the receipt stream](../features/observability/audit.md#the-receipt-stream)).
 
 - **A decision's lineage erase** (`item_links.delete_owned_keys`) deletes every version of
-  each lineage key the decision holds outside its new set: the end rows of
+  each lineage key the decision holds, live or tombstoned, that its write does not keep: a
+  key outside the new set, or one in it dropped by the link writer's checks or the
+  per-item cap (`knowledge_links_per_item_max`). It deletes the end rows of
   `loom.item_link_ends` in both orientations, then the rows of `loom.item_links`, so a run
-  stopped between the two finds the keys again. Each is a lightweight `DELETE FROM`, a form
-  field's worth of keys at a time, waited for on every replica
+  stopped between the two finds the keys again. Each is a lightweight `DELETE FROM`, a
+  form field's worth of keys at a time, waited for on every replica
   (`lightweight_deletes_sync = 2`); neither table carries a projection. Only
   `assert_lineage_links` with `erase` runs it
   ([links](links.md#decision-addresses-and-lineage-links)).
@@ -3372,8 +3374,10 @@ query hashes are unaffected.
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | HTTP or MCP request             | `<op> <request_id>` (for example `memory.search 5f…`)                                                                                                                                                                                                                                                  |
 | Caller-API request (`/v1/me/*`) | `me.<route> <request_id>` in the route, `me <request_id>` before it runs                                                                                                                                                                                                                               |
+| Refresh of a per-process copy   | `polled_copy.<name>`, not the tag of the request that finds the read due                                                                                                                                                                                                                               |
 | Worker pass                     | `worker.<name>`                                                                                                                                                                                                                                                                                        |
 | Document source's turn          | `worker.<name>.turn st_<id>` for a sync turn, `worker.<name> st_<id>` for a mining leg, else `worker.<name>:<source id>` (`worker.<name>` alone in a turn the request worker starts); empty when mirrored; its [revalidation pass](document-sources.md#revalidation) appends ` knowledge.revalidation` |
+| Readiness check                 | `readiness.<name>`, whichever probe or op evaluates it                                                                                                                                                                                                                                                 |
 | `loom` command                  | `cli.<command>[.<subcommand>]` (not `loom serve`)                                                                                                                                                                                                                                                      |
 | Anything else                   | `untagged:<module>.<function>` of the caller                                                                                                                                                                                                                                                           |
 
@@ -3385,6 +3389,9 @@ send the same `query_id`. A carried insert prefixes it with `loom-carry/<process
 statement-shape hash and the first 200 characters; a statement that carries a secret, or
 one run as the analyst, gets the hash alone. A new background loop calls
 `server.core.ch.set_query_tag(...)`; work scheduled from a request keeps the request's tag.
+A readiness check is the exception: its answer is cached for every probe and op, so its
+statements carry `readiness.<name>` and no request's `query_id`, also when an op such as
+`ops.incidents` evaluates it, and `cost.summary` counts them on no call.
 A step whose reads are told apart from the rest of its request runs them under
 `server.core.ch.query_step_tag(<step>)`, which adds the step's name after the request's
 tag and so keeps the operation and the request id first: `namespace.tune <id>
@@ -3634,8 +3641,10 @@ published before the pass;
 `knowledge.get` that explains its facets or may leave text out (the item's derivation
 record, then its facet values, which a derive writes before the record;
 [links](links.md#facets)), a knowledge delete's read after a restore and, under the
-Postgres authority, four more: the read that confirms a knowledge head ClickHouse does
-not hold, the erasure's read of the document ids it refuses afterwards
+Postgres authority, five more: the read that confirms a knowledge head ClickHouse does
+not hold, the erasure's read of the document ids it refuses afterwards, a publication's
+read of the privacy removal records in state `purged` at the addresses it claimed, which
+decides the deliveries it sends
 ([storage authority](storage-authority.md#knowledge-documents)), the originals sweep's
 ClickHouse read after its read of the unpublished commits
 ([knowledge](../features/knowledge.md#replacing-editing-and-deleting)) and a
@@ -3795,10 +3804,18 @@ decisions mined from a document's versions (`_judged_decisions` in
 showed, read once a namespace and kept for the steps and the census that read it next
 (`SpeakerRun.selection`), and the rest of `speaker.decisions`' reads in a namespace
 (`_record_decisions`: the documents it loads, the decisions mined late from a recorded
-document and those read back from the person's changes), the org deletion's residue count,
-the residue count of a released hold's documents and the whole speaker release runner, the
-reads of the legal holds an erasure works beside, which say what its steps keep, its
-record of held documents writes and a release erases
+document and those read back from the person's changes), every read of `speaker.derived`
+(`speaker_derived.step`), the judgement of the copies a person erasure leaves outside its
+reach and of those earlier erasures left there (`speaker_outside.judge_decisions`: the
+preview record's decisions, the copies its reach holds, and the texts and sources' runs of
+those it leaves), the count of the copies it recorded for the receipt, their marks and
+their writes again under replay (`speaker_outside.note_recorded`, `mark` and `restore`),
+and the reads of the recorded copies a confirmation judges and marks
+(`outside_rows.for_person`, `outside_rows.mark_removed`), the read of whether a confirmed preview record holds a derived
+row (`speaker_derived.holds_derived`), and the release runners of held derived documents,
+the org deletion's residue count, the residue count of a released hold's documents and the
+whole speaker release runner, the reads of the legal holds an erasure works beside, which
+say what its steps keep, its record of held documents writes and a release erases
 (`server/erasure/store/steps_held.py`, where one function sends every ClickHouse statement
 of the module, which `tests/unit/test_ch_decision_settings.py` checks by the module's
 source), a document purge's read of the originals the stored versions of held documents
@@ -3827,10 +3844,24 @@ of a namespace's withhold cards, their sources and clocks, and of the tags of th
 addresses a read holds while a native source is withheld, every statement a task sends
 once it has built the term that leaves a withheld native source out
 (`copy_freshness.Withheld.sql`, until the request ends, or the worker's next pass), the
-idempotency replay read, the keyed revision lookup of a memory update resend and the read
-of the instance transfers' org index a reconcile after a Postgres restore ends a transfer
-by (`tests/unit/test_ch_decision_settings.py`, where a new decision statement adds its
-own).
+in-use checks of a namespace name and of an org, which decide whether a new owner may
+claim it (`namespace_census.in_use`, `namespace_census.org_in_use`), the reads a claim
+makes beside them (the check for a row that a sign-up, an org owner claim's redeem and a
+first write's registration share, `namespace_rows.registered`, what holds a name,
+`self_signup.refuse_empowered`, whether an email has an account,
+`self_signup.email_in_use`, the owner the personal-namespace auto-claim reads, JIT's
+registry row and its accounts of an email, `jit.accounts_naming`, whether an org holds
+any registry row, `identity_index.holds_registry_rows`, the row a workload trust's
+exchange reads, and a namespace's directory row, `namespaces.fetch_row`), the check for
+a live org admin row, which grants org admin authority and which JIT reads too
+(`org_admins.is_admin`), whether an owner grant was ever written, which decides whether
+one is written over a revoked one (`agents._granted`, `jit._ever_granted`), an org's own
+row, which decides its create, update, delete and claim (`local_orgs`), the listing of
+idle bench namespaces, whose names the collector erases without a recheck
+(`namespace_census.bench_gc_candidates`), the idempotency replay read, the keyed revision
+lookup of a memory update resend and the read of the instance transfers' org index a
+reconcile after a Postgres restore ends a transfer by
+(`tests/unit/test_ch_decision_settings.py`, where a new decision statement adds its own).
 
 The repository registry's reads that decide are funnels too (Postgres statements under the
 Postgres authority):

@@ -172,13 +172,14 @@ A request that finds all of them in use waits `pg_acquire_wait_ms` and answers 5
 name for requests and background work, and `proof` for a retirement proof that waited
 past its deadline, which answers no request.
 
-A source write's lock session is reused: once every advisory lock on it is released, it
-stays open on its short place for the next write, for 5 minutes at most. A task that needs a
-short place ends an idle one at once, and a release that finds a task waiting for a place
-closes its session instead, so the cap and the waits above do not change. The backends open
-do: a process that wrote a document source in the last 5 minutes keeps one or more open.
-`loom.pg.dedicated.idle_locks` counts these idle sessions, which `loom.pg.dedicated.in_use`
-includes.
+A source write holds one lock session, a write of two namespaces' sources (a repository
+card's move) included: it takes both namespaces' locks on it. The session is reused: once
+every advisory lock on it is released, it stays open on its short place for the next
+write, for 5 minutes at most. A task that needs a short place ends an idle one at once,
+and a release that finds a task waiting for a place closes its session instead, so the cap
+and the waits above do not change. The backends open do: a process that wrote a document
+source in the last 5 minutes keeps one or more open. `loom.pg.dedicated.idle_locks` counts
+these idle sessions, which `loom.pg.dedicated.in_use` includes.
 
 The `loom.pg.*` gauges are exported whenever `LOOM_PG_DSN` is set, under either
 authority.
@@ -579,7 +580,9 @@ pass takes them.
 `loom.documents` row ClickHouse refused `LOOM_PG_DELIVERY_MAX_ATTEMPTS` times: the head
 serves `knowledge.get` and search, which leaves out the older version's chunks that
 ClickHouse reads as live until the delivery's retirement runs
-([knowledge search](../architecture/storage-authority.md#knowledge-search)). A parked
+([knowledge search](../architecture/storage-authority.md#knowledge-search)). The count
+also holds a knowledge delivery a restore reconcile holds and one a publication withheld
+(below). A parked
 delete's retirement runs before its row: `knowledge.get` answers it deleted, search
 serves none of its chunks, and `knowledge.restore` answers 503 while a publication of the
 source may still land: until the delivery lands, and for the insert bound after. The
@@ -591,6 +594,31 @@ upgrades](../architecture/rolling-upgrades.md)). This statement retries one:
 
 ```sql
 UPDATE loom.knowledge_deliveries SET attempts = 0, lease_until = now() WHERE …
+```
+
+A knowledge delivery parked with `last_error`
+`not published: a purged privacy removal at its address` was not sent, and
+`parked_knowledge_deliveries` counts it. It stands at an
+address where a privacy removal record reads `purged`, and its row carries the document id that
+record names or a version older than the moment the record entered `purged`. It is
+removed, not retried: a retry parks it again only while that record is kept, 120 days
+after it entered `purged`
+([removal records](../architecture/decision-lineage.md#removal-records)).
+`loom reconcile --restored postgres --point <time> --apply` deletes it
+where it deletes its head
+([restoring one store](backup-and-recovery.md#restoring-one-store)). Where
+the head stays, have the document's source write it again, then delete the row by its
+key. Where that head is a delete (`knowledge.get` answers the document deleted), have
+the source write the document and delete it again before the row is deleted: a delete
+of a document that reads deleted commits no version, and with the row gone the deleted
+head owes nothing and ClickHouse holds no row at its version, so a read leaves it out
+and serves the older version. The statement:
+
+```sql
+DELETE FROM loom.knowledge_deliveries
+WHERE org = '<org>' AND namespace = '<namespace>' AND source_uri = '<address>'
+  AND lease_until = 'infinity'
+  AND last_error = 'not published: a purged privacy removal at its address';
 ```
 
 `parked_audits` counts the rows of `loom.audit_outbox` that ClickHouse refused as many

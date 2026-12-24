@@ -180,8 +180,6 @@ async def _describe_call(llm: Any, prompt: tuple[str, str, int]) -> str:
         raise LLMDisabledError("LOOM_LLM_PROVIDER=none")
     system, user, max_tokens = prompt
     res = await llm.complete(system, user, max_tokens=max_tokens)
-    if getattr(res, "provider", None) == "fake":
-        return ""
     return describe_line(system, res.text)
 
 

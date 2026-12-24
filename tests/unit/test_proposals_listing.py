@@ -462,6 +462,24 @@ _FIVE = [
 ]
 
 
+async def test_a_proposal_names_the_class_its_row_stores(listing: Any) -> None:
+    """A proposal names its row's class, so the fence reaches the preview, tags and type of
+    one a copy rule's run wrote (`imported`), and `imported` for a row that names none.
+    Fails when the proposal names no class: its text is then served unfenced, though its
+    `source` says it was copied."""
+    rows = [
+        _located(_DEPLOY, "one", 11) | {"source_class": "imported"},
+        _located(_SECRET, "two", 12) | {"source_class": "asserted"},
+        _located(_TEA, "three", 13) | {"source_class": ""},
+    ]
+    out = await listing(_pending(*rows), graded={})
+    assert [(p.memory_key, p.source_class) for p in out.proposals] == [
+        ("one", "imported"),
+        ("two", "asserted"),
+        ("three", "imported"),
+    ]
+
+
 async def test_the_fetch_names_only_the_returned_rows(listing: Any) -> None:
     """Fails when the fetch binds more (memory_id, version) pairs than the page holds, or
     reads a row `only` dropped."""
@@ -1379,6 +1397,7 @@ def _live_peer(mid: str, actor: str, **over: Any) -> SimpleNamespace:
         "content_sha256": _sha(mid),
         "tags": [],
         "reach_removed": [],
+        "source_class": "asserted",
     }
     return SimpleNamespace(**(row | over))
 
@@ -1422,6 +1441,19 @@ async def test_a_capture_whose_keep_only_replaces_its_writers_row_records_no_con
         "deploy_day_r3d4e5f": ([_MINE], 1, ["contradicts_fact", "untested", "stale"]),
         "deploy_day_plain": ([], 1, ["contradicts_fact", "untested", "stale"]),
     }
+
+
+@pytest.mark.parametrize("sensitivity", ["", "high"])
+def test_a_replaced_row_names_its_class(sensitivity: str) -> None:
+    """A row a keep replaces names the class its row stores, so the fence reaches the
+    preview and tags of a copied one. Fails when it names none: a restored row's text is
+    then served unfenced."""
+    head = _live_peer(_MINE, _WRITER, source_class="imported", sensitivity=sensitivity)
+    replaced = proposals_ops._replaced(head, ["source_role:agent"], by_edit=False)
+    assert replaced.source_class == "imported"
+    # A row written before rows stored a class is fenced as copied.
+    head = _live_peer(_MINE, _WRITER, source_class="", sensitivity=sensitivity)
+    assert proposals_ops._replaced(head, [], by_edit=False).source_class == "imported"
 
 
 async def test_a_peer_the_caller_cannot_read_is_counted_and_never_named(

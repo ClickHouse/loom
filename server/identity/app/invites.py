@@ -246,25 +246,41 @@ async def _notify(input: GrantsInviteInput, maker: str, to: str) -> bool:
 
 
 async def tell_admins(
-    org: str, namespace: str, *, kind: str, requester: str, role: str, admins: list[str]
+    org: str,
+    namespace: str,
+    *,
+    kind: str,
+    requester: str,
+    role: str,
+    admins: list[str],
+    restricted: bool,
 ) -> None:
     """Tell up to `_MAILBOXES_ASKED` mailboxes of `admins`, the first in address order,
     that `requester` asks for `role` on `namespace`, as the server sends mail and the mail
-    limits allow. The limits count the person behind the request (`mail_maker`), so tokens
-    they delegate do not multiply theirs, and a request with no token has nobody to count
-    them against, so it emails nobody. The request is on file, so nothing here fails the
-    join."""
+    limits allow; on a `restricted` namespace, also that only a token whose own role there
+    is admin (a repository's maintainer) decides it. The limits count the person behind
+    the request (`mail_maker`), so tokens they delegate do not multiply theirs, and a
+    request with no token has nobody to count them against, so it emails nobody. The
+    request is on file, so nothing here fails the join."""
     maker = mail_maker()
     if not admins or not maker or not mail.can_send():
         return
     url = mail.link_base() + _opens(namespace, kind)
     name, word = _shown_name(requester), role_word(kind, role)
+    restricted_admin = role_word(kind, "admin") if restricted else None
     admitted = await admins_to_mail(org, maker, admins, what="join request mail")
     # Side by side, a thread each: the join waits for the slowest send, not for each in turn.
     # A failed send is logged in `_deliver`.
     await asyncio.gather(
         *(
-            mail.send_request(to, requester=name, namespace=namespace, role=word, url=url)
+            mail.send_request(
+                to,
+                requester=name,
+                namespace=namespace,
+                role=word,
+                url=url,
+                restricted_admin=restricted_admin,
+            )
             for to in admitted
         )
     )

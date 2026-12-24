@@ -388,7 +388,7 @@ Self-join a namespace or ask its admins for a role, viewer unless role names ano
 | `role` | `Literal['viewer', 'writer', 'admin']` | The caller's role after the call, an inheriting service account's creator's where it holds none of its own; while the request of a caller holding no role waits, the role it asks for, which gives no access until an admin approves it. |
 | `status` | `str` | `active` when the role this call asked for is in effect, `pending` while it waits for an admin. |
 | `requested_role` | `Literal['viewer', 'writer', 'admin'] \| None` | The role a waiting request asks for; None when no request waits. |
-| `pending_admins` | `list[str]` | Active admins who can approve the pending request; empty when nothing is pending, or when the namespace has no admin and the request waits on the org's admins. |
+| `pending_admins` | `list[str]` | Active admins who can approve the pending request, on a restricted namespace from a token whose own role there is admin; empty when nothing is pending, or when the namespace has no admin and the request waits on the org's admins. |
 | `joined_at` | `datetime` | When the call ran, which is the written row's `granted_at` when it wrote one. |
 
 ## `namespace.leave`
@@ -636,6 +636,7 @@ Create a shared memory workspace within an org; on a new name the caller (a dele
 | `facet_person_grouping` | `Literal['allow', 'deny'] \| None` | `None` | `deny` refuses facet counts and facets group_by over person-typed fields in this namespace, while a filter on one person still works; a new namespace allows them, and null keeps the stored value. |
 | `dry_run` | `bool` | `False` | Answer the preview of the call's previewed changes (the attribution opt-out list) with its `preview_sha256`, and write nothing. |
 | `preview_sha256` | `str \| None` | `None` | The `preview_sha256` the dry run of this same change answered: confirms every previewed change of the call. |
+| `label_person_writes` | `bool \| None` | `None` | Label people's writes in this namespace from their run's reads too. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -650,6 +651,7 @@ Create a shared memory workspace within an org; on a new name the caller (a dele
 | `clean_up_auto` | `Literal['', 'misleading', 'misleading_and_unused']` | The automatic clean-up stored by this write; '' is off. |
 | `document_rules` | `DocumentRulesOut \| None` | The namespace's document rules as stored, when the call named `document_repo`, `document_auto_anchors`, `protected_prefixes` or `document_review`; None otherwise. |
 | `attribution_preview` | `AttributionPreview \| None` | The count of a change to the attribution opt-out list: the dry run's, with the `preview_sha256` that confirms it, or the confirmed change's. |
+| `label_person_writes` | `bool \| None` | Whether people's writes here are labelled from their runs' reads, as this call stores it (a dry run: would store it); None when the call did not name `label_person_writes`. |
 
 ## `namespace.register_category`
 

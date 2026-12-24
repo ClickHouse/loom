@@ -574,7 +574,9 @@ async def claim_due(limit: int, *, refused: Sequence[str]) -> tuple[list[Deliver
 async def failed(delivery: Delivery, error: str, *, park: bool) -> None:
     """ClickHouse refused a publish of `delivery`: one more attempt counted and its error
     kept; `park`: past the attempts allowed, its lease made endless so no claim takes it
-    again until an operator acts, and the failure's time kept in `fenced_until`."""
+    again until an operator acts, and the failure's time kept in `fenced_until`. The
+    publication also parks with it, unsent, a delivery it withholds
+    (`pg_delivery.PURGED_NOT_PUBLISHED`)."""
     await pg.execute(
         "UPDATE loom.knowledge_deliveries SET attempts = attempts + 1, last_error = $6, "
         # Parked: the send that failed started before now, so the insert bound from now
@@ -636,9 +638,10 @@ async def owed_originals(org: str, namespace: str) -> set[str]:
 
 async def unpublished(org: str, namespace: str) -> tuple[int, int]:
     """The namespace's commits whose publication has not finished: (owed, parked), owed
-    ones still within a publisher's lease or due for the delivery worker, parked ones past
-    LOOM_PG_DELIVERY_MAX_ATTEMPTS refusals. A delivery whose row landed but whose older
-    chunk versions are not retired yet counts too."""
+    ones still within a publisher's lease or due for the delivery worker, parked ones
+    that ClickHouse kept refusing, a reconcile holds or a publication withheld. A
+    delivery whose row landed but whose older chunk versions are not retired yet counts
+    too."""
     if pg.unstorable([org, namespace]):
         return 0, 0  # no delivery holds what Postgres cannot store
     row = await pg.fetchrow(
@@ -652,8 +655,8 @@ async def unpublished(org: str, namespace: str) -> tuple[int, int]:
 
 
 async def owed_ending(org: str, namespace: str, suffix: str) -> Literal["parked", "owed", ""]:
-    """`parked` when a delivery of a source whose address ends in `suffix` is parked
-    past LOOM_PG_DELIVERY_MAX_ATTEMPTS, else `owed` when one is still owed, else ""."""
+    """`parked` when a delivery of a source whose address ends in `suffix` is parked,
+    else `owed` when one is still owed, else ""."""
     if pg.unstorable([org, namespace, suffix]):
         return ""  # no delivery holds what Postgres cannot store
     row = await pg.fetchrow(
@@ -815,8 +818,8 @@ async def backlog(cap: int) -> pg_pipeline.Backlog:
 
 
 async def parked_count() -> int:
-    """Deliveries past LOOM_PG_DELIVERY_MAX_ATTEMPTS: documents committed in Postgres
-    that ClickHouse keeps refusing; an operator reads `last_error`."""
+    """Parked deliveries: documents committed in Postgres that ClickHouse kept refusing,
+    a reconcile holds or a publication withheld; an operator reads `last_error`."""
     return int(
         await pg.fetchval(
             "SELECT count(*) FROM loom.knowledge_deliveries "
@@ -1288,6 +1291,49 @@ async def delete_pg_knowledge_by_uris(
                 raise
     await pg.wait_out(leases)
     return {u for u, was, now in zip(uris, flags, kept, strict=True) if was and not now}
+
+
+# The deliveries `d` of named (address, revision) pairs of one namespace.
+_REVISION_DELIVERIES = (
+    "d.org = $1 AND d.namespace = $2"
+    " AND (d.source_uri, COALESCE((d.row->>'revision')::bigint, 0)) IN"
+    " (SELECT * FROM unnest($3::text[], $4::bigint[]))"
+)
+
+
+async def delete_revision_deliveries(
+    org: str, namespace: str, pairs: Sequence[tuple[str, int]]
+) -> list[float]:
+    """Delete the deliveries of these (address, revision) pairs, each a revision below its
+    head (`document_purge.purge_revisions`): the head is never named. Answers the seconds
+    left on each deleted delivery's lease (`pg.LEASE_LEFT_S`), for `pg.wait_out`."""
+    if not pairs:
+        return []
+    rows = await pg.fetch(
+        f"DELETE FROM loom.knowledge_deliveries d WHERE {_REVISION_DELIVERIES} "
+        f"RETURNING {pg.LEASE_LEFT_S} AS left_s",
+        org,
+        namespace,
+        [u for u, _ in pairs],
+        [int(r) for _, r in pairs],
+    )
+    return [float(r["left_s"]) for r in rows if r["left_s"] is not None]
+
+
+async def revision_deliveries_left(
+    org: str, namespace: str, pairs: Sequence[tuple[str, int]]
+) -> int:
+    """How many deliveries of these (address, revision) pairs are still stored."""
+    if not pairs:
+        return 0
+    n = await pg.fetchval(
+        f"SELECT count(*) FROM loom.knowledge_deliveries d WHERE {_REVISION_DELIVERIES}",
+        org,
+        namespace,
+        [u for u, _ in pairs],
+        [int(r) for _, r in pairs],
+    )
+    return int(n or 0)
 
 
 def locked_floors(

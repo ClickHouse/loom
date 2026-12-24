@@ -63,6 +63,8 @@ async def test_a_tracker_namespace_answers_itself_and_a_refused_binding_stays_as
 
 
 class _Src:
+    on_loom = False  # an external database's source
+
     def __init__(self) -> None:
         self.seen: list[str] = []
 
@@ -140,7 +142,15 @@ async def test_pr_files_statement_shape(monkeypatch) -> None:
     seen: dict[str, Any] = {}
 
     async def _rows(
-        tag, sql, params, *, cache_key, budget_ms=None, ttl_s=None, query_settings=None
+        tag,
+        sql,
+        params,
+        *,
+        cache_key,
+        budget_ms=None,
+        ttl_s=None,
+        query_settings=None,
+        bound=None,
     ):
         seen["sql"], seen["params"] = sql, params
         return [{"pr_number": 900, "paths": ["a.cpp"]}]

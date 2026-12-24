@@ -401,6 +401,15 @@ class NamespaceRegisterInput(BaseModel):
     facet_person_grouping: FacetPersonGroupingField = None
     dry_run: DryRunField = False
     preview_sha256: PreviewShaField = None
+    # A person's decision about people's writes, refused on MCP (`person_fields`).
+    label_person_writes: bool | None = Field(
+        default=None,
+        json_schema_extra=MCP_HIDDEN,
+        description=(
+            "Label people's writes in this namespace from their run's reads too. Default "
+            "unchanged (off)."
+        ),
+    )
 
 
 class NamespaceRegisterOutput(BaseModel):
@@ -427,6 +436,9 @@ class NamespaceRegisterOutput(BaseModel):
     # `document_auto_anchors`, `protected_prefixes` or `document_review`; None otherwise.
     document_rules: DocumentRulesOut | None = None
     attribution_preview: AttributionPreviewField = None
+    # Whether people's writes here are labelled from their runs' reads, as this call stores
+    # it (a dry run: would store it); None when the call did not name `label_person_writes`.
+    label_person_writes: bool | None = None
 
 
 class NamespaceListInput(PerItemInput, AudienceInput):
@@ -748,8 +760,9 @@ class NamespaceJoinOutput(BaseModel):
     status: str = "active"
     # The role a waiting request asks for; None when no request waits.
     requested_role: GrantRoleStr | None = None
-    # Active admins who can approve the pending request; empty when nothing is pending, or
-    # when the namespace has no admin and the request waits on the org's admins.
+    # Active admins who can approve the pending request, on a restricted namespace from a
+    # token whose own role there is admin; empty when nothing is pending, or when the
+    # namespace has no admin and the request waits on the org's admins.
     pending_admins: list[str] = Field(default_factory=list)
     # When the call ran, which is the written row's `granted_at` when it wrote one.
     joined_at: datetime

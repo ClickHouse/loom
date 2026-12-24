@@ -1,8 +1,8 @@
 """The fixed words a person erasure's receipt carries: what the erasure covered, for the
-kind of view its requester confirmed it from, and what it leaves inside a unit another
-author is credited with. Every receipt of a kind of view carries the same bytes, whatever
-the person holds and whether the person is a Loom user, so the words tell nobody what the
-person holds. Pure: no I/O.
+kind of view its requester confirmed it from, what it leaves inside a unit another author
+is credited with, and how it judges derived records, which its preview carries too. Every
+receipt of a kind of view carries the same bytes, whatever the person holds and whether
+the person is a Loom user, so the words tell nobody what the person holds. Pure: no I/O.
 """
 
 from __future__ import annotations
@@ -51,6 +51,27 @@ UNATTRIBUTED_CLAUSE: Final = (
     " checked."
 )
 
+# On every preview and every receipt: how the erasure decides a derived document, memory
+# or shadow row, and what it does to a kept one's earlier versions.
+DERIVED_LINE: Final = (
+    "A derived record is judged against the person's words in the items it records as its "
+    "sources. The confirmation also scrubs the earlier versions of kept derived records "
+    "that quote the person, or that name them when names are included."
+)
+# On every receipt: what a legal hold keeps of the derived documents, whether the person
+# had any there or not.
+HELD_SENTENCE: Final = (
+    "Derived documents under a legal hold, erased or kept, are cleared of the person's words "
+    "when the hold is released; this receipt's residue census does not cover them until then."
+)
+# On every preview and every person receipt, beside a count of copies left outside an
+# erasure's reach: who erases them later. A namespace admin's confirmation leaves the
+# copies in other namespaces and records them, so a later preview finds them.
+OUTSIDE_LINE: Final = (
+    "An org-wide admin's confirmation erases these; otherwise they stay until an admin of "
+    "their namespace or an org-wide admin previews the person again and confirms."
+)
+
 
 def requester_view(decisions_reach: str, recorded: object) -> View:
     """The kind of view an erasure was confirmed from: a namespace admin's when the
@@ -63,6 +84,9 @@ def requester_view(decisions_reach: str, recorded: object) -> View:
 
 
 __all__ = [
+    "DERIVED_LINE",
+    "HELD_SENTENCE",
+    "OUTSIDE_LINE",
     "SCOPE_SENTENCES",
     "SCOPE_TAIL",
     "UNATTRIBUTED_CLAUSE",

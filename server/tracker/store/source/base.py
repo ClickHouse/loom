@@ -21,8 +21,10 @@ from uuid import UUID
 from server.core.errors import caller_text
 from server.core.listed_names import quoted_name
 from server.core.ttl_cache import TtlCache
+from server.observability import degradations
 from server.settings import settings
 from server.tracker.domain import sources as _sources
+from server.tracker.domain import store_loom
 from server.tracker.domain.catalogue import TEMPLATES, parts_lacking
 from server.tracker.domain.contract import ContractFailed, ContractReport, lacking_in
 from server.tracker.domain.current import CurrentRead, rule_counted
@@ -36,11 +38,13 @@ from server.tracker.domain.item_ids import (
     forms_sql,
     id_forms,
 )
+from server.tracker.domain.mapping import MappingError
 from server.tracker.domain.relation_names import RelationNames
 from server.tracker.domain.scope import (
     CONTAINER_TABLES,
     ITEM_TABLES,
     RESTRICTED_ONLY,
+    ReadScope,
     ScopeClause,
     bugs_scope,
     scope_sql,
@@ -74,14 +78,16 @@ async def no_rows() -> list[dict[str, Any]]:
 
 
 class SourceGate(Protocol):
-    """What a read needs from outside the store. `query_rows` raises
+    """What a read needs from outside the store, for either store a binding reads (an
+    external database, or Loom's own: `cfg.store`). `query_rows` raises
     `TrackerUnavailable` when the client cannot serve (breaker open,
     credential unset); `ensure_contract` raises `ContractFailed` when the
-    schema falls short."""
+    schema falls short. `read_scope` is what the caller reads of the binding, fixed once
+    per request; `edges` the strong links of items over Loom's store, read by their keys."""
 
     async def refresh_sources(self) -> None: ...
 
-    def credential_configured(self, credential: str) -> bool: ...
+    def configured(self, cfg: Any) -> bool: ...
 
     async def ensure_contract(self, cfg: Any) -> None: ...
 
@@ -89,12 +95,20 @@ class SourceGate(Protocol):
 
     async def relations(self, org: str, namespace: str) -> RelationNames: ...
 
+    async def read_scope(self, cfg: Any) -> ReadScope: ...
+
+    async def edges(
+        self, source: Any, refs: Sequence[str], rel_types: Sequence[str] | None
+    ) -> list[dict[str, Any]]: ...
+
     async def query_rows(
         self,
         sql: str,
         params: dict[str, Any],
         *,
-        credential: str,
+        cfg: Any,
+        scope: ReadScope,
+        tag: str,
         max_execution_s: float | None,
         query_settings: dict[str, Any] | None,
     ) -> list[dict[str, Any]]: ...
@@ -131,6 +145,9 @@ class SourceBase:
         # the lock makes readers gathered on one source share that read
         self._names: RelationNames | None = None
         self._names_lock = asyncio.Lock()
+        # what this request's caller reads of the binding (`read_scope`), read once
+        self._read_scope: ReadScope | None = None
+        self._scope_lock = asyncio.Lock()
 
     # -- guards ----------------------------------------------------------------
 
@@ -176,31 +193,107 @@ class SourceBase:
         return dict(zip(held, await asyncio.gather(*(reads[p]() for p in held)), strict=True))
 
     async def _inputs(self) -> tuple[ContractReport | None, frozenset[str]]:
-        """What decides whether an input is held, after admission: the source's cached
-        contract report, and the setting inputs Loom's own configuration holds."""
+        """What decides whether an input is held, after admission: the source's contract
+        report (`_report`), and the setting inputs Loom's own configuration holds."""
         await self._admit()
-        assert self.cfg is not None
-        return contract_reports.cached(self.cfg.credential), settings_held()
+        return self._report(), settings_held()
+
+    def _report(self) -> ContractReport | None:
+        """The source's contract report: a binding on Loom's store's from its spec, an
+        external source's as last cached under its credential. A binding switched to
+        Loom's store may still have an external report cached under the same name, so the
+        cache is never read for it."""
+        if self.cfg is None:
+            return None
+        if self.cfg.store == "loom":
+            spec = self.cfg.store_spec
+            return store_loom.report(spec) if spec is not None else None
+        return contract_reports.cached(self.cfg.credential)
+
+    @property
+    def on_loom(self) -> bool:
+        """Whether the binding reads Loom's own store."""
+        return self.cfg is not None and self.cfg.store == "loom"
+
+    async def reads_loom(self) -> bool:
+        """`on_loom` as the binding's reads see it: a namespace this process's snapshot
+        lacks is looked up after the refresh admission makes, so a caller that decides by
+        it before any read decides as the reads will."""
+        await self._look_up()
+        return self.on_loom
+
+    async def _look_up(self) -> None:
+        """Read the namespace's configuration again after a registry refresh when this
+        process's snapshot lacks it: a source another process registered shows up in
+        this one's snapshot within `tracker_sources_refresh_seconds`."""
+        if self.cfg is not None:
+            return
+        from server.tracker.domain.namespaces import tracker_namespace
+
+        await _the_gate().refresh_sources()
+        self.cfg = tracker_namespace(self.org, self.namespace)
+        if self.cfg is not None:
+            self.db = self.cfg.database
+
+    async def read_scope(self) -> ReadScope:
+        """What this request's caller reads of the binding, read once per instance (a
+        request) after admission: over Loom's store the namespaces it may read and their
+        label condition; over an external source the namespace's scope digest. A grant,
+        classification, label or relation registry state that cannot be read makes the read
+        unavailable.
+
+        Every read of a tracker namespace over Loom's store passes here; a binding's health
+        builds its own scope over all its namespaces, behind the same kill switch
+        (`loom_reads.health`). Each marks what its unit builds unkeepable
+        (`degradations.unkeepable`): its rows follow this caller's reach and the documents
+        an erasure removes, so no stored brief, memo or answer cache keeps them, only the
+        rows cache under the scope's digest, for at most `tracker_loom_store_cache_ttl_s`."""
+        async with self._scope_lock:
+            if self._read_scope is None:
+                await self._admit()
+                try:
+                    self._read_scope = await _the_gate().read_scope(self.cfg)
+                except TrackerUnavailable:
+                    raise
+                except Exception as e:
+                    log.warning("tracker: the read scope failed: %s", type(e).__name__)
+                    raise TrackerUnavailable(f"read scope: {caller_text(e)}") from e
+            scope = self._read_scope
+        if self.on_loom:
+            degradations.unkeepable()
+        return scope
+
+    async def _loom_edges(
+        self, refs: Sequence[str], rel_types: Sequence[str] | None
+    ) -> list[dict[str, Any]]:
+        """The strong links of the items `refs` names over Loom's store, in `edges_from`'s
+        shape, read by the items' own keys: a bound reader never reads the `edges`
+        projection, which scans every link of the binding."""
+        await self._admit()
+        try:
+            return await _the_gate().edges(self, refs, rel_types)
+        except TrackerUnavailable:
+            raise
+        except Exception as e:
+            log.warning("tracker loom store edges failed: %s", type(e).__name__)
+            raise TrackerUnavailable(f"edges: {caller_text(e)}") from e
 
     async def _admit(self) -> None:
         """Every read passes here first: kill switch, configuration, and the
         fail-closed classification check for a restricted namespace."""
         if not bool(settings.tracker_live_serve):
             raise TrackerUnavailable("LOOM_TRACKER_LIVE_SERVE is off")
-        if self.cfg is None:
-            # A source another process registered shows up in
-            # this one's snapshot within `tracker_sources_refresh_seconds`
-            from server.tracker.domain.namespaces import tracker_namespace
-
-            await _the_gate().refresh_sources()
-            self.cfg = tracker_namespace(self.org, self.namespace)
-            if self.cfg is not None:
-                self.db = self.cfg.database
+        await self._look_up()
         if self.cfg is None:
             raise TrackerUnavailable(
                 f"{self.org}/{self.namespace} is not a configured tracker namespace"
             )
-        if not _the_gate().credential_configured(self.cfg.credential):
+        if not _the_gate().configured(self.cfg):
+            if self.cfg.store == "loom":
+                raise TrackerUnavailable(
+                    f"the stored spec of tracker source {_sources.key_name(self.cfg.source)!r} "
+                    "does not parse"
+                )
             raise TrackerUnavailable(
                 f"tracker credential {self.cfg.credential!r} is not configured"
             )
@@ -326,7 +419,7 @@ class SourceBase:
         """Whether `table`'s ids may follow `upstream_id`: its source maps the column or
         holds it, by its cached contract report. With none cached yet they may: comparing
         both forms never misses an end."""
-        report = contract_reports.cached(self.cfg.credential) if self.cfg is not None else None
+        report = self._report()
         return report is None or report.has_column(table, "upstream_id")
 
     def _end_forms(self, table: str) -> str:
@@ -347,7 +440,8 @@ class SourceBase:
         here first: its contract check caches the report, which a cold replica does not
         hold yet, and without it no audience value would be read."""
         await self._admit()
-        rep = contract_reports.cached(self._cfg().credential)
+        self._cfg()
+        rep = self._report()
         return rep is not None and rep.has_column(table, "audience")
 
     async def _current(self, table: str) -> CurrentRead:
@@ -366,7 +460,7 @@ class SourceBase:
 
     def _tier_applies(self, table: str) -> bool:
         """Whether the source holds `table`'s tier column, from its cached contract report."""
-        rep = contract_reports.cached(self.cfg.credential) if self.cfg is not None else None
+        rep = self._report()
         return rep is not None and rep.tier_applies(table)
 
     def counted(self, table: str) -> dict[str, Any]:
@@ -450,22 +544,50 @@ class SourceBase:
         budget_ms: int | None = None,
         ttl_s: float | None = None,
         query_settings: dict[str, Any] | None = None,
+        bound: store_loom.ItemBound | None = None,
     ) -> list[dict[str, Any]]:
+        """One bounded, cached read. `bound` says what the statement selects items by (refs,
+        or one column's values): over Loom's store the projection reads only those items;
+        an external source ignores it. A refs bound past `BOUND_REFS_MAX` reads in parts
+        of that many refs, side by side, each a bound read, and answers the parts' rows
+        joined. That is the whole read's answer for a statement that selects its rows item
+        by item. One that orders, limits or aggregates across items does so only within
+        each part, which suits only a caller that keys the rows by item, as `pr_files` and
+        `embed_items_by_number` do. The cache key holds the caller's scope digest, so two
+        callers who read different rows never share an entry."""
         await self._admit()
         assert self.cfg is not None
-        # The statement names the contract's columns; the
-        # source's report says how this source spells them
-        report = contract_reports.cached(self.cfg.credential)
-        if report is not None:
-            sql = report.rewrite(sql, self.db)
-        # the scope values the statement binds; the digest keys them in the cache
-        scope = {k: v for k, v in self._scope_params().items() if "{" + k + ":" in sql}
-        params = {**params, **scope}
+        step = store_loom.BOUND_REFS_MAX
+        if self.on_loom and bound is not None and len(bound.refs) > step:
+            refs = sorted(set(bound.refs))
+            parts = await asyncio.gather(
+                *(
+                    self._rows(
+                        tag,
+                        sql,
+                        params,
+                        cache_key=[cache_key, i],
+                        budget_ms=budget_ms,
+                        ttl_s=ttl_s,
+                        query_settings=query_settings,
+                        bound=store_loom.ItemBound(refs=tuple(refs[i : i + step])),
+                    )
+                    for i in range(0, len(refs), step)
+                )
+            )
+            return [row for part in parts for row in part]
+        scope = await self.read_scope()
         args = json.dumps(cache_key, sort_keys=True, default=str)
-        key = f"{self.org}|{self.namespace}|{self.cfg.scope_key}|{tag}|{args}"
-        hit = _cache.get(key)
+        key = (
+            f"{self.org}|{self.namespace}|{self.cfg.store}|{self.cfg.scope_key}|{scope.digest}"
+            f"|{tag}|{args}"
+        )
+        # a deleted or erased document leaves the answers over Loom's store within this bound
+        ttl_cap = float(settings.tracker_loom_store_cache_ttl_s) if self.on_loom else None
+        hit = _cache.get(key) if ttl_cap != 0 else None
         if hit is not None:
             return hit
+        sql, params = self._statement(tag, sql, params, scope, bound)
         started = time.monotonic()
         gate = _the_gate()
         ms = budget_ms if budget_ms else int(settings.tracker_live_budget_ms)
@@ -475,7 +597,9 @@ class SourceBase:
                 gate.query_rows(
                     sql,
                     params,
-                    credential=self.cfg.credential,
+                    cfg=self.cfg,
+                    scope=scope,
+                    tag=tag,
                     max_execution_s=budget_s if budget_ms else None,
                     query_settings=query_settings,
                 ),
@@ -488,13 +612,52 @@ class SourceBase:
             # unavailable, the breaker stays closed
             raise TrackerUnavailable(f"{tag} exceeded {int(budget_s * 1000)} ms") from e
         except Exception as e:
-            log.warning("tracker %s failed: %s: %s", tag, type(e).__name__, e)
+            if self.cfg.store == "loom":
+                # no statement text and no value: they name the caller's namespaces
+                log.warning("tracker loom store %s failed: %s", tag, type(e).__name__)
+            else:
+                log.warning("tracker %s failed: %s: %s", tag, type(e).__name__, e)
             raise TrackerUnavailable(f"{tag}: {caller_text(e)}") from e
         ttl = float(ttl_s) if ttl_s else float(settings.tracker_live_cache_ttl_s)
+        if ttl_cap is not None:
+            ttl = min(ttl, ttl_cap)
         if not rows:
             ttl = min(ttl, 60.0)  # an unknown number may land within minutes
-        _cache.put(key, rows, ttl_s=ttl, started=started)
+        if ttl > 0:  # a 0 cap stores nothing
+            _cache.put(key, rows, ttl_s=ttl, started=started)
         return rows
+
+    def _statement(
+        self,
+        tag: str,
+        sql: str,
+        params: dict[str, Any],
+        scope: ReadScope,
+        bound: store_loom.ItemBound | None,
+    ) -> tuple[str, dict[str, Any]]:
+        """A contract statement as the binding's store reads it, with the scope values it
+        binds (the digest keys them in the cache). A read whose rows are cached never
+        renders it."""
+        assert self.cfg is not None
+        if self.cfg.store == "loom":
+            spec = self.cfg.store_spec
+            if spec is None:
+                raise TrackerUnavailable(f"{tag}: the binding's stored spec does not parse")
+            try:
+                sql, extra = store_loom.rewrite(sql, spec, scope, bound)
+            except MappingError as e:
+                # The reason reaches the caller: the error's kind; the text is logged.
+                log.warning("tracker %s: the store-loom rewrite refused: %s", tag, e)
+                raise TrackerUnavailable(f"{tag}: {caller_text(e)}") from e
+            params = {**params, **extra}
+        else:
+            # The statement names the contract's columns; the
+            # source's report says how this source spells them
+            report = contract_reports.cached(self.cfg.credential)
+            if report is not None:
+                sql = report.rewrite(sql, self.db)
+        bound_scope = {k: v for k, v in self._scope_params().items() if "{" + k + ":" in sql}
+        return sql, {**params, **bound_scope}
 
     async def _resolve_ids(
         self,
@@ -589,6 +752,7 @@ class SourceBase:
             {"refs": wanted},
             cache_key=[wanted, list(tables), list(cols), aliased],
             budget_ms=budget_ms,
+            bound=store_loom.ItemBound(refs=tuple(wanted)),
         )
 
     def _earlier_sql(self) -> str:
@@ -685,6 +849,7 @@ class SourceBase:
                 {"cur": cur},
                 cache_key=cur,
                 budget_ms=budget_ms,
+                bound=store_loom.ItemBound(refs=tuple(cur)),
             ),
             self._rows(
                 "held_refs",

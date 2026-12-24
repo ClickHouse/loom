@@ -304,7 +304,7 @@ def _speaker_lines(s: Mapping[str, Any]) -> list[str]:
     if n("decisions_outside_scope"):
         lines.append(
             "Decisions in namespaces this erasure could not reach: "
-            f"{n('decisions_outside_scope'):,} (an org admin's erasure deletes them)"
+            f"{n('decisions_outside_scope'):,} ({_left_how(s, 'deletes')})"
         )
     if holders := s.get("upstream_holders"):
         lines.append(
@@ -316,6 +316,76 @@ def _speaker_lines(s: Mapping[str, Any]) -> list[str]:
     for key in ("unattributed", "scope_sentence"):
         if s.get(key):
             lines.append(_line(s.get(key)))
+    if reached := s.get("reached_namespaces") or []:
+        lines.append(f"Namespaces reached: {', '.join(_line(ns) for ns in reached)}")
+    return lines + _derived_lines(s) + _outside_lines(s)
+
+
+def _left_how(s: Mapping[str, Any], verb: str) -> str:
+    """What becomes of the copies the erasure counted outside its reach: left, on a
+    receipt that says how many of them it recorded for a later preview (`_outside_lines`),
+    else left for an org admin's erasure (a receipt whose steps ran on a build that
+    records no copies, or from a server a release behind)."""
+    if s.get("outside_left") is not None:
+        return "left"
+    return f"an org admin's erasure {verb} them"
+
+
+def _outside_lines(s: Mapping[str, Any]) -> list[str]:
+    """How many of the copies the erasure left outside its reach it recorded for a later
+    preview, which may be fewer than it counted (a decision found by its key alone is
+    counted, not recorded), and who erases those: the receipt's line, when it recorded
+    any. Nothing from a receipt that records no copies (`outside_left` None)."""
+    if s.get("outside_left") is None:
+        return []
+    recorded = int(s["outside_left"])
+    counted = int(s.get("decisions_outside_scope") or 0) + int(s.get("derived_outside_scope") or 0)
+    lines = [f"Copies recorded for a later preview: {recorded:,}"] if recorded or counted else []
+    if recorded and (line := s.get("outside_line")):
+        lines.append(_line(line))
+    return lines
+
+
+# A derived row's kind -> its noun, one and many, in the order the CLI lists the kinds.
+DERIVED_NOUNS: Final = {
+    "document": ("document", "documents"),
+    "memory": ("memory", "memories"),
+    "shadow": ("shadow row", "shadow rows"),
+}
+
+
+def _by_kind(counts: object) -> str:
+    """'2 documents · 1 memory' of a derived count by kind; 'none' when every kind is 0."""
+    by = counts if isinstance(counts, Mapping) else {}
+    parts = [
+        _plural(int(by.get(kind) or 0), *nouns)
+        for kind, nouns in DERIVED_NOUNS.items()
+        if int(by.get(kind) or 0)
+    ]
+    return _DOT.join(parts) or "none"
+
+
+def _derived_lines(s: Mapping[str, Any]) -> list[str]:
+    """A speaker erasure's derived rows: erased and scrubbed by kind, those out of its
+    reach, the held documents still waiting where the caller administers, and the
+    receipt's fixed lines. Nothing from a server a release behind."""
+    if s.get("derived_erased") is None and not s.get("derived_line"):
+        return []
+    lines = [
+        f"Derived records erased with every version: {_by_kind(s.get('derived_erased'))}",
+        f"Derived records kept, earlier versions scrubbed: {_by_kind(s.get('derived_scrubbed'))}",
+    ]
+    if outside := int(s.get("derived_outside_scope") or 0):
+        lines.append(
+            f"Derived records in namespaces this erasure could not reach: {outside:,} "
+            f"({_left_how(s, 'reaches')})"
+        )
+    if held := s.get("held_derived") or []:
+        where = ", ".join(
+            f"{_line(h.get('namespace'))}/{_escaped(h.get('source_uri'))}" for h in held
+        )
+        lines.append(f"Derived documents waiting on legal holds: {where}")
+    lines += [_line(s[k]) for k in ("held_sentence", "derived_line") if s.get(k)]
     return lines
 
 
@@ -833,6 +903,7 @@ def run_list(args: argparse.Namespace, base_url: str | None) -> int:
 
 
 __all__ = [
+    "DERIVED_NOUNS",
     "add_erase_parser",
     "add_saga_parsers",
     "erase_words",

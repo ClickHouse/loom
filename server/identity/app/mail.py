@@ -93,13 +93,27 @@ def _notice(to: str, *, inviter: str, namespace: str, role: str, url: str) -> Em
     return msg
 
 
-def _request(to: str, *, requester: str, namespace: str, role: str, url: str) -> EmailMessage:
+def _request(
+    to: str,
+    *,
+    requester: str,
+    namespace: str,
+    role: str,
+    url: str,
+    restricted_admin: str | None,
+) -> EmailMessage:
     lead = f"{requester} asks for access" if requester else "Someone asks for access"
     msg, where = _headers(to, lead=lead, namespace=namespace)
-    msg.set_content(
-        f"{lead} to {where}, with the role {role}.\n\n"
-        f"You can approve or decline it in Loom:\n{url}\n"
+    # The restricted gate admits an admin there only on a token whose own role is admin
+    # (`authz._check_restricted`), which the sign-in of an admin who is no org admin is not.
+    decide = (
+        "The namespace is restricted, so the request is approved or declined only from a "
+        f"token whose own role there is {restricted_admin}: the sign-in of an org admin or "
+        f"platform admin, or a token an operator mints in your name. Open it in Loom:\n{url}\n"
+        if restricted_admin is not None
+        else f"You can approve or decline it in Loom:\n{url}\n"
     )
+    msg.set_content(f"{lead} to {where}, with the role {role}.\n\n{decide}")
     return msg
 
 
@@ -229,11 +243,28 @@ async def send_notice(to: str, *, inviter: str, namespace: str, role: str, url: 
     )
 
 
-async def send_request(to: str, *, requester: str, namespace: str, role: str, url: str) -> bool:
+async def send_request(
+    to: str,
+    *,
+    requester: str,
+    namespace: str,
+    role: str,
+    url: str,
+    restricted_admin: str | None,
+) -> bool:
     """Tell `to`, an admin of `namespace` checked by the caller as mailable, that
-    `requester` asks for `role` there; True when the mail server took it."""
+    `requester` asks for `role` there, and, on a restricted namespace, which token decides
+    it: `restricted_admin` is the admin role as that namespace names it, None on a
+    standard one. True when the mail server took it."""
     return await _deliver(
-        lambda: _request(to, requester=requester, namespace=namespace, role=role, url=url)
+        lambda: _request(
+            to,
+            requester=requester,
+            namespace=namespace,
+            role=role,
+            url=url,
+            restricted_admin=restricted_admin,
+        )
     )
 
 

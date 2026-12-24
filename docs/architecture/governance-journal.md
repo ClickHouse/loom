@@ -21,7 +21,9 @@ A removal runs inside `governance_journal.removal(path, ...)`:
 
 1. Its record goes to the outbox first. When the write fails, the removal is refused
    with `BACKEND_UNAVAILABLE` and `reason: "governance_outbox_unavailable"`, which is
-   retryable, and nothing is removed.
+   retryable, and nothing is removed. A `memory.delete` that finds only versions its
+   caller is not served removes nothing and answers as for a missing key instead, so
+   the error does not say such a version exists ([labels](labels.md#one-current-version-per-key)).
 2. Its ClickHouse writes then run inside `ch.quorum_writes()` ([quorum
    writes](#quorum-writes)).
 3. Under the Postgres memory authority, a removal whose head commits in Postgres
@@ -171,7 +173,7 @@ erasure's documents once their legal hold is released (`hold_waits.run_released`
 So do the steps of an erasure `loom reconcile` runs again (`replay._run_steps`), the
 checks `loom erasure-re-verify --completed-since` makes of a completed erasure
 (`hygiene._re_verify_completed`) and the deletes of the cached answers a speaker erasure
-drops (`speaker_saga._drop_answer_caches`). The
+drops (`speaker_saga.drop_answer_caches`). The
 check a `memory.delete_version` owes after its tombstone runs inside
 `journalled_by("memory.delete_version")` when a retry or the `delete_version_check` worker
 runs it, outside the delete's own removal: the tombstone it writes again, the copy it

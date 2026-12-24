@@ -93,7 +93,7 @@ async def _backfill_relations(
         start, end = candidate.find("{"), candidate.rfind("}")
         payload = json.loads(candidate[start : end + 1]) if start != -1 and end != -1 else {}
         raw = payload.get("relations", []) if isinstance(payload, dict) else []
-    except (json.JSONDecodeError, ValueError):
+    except (ValueError, RecursionError):
         raw = []
     if not isinstance(raw, list):
         raw = []
@@ -106,7 +106,7 @@ async def _backfill_relations(
             continue
         try:
             n = int(rel.get("i", -1))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):  # `1e999` is a float `int` refuses
             continue
         if not 0 <= n < len(todo) or (pair := relation_triple(rel)) is None:
             continue

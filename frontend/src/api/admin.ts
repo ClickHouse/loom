@@ -944,6 +944,11 @@ export interface ErasureListRow extends ErasureHoldFields {
   documents_rewritten?: number | null;
   turns_removed?: number | null;
   decisions_purged?: number | null;
+  /** Its derived rows by kind (`document`, `memory`, `shadow`), as `ErasureStatus` answers
+   *  them; absent from a server a release behind. */
+  derived_erased?: Record<string, number> | null;
+  derived_scrubbed?: Record<string, number> | null;
+  derived_outside_scope?: number | null;
 }
 
 /** Mirrors `server/erasure/api/erasure.py::WaitingOnHold`: documents of an erasure a
@@ -1112,6 +1117,27 @@ export interface ErasureStatus extends ErasureHoldFields, MemoriesWrittenLeftFie
   unattributed?: string | null;
   /** The fixed words for what the erasure covered, for the kind of view its requester had. */
   scope_sentence?: string | null;
+  /** A speaker erasure's derived rows by kind (`document`, `memory`, `shadow`): erased with
+   *  every version, and kept with their earlier versions that quote the person scrubbed. A
+   *  held document counts erased once its hold is released, where you administer. */
+  derived_erased?: Record<string, number> | null;
+  derived_scrubbed?: Record<string, number> | null;
+  derived_outside_scope?: number | null;
+  /** Held derived documents still waiting for their hold's release, where you administer. */
+  held_derived?: { namespace: string; source_uri: string }[] | null;
+  /** The same words on every person receipt. */
+  held_sentence?: string | null;
+  derived_line?: string | null;
+  /** The namespaces its scope names, and each other one in your view where it erased or
+   *  scrubbed a decision or derived row. */
+  reached_namespaces?: string[] | null;
+  /** The decisions and derived rows it left outside its reach and recorded so a later
+   *  preview lists them (a decision found there by its key alone is counted only): 0 when
+   *  it recorded none, null for a person erasure whose steps ran on a build that records
+   *  no copies. And who erases them: the same words on every person receipt that answers
+   *  `outside_left`. */
+  outside_left?: number | null;
+  outside_line?: string | null;
 }
 
 /** Mirrors `server/erasure/api/erasure.py::CopyReachedOut`: one store an erasure reached. */

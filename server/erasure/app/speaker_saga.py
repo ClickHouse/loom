@@ -31,7 +31,16 @@ import json
 import logging
 import re
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
+from collections import defaultdict
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -54,7 +63,7 @@ from server.core.errors import (
 from server.core.listed_names import quoted_name
 from server.core.naming import RESERVED_REFUSED, is_reserved_name
 from server.erasure.api.erasure import ErasureRequestInput
-from server.erasure.app import hold_waits, speaker_entries
+from server.erasure.app import hold_waits, speaker_entries, speaker_outside
 from server.erasure.app.speaker_authz import across_namespaces
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.keep_out import KEEP_OUT_UIDS_MIGRATION
@@ -73,6 +82,7 @@ from server.erasure.domain.scopes import (
     IdentifiedHashes,
     SpeakerScope,
     hash_speaker_scope,
+    in_reach,
     parse_speaker_scope,
     speaker_summary_of,
 )
@@ -99,6 +109,7 @@ from server.erasure.store.speaker_items import (
     decision_item,
     key_of,
     key_text,
+    loads,
     outside_item,
 )
 from server.insights.domain.audit_chain import RECEIPT_TABLES
@@ -153,6 +164,7 @@ SPEAKER_RUN_S = 600.0  # not a setting: recovery's MAX_PASS_SECONDS is sized to 
 SPEAKER_STEP_NAMES = (
     "speaker.suppress",
     "speaker.decisions",
+    "speaker.derived",
     "speaker.entities",
     "speaker.rewrite",
     "speaker.code_rows",
@@ -160,7 +172,9 @@ SPEAKER_STEP_NAMES = (
     "speaker.purge_versions",
 )
 # The steps with Postgres writes, each marked in the Postgres ledger once they commit.
-SPEAKER_PG_STEPS = frozenset({"speaker.decisions", "speaker.rewrite", "speaker.purge_versions"})
+SPEAKER_PG_STEPS = frozenset(
+    {"speaker.decisions", "speaker.derived", "speaker.rewrite", "speaker.purge_versions"}
+)
 _SLACK_ITEMS = ("slack_thread", "slack_channel_day")
 _TRAILING_UTC = re.compile(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}) UTC$")
 _RECORD_GONE = (
@@ -184,6 +198,7 @@ _COUNT_KEYS = (
     "already_removed",
     "copies_purged",
     "code_rows_stripped",
+    *sm.DERIVED_COUNT_KEYS,
 )
 
 
@@ -374,12 +389,22 @@ class SpeakerRun:
                 async for rows in self.recorded(speaker_items.PREVIEW_DOC, ns):
                     for _kind, _ns, uri, value in rows:
                         shown[uri] = tuple(json.loads(value or "{}").get("matched") or ())
-            chosen = dict(shown)
-            for uri, labels in self.scope.selection.get(ns, {}).items():
-                offered = frozenset(shown.get(uri, ()))
-                chosen[uri] = tuple(h for h in labels if h in offered) if uri in shown else labels
-            self.chosen = (ns, chosen, shown)
+            self.chosen = (ns, narrowed(shown, self.scope.selection.get(ns, {})), shown)
         return self.chosen
+
+
+def narrowed(
+    shown: Mapping[str, tuple[str, ...]], narrowing: Mapping[str, tuple[str, ...]]
+) -> dict[str, tuple[str, ...]]:
+    """address -> the labels the erasure removes, of the documents the preview listed
+    (`shown`: the labels it matched in each) and those the stored narrowing names: every
+    label matched, unless the narrowing names the document, and then those of its labels
+    the preview matched there (() leaves it out), so a narrowing never adds a label."""
+    chosen = dict(shown)
+    for uri, labels in narrowing.items():
+        offered = frozenset(shown.get(uri, ()))
+        chosen[uri] = tuple(h for h in labels if h in offered) if uri in shown else labels
+    return chosen
 
 
 async def start_run(
@@ -721,7 +746,7 @@ async def _narrowed(
     none does, so the confirmation reads no copy."""
     out: dict[str, tuple[str, ...]] = {uri: () for uri, (names, _t) in choices.items() if not names}
     stale: list[str] = []
-    for page in _pages(sorted(uri for uri, (names, _t) in choices.items() if names)):
+    for page in pages(sorted(uri for uri, (names, _t) in choices.items() if names)):
         loaded = await speaker_documents.load_current(org, ns, page)
         missing = [u for u in page if u not in loaded]
         loaded.update(await speaker_documents.load_deleted(org, ns, missing))
@@ -962,7 +987,8 @@ async def _wait_for_turns(run: SpeakerRun) -> None:
 # ============================================================
 
 
-def _pages(uris: Sequence[str]) -> list[list[str]]:
+def pages(uris: Sequence[str]) -> list[list[str]]:
+    """`uris` in pages of PAGE addresses, in their order."""
     return [list(uris[i : i + PAGE]) for i in range(0, len(uris), PAGE)]
 
 
@@ -981,7 +1007,7 @@ async def listed_pages(run: SpeakerRun, ns: str) -> AsyncIterator[list[str]]:
     at a time; a listed document the admin left out is never loaded. `version_pages`
     yields the documents found past the preview's list."""
     sel = await run.selection(ns)
-    for page in _pages(sorted(u for u, labels in sel.items() if labels)):
+    for page in pages(sorted(u for u, labels in sel.items() if labels)):
         yield page
 
 
@@ -1008,14 +1034,14 @@ async def version_pages(run: SpeakerRun, ns: str) -> AsyncIterator[list[str]]:
     match, a step holds one page, and each is recorded before its write."""
     sel = await run.selection(ns)
     owed = await _owed_naming(run, ns) - set(sel)
-    for page in _pages(sorted(owed)):
+    for page in pages(sorted(owed)):
         yield page
     after = ""
     while True:
         hits = await speaker_documents.named_in_any_version(
             run.org, ns, run.person, limit=MATCH_PAGE, after=after
         )
-        for page in _pages([u for u in hits if u not in sel and u not in owed]):
+        for page in pages([u for u in hits if u not in sel and u not in owed]):
             yield page
         if len(hits) < MATCH_PAGE:
             return
@@ -1051,7 +1077,7 @@ async def name_only_count(run: SpeakerRun, ns: str) -> int:
         for deleted in (False, True):
             uris = [p.source_uri for p in pending if p.deleted == deleted]
             uris = [u for u in uris if u not in listed and u not in found]
-            for page in _pages(uris):
+            for page in pages(uris):
                 load = speaker_documents.load_deleted if deleted else speaker_documents.load_current
                 for uri, d in (await load(run.org, ns, page)).items():
                     m = match_turn_map(run.person, d.turn_map, d.text, selected=None)
@@ -1141,6 +1167,90 @@ def plan_document(
     return Plan(m=m, retitle_at=retitle_at, title_kept=kept, new=new)
 
 
+Source = tuple[str, str]  # (namespace, address): an item a derived row or decision was drawn from
+
+
+class Runs:
+    """One page's sources: which of them the request erases (a listed item of one of its
+    namespaces with a label it removes) and the keyed runs of the person's words in each
+    under the labels it removes, as the preview recorded them and as the item reads now:
+    what a derived row or a decision is judged on (`speaker_derived`, `speaker_outside`).
+    Dropped with the page."""
+
+    def __init__(self, run: SpeakerRun) -> None:
+        self.run = run
+        self.selected: dict[str, dict[str, tuple[str, ...]]] = {}  # ns -> address -> labels
+        self.runs: dict[Source, frozenset[str]] = {}
+
+    async def load(self, sources: Iterable[Source]) -> None:
+        """The selection and runs of those of `sources` in a scope namespace, one read of
+        each a namespace."""
+        by_ns: dict[str, set[str]] = defaultdict(set)
+        for ns, uri in sources:
+            if ns in self.run.scope.namespaces:
+                by_ns[ns].add(uri)
+        for ns, uris in sorted(by_ns.items()):
+            wanted = sorted(uris)
+            listed = await self.run.values(speaker_items.PREVIEW_DOC, ns, wanted)
+            sel = self.selected.setdefault(ns, {})
+            sel.update(_selected(self.run, ns, listed, wanted))
+            await self._read(ns, [u for u in wanted if sel.get(u)], sel, listed)
+
+    def erased(self, sources: Iterable[Source]) -> list[Source]:
+        """Those of the loaded `sources` the request erases."""
+        return sorted(s for s in sources if self.selected.get(s[0], {}).get(s[1]))
+
+    def of(self, sources: Iterable[Source]) -> frozenset[str]:
+        """The runs of the loaded `sources`."""
+        return frozenset().union(*(self.runs.get(s, frozenset()) for s in sources))
+
+    async def _read(
+        self,
+        ns: str,
+        uris: list[str],
+        sel: Mapping[str, tuple[str, ...]],
+        listed: Mapping[str, str],
+    ) -> None:
+        """The runs of each of `uris`: those the preview recorded under the labels the
+        request removes there (`listed`, the preview record's rows), so a passage the
+        source removed since still counts and a label the narrowing left adds none, and
+        those of the person's turns under those labels in the source as stored now."""
+        run = self.run
+        for page in pages(uris):
+            recorded = await run.values(speaker_items.PREVIEW_RUNS, ns, page)
+            loaded = await speaker_documents.load_current(run.org, ns, page)
+            loaded.update(
+                await speaker_documents.load_deleted(
+                    run.org, ns, [u for u in page if u not in loaded]
+                )
+            )
+            for uri in page:
+                hashes = set(
+                    sm.selected_runs(loads(listed.get(uri)), loads(recorded.get(uri)), sel[uri])
+                )
+                d = loaded.get(uri)
+                p = plan_document(run, ns, d, sel) if d is not None else None
+                if d is not None and p is not None and p.m.turn_ids:
+                    mine = set(p.m.turn_ids)
+                    bodies = [
+                        sm.turn_body(d.text, t) for t in d.turn_map.turns if t.turn_id in mine
+                    ]
+                    hashes |= sm.text_run_hashes(run.org, bodies)
+                self.runs[(ns, uri)] = frozenset(hashes)
+
+
+def _selected(
+    run: SpeakerRun, ns: str, listed: Mapping[str, str], uris: Sequence[str]
+) -> dict[str, tuple[str, ...]]:
+    """address -> the labels the erasure removes in each of `uris` the preview listed in
+    `ns` (`listed`, the preview record's rows) or the stored narrowing names, by the rule
+    `SpeakerRun.selection` reads the whole namespace by (`narrowed`), for these addresses
+    alone."""
+    shown = {u: tuple(loads(v).get("matched") or ()) for u, v in listed.items()}
+    narrowing = run.scope.selection.get(ns, {})
+    return narrowed(shown, {u: narrowing[u] for u in uris if u in narrowing})
+
+
 def _by_key(rows: Sequence[Item]) -> dict[str, dict[str, Any]]:
     """address -> value of a page of recorded items."""
     return {key: json.loads(value or "{}") for _kind, _ns, key, value in rows}
@@ -1157,20 +1267,11 @@ async def _unheld(run: SpeakerRun, ns: str, by_uri: Mapping[str, Any]) -> list[s
 # ============================================================
 
 
-def in_reach(scope: SpeakerScope, key: MemoryKey) -> bool:
-    """Whether the saga purges the decision `key`: any with an org-wide reach, else one of
-    the scope's namespaces or of a mirror the request includes."""
-    return (
-        scope.decisions_reach == "org"
-        or key[0] in scope.namespaces
-        or key[0] in scope.included_mirrors
-    )
-
-
-async def _drop_answer_caches(org: str, namespaces: Collection[str]) -> None:
-    """The cached answers that may quote the purged decisions, of every namespace named:
-    deleted inside the removal path `erasure.request`, as quorum writes, on every route
-    that calls it, with no record of its own. The write-mark bumps run outside it."""
+async def drop_answer_caches(org: str, namespaces: Collection[str]) -> None:
+    """The cached answers that may quote the rows an erasure purged or scrubbed, of every
+    namespace named: deleted inside the removal path `erasure.request`, as quorum writes,
+    on every route that calls it, with no record of its own. The write-mark bumps run
+    outside it."""
     names = sorted(set(namespaces))
     if not names:
         return
@@ -1329,20 +1430,25 @@ def _since(run: SpeakerRun) -> datetime:
     return _parse_iso(run.detail.get("decisions_started_at")) or run.requested_at
 
 
-async def _record_decisions(run: SpeakerRun, ns: str) -> set[MemoryKey]:
+async def _record_decisions(
+    run: SpeakerRun, ns: str
+) -> tuple[set[MemoryKey], list[speaker_decisions.FoundDecision]]:
     """Each in-reach decision of `ns`'s documents that quotes the person (names them too,
     when asked) recorded, a page at a time, then those mined late from a recorded document
-    and those read back from the changes the person authored; answers the keys of all
-    three outside the reach, which stay and the receipt counts. The pages are those
-    `speaker.rewrite` loads: in a scope namespace the listed documents, live heads then
-    deleted ones, and in either namespace every document past them any stored version of
-    which names the person by email, upstream id or Slack id (`version_pages`), so a
-    decision mined from a version below a head that no longer holds them is judged too."""
+    and those read back from the changes the person authored. Answers the keys of all
+    three outside the reach, which stay and the receipt counts, and the decisions the
+    pages found outside it, which `speaker_outside` records for a later confirmation. The
+    pages are those `speaker.rewrite` loads: in a scope namespace the listed documents,
+    live heads then deleted ones, and in either namespace every document past them any
+    stored version of which names the person by email, upstream id or Slack id
+    (`version_pages`), so a decision mined from a version below a head that no longer
+    holds them is judged too."""
     sel = await run.selection(ns)
     outside: set[MemoryKey] = set()
+    left: list[speaker_decisions.FoundDecision] = []
 
     async def record(keys: Collection[MemoryKey]) -> None:
-        mine = {k for k in keys if in_reach(run.scope, k)}
+        mine = {k for k in keys if in_reach(run.scope, k[0])}
         outside.update(set(keys) - mine)
         await run.record([decision_item(k) for k in sorted(mine)])
 
@@ -1351,7 +1457,9 @@ async def _record_decisions(run: SpeakerRun, ns: str) -> set[MemoryKey]:
         below: dict[str, int | None] = {u: d.row.revision for u, d in loaded.items()}
         below.update(dict.fromkeys(headless))
         found = await _saga_decisions(run, ns, sel, loaded, below)
-        await record({f.key for f in found if _wanted(f, run.scope.include_naming_decisions)})
+        wanted = [f for f in found if _wanted(f, run.scope.include_naming_decisions)]
+        left.extend(f for f in wanted if not in_reach(run.scope, f.key[0]))
+        await record({f.key for f in wanted})
 
     # The step records and purges what these reads answer.
     with decision_reads():
@@ -1376,7 +1484,7 @@ async def _record_decisions(run: SpeakerRun, ns: str) -> set[MemoryKey]:
             await record(await speaker_decisions.late_edges(run.org, ns, revisions, _since(run)))
         if not run.mirror(ns):
             await record(await _read_back(run, ns))
-    return outside
+    return outside, left
 
 
 async def _read_back(run: SpeakerRun, ns: str) -> list[MemoryKey]:
@@ -1403,8 +1511,13 @@ async def _read_back(run: SpeakerRun, ns: str) -> list[MemoryKey]:
 async def step_decisions(run: SpeakerRun) -> int:
     """Every in-reach decision that quotes the person (names them too, when asked),
     recorded, then purged with every version and copy, DECISION_BATCH recorded keys at a
-    time; the cached answers that may quote them dropped. Under replay only the recorded
-    keys go: a recompute cannot see purged rows."""
+    time; the cached answers that may quote them dropped. Those found through the
+    person's current words, those of the preview record that quote the recorded words of
+    their erased sources, and those earlier erasures left that this reach holds; the ones
+    outside the reach recorded for a later confirmation (`speaker_outside`), the judged
+    ones of earlier erasures marked once purged. Under replay only the recorded keys go:
+    a recompute cannot see purged rows; the decisions it left outside its reach are
+    written again from its items."""
     if "decisions_started_at" not in run.detail:
         # On the clock that stamps an edge's `changed_at`, to its millisecond: an edge
         # written before the step never reads as a late extraction, whose key goes.
@@ -1412,11 +1525,18 @@ async def step_decisions(run: SpeakerRun) -> int:
         run.detail["decisions_started_at"] = started.isoformat(timespec="milliseconds")
         await run.save()
     outside: set[MemoryKey] = set()
-    if not run.replay:
+    if run.replay:
+        await speaker_outside.restore(run, (speaker_outside.DECISION,))
+    else:
+        found: list[tuple[str, speaker_decisions.FoundDecision]] = []
         for ns in run.namespaces:
-            outside |= await _record_decisions(run, ns)
+            outside_keys, outside_found = await _record_decisions(run, ns)
+            outside |= outside_keys
+            found += [(ns, f) for f in outside_found]
+        outside |= await speaker_outside.judge_decisions(run, found, lambda: Runs(run))
         # Kept, so the purge step counts those it finds too once (`_purge_found`).
         await run.record([outside_item(k) for k in sorted(outside)])
+        await speaker_outside.note_recorded(run, "speaker.decisions", (speaker_outside.DECISION,))
     purged = left = 0
     namespaces = set(run.scope.namespaces)
     async for rows in run.recorded("decision", None, limit=DECISION_BATCH):
@@ -1424,17 +1544,35 @@ async def step_decisions(run: SpeakerRun) -> int:
         left += len(await speaker_decisions.purge(run.org, keys, erasure_id=run.erasure_id))
         purged += len(keys)
         namespaces.update(k[0] for k in keys)
-    await _drop_answer_caches(run.org, namespaces)
+    await drop_answer_caches(run.org, namespaces)
     if left:
         # Still unconfirmed after the purge's own wait (a busy fence, a content send in
         # flight, a mutation backlog): the step is not done while a recorded key holds
         # rows, and its next run purges the recorded keys again by key.
         raise SpeakerPurgeIncomplete(f"{left} decisions wait for a purge to finish")
+    await speaker_outside.mark(run, (speaker_outside.DECISION,))
     if not run.replay:
         await _decision_counts(run, purged)
+    speaker_outside.note_reached(run, namespaces)
     await run.save()
     await _mark_pg_step(run, "speaker.decisions")
     return purged
+
+
+# ============================================================
+# speaker.derived
+# ============================================================
+
+
+async def step_derived(run: SpeakerRun) -> int:
+    """The documents, memories and shadow rows built from the person's items, judged,
+    erased or scrubbed (`speaker_derived.step`); marked in the Postgres ledger once its
+    writes committed."""
+    from server.erasure.app import speaker_derived  # it imports this module
+
+    erased = await speaker_derived.step(run)
+    await _mark_pg_step(run, "speaker.derived")
+    return erased
 
 
 # ============================================================
@@ -1669,7 +1807,7 @@ async def _record_kept(run: SpeakerRun, ns: str, sel: Mapping[str, tuple[str, ..
         named = [u for u, v in docs.items() if v.get("removed")]
         heads = await speaker_documents.version_heads(run.org, ns, named)
         moved = [u for u in named if heads.get(u) == int(docs[u].get("rev") or 0) + 1]
-        for page in _pages(moved):
+        for page in pages(moved):
             kept: list[Item] = []
             for uri, d in (await speaker_documents.load_current(run.org, ns, page)).items():
                 item, rev = docs[uri], int(docs[uri].get("rev") or 0)
@@ -1789,7 +1927,7 @@ async def _purge_found(
     them too when asked) recorded, then purged, the cached answers that may quote them
     dropped. One outside the reach stays, recorded `decision_outside` for the receipt."""
     wanted = {f.key for f in found if _wanted(f, run.scope.include_naming_decisions)}
-    keys = sorted(k for k in wanted if in_reach(run.scope, k))
+    keys = sorted(k for k in wanted if in_reach(run.scope, k[0]))
     await run.record([outside_item(k) for k in sorted(wanted - set(keys))])
     if not keys:
         return
@@ -1797,7 +1935,7 @@ async def _purge_found(
     # A key left unconfirmed is recorded: the census counts its rows and reopens
     # `speaker.decisions`, which purges it again.
     await speaker_decisions.purge(run.org, keys, erasure_id=run.erasure_id)
-    await _drop_answer_caches(run.org, {ns, *(k[0] for k in keys)})
+    await drop_answer_caches(run.org, {ns, *(k[0] for k in keys)})
 
 
 async def _refuse_unpublished(run: SpeakerRun, ns: str, uris: Sequence[str]) -> None:
@@ -2086,7 +2224,7 @@ async def step_purge_versions(run: SpeakerRun) -> int:
     async for rows in run.recorded("decision", None):
         namespaces.update(ns for _kind, ns, _key, _value in rows)
         decisions += len(rows)
-    await _drop_answer_caches(run.org, namespaces)
+    await drop_answer_caches(run.org, namespaces)
     run.counts.update(_at_least(run.counts, totals))
     if not run.replay:
         await _decision_counts(run, decisions)
@@ -2492,14 +2630,14 @@ async def _speaker_residue(run: SpeakerRun) -> dict[str, int]:
         async for rows in run.recorded("document", ns):
             docs = _by_key(rows)
             unheld = await _unheld(run, ns, docs)
-            for page in _pages(unheld):
+            for page in pages(unheld):
                 for uri, d in (await speaker_documents.load_current(run.org, ns, page)).items():
                     _live_residue(out, run, ns, sel, d, docs[uri])
             below = await speaker_documents.version_heads(run.org, ns, unheld)
             for table, n in (await speaker_documents.version_residue(run.org, ns, below)).items():
                 _bump(out, f"versions:{table}", n)
             found = await speaker_decisions.late_edges(run.org, ns, _revisions(docs), _since(run))
-            late.update(k for k in found if in_reach(run.scope, k))
+            late.update(k for k in found if in_reach(run.scope, k[0]))
         _bump(out, "loom.decision_sources", len(late))
         if not run.mirror(ns):
             async for page in listed_pages(run, ns):
@@ -2542,6 +2680,10 @@ async def _speaker_residue(run: SpeakerRun) -> dict[str, int]:
         keys = [key_of(key) for _kind, _ns, key, _value in rows]
         for key, n in (await speaker_decisions.residue(run.org, keys)).items():
             _bump(out, key, n)
+    from server.erasure.app import speaker_derived  # it imports this module
+
+    for key, n in (await speaker_derived.residue(run)).items():
+        _bump(out, key, n)
     namespaces, spellings = await receipt_scope(run)
     counted = await steps_ledgers.count_speaker_rows(run.org, namespaces, spellings)
     for table, n in counted.items():
@@ -2593,6 +2735,7 @@ SpeakerStep = tuple[str, Callable[[SpeakerRun], Awaitable[int]]]
 SPEAKER_STEPS: tuple[SpeakerStep, ...] = (
     ("speaker.suppress", step_suppress),
     ("speaker.decisions", step_decisions),
+    ("speaker.derived", step_derived),
     ("speaker.entities", step_entities),
     ("speaker.rewrite", step_rewrite),
     ("speaker.code_rows", step_code_rows),
@@ -2730,7 +2873,7 @@ async def after_mined(org: str, namespace: str, source_uri: str) -> int:
             )
             keys |= wanted
     if keys:
-        await _drop_answer_caches(org, {namespace, *(k[0] for k in keys)})
+        await drop_answer_caches(org, {namespace, *(k[0] for k in keys)})
     if left:
         raise SpeakerPurgeIncomplete(f"{len(left)} decisions wait for a purge to finish")
     return len(keys)
@@ -2889,7 +3032,7 @@ async def _erase_released(
     clean: list[str] = []
     headless: list[str] = []
     recorded_erased: set[str] = set()
-    for page in _pages(list(docs)):
+    for page in pages(list(docs)):
         loaded = await speaker_documents.load_current(org, namespace, page)
         tomb = await speaker_documents.load_deleted(
             org, namespace, [u for u in page if u not in loaded]
@@ -3178,7 +3321,7 @@ async def _purge_keys(
     if not keys:
         return set()
     left = await speaker_decisions.purge(org, sorted(keys), erasure_id=erasure_id)
-    await _drop_answer_caches(org, {namespace, *(k[0] for k in keys)})
+    await drop_answer_caches(org, {namespace, *(k[0] for k in keys)})
     return set(left)
 
 
@@ -3207,7 +3350,7 @@ async def document_residue(
     (`_release_plan`: a turn, a participant, a title; `erased` the addresses the saga
     recorded `erased`), or a removed turn's hash, or a row below its head."""
     out: set[str] = set()
-    for page in _pages(list(uris)):
+    for page in pages(list(uris)):
         loaded = await speaker_documents.load_current(org, namespace, page)
         for uri, d in loaded.items():
             m, retitle_at = _release_plan(se, d, mirror=mirror, erased=uri in erased)

@@ -783,10 +783,12 @@ flowchart TD
   erasure included.
 - **Uploaded originals** of knowledge documents: the namespace's rows of
   `loom.document_blobs` are deleted first, and `blob_erased_at` is stamped. A user erasure
-  deletes the originals that user uploaded and no other writer's live document shares,
-  found through `loom.blob_uploads` (one row per end user's upload, since the document
-  version that named an original may have been replaced and merged away) and through their
-  documents; then their rows of `loom.blob_uploads` go. The census counts both tables.
+  deletes the originals that user uploaded and that no other writer's live document,
+  unexpired upload or open ingestion job names, found through `loom.blob_uploads` (one row
+  per end user's upload, since the document version that named an original may have been
+  replaced and merged away) and through their documents; then their rows of
+  `loom.blob_uploads` go. An open ingestion job names the file it was uploaded with, the
+  transcript it reads and the artifact it stored. The census counts both tables.
   Beside a legal hold a user erasure keeps only the originals a stored version of a held
   document names, with the user's upload records of them, and waits at each held
   document that names an original the user has an upload record of, whoever wrote it.
@@ -1581,6 +1583,12 @@ answers, per namespace:
 - names the person may appear under, with a count and a sample turn, never a bot's;
 - titles that name the person, and the decisions that quote them, or name them without
   quoting them, and how many mentions by other speakers there are;
+- the documents, memories and shadow rows built from the listed items (their recorded
+  `derived_from` link or edge) that quote the person's words from those items, or only
+  name them, each with its basis and path, 500 of each kind listed. Those the erasure
+  reaches that are past the list, in namespaces the caller does not administer or
+  behind a label the caller cannot read are counted in `derived_more`, and those outside
+  its reach in `derived_outside_scope`;
 - the forms a text may name the person by: emails, ids, `@` handles and names.
 
 The preview changes nothing in the sources. It writes its record, which the erasure reads
@@ -1639,7 +1647,15 @@ once.
 turns and participant entries in each selected document, the titles that name them
 (`Meeting · <start> UTC`; Slack keeps its channel names), every older version of those
 documents, deleted ones for good (they can no longer be restored), and the decisions that
-quote them, in the current text or in an older version. It also purges the older versions
+quote them, in the current text or in an older version. It also erases, with every
+version, the documents, memories and shadow rows built from the person's items whose
+current text quotes the person's words from those items, or, for one its writer deleted,
+any version it still stores, and removes from the ones it keeps the earlier versions that
+quote them; `include_naming_decisions` extends both to
+the rows that only name the person. A derived row is judged against the person's words in
+the items it records as its sources only, so a row built from other items, or from an
+item the request leaves out, is kept, and a row written again after its judgement is
+judged again on its new text. It also purges the older versions
 of each other document in those namespaces that names the person by email, Slack member
 id or account in an older version though its current text no longer does, such as one
 edited at its source before the preview, which the preview does not list. Such a
@@ -1651,8 +1667,8 @@ change-history rows the person's code-host logins wrote (each keeps its number, 
 merge commit), with the decisions read back from those changes, and erases the person's
 words in the copies of each mirror line it includes. It keeps the person's turns out of
 every later sync, upload, turn backfill and move into those namespaces, and the person's
-change-history comments out of every later change-history pass. It does not remove their
-memories, documents or agent conversations: a user erasure does. Mentions of the person by
+change-history comments out of every later change-history pass. It does not remove the
+memories, documents or agent conversations the person wrote: a user erasure does. Mentions of the person by
 other speakers stay.
 
 Build the request from the preview, never by hand: the SDK's
@@ -1685,7 +1701,13 @@ answers `preview_stale` too: reload the dashboard, or upgrade the CLI or SDK, th
 again. A `preview_turns` key is ignored and named in `ignored_args`. The request answers
 `in_progress`; follow it with `erasure.status`, which counts the documents rewritten,
 turns removed, titles rewritten and kept, decisions deleted, documents found after the
-preview, name-only documents not erased and deleted documents purged. Its receipt adds the
+preview, name-only documents not erased and deleted documents purged, and, once the
+erasure has judged its derived rows, those erased and scrubbed by kind (`derived_erased`,
+`derived_scrubbed`) and those left outside its reach (`derived_outside_scope`);
+`erasure.list` answers the same three counts. A held derived document is erased at its
+hold's release and counted then, in namespaces you administer, where `held_derived` lists
+those still waiting; one its writer revised during the hold loses only the revisions up
+to the one judged, and is not counted. Its receipt adds the
 documents whose current text no longer held the person while an older version did
 (`copies_purged`, every version purged), listed or found by an older version, the listed
 ones no stored version held any more (`already_removed`) and those the
@@ -1702,7 +1724,9 @@ or block the source credits to another author, the code-host and tracker kinds n
 "edits by others not checked" (`unattributed`), the same on every receipt, and what it
 covered, worded for the kind of view its requester confirmed it from, a namespace admin's,
 an org admin's or a platform admin's, the same on every receipt of that kind whoever reads
-it (`scope_sentence`).
+it (`scope_sentence`). Every preview carries `derived_line`, and so does every receipt
+with the derived counts, with `held_sentence`: the same words for every person
+([derived rows](../../architecture/speaker-erasure.md#derived-rows)).
 
 A legal hold wins: a held document keeps the person's turns, searchable, until the hold
 is released, and the release erases them, a copy in an included mirror too;
@@ -1725,8 +1749,10 @@ are not held: those that quote the person go at once, even from a held document.
 --confirm erase`. The file, which holds the identifiers in clear, is deleted once the
    erasure started.
 5. Follow it with `loom erasure status ID`. Its record is the receipt: the counts, the
-   documents a hold keeps and the decisions outside the namespaces this erasure could
-   reach, which an org admin's erasure deletes. Find it later by email: `loom erasure list
+   documents a hold keeps, the namespaces it reached and the decisions and derived
+   records outside the namespaces this erasure could reach, which it records: an org-wide
+   admin's confirmation erases them, or a later preview of the person by an admin of their
+   namespace, which lists them. Find it later by email: `loom erasure list
 --email ana@acme.com`.
 6. To also remove the memories, documents and agent conversations filed under the
    person's user id, an org admin erases the user id (`scope_type` `user_id`); what the

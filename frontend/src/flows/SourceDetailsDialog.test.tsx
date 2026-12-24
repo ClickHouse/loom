@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { cleanup, render, screen, waitFor, within } from "../test/rtl";
+import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -25,6 +25,10 @@ import { ToastViewport } from "../components/Toast";
 import { SourceDetailsDialog } from "./SourceDetailsDialog";
 import { ADVICE_UNREAD } from "./sourceDetail/Contract";
 import { PRIVATE_TEAM_LABEL } from "./sourceDetail/Coverage";
+import ARCHIVE_FIXTURE from "./archiveImport.fixture.json";
+import { POLL_MS } from "./sourceDetail/ArchiveImportJob";
+import type { KnowledgeSourceArchiveImport } from "../lib/archiveImport";
+import { renderAsRoles, ROLE_NAMESPACE, type TestRole } from "../test/renderAsRoles";
 
 /** A reader of the place: no standing on any source. */
 const READER: SourceCaller = { subject: "rae", admin: false, writer: false, platformAdmin: false, closed: false };
@@ -761,11 +765,11 @@ describe("SourceDetailsDialog", () => {
     ).toBeInTheDocument();
   });
 
-  it("shows a recording source's config, which answers no items", async () => {
+  it("shows a recording source's config, which answers no items, and who reads its copies", async () => {
     vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
       ...DETAIL,
       kind: "recording",
-      config: { provider: "zoom", ids: ["123456789"] },
+      config: { provider: "zoom", ids: ["123456789"], audience: "participants" },
       items: [],
       include: [],
     });
@@ -780,8 +784,10 @@ describe("SourceDetailsDialog", () => {
         onClose={() => {}}
       />,
     );
-    expect(await screen.findByText("123456789")).toBeInTheDocument();
-    expect(screen.getByText("zoom")).toBeInTheDocument();
+    expect(await screen.findByText("Listed meetings: 123456789")).toBeInTheDocument();
+    expect(screen.getByText("Who reads the copies", { selector: "dt" }).nextElementSibling).toHaveTextContent(
+      "Only attendees",
+    );
   });
 
   const TOKEN =
@@ -2537,5 +2543,83 @@ describe("the details' sections by role", () => {
     const coverage = await screen.findByRole("region", { name: "Coverage" });
     expect(coverage).toHaveTextContent("Backfill to profile version 3 under way");
     expect(screen.queryByRole("region", { name: "Jobs" })).toBeNull();
+  });
+});
+
+describe("the Jobs section's history import", () => {
+  afterEach(() => vi.useRealTimers());
+  const RUNNING = ARCHIVE_FIXTURE.jobs.running.inspect as KnowledgeSourceArchiveImport;
+  const SLACK: KnowledgeSourceDetail = { ...DETAIL, name: ARCHIVE_FIXTURE.source, kind: "slack", channels: [] };
+  const callerOf = (role: TestRole): SourceCaller => ({
+    subject: `${role}@example.com`,
+    admin: role === "admin",
+    writer: role !== "viewer",
+    platformAdmin: false,
+    closed: false,
+  });
+
+  // Fails when a viewer or a writer sees the Jobs section, a job or a control that stops or
+  // undoes one, or an admin does not see the source's job.
+  it("shows the job and its controls to a namespace admin alone", async () => {
+    for (const role of ["viewer", "writer", "admin"] as const) {
+      // Inspect answers a source's jobs to its namespace's admins, and [] to anyone else.
+      vi.mocked(api.inspectKnowledgeSource).mockResolvedValue({
+        ...SLACK,
+        archive_imports: role === "admin" ? [RUNNING] : [],
+      });
+      await renderAsRoles(
+        () => (
+          <SourceDetailsDialog
+            org="dev"
+            namespace={ROLE_NAMESPACE}
+            name={SLACK.name}
+            noun="namespace"
+            caller={callerOf(role)}
+            onChanged={() => {}}
+            onClose={() => {}}
+          />
+        ),
+        [role],
+        async (_role, view) => {
+          await view.findByRole("heading", { name: "Overview" });
+          const job = view.queryByRole("group", { name: `History import of ${SLACK.name}` });
+          if (role === "admin") {
+            expect(view.getByRole("region", { name: "Jobs" })).toContainElement(job);
+            expect(view.getByRole("button", { name: "Stop import" })).toBeInTheDocument();
+            return;
+          }
+          expect(view.queryByRole("region", { name: "Jobs" }), role).toBeNull();
+          expect(job, role).toBeNull();
+          expect(view.queryByRole("button", { name: /^(Stop import|Undo import)$/ }), role).toBeNull();
+        },
+      );
+    }
+  });
+
+  // Fails when a read of the details that failed once, such as a poll during a deploy,
+  // leaves its alert after a later read succeeds.
+  it("clears a failed read's alert once a later read of the details succeeds", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.mocked(api.inspectKnowledgeSource)
+      .mockClear()
+      .mockResolvedValue({ ...SLACK, archive_imports: [RUNNING] });
+    render(
+      <SourceDetailsDialog
+        org="dev"
+        namespace={ROLE_NAMESPACE}
+        name={SLACK.name}
+        noun="namespace"
+        caller={callerOf("admin")}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    await screen.findByRole("group", { name: `History import of ${SLACK.name}` });
+    vi.mocked(api.inspectKnowledgeSource).mockRejectedValueOnce(new ApiError({ status: 503, code: "OVERLOADED" }));
+    await act(async () => void vi.advanceTimersByTime(POLL_MS));
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    await act(async () => void vi.advanceTimersByTime(POLL_MS));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(api.inspectKnowledgeSource).toHaveBeenCalledTimes(3);
   });
 });

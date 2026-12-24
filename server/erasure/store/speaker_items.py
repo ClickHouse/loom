@@ -101,6 +101,16 @@ def dumps(value: Mapping[str, Any]) -> str:
     return json.dumps(dict(value), sort_keys=True, separators=(",", ":"))
 
 
+def loads(value: str | None) -> dict[str, Any]:
+    """An item's value as `dumps` stored it; {} for none, one unreadable, or one that is
+    no object."""
+    try:
+        v = json.loads(value or "{}")
+    except ValueError:
+        return {}
+    return v if isinstance(v, dict) else {}
+
+
 def _rev(value: str) -> int:
     try:
         return int(json.loads(value or "{}").get("rev") or 0)
@@ -415,6 +425,36 @@ async def preview_values(
     return {str(r["key"]): str(r["value"]) for r in found}
 
 
+async def preview_holds(
+    org: str,
+    preview_id: str,
+    kind: str,
+    namespaces: Sequence[str],
+    values_of: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> bool:
+    """Whether a preview record holds a row of `kind` in one of `namespaces` whose
+    value's own `kind` is one of `values_of`: one statement for every namespace."""
+    if not namespaces or not values_of:
+        return False
+    with sequential_reads():
+        found = await (ch or _default_client()).query_all(
+            f"SELECT 1 AS found FROM {TABLE} FINAL WHERE org = {{org:String}}"
+            " AND erasure_id = {id:UUID} AND kind = {kind:String}"
+            " AND namespace IN {nss:Array(String)}"
+            " AND JSONExtractString(value, 'kind') IN {kinds:Array(String)} LIMIT 1",
+            {
+                "org": org,
+                "id": preview_id,
+                "kind": kind,
+                "nss": sorted(set(namespaces)),
+                "kinds": list(values_of),
+            },
+        )
+    return bool(found)
+
+
 def _younger(marker: str, age: timedelta) -> bool:
     """Whether a marker's record was written less than `age` ago; a marker with no
     readable stamp was not."""
@@ -538,8 +578,10 @@ __all__ = [
     "insert_items",
     "key_of",
     "key_text",
+    "loads",
     "outside_item",
     "page",
+    "preview_holds",
     "preview_marker",
     "preview_page",
     "preview_values",

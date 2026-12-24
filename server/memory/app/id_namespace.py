@@ -6,6 +6,7 @@ import logging
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
+from server.core import naming
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.logging_config import log_value
@@ -19,14 +20,19 @@ log = logging.getLogger(__name__)
 
 
 async def namespace_for_id(
-    org: str, memory_id: str, role: Role = Role.VIEWER, *, strong: bool
+    org: str, memory_id: str, role: Role = Role.VIEWER, *, strong: bool, own_actor: str = ""
 ) -> str | None:
     """The one namespace holding a live head of `memory_id` (restored namespaces keep the
-    ids) that the caller reaches with `role`, as `one_reached_holder` answers it.
-    `strong`: the holders are read current."""
+    ids) that the caller reaches with `role`, as `one_reached_holder` answers it. A head in
+    a derived shadow is its target's: the caller is authorized on the target, never on the
+    reserved shadow name, and the target is answered, so the caller fetches the row through
+    its label scope (a revision that moved the id leaves it under both names, which count
+    once). `strong`: the holders are read current. `own_actor`: a write's writer, whose own
+    shadow rows count as held (`label_scope.OWN_ACTOR_COLUMNS`)."""
     import server.memory.store as memory_repo
 
-    holders = await memory_repo.namespaces_of_id(org, memory_id, strong=strong)
+    stored = await memory_repo.namespaces_of_id(org, memory_id, strong=strong, own_actor=own_actor)
+    holders = sorted({naming.target_of(n) for n in stored})
     return await one_reached_holder(org, holders, role)
 
 

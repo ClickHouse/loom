@@ -45,7 +45,7 @@ async def _ch_connected():
 async def _flagged_pair(agent: Any) -> None:
     """`style` and `style_v2`, each marked as conflicting with the other."""
     # The threshold is loosened so the two texts conflict under any embedder.
-    await agent.namespaces.register(owner_email="itest@loom", conflict_threshold=0.60)
+    await agent.namespaces.register(owner_email="", conflict_threshold=0.60)
     await agent.memory.set("style", FIRST, memory_type="semantic")
 
     async def indexed() -> Any:

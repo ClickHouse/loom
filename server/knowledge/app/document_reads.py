@@ -126,7 +126,7 @@ from server.memory.app.read_receipts import note_document, row_label
 from server.memory.domain import prompt_fence
 from server.memory.domain.read_receipts import ReceiptedDocument
 from server.observability import degradations
-from server.observability.budget_shape import note_budget_shape
+from server.observability.budget_shape import note_budget_shape, note_costlier_budget_shape
 from server.operations.read_projection import FETCH_ALWAYS
 from server.operations.read_projection import resolve as _resolve_projection
 from server.settings import settings
@@ -144,7 +144,9 @@ _LIST_ALWAYS = frozenset({"namespace", "source_uri"})
 # would get a 422 from a replica still on a build without it. A projected row carries no
 # key for one that holds null or the value of a document without it, given here (`[]`
 # for `open_drafts`: no draft waits); `properties` is `{}`, not None, for a document
-# parsed with no property.
+# parsed with no property. A held document's `on_hold` and `hold_ids` come with its row
+# the same way, from the row's serializer (`_KnowledgeListEntry._project`): they are set
+# once the projection is fixed.
 _LIST_WHEN_SET: Mapping[str, object] = {
     "source_class": "",
     "topic": "",
@@ -1136,7 +1138,7 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     (`catalog_fetch`); any other is a document's. A call that names `items` answers each
     as such a read (`fetch_items`). With `fresh`, each document served is read from its
     source too (`fresh_reads`)."""
-    from server.knowledge.app import catalog_fetch, source_access
+    from server.knowledge.app import catalog_fetch
 
     _check_call(input)
     keep = fetch_projection(input)
@@ -1157,7 +1159,17 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
         return await _past_answer(input, keep)
     if (alone := await _graph_alone(input, keep)) is not None:
         return alone
+    return await _current_answer(input, keep)
+
+
+async def _current_answer(
+    input: KnowledgeGetInput, keep: frozenset[str] | None
+) -> KnowledgeGetOutput:
+    """Read the current document and the marks, rules and drafts that apply to it."""
+    from server.knowledge.app import source_access
+
     key = (input.namespace, input.source_uri)
+    persons = keep is None or "discussion" in keep  # a discussion left out looks up no person
     # Beside the row's read: the namespace's own document is the usual answer.
     marks_task = asyncio.create_task(_marks(input.org, key))
     rules_task = asyncio.create_task(
@@ -1187,7 +1199,7 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
             page, rules, (output.discussion, turn_map), evidence, _, facets = await asyncio.gather(
                 _page_marks(input.org, stored, marks_task if stored == key else None),
                 _review_rules(input.org, row.namespace, rules_task if here else None),
-                _discussion(input, row, start),
+                _discussion(input, row, start, persons=persons),
                 _source_evidence(input, row, output.metadata or {}, mirrored=mirrored),
                 _verify_own(input, row, output, mirrored),
                 _facets(input, row, output),
@@ -1204,11 +1216,12 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
             _drop(rules_task)
             replacers, (output.discussion, turn_map), _ = await asyncio.gather(
                 links_read.replacers(input.org, [key]),
-                _discussion(input, row, start),
+                _discussion(input, row, start, persons=persons),
                 _verify_own(input, row, output, mirrored),
             )
             _without_machine_text(input, output, row, turn_map)
             output.replaced_by = links_read.replaced_by_out(replacers.get(key))
+        _price_person_read(input, output.discussion)
         if not mirrored:  # a mirrored copy holds no drafts
             await _drafts(input.org, output, row, reads)
         if row is not None and row.namespace == input.namespace:  # a mirrored copy is held by none
@@ -1279,9 +1292,10 @@ async def _links(input: KnowledgeGetInput, row: DocumentRow, output: KnowledgeGe
     `links.derived`, the links the namespace's derived rules compute from the item join
     the graph (`links_derived.add`). The request is priced as the budget shape of the
     depth it walked (`item_links_read.budget_shape`), or as that of the derived rules'
-    walk when they walk."""
+    walk when they walk, unless the read noted a shape priced higher before it (`fresh`,
+    or `persons` for a discussion whose participants it looked up), which it keeps."""
     walk = await item_links_read.read_links(input, row, call=_repeated(input))
-    note_budget_shape(item_links_read.budget_shape(walk))
+    note_costlier_budget_shape("knowledge.get", item_links_read.budget_shape(walk))
     walk = await links_derived.add(input, walk)
     item_links_read.note_walk(output, walk, input)
     output.graph = item_links_read.answer_graph(walk, _graph_room(output, input))
@@ -1306,7 +1320,7 @@ async def _graph_alone(
     if input.draft is not None or input.draft_id is not None or input.fresh:
         return None
     walk = await item_links_read.read_links(input, call=_repeated(input))
-    note_budget_shape(item_links_read.budget_shape(walk))
+    note_costlier_budget_shape("knowledge.get", item_links_read.budget_shape(walk))
     if not walk.seeds:
         return None
     walk = await links_derived.add(input, walk)
@@ -1516,21 +1530,29 @@ async def _drafts(
 
 
 async def _discussion(
-    input: KnowledgeGetInput, row: DocumentRow | None, start: int
+    input: KnowledgeGetInput, row: DocumentRow | None, start: int, *, persons: bool
 ) -> tuple[DiscussionDocument | None, TurnMap | None]:
     """The meeting or chat fields of the row the read answers, its turns from `start`
     with `include_turns`, and the turn map they come from, read with its turns for
     `machine_authored: exclude` too (`_without_machine_text` cuts by them); (None, None)
-    without a row or for a document that is no meeting or chat. A failed map read fails a
-    read that asked for turns, which an answer without them would misstate; any other
-    read answers with neither, and `degraded` names `discussion_unread`."""
+    without a row or for a document that is no meeting or chat. Its participants' person
+    addresses are looked up only with `persons`, when `fields` keep the discussion, through
+    the holders memo of the call of several documents the read is an item of. A failed map
+    read fails a read that asked for turns, which an answer without them would misstate;
+    any other read answers with neither, and `degraded` names `discussion_unread`."""
     if row is None or not discussion_hits.kind_of(row):
         return None, None
     with_turns = input.include_turns or input.machine_authored == "exclude"
     try:
         turn_map = await discussion_hits.turn_map_of(input.org, row, with_turns=with_turns)
         found = await discussion_hits.document_discussion(
-            input.org, row, turn_map, include_turns=input.include_turns, start=start
+            input.org,
+            row,
+            turn_map,
+            include_turns=input.include_turns,
+            start=start,
+            persons=persons,
+            holders=input._person_holders,
         )
     except Exception as e:  # a failed map read must not fail a get that asked for no turns
         if input.include_turns:
@@ -1570,6 +1592,16 @@ def _price_turn_read(input: KnowledgeGetInput, row: DocumentRow | None) -> None:
         note_budget_shape(
             discussion_hits.TURNS_SHAPE if input.include_turns else discussion_hits.DISCUSSION_SHAPE
         )
+
+
+def _price_person_read(input: KnowledgeGetInput, found: DiscussionDocument | None) -> None:
+    """Note `persons` for a discussion read that looked up its participants' person
+    addresses, with or without turns: the lookup's statements outweigh a page of turns.
+    A read with `fresh` keeps its shape, as `_price_turn_read` leaves it. Noted here, after
+    the gathered read, for `_price_turn_read`'s reason; a call of several documents lifts
+    it from each item's read (`fetch_items`)."""
+    if found is not None and found._persons_read and not input.fresh:
+        note_budget_shape(discussion_hits.PERSONS_SHAPE)
 
 
 async def _items_answer(
@@ -1939,22 +1971,19 @@ async def _ordinary_get_row(input: KnowledgeGetInput) -> DocumentRow | None:
     nothing, and for a copy of an assigned source nobody verified within the bound or a
     document of a native source withheld past its deletion bound, which is not read."""
     # served: hidden_text.served
-    from server.knowledge.store import documents as documents_repo
+    from server.knowledge.app import source_claims
 
     if await copy_freshness.hidden(input.org, input.namespace, input.source_uri):
         return None
-    # A get right after an add must see it. The keyed read is the one writes share, so
-    # the label condition is applied to the row it returns.
-    row = await documents_repo.get_one(
+    # A get right after an add must see it. The keyed reads are the ones writes share, so
+    # the label condition is applied to the rows they return: the newest the request
+    # admits, under the namespace or its derived shadow.
+    return await source_claims.served_document(
         input.org,
         input.namespace,
         input.source_uri,
         include_superseded=input.include_superseded,
-        own_write=True,
     )
-    if row is None or not await label_scope.admits_row(input.org, input.namespace, row):
-        return None
-    return row
 
 
 # What `readable_heads` answers of a mirrored copy, as of a namespace's own document.

@@ -44,6 +44,8 @@ TRANSPORT_KEYS: frozenset[str] = frozenset(
 IDENTITY_KEYS: frozenset[str] = frozenset(
     {"org", "namespace", "agent", "user_id", "session_id", "run_id"}
 )
+# The keys every call may carry, which `unread_keys` never names.
+CARRIED_KEYS: Final = TRANSPORT_KEYS | IDENTITY_KEYS
 
 
 @lru_cache(maxsize=2048)
@@ -65,19 +67,16 @@ def known_fields(
     return frozenset(names)
 
 
-def unread_keys(
-    model: type[BaseModel], args: Any, *, skip: frozenset[str] = TRANSPORT_KEYS | IDENTITY_KEYS
-) -> Iterator[str]:
+def unread_keys(model: type[BaseModel], args: Any) -> Iterator[str]:
     """The top-level keys of `args` that `model` would silently drop, in the call's order:
-    those it has no field or alias for, less `skip`, by default the keys every call may
-    carry (`TRANSPORT_KEYS`, `IDENTITY_KEYS`). No keys when the model keeps or refuses
-    extras itself (`known_fields`)."""
+    those it has no field or alias for, less the keys every call may carry (`CARRIED_KEYS`).
+    No keys when the model keeps or refuses extras itself (`known_fields`)."""
     if not isinstance(args, dict) or not args:
         return
     known = known_fields(model)
     if known is None:
         return
-    yield from (k for k in args if isinstance(k, str) and k not in known and k not in skip)
+    yield from (k for k in args if isinstance(k, str) and k not in known and k not in CARRIED_KEYS)
 
 
 # Types whose value never validates from a mapping: beside a model in a union, a mapping
@@ -142,11 +141,11 @@ def _nested_fields(model: type[BaseModel]) -> Mapping[str, tuple[type[BaseModel]
 
 def unread_paths(model: type[BaseModel], args: Any) -> Iterator[tuple[str | int, ...]]:
     """The place of each key of `args`, at any depth, that `model` would silently drop, in
-    the call's order: a top-level key as `unread_keys` finds it with nothing skipped, and
-    under each key whose field holds a model or a list of them (`_nested_fields`), that
-    model's own, after the key and the item's index: `("where", 0, "opp")`. A model that
-    keeps or refuses extras drops none of its own keys (`known_fields`), and the fields it
-    reads are walked all the same."""
+    the call's order: a top-level key it has no field or alias for, a key every call may
+    carry included (`unread_keys` leaves those out), and under each key whose field holds a
+    model or a list of them (`_nested_fields`), that model's own, after the key and the
+    item's index: `("where", 0, "opp")`. A model that keeps or refuses extras drops none of
+    its own keys (`known_fields`), and the fields it reads are walked all the same."""
     if not isinstance(args, dict):
         return
     known = known_fields(model)

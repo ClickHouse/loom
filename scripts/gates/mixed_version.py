@@ -53,7 +53,10 @@ Then it writes from each build and reads from the other, and checks:
   `knowledge.source.import_archive`, an empty dry run included, with a 503 `OVERLOADED`
   `rollout_incomplete` and a 30-second retry, and N-1 answers it as 404; once N-1 has
   stopped, N answers the empty dry run 422 `MODE_REQUIRED` with a positive `max_bytes`
-  and `max_parts` (beside an N-1 with the table, at once);
+  and `max_parts` (beside an N-1 with the table, at once); an N-1 with the op but no
+  confirm refuses a confirm 422 `UNKNOWN_ARGUMENT` with `preview_sha256` in
+  `ignored_args`, so it writes nothing (skipped where N-1 has no such op or knows the
+  confirm);
 - while N-1 serves without the recording scope's marker migration, N answers a
   `knowledge.source.add` of a recording source that reads people (`config.scope:
   "users"`) with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second retry; once N-1
@@ -164,6 +167,10 @@ Then it writes from each build and reads from the other, and checks:
   again, refuses another audience on that token 403 `audience_bound` (rule 683; skipped
   where N-1 carries the consent audience migration or serves no delegation, and the
   refusal where N-1 reads no audience);
+- a row a labelled write stored in the namespace's derived shadow is served by neither
+  build to a reader that holds no label set: N-1, the build a rollback boots, reads
+  the namespace's own rows alone or, as N does, the shadow under the caller's label
+  condition;
 - a workstream brief each build saves from its own branch reads on N with both
   branches, which the revisions view fills from the head row any build writes, and on
   N-1 with both revisions; while N-1 serves, N refuses `session.brief_close` with a 503
@@ -266,8 +273,9 @@ Then it writes from each build and reads from the other, and checks:
   build that knows the field, and is named in `ignored_args` by one that does
   not;
 - a `knowledge.search` and a `search.query` reply N cuts to its reply budget name a page
-  of the hits they left out, which N serves; a base build answers that page with
-  `page_expired` and no hits on both ops; and N's `search.query` serves the memory page a
+  of the hits they left out. A base build that reads version 3 reference lists serves
+  the same chunks in the same order as N. A version 2 reader answers both ops with
+  `page_expired` and no hits. N's `search.query` serves the memory page a
   base build's `search.query` names (all but N's own checks skipped where N-1 has no
   reply budget, so names `page` on `knowledge.search` in `ignored_args`: a rolling
   upgrade to N starts from a build that has it);
@@ -432,6 +440,10 @@ Then it writes from each build and reads from the other, and checks:
   WARNING naming them;
 - every asset a build's dashboard page names loads from a replica of the other
   build (needs npm);
+- a `memory.record.write` sent with `if_record_version` to a base build that does not
+  know the field is written there, which names it in `ignored_args`; N refuses the same
+  stale version with a 409 naming the record's version (skipped where N-1 knows the
+  field);
 - after the cross-boot each build answers ready;
 - each build answers `insights.query` on the analyst entities at N's version,
   and no logged statement text or error holds the scope key or its pads
@@ -1081,6 +1093,12 @@ def _hits_at(answer: dict[str, Any], path: str) -> list[Any]:
     return value if isinstance(value, list) else []
 
 
+def _page_chunks(answer: dict[str, Any], path: str) -> list[tuple[str, int]]:
+    """Each hit's `(source_uri, chunk_idx)` in order: the check's documents share a
+    namespace, and scores can differ by build."""
+    return [(hit["source_uri"], hit["chunk_idx"]) for hit in _hits_at(answer, path)]
+
+
 def _on_query(detail: dict[str, Any] | None) -> bool:
     """Whether the 422 `detail` lists an error of the field `query`."""
     return detail is not None and any(
@@ -1148,8 +1166,10 @@ class Scenario:
         self.keyed_update_across()
         self.held_capture_across()
         self.capture_offer_across()
+        self.record_version_across()
         self.schema_checks_wait_for_the_fleet()
         self.archive_import_waits_for_the_fleet()
+        self.archive_confirm_waits_for_its_fields()
         self.recording_scope_waits_for_the_fleet()
         self.egress_enforce_waits_for_the_fleet()
         self.egress_implicit_off_waits_for_the_fleet()
@@ -1178,6 +1198,7 @@ class Scenario:
         self.group_consent_across()
         self.consent_audiences_wait_for_the_fleet()
         self.labelled_rows_across()
+        self.labelled_row_stays_hidden()
         self.workstream_briefs_across()
         self.relation_fields_across()
         self.vocabulary_fields_across()
@@ -1960,6 +1981,56 @@ class Scenario:
             "N serves the facts of a capture N-1 was sent an offer time with",
         )
 
+    def record_version_across(self) -> None:
+        """A `memory.record.write` sent with `if_record_version` to a base build that does
+        not know the field: N-1 writes the record and names the field in `ignored_args`,
+        and N refuses the version the key moved past with a 409 naming the current one.
+        Skipped where N-1 knows the field."""
+        models = self.builds["N-1"].tree / "server" / "memory" / "api" / "models_records.py"
+        if models.is_file() and "if_record_version" in models.read_text():
+            print("  skip  a record version on N-1: N-1 knows if_record_version")
+            return
+        schema = f"owner_{uuid.uuid4().hex[:8]}"
+        self.call(
+            "N",
+            "memory_schema.register",
+            {
+                "org": self.org,
+                "namespace": self.ident["namespace"],
+                "name": schema,
+                "fields": [{"name": "owner", "type": "string", "required": True}],
+                "created_by": "mixed-version-gate",
+            },
+        )
+        body = {
+            **self.ident,
+            "schema_name": schema,
+            "memory_key": "record-version",
+            "fields": {"owner": {"value": "ana"}},
+        }
+        self.call("N", "memory.record.write", {**body, "if_record_version": "absent"})
+        old = self.call(
+            "N-1",
+            "memory.record.write",
+            {**body, "fields": {"owner": {"value": "bo"}}, "if_record_version": "absent"},
+        )
+        self.check(
+            "if_record_version" in (old.get("ignored_args") or []),
+            "N-1 names if_record_version in ignored_args",
+        )
+        self.check(bool(old.get("record_id")), "N-1 writes the record it was sent a version for")
+        stale = httpx.post(
+            f"{self.new.url}/v1/memory.record.write",
+            json={**body, "if_record_version": "absent"},
+            headers={"Authorization": f"Bearer {self.token}"},
+            timeout=CALL_TIMEOUT_S,
+        )
+        detail = stale.json().get("detail", {}) if stale.status_code == 409 else {}
+        self.check(
+            detail.get("code") == "PRECONDITION_FAILED" and bool(detail.get("current_version")),
+            "N refuses a record version the key moved past and names the current one",
+        )
+
     def held_capture_across(self) -> None:
         """A session capture sent with `proposed` to a base build that does not know the
         field: N-1 names it in `ignored_args`, holds nothing and serves the capture's
@@ -2142,6 +2213,33 @@ class Scenario:
             )
         finally:
             base.start()
+
+    def archive_confirm_waits_for_its_fields(self) -> None:
+        """A confirm that reaches a base build with the import op but no confirm starts
+        nothing: that build's transport refuses a write sent a `preview_sha256` it has no
+        field for (422 `UNKNOWN_ARGUMENT`, the key in `ignored_args`) before its handler
+        runs, so the job stays previewed until a replica that confirms answers. Skipped
+        where the base build has no such op, or knows the confirm."""
+        model = self.builds["N-1"].tree / "server" / "knowledge" / "api"
+        model = model / "models_archive_import.py"
+        # The input's own field: the job a dry run answers has a preview_sha256 already.
+        if not model.exists() or "\n    confirm: str" in model.read_text():
+            print("  skip  archive import confirm: N-1 has no import op, or confirms")
+            return
+        body = {
+            "org": self.org,
+            "namespace": self.ident["namespace"],
+            "name": "gate-chat",
+            "confirm": "gate-chat",
+            "preview_sha256": "0" * 64,
+        }
+        status, detail = self.answer("N-1", "knowledge.source.import_archive", body)
+        self.check(
+            (status, detail.get("code")) == (422, "UNKNOWN_ARGUMENT")
+            and "preview_sha256" in (detail.get("ignored_args") or []),
+            "N-1 refuses an archive import confirm it has no field for with 422 "
+            "UNKNOWN_ARGUMENT naming preview_sha256",
+        )
 
     def recording_scope_waits_for_the_fleet(self) -> None:
         """N stores no recording source that reads people while a replica of a base build
@@ -5451,10 +5549,10 @@ class Scenario:
 
     def parked_pages_across(self) -> None:
         """A `knowledge.search` and a `search.query` reply N cuts to its budget park the
-        hits they left out as a version 3 list and name a page of it, which N serves. A
-        base build reads no such list: it answers the page with `page_expired` and no
-        hits. The memory page a base build's `search.query` names, a version 2 list, is
-        served by N's. A base build without the reply budget names `page` on
+        hits they left out as a version 3 list. Both readers of that list must serve the
+        same page. A reader of version 2 alone answers `page_expired` with no hits.
+        N also serves the memory page the base build's `search.query` names.
+        A base build without the reply budget names `page` on
         `knowledge.search` in `ignored_args` and serves that search's first hits as the
         page, runs its documents again on a `search.query` page, and parks a memory page
         without the scope of its first page, which N does not serve: N is not rolled out
@@ -5476,34 +5574,41 @@ class Scenario:
             ("knowledge.search", {**search, "search_mode": "lexical"}, "results"),
             ("search.query", {**search, "sections": ["knowledge"]}, "knowledge.results"),
         ]
-        answers: list[tuple[str, str, dict[str, Any]]] = []
+        # The reference list reader shipped with the writer, for both search operations.
+        tree = self.builds["N-1"].tree
+        reads_refs = (tree / "server/memory/app/loom_search/parked.py").is_file()
         budgetless = False
         for op, body, path in searches:
             try:
-                arguments = self.parked_page(op, body, path, token)
-                if not arguments or budgetless:
+                parked = self.parked_page(op, body, path, token)
+                if parked is None or budgetless:
                     continue
+                arguments, expected = parked
                 out = self.call("N-1", op, arguments, token)
             except AssertionError as e:
                 print(f"  {e}")
                 self.check(False, f"N and N-1 answer {op} and its page")
                 continue
-            # `knowledge.search` runs first: after a base build names its `page` in
-            # `ignored_args`, it is asked nothing more.
-            budgetless = op == "knowledge.search" and "page" in (out.get("ignored_args") or [])
-            answers.append((op, path, out))
-        if budgetless:
-            print("  skip  N's pages on N-1 and N-1's memory page on N: N-1 has no reply budget")
-            return
-        for op, path, out in answers:
+            ignored = "page" in (out.get("ignored_args") or [])
             expired = "page_expired" in (
                 out.get("abstain_code"),
                 (out.get("memory") or {}).get("abstain_code"),
             )
-            self.check(
-                expired and not _hits_at(out, path),
-                f"N-1 answers N's {op} page page_expired with no hits",
-            )
+            if reads_refs:
+                self.check(
+                    not ignored and not expired and _page_chunks(out, path) == expected,
+                    f"N-1 serves the same chunks in order on N's {op} page",
+                )
+            elif op == "knowledge.search" and ignored:
+                budgetless = True
+            else:
+                self.check(
+                    expired and not _hits_at(out, path),
+                    f"N-1 answers N's {op} page page_expired with no hits",
+                )
+        if budgetless:
+            print("  skip  N's pages on N-1 and N-1's memory page on N: N-1 has no reply budget")
+            return
         try:
             self.memory_page_across(scope, token)
         except AssertionError as e:
@@ -5581,10 +5686,9 @@ class Scenario:
 
     def parked_page(
         self, op: str, body: dict[str, Any], path: str, token: str
-    ) -> dict[str, Any] | None:
-        """The arguments of the page N names for its answer to `body` cut to two thirds of
-        its size, once N serves the page; None, the check failed, when N cuts no reply or
-        never serves its page. `path` is where the answer holds its hits."""
+    ) -> tuple[dict[str, Any], list[tuple[str, int]]] | None:
+        """The arguments and ordered chunks of the page N serves after cutting its answer
+        to two thirds of its size. Fail the check if N names no page or never serves it."""
         deadline = time.monotonic() + LINK_WAIT_S
         full = self.call("N", op, body, token)
         while len(_hits_at(full, path)) < 8 and time.monotonic() < deadline:
@@ -5603,7 +5707,7 @@ class Scenario:
                 break
             time.sleep(0.5)  # the list is parked by an unwaited insert
         self.check(served, f"N serves the page of its cut {op} reply")
-        return arguments if served else None
+        return (arguments, _page_chunks(page, path)) if served else None
 
     def memory_page_across(self, scope: dict[str, str], token: str) -> None:
         """The next memory page a base build's `search.query` names, read by N's."""
@@ -7770,13 +7874,12 @@ class Scenario:
     def cost_by_model_across(self) -> None:
         """A ledger row each build wrote reads in N's model breakdown, and a row that
         carries `cost_by_model` reads in both builds' breakdowns. The fake providers
-        report no usage, so the row with two models is inserted as N's writer stores it,
-        one of them unpriced: N counts the op in `total_unpriced_ops` and answers its
-        namespace's budget as `partial`, and N-1's budget answer has no `partial`, which
-        the dashboard reads as absent."""
+        report no usage, so the test inserts a row with four models, one unpriced.
+        N counts the op in `total_unpriced_ops`. Each build that declares `partial`
+        reports the namespace's budget as partial. Older builds omit the field."""
         today = datetime.now(UTC).date()
 
-        def by_model(reader: str, agent: str) -> dict[str, Any]:
+        def by_model(reader: str, agent: str, operation: str) -> dict[str, Any]:
             body = {
                 "org": self.org,
                 "namespace": "mixed",
@@ -7784,6 +7887,8 @@ class Scenario:
                 "to_date": today.isoformat(),
                 "group_by": ["model"],
                 "agent": agent,
+                # Each poll records its own cost.summary under the same agent.
+                "operation": operation,
             }
             deadline = time.monotonic() + SETTLE_S
             while True:
@@ -7799,7 +7904,7 @@ class Scenario:
                 "memory.set",
                 {**self.ident, "agent": agent, "memory_key": "cost/" + writer, "value": "v"},
             )
-            out = by_model("N", agent)
+            out = by_model("N", agent, "memory.set")
             booked = [(r["model"], r["ops"]) for r in out["rows"]]
             self.check(
                 booked == [("", 1)] and out["total_ops"] == 1,
@@ -7819,7 +7924,7 @@ class Scenario:
             "('model-unlisted', 'llm', 1, 400, 0, 0, 40, 0, 1)])",
             {"org": self.org, "agent": agent, "request": uuid.uuid4().hex},
         )
-        out = by_model("N", agent)
+        out = by_model("N", agent, "memory.ask")
         costs = {r["model"]: round(r["cost_usd"], 6) for r in out["rows"]}
         unpriced = {r["model"] for r in out["rows"] if r.get("unpriced_ops")}
         self.check(
@@ -7837,7 +7942,7 @@ class Scenario:
             unpriced == {"model-unlisted"} and out.get("total_unpriced_ops") == 1,
             f"N counts the op once as unpriced, under the model with no price ({out['rows']})",
         )
-        out = by_model("N-1", agent)
+        out = by_model("N-1", agent, "memory.ask")
         self.check(
             out["total_ops"] == 1 and round(out["total_cost_usd"], 6) == 0.03,
             f"N-1 reads the row of four models as one op of its whole cost ({out['rows']})",
@@ -7849,10 +7954,20 @@ class Scenario:
             f"N answers the namespace's budget as partial ({new_status})",
         )
         old_status = self.call("N-1", "cost.budget_status", status)
-        self.check(
-            "partial" not in old_status and "over_cap" in old_status,
-            f"N-1 answers the budget without partial, read as absent ({old_status})",
-        )
+        # BudgetStatusOutput is the one model of the file that declares `partial`.
+        status_model = self.builds["N-1"].tree / "server" / "insights" / "api" / "models_cost.py"
+        if status_model.is_file() and "\n    partial: bool" in status_model.read_text():
+            self.check(
+                "over_cap" in old_status
+                and old_status.get("partial") is True
+                and (old_status.get("unpriced_ops") or 0) >= 1,
+                f"N-1 answers the namespace's budget as partial ({old_status})",
+            )
+        else:
+            self.check(
+                "partial" not in old_status and "over_cap" in old_status,
+                f"N-1 answers the budget without partial, read as absent ({old_status})",
+            )
 
     def cost_turns_across(self) -> None:
         """A turn grouping is N's: N reads the op N-1 served as the undeclared group and
@@ -8339,6 +8454,42 @@ class Scenario:
         groups = [(r["prompt_id"], r["turns"]) for r in out["rows"]]
         want = [("p-gate" if kept else "", 1)]
         self.check(groups == want, f"N reads the turn N-1 recorded by its prompt ({groups})")
+
+    def labelled_row_stays_hidden(self) -> None:
+        """A row a labelled write stored in the namespace's derived shadow, with a label
+        set the gate's token holds none of, is served by neither build: N-1 reads the
+        namespace's own rows alone or, as N does, admits a shadow row by its label set.
+        The row is read back from the shadow first, so the check fails when none was
+        stored."""
+        from server.core.naming import shadow_of
+
+        key = f"labelled-{uuid.uuid4().hex[:8]}"
+        row = {
+            "org": self.org,
+            "ns": shadow_of(self.ident["namespace"]),
+            "agent": self.ident["agent"],
+            "key": key,
+        }
+        sql(
+            self.ch_port,
+            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, "
+            "memory_key, value, label_set_id) VALUES ({org:String}, {ns:String}, "
+            "{agent:String}, '-', '-', {key:String}, '\"labelled text\"', 1)",
+            row,
+        )
+        stored = sql(
+            self.ch_port,
+            "SELECT count() FROM loom.memory WHERE org = {org:String} AND namespace = "
+            "{ns:String} AND agent = {agent:String} AND memory_key = {key:String} "
+            "AND label_set_id = 1",
+            row,
+        )
+        self.check(stored == "1", f"the labelled row sits in the derived shadow ({stored})")
+        for build in self.builds:
+            self.check(
+                self.get(build, key).get("found") is False,
+                f"{build} does not serve a labelled row of the derived shadow",
+            )
 
     def newer_ledger_warns(self) -> None:
         sql(

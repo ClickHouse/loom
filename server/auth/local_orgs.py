@@ -22,7 +22,7 @@ from typing import Any
 
 from server.auth.directory import directory
 from server.core import cell, instances, leases, org_admins, org_names, org_registry, pg
-from server.core.ch import get_client, sequential_reads
+from server.core.ch import decision_reads, get_client, sequential_reads
 from server.core.datetimes import as_aware_utc
 from server.core.errors import (
     BackendUnavailableError,
@@ -123,8 +123,9 @@ def answer(row: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _read(org: str) -> dict[str, Any] | None:
-    # A change made on another replica a moment ago is read here.
-    with sequential_reads():
+    # A change made on another replica a moment ago is read here. A decision statement:
+    # create, update, delete, a claim and the in-use check act on what it answers.
+    with sequential_reads(), decision_reads():
         row: dict[str, Any] | None = await get_client().query_one(_ROW, params={"org": org})
     return row
 

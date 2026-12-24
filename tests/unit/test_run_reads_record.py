@@ -1340,17 +1340,18 @@ async def test_a_replayed_answer_is_recorded_under_the_resend_s_run_and_token(
     store: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A stored answer serves its reads again, and a resend's run header and token need
-    not be the first call's: a writing bot that resends a `knowledge.synthesize` key under
-    another run and a new token has what the answer serves recorded under both before it
-    is replayed, and is refused the replay when that record is not stored."""
+    not be the first call's: a writing bot that resends a `knowledge.corrections.list` key
+    under another run and a new token has what the answer serves recorded under both before
+    it is replayed, and is refused the replay when that record is not stored."""
     from server.auth import authz
     from server.core import idempotency
     from server.transport import gates
 
-    synthesize = OPERATIONS_BY_NAME["knowledge.synthesize"]
+    listing = OPERATIONS_BY_NAME["knowledge.corrections.list"]
+    assert listing.replays and not listing.read_only
     hit = idempotency.CacheHit(
         status_code=200,
-        body={"answer": "what the documents say", "sources": [{"namespace": "docs"}]},
+        body={"items": [], "next_cursor": ""},
         headers={},
         handler_checks={"archive": "VIEWER"},
         served_namespaces=("docs",),
@@ -1369,13 +1370,11 @@ async def test_a_replayed_answer_is_recorded_under_the_resend_s_run_and_token(
     target = gates.Target(
         org=ORG, namespace="team", named_namespace="team", register_namespace="team"
     )
-    body = synthesize.input_model(
-        org=ORG, namespace="team", source_uris=["s3://acme/a.md"], task="summarize"
-    )
+    body = listing.input_model(org=ORG, namespace="team")
 
     async def resend(token_id: str) -> gates.Replay:
         bot = dataclasses.replace(_bot(), token_id=token_id)
-        return await gates.idempotency_check(synthesize, bot, target, "k", body, transport="http")
+        return await gates.idempotency_check(listing, bot, target, "k", body, transport="http")
 
     request_work.begin()
     assert (await resend("jti-2")).hit is hit
@@ -1581,7 +1580,7 @@ async def test_a_history_page_notes_each_listed_versions_label_columns(
 
     def version(v: int, namespace: str, set_id: int, removed: list[str]) -> Any:
         row = {"memory_id": "m1", "version": v, "value": "v", "agent": "a", "confidence": 1.0}
-        row |= {"source_trace": "", "created_at": datetime(2026, 1, 2)}
+        row |= {"source_trace": "", "source_class": "", "created_at": datetime(2026, 1, 2)}
         row |= {"namespace": namespace, "label_set_id": set_id, "reach_removed": removed}
         return history.HistoryVersion.from_row(row)
 
