@@ -17601,17 +17601,6 @@ in ClickHouse as before.
      contributor leaves what N wrote and that a build that runs none of the new facet
      kinds digests `facets` as N does. The mixed-version gate does not check this rule:
      it syncs no source that takes a profile.
-750. **Search ranks what is settled and holds here above what does not** (no migration; a new
-     score component): N's `memory.search` and `search.query` move an undecided memory, one
-     that applies only to another session, branch or person than the request's, and one
-     tagged only with other repositories than the request's below the next
-     `memory_search_code_changed_places` rows (`score_components.not_here_places`), and take
-     the settled rows just past a small window in beside it. N-1 serves them by relevance, so
-     the order of the same search, and with a small `top_k` its rows, differ by replica while
-     both serve. Either build reads a page the other parked, in the order it was parked.
-     Clients read `score_components` as an open map. A pack, `memory.ask` and every other op
-     search as on N-1. Rollback: nothing stored. The mixed-version gate does not check this
-     rule.
 
 750. **A frontmatter is read with its hidden passages blanked** (no migration; the spans
      are rule 266's). N's parse reads a document's frontmatter with the passages a
@@ -17691,21 +17680,33 @@ in ClickHouse as before.
      `tests/unit/test_ledger_scrub_args.py` checks N's side; the mixed-version gate does
      not check this rule.
 
-753. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions` and
+753. **Search ranks what is settled and holds here above what does not** (no migration; a new
+     score component): N's `memory.search` and `search.query` move an undecided memory, one
+     that applies only to another session, branch or person than the request's, and one
+     tagged only with other repositories than the request's below the next
+     `memory_search_code_changed_places` rows (`score_components.not_here_places`), and take
+     the settled rows just past a small window in beside it. N-1 serves them by relevance, so
+     the order of the same search, and with a small `top_k` its rows, differ by replica while
+     both serve. Either build reads a page the other parked, in the order it was parked.
+     Clients read `score_components` as an open map. A pack, `memory.ask` and every other op
+     search as on N-1. Rollback: nothing stored. The mixed-version gate does not check this
+     rule.
+
+754. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions` and
      the columns `source` and `sealed` on `loom.instance_transfers`, migration
-     `382_deployment_moves.sql`; under the Postgres authority `loom.absorb_copies`,
+     `383_deployment_moves.sql`; under the Postgres authority `loom.absorb_copies`,
      Postgres migration `157_absorb_copies.sql`; the transfer kind `absorb`; the op
      `deployment.status`): N-1 neither reads nor writes the three tables, and its ledger
      rows name their columns, so the two new columns take their empty defaults. N-1's
      `instance.transfer.get` and `instance.transfer.list` validate a row's kind against a
      `Literal` without `absorb` and would answer 500 on one (rule 3). So while any live
-     replica, in every deployment sharing the database, has a schema version below 382, or
+     replica, in every deployment sharing the database, has a schema version below 383, or
      no heartbeat has been read, `instance.absorb` answers 503 (`absorb_ready`), and no
      absorb row exists while N-1 serves. N-1 answers `deployment.status` as an op it does
      not serve. `loom deployment move` and `loom instance absorb` are N's commands: each
      refuses stores whose migration ledgers differ from its own, a move copies with the
      source stopped, and an absorb runs its last pass so. `loom instance absorb`'s last
-     pass refuses while a replica runs below 382 or no heartbeat is read, and is run again
+     pass refuses while a replica runs below 383 or no heartbeat is read, and is run again
      after the rollout: it lands the orgs' bots with their flags (rule 598), which a build
      before them leaves out of a bot's tokens. A `--live` pass runs while N-1 serves, and
      N-1's `org.create`, sign-up and import worker do not read an absorb's claim of the
