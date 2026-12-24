@@ -226,6 +226,7 @@ Authentication, tokens and identity providers.
 | `LOOM_IDENTITY_MEMBERS_IN_PER_MINUTE` | `int` | `60` | live | Membership checks one caller may make: a burst of this many, then this many a minute, split across server copies (at least one each); past it 429. An unreadable limiter refuses. |
 | `LOOM_LABEL_REMOVALS_MAX` | `int` | `10000` | live | Removal entries of one org a read loads to decide which labelled rows to hide. Past it every row that carries a removal is hidden from every reader (fails closed). |
 | `LOOM_RUN_READS_RETENTION_DAYS` | `int` | `30` | live | Days a run's record of the namespaces it read is kept: a run begun within it may be continued (`run.begin` `parent_run`), and an older one reads as unknown. Rows carry their expiry from the write, so a change applies to rows written after it. |
+| `LOOM_WRITE_LABEL_MAX_NAMESPACES` | `int` | `16` | live | Namespaces one write's label may name after its removals (the target, its default label, what the public or everyone in the org reaches). A wider label is refused (label_too_wide) rather than stored for almost nobody. |
 
 ### Timeouts, budgets and caches
 
@@ -543,7 +544,7 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_INGEST_CPU_THREADS` | `int` | `2` |  | CPU-bound extraction jobs (call names, edge resolution, call guards, chunking) running in threads at once on one running event loop (one gate per loop; workers multiply that number across processes). More threads do not make a file faster, they only queue the event loop's own steps behind more of them for the interpreter lock. |
 | `LOOM_CODE_INGEST_ROUND_FILES` | `int` | `25` |  | Files per round in the walk, the bootstrap slice and a commit's file list; a round prefetches its per-file resolution reads in two statements. 0 = per-file reads. |
 | `LOOM_CODE_INGEST_LANES` | `int` | `1` |  | Entries whose commits ingest side by side in the commit phase. Each entry's own commits stay one at a time, oldest first (the watermark contract); a lane waits on ClickHouse round trips, not on its capacity, so lanes add throughput. 1 = one commit at a time across all entries. |
-| `LOOM_CODE_BACKFILL_WORKERS` | `int` | `0` |  | Worker processes of a `loom code backfill` index phase that passes no `--workers`. 0 = sized from the host's CPUs and free memory and the run's files. |
+| `LOOM_CODE_BACKFILL_WORKERS` | `int` | `0` |  | Worker processes of a `loom code backfill` index phase that passes no `--workers`. 0 = sized from the host's CPUs and free memory and the run's files. A LOOM_STORAGE=chdb run always uses one process. |
 
 ### Vector table compaction
 
@@ -1348,6 +1349,8 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_SOURCE_SYNC_IDLE_INTERVAL_SECONDS` | `int` | `1800` |  | Seconds between passes that found no source to sync; one idle sleep plus one pass stays under three intervals, so the worker never reads as stalled. |
 | `LOOM_KNOWLEDGE_SOURCE_SYNC_HELD_INTERVAL_SECONDS` | `int` | `60` |  | Seconds between passes while an embedder or store outage holds the sync: the next pass asks again soon after the hold's backoff (at most 300 s) ends. |
 | `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS` | `int` | `600` |  | Seconds one sync pass may run before it is cancelled; it stops starting sources at three quarters of it. At least 180: 90 for the sync, then 60 of read time for one document's extraction and 30 for its writes before the deadline. |
+| `LOOM_KNOWLEDGE_PAGE_SIZE_FLOOR` | `int` | `1` | live | The smallest page a source's listing asks for after a page failed with a server error or no answer; at this size a failing page is asked again at the same size. |
+| `LOOM_KNOWLEDGE_PAGE_RETRIES` | `int` | `6` | live | Times one failing listing page is asked again, each at half the size before and never below knowledge_page_size_floor, before the listing is stuck there; 0: stuck at once. |
 | `LOOM_KNOWLEDGE_SOURCE_GOVERNANCE_BEHIND_INTERVAL_SECONDS` | `int` | `30` |  | Seconds the source governance worker waits after a pass that left work it could do at once (what a released legal hold let go beyond one pass's share); a pass with nothing left waits the worker's 900 s interval. |
 | `LOOM_ROLLING_REVOCATION_PURGE_S` | `int` | `3600` | live | Seconds from learning that a rolling source's credential was revoked until its copies are purged; the floor covers one governance interval, one pass and the purge's deletes. |
 | `LOOM_KNOWLEDGE_STORE_CHECK_BEHIND_INTERVAL_SECONDS` | `int` | `15` |  | Seconds the store check waits after a pass that left checking to do (a check or a follow-mode sweep not finished); a pass with nothing left waits the worker's 300 s interval. |
@@ -1388,6 +1391,10 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_LINKS_TRAVERSE_MAX_NODES` | `int` | `2500` | live | The most nodes one links read answers, the items read included, 100 to 20,000; past it the graph is cut with reason `nodes` and a `next` that reads on. |
 | `LOOM_KNOWLEDGE_LINKS_EXPAND_MAX` | `int` | `10` | live | The most linked items one search hit carries under `expand.links`, 0 to 100; a larger request `limit` is served at this value and named in `applied`, and 0 turns expansion off. |
 | `LOOM_KNOWLEDGE_ENTITY_CATALOG_HISTORY_DAYS` | `int` | `180` | live | Days a retired entity record still resolves its address, 1 to 3,650; a record retired longer ago reads as absent. |
+| `LOOM_KNOWLEDGE_ENTITY_SUGGESTIONS_MAX` | `int` | `10000` | live | Open entity suggestions kept per namespace, 100 to 1,000,000; past it the oldest open suggestion is dropped and counted. |
+| `LOOM_KNOWLEDGE_ENTITY_NAME_CANDIDATES_MAX` | `int` | `4` | live | Suggestions a name-only entity mention gets at most, 1 to 10, best name score first. |
+| `LOOM_KNOWLEDGE_ENTITY_RESOLUTION_INTERVAL_SECONDS` | `int` | `300` |  | Seconds between entity suggestion passes, 60 to 86,400. |
+| `LOOM_KNOWLEDGE_ENTITY_RESOLUTION_BEHIND_INTERVAL_SECONDS` | `int` | `15` |  | Seconds the entity suggestion pass waits, instead of its interval, after a pass that left a namespace a full window or stopped at its deadline (1 to 300). |
 | `LOOM_KNOWLEDGE_LINKS_TRAVERSE_MAX_HOPS` | `int` | `3` | live | The most hops one links read walks, 1 to 4; a deeper `depth` is read at this one and named in `applied`. |
 | `LOOM_KNOWLEDGE_LINKS_TRAVERSE_MAX_SEEDS` | `int` | `50` | live | The most items one links read starts from, 1 to 200 (the wire bound of `items`); a `knowledge.get` with `links` and more `items` is refused with 422 `limit_exceeded` naming this setting. |
 | `LOOM_KNOWLEDGE_EXTRACTORS_PER_SOURCE_MAX` | `int` | `64` | live | The reference extractors one source profile runs, Loom's defaults it names included, 1 to 512; a profile past it is refused with 422 `extractors_max`. |
@@ -1395,6 +1402,9 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_FACETS_PER_ITEM_MAX` | `int` | `64` | live | The facet values one item holds over all its profile's facet rules, 8 to 1,024; the rest are dropped and counted under their rule (`cap`). |
 | `LOOM_KNOWLEDGE_FACET_RULES_PER_SOURCE_MAX` | `int` | `256` | live | The facet rules one source profile declares, 1 to 2,048; a profile past it is refused with 422 `facet_rules_max`. |
 | `LOOM_KNOWLEDGE_FRONTMATTER_PROPERTIES_MAX` | `int` | `32` | live | The frontmatter properties a document's `properties` hold, 1 to 256; the rest are listed in its skipped properties. |
+| `LOOM_KNOWLEDGE_FACET_COUNT_MAX_FIELDS` | `int` | `8` | live | The facet fields one search's `facet_counts` may name, 1 to 32; more is refused with 422 `limit_exceeded` naming this setting. |
+| `LOOM_KNOWLEDGE_FACET_COUNT_MAX_VALUES` | `int` | `50` | live | The values a search's facet counts list per field, most frequent first, 1 to 1,000; the rest sum in `other_count`. A larger `facet_values` is served at this value. |
+| `LOOM_KNOWLEDGE_FACET_COUNT_ACCESS_LISTS_MAX` | `int` | `1000` | live | The distinct access lists of mirrored items one facet count checks, 64 to 20,000; the items of the rest are left out, and coverage names leg `facet_counts` partial. |
 
 ## Live
 
@@ -1662,6 +1672,8 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | `LOOM_MEMORY_EXPIRY_SWEEP_ENABLED` | `bool` | `True` |  | Apply each expired row's `on_expire` (tombstone \| demote \| anonymize) as a version row. Reads already hide expired rows; the sweep records it. |
 | `LOOM_MEMORY_EXPIRY_SWEEP_INTERVAL_SECONDS` | `int` | `300` |  | Seconds between expiry sweep passes. |
 | `LOOM_MEMORY_EXPIRY_SWEEP_BATCH_SIZE` | `int` | `500` |  | Expired rows one sweep pass applies. |
+| `LOOM_MEMORY_CLEAN_UP_INTERVAL_S` | `int` | `86400` |  | Seconds between passes of the automatic clean-up, which expires at most 50 memories a UTC day in each namespace that turned it on (`clean_up_auto`). |
+| `LOOM_MEMORY_CLEAN_UP_BEHIND_INTERVAL_S` | `int` | `300` |  | Seconds the automatic clean-up waits, instead of `memory_clean_up_interval_s`, after a pass that left namespaces for the next one: 500 done, or the pass's time over (1 to 3600). |
 | `LOOM_MEMORY_EXPIRY_DEMOTE_FACTOR` | `float` | `0.5` |  | `demote` multiplies confidence by this factor, never below `memory_expiry_demote_floor`. |
 | `LOOM_MEMORY_EXPIRY_DEMOTE_FLOOR` | `float` | `0.05` |  | Lowest confidence a `demote` (expiry or run.complete) leaves on a row. |
 

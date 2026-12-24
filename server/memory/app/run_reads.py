@@ -28,7 +28,9 @@ refuses the calls of bots that can write with the fleet gate's one refusal, and 
 cannot be read refuses them as a record that could not be stored. A person's read is then
 served unrecorded and its run unmarked, as an older build serves its own.
 
-`reads_of` reads a run's record back, following `parent` rows to the runs it continues.
+`reads_of` reads a run's record back, following `parent` rows to the runs it continues,
+and `label_reads` only the reads a write's label takes of it; `cited` reads those of a run
+a write cites, once the writer may cite it.
 """
 
 from __future__ import annotations
@@ -38,7 +40,7 @@ import logging
 import math
 import time
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Final, Literal, NoReturn, Protocol
 
@@ -47,10 +49,11 @@ from pydantic import BaseModel
 from server.auth import bot_flags, machines, namespace_labels, own_namespace, reach
 from server.core import grant_cache, instances, naming, pg
 from server.core.ch import get_client
-from server.core.datetimes import naive_utc_now, naive_utc_now_ms
+from server.core.datetimes import naive_utc_now, naive_utc_now_ms, to_naive_utc
 from server.core.diagnostics import public_diagnostics
 from server.core.errors import (
     RUN_LABEL_UNAVAILABLE_TEXT,
+    DerivationUnknownError,
     RunLabelUnavailableError,
     ScopeTooLargeError,
 )
@@ -82,6 +85,7 @@ from server.settings import settings
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
+    from server.auth.namespace_labels import NamespaceLabelFacts
     from server.operations.base import Operation
 
 log = logging.getLogger(__name__)
@@ -586,14 +590,38 @@ async def _keys(org: str, p: Principal, audience: str) -> tuple[list[str], str]:
 async def _entries(org: str, names: Iterable[str]) -> list[ServedEntry]:
     """Each namespace served with its incarnation, and each namespace its default label
     names with that one's."""
-    facts: dict[str, Any] = dict(await namespace_labels.facts(org, names))
-    labelled = {k for f in facts.values() for k in f.default_label} - set(facts)
+    served = list(names)
+    return served_entries(await label_state(org, served), served)
+
+
+async def label_state(
+    org: str, served: Iterable[str], *, also: Iterable[str] = ()
+) -> dict[str, NamespaceLabelFacts]:
+    """The label state of each of `served` and of each namespace its default label names,
+    with that of `also` in the same read: one read of their incarnations, and one more
+    only when a default label names a namespace outside them; nothing for no name. Raises
+    `LabelStateUnavailable`."""
+    names, others = list(served), list(also)
+    if not names and not others:
+        return {}
+    known = dict(await namespace_labels.facts(org, [*names, *others]))
+    labelled = {k for n in names for k in known[n].default_label} - known.keys()
     if labelled:
-        facts.update(await namespace_labels.facts(org, labelled))
-    out: dict[tuple[str, int], ServedEntry] = {}
-    for name, f in facts.items():
-        out[(name, int(f.incarnation))] = ServedEntry(name, int(f.incarnation))
-    return sorted(out.values(), key=lambda e: (e.namespace, e.incarnation))
+        known.update(await namespace_labels.facts(org, labelled))
+    return known
+
+
+def served_entries(
+    known: Mapping[str, NamespaceLabelFacts], names: Iterable[str]
+) -> list[ServedEntry]:
+    """What a read of each of `names` records, from their `label_state`: its own entry
+    and those of the namespaces its default label names."""
+    found = {
+        ServedEntry(n, int(known[n].incarnation))
+        for name in names
+        for n in (name, *known[name].default_label)
+    }
+    return sorted(found, key=lambda e: (e.namespace, e.incarnation))
 
 
 def identity(input_obj: Any, p: Principal, namespace: str | None = None) -> Ident:
@@ -795,9 +823,20 @@ async def reads_of(org: str, key: str, *, chain: bool = True) -> RunReads:
     checked (a run it continues took a parent later), reads as truncated. Raises
     `RunReadsUnavailable`."""
     reads = _reads()
-    begin_row, level = await asyncio.gather(
-        reads.begin_of(org, key), reads.read_level(org, [key], READS_MAX + 1)
+    begin_row, walked = await asyncio.gather(
+        reads.begin_of(org, key), label_reads(org, key, chain=chain)
     )
+    marked = await reads.incomplete_of(org, walked.chain, PARENT_CHAIN_MAX + 1)
+    return replace(walked, begin=begin_row, incomplete=walked.incomplete or bool(marked))
+
+
+async def label_reads(org: str, key: str, *, chain: bool = True) -> RunReads:
+    """The reads of a run and the runs it continues, as a write's label takes them: one
+    statement for each level of the chain, without the begin row and the separate marker
+    read `reads_of` adds (`begin` is None, and `incomplete` says only what the levels'
+    rows say). Raises `RunReadsUnavailable`."""
+    reads = _reads()
+    level = await reads.read_level(org, [key], READS_MAX + 1)
     chain_keys = [key]
     held = {key}
     entries: set[str] = set()
@@ -826,15 +865,14 @@ async def reads_of(org: str, key: str, *, chain: bool = True) -> RunReads:
                 break
         chain_keys += parents
         level = await reads.read_level(org, parents, READS_MAX + 1)
-    marked = await reads.incomplete_of(org, chain_keys, PARENT_CHAIN_MAX + 1)
     return RunReads(
         run_key=key,
-        begin=begin_row,
+        begin=None,
         entries=frozenset(entries),
         audiences=frozenset(audiences),
         chain=tuple(chain_keys),
         recorded=bool(entries),
-        incomplete=incomplete or bool(marked),
+        incomplete=incomplete,
         truncated=truncated,
     )
 
@@ -853,6 +891,28 @@ async def chain_of(org: str, key: str, *, parent: str = "") -> tuple[str, ...]:
         level = [k for k in dict.fromkeys(found) if k not in chain][: most - len(chain)]
         chain += level
     return tuple(chain)
+
+
+DERIVATION_UNKNOWN_TEXT: Final = (
+    "derived_from_run names no run this writer may cite: none recorded in this org within "
+    "run_reads_retention_days, or a run of another writer that has not registered this one "
+    "as its companion writer."
+)
+
+
+async def cited(org: str, run_id: str, p: Principal) -> RunReads:
+    """The record of the run a write cites (`derived_from_run`), with the runs it continues.
+    Raises `DerivationUnknownError`, in one text for every case, for a run with no begin row
+    in this org, one begun before the record's retention, and one of another family whose
+    bot has not named the writer its companion writer; `RunReadsUnavailable` when the
+    record cannot be read."""
+    b = await family_of_run(org, run_id)
+    oldest = naive_utc_now() - timedelta(days=int(settings.run_reads_retention_days))
+    if b is None or to_naive_utc(b.began_at) < oldest:
+        raise DerivationUnknownError(DERIVATION_UNKNOWN_TEXT)
+    if b.family != p.family and not await companion_of(org, b.family, p.family):
+        raise DerivationUnknownError(DERIVATION_UNKNOWN_TEXT)
+    return await label_reads(org, labels.run_key(run_id), chain=True)
 
 
 async def companion_of(org: str, parent_family: str, child_family: str) -> bool:

@@ -1603,7 +1603,10 @@ module holds no label, heading or taxonomy. A value is never read from a passage
 stored text hides, nor by a `capture` rule from a fenced block or an inline code span of
 the text, and a heading inside a hidden passage opens no section. A derive reads the
 text, its sections and its code only for the rules that read them, so a profile of
-metadata and title rules makes no pass over the text.
+metadata and title rules makes no pass over the text. A derived value's explain names
+the explain of each value it was computed from (`sources`): the one value `first_of`
+copied, or the two a `duration` spans, and for a derived input the sources it names, so
+each source is a title, a metadata path or a text span.
 
 **Drops.** A raw value that is not stored is counted under its rule and reason:
 `empty`, `too_long` (a keyword, person or address past 256 characters), `enum_unknown`,
@@ -1658,15 +1661,93 @@ so a mirrored copy's facets are served exactly when its text is. With
 or derived inputs, and, when the value was read from the revision served, its span and
 up to 160 characters of the served text there. A value was read from the revision
 served when it was written at it, or written before it and given again unchanged by a
-derive of it whose record read every stored rule. The item's derivation record is read
-first, then the values, each with sequential consistency: a derive writes its facet
-rows before its record, so the values hold every row of the derive the record names. A
-value of a later revision than the one served, which a derive may write after the
-item's read, has neither span nor excerpt. A text span is an offset into the text the
-answer serves, so it counts no passage the answer leaves out, and a value such a
-passage overlaps has neither span nor excerpt. A failed read leaves
-`facets` and `facet_explain` out and names `facets_unread` in `degraded`. The dashboard
-shows them beside an item's properties.
+derive of it whose record read every stored rule. A value of a later revision than the
+one served, which a derive may write after the item's read, has neither span nor
+excerpt. A text span is an offset into the text the answer serves, so it counts no
+passage the answer leaves out.
+
+Facet values follow the text cut. An answer that leaves part of the stored text out (a
+hidden passage, and with `machine_authored: "exclude"` a bot's or agent's turn, or the
+whole text of a document a machine wrote) serves no value read from that part, in
+`facets` or in `facet_explain`. A value read from the text is served only when it was
+read from the revision served at a span that no left-out passage overlaps, so a value
+of an earlier revision that no derive of the served one gave is left out, as after a
+failed derive that waits for the sync's catch-up. A value read from the title or the
+metadata is served, as the title and the metadata are, and an input this build does not
+know is left out. A derived value is served only when each of its `sources` would be,
+judged at the derived value's revision: a derive reads both from one text and writes
+the derived value again when a source's explain changes. So a copy is judged by the
+value it copied, whether or not the read holds that value's row (the read's limit, or
+the cap applied after the derive copied it, can leave it out). A derived value that
+names no sources, written by an earlier build, is left out. A read that leaves nothing
+out serves every live value, one of an earlier revision too until the derive of the
+served one replaces it.
+
+An explaining read reads the item's derivation record first, then the values, each with
+sequential consistency: a derive writes its facet rows before its record, so the values
+hold every row of the derive the record names. So does a read whose answer may leave
+text out, as known before the values are read: one that leaves a hidden passage out,
+and with `exclude` one of a meeting or chat or of a document a machine wrote. Any other
+read, `exclude` of a document a person wrote among them, is one plain read of the
+values. A failed read leaves `facets` and `facet_explain` out and names `facets_unread`
+in `degraded`. The dashboard shows them beside an item's properties.
+
+**Filters and counts.** A search's `facets`
+([the feature](../features/knowledge.md#facets)) are resolved before it reads: each field
+against the fields the active sources of its namespaces declare, those its `sources` and
+`kinds` select when it sends them (`source_rules.declared_facets`, one read of the
+profile rows), each value parsed into the stored texts it matches under every declared
+type, and each range bound into the typed column it compares
+(`facet_counts.range_column`). The resolved predicates join the request's document set
+(`DocSetFilter.facets`), so `docset_sql` adds one term to every leg's statement:
+`(namespace, source_uri) IN` the live rows of `loom.document_facets` that match. No leg
+reads facets any other way. `search.query` resolves them while it plans, before any
+section runs, so a refusal answers the call. An `insights.query` document set resolves
+its own `facets` the same way while its fields are checked, and its reads take the
+predicates as a search ordered by date does. A hit's own values, when `fields` names
+`facets`, come from one read of `loom.document_facet_items` keyed by the page's stored
+addresses, beside the page's other reads.
+
+`facet_counts` runs one statement beside the ranked search
+(`document_facets.counts`), started before the embedding and joined after the hits
+render. Its count set is the knowledge leg's own chunk WHERE (`search._where`) under the
+filters-only query, so the copy-freshness hold, the label scope, the tags, the dates, the
+literals and the facet terms all apply, and no ranking input moves it. The statement
+scans `loom.document_facets` once for the asked fields, keeps the rows whose item is in
+the count set, counts each value's distinct items (`uniqExactState` over the item key),
+sums each field's totals in window functions, keeps the first `values` per field
+(`LIMIT BY`), and adds one row of the count set's distinct items. An item's key is its
+namespace and address; a mirrored copy's is its home namespace and address without the
+`#<source id>` suffix, so a copy held in two mirrors counts once.
+
+A mirrored copy joins the count set only when its access list is admitted. The mirrors'
+copies are grouped by mirror, source and access-list hash, the largest groups first, at
+most `knowledge_facet_count_access_lists_max` plus one
+(`document_facets.mirror_groups`), and a group counts when it holds one list, the
+reader's plan admits that list (`ReadPlan.admits`), and, under the Postgres authority,
+the source's committed head still carries it. The admitted hashes become a term of the
+count set. The hash covers the whole stored list, the time a worker read it upstream
+(`checked_at`) included, so copies that name the same readers but were read at different
+times are separate groups. That time is part of the admission: a worker's list admits
+only while it was read within its source's bound, so two such copies can be judged
+differently, and one group for both would either admit a stale copy or leave out a fresh
+one. The cost is more groups when lists are read again often. A group past the bound, or
+one with two lists under a hash, is left out with the leg `facet_counts` `partial`
+(`access_lists`); a plan that failed or could not read
+its sources admits none (`sources_unread`). The lists are judged 256 at a time, and those
+not yet judged when the search comes within the reserve of its cut are left out with the
+leg `partial` (`deadline`). A failed counts read answers the leg
+`unavailable` and leaves the hits as they are; a failed ranked search cancels the counts
+and waits for them to end. Under a caller that cuts the search at a deadline
+(`search.query`'s sections, `cut_deadline`), counts still running a reserve before the
+cut are cancelled and answer the leg `cut_off` (`deadline`), so the hits are served
+before the section is cut.
+
+The counts add no time to the answer when they end before the hits render. With
+mirrored copies in scope, both share the request's one access plan (`ReadPlan`), which
+runs one check at a time, in the order they wait. A copy check of the ranked legs then
+waits for one batch of lists at most, and each batch makes one directory read per
+distinct list owner.
 
 **Dry run.** A profile dry run lists each sampled item's facet values under the change,
 added and removed first, at most 50 an item, with the totals `facets_added`,
@@ -1772,7 +1853,11 @@ gone, so no removal by this build selects those items again. A later write of th
 address or a purge replaces or removes these residues, and so does this build's
 deletion of a kept document. Such a build names `explain` in `ignored_args` and answers
 neither `facets` nor `facet_explain`: the dashboard then lists no facets, or says that
-the server does not explain them.
+the server does not explain them. A build that predates facet filters and counts names
+`facets`, `facet_counts` and `facet_values` in `ignored_args` and answers the search
+unfiltered, without counts; the SDKs raise their not-applied error and the dashboard
+says that not every filter was applied. The filters and counts read only tables every
+build of this schema holds.
 
 A rollback below migration 324 after rows were written leaves a gap. While any live
 replica is behind, `may_hold_rows` reads closed, so a deletion, a source's removal or a

@@ -87,6 +87,7 @@ from server.identity.app.request_scope import request_narrowed
 from server.identity.domain import widening
 from server.knowledge.api.models_archive_import import KnowledgeSourceArchiveImport
 from server.knowledge.api.models_catalog import KnowledgeSourceRate
+from server.knowledge.api.models_facets import FacetFieldDeclared
 from server.knowledge.api.models_held import HELD_LIST_MAX
 from server.knowledge.api.models_inspect import CascadeCounts
 from server.knowledge.api.models_sources import (
@@ -143,6 +144,7 @@ from server.knowledge.app import (
     copy_freshness,
     document_rules,
     document_state,
+    facet_reads,
     item_links_write,
     legal_holds,
     mode_advice,
@@ -506,11 +508,11 @@ def _include(include: list[str] | None, kind: str) -> list[str] | None:
 
 
 async def _require_customer_requests(
-    org: str, namespace: str, items: Sequence[Mapping[str, Any]]
+    org: str, namespace: str, kind: str, items: Sequence[Mapping[str, Any]]
 ) -> None:
     """A tracker item that names customer requests goes only to a restricted namespace;
     a classification that cannot be read refuses."""
-    if not any(
+    if kind != "linear" or not any(
         i.get("type") in ("team", "workspace") and "customer_requests" in domain.item_data_sets(i)
         for i in items
     ):
@@ -551,7 +553,10 @@ def _registration(
         raise BadConfigError(f"{' and '.join(sent)}: {domain.item_bounds(kind)}")
     domain.require_propose_patterns(items, "items")
     _require_count(kind, items, sent)
-    domain.check_tracker_items(items, credential_mode=input.credential_mode)
+    if kind == "linear":
+        domain.check_tracker_items(items, credential_mode=input.credential_mode)
+    elif kind == "notion":
+        domain.notion_item_rules(items, credential_mode=input.credential_mode)
     return _stored_options(kind, items, include or list(domain.GDRIVE_DEFAULT_INCLUDE)), items
 
 
@@ -597,10 +602,15 @@ async def _probe_items(
 ) -> tuple[KnowledgeSourceProbe, list[dict[str, Any]]]:
     """Probe the sample of `items` (`source_probes.sample`); the probe and `items` as
     the store names them, each once (a recursive folder the probe found is a shared
-    drive's root becomes that drive). A refusal about one item ends with `suffix`."""
+    drive's root becomes that drive). A refusal about one item ends with `suffix`. A page
+    store source's excluded data sources are checked within the probe's bound, and are
+    none of the items it samples."""
     checked = source_probes.sample(items, kind)
+    excluded = domain.item_ids(items, "exclude_data_source")
     with _store_refusals(suffix):
-        found = await source_probes.probe(kind, config, credential, items=checked)
+        found = await source_probes.probe(
+            kind, config, credential, items=checked, excluded=excluded
+        )
     if refused := source_probes.unknown_user_refusal(found):
         raise refused
     if found.trashed:
@@ -612,7 +622,18 @@ async def _probe_items(
         raise BadConfigError(message + suffix)
     if found.items:
         items = domain.unique_items(items[: len(items) - len(checked)] + found.items)
-    return _probe_answer(found, len(checked), len(items)), items
+    return _sample_answer(found, checked, kind, items), items
+
+
+def _sample_answer(
+    found: source_probes.Probe,
+    checked: list[dict[str, Any]],
+    kind: str,
+    items: list[dict[str, Any]],
+) -> KnowledgeSourceProbe:
+    """What a probe of the `checked` sample of a source's `items` found, weighed against
+    the items a probe samples from (`domain.probed_items`)."""
+    return _probe_answer(found, len(checked), len(domain.probed_items(kind, items)))
 
 
 def _probe_answer(found: source_probes.Probe, checked: int, of: int) -> KnowledgeSourceProbe:
@@ -1741,6 +1762,8 @@ async def handle_knowledge_source_list(
             ExtractorDefault(id=r.id, version=r.version)
             for r in sorted(reference_rules.default_rules(), key=lambda r: r.id)
         ],
+        facet_fields=await _facet_fields(input.org, input.namespace),
+        facet_count_fields_max=settings.knowledge_facet_count_max_fields,
     )
 
 
@@ -1753,6 +1776,17 @@ async def _private_channels_offered(input: KnowledgeSourceListInput, adds: bool)
     from server.knowledge.app import source_controls  # it imports this module
 
     return await source_controls.is_admin(input.org, input.namespace)
+
+
+async def _facet_fields(org: str, namespace: str) -> list[FacetFieldDeclared] | None:
+    """The facets the namespace's active sources declare, by field; None, and noted, when
+    they could not be read, which an empty list would read as none declared."""
+    try:
+        found = await facet_reads.declared(org, [namespace])
+    except Exception as e:  # noqa: BLE001 — the declared facets must not fail the source list
+        degradations.partial("knowledge.source.list", "facets_unread", e)
+        return None
+    return [FacetFieldDeclared(field=f, types=sorted(found[f].types)) for f in sorted(found)]
 
 
 async def _fill_profiles(
@@ -3034,7 +3068,7 @@ async def _check_by_mode(
         )
     await release_disabled(src, checked_at)
     plus = "+" if found.more else ""
-    answer = _probe_answer(found, len(checked), _probed_of(src))
+    answer = _sample_answer(found, checked, src.kind, src.items)
     if src.kind == "slack":
         from server.knowledge.app.slack_sources import check_summary
 
@@ -3117,12 +3151,6 @@ async def _held_disabled(src: KnowledgeSource) -> bool:
     return _state_detail(states.get(src.name)).get("status") == domain.UPSTREAM_DISABLED
 
 
-def _probed_of(src: KnowledgeSource) -> int:
-    """The items a probe of a stored source samples from: a slack source's channel items,
-    since its follow item's channels are checked by each sync turn."""
-    return len(domain.channel_items(src.items)) if src.kind == "slack" else len(src.items)
-
-
 async def probe_config(
     src: KnowledgeSource, detail: dict[str, Any] | None = None
 ) -> dict[str, Any]:
@@ -3173,7 +3201,7 @@ async def _rotate(
         )
     # A person of the stored config whom the store no longer knows refuses nothing here:
     # the walk counts them (`source_probes.unknown_user_refusal`).
-    probe = _probe_answer(found, len(checked), _probed_of(src))
+    probe = _sample_answer(found, checked, src.kind, src.items)
     async with sources_lease(input.org, input.namespace):
         # The probe ran outside the lease: the source may have been removed, or removed
         # and added again as another source this credential was not probed against.
@@ -4012,7 +4040,7 @@ async def _commit_update(
                 updated,
                 state,
                 request_for_change(detail, full=updated.kind != "github"),
-                dropped=domain.stale_walk_keys(updated),
+                dropped=domain.stale_walk_keys(updated, was=fresh),
             )
             await start_soon(updated, state)
         elif _switches(updated) != _switches(fresh):
@@ -4279,7 +4307,7 @@ async def _update_plan(
     pending, new = change.source, change.added
     if pending.items == src.items and include is None:
         return None  # every added item is held as it is, as a retried call sends them
-    await _require_customer_requests(src.org, src.namespace, new)
+    await _require_customer_requests(src.org, src.namespace, src.kind, new)
     await source_gates.require_fleet(
         source_gates.gate_of(pending.kind, pending.items, {}, pending.config)
     )
@@ -4322,7 +4350,7 @@ async def _resolved_new(
     key, and the store's id is the UUID. Customer requests need a restricted namespace."""
     items = domain.unique_items(await _resolved(kind, items, input.credential))
     _require_count(kind, items, sent)
-    await _require_customer_requests(input.org, input.namespace, items)
+    await _require_customer_requests(input.org, input.namespace, kind, items)
     return items
 
 
@@ -4408,7 +4436,10 @@ def _updated(
     if not items:
         raise BadConfigError("that removes every item; knowledge.source.remove ends a source")
     domain.check_item_counts(src.kind, items, "items")
-    domain.check_tracker_items(items, credential_mode=src.credential_mode)
+    if src.kind == "linear":
+        domain.check_tracker_items(items, credential_mode=src.credential_mode)
+    elif src.kind == "notion":
+        domain.notion_item_rules(items, credential_mode=src.credential_mode)
     config = _stored_options(src.kind, items, include or domain.include_in(src.config))
     return _Change(dataclasses.replace(src, items=items, config=config), added_now, dropped)
 

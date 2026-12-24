@@ -146,7 +146,7 @@ from collections.abc import (
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import Enum, StrEnum
-from typing import TYPE_CHECKING, Any, TypeGuard, overload
+from typing import TYPE_CHECKING, Any, overload
 from uuid import UUID
 
 from server.auth import machines
@@ -585,6 +585,11 @@ class TurnResult:
     uncharged: list[_Uncharged] = field(default_factory=list)
     # Dependency failures in a row with no item written between them.
     streak: int = 0
+    # A kind that asks a failing page again smaller (github): a page of its items or their
+    # comments still failed at every size (`page_step.PageStuck`), so the turn asks each
+    # later page once, and an upstream that fails every page costs it one step-down and
+    # not one a listing.
+    page_stuck: bool = False
     # The upstream hold the source's last turn recorded, which one this turn sets renews
     # (`start_waits`).
     upstream_hold: dependency_holds.Hold | None = None
@@ -2463,7 +2468,7 @@ def grant_retries(turn: TurnResult, keep: Callable[[str, str], bool]) -> int:
     up again at once. Answers how many."""
     n = 0
     for file_id, entry in turn.waits.items():
-        if _spent(entry) and keep(file_id, str(entry[2])):
+        if failures.given_up(entry) and keep(file_id, str(entry[2])):
             turn.waits[file_id] = [entry[0], failures.GIVE_UP_PASSES - 1, entry[2]]
             n += 1
     return n
@@ -2829,11 +2834,6 @@ def bound_source_uri(src: KnowledgeSource, uri: str) -> str:
     return mirror_uri(uri, src.source_id) if bound and uri else uri
 
 
-def _spent(entry: Any) -> TypeGuard[list[Any]]:
-    """Whether a wait entry ([revision, passes, reason]) waited all its passes."""
-    return (failures.wait_passes(entry) or 0) >= failures.GIVE_UP_PASSES
-
-
 def _waiting(turn: TurnResult, f: dict[str, Any]) -> list[Any] | None:
     """The file's wait entry, dropped when its revision changed since, or when it is not
     an entry (`failures.wait_passes`)."""
@@ -2929,7 +2929,7 @@ async def sync_item(
     entry = _waiting(turn, f)
     # From here a released file is any listed file: a turn that settles it without a
     # write drops its record, so the release makes one full listing and not one a turn.
-    if _spent(entry):
+    if failures.given_up(entry):
         # It waited its passes on this revision: unconverted until it changes.
         turn.unconverted_for(str(entry[2]))
         _forget_held(turn, file_id)
@@ -3171,7 +3171,7 @@ async def sync_file(
 def _given_up(turn: TurnResult, file_id: str, revision: str) -> bool:
     """Whether the file waited its passes on `revision` and was given up on."""
     entry = turn.waits.get(file_id)
-    return _spent(entry) and entry[0] == revision
+    return failures.given_up(entry) and entry[0] == revision
 
 
 async def _settled_before_fetch(f: dict[str, Any], run: Pass, turn: TurnResult) -> str:
@@ -3733,7 +3733,7 @@ async def write_document(
     when another writer took the address, or the source's exclusion list came to name it,
     while the item was fetched: the check before the fetch is seconds old by now. `hidden`:
     the passages an extracted file hid, stored with the text; its description is taken from
-    the text without them. `turn_map`: a meeting or chat item's, stored after its row
+    the text without them. `turn_map`: a meeting, chat or page item's, stored after its row
     (`discussion_writes.write_item`). `source_date`: the item's time, stored as the source
     date instead of `modifiedTime`. `description`: stored as given instead of one taken
     from the text (a chat's would hold its first message and author). In a gated turn an
@@ -3981,7 +3981,9 @@ async def _write_state(
     A complete turn that served a request settles it (`_settle_request`). A source that
     holds no follow item as registered now keeps its follow keys cleared, whatever the
     turn resolved (`slack_follow.clear_follow_state`), and a recording source that lists
-    meeting ids now keeps no keys of a walk by scope (`stale_walk_keys`)."""
+    meeting ids now keeps no keys of a walk by scope (`stale_walk_keys`); nor does a page
+    store source whose workspace item an update removed during the turn keep its
+    traversal's."""
     read_detail = json_object(read.get("detail", ""))
     asked = read_detail.get("requested_at")
     async with source_ops.sources_lease(src.org, src.namespace, wait_s=wait_s):
@@ -4012,7 +4014,7 @@ async def _write_state(
             slack_follow.clear_follow_state(detail, proposing=proposing)
         if not proposing:
             slack_follow.clear_propose_state(detail)
-        for key in stale_walk_keys(fresh):
+        for key in stale_walk_keys(fresh, was=src):
             detail.pop(key, None)
         # With the turn's own stamp, on every turn: a reader is shown the reason of the
         # last turn alone (`sync_of`), and a turn that ran to its end writes it empty.
@@ -4076,7 +4078,8 @@ def _recovery_request(
     if not recovered or not isinstance(waits, dict):
         return None
     if not any(
-        _spent(w) and failures.dependency_of_reason(str(w[2])) in recovered for w in waits.values()
+        failures.given_up(w) and failures.dependency_of_reason(str(w[2])) in recovered
+        for w in waits.values()
     ):
         return None
     return source_ops.request_over(detail, full=False, retry=["dependency"])
@@ -4155,7 +4158,9 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
     if turn.waits_read:
         detail["file_waits"] = turn.waits
         # The files given up for their size, kept with the waits until each changes.
-        detail["too_large"] = sum(_spent(w) and w[2] == "too_large" for w in turn.waits.values())
+        detail["too_large"] = sum(
+            failures.given_up(w) and w[2] == "too_large" for w in turn.waits.values()
+        )
         if turn.waits_reset_for:
             detail["waits_reset_for"] = turn.waits_reset_for
         if turn.retry_granted_for is not None:

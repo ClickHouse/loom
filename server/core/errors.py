@@ -185,6 +185,17 @@ class ValidationError(LoomServerError):
     allows; nothing was run. A page read of a `live.query` handle answers it with `reason`
     `handle_expired`, `expired_at` and, for the caller that stored the handle while its
     rows are kept, `next`, the call that makes the result again.
+    `knowledge.search` and `search.query` answer it, before any search read, with `reason`
+    `unknown_facet`, `field`, `declared` (at most 50 names) and `declared_more` for a
+    `facets` or `facet_counts` field no source in scope declares, `facet_value_invalid`
+    with `field` and `types` for a value or bound the field's types do not take,
+    `facet_range_type` for a range over a field that is no number, duration, datetime or
+    version, `facet_type_conflict` for a range over a field the sources declare as two
+    types, `facet_past_time` for `facets` or `facet_counts` beside a time field, and
+    `limit_exceeded` with `setting` `knowledge_facet_count_max_fields`, `limit` and `count`
+    for more counted fields than that setting allows. `knowledge.query` and
+    `knowledge.synthesize` answer it with `reason` `facets_not_served` for a `facets`
+    dataset, which this server does not serve yet; nothing was read.
     `live.source.add` and `live.source.rotate` answer it with `reason` `checklist` and
     `checks` (each check's number, verdict, sentence and the statement that fixes it) for
     a check the target failed, `check_timeout` for a checklist past its bound, and
@@ -273,10 +284,66 @@ class ValidationError(LoomServerError):
     `enforce`.
     `run.begin` answers it with `reason` `parent_is_self` for a `parent_run` that names
     the run it opens, and `parent_chain_too_long` for a begin whose chain of runs, with
-    this run and the runs it already continues, would pass 16."""
+    this run and the runs it already continues, would pass 16.
+    `memory.set`, `memory.pin` and `knowledge.upsert` answer it when the write's label cannot
+    be computed or stored, with `namespaces` naming what the writer read or declared:
+    `derivation_required`, `derivation_unknown`, `derived_from_mirror` and
+    `label_too_wide` (`DerivationRequiredError` and the classes after it); `label_shadow`
+    for `labels` or `derived_from` naming a derived shadow, `label_person` for one naming
+    a person's label entry (`user:`), `label_alias` for `@me` from a writer with no
+    personal collection, and `declares_derivation_required` for `derived_from_complete`.
+    Nothing was written."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
+
+
+class DerivationRequiredError(ValidationError):
+    """422 VALIDATION_FAILED, reason `derivation_required`: a bot's write that declares no
+    derivation while its run recorded no read, or that declares content from outside Loom
+    (`labels: []`) after its run read; `namespaces` names what its run read, empty when it
+    read nothing. Over MCP the message is `mcp_message`, which names only the fields MCP
+    lists."""
+
+    def __init__(
+        self, message: str, *, namespaces: Sequence[str] = (), mcp_message: str = ""
+    ) -> None:
+        super().__init__(message, reason="derivation_required", namespaces=list(namespaces))
+        self.mcp_message = mcp_message
+
+
+class DerivationUnknownError(ValidationError):
+    """422 VALIDATION_FAILED, reason `derivation_unknown`: `derived_from_run` names no run
+    the writer may cite. An unknown run, another org's, one past retention and another
+    writer's share one body, `namespaces: []`."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, reason="derivation_unknown", namespaces=[])
+
+
+class DerivedFromMirrorError(ValidationError):
+    """422 VALIDATION_FAILED, reason `derived_from_mirror`: the write's label would name an
+    access-mirrored namespace (`namespaces`), whose items each have their own readers."""
+
+    def __init__(self, message: str, *, namespaces: Sequence[str]) -> None:
+        super().__init__(message, reason="derived_from_mirror", namespaces=list(namespaces))
+
+
+class LabelTooWideError(ValidationError):
+    """422 VALIDATION_FAILED, reason `label_too_wide`: the write's label cannot be stored.
+    `cause` says why: `width`, more namespaces after the removals than `limit`
+    (`write_label_max_namespaces`); `reads`, a run's record holds more namespaces than a
+    label is computed from; `unstored`, a label this build does not store (`limit` 0).
+    Not retryable."""
+
+    def __init__(self, message: str, *, namespaces: Sequence[str], limit: int, cause: str) -> None:
+        super().__init__(
+            message,
+            reason="label_too_wide",
+            namespaces=list(namespaces),
+            limit=limit,
+            cause=cause,
+        )
 
 
 class AudienceRequestError(ValidationError):
@@ -322,6 +389,17 @@ class ScopeUnknownError(ValidationError):
     everywhere."""
 
     code = "SCOPE_UNKNOWN"
+    status_code = 422
+
+
+class RetentionAppliesError(ValidationError):
+    """422 — a `namespace.register` turns the automatic clean-up on (`clean_up_auto`) in a
+    namespace that removes memories by age (its own `retention_days`, its org's default or
+    `retention_memory_days`), where Loom does not expire single ones on its own. Nothing was
+    changed; set the namespace's retention to 0 where it is its own, or leave the clean-up
+    off."""
+
+    code = "RETENTION_APPLIES"
     status_code = 422
 
 
@@ -372,7 +450,9 @@ class ScopeTooLargeError(ValidationError):
     `cost_group_members_ceiling_rows` member rows (`field` `group_by`, with `ceiling`):
     group by other dimensions. A content read by a bot that can write whose answer holds
     more items than Loom reads to record which namespaces its run read (`reason`
-    `answer_too_large`), which was not sent: ask for fewer items."""
+    `answer_too_large`), which was not sent: ask for fewer items. A search's `facets` or
+    `facet_counts` (`field` `facets`) over namespaces whose live sources are more than one
+    read takes: narrow the namespaces."""
 
     code = "SCOPE_TOO_LARGE"
     status_code = 422
@@ -1799,12 +1879,13 @@ class OverloadedError(LoomServerError):
     rule on while a live replica lacks the rule's column (`retry_after_s` 30); a write the
     review rule checks while the namespace's rule cannot be read (`retry_after_s` 1); a
     session erasure or `conversation.delete` while a live replica lacks the session scope
-    (`retry_after_s` 30); a speaker erasure while a live replica lacks the speaker scope or
-    the read receipts' person columns and private store, or, for one that names an upstream
-    id or a mirror line or accepts a passage removed since the preview, a build that strips
-    code rows, rewrites mirror copies and purges such a passage's copies (`reason:
-    "rollout_incomplete"`, `retry_after_s` 30); an erasure request with a `reference`
-    while a live replica lacks the speaker scope (`retry_after_s` 30); a `conversation.delete`
+    (`retry_after_s` 30); every speaker erasure while a live replica runs a build before
+    the one that judges a decision at the revision it was mined from and reads the scope's
+    namespaces by every stored version, which implies the speaker scope, the read
+    receipts' person columns and private store, and the build that strips code rows and
+    rewrites mirror copies (`reason: "rollout_incomplete"`, `retry_after_s` 30); an
+    erasure request with a `reference` while a live replica lacks the speaker scope
+    (`retry_after_s` 30); a `conversation.delete`
     while the caller has three session deletes unfinished (`retry_after_s` 60); a write of a
     knowledge document whose source's claim another write held past its 10 s wait (`reason:
     "source_busy"`, `retry_after_s` 2; nothing was written); a `knowledge.grep` call while
@@ -1895,7 +1976,11 @@ class OverloadedError(LoomServerError):
     `compliance.export` and its pack route while a live replica lacks the export table
     (`reason: "rollout_incomplete"`, `retry_after_s` 30); a `namespace.register_ontology`
     while another save of the namespace's vocabulary held its claim past the 5 s wait
-    (`retry_after_s` 1; nothing was written).
+    (`retry_after_s` 1; nothing was written); a write that files a session's
+    text in a team (`memory.set_from_messages`, `observe.record`, `session.brief_save`,
+    `run.complete`, and `working_memory.set`, `.append` and `.replace`) while the person's
+    private notes, which it leaves out, cannot be read (`reason: "private_notes_unread"`,
+    `retry_after_s` 5; no memory was stored).
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 
@@ -2227,6 +2312,15 @@ RUN_LABEL_UNAVAILABLE_TEXT = (
     "refused and nothing it found was sent. Retry; if it persists, `loom doctor` names "
     "the cause."
 )
+
+
+class DerivationPendingError(BackendUnavailableError):
+    """503 `BACKEND_UNAVAILABLE`, reason `derivation_pending`: the record of the run's reads,
+    or the label state of a namespace the write read, could not be read, so the write's
+    label is unknown and nothing was stored. Retryable after `retry_after_s`."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, retry_after_s=5, reason="derivation_pending")
 
 
 class GovernanceOutboxUnavailable(BackendUnavailableError):

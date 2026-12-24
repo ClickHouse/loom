@@ -28,6 +28,7 @@ from server.knowledge.domain.catalog_card import CardFields
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store.catalog import CARD_DEFAULTS
 from server.memory.app.provenance import writer_actor
+from server.observability.budget_shape import current_budget_shape
 from tests.unit.card_world import NS, ORG, CardWorld, src, update
 from tests.unit.card_world import world as world  # the fixture
 
@@ -791,6 +792,11 @@ async def test_arguments_an_op_refuses_are_refused_by_field_and_write_nothing(
             {"source_uri": secret, "items": [{"source_uri": "docs/a.md"}]},
             "send source_uri on a single-document call",
         ),
+        ({"source_uri": "docs/a.md", "fields": [secret]}, "fields names a field"),
+        (
+            {"source_uri": secret, "fresh": True, "revision": 2},
+            "`fresh` reads the source now; send it without `known_as_of` or `revision`",
+        ),
         ({"top_k": secret}, "does not take the key 'top_k'"),
     ]:
         call = {"op": "knowledge.get", "arguments": arguments}
@@ -803,6 +809,102 @@ async def test_arguments_an_op_refuses_are_refused_by_field_and_write_nothing(
         assert e.value.message.count("knowledge.get") == 1  # the op is named once
         assert problem in e.value.message and secret not in e.value.message
     assert world.written() == [] and probes == []
+
+
+@pytest.mark.parametrize(
+    ("bound", "arguments", "problem"),
+    [
+        (
+            {"knowledge_fetch_max_items": 2},
+            {},
+            "items: 3 sent, at most 2 (setting knowledge_fetch_max_items).",
+        ),
+        (
+            {"knowledge_fetch_fresh_max_items": 2},
+            {"fresh": True},
+            "fresh: 3 sent, at most 2 (setting knowledge_fetch_fresh_max_items).",
+        ),
+    ],
+)
+async def test_more_documents_than_a_call_reads_are_refused_at_the_card_write(
+    world: CardWorld,
+    probes: list[str],
+    settings_override: Any,
+    bound: dict[str, int],
+    arguments: dict[str, Any],
+    problem: str,
+) -> None:
+    """Fails when a card stores a `knowledge.get` call over more documents than the
+    handler reads in one call, which every probe would then see refused."""
+    settings_override(**bound)
+    items = [{"source_uri": f"docs/{n}.md"} for n in "abc"]
+    call = {"op": "knowledge.get", "arguments": {"items": items, **arguments}}
+    with pytest.raises(BadConfigError) as e:
+        await catalog_admin.update_card(
+            world.sources["team-chat"], update(examples=[{"query": "q", "expected_call": call}])
+        )
+    assert (
+        e.value.message
+        == f"examples[0].expected_call.arguments do not fit knowledge.get: {problem}"
+    )
+    assert world.written() == [] and probes == []
+
+
+@pytest.mark.parametrize(
+    ("arguments", "problem"),
+    [
+        ({"lines": {"start": 5, "end": 2}}, "lines.end must be at least lines.start"),
+        (
+            {"include_turns": True, "revision": 2},
+            "include_turns reads the document as it is now; "
+            "send it without known_as_of or revision",
+        ),
+        (
+            {"lines": {"start": 1, "end": 2}, "chars": {"start": 0, "end": 10}},
+            "send chars or lines, not both",
+        ),
+        ({"turns_cursor": "zz-not-in-the-message"}, "turns_cursor needs include_turns: true"),
+        (
+            {"machine_authored": "exclude", "revision": 2},
+            "knowledge.get leaves out what bots and agents wrote of the document as it is "
+            "now: send machine_authored=exclude without revision or known_as_of",
+        ),
+    ],
+)
+@pytest.mark.parametrize("address", ["docs/a.md", f"catalog://{NS}/team-chat"])
+async def test_a_read_of_one_document_the_handler_refuses_is_refused_at_the_card_write(
+    world: CardWorld, probes: list[str], arguments: dict[str, Any], problem: str, address: str
+) -> None:
+    """Fails when a card stores a `knowledge.get` call of one document whose turns,
+    `lines`, `chars` or `machine_authored` the handler refuses: a document's read before
+    it reads, a card's answer once it reads the card."""
+    call = {"op": "knowledge.get", "arguments": {"source_uri": address, **arguments}}
+    with pytest.raises(BadConfigError) as e:
+        await catalog_admin.update_card(
+            world.sources["team-chat"], update(examples=[{"query": "q", "expected_call": call}])
+        )
+    field = "examples[0].expected_call.arguments"
+    assert e.value.extra == {"reason": "example_call_arguments", "field": field}
+    assert e.value.message == f"{field} do not fit knowledge.get: {problem}"
+    assert world.written() == [] and probes == []
+
+
+async def test_a_call_the_handler_takes_is_stored_and_prices_no_read(
+    world: CardWorld, probes: list[str]
+) -> None:
+    """Fails when the card write's check of a `fresh` call records the budget shape its
+    read would, or refuses a call the handler takes."""
+    call = {
+        "op": "knowledge.get",
+        "arguments": {"source_uri": "docs/a.md", "fresh": True, "fields": ["content"]},
+    }
+    await catalog_admin.update_card(
+        world.sources["team-chat"], update(examples=[{"query": "q", "expected_call": call}])
+    )
+    assert current_budget_shape() == ""
+    (row,) = world.written()
+    assert json.loads(row["examples"])[0]["expected_call"] == call
+    assert probes == ["team-chat"]
 
 
 async def test_a_value_the_op_refuses_is_named_without_the_value(world: CardWorld) -> None:

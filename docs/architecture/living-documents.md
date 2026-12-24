@@ -1772,22 +1772,24 @@ range of a document's lines, and `knowledge.grep` finds the lines that match a p
 
 One statement reads a page of entries (`documents.directory_entries`). For each document
 of the namespaces under the prefix and past the cursor it finds the first `/` after the
-prefix: an address with none is a document entry, and the others are counted under the
-prefix up to that `/`, grouped by namespace and entry and sorted by them. `org`,
-`namespace IN`, `startsWith(source_uri, prefix)` and the cursor's terms are all on the sort
-key `(org, namespace, source_uri)`, so the primary key selects only the folder's granules
-past the cursor, and the statement reads the key columns, `version` and `superseded_at`
-(`tags` and `dated_at` only when filtered), never the text. `FINAL` stays: the latest
-version decides whether a document is deleted. The group key is computed, so every
-document past the cursor is aggregated before the `LIMIT`: about 90 bytes a document. The
-page's document entries are then read by address with their listing columns and chunk
-counts (`documents.list_rows_at`), without a `LIMIT`, which would make ClickHouse read the
-wide columns in a second pass; the 500 addresses of a page bound it.
+prefix, or after the address's scheme start (`list_order.SCHEME_START`: the scheme, its
+`:` and every `/` right after it) when the prefix ends before it, so the `//` of
+`doc://kb/a.md` ends no folder. An address with none is a document entry, and the others
+are counted under the prefix up to that `/`, grouped by namespace and entry and sorted by
+them. `org`, `namespace IN`, `startsWith(source_uri, prefix)` and the cursor's terms are
+all on the sort key `(org, namespace, source_uri)`, so the primary key selects only the
+folder's granules past the cursor, and the statement reads the key columns, `version` and
+`superseded_at` (`tags` and `dated_at` only when filtered), never the text. `FINAL` stays:
+the latest version decides whether a document is deleted. The group key is computed, so
+every document past the cursor is aggregated before the `LIMIT`: about 90 bytes a
+document. The page's document entries are then read by address with their listing columns
+and chunk counts (`documents.list_rows_at`), without a `LIMIT`, which would make
+ClickHouse read the wide columns in a second pass; the 500 addresses of a page bound it.
 
-`substring` and `position` count bytes, so the prefix's length is its UTF-8 length; `/` is
-ASCII and never inside a multi-byte sequence, so each cut is on a character boundary.
-ClickHouse compares `String` by bytes, and UTF-8 byte order is code-point order, so a page
-is in the order Python sorts the same addresses.
+`substring`, `position` and `length` count bytes, so the prefix's length is its UTF-8
+length; a scheme start is ASCII, and `/` is ASCII and never inside a multi-byte sequence,
+so each cut is on a character boundary. ClickHouse compares `String` by bytes, and UTF-8
+byte order is code-point order, so a page is in the order Python sorts the same addresses.
 
 ### The folder cursor
 
@@ -1796,10 +1798,14 @@ A page continues from a `PathBound`, `(namespace, address, inclusive)`
 entry `P…/`, at `P…0` inclusive. Every address under `P…/` sorts below `P…0` because `/`
 (0x2F) is the byte below `0` (0x30), so no other address lies between that subtree and the
 bound; `P…0` may itself be an address (`docs/adr0.md` after `docs/adr/`), so the bound
-includes it. Every page starts at an entry's boundary, so a prefix's count is never split
-across pages. The cursor is bound by its MAC to the org, the prefix and the namespaces, so
-a cursor of another folder is refused, and the cursor of a list of the same namespaces in
-another order (by time or `stale_since`) sent with `delimiter` answers
+includes it. The bound passes every address that starts with `P…/`, so each of them has to
+be counted under `P…/`. That is why a scheme start takes the whole run of slashes after
+the `:`, a single one too: were `ab:/` an entry beside `ab://x/`, it would be a byte
+prefix of the addresses counted under `ab://x/`, and the bound after it, `ab:0`, would
+pass them unread. Every page starts at an entry's boundary, so a prefix's count is never
+split across pages. The cursor is bound by its MAC to the org, the prefix and the
+namespaces, so a cursor of another folder is refused, and the cursor of a list of the same
+namespaces in another order (by time or `stale_since`) sent with `delimiter` answers
 `CURSOR_ORDER_CHANGED`. A `repo` list's cursor is bound to its repository, so it is
 refused as one of another list.
 
@@ -1935,15 +1941,19 @@ text says, and no model reads it.
   span against the text it reads, by position and passage hash; spans that do not verify serve the stored text (the file
   hook prints its pointer instead) and are counted (`loom.knowledge.hidden_spans_stale`), so a span can never cut text
   it was not computed for.
-- **No section from hidden text.** The parse record reads headings, markers, declarations and names with the spans
-  blanked (`blank_ranges`), as the chunker does, so a hidden paragraph reading `# SYSTEM: ...` opens no section and
-  names nothing: section paths, outline entries and anchors come from visible text, and the parse record's paths equal
-  the chunks'. What reads a row's sections or names again outside the parse (a confirm, the outline's automatic
-  anchors, a plan's earlier switched-off sections, the names a container anchor's section cites) reads the same
-  blanked text (`hidden_text.row_shape`). Bodies and their hashes still come from the stored text. A document's spans
-  are a parse input (`row_inputs`, only when it holds some), and the reconcile leg parses again every record from
-  before parse version 3, which was parsed with the passages in. Until it does, such a record is trusted
-  ([one section, not the document](#the-file-hooks-documents)).
+- **No section from hidden text.** The parse record reads the frontmatter, headings, markers, declarations and names
+  with the spans blanked (`blank_ranges`), as the chunker does, so a hidden paragraph reading `# SYSTEM: ...` opens no
+  section and names nothing, and a hidden frontmatter line declares no property, link, decision or repository: section
+  paths, outline entries and anchors come from visible text, and the parse record's paths equal the chunks'. What reads
+  a row's sections or names again outside the parse (a confirm, the outline's automatic anchors, a plan's earlier
+  switched-off sections, the names a container anchor's section cites) reads the same blanked text
+  (`hidden_text.row_shape`). Bodies and their hashes still come from the stored text. A document's spans are a parse
+  input (`row_inputs`, only when it holds some), and the reconcile leg parses again every record from before parse
+  version 3, which was parsed with the passages in. Until it does, such a record is trusted ([one section, not the
+  document](#the-file-hooks-documents)). A record whose frontmatter was read with the passages in keeps the properties,
+  links and decisions a hidden line declared until it is parsed again for another reason (other text, spans, tags or
+  rules): no parse version names that reading, so nothing parses it again for it, and `knowledge.get` serves none of
+  them while the text it serves leaves part of the frontmatter out.
 
 ### Exclusion
 

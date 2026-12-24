@@ -180,3 +180,42 @@ describe("Coverage: the backfill of a profile change", () => {
     expect(screen.queryByText(/profile version/)).toBeNull();
   });
 });
+
+const blocksBlock = () =>
+  screen.queryByRole("heading", { name: /^Blocks left out, last pass/ })?.closest("section") ?? null;
+
+describe("Coverage: blocks the last pass left out", () => {
+  const PAGES: KnowledgeSourceDetail = {
+    ...DETAIL,
+    kind: "notion",
+    sync: { ...DETAIL.sync, skipped_blocks: { pdf: 2, child_database: 1, audio: 0 } },
+  };
+
+  // Fails when an administrator cannot read which blocks the last pass left out of a page
+  // store's copies, or a type it left none of is listed.
+  it("an administrator sees one line per block type in name order", async () => {
+    const { container } = show(PAGES, ADMIN);
+    const section = within(blocksBlock() as HTMLElement);
+    expect(section.getByRole("heading", { name: /^Blocks left out, last pass \(.+\)$/ })).toBeInTheDocument();
+    const types = section.getByRole("list", { name: "Blocks left out, by type" });
+    expect(
+      within(types)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual(["child_database 1", "pdf 2"]);
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  // Fails when a reader of the place, a withheld source, a pass that left nothing out or an
+  // answer without the counts shows a block.
+  it("a reader, a withheld source, an empty count and an older answer show no block", () => {
+    const shown = [
+      show(PAGES, READER),
+      show(PAGES, ADMIN, true),
+      show({ ...PAGES, sync: { ...PAGES.sync, skipped_blocks: {} } }, ADMIN),
+      show(DETAIL, ADMIN),
+    ];
+    expect(blocksBlock()).toBeNull();
+    for (const s of shown) s.unmount();
+  });
+});

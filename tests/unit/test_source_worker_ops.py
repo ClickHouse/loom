@@ -2213,7 +2213,9 @@ def test_no_other_op_writes_as_the_sync_actor(world: _World, library: _Library) 
         with acting_as(_worker()):
             for name in ("knowledge.add", "knowledge.upsert"):
                 op = OPERATIONS_BY_NAME[name]
-                await op.handler(op.input_model(**body, source_uri=f"doc-{name}"))
+                # The worker declares content from outside Loom where the op takes it.
+                declared = {"labels": []} if "labels" in op.input_model.model_fields else {}
+                await op.handler(op.input_model(**body, **declared, source_uri=f"doc-{name}"))
             bulk = OPERATIONS_BY_NAME["knowledge.bulk_add"]
             entry = {"source_uri": "doc-bulk", "content": TEXT}
             await bulk.handler(bulk.input_model(org=ORG, namespace=HOME, entries=[entry]))

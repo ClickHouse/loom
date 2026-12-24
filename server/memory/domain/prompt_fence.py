@@ -123,8 +123,9 @@ UNTRUSTED_NOTE: Final = (
 # change note, the repository path its text owner names (from its metadata, else its
 # address) and the checkout path a file hook reads it at, a listed document's preview
 # and uploaded file name, an outline's section text, a matching line's neighbours, a
-# locator's author names and the speakers of a chat or meeting. Not its headings
-# (`section`, `section_path`): a citation names the section exactly as the read holds it.
+# locator's author names, the speakers of a chat or meeting and the facet values its
+# source's rules read from its text or metadata. Not its headings (`section`,
+# `section_path`): a citation names the section exactly as the read holds it.
 UNTRUSTED_TEXT_FIELDS: Final = (
     "content",
     "value",
@@ -154,6 +155,7 @@ UNTRUSTED_TEXT_FIELDS: Final = (
     "context_after",
     "speaker",
     "speakers",
+    "facets",
 )
 # The cells of a list of items written as a table (a search reply's hits under `format:
 # "table"`): one array per item under `rows`, in the order `columns` names the items'
@@ -164,8 +166,9 @@ _TABLE_CELLS: Final = ("rows", "constants")
 # reached through (`via_path`) or matched by (`entity_via`). They come from the entity
 # graph and the namespace's identity, which other memories' text wrote, any of which may
 # be copied, and the graph keeps no memory behind an edge, so the hit's own class cannot
-# tell.
-UNTRUSTED_ANY_CLASS_FIELDS: Final = frozenset({"via_path", "entity_via"})
+# tell. And a search's facet counts (`facet_counts`), whose values the rules of copied
+# items' sources read from their text, counted over items the answer does not hold.
+UNTRUSTED_ANY_CLASS_FIELDS: Final = frozenset({"via_path", "entity_via", "facet_counts"})
 # The fields fenced on a record of any class held under one key: the names an `identity`
 # entry shows for a name the caller asked (`server.memory.api.models_identity`), which
 # the namespace's identity holds as other memories' text wrote them, as `entity_via` is;

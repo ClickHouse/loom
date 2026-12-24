@@ -287,24 +287,15 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "run by the program that exports from another memory system; the dashboard imports "
             "files with memory.import_curated"
         ),
-        "memory.clean_up": f"{NOT_YET_IN_DASHBOARD}: the Clean up tab of the Memories page",
         "memory.cross_promote": (
             "the memory drawer's Copy to… (memory.copy_to) makes the same copy with its lineage "
             "link; this by-id form needs admin on both namespaces"
-        ),
-        "memory.move_to_team": (
-            "the person asks their agent, which saved the note; no dashboard page shows private "
-            "notes yet"
         ),
         "memory.delete_version": (
             "the Memories page deletes the rows ticked on it with memory.apply, which "
             "tombstones each row at the version its preview showed"
         ),
         "memory.search_trace": "Recall Lab explains each ranking with memory.search explain=true",
-        "memory.touch": (
-            "an agent's keep-alive on memories it relies on; the memory drawer changes an "
-            "expiry with memory.set, which audits the change"
-        ),
         "memory.update": (
             "the memory drawer saves an edit with memory.set and brings an earlier version "
             "back with memory.update_by_id, by the id it holds"
@@ -398,9 +389,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             f"{CLIENT_CALL}: a bot checks a conversation's members before it posts"
         ),
     },
-    # ---- one coding session: its cost and the memories it was served
+    # ---- the coding sessions a person can see
     {
-        "session.receipt": f"{NOT_YET_IN_DASHBOARD}: the session timeline of the Code page",
         "session.list": (
             f"{CLIENT_CALL}; the dashboard opens a session from its run or from the Code page's "
             "list (code.agent_sessions)"

@@ -26,10 +26,21 @@ from server.memory.domain.lineage import MemoryKey
 
 TABLE = "loom.speaker_erasure_items"
 # A saga's lists: documents rewritten, deleted ones removed, held ones, decision keys, kept
-# titles, and listed documents whose head no longer held the person (`erased`: every
-# version below it purged, a deleted head removed for good; `already_removed`: no copy
-# held their words).
-KINDS = ("document", "deleted", "held", "decision", "title_kept", "erased", "already_removed")
+# titles, documents whose head no longer held the person (`erased`: every version below it
+# purged, a deleted head removed for good; `already_removed`: no copy held their words),
+# and the keys of the decisions quoting the person outside the erasure's reach, which stay
+# and the receipt counts (`decision_outside`).
+OUTSIDE = "decision_outside"
+KINDS = (
+    "document",
+    "deleted",
+    "held",
+    "decision",
+    "title_kept",
+    "erased",
+    "already_removed",
+    OUTSIDE,
+)
 # The preview record: one marker row per namespace the preview answered, one row per
 # document it listed, one with the keyed hashes of the person's words in each listed
 # document that holds any, one per derived row it found (listed, past its cap or outside
@@ -74,6 +85,10 @@ def key_of(text: str) -> MemoryKey:
 
 def decision_item(key: MemoryKey) -> Item:
     return ("decision", key[0], key_text(key), "")
+
+
+def outside_item(key: MemoryKey) -> Item:
+    return (OUTSIDE, key[0], key_text(key), "")
 
 
 def dumps(value: Mapping[str, Any]) -> str:
@@ -447,6 +462,7 @@ async def read_preview(
 
 __all__ = [
     "KINDS",
+    "OUTSIDE",
     "PREVIEW_COPYABLE",
     "PREVIEW_DERIVED",
     "PREVIEW_DOC",
@@ -466,6 +482,7 @@ __all__ = [
     "insert_items",
     "key_of",
     "key_text",
+    "outside_item",
     "page",
     "preview_marker",
     "preview_page",

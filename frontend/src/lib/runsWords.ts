@@ -21,6 +21,9 @@ export const REQUEST_RELEASE_BEHIND =
 export const BACK_TO_REQUEST = "the request";
 export const BACK_TO_RUN = "the run";
 
+/** Why a memory counts as likely used, on a run and in its session's timeline. */
+export const LIKELY_USED = "Loom saw a distinctive term of the memory in the agent's work.";
+
 export const OPEN_SKILL = "Open this skill";
 export const RUNS_SERVED_THIS = "Runs that were served this";
 export const servedChip = (key: string) => `Served: ${key}`;

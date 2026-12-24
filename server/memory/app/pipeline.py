@@ -37,7 +37,7 @@ from server.memory.api.models_bulk import (
     refused_facts,
 )
 from server.memory.api.models_crud import MemoryDeleteInput
-from server.memory.app import capture_review, link_suggestions, user_corrections
+from server.memory.app import capture_review, link_suggestions, private_echo, user_corrections
 from server.memory.app.assistant_learnings import file_assistant_rules
 from server.memory.app.extract import line_isolation
 from server.memory.app.pipeline_state import PipelineStep, StepCallable, WorkflowState
@@ -1536,6 +1536,25 @@ async def _step_bulk_write(
     return state
 
 
+# What of a fact can repeat a note. An entity or a concept is a name the two may share.
+_FACT_TEXTS = ("key", "value", "evidence", "derived")
+
+
+async def _drop_private(state: WorkflowState) -> None:
+    """Drop the facts that repeat a private note of the session's person: the turns were cut
+    before the extractor read them, but it can put a note together again from what they
+    left."""
+    facts = [*state.extracted_facts, *(fact for fact, _ in state.adopting)]
+    texts = [[fact.get(name) for name in _FACT_TEXTS] for fact in facts]
+    told = await private_echo.repeated(state.org, state.namespace, texts)
+    gone = {id(fact) for fact, repeats in zip(facts, told, strict=True) if repeats}
+    if not gone:
+        return
+    state.extracted_facts = [f for f in state.extracted_facts if id(f) not in gone]
+    state.adopting = [pair for pair in state.adopting if id(pair[0]) not in gone]
+    state.dropped_private += len(gone)
+
+
 async def _bulk_write(
     state: WorkflowState,
     config: dict[str, Any],
@@ -1544,6 +1563,7 @@ async def _bulk_write(
     undecided memories the verifier step routed here; a decision not adopted is
     written with the rest, so the fleet gate runs after the adoption."""
     del config
+    await _drop_private(state)
     await _file_agent_rules(state)
     state.extracted_facts += await _adopt(state, state.adopting)
     await line_isolation.hold_scoped_until_fleet(state)
