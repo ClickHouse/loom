@@ -86,7 +86,9 @@ class EvidenceItem:
     # For an item that follows another: `text` is its whole line, which its caller
     # fitted and rendered (another claim of a list of rows, `listed_disputes`). The
     # line is printed as given, an item of its own with each continuation line
-    # indented, and the list ends it with no `DISPUTE_READ`.
+    # indented, and the list ends it with no `DISPUTE_READ`. It is printed beside an
+    # ordered item of its citation too: a row of a narrower scope stored under the
+    # claim's key is another memory.
     as_given: bool = False
     # For a disputed definition, the other claims of its own dispute object: of the
     # items that share a citation, the one printed speaks for its own. None otherwise.
@@ -270,7 +272,8 @@ def _in_print_order(
     `max_per_group` ahead of the rest; and, by the citation they follow, the items
     printed after another's line (`EvidenceItem.follows`), one a citation too. Of the
     items that share a citation one is printed, and only the items given after that
-    one follow it: another row of its key has its own dispute."""
+    one follow it: another row of its key has its own dispute. An item its caller
+    rendered (`as_given`) follows whatever its citation, since its caller chose it."""
     deduped: list[EvidenceItem] = []
     seen_citations: set[str] = set()
     for item in sorted(items, key=lambda i: -float(i.score or 0.0)):
@@ -291,7 +294,7 @@ def _in_print_order(
             and id(after) in printed
             and after.citation == item.follows
             and item.text.strip()
-            and item.citation not in seen_citations
+            and (item.as_given or item.citation not in seen_citations)
         ):
             seen_citations.add(item.citation)
             followers.setdefault(item.follows, []).append(item)

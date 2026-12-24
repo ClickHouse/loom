@@ -472,8 +472,8 @@ def _body(
     if fenced:
         text = _fenced_on_line(text + cited, " ".join(lead.split()), names)
         names = cited = ""
-    said = f"{dispute} " if dispute else ""
-    return served_label.lead(st.printed) + names + said + text + cited
+    dispute_lead = f"{dispute} " if dispute else ""
+    return served_label.lead(st.printed) + names + dispute_lead + text + cited
 
 
 def _copied(hit: Mapping[str, Any]) -> bool:
@@ -683,12 +683,12 @@ def _row_line(
         marks += f" (superseded by {_key_named(newer)})"
     # An out-of-date row the caller did not write names its writer: it is theirs to fix.
     by = author_label([writer]) if (writer := _event(h).get("writer")) else ""
-    said = dispute or ListedDispute()
+    own = dispute or ListedDispute()
     body = _body(
-        h, st, decision=decision, whole=whole, fence=fence, text_chars=text_chars, dispute=said.lead
+        h, st, decision=decision, whole=whole, fence=fence, text_chars=text_chars, dispute=own.lead
     )
-    line = _with_checks(f"- {_own_name(h, home)}{marks}{by}: {body}{said.note}", h)
-    return "\n".join([line, *said.items])
+    line = _with_checks(f"- {_own_name(h, home)}{marks}{by}: {body}{own.note}", h)
+    return "\n".join([line, *own.items])
 
 
 def _claim_line(claim: DisputeItem, read: bool) -> str:
@@ -708,18 +708,21 @@ def _disputes(
     fence markers once another claim's line fences its body. `room` is what the rows
     left of `token_budget`: the other claims' lines are printed inside it, the first
     fenced one with what that line adds. Only a row of the caller's namespace `home`
-    can be a claim of its definitions."""
+    can be a claim of its definitions, and of those the row that is the claim's memory:
+    a row saved for one agent, user or session under a claim's key is told from it by
+    its memory id."""
     fenced = _RowMark("", "", False, True, "")
-    said = listed_disputes(
+    listed = listed_disputes(
         [
             ("" if _elsewhere(h, home) else str(h["memory_key"]), dispute_of(h.get("use_guidance")))
             for h in hits
         ],
+        ids=[str(h.get("memory_id") or "") for h in hits],
         room=room,
         line=_claim_line,
         fence=opening.growth(fenced),
     )
-    return said, opening.with_row(fenced) if any(d.copied for d in said) else opening
+    return listed, opening.with_row(fenced) if any(d.copied for d in listed) else opening
 
 
 def _key_named(hit: dict[str, Any]) -> str:
@@ -1077,12 +1080,12 @@ def _laid_out(
             whole_used += cost
     # What the rows left of the budget, beside the "… more" line when one prints.
     room = budget_chars - used - (len(_more_line(path, left_out)) + 1 if left_out else 0)
-    said, opening = _disputes([hits[i] for i in kept], home, room, opening)
+    listed, opening = _disputes([hits[i] for i in kept], home, room, opening)
     lines = [
         _row_line(hits[i], now, home, stages[i], whole=i < first, fence=True, dispute=dispute)
         if dispute != ListedDispute()
         else rows[i]
-        for i, dispute in zip(kept, said, strict=True)
+        for i, dispute in zip(kept, listed, strict=True)
     ]
     # `shown` when given: the rows the block prints, each with what is printed under it.
     printed.extend(hits[i] | {"line": line} for i, line in zip(kept, lines, strict=True))

@@ -2962,3 +2962,34 @@ async def test_a_team_row_under_the_key_of_another_definition_takes_no_lead_in_t
     )
     assert rule.startswith("- Team rule (by alice") and rule.endswith("[id: definition/b]")
     assert "DISPUTED with" not in rule and DISPUTE_UNSHOWN not in out.rendered
+
+
+@pytest.mark.asyncio
+async def test_a_narrower_row_under_a_claims_key_is_not_that_claim_in_the_block(
+    namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row saved for one agent under the key of a definition saved for the whole
+    namespace is another memory than that definition. Fails when the block starts that
+    row with the lead that names the disputed definition, does not print the other
+    definition under the definition that lists it, or, with the other definition a row
+    of the block too, gives the lead to the narrower row in its place."""
+    a, b = mark_tests.A, mark_tests.B
+    mark_tests._put(namespace, (a, THIRTY), (b, NINETY))
+    narrower = _row(b, json.dumps("A note of one agent."), memory_id="id-of-a-narrower-row")
+    out = await _block(monkeypatch, [_definition(namespace, a), narrower])
+    _, row, claim, other = out.rendered.split("\n")
+    assert row == _THIRTY_ROW
+    assert claim == (
+        f"  - [definition/b by=agent:b] {mark_tests.LEAD_A} {NINETY['body']}{DISPUTE_READ}"
+    )
+    assert other == "- definition/b: A note of one agent."
+    assert [p.line for p in out.printed] == [f"{row}\n{claim}", other]
+
+    rows = [_definition(namespace, a), narrower, _definition(namespace, b)]
+    three = await _block(monkeypatch, rows)
+    _, first, second, third = three.rendered.split("\n")
+    text = _THIRTY_ROW.removeprefix("- definition/a: ")
+    assert first == f"- definition/a: {mark_tests.LEAD_B} {text}"
+    assert second == other
+    assert third.startswith(f"- definition/b: {mark_tests.LEAD_A} ")
+    assert DISPUTE_READ not in three.rendered and DISPUTE_UNSHOWN not in three.rendered

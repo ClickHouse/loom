@@ -19,7 +19,9 @@ from server.memory.domain.context_layout import (
     _DEFAULT_SECTION_TOKENS,
     DISPUTE_READ,
     DISPUTE_UNSHOWN,
+    _trim,
     dispute_items,
+    item_safe_cut,
     place_dispute_items,
     unshown_notes,
 )
@@ -538,10 +540,16 @@ def _claim_line(claim: Any, read: bool) -> str:
     return "  " + dispute_item_line(claim, body_chars=None, read=read)
 
 
+def _ids(hits: list[tuple[str, Any]]) -> list[str]:
+    """The memory id of each row of `hits`, as `_other` names the claim under its key."""
+    return [f"id-{key}" for key, _ in hits]
+
+
 def _listed(hits: list[tuple[str, Any]], room: int) -> list[Any]:
+    """What a listing prints of `hits`, each row the memory its key names."""
     from server.memory.domain.context_layout import listed_disputes
 
-    return listed_disputes(hits, room=room, line=_claim_line)
+    return listed_disputes(hits, ids=_ids(hits), room=room, line=_claim_line)
 
 
 def test_a_listing_prints_the_claims_that_fit_and_says_what_it_left_out() -> None:
@@ -633,7 +641,7 @@ def test_a_listing_says_which_item_holds_copied_text() -> None:
 
     def fenced(other: Any, room: int) -> Any:
         hits = [(A, _detail(other))]
-        return listed_disputes(hits, room=room, line=_claim_line, fence=10)[0]
+        return listed_disputes(hits, ids=_ids(hits), room=room, line=_claim_line, fence=10)[0]
 
     assert fenced(copied, room + 9) == ListedDispute(note=DISPUTE_READ + DISPUTE_UNSHOWN)
     assert fenced(copied, room + 10) == listed
@@ -682,3 +690,95 @@ def test_a_following_item_given_as_its_whole_line_is_printed_as_given() -> None:
     ]
     assert packed.citations == [row.citation, claim.citation, "memory:n/note"]
     assert packed.kept[1] is claim
+
+
+def test_a_listing_tells_a_claim_by_its_memory_and_not_by_its_key() -> None:
+    """A dispute object names each other claim by its memory id. Fails when a row that
+    is another memory stored under the key of a claim starts with the lead, when the
+    claim is then not placed under the definition that lists it, or when the closing
+    note of an incomplete object is printed after that row."""
+    from server.memory.domain.context_layout import ListedDispute, listed_disputes
+
+    def listed(hits: list[tuple[str, Any]], *ids: str) -> list[Any]:
+        return listed_disputes(hits, ids=ids, room=4000, line=_claim_line)
+
+    hits = [(A, _detail(_other(B))), (B, None)]
+    b = f"  - [definition/b by=agent:b] {_LEAD} ninety days{DISPUTE_READ}"
+    assert listed(hits, "id-definition/a", "id-of-a-narrower-row") == [
+        ListedDispute(items=(b,), keys=(B,)),
+        ListedDispute(),
+    ]
+    # The claim's own memory starts with the lead, and the claim is printed once.
+    assert listed(hits, "id-definition/a", "id-definition/b") == [
+        ListedDispute(),
+        ListedDispute(lead=_LEAD),
+    ]
+    # With the claim a row too, the lead is its own, whichever of the two comes first.
+    lead_b = _LEAD.replace("definition/a", "definition/b")
+    three = [(A, _detail(_other(B))), (B, None), (B, _detail(_other(A)))]
+    ids = ("id-definition/a", "id-of-a-narrower-row", "id-definition/b")
+    assert listed(three, *ids) == [
+        ListedDispute(lead=lead_b),
+        ListedDispute(),
+        ListedDispute(lead=_LEAD),
+    ]
+    cut = [(A, _detail(_other(B), incomplete=True)), (B, None)]
+    noted = listed(cut, "id-definition/a", "id-of-a-narrower-row")
+    assert noted == [ListedDispute(items=(b + DISPUTE_UNSHOWN,), keys=(B,)), ListedDispute()]
+
+
+def test_a_cut_never_falls_between_a_definition_and_the_claims_printed_after_it() -> None:
+    """Fails when a cut keeps the line of a definition that has no lead of its own and
+    drops or cuts an item of another claim printed after it, so the definition reads
+    as undisputed; when it takes a row before the definition or after the claims with
+    it; or when a cut in a row that is itself a claim takes the row above it, which
+    names that row in a lead of its own."""
+    row = "- [memory:n/note by=agent:n] a note"
+    definition = "- [memory:n/definition/a by=agent:a date=2026-09-12] thirty days\n  a later line"
+    b = f"- [memory:n/definition/b by=agent:b] {_LEAD} ninety days{DISPUTE_READ}"
+    c = f"- [memory:n/definition/c by=agent:c] {_LEAD} sixty\n  days"
+    last = "- [memory:n/other by=agent:o] another note"
+    text = "\n".join([row, definition, b, c, last])
+    start, end = text.index(definition), text.index(c) + len(c)
+    inside = (
+        start + 5,
+        text.index("a later line"),
+        text.index(b) - 1,
+        text.index(b),
+        text.index("ninety"),
+        text.index(c) + 3,
+        end - 1,
+    )
+    for cut in inside:
+        assert item_safe_cut(text, cut) == start, cut
+    # Before the definition and from the end of its last claim on, nothing is lost.
+    for cut in (text.index("a note"), start, end, text.index("another")):
+        assert item_safe_cut(text, cut) == cut, cut
+    for budget in range(len(row) + 20, len(text)):
+        kept, was_cut = _trim(text, budget)
+        assert was_cut and row in kept, budget
+        if "- [memory:n/definition/a" in kept:
+            assert b in kept and c in kept, budget
+
+    # A section that labels its rows with their layer, and a claim with its key alone.
+    stack = "\n".join(
+        [
+            "- [pinned/definition/a by=agent:a] thirty days",
+            f"- [definition/b by=agent:b] {_LEAD} ninety days",
+            "- [recent_recall/note by=unknown] a note",
+        ]
+    )
+    assert item_safe_cut(stack, stack.index("ninety")) == 0
+    # Two rows that are each the other's claim both say so: a cut in the second keeps
+    # the first.
+    lead_b = _LEAD.replace("definition/a", "definition/b")
+    both = "\n".join(
+        [
+            f"- [memory:n/definition/a by=agent:a] {lead_b} thirty days",
+            f"- [memory:n/definition/b by=agent:b] {_LEAD} ninety days",
+        ]
+    )
+    assert item_safe_cut(both, both.index("ninety")) == both.index("ninety")
+    # An item that names another definition than the one above it is no claim of it.
+    apart = "\n".join(["- [memory:n/definition/x by=agent:x] ten days", b])
+    assert item_safe_cut(apart, apart.index("ninety")) == apart.index("ninety")

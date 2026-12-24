@@ -107,6 +107,9 @@ DISPUTE_READ = " (every claim: memory.definitions.disputes)"
 # (`DefinitionDisputeDetail.incomplete`), and what a text with a budget ends one with
 # when it printed not all of the claims the object lists.
 DISPUTE_UNSHOWN = " (disputed: the definitions of this name may not all be shown in full)"
+# What the lead of a definition left in disagreement opens with, before the key of the
+# definition it names (`_lead`).
+_DISPUTED_WITH = "DISPUTED with "
 _NO_TEXT = "(text not shown)"
 
 
@@ -161,7 +164,7 @@ def _lead(state: Any, name: str, key: str, own_scope: Any, key_scope: Any) -> st
         )
     if state == ALLOWED:
         return f"BOTH APPLY with {named}."
-    return f"DISPUTED with {named}: none is preferred, so show both or ask which applies."
+    return f"{_DISPUTED_WITH}{named}: none is preferred, so show both or ask which applies."
 
 
 def _name(detail: Any) -> str:
@@ -319,9 +322,26 @@ def _listed_notes(
     ]
 
 
+def _claims_alone(hits: Sequence[tuple[str, Any]], ids: Sequence[str]) -> list[tuple[str, Any]]:
+    """`hits` with the key "" for each row that is another memory than the claim its key
+    names. `ids` holds each row's memory id, and a dispute object names each other claim
+    by its own (`OtherClaim.memory_id`): a namespace has one claim a key, so a row saved
+    for one agent, user or session under that key is no claim of the namespace."""
+    claims = {
+        str(_of(other, "memory_key")): str(_of(other, "memory_id"))
+        for _, detail in hits
+        for other in (_of(detail, "others") or [] if detail else [])
+    }
+    return [
+        (key if claims.get(key, row_id) == row_id else "", detail)
+        for (key, detail), row_id in zip(hits, ids, strict=True)
+    ]
+
+
 def listed_disputes(
     hits: Sequence[tuple[str, Any]],
     *,
+    ids: Sequence[str],
     room: int,
     line: Callable[[DisputeItem, bool], str],
     size: Callable[[str], int] = len,
@@ -330,11 +350,14 @@ def listed_disputes(
     """What a listing prints of its rows' disputes, by row, as a search text prints them
     (`place_dispute_items`, `unshown_notes`), for a text that lays its rows out before
     their disputes. `hits` are the rows the listing prints, as `place_dispute_items`
-    takes them. A listing prints the dispute of a definition left in disagreement
-    alone (`disputed`): one whose definitions both stand prints as a row with no
-    dispute object. `line` is another claim's line as the listing prints it after its
-    row (`dispute_item_line`), ending with the read that lists every claim when told
-    to, and `size` measures a text as the listing stores it.
+    takes them, and `ids`, beside them, the memory id of each: a row is the claim a
+    dispute object lists under its key only when it is that claim's memory
+    (`_claims_alone`), and the claim is printed after its definition otherwise. A
+    listing prints the dispute of a definition left in disagreement alone
+    (`disputed`): one whose definitions both stand prints as a row with no dispute
+    object. `line` is another claim's line as the listing prints it after its row
+    (`dispute_item_line`), ending with the read that lists every claim when told to,
+    and `size` measures a text as the listing stores it.
 
     A lead and a note are part of a row's own line and are printed whatever `room` is.
     `room` is what the rows left of the listing's budget: the leads take theirs first,
@@ -345,6 +368,7 @@ def listed_disputes(
     says that the definitions may not all be shown (`_listed_notes`), as the text does
     for a dispute object that is incomplete."""
     hits = [(key, detail if disputed(detail) else None) for key, detail in hits]
+    hits = _claims_alone(hits, ids)
     leads, under = place_dispute_items(hits)
     incomplete = unshown_notes(hits)
     room -= sum(size(lead) + 1 for lead in leads if lead)
@@ -406,7 +430,8 @@ def _procedure_line(m: Any, label: str, steps: str, avoid: str) -> str:
 
 def _trim(text: str, char_budget: int) -> tuple[str, bool]:
     """`text` cut to `char_budget` with a truncation mark; never between a decision's line
-    and its check lines (`item_safe_cut`), and never leaving a fence open (`_kept`)."""
+    and its check lines, nor between a disputed definition and the other claims printed
+    after it (`item_safe_cut`), and never leaving a fence open (`_kept`)."""
     if len(text) <= char_budget:
         return text, False
     if char_budget <= 20:
@@ -448,19 +473,53 @@ def _open_fence(text: str, cut: int) -> re.Match[str] | None:
 _CHECK_LINE = re.compile(rf"(?:  )?{CHECK_LINE_START}")
 
 
+# The `- [` line of an item whose text starts with the lead of a definition left in
+# disagreement (`_lead`), as the item of another claim does: group 1 is the key the lead
+# names.
+_CLAIM_LINE = re.compile(rf'- \[[^\]\n]*\] {_DISPUTED_WITH}(\S+) \(name "')
+# What the `- [` line of an item is labelled with first: its citation, or its key.
+_ITEM_NAME = re.compile(r"- \[([^\s\]]+)")
+
+
 def item_safe_cut(text: str, cut: int) -> int:
-    """Where to cut `text` so that no decision is left without its check lines: a cut
-    after the start of an item's `- [` line that has check lines among the lines under it
-    and before the end of the last of them moves back to the start of that `- [` line, so
-    the decision drops with them; any other cut stays where it is. An item's lines are its
-    `- [` line, then each line indented under it (`one_item`) or a check line."""
+    """Where to cut `text` so that no decision is left without its check lines, and no
+    disputed definition without the other claims printed after it: a cut after the start
+    of an item's `- [` line and before the end of what belongs with that item moves back
+    to the start of that `- [` line, so the item drops with it; any other cut stays where
+    it is. What belongs with an item: the check lines among the lines under it, and, for
+    a definition with no lead of its own, the items of its other claims (`_claims_end`),
+    without which its line would read as undisputed. An item's lines are its `- [` line,
+    then each line indented under it (`one_item`) or a check line."""
     # The `- [` line of the item the cut falls in, up from the line holding the cut.
-    start = text.rfind("\n", 0, cut) + 1
-    while not text.startswith("- [", start):
-        if start == 0 or not _under_item(text, start):
-            return cut
-        start = text.rfind("\n", 0, start - 1) + 1
-    # The end of the item's last check line.
+    held = _item_start(text, text.rfind("\n", 0, cut) + 1)
+    if held is None:
+        return cut
+    start = _definition_start(text, held)
+    last = max(_checks_end(text, start), _claims_end(text, start))
+    return start if start < cut < last else cut
+
+
+def _item_start(text: str, at: int) -> int | None:
+    """Where the `- [` line of the item that holds the line starting at `at` starts; None
+    when that line belongs to no item."""
+    while not text.startswith("- [", at):
+        if at == 0 or not _under_item(text, at):
+            return None
+        at = text.rfind("\n", 0, at - 1) + 1
+    return at
+
+
+def _item_end(text: str, start: int) -> int:
+    """Where the last line of the item whose `- [` line starts at `start` ends."""
+    newline = text.find("\n", start)
+    while newline != -1 and _under_item(text, newline + 1):
+        newline = text.find("\n", newline + 1)
+    return len(text) if newline == -1 else newline
+
+
+def _checks_end(text: str, start: int) -> int:
+    """Where the last check line of the item whose `- [` line starts at `start` ends; -1
+    for an item with none."""
     last_check = -1
     newline = text.find("\n", start)
     while newline != -1 and _under_item(text, newline + 1):
@@ -468,7 +527,54 @@ def item_safe_cut(text: str, cut: int) -> int:
         if _CHECK_LINE.match(text, newline + 1):
             last_check = len(text) if following == -1 else following
         newline = following
-    return start if start < cut < last_check else cut
+    return last_check
+
+
+def _claim_of(text: str, start: int) -> str:
+    """The key the item whose `- [` line starts at `start` names in the lead its text
+    starts with (`_CLAIM_LINE`); "" for an item whose text starts with none."""
+    named = _CLAIM_LINE.match(text, start)
+    return named[1] if named else ""
+
+
+def _says_nothing(text: str, start: int, key: str) -> bool:
+    """Whether the item whose `- [` line starts at `start` is the definition under `key`
+    and that line says nothing of a dispute: it is labelled with `key`, alone or after
+    its namespace or layer, and holds no lead. A definition whose line holds a lead names
+    another definition itself, so a cut after it leaves that word."""
+    name = _ITEM_NAME.match(text, start)
+    end = text.find("\n", start)
+    line = text[start : len(text) if end == -1 else end]
+    labelled = name is not None and (name[1] == key or name[1].endswith(f"/{key}"))
+    return labelled and _DISPUTED_WITH not in line
+
+
+def _definition_start(text: str, start: int) -> int:
+    """Where the item starts that the item whose `- [` line starts at `start` belongs
+    with: for the item of another claim, the definition it is printed after, above the
+    claims between the two; `start` for any other item."""
+    key, at = _claim_of(text, start), start
+    while key and at > 0:
+        above = _item_start(text, text.rfind("\n", 0, at - 1) + 1)
+        if above is None:
+            break
+        if _claim_of(text, above) != key:
+            return above if _says_nothing(text, above, key) else start
+        at = above
+    return start
+
+
+def _claims_end(text: str, start: int) -> int:
+    """Where the last item of another claim ends that is printed after the definition
+    whose `- [` line starts at `start`; -1 for an item no such item follows, and for a
+    definition whose own line holds a lead (`_says_nothing`)."""
+    end = _item_end(text, start)
+    key = _claim_of(text, end + 1)
+    if not key or not _says_nothing(text, start, key):
+        return -1
+    while _claim_of(text, end + 1) == key:
+        end = _item_end(text, end + 1)
+    return end
 
 
 def _under_item(text: str, at: int) -> bool:
