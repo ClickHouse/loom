@@ -777,10 +777,13 @@ merge`.
   append-only governance journal replaced and refusing a change again after it.
 - `scripts/gates/deployment_scenario.py`: seeds a deployment over the API (memory with
   revisions, a delete, a pin, a blacklist entry, a document and its original file, a
-  grant, a run, an inbox task, a conversation, a procedure) and a volume of each kind
-  (memories spread over many end users, a grant per member, documents with their original
-  files), and verifies it on another, with a new write read back. Each move and upgrade
-  path runs it before and after.
+  grant, a run, an inbox task, a conversation, a procedure, and a memory derived from
+  another namespace, which a build that labels writes stores in its target's derived
+  shadow) and a volume of each kind (memories spread over many end users, a grant per
+  member, documents with their original files), and verifies it on another, with a new
+  write read back. Each move and upgrade path runs it before and after. A deployment
+  seeded by the release takes its derived memory from this build after its upgrade, and
+  a merge's source has none: a merge reads an export, which leaves shadows out.
 - `scripts/gates/deployment_moves.py` (CI job `deployment-moves`,
   `make test-deployment-moves`): the newest release seeds an empty ClickHouse of the
   release its chart pins and indexes a repository, a move with this build refuses the

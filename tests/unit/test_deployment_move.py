@@ -2565,9 +2565,12 @@ class _Deployment(deployment_scenario.Api):
         return None
 
     def rename_org(self, old: str, new: str) -> None:
-        """Every row of org `old` under org `new`, as a merge that renames the org."""
+        """Every row of org `old` under org `new`, as a merge that renames the org. A merge
+        reads an export, which leaves derived shadows out."""
         self.memories = {
-            (new if k[0] == old else k[0], *k[1:]): r for k, r in self.memories.items()
+            (new if k[0] == old else k[0], *k[1:]): r
+            for k, r in self.memories.items()
+            if not (k[0] == old and k[1].endswith("~derived"))
         }
         self.written = {(new if k[0] == old else k[0], k[1]): r for k, r in self.written.items()}
 
@@ -2611,8 +2614,8 @@ def test_a_memory_derived_from_another_namespace_reads_back_from_its_shadow() ->
     records its label and reads it back by naming `notes`, and a move that left the shadow
     behind fails that check."""
     deployment, expected = _seeded(("team", "notes"), label_from="team")
-    key, value, names = expected["namespaces"]["notes"]["labelled"]
-    assert (key, names) == ("labelled-a", ["team"])
+    [[key, value, names]] = expected["namespaces"]["notes"]["labelled"]
+    assert (key, names) == ("labelled-a-0", ["team"])
     assert "labelled" not in expected["namespaces"]["team"]
     assert deployment.memories["acme", "notes~derived", "agent-a", key]["versions"] == [value]
     report = deployment_scenario.Report()
@@ -2622,7 +2625,47 @@ def test_a_memory_derived_from_another_namespace_reads_back_from_its_shadow() ->
     report = deployment_scenario.Report()
     deployment_scenario.verify(deployment, expected, {}, report)
     assert report.failures == [
-        "acme/notes (a): memory labelled-a, stored in its derived shadow, labelled ['team'], reads"
+        "acme/notes (a): memory labelled-a-0, stored in its derived shadow, labelled ['team'], "
+        "reads"
+    ]
+
+
+def test_a_derived_memory_added_after_the_seed_reads_back_beside_the_seed_s_own() -> None:
+    """A deployment a release seeded takes its derived memory from this build after its
+    upgrade (`scenario label`): the expectation keeps both, each under its own key."""
+    deployment, expected = _seeded(("team", "notes"), label_from="team")
+    deployment_scenario.add_labelled(deployment, expected, "notes", "team")
+    held = expected["namespaces"]["notes"]["labelled"]
+    assert [key for key, _, _ in held] == ["labelled-a-0", "labelled-a-1"]
+    report = deployment_scenario.Report()
+    deployment_scenario.verify(deployment, expected, {}, report)
+    assert (report.failures, report.passed) == ([], 2 * 18 + 2)
+
+
+def test_the_label_command_adds_the_derived_memory_to_the_expectation_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    deployment, expected = _seeded(("team", "notes"))
+    monkeypatch.setattr(deployment_scenario, "_api", lambda args: deployment)
+    monkeypatch.setattr(deployment_scenario, "_wait_ready", lambda api: None)
+    path = tmp_path / "exp-a.json"
+    path.write_text(json.dumps(expected))
+    args = ["--url", "http://a", "--expect", str(path), "--namespace", "notes"]
+    assert deployment_scenario.main(["label", *args, "--label-from", "team"]) == 0
+    [[key, _, names]] = json.loads(path.read_text())["namespaces"]["notes"]["labelled"]
+    assert (key, names) == ("labelled-a-0", ["team"])
+
+
+def test_a_merged_source_holds_no_derived_memory() -> None:
+    """A merge reads an export, which leaves derived shadows out, so a merged source seeded
+    with one fails its check: the gate seeds it without (`label=False`)."""
+    deployment, expected = _seeded(("team", "notes"), label_from="team")
+    deployment.rename_org("acme", "merged")
+    report = deployment_scenario.Report()
+    deployment_scenario.verify(deployment, expected, {"acme": "merged"}, report, merged=True)
+    assert report.failures == [
+        "merged/notes (a): memory labelled-a-0, stored in its derived shadow, labelled "
+        "['team'], reads"
     ]
 
 
@@ -2650,6 +2693,35 @@ def test_the_gate_seeds_each_namespace_on_a_token_of_its_own(
     assert ran == [("first", "team", ""), ("second", "notes", "team")]
     namespaces = {"team": {"n": "team"}, "notes": {"n": "notes"}}
     assert json.loads(out.read_text()) == {"org": "acme", "tag": "a", "namespaces": namespaces}
+    # A merge's source, which holds no derived memory.
+    ran.clear()
+    minted = iter(["third", "fourth"])
+    deployment_moves.seed("http://a", lambda: next(minted), "--org", "acme", out=out, label=False)
+    assert ran == [("third", "team", ""), ("fourth", "notes", "")]
+
+
+def test_the_gate_derives_a_memory_into_the_second_namespace_of_a_seed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from scripts.gates import deployment_moves
+
+    ran: list[tuple[str, ...]] = []
+    monkeypatch.setattr(deployment_moves, "scenario", lambda *a: ran.append(a))
+    exp = tmp_path / "exp-a.json"
+    deployment_moves.derive("http://a", "token", exp)
+    assert ran == [
+        (
+            "label",
+            "http://a",
+            "token",
+            "--expect",
+            str(exp),
+            "--namespace",
+            "notes",
+            "--label-from",
+            "team",
+        )
+    ]
 
 
 def test_a_merged_org_is_checked_for_what_a_merge_carries_alone() -> None:

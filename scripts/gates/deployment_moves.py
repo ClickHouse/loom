@@ -437,13 +437,16 @@ def scenario(mode: str, url: str, token: str, *args: str) -> None:
         )
 
 
-def seed(url: str, token: Callable[[], str] | None, *args: str, out: Path) -> None:
+def seed(
+    url: str, token: Callable[[], str] | None, *args: str, out: Path, label: bool = True
+) -> None:
     """`scenario seed`, one namespace at a time, each on a token `token` mints for it, and
     their expectations in `out` as one. A bot's write takes the label of what its token
     read, and a labelled write is stored in its target's derived shadow, which a reader of
     the target alone does not read: one token that seeded a namespace would label its
-    writes in the next. Each namespace after the first takes one memory derived from the
-    first, so a move or an absorb carries a derived shadow too."""
+    writes in the next. With `label`, each namespace after the first takes a memory
+    derived from the first, which a build that labels writes stores in that shadow. A
+    merge reads an export, which leaves shadows out, so its source is seeded without one."""
     from scripts.gates.deployment_scenario import DEFAULT_NAMESPACES
 
     first = DEFAULT_NAMESPACES[0]
@@ -451,7 +454,7 @@ def seed(url: str, token: Callable[[], str] | None, *args: str, out: Path) -> No
     exp: dict[str, Any] = {}
     for ns in DEFAULT_NAMESPACES:
         part = out.with_name(f"{out.stem}-{ns}{out.suffix}")
-        label = ["--label-from", first] if ns != first else []
+        derived = ["--label-from", first] if label and ns != first else []
         scenario(
             "seed",
             url,
@@ -459,13 +462,23 @@ def seed(url: str, token: Callable[[], str] | None, *args: str, out: Path) -> No
             *args,
             "--namespace",
             ns,
-            *label,
+            *derived,
             "--out",
             str(part),
         )
         exp = json.loads(part.read_text())
         namespaces |= exp["namespaces"]
     out.write_text(json.dumps({**exp, "namespaces": namespaces}, indent=2))
+
+
+def derive(url: str, token: str, exp: Path) -> None:
+    """A memory derived from the first seeded namespace into the second, written by this
+    build into the second's derived shadow and added to `exp`: a deployment seeded by a
+    release without labels holds no shadow until then."""
+    from scripts.gates.deployment_scenario import DEFAULT_NAMESPACES
+
+    first, then = DEFAULT_NAMESPACES[:2]
+    scenario("label", url, token, "--expect", str(exp), "--namespace", then, "--label-from", first)
 
 
 def _call(url: str, token: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -721,6 +734,8 @@ def upgrade(stores: Stores, work: Path, base: str) -> tuple[Deployment, int, Pat
     upgrade_in_place(a)
     scenario("verify", a.url, mint(), "--expect", str(exp))
     verify_code(a.url, mint(), code)
+    # Each move from here carries a derived shadow.
+    derive(a.url, mint(), exp)
     return a, ch, exp, code
 
 
@@ -1107,6 +1122,8 @@ def consolidate_postgres(stores: Stores, work: Path, base: str) -> None:
     upgrade_in_place(team)
     scenario("verify", team.url, token, "--expect", str(exp))
     verify_code(team.url, token, code)
+    # The absorb into ClickHouse and Postgres carries a derived shadow.
+    derive(team.url, mint(secret, org="umbrella"), exp)
     # Parked by this build as an object in the team's bucket, beside its originals.
     _park(team.url, token, AS_OBJECT)
     if not objects_under(s3, "team-umbrella", OFFLOADS_OF_UMBRELLA):
@@ -1202,7 +1219,16 @@ def _merge_one(central: Deployment, stores: Stores, work: Path) -> Path:
     team.use_roots(secret)
     team.serve()
     exp = work / "exp-m.json"
-    seed(team.url, lambda: mint(secret, org="massive"), "--org", "massive", "--tag", "m", out=exp)
+    seed(
+        team.url,
+        lambda: mint(secret, org="massive"),
+        "--org",
+        "massive",
+        "--tag",
+        "m",
+        out=exp,
+        label=False,
+    )
     token_file = work / "massive.token"
     token_file.write_text(mint(secret, platform=True))
     # The subjects that hold grants but no account in the bundle, which the plan asks the

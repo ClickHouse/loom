@@ -342,21 +342,34 @@ def seed(
             "volume": _seed_volume(api, base, agent, tag, ns, volume),
         }
         if label_from and label_from != ns:
-            exp["namespaces"][ns]["labelled"] = _labelled(api, base, agent, tag, label_from)
+            add_labelled(api, exp, ns, label_from)
     return exp
 
 
-def _labelled(api: Api, base: dict[str, str], agent: str, tag: str, source: str) -> list[Any]:
+def add_labelled(api: Api, exp: dict[str, Any], ns: str, source: str) -> None:
+    """Write into `ns` of the seeded org a memory derived from `source`, and add it to what
+    `exp` expects there."""
+    n = exp["namespaces"][ns]
+    held = n.setdefault("labelled", [])
+    base = {"org": exp["org"], "namespace": ns}
+    held.append(_labelled(api, base, n["agent"], exp["tag"], source, len(held)))
+
+
+def _labelled(
+    api: Api, base: dict[str, str], agent: str, tag: str, source: str, i: int
+) -> list[Any]:
     """A memory written in a run that read `source`'s pinned memory. A build that labels
     writes stores it in this namespace's derived shadow, which only a reader who holds
-    `source` too reads (docs/architecture/labels.md); an older build stores it here. Its
-    key, its value and the namespaces its label names."""
+    `source` too reads (docs/architecture/labels.md). It lands in the namespace itself on
+    a build without labels, on a server with sign-in off (Loom Lite), whose writes have no
+    principal to label, and while the fleet is below the run-reads gate, which stores a
+    write unchecked. Its key, its value and the namespaces its label names."""
     began = api.call("run.begin", {**base, "agent": agent, "goal": f"labelled write {tag}"})
     run = _find(began, "run_id")
     pinned = {**base, "namespace": source, "agent": agent, "memory_key": f"pinned-{tag}"}
     api.call("memory.get", pinned, run=run)
-    key = f"labelled-{tag}"
-    value = f"{_words(tag, base['namespace'], 'label')}: drawn from {source}, word lb{tag}x."
+    key = f"labelled-{tag}-{i}"
+    value = f"{_words(tag, base['namespace'], 'label', i)}: from {source}, word lb{tag}{i}x."
     body = {**base, "agent": agent, "memory_key": key, "value": value}
     wrote = api.call("memory.set", body, run=run)
     api.call("run.complete", {**base, "run_id": run, "status": "completed", "final_response": key})
@@ -420,8 +433,7 @@ def verify(
         key, value = n["pinned"]
         got = _try(api, "memory.get", {**scope, "memory_key": key})
         rep.check(value in _text(got), f"{where}: pinned memory {key} reads")
-        if n.get("labelled"):
-            key, value, names = n["labelled"]
+        for key, value, names in n.get("labelled", []):
             got = _try(api, "memory.get", {**scope, "memory_key": key})
             stored = f"its derived shadow, labelled {names}" if names else "the namespace"
             rep.check(value in _text(got), f"{where}: memory {key}, stored in {stored}, reads")
@@ -574,12 +586,16 @@ def _api(args: argparse.Namespace) -> Api:
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
-    for name in ("seed", "verify"):
+    for name in ("seed", "label", "verify"):
         s = sub.add_parser(name)
         s.add_argument("--url", required=True)
         s.add_argument("--token", default="")
         s.add_argument("--token-file", default="")
-        if name == "seed":
+        if name == "label":
+            s.add_argument("--expect", required=True, help="a seed's expectations, updated")
+            s.add_argument("--namespace", required=True)
+            s.add_argument("--label-from", required=True)
+        elif name == "seed":
             s.add_argument("--org", required=True)
             s.add_argument("--tag", required=True)
             s.add_argument("--namespace", dest="namespaces", action="append", default=None)
@@ -622,6 +638,13 @@ def main(argv: list[str] | None = None) -> int:
         with open(args.out, "w") as f:
             json.dump(exp, f, indent=2)
         print(f"wrote {args.out}")
+        return 0
+    if args.cmd == "label":
+        with open(args.expect) as f:
+            exp = json.load(f)
+        add_labelled(api, exp, args.namespace, args.label_from)
+        with open(args.expect, "w") as f:
+            json.dump(exp, f, indent=2)
         return 0
     renames = dict(r.split("=", 1) for r in args.rename)
     rep = Report()
