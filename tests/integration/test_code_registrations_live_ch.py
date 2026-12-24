@@ -7,7 +7,10 @@ namespace purge leaves none."""
 
 from __future__ import annotations
 
+import asyncio
+import math
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -145,6 +148,39 @@ async def test_the_rows_follow_a_file_through_an_edit_and_a_delete(ch_client: An
     await tombstone_file(repo, org, ns, path=CMD, embedding_model="m")
     assert await _facts(repo, org, ns, CMD) == []
     assert await _facts(repo, org, ns, OTHER) == other, "another file's rows stay"
+
+
+async def _created(org: str, ns: str, path: str, *, tombstones: bool) -> dict[Any, int]:
+    """The `created_at` of each of `path`'s live rows, or of its tombstones, in epoch
+    seconds, by fact."""
+    rows = await get_client().query_all(
+        "SELECT role, key, line, ordinal, toUnixTimestamp(created_at) AS created "
+        "FROM loom.code_registrations WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND path = {path:String} AND (tombstoned_at IS NOT NULL) = {tombstones:Bool}",
+        {"org": org, "ns": ns, "path": path, "tombstones": tombstones},
+    )
+    return {
+        (r["role"], r["key"], int(r["line"]), int(r["ordinal"])): int(r["created"]) for r in rows
+    }
+
+
+async def test_a_row_carries_the_time_it_was_written_and_its_tombstone_keeps_it(
+    ch_client: Any,
+) -> None:
+    org, ns = unique_org("registrations"), "code-registrations"
+    await get_client().connect()
+    repo = CodeRepo()
+
+    before = math.floor(time.time())
+    await _ingest(repo, org, ns, CMD, SOURCE, FIRST)
+    after = math.ceil(time.time())
+    written = await _created(org, ns, CMD, tombstones=False)
+    assert len(written) == len(await _facts(repo, org, ns, CMD))
+    assert all(before <= t <= after for t in written.values()), written
+
+    await asyncio.sleep(1.1)  # a tombstone stamped at its own write would read later
+    await tombstone_file(repo, org, ns, path=CMD, embedding_model="m")
+    assert await _created(org, ns, CMD, tombstones=True) == written
 
 
 async def test_the_answers_say_where_a_function_is_registered_and_what_may_call_it(
