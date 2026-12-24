@@ -1506,10 +1506,10 @@ best answer the store has, and every read says so. `memory.get` and search hits 
 `recheck_due: true`, the hit's `use_guidance` reads `recheck_source` with the reason
 `source_recheck_needed` and `freshness.recheck: due`, `memory.ask` lists the due facts it
 cited under `recheck_due_keys`, and `namespace.worklist` lists the row under the kind
-`recheck_due`. A restatement, a new value
-or a `memory.verify` confirms the fact: it moves a cadence forward from that moment and
-clears a one-off date that has passed. A touch, a lock or a status change keeps both
-columns as they are ([facts to recheck](../features/memory/writing.md#facts-to-recheck)).
+`recheck_due`. A restatement, a new value or a `memory.verify` confirms the fact: it moves a
+cadence forward from that moment and clears a one-off date that has passed. A touch, a lock
+or a status change keeps both columns as they are
+([facts to recheck](../features/memory/writing.md#facts-to-recheck)).
 
 A read with no time field returns the current state. A read with a time field answers
 from the version history, about one clock or both:
