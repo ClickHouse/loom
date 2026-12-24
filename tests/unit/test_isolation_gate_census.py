@@ -206,25 +206,26 @@ def violations(source: str) -> list[str]:
                 found.append(f"{node.lineno}: an insert into {table.value}")
             if func.attr == "run" and isinstance(owner, ast.Name) and owner.id == "asyncio":
                 found.append(f"{node.lineno}: asyncio.run")
-    defined: set[str] = set()
-    modules: set[str] = set()  # the roots plain `import a.b` lines bind to their module
+    # Each top-level name and the module a plain `import a` or `import a.b` bound it to:
+    # '' for a `def`, a `class`, a `from` import or an `as` name.
+    bound: dict[str, str] = {}
     for node in tree.body:
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
-            bound = [(node.name, False)]
-        elif isinstance(node, ast.Import | ast.ImportFrom):
-            plain = isinstance(node, ast.Import)
-            bound = [
-                (alias.asname or alias.name.split(".")[0], plain and not alias.asname)
-                for alias in node.names
+            names = [(node.name, "")]
+        elif isinstance(node, ast.Import):
+            roots = [alias.name.split(".")[0] for alias in node.names]
+            names = [
+                (alias.asname, "") if alias.asname else (root, root)
+                for alias, root in zip(node.names, roots, strict=True)
             ]
+        elif isinstance(node, ast.ImportFrom):
+            names = [(alias.asname or alias.name, "") for alias in node.names]
         else:
             continue
-        for name, module in bound:
-            if name in defined and not (module and name in modules):
+        for name, module in names:
+            if name in bound and not (module and bound[name] == module):
                 found.append(f"{node.lineno}: {name} defined again")
-            defined.add(name)
-            if module:
-                modules.add(name)
+            bound[name] = module
     return sorted(set(found))
 
 
@@ -255,7 +256,8 @@ async def _rows(): return []
     ]
     rebound = "from server.core.ch import get_client\ndef get_client(): return None\n"
     assert violations(rebound) == ["2: get_client defined again"]
-    assert violations("def os(): return None\nimport os.path\n") == ["2: os defined again"]
+    rebound = "import os\ndef os(): return None\nimport os.path\n"
+    assert violations(rebound) == ["2: os defined again", "3: os defined again"]
     allowed = """
 import os
 import os.path
