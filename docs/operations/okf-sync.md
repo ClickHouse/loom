@@ -394,8 +394,8 @@ such as a copy rewritten here ([an edit of a copy](#an-edit-of-a-copy)).
 
 A machine that stores the other machine's digest of the default session no longer
 exports its own. The evidence export reads one digest for each session id, the one
-written last. That is the copy, which each import that stores it writes again, and
-the own export leaves a copy's digest out.
+written last. That is the copy, written again each time an import sends it and the
+target accepts it, and the own export leaves a copy's digest out.
 
 ### A delete
 
