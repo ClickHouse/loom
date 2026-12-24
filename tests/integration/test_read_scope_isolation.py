@@ -88,7 +88,8 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     # knowledge.source.worker_approve: the modes it approves. The assignment ops' optional
     # `modes` is a map of data sets, left unset.
     "modes": {list: ["live"]},
-    # delegation.admin_consent.set: when the group consent ends, which must be ahead.
+    # delegation.admin_consent.set: when the group consent ends, as a time its model
+    # accepts; the gate refuses the call before the handler checks the consent's bound.
     "expires_at": {datetime: "2099-01-01T00:00:00+00:00"},
     # knowledge.suites.publish: the gate refuses it before any rule on the document.
     "memory_key_prefixes": {list: []},
