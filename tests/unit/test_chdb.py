@@ -737,6 +737,9 @@ def test_every_client_counts_what_it_wrote_and_one_whose_driver_cannot_is_closed
         def rows_written(self) -> int:
             return 7
 
+        def bytes_written(self) -> int:
+            return 56
+
     class _Client:
         def __init__(self, backend: Any) -> None:
             self._backend = backend
@@ -745,36 +748,49 @@ def test_every_client_counts_what_it_wrote_and_one_whose_driver_cannot_is_closed
         def close(self) -> None:
             self.closed = True
 
+    def driver_summary(result: Any) -> dict[str, str]:
+        return {"read_rows": "0"}
+
+    with_summaries = types.SimpleNamespace(_summary=driver_summary, _insert_summary=driver_summary)
+    backends = iter([with_summaries, types.SimpleNamespace()])
     made: list[_Client] = []
 
     def connect(**_: Any) -> _Client:
-        made.append(_Client(backend))
+        made.append(_Client(next(backends)))
         return made[-1]
 
-    backend: Any = types.SimpleNamespace(_summary=lambda result: {"read_rows": "0"})
     monkeypatch.setitem(sys.modules, "chdb", types.ModuleType("chdb"))
     monkeypatch.setattr(chdb.settings, "chdb_path", str(tmp_path))
     monkeypatch.setattr(clickhouse_connect, "get_client", connect)
     monkeypatch.setattr(chdb, "_keep_temporary_files_in", lambda path: None)
     client = chdb.sync_client()
     assert client._backend._summary(_Result())["written_rows"] == "7"
+    assert client._backend._insert_summary(_Result())["written_rows"] == "7"
     assert not made[-1].closed
-    backend = types.SimpleNamespace()
     with pytest.raises(chdb.ChdbUnavailable, match="clickhouse-connect=="):
         chdb.sync_client()
     assert made[-1].closed
 
 
+def _summarize(result: Any) -> dict[str, Any]:
+    return {"read_rows": "0"}
+
+
 @pytest.mark.parametrize(
     "client",
-    [types.SimpleNamespace(_backend=types.SimpleNamespace()), types.SimpleNamespace()],
-    ids=["no summary", "no backend"],
+    [
+        types.SimpleNamespace(_backend=types.SimpleNamespace(_summary=_summarize)),
+        types.SimpleNamespace(_backend=types.SimpleNamespace(_insert_summary=_summarize)),
+        types.SimpleNamespace(),
+    ],
+    ids=["no insert summary", "no summary", "no backend"],
 )
-def test_a_driver_without_the_summary_lite_wraps_is_refused_naming_the_release(
+def test_a_driver_without_the_summaries_lite_replaces_is_refused_naming_the_release(
     client: Any,
 ) -> None:
-    """Fails when a clickhouse-connect release whose chDB client lacks the summary Loom
-    wraps stops Lite with a bare AttributeError, which the preflight does not catch."""
+    """Fails when a clickhouse-connect release whose chDB client lacks a summary Loom
+    replaces stops Lite with a bare AttributeError, which the preflight does not catch, or
+    starts it with one of the driver's counts left in place."""
     with pytest.raises(chdb.ChdbUnavailable) as refused:
         chdb._count_rows_written(client)
     assert str(refused.value).endswith(
@@ -782,15 +798,21 @@ def test_a_driver_without_the_summary_lite_wraps_is_refused_naming_the_release(
     )
 
 
-def test_the_wrapped_summary_keeps_the_drivers_keys_and_adds_the_rows_written() -> None:
-    """Without chDB: the wrap keeps what the driver's summary maps and adds the result's
-    `rows_written()` as a server's summary carries it, a string. Fails when the wrap drops
-    the read counts or reads the count from anything but the result."""
+def test_the_replaced_summaries_keep_the_drivers_read_keys_and_add_what_was_written() -> None:
+    """Without chDB: a query's and an insert's summary keep what the driver's query summary
+    maps and add the result's `rows_written()` and `bytes_written()` as a server's summary
+    carries them, strings. Fails when the wrap drops the read counts, reads the written
+    counts from anything but the result, or leaves an insert's summary to the driver,
+    which counts the rows it read."""
 
     class _Backend:
         @staticmethod
         def _summary(result: Any) -> dict[str, Any]:
             return {"read_rows": str(result.read), "elapsed_ns": "5"}
+
+        @staticmethod
+        def _insert_summary(result: Any) -> dict[str, Any]:
+            return {"written_rows": str(result.read)}
 
     class _Result:
         read = 3
@@ -798,21 +820,24 @@ def test_the_wrapped_summary_keeps_the_drivers_keys_and_adds_the_rows_written() 
         def rows_written(self) -> int:
             return 7
 
+        def bytes_written(self) -> int:
+            return 56
+
     client = types.SimpleNamespace(_backend=_Backend())
     chdb._count_rows_written(client)
-    assert client._backend._summary(_Result()) == {
-        "read_rows": "3",
-        "elapsed_ns": "5",
-        "written_rows": "7",
-    }
+    expected = {"read_rows": "3", "elapsed_ns": "5", "written_rows": "7", "written_bytes": "56"}
+    assert client._backend._summary(_Result()) == expected
+    assert client._backend._insert_summary(_Result()) == expected
 
 
 @_REAL_ENGINE
 async def test_execute_returns_the_rows_a_statement_wrote_on_the_engine(engine: Path) -> None:
     """`CHClient.execute` on Lite returns the rows a statement wrote, its materialized
     views' rows included, as a server's summary counts them: a retraction sizes its next
-    page from that count (`item_links.next_page`)."""
-    chdb.sync_client().command("CREATE DATABASE IF NOT EXISTS loom")
+    page from that count (`item_links.next_page`). An insert sent as data reports the rows
+    it wrote too."""
+    sync = chdb.sync_client()
+    sync.command("CREATE DATABASE IF NOT EXISTS loom")
     client = ch.CHClient()
     await client.connect()
     tables = ["loom.written_mv", "loom.written", "loom.written_copy"]
@@ -822,6 +847,8 @@ async def test_execute_returns_the_rows_a_statement_wrote_on_the_engine(engine: 
         insert = "INSERT INTO loom.written SELECT number FROM numbers({n:UInt64})"
         assert await client.execute(insert, {"n": 7}, dedup=False) == 7
         assert await client.execute(insert, {"n": 0}, dedup=False) == 0
+        sent = sync.insert("loom.written", [[1], [2]], column_names=["k"])
+        assert (sent.written_rows, sent.written_bytes()) == (2, 16)
         await client.execute(
             "CREATE MATERIALIZED VIEW loom.written_mv TO loom.written_copy "
             "AS SELECT k FROM loom.written"

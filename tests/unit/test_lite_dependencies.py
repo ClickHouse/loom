@@ -7,6 +7,8 @@ installs before it installs that extra."""
 
 from __future__ import annotations
 
+import ast
+import importlib.metadata
 import importlib.util
 import re
 import sys
@@ -109,14 +111,27 @@ def test_a_job_that_installs_the_local_embedder_installs_pillows_headers_first()
     assert unprepared == []
 
 
-def test_a_chdb_driver_refusal_names_the_locked_driver_release() -> None:
-    """Fails when uv.lock moves clickhouse-connect and the refusal of a driver without the
-    summary Lite wraps still names the old release."""
+def test_the_locked_chdb_driver_has_the_summaries_lite_replaces() -> None:
+    """Fails when uv.lock moves clickhouse-connect to a release whose chDB client lacks a
+    summary `chdb._count_rows_written` replaces, which would refuse every Lite start, or
+    when the refusal still names the old release. The driver's module is read, not
+    imported: it imports chDB, which the unit job does not install."""
     from server.core import chdb
 
     lock = tomllib.loads((paths.REPO_ROOT / "uv.lock").read_text())
     (driver,) = [pkg for pkg in lock["package"] if pkg["name"] == "clickhouse-connect"]
     assert chdb.LOCKED_CLICKHOUSE_CONNECT == driver["version"]
+    assert importlib.metadata.version("clickhouse-connect") == driver["version"]
+    spec = importlib.util.find_spec("clickhouse_connect")
+    assert spec is not None and spec.origin is not None
+    module = Path(spec.origin).parent / "driver" / "_backend" / "chdb_backend.py"
+    (backend,) = [
+        node
+        for node in ast.parse(module.read_text()).body
+        if isinstance(node, ast.ClassDef) and node.name == "ChdbBackend"
+    ]
+    methods = {node.name for node in backend.body if isinstance(node, ast.FunctionDef)}
+    assert set(chdb._DRIVER_SUMMARIES) <= methods
 
 
 def test_lite_checks_both_pypi_pins_before_publication(

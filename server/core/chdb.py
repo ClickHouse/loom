@@ -50,8 +50,10 @@ log = logging.getLogger(__name__)
 MIN_CHDB_CORE = "26.11.2"
 
 # The clickhouse-connect release uv.lock holds, which Lite installs: its chDB client has the
-# summary `_count_rows_written` wraps (tests/unit/test_lite_dependencies.py ties the two).
+# summaries `_count_rows_written` replaces (tests/unit/test_lite_dependencies.py checks the
+# installed driver and ties the two).
 LOCKED_CLICKHOUSE_CONNECT = "1.14.0"
+_DRIVER_SUMMARIES = ("_summary", "_insert_summary")
 
 # The system logs Loom reads (system.query_log, system.part_log), kept as long as the
 # server keeps them (deploy/clickhouse-config/system_logs.xml). chDB enables none
@@ -95,8 +97,9 @@ _temp_dir: Path | None = None
 class ChdbUnavailable(RuntimeError):
     """chDB cannot do what Loom asks: it is missing or older than `MIN_CHDB_CORE`, lacks
     what Loom uses, another process holds the data directory, the clickhouse-connect
-    release lacks the summary Loom wraps, or a statement names a login, which its one user
-    would ignore. `reason` is the message, in Loom's words: it quotes no engine text."""
+    release lacks the summaries Loom replaces, or a statement names a login, which its one
+    user would ignore. `reason` is the message, in Loom's words: it quotes no engine
+    text."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
@@ -166,27 +169,32 @@ def sync_client(
 
 
 def _count_rows_written(client: Any) -> None:
-    """Add the rows each query and command wrote to its summary, as a server's
-    `X-ClickHouse-Summary` carries them: clickhouse-connect's chDB client maps only the
-    engine's read counts and time, so `server.core.ch.CHClient.execute` would return 0 for
-    every write. An insert sent as data keeps the driver's own summary. The engine's count
-    includes the rows its materialized views wrote, as a server's does. It wraps the
-    driver's private `ChdbBackend._summary`, so a driver release without it is refused
-    here, at the first connection, naming the release to install."""
-    try:
-        backend = client._backend
-        summary = backend._summary
-    except AttributeError:
+    """Report the rows and bytes each statement wrote in its summary, as a server's
+    `X-ClickHouse-Summary` carries them. clickhouse-connect's chDB client maps only the
+    engine's read counts and time for a query or command, so
+    `server.core.ch.CHClient.execute` would return 0 for every write, and takes an insert
+    sent as data to write the rows it read, which chdb-core 26.12 reports as 0. The
+    engine's counts include the rows its materialized views wrote, as a server's do. It
+    replaces the driver's private `ChdbBackend._summary` and `_insert_summary`, so a driver
+    release without them is refused here, at the first connection, naming the release to
+    install."""
+    backend: Any = getattr(client, "_backend", None)
+    if not all(callable(getattr(backend, name, None)) for name in _DRIVER_SUMMARIES):
         raise ChdbUnavailable(
-            "this clickhouse-connect's chDB client has no ChdbBackend._summary, which Loom "
-            "wraps to count the rows a statement wrote: "
+            "this clickhouse-connect's chDB client has no ChdbBackend._summary or "
+            "_insert_summary, which Loom replaces to count the rows a statement wrote: "
             f"pip install 'clickhouse-connect=={LOCKED_CLICKHOUSE_CONNECT}'"
-        ) from None
+        )
+    summary = backend._summary
 
     def with_written(result: Any) -> dict[str, Any]:
-        return {**summary(result), "written_rows": str(result.rows_written())}
+        return {
+            **summary(result),
+            "written_rows": str(result.rows_written()),
+            "written_bytes": str(result.bytes_written()),
+        }
 
-    backend._summary = with_written
+    backend._summary = backend._insert_summary = with_written
 
 
 def _start_refusal(e: BaseException, path: Path) -> ChdbUnavailable | None:
