@@ -10,6 +10,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from server.auth import alias_rows
+from server.core import ch_params
 from server.core.ch import sequential_reads_active
 from server.core.ch_writes import committed_insert_settings
 from server.knowledge.app import identity_stream
@@ -240,3 +242,69 @@ async def test_an_address_matches_at_most_a_bounded_number_of_groups() -> None:
     [read] = ch.statements("org_identity_groups")
     assert "LIMIT {per:UInt32} BY email" in read.sql
     assert read.params["per"] == store.GROUPS_PER_ADDRESS_MAX
+
+
+# About 200 KB of hashes rendered, and 320-character ids: past what one form field carries.
+_HASHES = [f"{i:064x}" for i in range(3000)]
+_IDS = [f"group-{i:04d}-" + "x" * 309 for i in range(600)]
+_PAIRS = [(f"eng-{i:04d}@example.com", gid) for i, gid in enumerate(_IDS)]
+
+
+@pytest.mark.parametrize(
+    ("read", "key", "values", "sequential"),
+    [
+        (lambda ch: store.erased("acme", _HASHES, ch=ch), "hashes", _HASHES, True),
+        (lambda ch: store.known("acme", _HASHES, ch=ch), "hashes", _HASHES, False),
+        (lambda ch: store.people_of("acme", _HASHES, ch=ch), "hashes", _HASHES, True),
+        (lambda ch: store.groups_by_email("acme", _IDS, ch=ch), "emails", _IDS, False),
+        (lambda ch: store.groups_of("acme", _IDS, ch=ch), "ids", _IDS, True),
+        (lambda ch: store.direct_members("acme", _IDS, AT, ch=ch), "groups", _IDS, True),
+        (
+            lambda ch: store.evidence_counts("acme", "m1", "s1", _PAIRS, ch=ch),
+            "pairs",
+            _PAIRS,
+            False,
+        ),
+    ],
+)
+async def test_a_read_by_a_long_list_binds_it_a_field_at_a_time(
+    read: Any, key: str, values: list[Any], sequential: bool
+) -> None:
+    """Fails when a read binds a page's hashes or a turn's group ids whole, which ClickHouse
+    refuses past its field limit so the write that needs it never lands, or when a part
+    drops or repeats a value or leaves the read's settings."""
+    assert not ch_params.fits(values)
+    ch = SeenCH().on("SELECT", [])
+    await read(ch)
+    bound = [s.params for s in ch.calls]
+    assert len(bound) > 1
+    assert all(ch_params.fits(v) for p in bound for v in p.values() if isinstance(v, list))
+    assert [v for p in bound for v in p[key]] == sorted(set(values))
+    assert all(on == sequential for _sql, on in ch.sequential)
+
+
+# A directory page's addresses: about 190 KB rendered, past what one form field carries.
+_ADDRESSES = [f"person-{i:05d}@example.com" for i in range(6000)]
+
+
+@pytest.mark.parametrize(
+    ("read", "name"),
+    [
+        (lambda ch: alias_rows._held_in_clickhouse(ch, "acme", _ADDRESSES, ["ann"]), "addresses"),
+        (lambda ch: alias_rows._accounts_in_clickhouse(ch, "acme", _ADDRESSES), "names"),
+        (lambda ch: alias_rows.own("acme", _ADDRESSES, ch=ch), "persons"),
+    ],
+)
+async def test_a_directory_pages_alias_reads_bind_its_addresses_in_one_statement(
+    read: Any, name: str
+) -> None:
+    """Fails when the claim check or the read of a page's persons binds the page's addresses
+    in one parameter, which ClickHouse refuses past its field limit, or splits its read
+    into more statements than the check counts."""
+    ch = SeenCH().on("SELECT", [])
+    await read(ch)
+    [statement] = ch.calls
+    lists = [v for v in statement.params.values() if isinstance(v, list)]
+    assert len(lists) > 2 and all(ch_params.fits(v) for v in lists)
+    bound = [a for k, part in statement.params.items() if k.split("_")[0] == name for a in part]
+    assert bound == _ADDRESSES

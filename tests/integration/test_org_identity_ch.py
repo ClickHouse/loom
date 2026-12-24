@@ -5,8 +5,8 @@ directory aliases and rewrites its row without the option, and retires nothing f
 org that designated another since; a directory group a complete turn dropped matches no
 address; a group entry of a source declaring the org's evidence is judged by the org's
 rows; a user erasure's `erased` rows outrank a turn's and its rewrite leaves no
-membership naming the user; a page and a turn's end after a clear are refused by their
-proof; a replace keeps the old directory until the new source's first complete turn; a
+membership naming the user; a page of thousands of addresses loads whole; a page and a
+turn's end after a clear are refused by their proof; a replace keeps the old directory until the new source's first complete turn; a
 page claims its directory aliases under the org's alias lease and then the sources
 lease, in one check of two statements; a retirement leaves an alias rewritten since its
 pick; and the group evidence dry run's statements count the copies and members the
@@ -477,6 +477,41 @@ async def test_a_page_writes_nothing_for_an_erased_person(ch: Any) -> None:
         address_hash(org, ANN): "erased",
         address_hash(org, BOB): "active",
     }
+
+
+async def test_a_page_of_thousands_of_addresses_loads_whole(ch: Any) -> None:
+    """Fails when a write's keep-out read binds a page's address hashes in one parameter,
+    which ClickHouse refuses past its field limit: the write would insert nothing, and no
+    turn of a large directory would end complete."""
+    from server.core.ch import get_client, sequential_reads
+    from server.core.datetimes import to_millis, utc_now
+    from server.knowledge.app import identity_stream, org_identity
+    from server.knowledge.domain.org_identity import ORG_NAMESPACE, ORG_SOURCE_ID
+    from server.knowledge.store import org_identity as store
+
+    org = unique_org("org-identity-large")
+    src = dataclasses.replace(_source(org), version=1)
+    members = [f"person-{i:04d}@example.com" for i in range(3000)]
+    await org_identity.write_erased(org, [members[0]])
+
+    async def prove() -> Any:
+        return src
+
+    at = to_millis(utc_now())
+    written = identity_stream.Written()
+    page = await org_identity.write_page(
+        src, [], [_group("g-all", *members)], at, written, room=10, prove=prove
+    )
+    ended = await org_identity.end_turn(src, at, whole=False, prove=prove)
+    assert not page.unread and not ended.unread
+    assert await store.direct_members(org, ["g-all"], at) == {"g-all": members[1:]}
+    with sequential_reads():
+        flat = await get_client().query_all(
+            "SELECT members FROM loom.knowledge_group_members FINAL WHERE org = {org:String} "
+            "AND namespace = {ns:String} AND source_id = {sid:String} AND `group` = 'g-all'",
+            params={"org": org, "ns": ORG_NAMESPACE, "sid": ORG_SOURCE_ID},
+        )
+    assert [r["members"] for r in flat] == [members[1:]]
 
 
 async def test_a_page_and_a_turns_end_after_a_clear_are_refused_by_their_proof(

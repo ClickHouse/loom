@@ -1748,16 +1748,22 @@ def test_a_pass_finishes_its_removed_org_identity_sources_before_it_idles(
 def test_a_failed_org_identity_read_is_noted_and_the_pass_goes_on(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Fails when a retirement that cannot read its rows stops the pass, or skips the stale
+    count, so a failure that repeats every pass silences the stale alert."""
     noted: list[str] = []
 
     async def unread(*_: Any, **__: Any) -> Any:
         raise OSError("the registry did not answer")
 
+    async def stale() -> int:
+        return 3
+
     monkeypatch.setattr(cleanup.org_identity, "retire_orphaned", unread)
+    monkeypatch.setattr(cleanup.org_identity, "stale_sources", stale)
     monkeypatch.setattr(cleanup.pass_context, "note_failure", lambda e, what: noted.append(what))
     found = cleanup.Expired()
     assert asyncio.run(cleanup._retire_orphaned(time.monotonic(), found)) is True
-    assert noted == ["source retirement"] and found.org_identity_stale == 0
+    assert noted == ["source retirement"] and found.org_identity_stale == 3
 
 
 def test_an_unread_stale_count_keeps_a_cut_retirement_from_idling(

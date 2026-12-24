@@ -2,14 +2,17 @@
 and `loom.org_identity_groups`, and its reads of the org's rows of
 `loom.knowledge_group_members` (namespace ''). Every insert is committed before it returns,
 so the next read on any replica finds it; every read that decides what a turn or a
-retirement writes runs past every write another replica committed."""
+retirement writes runs past every write another replica committed. A read by a list of
+hashes, addresses or group ids binds it a form field's worth at a time (`_in_parts`): one
+page of a turn names up to 50,000 addresses."""
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from datetime import datetime
 from typing import Any
 
+from server.core import ch_params
 from server.core.ch import decision_reads, sequential_reads
 from server.core.ch_writes import committed_insert_settings
 from server.core.repo_base import _CHClient, _default_client
@@ -48,6 +51,21 @@ def _client(ch: _CHClient | None) -> _CHClient:
     return ch or _default_client()
 
 
+Rows = list[dict[str, Any]]
+
+
+async def _in_parts[T: (str, tuple[str, str])](
+    values: Collection[T], read: Callable[[list[T]], Awaitable[Rows]]
+) -> Rows:
+    """Every row `read` answers for `values`, sorted and each once, called with each part
+    that one bound parameter carries (`ch_params.chunks`): ClickHouse refuses a form field
+    past `http_max_field_value_size`. The caller's read settings hold for every part."""
+    rows: Rows = []
+    for part in ch_params.chunks(sorted(set(values))):
+        rows += await read(part)
+    return rows
+
+
 async def insert_people(rows: Sequence[dict[str, Any]], *, ch: _CHClient | None = None) -> None:
     """Write people rows, each whole, committed. A row without `version` takes the column's
     time-based default; an `erased` row carries the top version."""
@@ -62,33 +80,37 @@ async def insert_groups(rows: Sequence[dict[str, Any]], *, ch: _CHClient | None 
 
 
 async def erased(org: str, hashes: Collection[str], *, ch: _CHClient | None = None) -> set[str]:
-    """Of `hashes`, those an `erased` people row holds: a turn writes nothing for them. One
-    statement read past every committed write; raises when it cannot be read."""
-    wanted = sorted(set(hashes))
-    if not wanted:
-        return set()
-    with sequential_reads(), decision_reads():
-        rows = await _client(ch).query_all(
+    """Of `hashes`, those an `erased` people row holds: a turn writes nothing for them. Read
+    past every committed write; raises when it cannot be read."""
+    client = _client(ch)
+
+    def read(part: list[str]) -> Awaitable[Rows]:
+        return client.query_all(
             f"SELECT address_sha256 FROM {PEOPLE} FINAL WHERE org = {{org:String}} "
             "AND address_sha256 IN {hashes:Array(String)} AND state = {erased:String} "
             "LIMIT {limit:UInt32}",
-            params={"org": org, "hashes": wanted, "erased": ERASED, "limit": len(wanted)},
+            params={"org": org, "hashes": part, "erased": ERASED, "limit": len(part)},
         )
+
+    with sequential_reads(), decision_reads():
+        rows = await _in_parts(hashes, read)
     return {str(r["address_sha256"]) for r in rows}
 
 
 async def known(org: str, hashes: Collection[str], *, ch: _CHClient | None = None) -> set[str]:
-    """Of `hashes`, those any people row holds, in any state. One statement; raises when it
-    cannot be read."""
-    wanted = sorted(set(hashes))
-    if not wanted:
-        return set()
-    with decision_reads():
-        rows = await _client(ch).query_all(
+    """Of `hashes`, those any people row holds, in any state. Raises when it cannot be
+    read."""
+    client = _client(ch)
+
+    def read(part: list[str]) -> Awaitable[Rows]:
+        return client.query_all(
             f"SELECT address_sha256 FROM {PEOPLE} FINAL WHERE org = {{org:String}} "
             "AND address_sha256 IN {hashes:Array(String)} LIMIT {limit:UInt32}",
-            params={"org": org, "hashes": wanted, "limit": len(wanted)},
+            params={"org": org, "hashes": part, "limit": len(part)},
         )
+
+    with decision_reads():
+        rows = await _in_parts(hashes, read)
     return {str(r["address_sha256"]) for r in rows}
 
 
@@ -96,16 +118,18 @@ async def people_of(
     org: str, hashes: Collection[str], *, ch: _CHClient | None = None
 ) -> dict[str, dict[str, Any]]:
     """The people rows of `hashes` as they stand, by hash, read past every committed write."""
-    wanted = sorted(set(hashes))
-    if not wanted:
-        return {}
-    with sequential_reads(), decision_reads():
-        rows = await _client(ch).query_all(
+    client = _client(ch)
+
+    def read(part: list[str]) -> Awaitable[Rows]:
+        return client.query_all(
             f"SELECT {', '.join(PEOPLE_COLUMNS)}, version FROM {PEOPLE} FINAL "
             "WHERE org = {org:String} AND address_sha256 IN {hashes:Array(String)} "
             "LIMIT {limit:UInt32}",
-            params={"org": org, "hashes": wanted, "limit": len(wanted)},
+            params={"org": org, "hashes": part, "limit": len(part)},
         )
+
+    with sequential_reads(), decision_reads():
+        rows = await _in_parts(hashes, read)
     return {str(r["address_sha256"]): r for r in rows}
 
 
@@ -147,18 +171,19 @@ async def groups_by_email(
     """The directory groups each of `emails` (lower-cased) is an address of, at most
     `GROUPS_PER_ADDRESS_MAX` for one address, the lowest ids: a group no complete turn
     listed since names no address (`unlisted_groups`), so only an address the directory
-    gives that many groups at once loses one. One statement; raises when it cannot be
-    read."""
-    wanted = sorted(set(emails))
-    if not wanted:
-        return {}
-    with decision_reads():
-        rows = await _client(ch).query_all(
+    gives that many groups at once loses one. Raises when it cannot be read."""
+    client = _client(ch)
+
+    def read(part: list[str]) -> Awaitable[Rows]:
+        return client.query_all(
             f"SELECT e AS email, group_id FROM {GROUPS} FINAL ARRAY JOIN emails AS e "
             "WHERE org = {org:String} AND e IN {emails:Array(String)} "
             "ORDER BY email, group_id LIMIT {per:UInt32} BY email",
-            params={"org": org, "emails": wanted, "per": GROUPS_PER_ADDRESS_MAX},
+            params={"org": org, "emails": part, "per": GROUPS_PER_ADDRESS_MAX},
         )
+
+    with decision_reads():
+        rows = await _in_parts(emails, read)
     out: dict[str, set[str]] = {}
     for r in rows:
         out.setdefault(str(r["email"]), set()).add(str(r["group_id"]))
@@ -187,15 +212,17 @@ async def groups_of(
 ) -> list[dict[str, Any]]:
     """The group rows of `group_ids` as they stand, every column, read past every
     committed write."""
-    wanted = sorted(set(group_ids))
-    if not wanted:
-        return []
-    with sequential_reads(), decision_reads():
-        return await _client(ch).query_all(
+    client = _client(ch)
+
+    def read(part: list[str]) -> Awaitable[Rows]:
+        return client.query_all(
             f"SELECT {', '.join(GROUP_COLUMNS)} FROM {GROUPS} FINAL WHERE org = {{org:String}} "
             "AND group_id IN {ids:Array(String)} LIMIT {limit:UInt32}",
-            params={"org": org, "ids": wanted, "limit": len(wanted)},
+            params={"org": org, "ids": part, "limit": len(part)},
         )
+
+    with sequential_reads(), decision_reads():
+        return await _in_parts(group_ids, read)
 
 
 async def direct_members(
@@ -203,11 +230,10 @@ async def direct_members(
 ) -> dict[str, list[str]]:
     """The own members of `groups` as the turn claimed at `read_at` stored them, by group:
     a group that turn did not store is left out. Read past every committed write."""
-    wanted = sorted(set(groups))
-    if not wanted:
-        return {}
-    with sequential_reads(), decision_reads():
-        rows = await _client(ch).query_all(
+    client = _client(ch)
+
+    def read(part: list[str]) -> Awaitable[Rows]:
+        return client.query_all(
             f"SELECT `group`, members FROM {MEMBERS} FINAL WHERE org = {{org:String}} "
             "AND namespace = {ns:String} AND source_id = {sid:String} "
             "AND `group` IN {groups:Array(String)} AND NOT deleted "
@@ -216,11 +242,14 @@ async def direct_members(
                 "org": org,
                 "ns": ORG_NAMESPACE,
                 "sid": DIRECT_SOURCE_ID,
-                "groups": wanted,
+                "groups": part,
                 "at": read_at,
-                "limit": len(wanted),
+                "limit": len(part),
             },
         )
+
+    with sequential_reads(), decision_reads():
+        rows = await _in_parts(groups, read)
     return {str(r["group"]): [str(m) for m in r["members"]] for r in rows}
 
 
@@ -280,35 +309,38 @@ async def evidence_counts(
     """For each (group entry, directory group id) of `pairs`, by the pair: how many members
     the directory group's live flattened row names, and how many of them the source's own
     live row of the entry does not. A pair whose directory group has no live row is left
-    out. Counts only: no member leaves the store."""
-    wanted = sorted(set(pairs))
-    if not wanted:
-        return {}
-    rows = await _client(ch).query_all(
-        "SELECT p.entry AS entry, p.gid AS gid, length(o.members) AS members, "
-        "length(arrayFilter(m -> NOT has(s.members, m), o.members)) AS added "
-        "FROM (SELECT tupleElement(pair, 1) AS entry, tupleElement(pair, 2) AS gid "
-        "FROM (SELECT arrayJoin({pairs:Array(Tuple(String, String))}) AS pair)) AS p "
-        f"INNER JOIN (SELECT `group` AS gid, members FROM {MEMBERS} FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} AND source_id = {sid:String} "
-        "AND `group` IN {gids:Array(String)} AND NOT deleted) AS o ON o.gid = p.gid "
-        f"LEFT JOIN (SELECT `group` AS entry, members FROM {MEMBERS} FINAL "
-        "WHERE org = {org:String} AND namespace = {mirror:String} "
-        "AND source_id = {source:String} AND `group` IN {entries:Array(String)} "
-        "AND NOT deleted) AS s ON s.entry = p.entry "
-        "LIMIT {limit:UInt32}",
-        params={
-            "org": org,
-            "ns": ORG_NAMESPACE,
-            "sid": ORG_SOURCE_ID,
-            "mirror": mirror,
-            "source": source_id,
-            "pairs": wanted,
-            "gids": sorted({gid for _, gid in wanted}),
-            "entries": sorted({entry for entry, _ in wanted}),
-            "limit": len(wanted),
-        },
-    )
+    out. Counts only: no member leaves the store. A part's ids and entries are each no
+    wider than its pairs, so they fit a field too."""
+    client = _client(ch)
+
+    def read(part: list[tuple[str, str]]) -> Awaitable[Rows]:
+        return client.query_all(
+            "SELECT p.entry AS entry, p.gid AS gid, length(o.members) AS members, "
+            "length(arrayFilter(m -> NOT has(s.members, m), o.members)) AS added "
+            "FROM (SELECT tupleElement(pair, 1) AS entry, tupleElement(pair, 2) AS gid "
+            "FROM (SELECT arrayJoin({pairs:Array(Tuple(String, String))}) AS pair)) AS p "
+            f"INNER JOIN (SELECT `group` AS gid, members FROM {MEMBERS} FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} AND source_id = {sid:String} "
+            "AND `group` IN {gids:Array(String)} AND NOT deleted) AS o ON o.gid = p.gid "
+            f"LEFT JOIN (SELECT `group` AS entry, members FROM {MEMBERS} FINAL "
+            "WHERE org = {org:String} AND namespace = {mirror:String} "
+            "AND source_id = {source:String} AND `group` IN {entries:Array(String)} "
+            "AND NOT deleted) AS s ON s.entry = p.entry "
+            "LIMIT {limit:UInt32}",
+            params={
+                "org": org,
+                "ns": ORG_NAMESPACE,
+                "sid": ORG_SOURCE_ID,
+                "mirror": mirror,
+                "source": source_id,
+                "pairs": part,
+                "gids": sorted({gid for _, gid in part}),
+                "entries": sorted({entry for entry, _ in part}),
+                "limit": len(part),
+            },
+        )
+
+    rows = await _in_parts(pairs, read)
     return {(str(r["entry"]), str(r["gid"])): (int(r["members"]), int(r["added"])) for r in rows}
 
 

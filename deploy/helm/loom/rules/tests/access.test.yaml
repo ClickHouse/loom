@@ -82,7 +82,7 @@ tests:
               job: loom/loom.loom
             exp_annotations:
               summary: "An org identity source has no complete identity turn within its bound"
-              description: "The retirement pass found a source designated its org's identity source whose last complete identity turn started longer ago than its permission_lag_bound_s, so the group entries that resolve through the org's directory admit nobody. org.identity_source names the source and its last complete turn to an org admin."
+              description: "The retirement pass found a source designated its org's identity source whose last complete identity turn started longer ago than its permission_lag_bound_s, or that ran none in that long since it was designated, so the group entries that resolve through the org's directory admit nobody once their memberships pass the bound. org.identity_source names the source and its last complete turn to an org admin."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomorgidentitystale
   - name: a flat org identity count fires nothing
     interval: 15m

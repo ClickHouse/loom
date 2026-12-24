@@ -163,12 +163,13 @@ async def own(org: str, persons: Collection[str], *, ch: Any = None) -> list[Ali
     if pg.enabled():
         rows = await pg_alias_rows.own(org, names)
     else:
+        by_person, params = ch_params.one_of("person", names, "persons")
         with own_write_reads():
             rows = await (ch or get_client()).query_all(
                 f"SELECT {', '.join(COLUMNS)} FROM {TABLE} FINAL"
-                " WHERE org = {org:String} AND state != 'removed'"
-                " AND person IN {persons:Array(String)} ORDER BY person, address",
-                params={"org": org, "persons": names},
+                f" WHERE org = {{org:String}} AND state != 'removed' AND {by_person}"
+                " ORDER BY person, address",
+                params={"org": org, **params},
             )
     return [AliasRow.of(r) for r in rows]
 
@@ -225,11 +226,15 @@ async def _held_in_clickhouse(
     ch: Any, org: str, addresses: list[str], persons: list[str]
 ) -> list[dict[str, Any]]:
     """The org's alias rows, in every state, whose address is one of `addresses` or whose
-    person is one of `persons`."""
+    person is one of `persons`. One statement: a list past one form field, such as a
+    directory page's addresses, is bound in as many parameters as it needs
+    (`ch_params.one_of`)."""
+    by_address, address_params = ch_params.one_of("address", addresses, "addresses")
+    by_person, person_params = ch_params.one_of("person", persons, "persons")
     rows: list[dict[str, Any]] = await ch.query_all(
         f"SELECT {', '.join(COLUMNS)} FROM {TABLE} FINAL WHERE org = {{org:String}}"
-        " AND (address IN {addresses:Array(String)} OR person IN {persons:Array(String)})",
-        params={"org": org, "addresses": addresses, "persons": persons},
+        f" AND ({by_address} OR {by_person})",
+        params={"org": org, **address_params, **person_params},
     )
     return rows
 
@@ -614,12 +619,16 @@ async def directory_rows(
     """The rows a directory page writes, under the org's alias lease the caller holds until
     it writes them: `removed` over each of `removals` still a `directory` alias not
     `removed`, then each claim that passes the claim check (`check`), `verified` with origin
-    `directory`; and the count of claims refused. Two statements, however many claims."""
+    `directory`; and the count of claims refused. A claim whose person holds its address by
+    now, an admin's `pending` alias entered since the page read `own` included, is dropped
+    as `directory_changes` leaves it. Two statements, however many claims."""
     stored, accounts = await _read_for_check(
         org,
         {c.address for c in claims} | {address for _, address in removals},
         {c.person for c in claims} | {person for person, _ in removals},
     )
+    held = {(r.person, r.address) for r in stored if r.state != REMOVED}
+    claims = [c for c in claims if (c.person.lower(), c.address) not in held]
     limit = settings.knowledge_identity_alias_max_per_person
     verdicts = judge(claims, stored, accounts, removals, limit)
     out = [

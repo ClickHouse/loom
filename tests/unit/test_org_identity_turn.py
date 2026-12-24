@@ -240,13 +240,24 @@ async def test_a_turns_end_that_cannot_read_a_keep_out_list_retires_nothing(
 async def test_a_turns_end_reads_a_subtree_its_pages_share_once(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Two roots on two pages both hold g3: its members are read by the first page alone,
-    and every root still gets them."""
+    """Two roots on two pages both hold g3: its members are read and joined once, before
+    either, and every root still gets them."""
     monkeypatch.setattr(app, "PAGE", 1)
     read = _listed(monkeypatch, {"g1": ["g3"], "g2": ["g3"], "g3": []})
     await app.end_turn(SRC, AT, whole=True, prove=_prove)
-    assert [sorted(c.args[1]) for c in read.await_args_list] == [["g1", "g3"], ["g2"]]
+    assert [sorted(c.args[1]) for c in read.await_args_list] == [["g3"], ["g1"], ["g2"]]
     assert world.keyed["org-identity"]["g2"] == ["g2@example.com", "g3@example.com"]
+
+
+async def test_a_group_many_groups_hold_is_joined_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when each holder walks the hub's subtree again: a directory where many groups
+    hold one large group costs the holders times the subtree."""
+    edges = {f"h{i}": ["hub"] for i in range(50)} | {"hub": [f"t{i}" for i in range(50)]}
+    edges |= {f"t{i}": [] for i in range(50)}
+    nesting = app.Nesting.of(edges, 10)
+    walks = app._Walks(ORG, AT, nesting, dict.fromkeys(edges, True))
+    assert len(walks.order) == len(edges)
+    assert sum(len(nesting.held(key)) for key in walks.order) == 100
 
 
 async def test_a_root_through_a_group_not_read_whole_reads_nothing(
@@ -254,10 +265,39 @@ async def test_a_root_through_a_group_not_read_whole_reads_nothing(
 ) -> None:
     read = AsyncMock(return_value={})
     monkeypatch.setattr(app.store, "direct_members", read)
-    flats = app.flatten_all({"g1": ["g2"], "g2": []}, ["g1"], 3)
-    own = app._OwnMembers(ORG, AT, flats)
-    assert await own.flattened(["g1"], {"g1": True, "g2": False}) == {"g1": None}
+    nesting = app.Nesting.of({"g1": ["g2"], "g2": []}, 3)
+    walks = app._Walks(ORG, AT, nesting, {"g1": True, "g2": False})
+    assert await walks.page(walks.order) == {"g1": None, "g2": None}
     read.assert_not_awaited()
+
+
+async def test_a_group_holding_a_walk_past_the_bound_admits_nobody_and_is_not_read(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a group that holds one past the members bound admits anyone, or reads
+    its own members although nothing it holds can be joined."""
+    monkeypatch.setattr(app, "PAGE", 1)
+    monkeypatch.setattr(app, "GROUP_MEMBERS_MAX", 2)
+    read = _listed(monkeypatch, {"top": ["mid"], "mid": ["a", "b"], "a": [], "b": []})
+    await app.end_turn(SRC, AT, whole=False, prove=_prove)
+    assert world.keyed["org-identity"]["mid"] is None
+    assert world.keyed["org-identity"]["top"] is None
+    assert [sorted(c.args[1]) for c in read.await_args_list] == [["a"], ["b"], ["mid"]]
+
+
+@pytest.mark.parametrize(("bound", "cycle_cut"), [(10, 2), (1, 0)])
+async def test_the_cuts_are_counted_for_the_groups_that_admit_someone(
+    world: World, monkeypatch: pytest.MonkeyPatch, bound: int, cycle_cut: int
+) -> None:
+    """Two groups that hold each other: each walk cuts the cycle once. Past the members
+    bound neither admits anyone, and a cut changes no member, so none is counted."""
+    monkeypatch.setattr(app, "GROUP_MEMBERS_MAX", bound)
+    _listed(monkeypatch, {"a": ["b"], "b": ["a"], "c": []})
+    ended = await app.end_turn(SRC, AT, whole=False, prove=_prove)
+    assert (ended.cycle_cut, ended.depth_cut) == (cycle_cut, 0)
+    assert world.keyed["org-identity"]["a"] == (
+        ["a@example.com", "b@example.com"] if bound == 10 else None
+    )
 
 
 @pytest.mark.parametrize(
@@ -368,10 +408,14 @@ async def test_a_designation_records_itself_before_the_option_and_again_on_a_ret
 ) -> None:
     """Fails when the option is written before the source's sync state records the
     designation, so a failed state write leaves a designated source showing an earlier
-    designation's last whole turn that a retry, finding the option on, never clears; or
-    when a source whose stream was turned off since is designated."""
+    designation's last whole turn that a retry, finding the option on, never clears; when a
+    retry after a failed option write does not record the designation again at its own
+    time; or when a source whose stream was turned off since is designated."""
     stored = {"row": dataclasses.replace(SRC, org_identity=False)}
-    ran: list[str] = []
+    ran: list[tuple[str, str]] = []
+    retry_at = AT + timedelta(minutes=5)
+    clock = iter([AT, retry_at])
+    failing = [OSError("the option write did not land")]
 
     async def fresh(src: KnowledgeSource, op: str) -> KnowledgeSource:
         return stored["row"]
@@ -383,26 +427,35 @@ async def test_a_designation_records_itself_before_the_option_and_again_on_a_ret
         return {"detail": json.dumps(detail)}
 
     async def update_state(src: KnowledgeSource, state: Any, detail: dict[str, Any]) -> None:
-        assert schedule.identity_state(detail).org_turn.read_at == ""
-        ran.append("state")
+        turn = schedule.identity_state(detail).org_turn
+        assert turn.read_at == ""
+        ran.append(("state", turn.designated_at))
 
     async def insert(row: KnowledgeSource) -> None:
-        ran.append("option")
+        if failing:
+            raise failing.pop()
+        ran.append(("option", ""))
         stored["row"] = row
 
+    monkeypatch.setattr(app, "utc_now", lambda: next(clock))
     monkeypatch.setattr(app.source_ops, "fresh_under_lease", fresh)
     monkeypatch.setattr(app.source_ops, "_read_state", read_state)
     monkeypatch.setattr(app.source_ops, "_update_state", update_state)
     monkeypatch.setattr(app.source_store, "insert_assigned_source", insert)
     monkeypatch.setattr(app, "with_options", dataclasses.replace)
+    with pytest.raises(OSError):
+        await app._write_option(SRC, True)
+    assert ran == [("state", AT.isoformat())] and not stored["row"].org_identity
     await app._write_option(SRC, True)
-    assert ran == ["state", "option"] and stored["row"].org_identity
+    written = [("state", AT.isoformat()), ("state", retry_at.isoformat()), ("option", "")]
+    assert ran == written and stored["row"].org_identity
+    # Once the option is on, a call writes nothing.
     await app._write_option(SRC, True)
-    assert ran == ["state", "option"]
+    assert ran == written
     stored["row"] = dataclasses.replace(SRC, org_identity=False, identity_stream=False)
     with pytest.raises(ValidationError):
         await app._write_option(SRC, True)
-    assert ran == ["state", "option"]
+    assert ran == written
 
 
 @pytest.mark.parametrize("designated", [[SRC], []])
@@ -493,6 +546,29 @@ def test_a_directory_page_leaves_an_admins_alias_as_the_admin_wrote_it() -> None
     claims, removals = alias_rows.directory_changes(held, wanted)
     assert [c.address for c in claims] == ["new@example.com"]
     assert removals == [("ann", "d2@example.com")]
+
+
+async def test_an_admins_alias_entered_after_the_page_read_stays_the_admins(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an alias an admin enters between the page's read of the person's aliases
+    and its alias lease is taken over by the directory: the page claimed the address as
+    new, and only the read under the lease finds the admin's `pending` row."""
+    claims, _ = alias_rows.directory_changes([], {"ann": {"a1@example.com", "new@example.com"}})
+    admin = alias_rows.AliasRow(
+        ORG, "ann", "a1@example.com", alias_rows.ADMIN, alias_rows.PENDING, "ops", None, 5
+    )
+    account = {"owner_email": "ann", "contact_email": ANN, "verified": True, "active": True}
+
+    async def read_for_check(org: str, addresses: Any, persons: Any) -> Any:
+        return [admin], [account]
+
+    monkeypatch.setattr(alias_rows, "_read_for_check", read_for_check)
+    rows, refused = await alias_rows.directory_rows(ORG, claims, [])
+    assert [(r.address, r.origin, r.state) for r in rows] == [
+        ("new@example.com", alias_rows.DIRECTORY, alias_rows.VERIFIED)
+    ]
+    assert refused == 0
 
 
 # -- a group entry of a source that declares the org's evidence ---------------------------

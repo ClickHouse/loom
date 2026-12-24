@@ -196,7 +196,9 @@ async def _retire_orphaned(started: float, found: Expired) -> bool:
     """Retire the evidence of each removed org identity source within the pass's first
     `ORPHAN_SECONDS`, and count the designated sources gone stale into `found`; False when
     the budget cut the retirement, so the pass is not idle. A failed read is noted and the
-    rest of the pass runs."""
+    rest of the pass runs; the stale count is read whatever the retirement did, so a
+    retirement that fails every pass does not silence it."""
+    finished = True
     try:
         with query_tag("knowledge.identity.retire"):
             done = await org_identity.retire_orphaned(
@@ -206,14 +208,15 @@ async def _retire_orphaned(started: float, found: Expired) -> bool:
             )
     except Exception:  # noqa: BLE001 — a failed read retires nothing; the scan and queue run
         _failure()
-        return True
-    for _ in range(done.failed):
-        _failure()
+    else:
+        for _ in range(done.failed):
+            _failure()
+        finished = not done.cut
     try:
         found.org_identity_stale = await org_identity.stale_sources()
     except Exception:  # noqa: BLE001 — an unread count keeps the retirement's outcome
         _failure()
-    return not done.cut
+    return finished
 
 
 async def _run_once(found: Expired) -> None:

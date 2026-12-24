@@ -102,31 +102,122 @@ def flatten(edges: Mapping[str, Sequence[str]], root: str, max_depth: int) -> Fl
     return Flat(tuple(order), depth_cut, cycle_cut)
 
 
-def flatten_all(
-    edges: Mapping[str, Sequence[str]], roots: Iterable[str], max_depth: int
-) -> dict[str, Flat]:
-    """`flatten` of each of `roots`."""
-    return {root: flatten(edges, root, max_depth) for root in roots}
+Key = tuple[str, int]
 
 
-def union_members(
-    flat: Flat, members: Mapping[str, Sequence[str] | None], bound: int
-) -> list[str] | None:
-    """The members of a flattened group: the union of its groups' own `members`, sorted.
-    None when one of them is stored with no member for want of a whole read (a None in
-    `members`) or when more than `bound` would be named: such a group admits nobody, as one
-    sent incomplete does. A group `members` does not hold adds none."""
-    out: set[str] = set()
-    for group in flat.groups:
-        if group not in members:
+def heights(edges: Mapping[str, Sequence[str]], max_depth: int) -> dict[str, int]:
+    """Each group of `edges` with the longest run of held groups below it, at most
+    `max_depth + 1`, which also stands for a group that reaches a cycle. A group within
+    `max_depth` reaches every group below it within the bound and closes no cycle, so its
+    walk (`flatten`) cuts nothing. A held group `edges` does not name is one level that
+    holds nothing more. One depth-first walk, each edge once."""
+    deep = max_depth + 1
+    out: dict[str, int] = {}
+    path: dict[str, int] = {}  # the groups on the walk's path, each with its height so far
+    for start in edges:
+        if start in out:
             continue
-        own = members[group]
-        if own is None:
-            return None
-        out.update(own)
+        path[start] = 0
+        stack = [(start, iter(edges[start]))]
+        while stack:
+            group, below = stack[-1]
+            for child in below:
+                if child in path:
+                    path[group] = deep
+                elif child in out:
+                    path[group] = max(path[group], min(deep, out[child] + 1))
+                elif child in edges:
+                    path[child] = 0
+                    stack.append((child, iter(edges[child])))
+                    break
+                else:
+                    path[group] = max(path[group], 1)
+            else:
+                stack.pop()
+                out[group] = height = path.pop(group)
+                if stack:
+                    above = stack[-1][0]
+                    path[above] = max(path[above], min(deep, height + 1))
+    return out
+
+
+@dataclass(frozen=True)
+class Nesting:
+    """The groups a turn listed, each with the groups it holds, walked at most `max_depth`
+    levels down, so that each group's members are joined once.
+
+    A walk of a group `d` levels down holds its own members and those of the walk of each
+    group it holds `d - 1` levels down; a walk 0 levels down holds its own alone. Its
+    members are those of the groups `flatten` reaches. A walk is named by a `Key`, (group,
+    levels): a group whose height (`heights`) is within the levels left has one walk at
+    every depth that reaches it, keyed by its height, so a group many groups hold is joined
+    once. Only a group past the bound or reaching a cycle has a walk per depth."""
+
+    edges: Mapping[str, Sequence[str]]
+    max_depth: int
+    height: Mapping[str, int]
+
+    @classmethod
+    def of(cls, edges: Mapping[str, Sequence[str]], max_depth: int) -> Nesting:
+        return cls(edges, max_depth, heights(edges, max_depth))
+
+    def key(self, group: str, depth: int) -> Key:
+        return group, min(depth, self.height[group])
+
+    def root(self, group: str) -> Key:
+        """The walk that is the group's own flattened membership."""
+        return self.key(group, self.max_depth)
+
+    def shallow(self, group: str) -> bool:
+        """Whether the group's walk cuts nothing (`heights`)."""
+        return self.height[group] <= self.max_depth
+
+    def held(self, key: Key) -> list[Key]:
+        """The walks whose members join `key`'s: each group it holds, a level down. A held
+        group the turn did not list adds none."""
+        group, depth = key
+        if not depth:
+            return []
+        return [self.key(child, depth - 1) for child in self.edges[group] if child in self.edges]
+
+    def order(self, roots: Iterable[str]) -> list[Key]:
+        """The walks of `roots` and every walk they join, each once and after the walks it
+        joins."""
+        seen: set[Key] = set()
+        out: list[Key] = []
+        for root in roots:
+            start = self.root(root)
+            if start in seen:
+                continue
+            seen.add(start)
+            stack = [(start, iter(self.held(start)))]
+            while stack:
+                key, below = stack[-1]
+                for child in below:
+                    if child not in seen:
+                        seen.add(child)
+                        stack.append((child, iter(self.held(child))))
+                        break
+                else:
+                    stack.pop()
+                    out.append(key)
+        return out
+
+
+def join_members(
+    own: Collection[str] | None, held: Iterable[frozenset[str]], bound: int
+) -> frozenset[str] | None:
+    """A walk's members: its group's `own` members and those of each walk it holds. None
+    when the group's own members were not stored whole (`own` None) or past `bound`
+    members: such a group admits nobody, as one sent incomplete does."""
+    if own is None:
+        return None
+    out = set(own)
+    for members in held:
+        out |= members
         if len(out) > bound:
             return None
-    return sorted(out)
+    return None if len(out) > bound else frozenset(out)
 
 
 SourceKey = tuple[str, str]
@@ -190,12 +281,14 @@ __all__ = [
     "REMOVED",
     "TOP_VERSION",
     "Flat",
+    "Key",
+    "Nesting",
     "SourceKey",
     "Triple",
     "address_hash",
     "as_declared",
     "evidence_routes",
     "flatten",
-    "flatten_all",
-    "union_members",
+    "heights",
+    "join_members",
 ]

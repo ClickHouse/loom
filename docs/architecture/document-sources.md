@@ -3192,10 +3192,15 @@ A designated source's turn writes under the org's key (namespace `''` of
 (`org-identity-direct`) and, at the turn's end, each group's members flattened through the
 groups it holds, breadth first, at most `knowledge_identity_nesting_max_depth` levels
 (`org-identity`). A path deeper than that is cut and its members are not admitted through
-that group; a group held back into its own path is cut once; both are counted
-(`depth_cut`, `cycle_cut`, on `org.identity_source` and on the source's `inspect`). A
-group flattened through one whose members were not read whole admits nobody. The turn also
-writes a row per address a directory record lists, kept only as
+that group; a group held back into its own path is cut once; both are counted for each
+group that admits someone (`depth_cut`, `cycle_cut`, on `org.identity_source` and on the
+source's `inspect`), since a cut changes no member of a group that admits nobody. A
+group flattened through one whose members were not read whole admits nobody. The
+flattening reads each group's own members once and joins the members of a group several
+groups hold once, so a directory where many groups hold one large group costs the size
+of the directory, not the holders times the large group; a group whose nesting stays
+within the bound and closes no cycle cuts nothing and is not walked again to count. The
+turn also writes a row per address a directory record lists, kept only as
 `person_hash(org, "email", address)` with a state (`loom.org_identity_people`), and the
 record's other addresses as `verified` aliases, `origin: directory`, of the person whose
 account holds its primary, through the org's alias claim check; an address the person

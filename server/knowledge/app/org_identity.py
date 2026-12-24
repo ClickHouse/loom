@@ -8,8 +8,9 @@ kept only as its hash) and the record's other addresses as verified aliases of t
 whose account holds its primary (`alias_rows.directory_rows`). At the turn's end it
 flattens each group through the groups it holds, within
 `knowledge_identity_nesting_max_depth`, into the memberships a group entry of a source
-declaring `group_evidence: org` reads (`ORG_SOURCE_ID`), and a complete turn retires what
-it did not list.
+declaring `group_evidence: org` reads (`ORG_SOURCE_ID`), reading each group's own members
+once and joining the members of a group many hold once (`Nesting`), and a complete turn
+retires what it did not list.
 
 Every write of a turn holds its source's sources lease from its proof of the turn (the row
 still designated and active) and its read of the two keep-out lists (an erasure's keep-out
@@ -23,6 +24,7 @@ Nothing here names a person in a log line, a metric or an answer.
 
 from __future__ import annotations
 
+import asyncio
 import itertools
 import logging
 from collections import Counter
@@ -71,10 +73,11 @@ from server.knowledge.domain.org_identity import (
     PAGE,
     REMOVED,
     TOP_VERSION,
-    Flat,
+    Key,
+    Nesting,
     address_hash,
-    flatten_all,
-    union_members,
+    flatten,
+    join_members,
 )
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
@@ -523,45 +526,68 @@ class Ended:
     retired: int = 0
 
 
-class _OwnMembers:
-    """The own members of the groups a turn listed, as it stored them, for flattening its
-    roots a page at a time: each group is read once, by the first page that needs it, and
-    kept only while a root of a later page still reaches it, so a subtree several pages
-    share is not read again."""
+class _Walks:
+    """The flattened members of the groups a turn listed (`Nesting`), joined a page of walks
+    at a time in `order`, where each walk comes after the walks it joins. Each group's own
+    members are read once, by the first page that needs them, and kept until its last walk
+    is joined; a walk is kept until every walk that joins it is joined and, for a group's
+    own walk, its membership is answered. A walk through a group not read whole admits
+    nobody, as does a walk that joins one that admits nobody, and the page reads no member
+    for either."""
 
-    def __init__(self, org: str, read_at: datetime, flats: Mapping[str, Flat]) -> None:
-        self._org, self._read_at, self._flats = org, read_at, flats
-        self._held: dict[str, list[str] | None] = {}
-        self._left = Counter(g for flat in flats.values() for g in flat.groups)
+    def __init__(
+        self, org: str, read_at: datetime, nesting: Nesting, complete: Mapping[str, bool]
+    ) -> None:
+        self._org, self._read_at, self._nesting, self._complete = org, read_at, nesting, complete
+        self.order = nesting.order(sorted(nesting.edges))
+        # Each walk's uses: the walks that join it, and its group's membership for a root.
+        self._uses = Counter(k for key in self.order for k in nesting.held(key))
+        self._uses.update(nesting.root(group) for group in nesting.edges)
+        self._walks_of = Counter(group for group, _ in self.order)
+        self._own: dict[str, list[str] | None] = {}
+        self._joined: dict[Key, frozenset[str] | None] = {}
 
-    async def flattened(
-        self, roots: Sequence[str], complete: Mapping[str, bool]
-    ) -> dict[str, list[str] | None]:
-        """Each of `roots` with its members, None for one that admits nobody. A root that
-        reaches a group whose own members were not read whole admits nobody and reads
-        nothing; a group the turn did not list adds none."""
-        whole = [
-            root for root in roots if all(complete.get(g, True) for g in self._flats[root].groups)
-        ]
-        missing = {
-            g
-            for root in whole
-            for g in self._flats[root].groups
-            if g in complete and g not in self._held
-        }
-        if missing:
-            own = await store.direct_members(self._org, missing, self._read_at)
+    async def page(self, keys: Sequence[Key]) -> dict[str, list[str] | None]:
+        """Join `keys`, the next page of `order`: each group whose own membership one of
+        them is, with its members, None for one that admits nobody."""
+        held = {key: self._nesting.held(key) for key in keys}
+        nobody: dict[Key, bool] = {}
+        for key in keys:
+            nobody[key] = not self._complete[key[0]] or any(
+                nobody[k] if k in nobody else self._joined[k] is None for k in held[key]
+            )
+        wanted = {key[0] for key in keys if not nobody[key] and key[0] not in self._own}
+        if wanted:
+            own = await store.direct_members(self._org, wanted, self._read_at)
             # A listed group with no stored row admits nobody, as one stored with no member.
-            self._held.update((g, own.get(g)) for g in missing)
-        found: dict[str, list[str] | None] = dict.fromkeys(roots)
-        for root in whole:
-            found[root] = union_members(self._flats[root], self._held, GROUP_MEMBERS_MAX)
-        for root in roots:
-            for g in self._flats[root].groups:
-                self._left[g] -= 1
-                if not self._left[g]:
-                    self._held.pop(g, None)
+            self._own.update((group, own.get(group)) for group in wanted)
+        found: dict[str, list[str] | None] = {}
+        for key in keys:
+            group = key[0]
+            walk = self._joined[key] = None if nobody[key] else self._join(key, held[key])
+            for k in held[key]:
+                self._release(k)
+            self._walks_of[group] -= 1
+            if not self._walks_of[group]:
+                self._own.pop(group, None)
+            if key == self._nesting.root(group):
+                found[group] = None if walk is None else sorted(walk)
+                self._release(key)
         return found
+
+    def _join(self, key: Key, held: Sequence[Key]) -> frozenset[str] | None:
+        walks: list[frozenset[str]] = []
+        for k in held:
+            walk = self._joined[k]
+            if walk is None:
+                return None
+            walks.append(walk)
+        return join_members(self._own[key[0]], walks, GROUP_MEMBERS_MAX)
+
+    def _release(self, key: Key) -> None:
+        self._uses[key] -= 1
+        if not self._uses[key]:
+            del self._uses[key], self._joined[key]
 
 
 def _runs(found: Mapping[str, list[str] | None]) -> Iterator[dict[str, list[str] | None]]:
@@ -612,11 +638,14 @@ async def _write_flat(
 
 async def end_turn(src: KnowledgeSource, read_at: datetime, *, whole: bool, prove: Prove) -> Ended:
     """End the designated source's turn read at `read_at`: flatten each group it listed
-    through the groups it holds into the memberships group entries read, `PAGE` roots at a
-    time and each write within a page's members (`_runs`), under the sources lease with
-    the keep-out lists read again; then, for a `whole` turn, retire the groups, people and
-    directory aliases it did not list; and count the readers past the per-reader cap into
-    the org key's over-cap row.
+    through the groups it holds into the memberships group entries read, `PAGE` walks at a
+    time (`_Walks`) and each write within a page's members (`_runs`), under the sources
+    lease with the keep-out lists read again; then, for a `whole` turn, retire the groups,
+    people and directory aliases it did not list; and count the readers past the
+    per-reader cap into the org key's over-cap row. The paths and cycles a group's
+    breadth-first walk (`flatten`) cuts are counted for each group that admits someone: a
+    group within its height cuts nothing (`Nesting.shallow`), and a cut changes no member
+    of a group that admits nobody.
 
     The retirement and the count run after the turn is proved again, outside the sources
     lease, whose hold is bounded for a few statements: they write no member, and a
@@ -628,17 +657,20 @@ async def end_turn(src: KnowledgeSource, read_at: datetime, *, whole: bool, prov
     listed = await store.turn_groups(org, read_at)
     edges = {str(r["group_id"]): [str(g) for g in r["member_groups"]] for r in listed}
     complete = {str(r["group_id"]): bool(r["complete"]) for r in listed}
-    depth = int(settings.knowledge_identity_nesting_max_depth)
-    flats = flatten_all(edges, sorted(edges), depth)
-    ended.depth_cut = sum(f.depth_cut for f in flats.values())
-    ended.cycle_cut = sum(f.cycle_cut for f in flats.values())
-    roots = sorted(flats)
-    own = _OwnMembers(org, read_at, flats)
-    for at in range(0, len(roots), PAGE):
-        for run in _runs(await own.flattened(roots[at : at + PAGE], complete)):
+    nesting = Nesting.of(edges, int(settings.knowledge_identity_nesting_max_depth))
+    walks = _Walks(org, read_at, nesting, complete)
+    for at in range(0, len(walks.order), PAGE):
+        found = await walks.page(walks.order[at : at + PAGE])
+        for group, members in found.items():
+            if members is not None and not nesting.shallow(group):
+                flat = flatten(edges, group, nesting.max_depth)
+                ended.depth_cut += flat.depth_cut
+                ended.cycle_cut += flat.cycle_cut
+        for run in _runs(dict(sorted(found.items()))):
             if not await _write_flat(src, run, read_at, prove):
                 ended.unread, ended.whole = True, False
                 return ended
+        await asyncio.sleep(0)  # a page that read and wrote nothing still lets others run
     await _proved(prove)
     if whole:
         set_query_tag("knowledge.identity.retire")
