@@ -5,11 +5,12 @@ process's: `python -P -m server.worker_main --lease-fd N --alive-fd M`, started 
 It runs the supervisor and only what the workers use: the ClickHouse client,
 the provider configuration (and the participant row a provider transition
 waits for), the event emitter, the tracker and repository registries, the
-provisioned source workers' directory and the similarity gates, with `LOOM_CELL` set the
+provisioned source workers' directory, the similarity gates and the revocation list (the
+reminder pass tells from it who can act), with `LOOM_CELL` set the
 cell's own rows (its passes verify tokens), and under the Postgres authority its cell
 heartbeat (`instances.start_cell_heartbeat`), whatever `LOOM_CELL` says: the row carries its
 provider participant id, by which the `loom cell` commands count it as writing from this
-Postgres. No port, no instance row, no migrations, no token state.
+Postgres. No port, no instance row, no migrations, no signing keyring, no grant watermark.
 """
 
 from __future__ import annotations
