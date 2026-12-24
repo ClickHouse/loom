@@ -921,6 +921,7 @@ async def redact_version_with_copies(
     shared_bounds: Sequence[tuple[str, int, int]] = (),
     kept_records: Collection[str] = (),
     shared_used: set[tuple[str, int]] | None = None,
+    requests_through: datetime | None = None,
 ) -> tuple[MemoryRedactOutput, tuple[int, ...]]:
     """`memory.redact` of `target`'s `version` once the caller may: the scrub of the
     version, its copies on the key and the profile versions built from it, their derived
@@ -939,7 +940,8 @@ async def redact_version_with_copies(
     `shared_bounds` every scrubbed copy of the key the record names, with the store's bound
     (`_scrub_shared_copies`, which puts in `shared_used` those it takes), and
     `kept_records` the typed records of the key the store's redaction kept, though the
-    copy's history may lack the version they were written with (`_purge_kind_records`).
+    copy's history may lack the version they were written with (`_purge_kind_records`),
+    and `requests_through` bounds the change requests deleted to those asked by then.
     Returns the answer and the later versions of the key scrubbed with the named one,
     which `loom restore-carry` ends with it."""
     import server.memory.store as memory_repo
@@ -1003,6 +1005,7 @@ async def redact_version_with_copies(
                 shared_bounds=shared_bounds,
                 kept_records=kept_records,
                 shared_used=shared_used,
+                requests_through=requests_through,
             )
 
 
@@ -1024,6 +1027,7 @@ async def _scrub_version(
     shared_bounds: Sequence[tuple[str, int, int]],
     kept_records: Collection[str],
     shared_used: set[tuple[str, int]] | None,
+    requests_through: datetime | None,
 ) -> tuple[MemoryRedactOutput, tuple[int, ...]]:
     """`redact_version_with_copies`'s writes, once nothing refuses it."""
     import server.memory.store as memory_repo
@@ -1111,7 +1115,7 @@ async def _scrub_version(
         (target.agent, target.user_id, target.session_id, target.memory_key),
         *((p.agent, target.user_id, p.session_id, p.memory_key) for p in profiles),
     ]
-    await change_requests.purge_keys(org, target.namespace, asked_about)
+    await change_requests.purge_keys(org, target.namespace, asked_about, through=requests_through)
     # A redacted value may already be quoted in a cached answer (7-day TTL), a precedent
     # (30 days) or a cached code.ask answer; each carries the keys of the memory it was
     # shown, so the text leaves with the row it quoted. A failure here is reported, not
@@ -1445,13 +1449,13 @@ async def scrub_absent_version(
     the memory tables. Against the key's live head, read again as the redaction reads it:
     with `derived`, the key's search, chunk and code-link rows that hold text that head does
     not, or the version's (`key_derivative_scrubs`), a memory.set chunk judged by the
-    copy's heads (`_copy_set_chunks`), and the change requests on the key
-    (`purge_change_requests`); with `shared`, the shared copies promoted from the
+    copy's heads (`_copy_set_chunks`); with `shared`, the shared copies promoted from the
     key that hold the version's text, and their search rows, those the store scrubbed
     (`shared_carried`, those taken put in `shared_used`) included, each under the store's
     bound (`shared_bounds`), as `_scrub_shared_copies` scrubs them; with `suggestions`, the
-    link and kind suggestions bound to the version's text. The last two leave a text the
-    head holds too. Without `apply`, counted and left. Returns whether any held text, and the
+    link and kind suggestions bound to the version's text. Of a text the head holds too,
+    the suggestions stay, and the shared copies but those the record names (`named_only`).
+    Without `apply`, counted and left. Returns whether any held text, and the
     keys of the shared copies matched, whose cached answers and precedents the caller
     deletes with the key's own."""
     import server.memory.store as memory_repo
@@ -1504,24 +1508,24 @@ async def scrub_absent_version(
             found = True
             if apply:
                 await link_suggestions.scrub_redacted(*args)
-    if derived:
-        found = await purge_change_requests(key, apply=apply) or found
     return found, keys
 
 
-async def purge_change_requests(key: IdentityKey, *, apply: bool, ch: Any = None) -> bool:
+async def purge_change_requests(
+    key: IdentityKey, *, apply: bool, through: datetime, ch: Any = None
+) -> bool:
     """For `loom restore-carry`, of a redaction of a version of `key` it carries in a
     restored copy that holds no such version, or keeps it as its head: what agents asked to
-    change on the memory at `key`, which `memory.redact` deletes by the key, as a request
-    may quote the removed text (`change_requests.purge_keys`). Returns whether any is held.
-    Without `apply`, counted and left."""
+    change on the memory at `key` by `through`, which `memory.redact` deleted by the key, as
+    a request may quote the removed text (`change_requests.purge_keys`). Returns whether any
+    is held. Without `apply`, counted and left."""
     from server.memory.store import change_requests
 
     org, namespace, agent, user_id, session_id, memory_key = key
     asked = [(agent, user_id, session_id, memory_key)]
-    held = await change_requests.held_on_keys(org, namespace, asked, ch=ch)
+    held = await change_requests.held_on_keys(org, namespace, asked, through=through, ch=ch)
     if held and apply:
-        await change_requests.purge_keys(org, namespace, asked, ch=ch)
+        await change_requests.purge_keys(org, namespace, asked, through=through, ch=ch)
     return held
 
 

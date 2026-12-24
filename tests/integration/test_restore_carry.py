@@ -20,6 +20,7 @@ import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -2497,29 +2498,32 @@ async def test_a_redaction_of_a_held_version_carries_its_shared_copy_to_another_
     if older_text:  # the version the store promotes and redacts holds that head's text
         await o.set("u", key, "another text")
         first = await o.call("memory.set", {**k, "value": f"the first head: {_HEAD_SECRET}"})
-    asked = RefusedChange(
-        o.org, o.ns, first["memory_id"], key, int(first["version"]), "text", _HEAD_SECRET
-    )
-    request = change_requests.ask_row(
-        asked,
-        fingerprint=sha256_text(key),
-        requester="asker",
-        identity={"agent": "a", "user_id": "u", "session_id": "-"},
-        reason=f"it should say {_HEAD_SECRET}",
-        base_sha256="",
-        asked_by="process:bot",
-        asked_agent="bot",
-        asked_session="",
-        now=naive_utc_now().replace(microsecond=0),
-    )
-    await change_requests.put([request], ch=store)
+
+    def request(text: str, asker: str, at: datetime) -> dict[str, Any]:
+        asked = RefusedChange(
+            o.org, o.ns, first["memory_id"], key, int(first["version"]), "text", text
+        )
+        return change_requests.ask_row(
+            asked,
+            fingerprint=sha256_text(f"{key}:{asker}"),
+            requester=asker,
+            identity={"agent": "a", "user_id": "u", "session_id": "-"},
+            reason=f"it should say {text}",
+            base_sha256="",
+            asked_by="process:bot",
+            asked_agent="bot",
+            asked_session="",
+            now=at.replace(microsecond=0),
+        )
+
+    await change_requests.put([request(_HEAD_SECRET, "asker", naive_utc_now())], ch=store)
     requests = (
         "SELECT count() FROM loom.memory_change_requests WHERE org = {o:String} "
-        "AND memory_key = {k:String}"
+        "AND memory_key = {k:String} AND requester = {r:String}"
     )
 
-    def asked_held() -> int:
-        return _count(ch_client, requests, o.org, k=key)
+    def asked_held(asker: str = "asker") -> int:
+        return _count(ch_client, requests, o.org, k=key, r=asker)
 
     assert asked_held()
     await o.call("memory.promote", k)
@@ -2542,6 +2546,16 @@ async def test_a_redaction_of_a_held_version_carries_its_shared_copy_to_another_
     if case == "rewritten":  # the store's head holds the version's text again, unshared
         await o.call("memory.set", {**k, "value": f"the first head: {_HEAD_SECRET}"})
     assert not shared_held() and not asked_held()  # the store's scrub
+    # Asked well past the redaction's end, of other text: the store keeps it, and so does a
+    # backup that copied the table after the redaction, as this one did too.
+    later = request("a fresh text", "later", naive_utc_now() + timedelta(minutes=5))
+    await change_requests.put([later], ch=store)
+    asked_late = _rows(ch_client, o.org, "memory_change_requests")
+    asked_early = backup["memory_change_requests"]
+    backup["memory_change_requests"] = SimpleNamespace(
+        result_rows=[*asked_early.result_rows, *asked_late.result_rows],
+        column_names=asked_late.column_names,
+    )
     _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
 
     async def traced() -> list[str]:
@@ -2563,7 +2577,7 @@ async def test_a_redaction_of_a_held_version_carries_its_shared_copy_to_another_
             )
         out = capsys.readouterr().out
         assert rc == 0, out
-        assert not shared_held() and not asked_held(), (n, out)
+        assert not shared_held() and not asked_held() and asked_held("later"), (n, out)
         assert not await traced(), (n, out)
         if older_text:  # the copy's head, which the store never redacted, keeps its text
             got = await o.call("memory.get", k)

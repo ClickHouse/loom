@@ -1959,8 +1959,8 @@ store's redaction did not keep, since equal text need not name the same maker. T
 copies of its key the store's redaction scrubbed, as the file names them, are scrubbed
 too, whatever that head keeps, and no other copy of the text: one promoted after the
 redaction holds it. The cached answers and precedents of its key, and of those copies'
-keys, go whether or not any of those differ, as the store's redaction deleted them, and a
-later export carries that head, and the copies, by the apply's audit row,
+keys, and the change requests on its key, go whether or not any of those differ, as the
+store's redaction deleted them, and a later export carries that head, and the copies, by the apply's audit row,
 with what its version holds as its history row keeps it, so a restore of the same backup
 again clears them again after a later write replaced the head. A head the copy holds
 without its history row gets one, as the head holds it once cleared. A record a pin copied
@@ -1975,10 +1975,14 @@ the chunks it holds live, which may be a later write's; the shared copies of the
 promoted from the key, with their search rows, and those the store's redaction scrubbed,
 which the file names by key and version, where the copy holds no row of them (a backup
 that copied the shared tables before the promotion), and the link and kind suggestions
-bound to it, unless the copy's head holds the same text; the typed records of the version,
-told by the key's versions in the store that the file holds, as the store's redaction
-tells them, less those it kept; and the cached answers and precedents of the key and of
-those copies' keys. Before it scrubs them, the apply writes the version's history
+bound to it; the typed records of the version, told by the key's versions in the store that
+the file holds, as the store's redaction tells them, less those it kept; and the cached
+answers and precedents of the key and of those copies' keys. When the copy's head holds the
+same text, the head stays, and so do the suggestions and the shared copies of that text,
+but those the file names, which go. Every path takes the change requests on the key that
+the store's redactions of it deleted: those asked by the end of the file's last redaction
+of the key, within a minute's bound on the clocks' skew. A request asked since holds none
+of the removed text, and the store keeps it. Before it scrubs them, the apply writes the version's history
 row as the redaction leaves it, with the version's hash and the redaction's time and
 reason, naming in its trace the record schemas of the version's typed records and the
 shared copies of its key the file names, with the store's next shared version of each,

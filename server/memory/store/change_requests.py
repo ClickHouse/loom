@@ -257,29 +257,53 @@ async def texts(
 
 
 async def held_on_keys(
-    org: str, namespace: str, keys: Collection[KeyInNamespace], *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    keys: Collection[KeyInNamespace],
+    *,
+    through: datetime | None = None,
+    ch: _CHClient | None = None,
 ) -> bool:
     """Whether a request or a decision on the memories at `keys` is stored, which
-    `purge_keys` deletes."""
+    `purge_keys` deletes, asked by `through` when given."""
+    where, params = _keys_where(org, namespace, keys, through)
     rows = await (ch or _default_client()).query_all(
-        f"SELECT 1 AS held FROM loom.memory_change_requests WHERE {_NS}"
-        " AND (agent, user_id, session_id, memory_key)"
-        " IN {keys:Array(Tuple(String, String, String, String))} LIMIT 1",
-        params={"org": org, "ns": namespace, "keys": sorted(keys)},
+        f"SELECT 1 AS held FROM loom.memory_change_requests WHERE {where} LIMIT 1", params=params
     )
     return bool(rows)
 
 
 async def purge_keys(
-    org: str, namespace: str, keys: Collection[KeyInNamespace], *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    keys: Collection[KeyInNamespace],
+    *,
+    through: datetime | None = None,
+    ch: _CHClient | None = None,
 ) -> None:
     """Delete every request and decision on the memories at `keys`, waited for on every
     replica: a request may quote the text that was removed. By key and not by id: a key
-    written again after a delete takes a new id."""
+    written again after a delete takes a new id. With `through`, those asked by then alone
+    (a decision is dated by its change's last ask): `loom restore-carry` deletes what a
+    redaction deleted, and a request asked since holds none of the removed text (`put`)."""
+    where, params = _keys_where(org, namespace, keys, through)
     await (ch or _default_client()).execute(
-        f"DELETE FROM loom.memory_change_requests WHERE {_NS}"
-        " AND (agent, user_id, session_id, memory_key)"
-        " IN {keys:Array(Tuple(String, String, String, String))}"
+        f"DELETE FROM loom.memory_change_requests WHERE {where}"
         " SETTINGS lightweight_deletes_sync = 2",
-        params={"org": org, "ns": namespace, "keys": sorted(keys)},
+        params=params,
     )
+
+
+def _keys_where(
+    org: str, namespace: str, keys: Collection[KeyInNamespace], through: datetime | None
+) -> tuple[str, dict[str, Any]]:
+    """The rows on the memories at `keys`, asked by `through` when given."""
+    where = (
+        f"{_NS} AND (agent, user_id, session_id, memory_key)"
+        " IN {keys:Array(Tuple(String, String, String, String))}"
+    )
+    params: dict[str, Any] = {"org": org, "ns": namespace, "keys": sorted(keys)}
+    if through is not None:
+        where += " AND asked_at <= {through:DateTime64(3)}"
+        params["through"] = through
+    return where, params

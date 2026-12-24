@@ -444,7 +444,7 @@ async def test_a_redaction_carried_across_a_restore_announces_nothing(monkeypatc
     _redact_setup(monkeypatch)
 
     async def no_requests(*_: Any, **__: Any) -> None:
-        return None  # main's purge of the key's change requests, which no fake answers
+        return None  # the redaction's purge of the key's change requests
 
     monkeypatch.setattr(change_requests, "purge_keys", no_requests)
     outbox = RecordingCH()
@@ -487,7 +487,7 @@ async def test_a_carried_redaction_bounds_the_shared_copies_by_the_record(monkey
     _redact_setup(monkeypatch)
 
     async def no_requests(*_: Any, **__: Any) -> None:
-        return None  # main's purge of the key's change requests, which no fake answers
+        return None  # the redaction's purge of the key's change requests
 
     monkeypatch.setattr(change_requests, "purge_keys", no_requests)
     scrubbed: list[list[SharedCopy]] = []

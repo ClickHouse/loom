@@ -2819,6 +2819,8 @@ class _Apply:
     # shared copies of each key a redaction scrubbed there (`_key_carries`).
     histories: dict[tuple[str, ...], list[Version]] = field(default_factory=dict)
     shared: dict[tuple[str, ...], list[tuple[str, int, int]]] = field(default_factory=dict)
+    # When the record's last redaction of each key ended, as naive UTC (`_asked_through`).
+    asked_through: dict[tuple[str, ...], datetime] = field(default_factory=dict)
     fingerprints: set[tuple[str, tuple[str, ...]]] = field(default_factory=set)
     # The erasures this run named not carried, by id (`_erasure`): their removal is the
     # operator's to send again.
@@ -3332,18 +3334,44 @@ def _later(a: Removed | None, b: Removed | None) -> Removed:
 def _key_carries(path: Path) -> dict[str, Any]:
     """What a key's first redaction entries in the record carry for every entry of the key
     (`_redaction_entries`): its versions in the store (`histories`) and the shared copies
-    of it a redaction scrubbed there (`shared`), by the key, as `_Apply` holds them."""
+    of it a redaction scrubbed there (`shared`), and when its last redaction ended
+    (`asked_through`), by the key, as `_Apply` holds them."""
     from server.memory.domain.redaction_lineage import Version
 
     histories: dict[tuple[str, ...], list[Version]] = {}
     shared: dict[tuple[str, ...], list[tuple[str, int, int]]] = {}
+    asked: dict[tuple[str, ...], datetime] = {}
     for e in _read(path, "redaction"):
         key = _entry_key(e)
         if "key_history" in e:
             histories[key] = [Version(int(v), str(sha)) for v, sha in e["key_history"]]
         if "shared" in e:
             shared[key] = [(str(k), int(v), int(after)) for k, v, after in e["shared"]]
-    return {"histories": histories, "shared": shared}
+        ended = _naive(e["ended_at"] or e["at"])
+        asked[key] = max(asked.get(key, ended), ended)
+    return {"histories": histories, "shared": shared, "asked_through": asked}
+
+
+def _asked_through(run: _Apply, e: dict[str, Any]) -> datetime:
+    """The change requests on the entry's key the store's redactions of it deleted
+    (`change_requests.purge_keys`) were asked by the end of the record's last redaction of
+    the key, within the ledger's bound on the clocks' skew and a second, as the record
+    dates a redaction to the second. One asked since holds none of the removed text
+    (`change_requests.put` refuses it), and the store keeps it."""
+    from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
+
+    ended = run.asked_through.get(_entry_key(e)) or _naive(e["ended_at"] or e["at"])
+    return ended + timedelta(seconds=LEDGER_CLOCK_MARGIN_S + 1)
+
+
+def _requests_left(run: _Apply, e: dict[str, Any]) -> bool:
+    """Whether the change requests on the entry's key are its to delete: the first entry
+    of the key takes them all (`_asked_through` bounds them by the key's last redaction),
+    in the dry run as in the apply."""
+    taken = ("requests", *_entry_key(e))
+    left = taken not in run.taken
+    run.taken.add(taken)
+    return left
 
 
 def _trace(run: _Apply, e: dict[str, Any], copied: int) -> str:
@@ -3795,9 +3823,11 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     with its derived rows, unless the store's head still serves its text, which a
     redaction leaves: then only what the redaction cleared beside the value that the
     store's head does not hold the same of, the version's typed records it deleted, the
-    shared copies the record names, and the key's cached answers and precedents, which it
-    deleted whatever it cleared, on every apply (`_scrub_beside`). When the copy does not
-    hold the version, what its key and text select (`_absent_version`)."""
+    shared copies the record names, and the key's cached answers, precedents and change
+    requests, which it deleted whatever it cleared, on every apply (`_scrub_beside`). When
+    the copy does not hold the version, what its key and text select (`_absent_version`).
+    Each path deletes the change requests the store's redactions of the key deleted, once
+    a key (`_asked_through`)."""
     import server.memory.store as memory_repo
     from server.memory.app.curation import redact_version_with_copies
 
@@ -3832,6 +3862,7 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
         run.redactions.add(_call(e))
         run.cleared_keys.add((org, str(e["memory_key"])))  # the call deletes its caches
         run.taken.update(_taken_by(e))  # and scrubs what its key and text select
+        _requests_left(run, e)  # and the change requests on the key
         await _call_takes(run, e, held)  # and the records and shared copies it reaches
         return WOULD
     # Read again: a redaction an earlier entry ran scrubbed its copies on the key too. The
@@ -3859,7 +3890,9 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
         shared_bounds=run.shared.get(_entry_key(e), []),
         kept_records=e["head_records"],
         shared_used=used,
+        requests_through=_asked_through(run, e),
     )
+    _requests_left(run, e)  # the call deleted the key's
     _take_shared(run, used, e)
     if out.refused_head:  # a head the batch's read did not see
         return "failed: the version is the copy's head since it was read; run again"
@@ -3910,8 +3943,8 @@ async def _scrub_beside(
     key the record names as the store's redaction scrubbed are scrubbed whatever the head
     keeps (`scrub_recorded_shared`): the store's head is no promotion. The cached answers
     and precedents of the key and of those copies' keys, and the change requests on the
-    key (`purge_change_requests`), which `memory.redact` deleted, are deleted with none of
-    those left: a copy holds those of its backup. The version's
+    key the store's redactions of it deleted (`_asked_through`), which `memory.redact`
+    deleted, are deleted with none of those left: a copy holds those of its backup. The version's
     `memory.redact` row, naming those shared copies, is written before the head's rows,
     which a run again reads: a repeated row is harmless, a missing one is not, and a later
     export carries the head and the copies by it (`_KEPT_HEADS`, `_APPLY_SHARED`). A run
@@ -3947,7 +3980,10 @@ async def _scrub_beside(
     removed = False
     for cache_key in cached:
         removed = await _key_caches(run, org, cache_key, count=True) or removed
-    asked = await purge_change_requests(key, apply=False, ch=run.ch)
+    through = _asked_through(run, e)
+    asked = _requests_left(run, e) and await purge_change_requests(
+        key, apply=False, through=through, ch=run.ch
+    )
     if held["applied"] and not (quotes or terms or records or removed or shared or asked):
         await _keep_history(run, e, held, target)  # an earlier run stopped before it
         return "skipped: the copy's head, whose text the store's head still serves"
@@ -3960,7 +3996,7 @@ async def _scrub_beside(
         if shared:
             await scrub_recorded_shared(entry, sha, apply=True, carried=shared_left, bounds=bounds)
         if asked:
-            await purge_change_requests(key, apply=True, ch=run.ch)
+            await purge_change_requests(key, apply=True, through=through, ch=run.ch)
         if records:
             await _purge_records(run, key, records, record_schemas(target))
         if quotes or terms:
@@ -3978,12 +4014,17 @@ async def _absent_version(run: _Apply, e: dict[str, Any]) -> str:
     the text rather than by the version's rows, which the entry's identity and hash select
     (`scrub_absent_version`: the key's search, chunk and code-link rows, the shared copies
     of the text promoted from it and those the record names, the suggestions bound to the
-    text), the typed records it deleted (`_absent_records`), and the cached answers and
-    precedents of the key and of those copies' keys; the dry run counts them. The apply
+    text), the typed records it deleted (`_absent_records`), the change requests on the key
+    it deleted (`_asked_through`), and the cached answers and precedents of the key and of
+    those copies' keys; the dry run counts them. The apply
     keeps the version's row first (`_keep_redaction`), and a later one finds the version
     redacted, or scrubs again when this one stopped before its `memory.redact` row. What
     an earlier entry of this run took, or would have, is not counted again."""
-    from server.memory.app.curation import redaction_removal_of, scrub_absent_version
+    from server.memory.app.curation import (
+        purge_change_requests,
+        redaction_removal_of,
+        scrub_absent_version,
+    )
 
     org, memory_key = str(e["org"]), str(e["memory_key"])
     who = _entry_key(e)[1:5]
@@ -4014,6 +4055,12 @@ async def _absent_version(run: _Apply, e: dict[str, Any]) -> str:
             run.taken.update(_taken_by(e))
             _take_shared(run, used, e)
         found = await _absent_records(run, e) or found
+        if _requests_left(run, e):
+            through = _asked_through(run, e)
+            asked = await purge_change_requests(
+                _entry_key(e), apply=run.apply, through=through, ch=run.ch
+            )
+            found = asked or found
         for key in [memory_key, *sorted(keys - {memory_key})]:
             found = await _key_caches(run, org, key) or found
     if run.apply:

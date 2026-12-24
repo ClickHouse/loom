@@ -1279,6 +1279,10 @@ async def _change_requests(ch: RecordingCH, c: dict[str, Any]) -> None:
     await change_requests.for_change(ORG, NS, _REF_MID, "a" * 64, ch=ch)
     await change_requests.texts(ORG, NS, [(_REF_MID, "a" * 64)], ch=ch)
     await change_requests.purge_keys(ORG, NS, [("a", "-", "-", "k")], ch=ch)
+    # what a carried redaction deletes: those asked by its end
+    through = datetime(2026, 1, 1)
+    await change_requests.held_on_keys(ORG, NS, [("a", "-", "-", "k")], through=through, ch=ch)
+    await change_requests.purge_keys(ORG, NS, [("a", "-", "-", "k")], through=through, ch=ch)
 
 
 # One open change, so the page below it renders.

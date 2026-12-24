@@ -20,6 +20,7 @@ import pytest
 from server.cli import app, restore_carry
 from server.cli._apply import APPLY_HINT
 from server.core.past_time import CLOCK_MARGIN_S
+from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
 from server.erasure.app.saga_steps import USER_STEPS, authority_steps
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store.census import STEP_ONLY_TABLES
@@ -35,6 +36,8 @@ EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 POINT = NOW - timedelta(hours=2)
 BEFORE = POINT - timedelta(minutes=10)
 AFTER = POINT + timedelta(minutes=5)
+# How long after a redaction's end a change request may be asked that it deleted.
+_ASKED_MARGIN = timedelta(seconds=LEDGER_CLOCK_MARGIN_S + 1)
 # The first reconcile pass's proof of the audit log's TTL, long before the tests' points.
 PROVED = NOW - timedelta(days=400)
 
@@ -3193,6 +3196,74 @@ def test_the_copy_s_head_kept_still_loses_the_shared_copies_the_record_names(
     assert op == "memory.redact" and row["subject"]["shared"] == [["s1", 3, 5]]
 
 
+def test_the_copy_s_head_kept_loses_the_change_requests_the_store_s_redaction_deleted(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The copy's head is v4, whose text the store's head serves: it stays, and the change
+    requests on its key go, as the store's redaction deleted them. Those asked by the end
+    of the redaction, within the ledger's bound on the clocks' skew, are the ones it could
+    have deleted: the dry run counts them and leaves them, the apply deletes them."""
+    import server.memory.store as memory_repo
+
+    def versions(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [
+            {"mid": m, "version": v, "redacted_at": None, "kept": 0} for m, v in params["pairs"]
+        ]
+
+    def heads(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [
+            {"mid": m, "version": v, "served": '"approved"', **_NOTHING_BESIDE}
+            for m, v in params["pairs"]
+        ]
+
+    ch = RecordingCH().on("FROM loom.memory FINAL", heads)
+    copy = _Copy(monkeypatch, _copy(ch.on("AND (memory_id, version) IN", versions)))
+    copy.requests = {("a", "u1", "-", "k")}
+    entry = _redaction(AFTER) | {"head_keeps": 1}
+    target = SimpleNamespace(
+        memory_id=entry["memory_id"],
+        namespace="n",
+        agent="a",
+        user_id="u1",
+        session_id="-",
+        memory_key="k",
+        redacted_at=None,
+        memory_type="semantic",
+        tags=[],
+    )
+
+    async def find(org: str, memory_id: str, version: int, **_: Any) -> Any:
+        return target
+
+    async def none(*_: Any, **__: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(memory_repo, "find_history_target", find)
+    for name in (
+        "delete_llm_response_cache_by_key",
+        "delete_code_answers_by_key",
+        "delete_ask_precedents_by_key",
+    ):
+        monkeypatch.setattr(memory_repo, name, none)
+
+    def asked(kind: str) -> list[dict[str, Any]]:
+        return [
+            c.params
+            for c in copy.ch.calls
+            if c.kind == kind and "loom.memory_change_requests" in c.sql
+        ]
+
+    through = AFTER.replace(tzinfo=None) + _ASKED_MARGIN
+    path = _record(tmp_path, entry)
+    assert _run(path, apply=False, ch=copy.ch) == 0
+    assert "would issue, its value kept" in capsys.readouterr().out
+    assert [p["through"] for p in asked("query_all")] == [through] and not asked("execute")
+    assert _run(path, apply=True, ch=copy.ch) == 0
+    assert "issued, its value kept" in capsys.readouterr().out
+    (deleted,) = asked("execute")
+    assert (deleted["keys"], deleted["through"]) == ([("a", "u1", "-", "k")], through)
+
+
 @pytest.mark.parametrize(
     ("store_holds", "dropped"),
     [
@@ -3517,6 +3588,8 @@ def test_a_carried_redaction_scrubs_a_version_the_copy_serves_unscrubbed(
             "shared_bounds": [],
             "kept_records": [],
             "shared_used": set(),
+            # The change requests it deletes: asked by its end, within the clocks' bound.
+            "requests_through": AFTER.replace(tzinfo=None) + _ASKED_MARGIN,
         }
         (audit,) = [a for op, a in copy.audits if op == "memory.redact"]
         assert audit["subject"]["redacted_by"] == "human:erin" and audit["namespace"] == "n"
