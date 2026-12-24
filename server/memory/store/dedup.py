@@ -285,7 +285,10 @@ async def find_orphan_duplicates(
 
 
 # Promoting an expired copy would leave the group out of search.
-_HELD = "(pinned OR lock_mode != '' OR sensitivity = 'high' OR ifNull(expires_at <= now64(3), 0))"
+_HELD = (
+    "(pinned OR lock_mode != '' OR sensitivity = 'high'"
+    " OR ifNull(expires_at <= now64(3), 0) OR ifNull(valid_to <= now64(3), 0))"
+)
 
 
 async def find_duplicate_clusters(
@@ -309,7 +312,12 @@ async def find_duplicate_clusters(
         SELECT
             duplicate_of AS canonical_id,
             count() AS dup_count,
-            max({_HELD}) AS held,
+            -- A copy can be the destination of another move outside this page.
+            max({_HELD} OR toString(memory_id) IN (
+                SELECT duplicate_of FROM loom.memory FINAL
+                WHERE org = {{org:String}} AND {in_label}
+                  AND {DUPLICATE_SQL} AND tombstoned_at IS NULL
+            )) AS held,
             groupArray(50)((memory_id, memory_key, agent, created_at, version)) AS dups
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
