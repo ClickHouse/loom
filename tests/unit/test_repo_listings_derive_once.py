@@ -5,7 +5,8 @@ Deriving the configured entries parses the operator's configuration and takes a
 and asks, for each, a helper that takes one namespace (the gate, its classification, its
 trunk) derives them again per entry: the entries squared, on the event loop, and no
 other request is answered until it ends. A read that asks each of a namespace's memories
-for the trunk its tag names derives them per memory.
+for the trunk its tag names derives them per memory, and a label scope that asks the gate
+about each namespace its label sets name derives them per namespace.
 
 The entries here go through the real configuration parse and the real gate: two orgs,
 repositories of several branches whose trunk is neither first nor last, a branch added
@@ -23,6 +24,8 @@ from typing import Any
 
 import pytest
 
+from server.auth import namespace_labels
+from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSets
 from server.code.api.models_repos import CodeReposInput
 from server.code.app import index_status, repo_scope
 from server.code.app import repos as listing
@@ -514,6 +517,31 @@ async def test_the_namespaces_a_refusal_may_name_derive_the_configured_entries_o
     namespace, is asked whether its directory row does."""
     _suggestable(monkeypatch, "personal")
     assert derivations == [1], f"one listing derived the operator's entries {derivations[0]} times"
+
+
+async def test_a_label_scope_derives_the_configured_entries_once(
+    derivations: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A label set of a memory namespace's shadow names entries of `o`: the scope asks the
+    gate about each, and each check asks for the entry's classification and whether the
+    org reads it. The caller holds the ones the org reads."""
+    readable = ["code-widgets-26-1", "code-widgets", "code-widgets-26-2"]
+    named = tuple(f"{ns}#0" for ns in [*readable, "code-gears", "code-safe", "code-vault"])
+
+    async def shadow_sets(org: str, shadows: Any) -> dict[str, ShadowSets]:
+        return {s: ShadowSets(((1, named),)) for s in shadows}
+
+    async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
+        return {n: NamespaceLabelFacts() for n in names}
+
+    monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
+    monkeypatch.setattr(namespace_labels, "facts", facts)
+    with acting_as(_member()):
+        scope = await namespace_labels.request_scope("o", ("personal",))
+    assert scope.allowed == {f"{ns}#0" for ns in readable}
+    assert derivations == [1], (
+        f"one label scope derived the operator's entries {derivations[0]} times"
+    )
 
 
 def _namespaces(org: str = "o") -> list[str]:

@@ -17,7 +17,7 @@ on an unreadable directory denies on it too.
 from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
 from typing import Protocol
 
@@ -74,6 +74,12 @@ class NamespaceDirectory(Protocol):
 
     def code_entry(self, org: str, namespace: str) -> CodeEntry | None:
         """The configured code-plane entry for (org, namespace). No I/O."""
+        ...
+
+    def code_entries_once(self) -> AbstractContextManager[None]:
+        """A block inside which the reads of the configured code-plane entries
+        (`config_classification`, `code_entry` and the rest) derive them once, not at each
+        call."""
         ...
 
     async def is_repository(
@@ -199,6 +205,18 @@ def repositories_read_once(namespaces: Sequence[str] | None = None) -> Iterator[
         _repositories.reset(token)
 
 
+@contextmanager
+def code_entries_once() -> Iterator[None]:
+    """For a caller about to ask the gate about many namespaces, each check reading the
+    configured code-plane entries: the wired directory derives them once for the block
+    (`NamespaceDirectory.code_entries_once`). A process nobody wired has none to derive."""
+    if _directory is None:
+        yield
+        return
+    with _directory.code_entries_once():
+        yield
+
+
 def repositories_read() -> dict[str, frozenset[str]] | None:
     """The repositories read inside `repositories_read_once`, by org, for the directory
     to fill and answer from; None outside it."""
@@ -210,6 +228,7 @@ __all__ = [
     "CodeEntry",
     "DirectoryNotWired",
     "NamespaceDirectory",
+    "code_entries_once",
     "directory",
     "repositories_read",
     "repositories_read_once",
