@@ -12157,16 +12157,17 @@ type KnowledgeLegalHoldUpdateOutput struct {
 
 // KnowledgeLinksAuditInput is the request to knowledge.links.audit.
 type KnowledgeLinksAuditInput struct {
-	Org          string           `json:"org"`
-	Namespace    string           `json:"namespace"`
-	Action       *string          `json:"action,omitempty"`
-	Source       string           `json:"source"`
-	Extractor    string           `json:"extractor"`
-	Version      Optional[int64]  `json:"version,omitempty"`
-	Count        *int64           `json:"count,omitempty"`
-	SampleID     Optional[string] `json:"sample_id,omitempty"`
-	Label        Optional[string] `json:"label,omitempty"`
-	ContextChars *int64           `json:"context_chars,omitempty"`
+	Org            string           `json:"org"`
+	Namespace      string           `json:"namespace"`
+	Action         *string          `json:"action,omitempty"`
+	Source         string           `json:"source"`
+	Extractor      string           `json:"extractor"`
+	Version        Optional[int64]  `json:"version,omitempty"`
+	Count          *int64           `json:"count,omitempty"`
+	SampleID       Optional[string] `json:"sample_id,omitempty"`
+	Label          Optional[string] `json:"label,omitempty"`
+	ContextChars   *int64           `json:"context_chars,omitempty"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeLinksAuditOutput is the response from knowledge.links.audit.

@@ -24781,6 +24781,7 @@ class KnowledgeLinksAuditInput(TypedDict, total=False):
     sample_id: NotRequired[Optional[str]]
     label: NotRequired[Optional[Literal["correct", "incorrect"]]]
     context_chars: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeLinksAuditBody(TypedDict, total=False):
@@ -24796,6 +24797,7 @@ class KnowledgeLinksAuditBody(TypedDict, total=False):
     sample_id: NotRequired[Optional[str]]
     label: NotRequired[Optional[Literal["correct", "incorrect"]]]
     context_chars: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeLinksAuditOutput(TypedDict, total=False):

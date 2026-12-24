@@ -1172,7 +1172,12 @@ per replica, by owner namespace and asserter, for the hour from the draw that fi
 them, however often later draws move them, so a link one admin's draw left out waits at
 most that hour for another admin. They move once
 the draw's samples are stored, so a failed insert leaves them where they were. A mirrored
-source's links are drawn from its namespace's live mirror, and none while it has none.
+source's links are drawn from its namespace's live mirror, and none while it has none or
+while the caller's link scope does not hold the mirror ([the reader's
+scope](#the-readers-scope)), as under an `include_per_item` of `false` or `"own"`: such a
+call reads no sample and draws none, so it moves no arm, and a label of one of the
+source's samples answers as a missing sample, as `knowledge.get` answers a copy its read
+plan does not serve.
 
 The sample records the match's characters and the owner's revision. Drawn rows carry
 version 1 and every label a later one, so a draw repeated by a concurrent call never

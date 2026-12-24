@@ -1056,6 +1056,7 @@ Audit one extractor version of a source: read its label counts and Wilson interv
 | `sample_id` | `str \| None` | `None` | The sample to label (label). |
 | `label` | `Literal['correct', 'incorrect'] \| None` | `None` | The sample's label (label). |
 | `context_chars` | `int` | `200` | Characters of text shown either side of a span. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

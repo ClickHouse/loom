@@ -6,8 +6,9 @@ A defect these fail on: a sample drawn twice or from an owner or end the caller 
 read, an owner checked on a head without the namespace and label columns a links read's
 check reads, a span cut from text of another revision or counted from the body alone, a
 read receipt for an owner the answer does not show, a mirrored sample answered without
-retaining the proof of the copies it rests on, a label of a sample the caller may not
-read answered otherwise than a missing one, a label of a sample whose text changed, a
+retaining the proof of the copies it rests on, a mirrored sample read, drawn past or
+labelled under a per-item scope that serves no copy, a label of a sample the caller may
+not read answered otherwise than a missing one, a label of a sample whose text changed, a
 sample or label of a version the profile no longer runs, a label written as its version
 stops running left counting, a mirrored source left out of its audit, waiting samples
 read past those a call answers, a sample whose owner or match is gone read again by every
@@ -36,7 +37,7 @@ import pytest
 
 from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
-from server.core import ch_params
+from server.core import ch_params, per_item_scope
 from server.core.ch import sequential_reads_active
 from server.core.errors import (
     LoomServerError,
@@ -45,6 +46,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.label_scope import LabelScope
+from server.core.naming import is_reserved_name
 from server.identity.domain import relations
 from server.knowledge.api.models_link_audits import KnowledgeLinksAuditInput
 from server.knowledge.api.models_sources import KnowledgeSourceEntry, SourceExtractor
@@ -287,7 +289,10 @@ class World:
 
         async def scope_for(org: str, namespace: str, **_: Any) -> LinkScope:
             w.scopes += 1
-            mirrored = (w.mirror,) if w.mirror else ()
+            # The mirror as `source_access.prepare` binds it: under a per-item scope that
+            # serves items alone.
+            serves = per_item_scope.current().items is per_item_scope.Items.ADMITTED
+            mirrored = (w.mirror,) if w.mirror and serves else ()
             return LinkScope(org, (NS,), 0, plan, mirrored, w.labels, EVERY_EXTRACTOR)  # type: ignore[arg-type]
 
         async def head_columns(
@@ -319,7 +324,8 @@ class World:
         async def readable(
             org: str, targets: Iterable[tuple[str, str]], **_: Any
         ) -> set[tuple[str, str]]:
-            return {t for t in targets if t[1] not in w.hidden}
+            # A mirror opens to no token (`authz.check_authorized`).
+            return {t for t in targets if t[1] not in w.hidden and not is_reserved_name(t[0])}
 
         async def resolve(
             scope: Any, ends: Mapping[str, Any], owners: Any = (), **_: Any
@@ -864,6 +870,41 @@ async def test_a_mirrored_source_is_drawn_from_its_mirror(world: World) -> None:
     world.mirror, world.rows, world.starts_reads = "", {}, []
     empty = await link_audits.handle_knowledge_links_audit(_input(action="sample", count=1))
     assert empty.samples == [] and world.starts_reads == []
+
+
+async def test_a_mirrored_sample_is_withheld_unless_the_per_item_scope_admits_it(
+    world: World,
+) -> None:
+    """`include_per_item` false or "own" serves no mirrored copy, so a mirrored source's
+    samples are left out, as `knowledge.get` answers a copy outside its read plan as no
+    document: none is drawn or shown, the mirror is not read, the draw's arms stay where
+    they were, and a label of a sample drawn before answers as a missing one. The same
+    caller, admitted, is shown the sample."""
+    world.source, world.owner_ns, world.mirror = MIRRORED, MIRROR, MIRROR
+    copy = mirror_uri(A, MIRRORED.source_id)
+    tags = (source_id_tag(MIRRORED.source_id),)
+    world.docs = {
+        copy: _doc(copy, "Login fails", "Blocked by OPS-7.", tags=tags),
+        TARGET: _doc(TARGET, "Root", "x"),
+    }
+    world.starts = [copy]
+    world.candidates = [{**_link(A, sample_id="00000000000000a1"), "owner_uri": copy}]
+    no_items = per_item_scope.PerItemScope(per_item_scope.Items.NONE, per_item_scope.Rows.OWN)
+
+    with per_item_scope.bound(no_items):
+        left_out = await link_audits.handle_knowledge_links_audit(_input(action="sample"))
+    assert left_out.samples == [] and "Login fails" not in left_out.model_dump_json()
+    assert (world.starts_reads, world.candidate_calls, world.head_owners) == ([], [], [])
+    assert world.inserted == [] and world.noted == [] and world.retained == []
+
+    admitted = await link_audits.handle_knowledge_links_audit(_input(action="sample"))
+    [shown] = admitted.samples
+    assert shown.span is not None and shown.span.text == "OPS-7"
+
+    label = _input(action="label", sample_id=shown.sample_id, label="correct")
+    with per_item_scope.bound(no_items), pytest.raises(NotFoundError, match="no such audit"):
+        await link_audits.handle_knowledge_links_audit(label)
+    assert [r["label"] for r in world.rows.values()] == ["unlabelled"]
 
 
 async def test_the_arms_keep_the_hour_of_the_first_draw(

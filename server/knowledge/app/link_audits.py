@@ -514,7 +514,8 @@ async def _label(
     audit: tuple[str, str, str, str, int],
 ) -> None:
     """Label one sample the caller may read, while its owner is at the revision its span
-    was cut at, the text the caller was shown; a sample it may not read is answered as a
+    was cut at, the text the caller was shown; a sample it may not read, or whose owner
+    namespace the caller's link scope does not read (`_reads_owners`), is answered as a
     missing one. A removal of the source, or an apply that stops running the version,
     retires its labels; one that does so while the label is written is found by the
     check after it (`_holds_labels`), which retires the label again and refuses it, so
@@ -523,7 +524,8 @@ async def _label(
     read = None
     if row is not None:
         scope = await item_links_read.scope_for(src.org, src.namespace)
-        read = await _readable(scope, str(row["owner_namespace"]), [row])
+        if _reads_owners(scope, str(row["owner_namespace"])):
+            read = await _readable(scope, str(row["owner_namespace"]), [row])
     if row is None or read is None or not read.shows(row):
         raise NotFoundError("no such audit sample")
     if int(read.heads[str(row["owner_uri"])].get("revision") or 0) != int(row["owner_revision"]):
@@ -635,6 +637,16 @@ class _Read:
 _Shown = tuple[Mapping[str, Any], _Read]
 
 
+def _reads_owners(scope: LinkScope, owner_namespace: str) -> bool:
+    """Whether the caller's link scope reads the items of `owner_namespace`, where a
+    source's items and links are stored, as a links read reads a link row only from one
+    of its owner namespaces. A mirror is one only where the read plan binds it
+    (`source_access.prepare`), as `knowledge.get` reads a copy only through the plan: a
+    request whose per-item scope serves no item binds none, so a mirrored source's
+    samples are neither read nor shown, and its draws do not move past their links."""
+    return owner_namespace in scope.owner_namespaces()
+
+
 async def _sample(
     src: KnowledgeSource,
     stored: StoredProfile,
@@ -645,7 +657,8 @@ async def _sample(
     then new ones drawn from the version's live links, then those whose match is no
     longer in their owner's text, which show no text and which the call retires. A
     mirrored source's are drawn from its namespace's live mirror, and none while it has
-    none. Only the samples answered are built (`_shown`), so neither a read receipt nor a
+    none or while the caller's link scope does not read the mirror (`_reads_owners`).
+    Only the samples answered are built (`_shown`), so neither a read receipt nor a
     retained proof names an owner the answer leaves out."""
     src = await mirrors.homed(src)
     if not domain.has_home(src):
@@ -655,14 +668,11 @@ async def _sample(
     if ce is None:  # a rule this build cannot compile writes no link
         return []
     owner_namespace, tag = domain.home(src)
-    cut = _Cut(
-        src,
-        stored,
-        ce,
-        owner_namespace,
-        await load_relations(src.org, src.namespace),
-        await item_links_read.scope_for(src.org, src.namespace),
-    )
+    scope = await item_links_read.scope_for(src.org, src.namespace)
+    if not _reads_owners(scope, owner_namespace):
+        return []
+    relations = await load_relations(src.org, src.namespace)
+    cut = _Cut(src, stored, ce, owner_namespace, relations, scope)
     rows = await store.samples(src.org, src.namespace, src.name, ce.id, ce.version)
     active = [r for r in rows if not r["removed"]]
     pending = [r for r in active if r["label"] == "unlabelled"]

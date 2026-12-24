@@ -62480,6 +62480,12 @@ pub struct KnowledgeLinksAuditInput {
         deserialize_with = "present_value"
     )]
     pub context_chars: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeLinksAuditInput {
     pub fn new(source: impl Into<String>, extractor: impl Into<String>) -> Self {
@@ -62494,6 +62500,7 @@ impl KnowledgeLinksAuditInput {
             sample_id: None,
             label: None,
             context_chars: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -62538,6 +62545,14 @@ impl KnowledgeLinksAuditInput {
     }
     pub fn context_chars(mut self, context_chars: impl Into<Integer>) -> Self {
         self.context_chars = Some(context_chars.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(

@@ -9,16 +9,18 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from server.core.content_tag import CONTENT
 from server.knowledge.domain.reference_rules import RULE_ID
+from server.operations.arguments import PerItemInput
 
 AuditAction = Literal["status", "sample", "label"]
 AuditLabel = Literal["correct", "incorrect"]
 
 
-class KnowledgeLinksAuditInput(BaseModel):
+class KnowledgeLinksAuditInput(PerItemInput):
     """Audit one extractor version of a source: read its label counts and Wilson interval
     (status), draw samples of its live links with their source span and both ends (sample),
     or label one sample (label). A namespace admin's, on the namespace the source is
-    registered in."""
+    registered in. `include_per_item` false or "own" leaves a mirrored source's samples
+    out: none is drawn or shown, and a label of one answers as a missing sample."""
 
     org: str
     namespace: str

@@ -11142,6 +11142,7 @@ export interface KnowledgeLinksAuditInput {
   label?: "correct" | "incorrect" | null;
   /** Characters of text shown either side of a span. */
   context_chars?: number;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface LinkAuditSample {
