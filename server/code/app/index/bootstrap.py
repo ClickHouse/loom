@@ -32,7 +32,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from server.code.app.index.entry_paths import configured_paths
+from server.code.app.index.entry_paths import configured_paths, physical
 from server.code.app.index.mirror_locks import (
     fetch_lock,
     lock_file,
@@ -401,10 +401,10 @@ async def clone_mirror(cfg: Any, *, pin: bool = False) -> str:
         return INDEXED_ELSEWHERE
     if reason := token_refusal(cfg):
         return reason
-    git_dir = cfg.git_dir
     # Absolute: the macOS sandbox runs the job in its scratch directory, where a relative
     # target would receive the clone and leave `tmp` empty.
-    tmp = await asyncio.to_thread(os.path.abspath, partial_temp_dir(git_dir))
+    git_dir = await asyncio.to_thread(physical, cfg.git_dir)
+    tmp = partial_temp_dir(git_dir)
     lock = -1
     try:
         lock = await lock_file(f"{git_dir}.clone-lock")

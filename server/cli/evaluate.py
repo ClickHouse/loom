@@ -422,9 +422,10 @@ def _until(run: Run, state: str, seconds: float) -> dict[str, Any]:
 
 
 def _code_changed(run: Run) -> str:
+    from server.code.app.index.entry_paths import physical
     from server.code.app.repo_admin import register_local_checkout
 
-    checkout = run.checkout = Path(settings.code_repos_root).absolute() / run.code
+    checkout = run.checkout = Path(physical(settings.code_repos_root)) / run.code
     head = _commit(checkout, 2)
     run_connected(
         lambda _ch: register_local_checkout(

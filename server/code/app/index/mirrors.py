@@ -50,8 +50,13 @@ from server.code.app.index.bootstrap import (
     network_refusal,
     restrict_if_restricted,
 )
-from server.code.app.index.entry_paths import Held, held
-from server.code.app.index.mirror_locks import fetch_lock_path, partial_mirror, try_lock
+from server.code.app.index.entry_paths import Held, held, physical
+from server.code.app.index.mirror_locks import (
+    fetch_lock_path,
+    gc_lock_path,
+    partial_mirror,
+    try_lock,
+)
 from server.code.app.index.producer_inference import runnable_producers
 from server.code.app.index.tier_health import ToolOutputError
 from server.code.domain.index import repos
@@ -378,7 +383,7 @@ async def host_round() -> None:
             async with _host_lock(fetch_lock_path(git_dir)) as held:
                 if held:
                     await _fetch_round(git_dir, cfgs)
-            async with _host_lock(f"{git_dir}.gc-lock") as held:
+            async with _host_lock(gc_lock_path(git_dir)) as held:
                 if held:
                     await gc_if_due(git_dir)
     # Each sweep derives the entries itself: it reads the errors of that derivation.
@@ -583,7 +588,7 @@ def _pack_bytes(git_dir: str) -> int:
 def _disk_of(path: str) -> Any:
     """`shutil.disk_usage` of the disk `path` is on, or will be on once it is made: that
     of its nearest directory that exists."""
-    path = os.path.abspath(path)
+    path = physical(path or os.curdir)
     while not os.path.isdir(path):
         path = os.path.dirname(path)
     return shutil.disk_usage(path)
@@ -672,10 +677,10 @@ async def sweep() -> list[str]:
     One process per host sweeps at a time."""
     if not settings.code_self_service_enabled:
         return []
-    root = settings.code_repos_root
+    root = await asyncio.to_thread(physical, settings.code_repos_root)
     if not await asyncio.to_thread(os.path.isdir, root):
         return []
-    async with _host_lock(f"{root.rstrip('/')}/.sweep-lock") as held:
+    async with _host_lock(os.path.join(root, ".sweep-lock")) as held:
         if not held:
             return []
         named = await _named_paths()
@@ -685,7 +690,6 @@ async def sweep() -> list[str]:
 
 
 def _sweep_root(root: str, named_mirrors: set[str], named_checkouts: set[str]) -> list[str]:
-    root = os.path.abspath(root)
     # one set: a mirror's name starts with its repository's, which can start `checkout-`
     kept = held(named_mirrors | named_checkouts)
     removed: list[str] = []
@@ -753,7 +757,7 @@ def _sweep_cache_root(
 ) -> list[str]:
     """`sweep_caches` for one root, holding its sweep lock: every entry `named` is kept
     while the root's tier is on here, none once it is off."""
-    root = os.path.abspath(str(getattr(settings, cache.setting)))
+    root = physical(str(getattr(settings, cache.setting)))
     if why := tier_caches.unsafe_root(root, cache.setting):
         logger.info("cache sweep: %s (%s) not swept: %s", root, cache.setting, why)
         return []
@@ -875,7 +879,7 @@ def doctor_checks() -> list[tuple[str, str, str]]:
             ready += 1
             gone += len(pass_fetch.unpinned(git_dir))
         elif clones and cfgs[0].source != "registry":
-            missing.append(f"{cfgs[0].label}: {os.path.abspath(git_dir)}")
+            missing.append(f"{cfgs[0].label}: {physical(git_dir)}")
     out = [
         (
             "code_mirrors",

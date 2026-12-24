@@ -28,6 +28,7 @@ from itertools import batched
 from pathlib import Path
 from typing import Any, TypedDict
 
+from server.code.app.index.entry_paths import physical
 from server.code.app.index.git_proxy import GitProxyRefused, NetworkGit
 from server.code.domain.index.remote import is_path_repo
 from server.core.errors import EgressRefused
@@ -142,7 +143,7 @@ def job_remote(remote: str) -> str:
     path made absolute, since a macOS job runs in its scratch directory. A `file://`
     URL already names an absolute path, as git reads it."""
     if is_local_remote(remote) and not remote.startswith("file://"):
-        return os.path.abspath(remote)
+        return physical(remote)
     return remote
 
 
@@ -543,7 +544,7 @@ async def _git(
     if remote:
         # A repository job runs in its scratch directory on macOS: a relative path
         # would name a directory there.
-        git_dir = await asyncio.to_thread(os.path.abspath, git_dir)
+        git_dir = await asyncio.to_thread(physical, git_dir)
         named = job_remote(remote)
         args = tuple(named if a == remote else a for a in args)
         remote = named

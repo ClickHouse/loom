@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Required, TypedDict, Unpack
 
 from server.code.app.index import git_proxy, output_mask
+from server.code.app.index.entry_paths import physical
 from server.code.domain.index.remote import parse_remote, remote_host
 from server.code.domain.index.state import (
     EGRESS_PROXY_REFUSAL,
@@ -596,7 +597,7 @@ def _data_paths() -> list[Path]:
     from server.core.env_file import env_file_path
 
     named = [settings.code_repos_root, settings.code_scip_checkout_dir]
-    return [Path(p).absolute() for p in [*named, env_file_path() or ""] if p]
+    return [Path(physical(p)) for p in [*named, env_file_path() or ""] if p]
 
 
 def _exposes_data(path: Path) -> bool:

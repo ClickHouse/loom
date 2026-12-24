@@ -22,7 +22,7 @@ import os
 import shutil
 from typing import Any
 
-from server.code.app.index.entry_paths import entry_paths, held
+from server.code.app.index.entry_paths import entry_paths, held, physical
 from server.code.domain.index.repos import externally_indexed
 
 logger = logging.getLogger("loom.code_index.retire")
@@ -134,8 +134,11 @@ def mirror_still_used(git_dir: str, org: str, namespace: str, repos: list[Any]) 
 def _under_self_service_root(git_dir: str) -> bool:
     from server.settings import settings
 
-    root = os.path.abspath(settings.code_repos_root)
-    return bool(git_dir) and os.path.abspath(git_dir).startswith(root + os.sep)
+    root = settings.code_repos_root
+    # as written and with every link followed: a link under the root can lead out of it
+    return bool(git_dir and root) and all(
+        at(git_dir).startswith(at(root) + os.sep) for at in (physical, os.path.realpath)
+    )
 
 
 async def remove_mirror_if_orphaned(cfg: Any, repos: list[Any]) -> bool:

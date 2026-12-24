@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 from server.code.app.index import compiler_tier, disk_reserve
 from server.code.app.index.delta_file import open_delta
 from server.code.app.index.entry_lock import check_held
-from server.code.app.index.entry_paths import configured_paths
+from server.code.app.index.entry_paths import configured_paths, physical
 from server.code.app.index.gitrepo import git_config_env
 from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.sandbox import tool_mounts
@@ -55,7 +55,7 @@ def work_dir() -> str | None:
     checkout there; None = the system temp dir."""
     if not settings.code_scip_work_dir:
         return None
-    path = Path(settings.code_scip_work_dir).absolute()
+    path = Path(physical(settings.code_scip_work_dir))
     path.mkdir(parents=True, exist_ok=True)
     cutoff, kept = time.time() - _stale_s(), configured_paths()
     for old in path.glob("scip_*"):

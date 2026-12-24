@@ -95,6 +95,20 @@ def _inode(path: str) -> tuple[int, int] | None:
     return st.st_dev, st.st_ino
 
 
+def physical(path: str | os.PathLike[str]) -> str:
+    """The one absolute path a job judges, locks, lists, mounts and removes for a configured
+    `path`. Git and the kernel follow a link before the `..` after it, where `abspath`, a
+    mount and a shell's `cd` fold the two as text: what comes before the last `..` is
+    resolved, the rest kept as written, so a link there is still seen. '' stays ''."""
+    if not path:
+        return ""
+    parts = os.path.join(os.getcwd(), path).split(os.sep)
+    if os.pardir not in parts:
+        return os.path.abspath(path)
+    up = len(parts) - parts[::-1].index(os.pardir)
+    return os.path.abspath(os.path.join(os.path.realpath(os.sep.join(parts[:up])), *parts[up:]))
+
+
 def links_of(path: str) -> set[str]:
     """Where `path` leads, each link it goes through and each directory it goes up from by
     `..`, with their parents resolved: it leads nowhere without one of them. As in the
