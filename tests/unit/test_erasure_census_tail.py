@@ -1053,7 +1053,9 @@ async def test_a_failed_session_saga_resumes_a_minute_after_its_failure(
     async def as_named(org, scope_type, scope_value, *, ch=None):
         yield scope_value
 
-    async def nothing_left(org, scope_type, scope, *, ch=None, spellings=()):
+    async def nothing_left(
+        org, scope_type, scope, *, ch=None, spellings=(), named=None, contact_keys=()
+    ):
         return {}, {}
 
     async def fake_counts(*, ch=None):

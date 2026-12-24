@@ -226,10 +226,11 @@ person's entity rows pass a bound of the plan, as in `the person's entity record
 attempts budget; a step that owns a table the last census found rows in runs again even
 if the checkpoint lists it as done, and so do a user erasure's rewrite of the user's name
 on other writers' documents (`document_people.scrub`) and the record of the documents the
-steps skipped under a legal hold (`erasure_hold_waits.record`). A failed `session` saga resumes only more than a
-minute after its last checkpoint and its last `erasure.failed` audit row, whichever is
-later, and until then the command names the time: `loom restore-carry export` reads a
-failed run as finished only by a census that much after that audit row.
+steps skipped under a legal hold (`erasure_hold_waits.record`). A failed `session` saga
+resumes only more than a minute after its last checkpoint and its last `erasure.failed`
+audit row, whichever is later, and until then the command names the time: `loom
+restore-carry export` reads a failed run as finished only by a census that much after
+that audit row.
 Under the Postgres authority a run again of an abandoned saga also runs each Postgres
 step the erasure's Postgres ledger row does not record, and `idempotency.delete` and a
 user erasure's `namespaces.forget_optout_adder`, which mark nothing.
