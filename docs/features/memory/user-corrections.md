@@ -92,7 +92,8 @@ session was served:
 
 1. the keys the plugin kept for the session (`served_keys` on `memory.set_from_messages`);
 2. the keys the session's reads served under its run, from [read receipts](../../architecture/read-receipts.md):
-   the session start pack, prompt recall and file context.
+   the session start pack, prompt recall, a subagent's recall, the lookup after a failed
+   command and file context.
 
 Of the newest of those keys (32 from each source), the ones whose row shares a word with
 what the user said in the window are shown, the most shared words first. A head is the
@@ -137,7 +138,7 @@ the notice that Loom counts user corrections in the namespace, and only while it
 switch is on: `LOOM_USER_CORRECTIONS`, else the plugin option `user_corrections` ("Count
 user corrections"), else `user_corrections` in `~/.loom/config.json`, default on. With the
 switch off the plugin neither declares a capture nor shows offers. A declared capture also
-sends the memory keys the session recalled (`served_keys`, at most 200).
+sends the memory keys the session was served (`served_keys`, at most 200).
 
 ## Who reads an event
 
@@ -218,7 +219,7 @@ succeeded answers `already_accepted` with the key. A refused write answers the r
 code and records no accept, so the offer stays open.
 
 An id the caller has no open offer for answers `not_found`. Accept, decline, undecline and
-dismiss are audited with ids, and a subject only as its SHA-256.
+dismiss are audited with ids, and a subject only as its length.
 
 ## Marked memories
 

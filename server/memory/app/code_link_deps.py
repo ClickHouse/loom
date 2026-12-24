@@ -22,7 +22,8 @@ from server.code.app import memory_links as code
 from server.code.app.anchor_reads import Cursor, RepoReads
 from server.code.app.anchor_since import Asked, Found, Text, change_commits, file_names
 from server.code.app.index.gitrepo import GitError
-from server.code.domain.anchor import local_name, pathless
+from server.code.domain.anchor import language, local_name, pathless
+from server.code.domain.extract.lang_go import go_dir_scope
 from server.code.domain.index.test_gate import is_test_path
 from server.code.domain.successor import TYPE_KINDS
 from server.core.datetimes import naive_utc_now, to_naive_utc
@@ -96,6 +97,11 @@ class _Dependencies:
         self.backfilled_to = ""  # the uncomputed links are done up to it
         # (commit, path) -> `_prints`
         self._read: dict[tuple[str, str], dict[str, Print] | None] = {}
+        # path -> the ids whose calls were read for the links of that file, and those reads
+        # (`_callees_with_own_file`)
+        self._own: dict[str, tuple[frozenset[str], tuple[Called, ...]]] = {}
+        # (direction, id) of the symbols a read found more call sites of than it reads
+        self._cut: set[tuple[str, str]] = set()
 
     async def follow(self, head: str) -> None:
         """The cursor of a cut pass holds the head it was at, `next` while its range is not
@@ -199,15 +205,28 @@ class _Dependencies:
         return {c.now: c for c in found[:CALLEES]}, left
 
     async def _callers(self, changes: Mapping[Place, Change]) -> Called:
-        """The product code that calls or reads what changed, utilities left out."""
+        """The product code that calls or reads what changed, utilities left out. Of the
+        call sites read for an id, those in the changed C, C++ and Go files come first:
+        other files' sites of an id they share (`_shares_ids`), such as a static function's,
+        could fill them."""
         stored = await code.symbol_ids_at(self.org, self.cns, sorted(changes))
         at, busy = await self._by_id(
             {place: c.ids.union(stored.get(place, ())) for place, c in changes.items()}
         )
         self.result.deps_hubs += sum(changes[place].edited for place in busy)
-        edges, full = await code.one_hop(self.org, self.cns, sorted(at), direction="callers")
-        self.result.deps_cut += full
+        changed = sorted({path for path, _ in changes if _shares_ids(path)})
+        edges, full = await code.one_hop(
+            self.org, self.cns, sorted(at), direction="callers", first_paths=changed
+        )
+        self._count_cut("callers", full)
         return Called(_by_caller(edges), at)
+
+    def _count_cut(self, direction: str, full: Set[str]) -> None:
+        """Count in `deps_cut` the symbols of `full` that no read of `direction` in this
+        pass filled the room of before: two ranges, or two links, may read one."""
+        new = {(direction, symbol_id) for symbol_id in full} - self._cut
+        self.result.deps_cut += len(new)
+        self._cut |= new
 
     async def _mark(
         self, links: Sequence[LinkRow], called: Called, changes: Mapping[Place, Change], end: str
@@ -321,14 +340,15 @@ class _Dependencies:
             and a["anchored_commit"]
             and await self.files.has(a["anchored_commit"])
         ]
-        called = await self._called(known)
+        called, indexed, placed = await self._called(known)
         spare = self.files.versions_left // 2
         read: list[tuple[LinkRow, dict[Place, ChangedCallee], list[Change]]] = []
         for a in known:
             if self.files.versions_left <= spare and (read or a["path"] != known[0]["path"]):
                 left = max((k["path"] for k in known if k["path"] < a["path"]), default=after)
                 break
-            changes = await self._changes_of(a, _callees(a, called), head)
+            places = await self._callees_with_own_file(a, called, indexed, placed, head)
+            changes = await self._changes_of(a, places, head)
             if changes is not None:
                 changed = {c.now for c in changes}
                 kept = await self._marks_kept(a, heads[a["memory_id"]], changed, head)
@@ -353,13 +373,26 @@ class _Dependencies:
         await store.write_deps(rows, head)
         return left
 
-    async def _called(self, links: Sequence[LinkRow]) -> Called:
-        """What the code of `links` calls or reads, utilities left out."""
+    async def _called(
+        self, links: Sequence[LinkRow]
+    ) -> tuple[Called, frozenset[str], frozenset[Place]]:
+        """What the code of `links` calls or reads under the ids the index holds at their
+        places, utilities left out, those ids, and the places that hold one."""
         linked = sorted({(a["path"], a["qualified_name"]) for a in links})
         ids = await code.symbol_ids_at(self.org, self.cns, linked, members=True)
-        callers = sorted({symbol_id for some in ids.values() for symbol_id in some})
-        edges, full = await code.one_hop(self.org, self.cns, callers, direction="callees")
-        self.result.deps_cut += full
+        indexed = frozenset(symbol_id for some in ids.values() for symbol_id in some)
+        placed = frozenset(ids)
+        called = await self._calls_of(indexed, sorted({path for path, _ in linked}))
+        return called, indexed, placed
+
+    async def _calls_of(self, callers: Set[str], paths: Sequence[str]) -> Called:
+        """What the definitions with the ids `callers` call or read, utilities left out. Of
+        the call sites read for an id, those in `paths` come first: an id that many files
+        share, such as `main`'s, could fill them with other files' sites."""
+        edges, full = await code.one_hop(
+            self.org, self.cns, sorted(callers), direction="callees", first_paths=paths
+        )
+        self._count_cut("callees", full)
         callees = sorted({str(e["to_qualified_name"]) for e in edges})
         defs = sorted(
             (d.path, d.qualified_name)
@@ -370,6 +403,43 @@ class _Dependencies:
         stored = await code.symbol_ids_at(self.org, self.cns, defs)
         at, _ = await self._by_id({place: stored.get(place, ()) for place in defs})
         return Called(_by_caller(edges), at)
+
+    async def _callees_with_own_file(
+        self,
+        a: LinkRow,
+        called: Called,
+        indexed: frozenset[str],
+        placed: frozenset[Place],
+        head: str,
+    ) -> list[Place]:
+        """`_callees` of `a`, with what its definition, and what is declared inside it,
+        calls under the ids its own file has at `head` that are not among `indexed`, those
+        `called` read. Two C, C++ or Go files that define one name with one signature
+        share an id (`_shares_ids`), whose row names one of them (`_definition_called`):
+        the index holds no id at the other's place. Files of other languages may too
+        (`_definition_called`), so the file of any other link is read when the index holds
+        no id at the link's place (`placed`). A link on a class that holds its own id there
+        is not read, so the calls of a method whose id's row names another file are not
+        followed: a change to what the method calls made between the link's anchor and this
+        computation is never marked, and a later range marks only the changes of its own
+        commits. The loop of `_backfill` asks, so the read of the file counts against its
+        budget. The calls of an id are read once for the links of one file, whichever of
+        them asks first: a class and each of its methods ask for some of the same ids. A
+        file of tests is not read: the read of calls leaves out their call sites."""
+        path, name = a["path"], a["qualified_name"]
+        places = _callees(a, called)
+        if is_test_path(path) or (not _shares_ids(path) and (path, name) in placed):
+            return places
+        prints = await self._prints(head, path) or {}
+        own = {i for p in prints.values() if _inside(p.name, name) for i in p.ids}
+        missing = own - indexed
+        if not missing:
+            return places
+        ids_read, reads = self._own.get(path, (frozenset(), ()))
+        if new := missing - ids_read:
+            reads += (await self._calls_of(new, [path]),)
+            self._own[path] = ids_read | new, reads
+        return sorted({*places, *(p for c in reads for p in _callees(a, c))})
 
     async def _changes_of(
         self, a: LinkRow, places: Sequence[Place], head: str
@@ -509,10 +579,37 @@ class _Dependencies:
         return path, prints
 
     async def _definition_called(self, path: str, place: Place, end: str) -> Place:
-        """The definition that code in `path` calls where the index says `place`. Two C or
-        C++ files may each define a static function of one name and signature: they share an
-        id, whose row names one of the files, and each file calls its own."""
-        if path == place[0] or not pathless(path):
+        """The definition that code in `path` calls where the index says `place`. Two files
+        may each define a function of one qualified name and signature: they share an id,
+        whose row names one of the files, and each file calls its own. A definition of
+        `path` has that id only under the qualified name of `place`, which `_prints` keys by
+        `local_name(place[1], path)`, so the two files are read only where that is the name
+        `place` has in its own file. C and C++ names never hold the file, so two C or C++
+        files always are. Other names hold a module or package scope that two files can
+        share: `web/app.service.ts` and `web/app/service.ts`, `lib/index.mjs` and
+        `lib/index.cjs`, or a TypeScript file and the Go package of the same directory path.
+        A Go file that defines it builds only where the other does not, and nothing calls
+        `init`. Of two Go files, one whose directory has another package scope
+        (`go_dir_scope`) is in another package, and its names hold that scope (`go_scope`),
+        so no id of the two is the same and neither file is read, though the local names of
+        `a/` and `a/b/` may match. Two directories may have one scope: the root and `root/`
+        in Go, or `a/b/` and `a.b/`. HCL names the top level `/`, which no dotted directory
+        holds, so `main.tf` and `root/variables.tf` share no id. The condition is necessary
+        except for the scope `lane_units.dotted_scope` gives a file at the top level, `root.`
+        and its stem, which a file of that stem in `root/` has under another local name:
+        `root.app::run` is `root.app.run` in `app.rb` and `run` in `root/app.rb`, so the
+        two can share its id and neither is read for the other. It is not sufficient: some
+        files it reads can hold no definition with the id.
+        `local_name` falls back to the caller's own directory, so a caller in a directory
+        named like the callee's file (`web/app/x.ts` calling `web/app.ts`, `pkg/` beside
+        `pkg.py`) gives the callee its own local name, though the caller's names hold its
+        own file. Two HCL files of one module give a name one local name, and a valid
+        module declares it once. A Rust caller gives a C or C++ callee its own name, and
+        Rust names always hold the crate. Such a file is read once a pass and finds
+        nothing."""
+        if path == place[0] or local_name(place[1], path) != _local(place):
+            return place
+        if language(path) == language(place[0]) == "go" and _go_scope(path) != _go_scope(place[0]):
             return place
         own = (await self._prints(end, path) or {}).get(_local(place))
         named = (await self._prints(end, place[0]) or {}).get(_local(place))
@@ -544,6 +641,24 @@ class _Dependencies:
 
 def _local(place: Place) -> str:
     return local_name(place[1], place[0])
+
+
+def _go_scope(path: str) -> str:
+    """The package scope of a Go file's directory, as its names hold it."""
+    return go_dir_scope(path.rpartition("/")[0])
+
+
+def _shares_ids(path: str) -> bool:
+    """A C, C++ or Go file: its names do not carry the file, so a definition of another
+    file may have the same id. In C and C++: a static function, one in an anonymous
+    namespace, `main`. In Go: a function of two files that build for two platforms by
+    their names (`open_linux.go`, `open_windows.go`) with no `//go:build` line or the same
+    one, or two `init` functions on the same line (`init@L<n>`). Two files of one module
+    path in another language, such as `lib/index.mjs` and `lib/index.cjs`, can share an id
+    too, but are not counted here: a link's own file is read only when the index holds no
+    id at the link's place (`_callees_with_own_file`), and a caller's file only where the
+    callee has its local name there (`_definition_called`)."""
+    return pathless(path) or language(path) == "go"
 
 
 def _unparsed(prints: Mapping[str, Print] | None) -> dict[str, Print]:

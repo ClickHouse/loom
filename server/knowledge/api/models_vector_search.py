@@ -1,19 +1,17 @@
-"""Wire models of a namespace's document vector search method: the choice between
-brute force and an HNSW index, and the status of the index.
+"""Wire models of a namespace's vector search method per vector class and scope: the
+choice of method, the dry run of what a change costs, and the status of every class.
 
-`brute_force` (the default; a namespace that never set the method reads as it): brute
-force (full scan). Compares the query with every chunk of the namespace. Highest
-recall; time grows with the namespace.
+The methods are `exact` (a full-precision scan), `codes_first` (a scan of the
+compressed codes, rescored at full precision), `hnsw` (a graph index: candidates from a
+graph, ranked exactly; approximate, faster on a large scope, loaded in ClickHouse
+memory) and `ivf` (the compressed codes grouped into clusters, of which a search reads
+the nearest). A set also takes `brute_force`, the class's scan method, and `default`,
+which clears the scope's override so it follows the class default.
 
-`hnsw`: HNSW index. Takes candidates from a graph index, then ranks them exactly.
-Approximate; faster on a large namespace; stores the vectors a second time and uses
-ClickHouse memory. Filtered searches still use brute force.
-
-The set is closed: any other word is refused as an invalid value.
-
-The status also reports each vector class's default method, a platform setting. No
-search reads it: a namespace with no `method` row is searched by brute force. The memory
-default sets the method of a write's conflict check candidate read in such a namespace.
+The classes are `documents`, `memory`, `code`, `conversations`, `entities`, `tracker`
+and `other`. Each has a default method, a platform setting, and each scope of it an
+override. The status lists a class's scopes only where the namespace holds its vectors
+or set its method.
 """
 
 from __future__ import annotations
@@ -23,80 +21,104 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from server.core.vectors.index import classes
+from server.core.read_envelope import Applied
+from server.core.vectors.index.classes import Method, VectorClass
+from server.core.vectors.index.methods import MethodPhase
 from server.knowledge.domain.vector_copy import CopyState
-from server.knowledge.domain.vector_search_option import Method, Reason, State
+from server.knowledge.domain.vector_search_option import RequestedMethod, WarningCode
 from server.operations.reply_shape import ReplyResume
 
 
 class VectorSearchStatusInput(ReplyResume):
-    """Read a namespace's document vector search method and the status of its index."""
+    """Read a namespace's vector search method of every class and scope."""
 
     org: str
     namespace: str
+    # One class alone, listed with its scopes whatever the namespace holds; null for
+    # every class, each listed with its scopes only where the namespace holds its vectors.
+    vector_class: VectorClass | None = None
 
 
 class VectorSearchSetInput(BaseModel):
-    """Set a namespace's document vector search method. Setting the method the
-    namespace holds changes nothing, except `hnsw` on a failed build, which starts the
-    build again."""
+    """Set the vector search method of one class and scope of a namespace. Setting the
+    method a scope holds changes nothing, except on a failed build, which is begun
+    again."""
 
     org: str
     namespace: str
-    # 'brute_force' is never refused. 'hnsw' is refused, with the sentence in the
-    # error, while the status answers `eligible: false`.
-    method: Method
-    # True changes nothing and answers the status, with the estimate, the reference
-    # figures and the refusal a real call would get.
+    # The class whose method is set.
+    vector_class: VectorClass = "documents"
+    # '' for the whole namespace; agent:<agent> for one agent's conversations.
+    scope: str = Field("", max_length=512)
+    # exact, codes_first, hnsw or ivf; brute_force for the class's scan method; default
+    # to clear the scope's override, so it follows the class default.
+    method: RequestedMethod
+    # True states what the change costs and writes nothing.
     dry_run: bool = False
 
 
-class VectorSearchEstimate(BaseModel):
-    """What an HNSW index of the namespace's live chunks takes."""
+class DryRunWarning(BaseModel):
+    """A figure of a dry run worth reading before the change is applied."""
 
-    # Bytes the index table adds on disk: the vectors a second time, and the graph.
-    storage_bytes: int
-    # Bytes the graph takes in ClickHouse's vector index cache once loaded: the
-    # allocator's block model of one graph of the namespace's live chunks.
+    code: WarningCode
+    # The setting the figure is weighed against; null when none is.
+    setting: str | None = None
+    # One sentence on it.
+    text: str
+
+
+class DryRun(BaseModel):
+    """What setting a method on a scope would cost. Nothing is built by it."""
+
+    # The method the call sets, with brute_force and default resolved.
+    method: Method
+    # Index partitions and parts the scope would hold after the build.
+    partitions: int
+    parts: int
+    # Active parts of the table the scope's index lives in after the build, and the
+    # bound they count toward (vector_index_part_budget).
+    table_parts: int
+    part_budget: int
+    # Bytes the scope's index takes loaded in ClickHouse memory: the allocator's block
+    # model of a graph, or a router of float32 centroids; 0 for a scan.
     memory_bytes: int
-    # Seconds the build takes, at least.
+    # Bytes the index adds on disk.
+    storage_bytes: int
+    # Seconds the build takes, at least, and the rebuild after an erasure or purge.
     build_seconds: int
+    rebuild_seconds: int
+    # Seconds a replica takes to load the index after a restart.
+    cold_load_seconds: int
+    # Seconds until a graph's dead rows pass the plane's dead-row rule at the scope's
+    # write rate of the last 7 days; null for another method or with no write.
+    dead_row_rebuild_seconds: int | None = None
+    # Projected p95 of a search, and CPU milliseconds a search takes; null with no
+    # benchmark row for the method at the scope's size.
+    p95_ms: float | None = None
+    cpu_ms_per_search: float | None = None
+    # The org's loaded bytes over its share of the memory budget after the change; null
+    # when the budget could not be read.
+    org_share: float | None = None
+    # The deployment's loaded bytes over the memory budget after the change; null for
+    # anyone but a platform admin.
+    deployment_share: float | None = None
+    # ivf: the clusters the build trains; null below the class's scan threshold, where
+    # the scope is read as one cluster, and for another method.
+    clusters: int | None = None
+    warnings: list[DryRunWarning] = Field(default_factory=list)
 
 
-class VectorSearchReference(BaseModel):
-    """The published benchmark row nearest the namespace's size, at the deployment's
-    vector width, for the default search, on synthetic vectors."""
+class ScopeWarning(BaseModel):
+    """A fact of a scope's state worth reading, in one sentence."""
 
-    chunks: int
-    dims: int
-    # recall@10 against the exact top ten.
-    recall_hnsw: float
-    recall_brute_force: float
-    p95_hnsw_ms: float
-    p95_brute_force_ms: float
-
-
-class VectorClassDefault(BaseModel):
-    """One vector class and its default method, a platform setting no search reads."""
-
-    # The class: documents, memory, code, conversations, entities, tracker or other.
-    vector_class: classes.VectorClass
-    # The class's default method. No search reads it: a namespace with no `method` row is
-    # searched by brute force. The memory default sets the method of a write's conflict
-    # check candidate read in such a namespace.
-    method: classes.Method
-    # The class's tables read exactly although the method is codes_first: their vector
-    # column carries no Quantized codec.
-    exact_tables: list[str] = Field(default_factory=list, max_length=32)
+    code: WarningCode
+    text: str
 
 
 class VectorIvfStatus(BaseModel):
-    """The clusters of a namespace whose method is `ivf`, read through its coded copy."""
+    """The clusters of a scope configured or serving `ivf`, beside the scope's own
+    generation, cluster count and recall."""
 
-    # The serving centroid generation; 0 while the copy is read as one cluster.
-    generation: int = 0
-    # The serving generation's clusters; null at generation 0.
-    clusters: int | None = None
     # Why there are fewer clusters than rows / vector_ivf_target_cluster_rows: 'router'
     # (the router's cap of 32,768), 'sample_memory' (the training sample's memory) or ''.
     clusters_capped_by: str = ""
@@ -104,22 +126,19 @@ class VectorIvfStatus(BaseModel):
     # multiple of its candidates: the larger of the setting and the build's recall check.
     probes: int = 0
     codes_multiplier: int = 0
-    # Rows in the fresh tier, which every search reads, when the generation was served.
-    fresh_rows: int = 0
-    # recall@10 of the clusters against the exact scan of the copy, counting ties and
-    # strictly by key, from the check of the serving generation or of a build under way
-    # or failed; null before one, and while a ready build serves no generation.
-    checked_recall: float | None = None
+    # recall@10 of the clusters against the exact scan of the copy, strictly by key,
+    # from the last check; null before one.
     checked_recall_strict: float | None = None
-    # clustering, verifying, ready, failed, queued, or '' before the build begins.
-    phase: str = ""
-    # One sentence on why the copy is read as one cluster, why the build failed or what
-    # it waits for; '' otherwise.
-    detail: str = ""
+    # The first partition of the scope's own band of the coded copy; 0 for the shared
+    # buckets. Admin only.
+    band: int = 0
+    # The setting that kept the scope in the shared buckets; '' with a band. Admin only.
+    band_held_by: str = ""
 
 
 class VectorCopyStatus(BaseModel):
-    """The namespace's coded copy of its vectors, which searches rescore from once ready."""
+    """The namespace's coded copy of a class's vectors, which searches rescore from once
+    ready."""
 
     # 'waiting' (the upgrade that writes copies is not on every replica yet), 'queued'
     # (a build slot is to come), 'backfilling' or 'ready'.
@@ -137,72 +156,118 @@ class VectorCopyStatus(BaseModel):
     reason: str = ""
 
 
-class VectorSearchStatusOutput(BaseModel):
-    # What knowledge.vector_search_set chose; 'brute_force' for a namespace that never
-    # set it, and for one whose method row says 'ivf', which that op does not write: its
-    # `ivf` block holds that method's state.
-    method: Method
-    # 'off': no index. 'ready': the index a search reads is built. 'failed': the build
-    # failed. 'building': the index is not built yet, or is of another model or width.
-    state: State
-    # Whether a search of the namespace that sets only its query uses the index now.
-    serving: bool
-    # Why that search does not use the index, for a namespace whose method is 'hnsw':
-    # '' when it serves, else building, merging, page_size, filtered, unverified,
-    # erasure, fleet_upgrading, recall_check_failed, queued (the build waits for a free
-    # build slot), held (its graphs would pass the vector index memory budget, or fit
-    # and its recall check waits for a build slot) or disabled.
-    reason: Reason = ""
-    # One sentence on what `reason` means and what ends it; '' when the index serves.
+class ScopeStatus(BaseModel):
+    """One scope's method and the state of its index. A viewer reads the sizes of the
+    documents class's whole-namespace scope only."""
+
+    # '' for the whole namespace; agent:<agent>, read by a viewer as agent#<n>.
+    scope: str
+    # A display name where the scope id does not say it; '' otherwise.
+    label: str = ""
+    # The method chosen (the override, or the class default), and the one searches use
+    # now.
+    configured: Method
+    serving: Method
+    # ready, queued, building, verifying, held, failed, backfilling, clustering,
+    # warming or below_minimum.
+    phase: MethodPhase
+    # Where `configured` comes from: the class default, the scope's override, or an
+    # override an upgrade wrote.
+    source: Literal["default", "override", "upgrade"]
+    # Why `serving` differs from `configured`, or why the index waits, as a word; ''
+    # when nothing does.
+    reason: str = ""
+    # One sentence on `reason`; the CLI and the dashboard print it as it is.
     detail: str = ""
-    # The embedding model the build is of, or would be.
-    embedding_model: str
-    # The vector width, in dimensions, the build is of, or would be.
-    embedding_dim: int
-    # The namespace's live chunks of that model.
-    chunks_live: int
-    # The rows the index holds.
-    chunks_indexed: int = 0
-    # The share, 0 to 1, of the index's rows whose chunk is no longer live.
-    dead_share: float = 0.0
-    # The parts the index is stored in.
-    parts: int = 0
-    # recall@10 of the index against the exact scan on 30 of the namespace's own
-    # chunks, from the last build; null before a build checked it.
-    checked_recall: float | None = None
-    # When the build was first ready; null before that.
-    built_at: datetime | None = None
-    # When the index build last verified the index; null unless the state is 'ready'.
-    verified_at: datetime | None = None
-    # The index's bytes on disk.
-    index_bytes: int = 0
-    # The bytes the index's graphs take in ClickHouse's vector index cache once loaded,
-    # as the build last counted them, or the block model of their parts where it has not.
-    memory_bytes: int = 0
-    # How memory_bytes was counted: 'observed' (the cache's growth when the build loaded
-    # the graphs) or 'block_capacity' (the allocator's block model of their parts).
-    memory_counted_by: Literal["observed", "block_capacity"] = "block_capacity"
-    # The setting that holds or queues the build: vector_index_memory_budget_bytes,
-    # vector_index_memory_org_share_max, vector_index_builds_in_flight or
-    # vector_index_builds_in_flight_per_org; '' when none does.
+    # Whole percent while the index builds; null otherwise.
+    progress: int | None = Field(default=None, ge=0, le=100)
+    # recall@10 of the index against the exact scan, from its last check; for ivf, the
+    # check of the serving generation or of a build under way or failed, so null while a
+    # ready build serves no generation.
+    recall: float | None = None
+    # ivf: the clusters of the serving generation; null at generation 0.
+    clusters: int | None = None
+    # ivf: the serving centroid generation; 0 while the copy is read as one cluster.
+    generation: int | None = None
+    # ivf: rows of no cluster, which every search reads. Admin only.
+    fresh_rows: int | None = None
+    # ivf: upkeep of the clusters is under way or due.
+    recentre_due: bool = False
+    # Live rows of the scope, and the rows its index holds.
+    rows: int | None = None
+    indexed_rows: int | None = None
+    # The share, 0 to 1, of the index's rows whose source row is no longer live.
+    dead_share: float | None = None
+    # The parts and partitions the index is stored in. Admin only.
+    parts: int | None = None
+    partitions: int | None = None
+    # Bytes the index takes loaded in ClickHouse memory, and how they were counted:
+    # 'observed' (the cache's growth when the build loaded the graphs) or
+    # 'block_capacity' (the allocator's block model of their parts).
+    memory_bytes: int | None = None
+    memory_counted_by: Literal["observed", "block_capacity"] | None = None
+    # Bytes the index takes on disk.
+    storage_bytes: int | None = None
+    # The setting that holds or queues the build; '' when none does.
     budget_limit: str = ""
-    # What an index of the namespace's live chunks would take.
-    estimate: VectorSearchEstimate
-    # Null until the benchmark has a row at the deployment's vector width.
-    reference: VectorSearchReference | None = None
-    # Whether 'hnsw' may be set now.
-    eligible: bool
-    # The sentence a set to 'hnsw' is refused with; '' when eligible.
-    refusal: str = ""
-    # Every vector class with its default method, in the order documents, memory, code,
-    # conversations, entities, tracker, other. Deployment-wide: no namespace's data.
-    class_defaults: list[VectorClassDefault] = Field(default_factory=list, max_length=7)
-    # For a namespace whose method row says `ivf`: its clusters; null otherwise.
+    # When the index was first ready, and when its build last verified it.
+    built_at: datetime | None = None
+    verified_at: datetime | None = None
+    # The clusters of a scope configured or serving ivf.
     ivf: VectorIvfStatus | None = None
-    # The namespace's coded copy; null for a namespace with no live chunk and no copy.
+    # Method -> the sentence a set to it is refused with now, whatever the scope's
+    # size: a deployment state, or clusters over a graph still in place. Admin only.
+    refused: dict[str, str] = Field(default_factory=dict)
+    warnings: list[ScopeWarning] = Field(default_factory=list, max_length=16)
+
+
+class ClassStatus(BaseModel):
+    """One vector class of the namespace: its default and its scopes."""
+
+    vector_class: VectorClass
+    # The class's default method, a platform setting.
+    default: Method
+    # The class's tables read exactly although the method is codes_first: their vector
+    # column carries no Quantized codec.
+    exact_tables: list[str] = Field(default_factory=list, max_length=32)
+    # The embedding model and the vector width the class's index is of, or would be.
+    embedding_model: str
+    embedding_dim: int
+    # The namespace's coded copy of the class's vectors; null where it has none.
     vector_copy: VectorCopyStatus | None = None
+    # Empty where the namespace holds none of the class's vectors and never set its
+    # method, unless the class was asked for.
+    scopes: list[ScopeStatus] = Field(default_factory=list)
+
+
+class OrgBudget(BaseModel):
+    """The org's use of the vector index budgets now."""
+
+    # The org's loaded bytes over its share of the memory budget; null while the budget
+    # is switched off (vector_index_memory_budget_bytes is 0).
+    memory_share: float | None = None
+    # The org's index parts over its part allowance; null where it is not counted.
+    parts_share: float | None = None
+
+
+class VectorSearchStatusOutput(BaseModel):
+    # Every vector class, in the order documents, memory, code, conversations, entities,
+    # tracker, other; the one class the input names in `vector_class`, when it names one.
+    classes: list[ClassStatus] = Field(default_factory=list, max_length=7)
+    # Whether the caller may change the class defaults: a platform admin.
+    can_change_defaults: bool = False
+    # The org's use of the budgets, for a namespace admin; null for a viewer, and when
+    # the budget could not be read.
+    org_budget: OrgBudget | None = None
 
 
 class VectorSearchSetOutput(VectorSearchStatusOutput):
+    # The status after the call: every vector class, as the status answers it; a dry
+    # run answers its own class alone.
+    classes: list[ClassStatus] = Field(default_factory=list, max_length=7)
+    # What the change costs, answered by every call: a dry run and an apply alike.
+    dry_run: DryRun
     # Whether the call wrote a state row; always false on a dry run.
     changed: bool = False
+    # How brute_force or default was served: the method it resolved to.
+    applied: list[Applied] = Field(default_factory=list, max_length=2)

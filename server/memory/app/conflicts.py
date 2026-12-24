@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import functools
 import logging
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -289,8 +290,8 @@ async def _policy_before_gate(resolved_policy: str | None, org: str, namespace: 
 
 
 async def _serving_method(org: str, namespace: str) -> Method:
-    """The vector method the namespace's private memory scope serves, or the class's
-    scan when the state cannot be read."""
+    """The vector method the namespace's own rows are served by, or the class's scan
+    when the state cannot be read."""
     state = await methods.method_for(org, namespace, "memory", "private", spec=state_spec("memory"))
     return state.serving
 
@@ -1076,19 +1077,11 @@ async def apply_refines(
                 org=org, namespace=namespace, victims=planned, reason=reason, agent=agent
             )
         try:
-            # Read-your-writes: a lagging replica's row would be rebuilt over a revision.
-            n = await supersede_duplicates(
-                org,
-                victims,
-                namespace=namespace,
-                ch=ch or get_client(),
-                skip=tracker.skip,
-                strong=True,
-                on_written=tracker.written,
-                on_unconfirmed=tracker.unconfirmed,
-                # A later verdict lands at the read + 1, below a write that started meanwhile.
-                judged=bool(expected_sha256),
+            # A later verdict lands at the read + 1, below a write that started meanwhile.
+            supersede = functools.partial(
+                supersede_duplicates, org, victims, judged=bool(expected_sha256)
             )
+            n = await tracker.retire(supersede, org=org, namespace=namespace, ch=ch or get_client())
         except Exception as e:  # noqa: BLE001 — the row is in; retirement is best effort
             logging.getLogger(__name__).warning("refines: supersede failed (non-fatal): %s", e)
         # What reached loom.memory, even when the embeddings mirror then failed.

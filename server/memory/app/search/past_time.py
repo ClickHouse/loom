@@ -15,7 +15,7 @@ version row.
 The namespace's shared copies at the record time asked
 (`server.memory.app.past_time.shared_at`) are ranked by the same two legs over
 `loom.shared_versions`, enter the same fusion and are served under their own guards
-(`serve_shared`): with `scope: "private"` beside the private rows, as a search with no
+(`serve_shared`): with `scope: "private"` beside the namespace's own rows, as a search with no
 time field adds the namespace's shared rows, and with `scope: "shared"` alone.
 
 The search has this one ranking. `search_mode` `semantic` and `lexical` select one leg;
@@ -238,9 +238,9 @@ async def _legs(
     started_s: int,
     limit: int,
 ) -> tuple[list[Candidate], list[Candidate]]:
-    """The candidates of the vector leg and of the words leg among the private rows,
-    each in its order and at most `limit` of them. Neither leg reads the other's rows,
-    so they run at once: the search waits for the slower one."""
+    """The candidates of the vector leg and of the words leg among the namespace's own
+    rows, each in its order and at most `limit` of them. Neither leg reads the other's
+    rows, so they run at once: the search waits for the slower one."""
     from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
 
     label = await label_scope.scope(input.org, [input.namespace])
@@ -267,7 +267,9 @@ async def _legs(
         if input.search_mode == "semantic":
             return []
         score_params: dict[str, Any] = {}
-        score = _lexical_score_expr(_words_query(input, model, "lexical"), score_params)
+        score = _lexical_score_expr(
+            _words_query(input, model, "lexical"), score_params, stored_json=True
+        )
         sql, params = store.words_leg(as_of, score, limit, label=label)
         return await store.candidates(sql, params | score_params, "score")
 
@@ -454,7 +456,7 @@ async def _shared_legs(
             org, namespace, model, vector, limit, *types, label=label
         )
         sql += await store.codes_settings(limit)
-        # The scan of the shared vectors runs on the request's slot, as the private one.
+        # As for the namespace's own rows, the scan runs on the request's slot.
         with tenant_slots.vector_scan(org):
             return await store.shared_candidates(sql, params, pairs, "value_distance")
 
@@ -462,7 +464,9 @@ async def _shared_legs(
         if input.search_mode == "semantic":
             return []
         score_params: dict[str, Any] = {}
-        score = _lexical_score_expr(_words_query(input, model, "lexical"), score_params)
+        score = _lexical_score_expr(
+            _words_query(input, model, "lexical"), score_params, stored_json=True
+        )
         sql, params = store.shared_words_leg(org, namespace, score, limit, *types)
         return await store.shared_candidates(sql, params | score_params, pairs, "score")
 
@@ -510,8 +514,8 @@ class _Ranked:
     """The candidates of a search at another time, fused."""
 
     fused: list[_Fused]
-    # The candidates the guards judge: the first of each kind, the private rows and the
-    # shared copies, up to the judged reach.
+    # The candidates the guards judge: the first of each kind, the namespace's own rows
+    # and the shared copies, up to the judged reach.
     judged: list[_Fused]
     # Per kind, when a leg over the kind returned as many candidates as it may: the
     # most a candidate past that leg's limit scores from the leg. None when no leg was
@@ -524,8 +528,8 @@ class _Ranked:
         return self._by_key[key]
 
     def unjudged(self, *, shared: bool) -> list[_Fused]:
-        """The private candidates, or the shared copies, past the judged reach, in rank
-        order."""
+        """The namespace's own rows, or the shared copies, past the judged reach, in
+        rank order."""
         return [c for c in self.fused if _is_shared(c.key) == shared and c.key not in self._by_key]
 
     @functools.cached_property
@@ -550,27 +554,27 @@ async def _ranked(
     model: str,
     started_s: int,
 ) -> _Ranked:
-    """The private candidates (none with `scope: "shared"`) and the shared copies of
+    """The namespace's own rows (none with `scope: "shared"`) and the shared copies of
     `shared`, ranked by the two legs and fused."""
     limit = _leg_limit(input, instants)
     found: list[list[Candidate]] = [[], []]
     if input.scope != "shared":
         found = list(await _legs(input, instants, search, vector, model, started_s, limit))
     found += await _shared_legs(input, search, shared, vector, model, limit)
-    # A candidate is told as a shared copy by its identity, which a private row may
-    # carry too: a row under that agent with no user and no session. It is not served
-    # as a private row and is none of the shared set's copies, so it is no candidate.
-    private = [[c for c in leg if not _is_shared(c.key)] for leg in found[:2]]
-    # Each leg's order holds the private candidates and the shared copies by one
-    # measure: two statements ranked them, over two tables, so they are merged here.
-    by_vector = sorted([*private[0], *found[2]], key=lambda c: c.measure)
-    by_words = sorted([*private[1], *found[3]], key=lambda c: -c.measure)
+    # A candidate is told as a shared copy by its identity, which a row of the namespace's
+    # own may carry too: one under that agent with no user and no session. It is not served
+    # as such and is none of the shared set's copies, so it is no candidate.
+    own = [[c for c in leg if not _is_shared(c.key)] for leg in found[:2]]
+    # Each leg's order holds the namespace's own rows and the shared copies by one measure:
+    # two statements ranked them, over two tables, so they are merged here.
+    by_vector = sorted([*own[0], *found[2]], key=lambda c: c.measure)
+    by_words = sorted([*own[1], *found[3]], key=lambda c: -c.measure)
     w_lex = _rrf_lexical_weight(_words_query(input, model))
     fused = fuse(by_vector, by_words, w_lex)
     # About the record alone the as-of set has applied the rule, so the guards turn few
     # candidates down; about a world time the rule judges every candidate. Each kind is
-    # judged to its own reach: a shared copy takes no judged place from a private row,
-    # whether the fence hides the copy or the history no longer serves it.
+    # judged to its own reach: a shared copy takes no judged place from the namespace's own
+    # rows, whether the fence hides the copy or the history no longer serves it.
     reach = _JUDGED_MAX if instants.world is not None else max(2 * input.top_k, input.top_k + 20)
     rows = [c for c in fused if not _is_shared(c.key)]
     copies = [c for c in fused if _is_shared(c.key)]
@@ -599,7 +603,7 @@ def _cuts(
     ranked: _Ranked, hits: Sequence[_MemorySearchHit], top_k: int, embed_failed: bool
 ) -> tuple[bool, bool]:
     """Whether candidates may be missing from `hits`, the answer in rank order: of the
-    private rows, and of the shared copies. A kind may miss candidates when the vector
+    namespace's own rows, and of the shared copies. A kind may miss candidates when the vector
     leg did not run, when fewer than `top_k` hits are left although a leg over the kind
     was full or candidates of it stayed unjudged, when an unjudged candidate of the kind
     ranks at or above the last hit, and when a candidate past the limit of a full leg
@@ -633,8 +637,8 @@ async def _private_hits(
     ranked: _Ranked,
     started_s: int,
 ) -> tuple[RankedRead, list[_Served]]:
-    """The private candidates of `ranked` the guards serve (`past_time.read_ranked`),
-    as hits in rank order. The legs rank rows of the history, so a key whose head the
+    """The namespace's own rows of `ranked` the guards serve (`past_time.read_ranked`), as
+    hits in rank order. The legs rank rows of the history, so a key whose head the
     history holds no row of is no candidate: the read counts each such key of the
     search's scope among those left out (`past_time.heads_behind`)."""
     scores = {c.key: c.score for c in ranked.judged}
@@ -681,8 +685,8 @@ async def _shared_hits(
     takes no place among the hits, the next ranked one does, and it leaves the pool.
     While an erasure may reach the namespace the answer states the copies as for one
     that shares nothing: no hit, no start of history, no gap and no copy in the pool.
-    The private hits keep the scores of the fusion the copies ranked in. No receipt is
-    left for a shared copy."""
+    The hits of the namespace's own rows keep the scores of the fusion the copies ranked
+    in. No receipt is left for a shared copy."""
     if shared == SharedSet():
         return shared, [], 0
     top_k = int(input.top_k)
@@ -711,10 +715,10 @@ async def search_at(
     covers. `searched` names the kinds the calling op returns with no time field and
     not with one.
 
-    The private scope returns the rows the identity held at the time asked and the
+    Scope `private` returns the rows the identity held at the time asked and the
     namespace's shared copies at that time, as a search with no time field adds the
-    namespace's shared rows; the shared scope returns the shared copies alone. The
-    shared copies enter the two legs' orders beside the private candidates and the one
+    namespace's shared rows; scope `shared` returns the shared copies alone. The
+    shared copies enter the two legs' orders beside its own rows and the one
     fusion, and are then served under their own guards (`past_time.serve_shared`).
 
     Under the Postgres authority the search first waits until ClickHouse holds the
@@ -744,7 +748,7 @@ async def search_at(
     if input.scope != "shared":
         read, served = await _private_hits(input, instants, search, rule, ranked, started_s)
     shared, shared_served, shared_pool = await _shared_hits(input, shared, ranked, started_s)
-    # The private hits and the shared copies, each in rank order, as one order.
+    # The hits of the namespace's own rows and of the shared copies, in one rank order.
     served = sorted(served + shared_served, key=lambda pair: -pair[0].rank_score)
     served = served[: int(input.top_k)]
     hits = [hit for hit, _ in served]
@@ -773,9 +777,9 @@ async def search_at(
         results=hits,
         coverage=coverage,
         namespaces_searched=[input.namespace],
-        # The pool at the time asked: the judged private candidates the rule kept, the
-        # private candidates past the judged reach, which no rule has turned down, and
-        # the ranked shared copies less those the history no longer serves.
+        # The pool at the time asked: of the namespace's own rows, the judged ones the rule
+        # kept and those past the judged reach, which no rule has turned down; and the
+        # ranked shared copies less those the history no longer serves.
         candidates_total=(
             (read.pool if read else 0) + len(ranked.unjudged(shared=False)) + shared_pool
         ),

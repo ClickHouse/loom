@@ -95,6 +95,7 @@ from server.knowledge.domain.legal_holds import HoldsUnreadable, unreadable_mess
 from server.memory.app import webhooks
 from server.memory.app.kind_status import WaitsForErasure
 from server.memory.app.provenance import writer_actor
+from server.memory.domain import protection
 from server.observability import audit
 from server.settings import settings
 
@@ -352,9 +353,11 @@ def _erasure_change(
 
 async def record_erasure_again(input: ErasureRequestInput, erasure_id: str, actor: str) -> None:
     """Write the record of erasure `erasure_id` for a run outside its saga (`loom
-    reconcile` running or requeuing it), before that run's first write: the record
-    `begin_erasure` writes, under the same record id, so an outbox that holds it keeps
-    its one row. GovernanceOutboxUnavailable when it cannot be written."""
+    reconcile` running or requeuing it) or a run again of its abandoned saga under the
+    Postgres authority (`_run_steps`), before that run's first write: the erasure's
+    record under the record id `begin_erasure` used, with the scope value of the run's
+    input, so an outbox that holds it keeps its one row. GovernanceOutboxUnavailable when
+    it cannot be written."""
     await governance_journal.record(_erasure_change(input, erasure_id, actor))
 
 
@@ -705,11 +708,32 @@ async def _handed_off(run: _Run) -> ErasureRequestOutput:
     return _in_progress(run)
 
 
+# The steps with a Postgres side: the authority's own, the replay answers' (a cache with
+# a Postgres copy) and the attribution opt-out adder's (the registry row it rewrites is a
+# head), which a Postgres restore undoes, and a speaker saga's that write through the
+# memory and knowledge funnels (`speaker.suppress` is ClickHouse only). A saga of either
+# authority runs the two named here, and neither marks the ledger row. A run again of an
+# abandoned saga runs those its ledger row does not record (`_run_steps`); a reconcile
+# after a restore replays them or takes them off a checkpoint (`erasure.app.replay`).
+PG_STEPS = (
+    PG_ONLY_STEPS
+    | {"idempotency.delete", "namespaces.forget_optout_adder"}
+    | speaker_saga.SPEAKER_PG_STEPS
+)
+
+
 async def _run_steps(run: _Run, residue: Mapping[str, Any] | str | None) -> Exception | None:
     """`run_saga`'s steps, and the census after a step that failed: what a hand-off stops.
     Returns the failure that stopped the steps, None when they all ran."""
     input, row, erasure_id = run.input, run.row, run.erasure_id
     await pg.verify_deployment()  # a resumed saga too: refused before any step writes
+    if run.resumes_abandoned and pg.enabled():
+        # The erasure's record before this run's first write. Then the marks: a Postgres
+        # step commits its mark with its writes or after its last one, before a checkpoint
+        # names it, so one the ledger row does not record runs in this run, as do the two
+        # that mark nothing.
+        await record_erasure_again(input, erasure_id, row["actor"])
+        run.completed -= PG_STEPS - await erasure_pg_ledger.pg_steps(input.org, erasure_id)
     if pg.enabled():
         # A saga a process of the previous build registered has no Postgres ledger row,
         # and its Postgres steps would mark none (`steps_pg._mark_step`).
@@ -1194,7 +1218,8 @@ async def _do_step(
     # step: the reason on the ledger says which step stopped the saga, whatever the
     # cause's own message.
     try:
-        with erasure_mutations.step_scope(step_name):
+        # An erasure is asked by an administrator and by law: it takes a protected memory.
+        with erasure_mutations.step_scope(step_name), protection.exempt("erasure"):
             n = await step_fn()
     except HoldsUnreadable as e:
         # Unread holds keep every document: the step is not done, and runs again.

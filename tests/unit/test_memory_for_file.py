@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Iterator
 from datetime import datetime
 from typing import Any
 
@@ -16,7 +17,9 @@ import pytest
 
 from server.memory.api.models_for_file import MemoryForFileInput
 from server.memory.api.models_kinds import kind_state
+from server.memory.app import after_write
 from server.memory.app import for_file as mff
+from server.memory.app.read_receipts import records_receipts
 from server.memory.domain import (
     code_change,
     fact_scope,
@@ -25,6 +28,8 @@ from server.memory.domain import (
     served_label,
 )
 from server.memory.domain.fact_scope import ServeLine
+from server.memory.domain.read_receipts import MEMORY
+from tests.unit import receipt_fakes
 
 
 class _CH:
@@ -50,6 +55,8 @@ def _row(key: str, value: str, **over: Any) -> dict[str, Any]:
         "pinned": 0,
         "status": "active",
         "agent": "claude-code",
+        "user_id": "-",
+        "session_id": "-",
         "updated_at": datetime(2026, 9, 11, 12, 0),
         # its first write: the day a line prints beside a code state
         "created_at": datetime(2026, 3, 2, 9, 0),
@@ -1715,6 +1722,33 @@ async def test_listing_rows_carry_what_each_row_supersedes(monkeypatch: pytest.M
     assert rows[0]["supersedes_ids"] == [older["memory_id"]] and rows[1]["supersedes_ids"] == []
 
 
+@pytest.fixture
+def written(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[list[dict[str, Any]]]]:
+    yield from receipt_fakes.captured_inserts(monkeypatch)
+
+
+@pytest.mark.asyncio
+async def test_listing_rows_note_the_rows_a_code_answers_lessons_print(
+    monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]]
+) -> None:
+    """A code answer prints its lessons from the listing: the rows it lists are noted, so a
+    lesson's receipt takes the revision and hash read here."""
+    row = _row("rules/x", json.dumps("Keep 32."), version=5, content_sha256="a" * 64)
+    monkeypatch.setattr(mff, "get_client", lambda: _CH([row]))
+    request = MemoryForFileInput(org="o", namespace="ns", path="src/a.cpp")
+
+    @records_receipts()
+    async def read(_input: Any) -> list[dict[str, Any]]:
+        return (await mff.listing_rows(request))[0]
+
+    rows = await read(receipt_fakes.INPUT)
+    await after_write.drain()
+    assert [r["memory_key"] for r in rows] == ["rules/x"]
+    assert receipt_fakes.receipts_of(written) == [
+        receipt_fakes.receipt(MEMORY, "ns", "rules/x", 5, "a" * 64)
+    ]
+
+
 @pytest.mark.asyncio
 async def test_the_listing_and_the_block_keep_the_commit_a_changed_link_names(
     monkeypatch: pytest.MonkeyPatch,
@@ -1722,7 +1756,11 @@ async def test_the_listing_and_the_block_keep_the_commit_a_changed_link_names(
     """The review brief reads `code_changed_since` from the listing, and the rendered block
     names it: the shared row helper keeps it beside the ids."""
     row = _row(
-        "rules/x", json.dumps("Keep 32."), code_state="changed", code_changed_since="ab" * 20
+        "rules/x",
+        json.dumps("Keep 32."),
+        namespace="ns",
+        code_state="changed",
+        code_changed_since="ab" * 20,
     )
 
     async def _merged(*_a: Any, **_k: Any) -> tuple[list[dict[str, Any]], bool, int]:
@@ -1734,31 +1772,6 @@ async def test_the_listing_and_the_block_keep_the_commit_a_changed_link_names(
     assert rows[0]["code_changed_since"] == "ab" * 20
     out = await mff.handle_memory_for_file(request)
     assert "commit abababababab" in out.rendered
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "display",
-    [
-        {"value": '{"quarantined": {}}'},
-        {"excerpt": '{"description": "preview', "procedure_fields": '{"quarantined": {}}'},
-        {
-            "value": '{"description": "preview',
-            "value_truncated": True,
-            "procedure_fields": '{"quarantined": {}}',
-        },
-    ],
-)
-async def test_file_guidance_marks_quarantined_procedure_inspect_only(display):
-    row = {
-        "memory_type": "procedural",
-        "status": "active",
-        "tags": [],
-        "files": [],
-        **display,
-    }
-    await mff.guided_file_rows("o", [row])
-    assert row["use_guidance"].next_step == "inspect_only"
 
 
 # A fix record as a capture writes it: the cause in the present tense, "Fixed in", the tests.

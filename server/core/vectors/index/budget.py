@@ -287,31 +287,69 @@ class BuildRequest:
         return (tables[0], self.org, self.namespace)
 
 
+@dataclass(frozen=True)
+class Weight:
+    """What a change of one namespace's graph is weighed against: the budget in bytes,
+    and the loaded bytes of the graphs a search may load, of the deployment, of the
+    namespace's org and of the namespace's own graph, which the change replaces."""
+
+    limit: int
+    deployment: int
+    org: int
+    own: int
+
+    def passed(self, need: int) -> str | None:
+        """The setting the namespace's graph or router at `need` loaded bytes would
+        pass, by its own name: the budget, then the org's share of it; None within both.
+        At budget 0 every one passes, one of no bytes too; any other budget fits one of
+        no bytes, which loads nothing, however far the ready graphs passed it."""
+        if not need:
+            return _passed(self.limit, 0, 0)
+        return _passed(self.limit, self.deployment - self.own + need, self.org - self.own + need)
+
+
+async def weigh(
+    org: str,
+    namespace: str,
+    own_table: str,
+    *,
+    specs: Sequence[IndexSpec],
+    ch: _CHClient | None = None,
+) -> Weight:
+    """The budget and the graphs of every index of the deployment (`specs`, as the
+    planes hand them: core imports no plane) a change of `namespace`'s graph in
+    `own_table` is weighed against. Each spec's statement (`state.graph_bytes_held`)
+    answers a fixed-size result, three sums of the graphs a search may load, of the
+    deployment, the org and the namespace, and no namespace's row. Raises when the
+    budget cannot be read."""
+    from server.core.vectors.index import state as index_state  # it imports this module
+
+    limit = await limit_bytes(ch=ch)
+    deployment = mine = own = 0
+    with own_write_reads():
+        for spec in specs:
+            held = await index_state.graph_bytes_held(spec, org, namespace, ch=ch)
+            deployment += held.deployment
+            mine += held.org
+            if spec.index_table == own_table:
+                own = held.namespace
+    return Weight(limit, deployment, mine, own)
+
+
 async def refusal(
     build: BuildRequest, *, specs: Sequence[IndexSpec], ch: _CHClient | None = None
 ) -> str:
     """The setting the graph of `build` would pass, by its own name: the budget or the
-    org's share of it, beside the graphs of every index of the deployment (`specs`, as
-    the planes hand them: core imports no plane); '' when it fits. At budget 0 every
-    graph is refused, one of no rows too; any other budget fits a graph of no rows,
-    which reads no other graph. Each spec's statement (`state.graph_bytes_held`) answers
-    a fixed-size result, three sums of the graphs a search may load, of the deployment,
-    the build's org and its namespace, and no namespace's row. Raises when the budget
+    org's share of it, beside the graphs of every index of the deployment (`weigh`); ''
+    when it fits. At budget 0 every graph is refused, one of no rows too; any other
+    budget fits a graph of no rows, which reads no other graph. Raises when the budget
     cannot be read."""
-    from server.core.vectors.index import state as index_state  # it imports this module
-
-    limit = await limit_bytes(ch=ch)
+    need = graph_model_bytes([build.rows], build.dim)
+    if not need:
+        return _passed(await limit_bytes(ch=ch), 0, 0) or ""
     own_table, org, namespace = build.graph
-    total = mine = graph_model_bytes([build.rows], build.dim)
-    if total:
-        with own_write_reads():
-            for spec in specs:
-                held = await index_state.graph_bytes_held(spec, org, namespace, ch=ch)
-                # The build's own graph is replaced, not added.
-                own = held.namespace if spec.index_table == own_table else 0
-                total += held.deployment - own
-                mine += held.org - own
-    return _passed(limit, total, mine) or ""
+    weight = await weigh(org, namespace, own_table, specs=specs, ch=ch)
+    return weight.passed(need) or ""
 
 
 @dataclass(frozen=True)
@@ -543,12 +581,34 @@ def copy_counts() -> dict[str, int]:
     return dict(held[1])
 
 
+# When this process's last pass counted the fresh tiers of the clustered copies, and the
+# largest by class (`vector_ivf_maintenance`).
+_fresh_rows: tuple[float, dict[str, int]] | None = None
+
+
+def record_fresh_rows(largest: Mapping[str, int]) -> None:
+    global _fresh_rows
+    with _LEVELS_LOCK:
+        _fresh_rows = (time.monotonic(), dict(largest))
+
+
+def fresh_rows() -> dict[str, int]:
+    """The largest fresh tier of a clustered copy by class, as a pass here counted them
+    lately; none when no pass ran here within `LEVELS_FRESH_SECONDS`."""
+    with _LEVELS_LOCK:
+        held = _fresh_rows
+    if held is None or time.monotonic() - held[0] >= LEVELS_FRESH_SECONDS:
+        return {}
+    return dict(held[1])
+
+
 def reset_levels() -> None:
     """Tests only."""
-    global _copy_counts, _managed
+    global _copy_counts, _fresh_rows, _managed
     with _LEVELS_LOCK:
         _LEVELS.clear()
         _copy_counts = None
+        _fresh_rows = None
     with _DISAGREED_LOCK:
         _DISAGREED.clear()
     _managed = None

@@ -1,5 +1,5 @@
 // The loom-code-note hook on real git checkouts: the script run as the host runs it, with
-// a server that must see no request.
+// a server that must see no request unless the test serves one.
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -9,8 +9,9 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { CANNOT_COMPARE } from "../lib/code-note.mjs";
+import { CANNOT_COMPARE, OFFER } from "../lib/code-note.mjs";
 import { localChanges } from "../lib/code-policy.mjs";
+import { repoIdentity } from "../lib/loom-client.mjs";
 import { placeCache, seedCache } from "./seeded-cache.mjs";
 import { hostEnv, withEnv } from "./host-env.mjs";
 
@@ -18,6 +19,8 @@ const HOOK = fileURLToPath(new URL("../hooks/loom-code-note.mjs", import.meta.ur
 const NOWHERE = "0123456789abcdef0123456789abcdef01234567";
 const NEWER = (file) =>
   `Loom: the lines for ${file} are from the indexed commit; you have a newer version. Go by your file, not these lines.`;
+
+const LOOM_TOOL = "mcp__plugin_clickhouse-loom_loom__";
 
 function git(dir, ...args) {
   const identity = ["-c", "user.email=t@t", "-c", "user.name=t"];
@@ -44,21 +47,31 @@ function commit(dir, file, text) {
 /**
  * A checkout of a.py and b.py, indexed at its one commit unless `asOf` names another, and
  * `ask(files, over)`: what the hook adds to a code.symbol answer that names `files`, with
- * the payload fields of `over`. The test fails when the hook asks the server anything.
+ * the payload fields of `over`. The test fails when the hook asks the server anything,
+ * unless `serve(op, body)` gives the answers: `requests` then holds what was asked.
  */
-async function session(t) {
+async function session(t, serve) {
   const dir = temp(t, "loom-note-");
   const tmp = temp(t, "loom-note-tmp-");
   git(dir, "init", "-q", "-b", "main");
   write(dir, "a.py", "a = 1\n");
   const sha = commit(dir, "b.py", "b = 1\n");
   const requests = [];
-  const server = http.createServer((req, res) => {
-    requests.push(req.url);
-    res.end("{}");
+  const server = http.createServer(async (req, res) => {
+    const op = req.url.replace("/v1/", "");
+    let text = "";
+    for await (const chunk of req) text += chunk;
+    const body = JSON.parse(text || "{}");
+    requests.push({ op, body, headers: req.headers });
+    const answer = await serve?.(op, body);
+    res.writeHead(answer?.status ?? 200, { "content-type": "application/json" });
+    res.end(JSON.stringify(answer ?? {}));
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
-  t.after(() => server.close());
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
   const url = `http://127.0.0.1:${server.address().port}`;
   const { PATH, HOME } = process.env;
   const env = hostEnv({ PATH, HOME, TMPDIR: tmp, LOOM_BASE_URL: url, LOOM_API_KEY: "t" });
@@ -70,24 +83,43 @@ async function session(t) {
   const index = (asOf) => seed(dir, { asOf });
   index(sha);
 
-  async function run(event, payload, more = {}) {
-    const child = spawn(process.execPath, [HOOK, event], { env: { ...env, ...more } });
+  async function run(event, payload, more = {}, args = []) {
+    const child = spawn(process.execPath, [HOOK, event, ...args], { env: { ...env, ...more } });
     let out = "";
     child.stdout.on("data", (d) => {
       out += d;
     });
     child.stdin.end(JSON.stringify({ session_id: "s1", cwd: dir, ...payload }));
     assert.equal(await new Promise((r) => child.on("close", r)), 0);
-    assert.deepEqual(requests, []);
-    return out ? JSON.parse(out).hookSpecificOutput : null;
+    if (!serve) assert.deepEqual(requests, []);
+    return out ? JSON.parse(out) : null;
   }
-  const ask = async (files, { body = {}, tool = "symbol", input = { name: "f" }, env: more, ...payload } = {}) => {
+  const answered = (files, { body = {}, tool = "symbol", input = { name: "f" }, env: more, args, ...payload } = {}) => {
     const answer = { definitions: files.map((p) => ({ path: p })), ...body };
-    const call = { tool_name: `mcp__plugin_clickhouse-loom_loom__loom_code_${tool}`, tool_input: input };
-    const added = await run("PostToolUse", { ...call, tool_response: { structuredContent: answer }, ...payload }, more);
-    return added?.additionalContext ?? "";
+    const call = { tool_name: `${LOOM_TOOL}loom_code_${tool}`, tool_input: input };
+    return run("PostToolUse", { ...call, tool_response: { structuredContent: answer }, ...payload }, more, args);
   };
-  return { dir, tmp, env, entry, sha, seed, index, ask, compact: () => run("PreCompact", {}) };
+  const ask = async (...args) => (await answered(...args))?.hookSpecificOutput.additionalContext ?? "";
+  return { dir, tmp, env, entry, sha, seed, index, requests, answered, ask, compact: () => run("PreCompact", {}) };
+}
+
+/** The environment of a git that runs the shell command `status` before each `git status`,
+ *  `grep` before each `git grep` and `branch` before each `git symbolic-ref`, and the file
+ *  that lists what it was called with. */
+function slowGit(t, { status = ":", grep = ":", branch = ":" } = {}) {
+  const bin = temp(t, "loom-note-bin-");
+  const real = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
+  const calls = path.join(bin, "calls");
+  const script = `#!/bin/sh\necho "$*" >> "${calls}"\ncase " $* " in *" status "*) ${status} ;; *" grep "*) ${grep} ;; *" symbolic-ref "*) ${branch} ;; esac\nexec "${real}" "$@"\n`;
+  fs.writeFileSync(path.join(bin, "git"), script, { mode: 0o755 });
+  return { env: { PATH: `${bin}${path.delimiter}${process.env.PATH}` }, calls };
+}
+
+/** What the hook keeps of the session in `tmp`, and the file that holds it. */
+function keptState(tmp) {
+  const [name] = fs.readdirSync(tmp).filter((file) => file.startsWith("loom-code-note-session-"));
+  const file = path.join(tmp, name);
+  return { file, state: JSON.parse(fs.readFileSync(file, "utf8")) };
 }
 
 test("an edited file gets the full line, then the short one, and the full one after a compaction", async (t) => {
@@ -138,6 +170,19 @@ test("a file only an example, a caller or a grep by file names gets the line, on
   assert.equal(await only("history", { prs: [], paths: ["a.py"] }), "");
   assert.equal(await only("bisect_candidates", { candidates: [], paths: ["a.py"] }), "");
   assert.equal(await only("test_home", { candidates: [{ path: "a.py", score: 2 }] }), "");
+});
+
+test("a task briefing gets the line for the files it gives lines of", async (t) => {
+  const { dir, ask } = await session(t);
+  write(dir, "a.py", "a = 2\n");
+  write(dir, "b.py", "b = 2\n");
+  const pack = (source, context) => ask([], { tool: "context_pack", input: { task: "t" }, body: { source, context } });
+  assert.equal(await pack("task", "# Task briefing: t\n\n## Related tests\n- a.py\n- b.py"), "");
+  assert.equal(await pack("orientation", "- a.py:1-1 `a`"), "");
+  assert.equal(
+    await pack("task", "# Task briefing: t\n- a.py:1-1 `a`\n- `a` ← `b` (b.py:1)"),
+    "Loom: the lines for a.py and b.py are from the indexed commit; you have newer versions of both. Go by your files, not these lines.",
+  );
 });
 
 test("an outline of a file the index does not hold gets no line", async (t) => {
@@ -193,12 +238,7 @@ test("a git status that does not end gives the compare line once, and after two 
   skip: process.platform === "win32",
 }, async (t) => {
   const { dir, tmp, ask, compact } = await session(t);
-  const bin = temp(t, "loom-note-bin-");
-  const real = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
-  const calls = path.join(bin, "calls");
-  const slow = `#!/bin/sh\necho "$*" >> "${calls}"\ncase " $* " in *" status "*) exec sleep 20 ;; esac\nexec "${real}" "$@"\n`;
-  fs.writeFileSync(path.join(bin, "git"), slow, { mode: 0o755 });
-  const env = { PATH: `${bin}${path.delimiter}${process.env.PATH}` };
+  const { env, calls } = slowGit(t, { status: "exec sleep 20" });
   write(dir, "a.py", "a = 2\n");
   assert.equal(await ask(["a.py"], { env }), CANNOT_COMPARE);
   await compact();
@@ -207,11 +247,11 @@ test("a git status that does not end gives the compare line once, and after two 
   assert.equal(await ask(["a.py"], { env, agent_id: "sub" }), "");
   assert.equal(fs.readFileSync(calls, "utf8"), before, "no git was started");
   // The pause over, one answer tries again; a status that ends clears the count.
-  const [state] = fs.readdirSync(tmp).filter((name) => name.startsWith("loom-code-note-session-"));
-  const kept = () => JSON.parse(fs.readFileSync(path.join(tmp, state), "utf8"));
-  fs.writeFileSync(path.join(tmp, state), JSON.stringify({ ...kept(), pausedUntil: Date.now() - 1 }));
+  const { file, state } = keptState(tmp);
+  fs.writeFileSync(file, JSON.stringify({ ...state, pausedUntil: Date.now() - 1 }));
   assert.equal(await ask(["a.py"]), NEWER("a.py"));
-  assert.deepEqual([kept().slow, kept().pausedUntil], [0, 0]);
+  const { slow, pausedUntil } = keptState(tmp).state;
+  assert.deepEqual([slow, pausedUntil], [0, 0]);
 });
 
 test("a call without a namespace is about the repository the session started in", async (t) => {
@@ -266,4 +306,381 @@ test("an answer about another repository, commit or pull request gets nothing", 
   })) {
     assert.equal(await ask(["a.py"], { tool: agent_id, agent_id, ...over }), NEWER("a.py"), agent_id);
   }
+});
+
+const SEND = { LOOM_WORKING_TREE: "send" };
+const callersOf = (...edges) => ({ tool: "callers", input: { name: "refresh" }, body: { edges } });
+const UNCHANGED = { overlay: true, overlay_changes_known: true };
+const NO_DIFFERENCE = (n) => `Loom checked this answer against the ${n} you changed: no difference.`;
+
+test("with consent the question is asked once more with the edited files, and the answer adds the difference", async (t) => {
+  const call = (path) => ({ path, line: 1, from_symbol: path, to_symbol: "auth::refresh" });
+  const change = (word, path) => ({ change: word, path, line: 1, was_line: 0, caller: path, callee: "auth::refresh" });
+  const overlay_changes = [change("removed", "a.py"), change("added", "b.py")];
+  const { dir, requests, ask } = await session(t, () => ({ ...UNCHANGED, edges: [call("b.py")], overlay_changes }));
+  git(dir, "remote", "add", "origin", "https://github.com/x/y.git");
+  write(dir, "b.py", "refresh()\n");
+  write(dir, "notes.txt", "refresh\n");
+  fs.rmSync(path.join(dir, "a.py"));
+  assert.equal(
+    await ask([], { ...callersOf(call("a.py")), env: SEND }),
+    "Loom checked this answer against the 2 files you changed. Added: b.py:1 calls refresh. Removed: the call at a.py:1.",
+  );
+  const [{ op, body, headers }] = requests;
+  assert.equal(requests.length, 1);
+  assert.equal(op, "code.callers");
+  assert.deepEqual(body, {
+    name: "refresh",
+    org: "o",
+    namespace: "code-x",
+    working_files: { "b.py": "refresh()\n" },
+    working_deleted: ["a.py"],
+  });
+  assert.equal(headers["x-loom-repo"], `repo:${repoIdentity("https://github.com/x/y").id}`);
+});
+
+for (const [client, server, args] of [
+  ["Claude Code", LOOM_TOOL, []],
+  ["Codex", "mcp__loom__", ["codex"]],
+]) {
+  const routed = (op, input) => ({ tool_name: `${server}loom_op`, tool_input: { op, arguments: input } });
+
+  test(`under ${client} an answer got through loom_op gets the line of the tool itself`, async (t) => {
+    const { dir, ask } = await session(t);
+    write(dir, "a.py", "a = 2\n");
+    write(dir, "b.py", "b = refresh()\n");
+    const input = { name: "refresh" };
+    const list = { tool: "callees", input, body: { edges: [{ path: "a.py" }] }, args };
+    const line = await ask([], { ...list, agent_id: "direct" });
+    assert.ok(line.startsWith(`${NEWER("a.py")}\nLoom: 1 file you changed is not in this list: b.py.`), line);
+    assert.equal(await ask([], { ...list, ...routed("code.callees", input), agent_id: "op" }), line);
+    const cited = { body: { definitions: [], citations: [{ path: "a.py", line: 1 }] }, args };
+    const text = { text: "a.py:1" };
+    assert.equal(await ask([], { ...cited, tool: "verify_citations", input: text, agent_id: "cite" }), NEWER("a.py"));
+    assert.equal(
+      await ask([], { ...cited, ...routed("code_verify_citations", text), agent_id: "cite-op" }),
+      NEWER("a.py"),
+    );
+    // The rules for an answer that gets no line read the op's own name and arguments.
+    assert.equal(await ask([], { ...list, ...routed("code.callees", { ...input, namespace: "code-other" }) }), "");
+    const documents = { body: { definitions: [], paths: ["a.py"] }, args };
+    for (const op of ["code.repo.set_documents", "code.repo_set_documents"]) {
+      assert.equal(await ask([], { ...documents, ...routed(op, { namespace: "code-x" }) }), "", op);
+    }
+  });
+
+  test(`under ${client} a diagram and a rename plan got through loom_op get the line at the commit they name`, async (t) => {
+    const { dir, sha, ask } = await session(t);
+    const next = commit(dir, "a.py", "a = 2\n");
+    const nodes = [{ path: "a.py", line: 1 }, { path: "src/" }, { path: "" }];
+    for (const [op, input, body] of [
+      ["code.diagram", { kind: "calls", name: "f" }, { edges: 1, node_index: nodes }],
+      ["code.rename_plan", { name: "f", new_name: "g" }, { files: [{ path: "a.py", edits: 1 }] }],
+    ]) {
+      const at = (as_of) => ask([], { ...routed(op, input), body: { ...body, as_of }, args, agent_id: op });
+      assert.equal(await at(next), "", `${op}: the cached entry is of an older commit`);
+      assert.equal(await at(sha), NEWER("a.py (changed since the index)"), op);
+      write(dir, "a.py", "a = 3\n");
+      assert.equal(await at(next), NEWER("a.py"), op);
+      write(dir, "a.py", "a = 2\n");
+    }
+  });
+
+  test(`under ${client} a loom_op call that asks no code question prints and sends nothing`, async (t) => {
+    const { dir, requests, answered } = await session(t, () => UNCHANGED);
+    write(dir, "a.py", "a = 2\n");
+    for (const tool_input of [
+      { op: "memory.search", arguments: { query: "a" } },
+      { arguments: { name: "f" } },
+      { op: "code.callees", arguments: '{"name": "f"}' },
+      undefined,
+    ]) {
+      const over = { tool_name: `${server}loom_op`, tool_input, args, env: SEND };
+      assert.equal(await answered(["a.py"], over), null, JSON.stringify(tool_input));
+    }
+    assert.deepEqual(requests, []);
+  });
+
+  test(`under ${client} a question asked through loom_op is asked again with its own arguments`, async (t) => {
+    const { dir, requests, ask } = await session(t, () => ({ ...UNCHANGED, edges: [{ path: "a.py", line: 1 }] }));
+    write(dir, "a.py", "a = 2\n");
+    const input = { name: "refresh", depth: 1 };
+    const over = { ...routed("code_callees", input), body: { edges: [{ path: "a.py", line: 1 }] }, args, env: SEND };
+    assert.equal(await ask([], over), NO_DIFFERENCE("1 file"));
+    assert.deepEqual(
+      requests.map(({ op, body }) => ({ op, body })),
+      [
+        {
+          op: "code.callees",
+          body: {
+            ...input,
+            org: "o",
+            namespace: "code-x",
+            working_files: { "a.py": "a = 2\n" },
+            working_deleted: [],
+          },
+        },
+      ],
+    );
+  });
+}
+
+test("an answer that found nothing is checked too, and an outline only against its own file", async (t) => {
+  const { dir, requests, ask } = await session(t, () => UNCHANGED);
+  write(dir, "b.py", "def f(): pass\n");
+  write(dir, "c.py", "c = 1\n");
+  assert.equal(await ask([], { env: SEND }), NO_DIFFERENCE("2 files"));
+  const outline = (file) => ask([], { tool: "outline", input: { path: file }, body: { path: file }, env: SEND });
+  assert.equal(await outline("b.py"), NO_DIFFERENCE("1 file"));
+  assert.deepEqual(Object.keys(requests[1].body.working_files), ["b.py"]);
+  assert.equal(await outline("a.py"), "");
+  assert.equal(await ask(["b.py"], { tool: "search", input: { query: "f" }, env: SEND }), NEWER("b.py"));
+  assert.equal(await ask([], { input: { name: "f", presence: true }, env: SEND }), "");
+  assert.equal(requests.length, 2);
+});
+
+test("a function only the edits define keeps the line for each changed file beside the calls of it", async (t) => {
+  const missing = { abstain: true, abstain_code: "symbol_not_found", candidates: [], edges: [] };
+  const call = { path: "b.py", line: 1, from_symbol: "b.py", to_symbol: "new::refresh" };
+  const added = { change: "added", path: "b.py", line: 1, was_line: 0, caller: "b.py", callee: "new::refresh" };
+  const answers = [{ edges: [] }, { edges: [call], overlay_changes: [added] }];
+  const { dir, requests, ask } = await session(t, () => ({ ...UNCHANGED, ...answers.shift() }));
+  write(dir, "new.py", "def refresh(): pass\n");
+  const over = { ...callersOf(), body: missing, env: SEND };
+  assert.equal(
+    await ask([], over),
+    "Loom: 1 file you changed is not in this list: new.py (new). Grep it for refresh before you rely on it.",
+  );
+  write(dir, "b.py", "refresh()\n");
+  assert.equal(
+    await ask([], over),
+    "Loom checked this answer against the 2 files you changed. Added: b.py:1 calls refresh.\n" +
+      "Loom: 2 files you changed are not in this list: b.py, new.py (new). Grep them for refresh before you rely on it.",
+  );
+  assert.equal(requests.length, 2);
+});
+
+test("a file the server did not read, one with a secret and one whose text moved on keep their note", async (t) => {
+  const body = { definitions: [{ path: "a.py", symbol: "f", body: "a = 1" }] };
+  const now = { definitions: [{ path: "a.py", symbol: "f", body: "a = 2" }] };
+  const over = callersOf({ path: "a.py" }, { path: "b.py" }, { path: "config.py" });
+  const unused = { ...over.body, overlay_unused: [{ path: "b.py", reason: "busy" }] };
+  const answers = [unused, now];
+  const { dir, requests, ask } = await session(t, () => ({ ...UNCHANGED, ...answers.shift() }));
+  write(dir, "a.py", "a = 2\n");
+  write(dir, "b.py", "b = 2\n");
+  write(dir, "config.py", `TOKEN = "${["q7Rk2", "vXp9"].join("")}"\n`);
+  assert.equal(
+    await ask([], { ...over, env: SEND }),
+    `${NO_DIFFERENCE("1 file")} Not checked: config.py (holds a secret), b.py (the server was busy).\n` +
+      "Loom: the lines for b.py and config.py (new) are from the indexed commit; you have newer versions of both. Go by your files, not these lines.",
+  );
+  assert.deepEqual(Object.keys(requests[0].body.working_files).sort(), ["a.py", "b.py"]);
+  fs.rmSync(path.join(dir, "config.py"));
+  assert.equal(await ask([], { body, env: SEND }), NEWER("a.py"));
+});
+
+test("a definition the edits leave alone has no difference, though only the indexed body ends its last line", async (t) => {
+  const f = (body) => ({ definitions: [{ path: "a.py", symbol: "f", body }] });
+  const answers = [f("def f():\n    return 1"), f("def f():\n    return 2")];
+  const { dir, ask } = await session(t, () => ({ ...UNCHANGED, ...answers.shift() }));
+  write(dir, "a.py", "a = 2\n");
+  const over = { body: f("def f():\n    return 1\n"), env: SEND };
+  assert.equal(await ask([], over), NO_DIFFERENCE("1 file"));
+  assert.equal(await ask([], over), NEWER("a.py"));
+});
+
+test("a row whose move the server does not list keeps the note of its file", async (t) => {
+  const inherits = (path, line) => ({ edge_kind: "inherits", path, line, from_symbol: "b::Sub", to_symbol: "a::Base" });
+  const site = (line) => ({ candidate_sites: { groups: [{ sites: [{ path: "b.py", line, caller: "b::main" }] }] } });
+  const uses = [{ path: "b.py", line: 1 }];
+  const answers = [];
+  const { dir, ask } = await session(t, () => ({ ...UNCHANGED, ...answers.shift() }));
+  write(dir, "b.py", "\nb = 1\n");
+  const second = (now, over) => {
+    answers.push(now);
+    return ask([], { env: SEND, agent_id: `${answers.length}${JSON.stringify(now)}`, ...over });
+  };
+  const base = callersOf(inherits("b.py", 1));
+  assert.equal(await second(base.body, base), NO_DIFFERENCE("1 file"));
+  assert.equal(await second({ edges: [inherits("b.py", 2)] }, base), NEWER("b.py"), "a subclass that moved");
+  assert.equal(await second({ edges: [] }, base), NEWER("b.py"), "a subclass that is gone");
+  const may = { ...callersOf(), body: { edges: [], ...site(1) } };
+  assert.equal(await second(site(2), may), NEWER("b.py"), "a call that may be of it");
+  assert.equal(await second({ uses }, { body: { uses } }), NEWER("b.py"), "a block of the index in both answers");
+  write(dir, "new.py", "class New(Base): pass\n");
+  assert.equal(
+    await second({ edges: [inherits("new.py", 1), inherits("b.py", 1)] }, base),
+    "Loom: 1 file you changed is not in this list: new.py (new). Grep it for refresh before you rely on it.",
+  );
+});
+
+test("a citation is named whole, and a line that holds a secret is left out with the note kept", async (t) => {
+  const moved = (callee) => ({ overlay_changes: [{ change: "moved", path: "a.py", line: 4, was_line: 1, callee }] });
+  const answers = [moved("auth::token::refresh"), moved(`TOKEN="${["q7Rk2", "vXp9"].join("")}"`)];
+  const { dir, ask } = await session(t, () => ({ ...UNCHANGED, ...answers.shift() }));
+  write(dir, "a.py", "a = 2\n");
+  const over = { tool: "verify_citations", input: { citations: ["auth::token::refresh"] }, env: SEND };
+  assert.equal(
+    await ask(["a.py"], over),
+    "Loom checked this answer against the 1 file you changed. Moved: auth::token::refresh is now at a.py:4.",
+  );
+  assert.equal(await ask(["a.py"], over), NEWER("a.py"));
+});
+
+test("changes the server knows only in part are said, and every file keeps its note", async (t) => {
+  const moved = { change: "moved", path: "a.py", line: 2, was_line: 1, callee: "f" };
+  const { dir, ask } = await session(t, () => ({ overlay: true, overlay_changes: [moved] }));
+  write(dir, "a.py", "\na = 1\n");
+  const line = "Loom checked this answer against the 1 file you changed. Moved: a.py:1 is now line 2.";
+  assert.equal(await ask(["a.py"], { env: SEND }), `${line}\n${NEWER("a.py")}`);
+  assert.equal(await ask([], { env: SEND }), line, "an answer that found nothing has no line to keep");
+});
+
+test("an older server, a refusal and a slow server leave the note, inside 2.5 seconds", async (t) => {
+  const never = new Promise(() => {});
+  const answers = [{}, { status: 403 }, { overlay: true }, never];
+  const { dir, requests, ask } = await session(t, () => answers.shift());
+  write(dir, "a.py", "a = 2\n");
+  for (const agent_id of ["old", "refused", "uncompared"])
+    assert.equal(await ask(["a.py"], { env: SEND, agent_id }), NEWER("a.py"), agent_id);
+  const start = Date.now();
+  assert.equal(await ask(["a.py"], { env: SEND, agent_id: "slow" }), NEWER("a.py"));
+  // The hook's own stop, and the start of its process.
+  assert.ok(Date.now() - start < 3_000, `${Date.now() - start} ms`);
+  assert.equal(requests.length, 4, "no request is repeated");
+});
+
+test("the git calls for a request's headers count as its time, so a slow server leaves the note", {
+  skip: process.platform === "win32",
+}, async (t) => {
+  const { dir, requests, ask } = await session(t, () => new Promise(() => {}));
+  git(dir, "remote", "add", "origin", "https://github.com/x/y.git");
+  write(dir, "a.py", "a = 2\n");
+  // The headers alone name the branch.
+  const env = { ...SEND, ...slowGit(t, { branch: "sleep 0.6" }).env };
+  assert.equal(await ask(["a.py"], { env }), NEWER("a.py"));
+  assert.equal(requests.length, 1, "the server was asked");
+});
+
+test("a server slow to list what changed takes no line that git alone gives, and does not count as a slow git", {
+  skip: process.platform === "win32",
+}, async (t) => {
+  // The list of what changed never comes, and once the server is asked `git status` does not
+  // end: only a comparison made before that has a line.
+  const { dir, tmp, requests, ask } = await session(t, (_, { as_of }) => {
+    fs.writeFileSync(path.join(tmp, "asked"), "");
+    return as_of ? new Promise(() => {}) : { as_of: NOWHERE };
+  });
+  write(dir, "a.py", "a = 2\n");
+  const status = `[ ! -e "${path.join(tmp, "asked")}" ] || exec sleep 20`;
+  const env = { ...SEND, ...slowGit(t, { status }).env };
+  const body = { as_of: { commit: NOWHERE.slice(0, 9) } };
+  assert.equal(await ask(["a.py"], { body, env }), `${NEWER("a.py")}\n${CANNOT_COMPARE}`);
+  assert.deepEqual(
+    requests.map(({ op, body: sent }) => [op, sent.as_of]),
+    [
+      ["code.changed_paths", ""],
+      ["code.changed_paths", NOWHERE],
+    ],
+  );
+  assert.equal(keptState(tmp).state.slow, 0);
+});
+
+test("a search for consent that does not end takes no line that git alone gives", {
+  skip: process.platform === "win32",
+}, async (t) => {
+  const { dir, tmp, requests, ask } = await session(t, () => UNCHANGED);
+  write(dir, "a.py", "a = 2\n");
+  const env = { ...SEND, ...slowGit(t, { status: "sleep 1", grep: "exec sleep 20" }).env };
+  assert.equal(await ask(["a.py"], { env }), NEWER("a.py"));
+  assert.equal(keptState(tmp).state.slow, 0);
+  assert.deepEqual(requests, []);
+});
+
+test("the settings of the repository are searched only where a changed file could go", {
+  skip: process.platform === "win32",
+}, async (t) => {
+  const { dir, requests, ask } = await session(t, () => UNCHANGED);
+  const { env: slow, calls } = slowGit(t);
+  const env = { ...SEND, ...slow };
+  const searched = () => / grep /.test(` ${fs.readFileSync(calls, "utf8").replaceAll("\n", " \n ")}`);
+  const outline = (file) => ask([], { tool: "outline", input: { path: file }, body: { path: file }, env });
+  assert.equal(await ask(["a.py"], { env }), "");
+  write(dir, "notes.txt", "n\n");
+  assert.equal(await ask(["a.py"], { env }), "");
+  write(dir, "b.py", "b = 2\n");
+  assert.equal(await outline("a.py"), "");
+  assert.equal(searched(), false);
+  assert.deepEqual(requests, []);
+  assert.equal(await outline("b.py"), NO_DIFFERENCE("1 file"));
+  assert.equal(searched(), true);
+});
+
+test("nothing is sent off the record, for a tracked setting, or for a file only the index changed", async (t) => {
+  const { dir, requests, index, ask } = await session(t, () => UNCHANGED);
+  write(dir, "a.py", "a = 2\n");
+  assert.equal(await ask(["a.py"], { env: SEND, loom_off_record: true }), NEWER("a.py"));
+  fs.mkdirSync(path.join(dir, "pkg", ".claude"), { recursive: true });
+  write(dir, "pkg/.claude/settings.json", JSON.stringify({ env: SEND }));
+  git(dir, "add", ".");
+  assert.equal(await ask(["a.py"], { env: SEND, cwd: path.join(dir, "pkg") }), "Loom: older lines: a.py.");
+  git(dir, "reset", "-q", "--hard");
+  const newer = commit(dir, "b.py", "b = 2\n");
+  git(dir, "reset", "-q", "--hard", "HEAD~1");
+  index(newer);
+  assert.match(await ask(["b.py"], { env: SEND }), /you have another version/);
+  assert.deepEqual(requests, []);
+});
+
+test("the server names the commit of an answer the checkout does not hold", async (t) => {
+  const serve = (op) => (op === "code.changed_paths" ? { as_of: NOWHERE, known: true, paths: [] } : UNCHANGED);
+  const { dir, requests, ask } = await session(t, serve);
+  write(dir, "a.py", "a = 2\n");
+  const body = { as_of: { commit: NOWHERE.slice(0, 9) } };
+  assert.equal(await ask(["a.py"], { body, env: SEND }), NO_DIFFERENCE("1 file"));
+  assert.deepEqual(
+    requests.map(({ op, body: sent }) => [op, sent.as_of]),
+    [
+      ["code.changed_paths", ""],
+      ["code.changed_paths", NOWHERE],
+      ["code.symbol", undefined],
+    ],
+  );
+  const other = { as_of: { commit: "fedcba987" } };
+  assert.equal(
+    await ask(["a.py"], { body: other, env: SEND, agent_id: "other" }),
+    `${NEWER("a.py")}\n${CANNOT_COMPARE}`,
+  );
+  assert.equal(requests.at(-1).op, "code.changed_paths");
+});
+
+test("the offer goes to the person once on a machine, and never to the agent", async (t) => {
+  const { dir, answered } = await session(t);
+  const plugin = { CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_PLUGIN_OPTION_WORKING_TREE: "note" };
+  write(dir, "notes.txt", "n\n");
+  assert.equal((await answered(["notes.txt"], { env: plugin })).systemMessage, undefined, "no source file");
+  write(dir, "a.py", "a = 2\n");
+  assert.equal((await answered(["a.py"])).systemMessage, undefined, "a host with no plugin options");
+  const chosen = { ...plugin, LOOM_WORKING_TREE: "note" };
+  assert.equal((await answered(["a.py"], { env: chosen })).systemMessage, undefined);
+  const { systemMessage, hookSpecificOutput } = await answered(["a.py"], { env: plugin });
+  assert.equal(systemMessage, OFFER);
+  assert.equal(hookSpecificOutput.additionalContext, "Loom: older lines: a.py.");
+  assert.equal((await answered(["a.py"], { env: plugin })).systemMessage, undefined);
+});
+
+test("the offer and the option say what is sent, word for word", () => {
+  assert.equal(
+    OFFER,
+    "Loom can answer code questions with your uncommitted edits. That sends the text of the source files you changed to your Loom server. To allow it, set `working_tree` to `send` in the plugin's options.",
+  );
+  const manifest = new URL("../.claude-plugin/plugin.json", import.meta.url);
+  const option = JSON.parse(fs.readFileSync(manifest, "utf8")).userConfig.working_tree;
+  assert.deepEqual([option.type, option.default], ["string", "note"]);
+  assert.ok(
+    option.description.startsWith(
+      "Sends the text of the source files you changed to the Loom server this plugin is configured with, each time the agent asks a code question they affect. Up to 20 files and 1 MB. Files with a detected secret are skipped; that check is best effort. The server keeps the text in memory for up to an hour and writes none of it to its database. Answers that name your changed functions become part of the session, like any other answer.",
+    ),
+  );
 });

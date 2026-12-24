@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -9,6 +10,7 @@ import math
 import re
 import uuid
 from datetime import datetime
+from functools import partial
 from typing import Any, Literal, TypedDict
 
 from fastapi import HTTPException
@@ -18,6 +20,7 @@ from server.core import label_scope, pg, usage_counters
 from server.core.ch import caller_shaped, get_client
 from server.core.datetimes import naive_utc_now
 from server.core.past_time import Instants
+from server.core.read_envelope import continues
 from server.core.tag_sql import TagFilter, list_tag_filter, tag_where
 from server.core.ttl_cache import TtlCache
 from server.identity.app.request_scope import request_scope
@@ -42,10 +45,12 @@ from server.memory.api.models_search import (
     MemoryAggregateOutput,
     _AggregateRow,
 )
-from server.memory.app import scope_ended, serve_line
+from server.memory.app import private_notes, scope_ended, serve_line
 from server.memory.app.code_state import read_states, set_states, wants_states
 from server.memory.app.decision_trust import apply_page_trust, wanted_trust_fields
+from server.memory.app.expiry import awaits_delete
 from server.memory.app.get_output import duplicate_of_shown, reads_usage_totals, row_output
+from server.memory.app.protected_marks import mark_protected
 from server.memory.app.provenance import writer_actor
 from server.memory.app.serve_line import person_label
 from server.memory.app.served_superseded import ServedFlags, shown_successors
@@ -234,13 +239,15 @@ class MemoryIdFilter(TypedDict):
     states an `instruction_state` matches (None = no such filter), the id prefix a
     `marker` names ('' = none), the scope `applies` asks for ('' = any) and, for
     `applies="ended"`, the session lineages that ended and the merged branches as (repo
-    tag, branch tag, merged at)."""
+    tag, branch tag, merged at); and the tag of the private notes listed (None = every
+    row)."""
 
     ref_states: list[str] | None
     id_prefix: str
     applies: str
     ended_lineages: list[str]
     merged: list[tuple[str, str, datetime]]
+    private_tag: str | None
 
 
 # The ref states each `instruction_state` lists: a line a reviewer kept is still in the file.
@@ -281,6 +288,7 @@ async def _memory_id_filter(input: MemoryListInput) -> MemoryIdFilter | None:
         "applies": input.applies,
         "ended_lineages": ended_lineages,
         "merged": merged,
+        "private_tag": private_notes.tag(input.private_to) if input.private_to else None,
     }
 
 
@@ -322,6 +330,7 @@ async def _hidden_under_prefix(
         pinned_only=input.pinned_only,
         conflicted_only=input.conflicted_only,
         undecided_only=input.undecided_only,
+        deleted_only=input.deleted_only,
         include_tombstoned=input.include_tombstoned,
         include_duplicates=True,
         include_superseded=True,
@@ -341,6 +350,12 @@ async def _hidden_under_prefix(
     }
 
 
+def _moves_with_time(input: MemoryListInput) -> bool:
+    """Whether the rows a list matches change with no write: a session or branch ends, a
+    row expires. The namespace version then says nothing about the answer."""
+    return input.applies == "ended" or input.deleted_only
+
+
 async def _handle_memory_list(
     input: MemoryListInput, *, code_states: bool = False
 ) -> MemoryListOutput:
@@ -353,6 +368,8 @@ async def _handle_memory_list(
     import server.memory.store as memory_repo
     from server.operations import read_projection
 
+    if input.deleted_only:
+        input = input.model_copy(update={"include_tombstoned": True, "sort_by": "recency"})
     # The entry field whitelist (None = every field) and the hard tag filter, in any case
     # (memory.search matches tags exactly).
     keep = read_projection.resolve(
@@ -388,10 +405,9 @@ async def _handle_memory_list(
     nsv = await memory_repo.namespace_version(input.org, input.namespace)
     namespace_version = str(nsv) if nsv else ""
     known = input.known_version
-    # Not under `applies="ended"`: what has ended moves with time, not with the version.
     if (
         known is not None
-        and input.applies != "ended"
+        and not _moves_with_time(input)
         and namespace_version
         and str(known) == namespace_version
     ):
@@ -425,6 +441,7 @@ async def _handle_memory_list(
             pinned_only=input.pinned_only,
             conflicted_only=input.conflicted_only,
             undecided_only=input.undecided_only,
+            deleted_only=input.deleted_only,
             order_by="created_at_desc",
             limit=input.limit + 1,
             offset=input.offset,
@@ -471,6 +488,7 @@ async def _handle_memory_list(
                 created_at=r.created_at,
                 updated_at=r.updated_at or r.created_at,
                 expires_at=r.expires_at,
+                expired=awaits_delete(r),
                 valid_at=r.valid_at,
                 tombstoned_at=r.tombstoned_at,
                 status=r.status or "active",
@@ -508,14 +526,64 @@ async def _handle_memory_list(
         rows_read=rows_read,
     )
     want = wanted_trust_fields(input.fields)
-    await apply_page_trust(input.org, list(zip(out.entries, rows, strict=True)), want=want)
+    pairs = list(zip(out.entries, rows, strict=True))
+    await apply_page_trust(input.org, pairs, want=want)
+    await mark_protected(input.org, pairs)
     if code_states:
         set_states(out.entries, await read_states("memory.list", input.org, rows))
     return _project_entries(out, keep)
 
 
+# The private notes the first page of a team's list carries; `private_to` reads the rest.
+PRIVATE_ENTRIES = 50  # not a setting: an answer's bound, as the output model states it
+
+
 async def handle_memory_list_op(input: MemoryListInput) -> MemoryListOutput:
-    """The memory.list op: `handle_memory_list`, with the code state of today's entries
+    """The memory.list op: `_listed`, and on the first page of today's list the caller's own
+    private notes about the namespace, listed beside it from their own under the same
+    filters. The team's part is the one every other caller gets, `unchanged` included."""
+    today = input.as_of is None and input.known_as_of is None and input.cursor is None
+    if input.offset or input.private_to or not today or continues(input):
+        return await _listed(input)
+    unread = "", MemoryListOutput(entries=[], truncated=False)
+    reading = asyncio.create_task(
+        private_notes.beside("memory.list", partial(_own_notes, input), unread),
+        name="memory.list.private",
+    )
+    try:
+        out = await _listed(input)
+        notes = await reading
+    finally:
+        reading.cancel()
+    if notes is None:
+        return out
+    # For a person who has none too: the team's ledger shows the budget of each call.
+    note_budget_shape("private")
+    home, page = notes
+    if page.total:
+        out._team_part = out.model_copy()
+        out.private_entries, out.private_total = page.entries, page.total
+        out.private_namespace = home if page.entries else ""
+    return out
+
+
+async def _own_notes(input: MemoryListInput) -> tuple[str, MemoryListOutput] | None:
+    """The caller's own namespace and its list of their private notes about
+    `input.namespace`; None for a caller the notes are not for."""
+    to = await private_notes.reach(input.org, input.namespace, if_room=True)
+    if to is None:
+        return None
+    if not await private_notes.holds(to):
+        return to.home, MemoryListOutput(entries=[], truncated=False)
+    # A note is the person's own, whichever of their agents saved it.
+    asked = {"namespace": to.home, "private_to": to.team, "agent": "*", "known_version": None}
+    own = input.model_copy(update={**asked, "limit": PRIVATE_ENTRIES})
+    own._count_today = False  # the answer has no field for it
+    return to.home, await _listed(own)
+
+
+async def _listed(input: MemoryListInput) -> MemoryListOutput:
+    """`handle_memory_list`, with the code state of today's entries
     (unless only their count is asked), and its session and branch entries off the
     request's line marked as ended when they are (`scope_ended.mark_ended`). Under
     `applies="ended"` every entry is: the filter listed only those. Only the op does both:
@@ -540,9 +608,10 @@ async def _list_counts(
     namespace_version: str,
     ids: MemoryIdFilter,
 ) -> tuple[int, int]:
-    """The total and today counts, remembered per (scope, label scope, namespace version,
-    UTC day). Not remembered under an `instruction_state` filter: a sync changes the ids it
-    matches and leaves the namespace version as it was."""
+    """The total and today counts, the second 0 for a list that skips it (`_count_today`),
+    remembered per (scope, label scope, namespace version, UTC day). Not remembered under an
+    `instruction_state` filter: a sync changes the ids it matches and leaves the namespace
+    version as it was."""
     # The two counts under FINAL are remembered per (scope, label scope, namespace version,
     # UTC day) — a changed page recomputes them once, not on every poll that saw a change.
     from datetime import UTC, datetime
@@ -567,10 +636,13 @@ async def _list_counts(
         bool(input.pinned_only),
         bool(input.conflicted_only),
         bool(input.undecided_only),
+        bool(input.deleted_only),
         bool(input.include_tombstoned),
         tuple(sorted(_served.items())),
         ids["id_prefix"],
         ids["applies"],
+        ids["private_tag"],
+        input._count_today,
     )
     count_key = (
         input.org,
@@ -579,14 +651,15 @@ async def _list_counts(
         namespace_version,
         _today_start.date().isoformat(),
     )
-    # Not under `applies="ended"` either: what has ended moves with time, not with the
-    # namespace version.
-    remembered = bool(namespace_version) and ids["ref_states"] is None and ids["applies"] != "ended"
+    remembered = (
+        bool(namespace_version) and ids["ref_states"] is None and not _moves_with_time(input)
+    )
     cached = _list_counts_cache.get(count_key) if remembered else None
     if cached is not None:
         total, today = cached
     else:
-        total = await memory_repo.count_by_namespace(
+        count = partial(
+            memory_repo.count_by_namespace,
             identity,
             memory_type=input.memory_type or None,
             key_prefix=input.prefix or None,
@@ -596,29 +669,16 @@ async def _list_counts(
             pinned_only=input.pinned_only,
             conflicted_only=input.conflicted_only,
             undecided_only=input.undecided_only,
+            deleted_only=input.deleted_only,
             include_tombstoned=input.include_tombstoned,
             **_served,
             **ids,
             scope=scope,
         )
+        total = await count()
         # "Today" = created since UTC midnight. CH stores naive-UTC DateTimes, so
         # pass a naive UTC boundary to match.
-        today = await memory_repo.count_by_namespace(
-            identity,
-            memory_type=input.memory_type or None,
-            key_prefix=input.prefix or None,
-            source_trace=input.source_trace or None,
-            tag_filter=tag_filter,
-            contains=input.contains or None,
-            pinned_only=input.pinned_only,
-            conflicted_only=input.conflicted_only,
-            undecided_only=input.undecided_only,
-            include_tombstoned=input.include_tombstoned,
-            created_since=_today_start,
-            **_served,
-            **ids,
-            scope=scope,
-        )
+        today = await count(created_since=_today_start) if input._count_today else 0
         if remembered:
             _list_counts_cache.put(count_key, (total, today))
     return total, today
@@ -721,11 +781,11 @@ async def _list_by_score(
     sql = f"""
         SELECT
             memory_id, memory_key, memory_type, confidence, version,
-            created_at, expires_at, valid_at, pinned, status,
+            created_at, expires_at, on_expire, valid_at, pinned, pinned_by, status,
             evidence_count, recall_count, last_recalled_at,
             tags, entities, files, source_trace, sensitivity,
-            verified_by, verified_sha256, verified_at, confirmed_at, content_sha256,
-            agent, user_id, session_id, actor, redacted_at,
+            verified_by, verified_sha256, verified_at, verified_via, confirmed_at,
+            content_sha256, agent, user_id, session_id, actor, redacted_at,
             value_preview AS value,
             value_len > 2048 AS value_truncated
         FROM loom.memory FINAL
@@ -772,6 +832,7 @@ async def _score_entries(
     entries = [_score_entry(r, refs.get(str(r["memory_id"]), [])) for r in rows]
     pairs = list(zip(entries, rows, strict=True))
     await apply_page_trust(input.org, pairs, want=wanted_trust_fields(input.fields))
+    await mark_protected(input.org, pairs)
     if code_states:
         set_states(entries, await read_states("memory.list", input.org, rows))
     return entries
@@ -824,6 +885,7 @@ def _score_entry(r: dict[str, Any], refs: list[InstructionRef]) -> _MemoryListEn
         created_at=r["created_at"],
         updated_at=r["created_at"],
         expires_at=r.get("expires_at"),
+        expired=awaits_delete(r),
         valid_at=r.get("valid_at"),
         status=str(r.get("status") or "active"),
         pinned=bool(r.get("pinned") or False),
@@ -857,12 +919,12 @@ def _project_entries(out: MemoryListOutput, keep: frozenset[str] | None) -> Memo
 
 
 # JSON field names are concatenated into SQL, so they must be safe identifiers.
-_SAFE_IDENT_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_]*$")
+_SAFE_IDENT_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9_]*")
 _AGGREGATE_FUNCS = frozenset({"count", "sum", "avg", "min", "max"})
 
 
 def _assert_safe_ident(name: str, label: str) -> None:
-    if not _SAFE_IDENT_RE.match(name or ""):
+    if not _SAFE_IDENT_RE.fullmatch(name or ""):
         raise HTTPException(
             status_code=400,
             detail={
@@ -1158,6 +1220,7 @@ async def handle_memory_bulk_get(
         )
         out._projection = keep
         fetched[r.memory_key] = (r, out)
+    await mark_protected(input.org, [(out, r) for r, out in fetched.values()])
     # Only the keys asked are served (and audited): a parent read to fill a chunk-id alias
     # answers under that alias, never under its own key unless that was asked too.
     results: dict[str, MemoryGetOutput] = {}
@@ -1231,8 +1294,9 @@ async def handle_memory_statuses(input: MemoryStatusesInput) -> MemoryStatusesOu
 
 
 async def handle_memory_keys(input: MemoryKeysInput) -> MemoryKeysOutput:
-    """Every live row's identity and key in one read: a set an exporter can check its paged
-    listing against, since a row that moves while pages are read can be skipped."""
+    """The identity and key of every row memory.list serves with `include_superseded` and
+    `include_duplicates`, in one read: a set an exporter can check its paged listing
+    against. A row that moves while pages are read can be skipped."""
     import server.memory.store as memory_repo
 
     rows = await memory_repo.live_keys(

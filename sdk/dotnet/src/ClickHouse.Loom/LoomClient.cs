@@ -23,6 +23,12 @@ public sealed class LoomClient : IDisposable
     /// <summary>The <see cref="LoomException.Code"/> of an answer for another time that carries no coverage.</summary>
     public const string PastTimeNotAnswered = "PAST_TIME_NOT_ANSWERED";
 
+    /// <summary>
+    /// The <see cref="LoomException.Code"/> of a private save that the server stored for everyone who reads
+    /// the namespace. The exception's <see cref="LoomException.Detail"/> is the server's answer.
+    /// </summary>
+    public const string PrivateNotKept = "PRIVATE_NOT_KEPT";
+
     internal const string UserAgent = "loom-dotnet/0.1.0";
 
     // The longest op name a refusal repeats: a line of a log holds it whole.
@@ -67,6 +73,13 @@ public sealed class LoomClient : IDisposable
         ["facts.related"] = new[] { "as_of" },
         ["facts.traverse"] = new[] { "as_of" },
         ["facts.path"] = new[] { "as_of" },
+    };
+
+    // What the server reads as true in a boolean field, in any case: a caller's value can be the text of a
+    // setting or of a model's tool call, and 1 is sent as a number too.
+    private static readonly HashSet<string> TrueTexts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "true", "1", "on", "t", "y", "yes",
     };
 
     private readonly string _baseUrl;
@@ -240,6 +253,8 @@ public sealed class LoomClient : IDisposable
     /// <param name="extra">
     /// The op's other input fields (<c>tags</c>, <c>memory_type</c>, <c>user_id</c>, ...), named as
     /// docs/reference/operations/memory.md names them. Each field is bounded as <paramref name="value"/> is.
+    /// A save with <c>private</c> true whose answer does not say it is private throws
+    /// <see cref="LoomException"/> with code <see cref="PrivateNotKept"/>: that server stored the text for everyone.
     /// </param>
     /// <param name="cancellationToken">Cancels the call.</param>
     public async Task<SetResult> SetAsync(
@@ -355,7 +370,7 @@ public sealed class LoomClient : IDisposable
         return SearchResult.From(await PostAsync("memory.search", body, cancellationToken).ConfigureAwait(false));
     }
 
-    /// <summary>Tombstone a memory by key (recoverable from the dashboard for 14 days).</summary>
+    /// <summary>Tombstone a memory by key; its value stays refused, so it is not restored or saved again.</summary>
     public async Task<DeleteResult> DeleteAsync(
         string memoryKey,
         IReadOnlyDictionary<string, object?>? extra = null,
@@ -433,7 +448,7 @@ public sealed class LoomClient : IDisposable
         deadline.CancelAfter(_timeout);
         int status;
         var text = "";
-        byte[] bytes = [];
+        JsonElement? parsed;
         string requestIdEchoed;
         double? retryAfter;
         try
@@ -449,27 +464,12 @@ public sealed class LoomClient : IDisposable
             if (_protection is null)
             {
                 text = await response.Content.ReadAsStringAsync(deadline.Token).ConfigureAwait(false);
+                parsed = Parse(text);
             }
             else
             {
-                try
-                {
-                    // The body is read after the head, under the call's token and the HttpClient's
-                    // limit: the token ends the read on its connection, and a body over the limit
-                    // fails it. The wait ends at the deadline for a content that does not read its token.
-                    var held = new AnswerBuffer(_http.MaxResponseContentBufferSize);
-                    await SessionProtectionLatch.Watched(response.Content.CopyToAsync(held, deadline.Token))
-                        .WaitAsync(deadline.Token).ConfigureAwait(false);
-                    // The bytes as they came: the check decodes them itself.
-                    bytes = held.ToArray();
-                }
-                catch (Exception)
-                {
-                    // An answer that did not arrive whole cannot be checked: it is withheld, and the
-                    // exception of the read, which can quote the body, stays here.
-                    await _protection.MarkAsync(deadline.Token).ConfigureAwait(false);
-                    throw new SessionProtectionUnavailableException();
-                }
+                parsed = await _protection.ObserveAsync(
+                    response.Content, status, _http.MaxResponseContentBufferSize, deadline.Token).ConfigureAwait(false);
             }
             requestIdEchoed = response.Headers.TryGetValues("X-Request-Id", out var ids) ? ids.First() : requestId;
             retryAfter = response.Headers.RetryAfter?.Delta?.TotalSeconds;
@@ -491,10 +491,6 @@ public sealed class LoomClient : IDisposable
             throw NoAnswer(op, "UNREACHABLE", "no answer: " + e.Message, requestId, e);
         }
 
-        // With a store the answer is checked before any of it reaches the caller, an error's detail included.
-        var parsed = _protection is null
-            ? Parse(text)
-            : await _protection.ObserveAsync(bytes, status, deadline.Token).ConfigureAwait(false);
         if (status is < 200 or > 299)
         {
             if (parsed is null && text.Length > 0)
@@ -511,6 +507,7 @@ public sealed class LoomClient : IDisposable
                 requestIdEchoed, null, null);
         }
         RequireCoverage(op, body, answer, requestIdEchoed);
+        RequirePrivate(op, body, answer, requestIdEchoed);
         return answer;
     }
 
@@ -536,6 +533,25 @@ public sealed class LoomClient : IDisposable
             + "again; during a rolling upgrade an older build answers this way.";
         throw new LoomException(op, 200, PastTimeNotAnswered, message, "dependency", true, null, requestId, null, null);
     }
+
+    // Throws when the request asked for a private note and the answer does not say it is one: a server that
+    // did not read `private` stored the text for everyone who reads the namespace. Not retryable, since the
+    // write stands; the answer is the exception's detail, so the caller can find the memory and delete it.
+    private static void RequirePrivate(string op, JsonObject body, JsonElement answer, string requestId)
+    {
+        var asked = op is "memory.set" or "memory.pin" && IsTrue(body["private"]) && !IsTrue(body["dry_run"]);
+        if (!asked || Json.Bool(answer, "private"))
+        {
+            return;
+        }
+        var ns = Json.String(answer, "namespace") is { Length: > 0 } named ? named : body["namespace"]?.ToString();
+        var key = Json.String(answer, "merged_into_key") is { Length: > 0 } merged ? merged : body["memory_key"]?.ToString();
+        var message = $"{op}: not kept private: the text is in the namespace '{ns}' under '{key}', "
+            + "for everyone who reads it. Delete it there or tell the person";
+        throw new LoomException(op, 200, PrivateNotKept, message, "dependency", false, null, requestId, answer, null);
+    }
+
+    private static bool IsTrue(JsonNode? field) => field is JsonValue && TrueTexts.Contains(field.ToString());
 
     private static bool HasClock(JsonElement block) =>
         block.ValueKind == JsonValueKind.Object

@@ -19,7 +19,7 @@ export function holdoutShare(env = process.env) {
  *  share keeps every session of a smaller one. `on` without an id. */
 export function recallArm(env, sessionId) {
   if (!sessionId) return "on";
-  const place = (createHash("sha1").update(String(sessionId)).digest().readUInt32BE() % 10_000) / 100;
+  const place = (createHash("sha256").update(String(sessionId)).digest().readUInt32BE() % 10_000) / 100;
   return place < holdoutShare(env) ? "holdout" : "on";
 }
 

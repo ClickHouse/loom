@@ -17,8 +17,12 @@ its walk began in the training phase before they changed; a training on a sample
 too late, or that keeps centroids it named past the erasure's wait; a walk that does not
 copy by the generation it trained, or goes on by one an erasure deleted; a
 copy of another model left ready; a trained copy whose generation serves without passing
-its check, or stays after failing it, or serves after an erasure forgot it; a check that
-starts over each pass or runs with no slot free; a ready copy missing rows left ready; a
+its check, or stays after failing it, or serves after an erasure forgot it or deleted it;
+a generation checked or served before its centroids are the means of the rows each id
+holds, or moved to them outside the clusters lease, more than once for one generation,
+or not again for one trained since; a serve while
+another holder keeps the lease; a check that starts over each pass or runs with no slot
+free; a ready copy missing rows left ready; a
 repair check run more often than hourly, or a clean one that never moves on; an erasure
 that leaves a trained generation named; a delete of centroids outside the `ivf` build's
 journal path; and a gauge or doctor line that counts another state than the copy's row
@@ -33,6 +37,7 @@ import time
 import types
 from collections import Counter
 from collections.abc import Callable
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -46,7 +51,12 @@ from server.core.vectors.index import budget, build, ivf, methods
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.knowledge.app import vector_copy_backfill as backfill
-from server.knowledge.app import vector_copy_fill, vector_index_build, vector_ivf_build
+from server.knowledge.app import (
+    vector_copy_fill,
+    vector_index_build,
+    vector_ivf_build,
+    vector_ivf_maintenance,
+)
 from server.knowledge.domain import vector_copy
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_centroids
@@ -109,6 +119,11 @@ class _World:
         # The trainings under way now, and the most there were at once.
         self.training = 0
         self.most_training = 0
+        # The namespaces whose generation moved to the means of its members, whether
+        # another holder keeps the clusters lease, and the namespaces it was taken for.
+        self.members: list[tuple[str, str]] = []
+        self.lease_held = False
+        self.leased: list[tuple[str, str]] = []
 
     def slot(self, org: str, ns: str, slot: str = COPY) -> tuple[str, dict[str, Any]]:
         row = self.slots.get((org, ns, slot)) or {}
@@ -172,7 +187,25 @@ class _World:
 
     # training and the check
     async def next_generation(self, org, ns, above=0):
-        return 5
+        """Above every generation the namespace's rows name, from 5."""
+        named = [
+            int(r["detail"].get("generation") or 0)
+            for (o, n, _slot), r in self.slots.items()
+            if (o, n) == (org, ns)
+        ]
+        return max([4, above, *named]) + 1
+
+    async def of_members(self, org, ns, *, model, dim, ids, capped, seed):
+        self.members.append((org, ns))
+        return vector_ivf_build.Trained(ids, np.eye(4, dtype=np.float32), [1, 1, 1, 1], capped, 4)
+
+    @asynccontextmanager
+    async def clusters_lease(self, org: str, ns: str, *, wait_s: float = 0.0):
+        self.leased.append((org, ns))
+        yield not self.lease_held
+
+    async def has_generation(self, org, ns, cls, scope, generation):
+        return (org, ns) not in self.gone
 
     async def train_sample(
         self, org, ns, *, model, dim, total, generation, from_copy, deadline, read_by
@@ -286,6 +319,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         monkeypatch.setattr(vector_copy_fill, name, getattr(w, name))
     for name in (
         "next_generation",
+        "of_members",
         "train_sample",
         "write_trained",
         "band_of",
@@ -297,6 +331,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(vector_centroids, "read_generation", w.read_generation)
     monkeypatch.setattr(vector_centroids, "latest_generation", w.latest_generation)
     monkeypatch.setattr(vector_centroids, "delete_generations_below", w.delete_generations_below)
+    monkeypatch.setattr(vector_centroids, "has_generation", w.has_generation)
+    monkeypatch.setattr(vector_ivf_maintenance, "clusters_lease", w.clusters_lease)
     monkeypatch.setattr(methods, "method_for", w.method_for)
     for name in ("read_slots", "models_holding", "org_build_states", "write_slot"):
         monkeypatch.setattr(index_state, name, getattr(w, name))
@@ -567,7 +603,7 @@ async def test_ready_copies_are_checked_before_the_walks_spend_the_pass(
 
     assert await _pass() == {"copy.backfilling": 1, "copy.ready": 2}
     assert len(world.since) == 1 and len(world.checks) == 1
-    assert world.served == [("a", "large", 5)]
+    assert world.served == [("a", "large", 6)]
 
 
 async def test_one_namespace_trains_at_a_time(world: _World) -> None:
@@ -713,9 +749,11 @@ async def test_a_copy_of_another_model_begins_again(world: _World) -> None:
 
 
 async def test_a_trained_copy_serves_its_generation_after_its_check(world: _World) -> None:
-    """Once the walk is ready, the next pass checks the generation's recall: passed, the
-    `generation` row names it and older generations go; failed, it is deleted and the
-    copy stays one cluster."""
+    """Once the walk is ready, the next pass moves the trained generation to the means of
+    the rows each id holds, under the clusters lease, as generation 6 the copy's row
+    names, then checks its recall: passed, the `generation` row names it, under the
+    lease, and older generations go; failed, it is deleted and the copy stays one
+    cluster."""
     world.rows = {("a", "large"): THRESHOLD}
     world.configured[("a", "large")] = world.configured[("a", "other")] = vi.HNSW
     world.walk_leaves = vi.READY
@@ -724,11 +762,15 @@ async def test_a_trained_copy_serves_its_generation_after_its_check(world: _Worl
         vi.READY,
         {"model": MODEL, "copied": 0, "generation": 5, "band": 16},
     )
+    assert world.members == []
 
     await _pass()
+    assert world.members == [("a", "large")] and world.leased == [("a", "large")] * 2
+    assert world.slot("a", "large")[1]["generation"] == 6
+    assert world.slot("a", "large")[1][vector_ivf_maintenance.OF_MEMBERS] == 6
     assert world.checks == [(None, None)]
-    assert world.served == [("a", "large", 5)]
-    assert world.deleted_below == [("a", "large", 5)]
+    assert world.served == [("a", "large", 6)]
+    assert world.deleted_below == [("a", "large", 6)]
 
     world.rows = {("a", "other"): THRESHOLD}
     backfill.reset()  # the next day's order
@@ -738,9 +780,36 @@ async def test_a_trained_copy_serves_its_generation_after_its_check(world: _Worl
     await _pass()
     await _pass()
     assert world.served == []
-    assert world.deleted_below == [("a", "other", 6)]
+    assert world.deleted_below == [("a", "other", 7)]
     _value, detail = world.slot("a", "other")
     assert "generation" not in detail and detail["reason"] == vi.RECALL_CHECK_FAILED
+    assert vector_ivf_maintenance.OF_MEMBERS not in detail
+
+
+async def test_a_mark_of_another_generation_moves_the_one_named_to_its_members(
+    world: _World,
+) -> None:
+    """A copy's row whose `of_members` names a generation other than its own, as a writer
+    that does not know the key leaves it when it trains again, moves the generation it
+    names to the means of its members before the check; one that names its own does
+    not."""
+    world.configured[("a", "large")] = world.configured[("a", "other")] = vi.HNSW
+    ready = {"model": MODEL, "copied": 0, "band": 16}
+    for ns, generation, mark in (("large", 7, 6), ("other", 9, 9)):
+        detail = {**ready, "generation": generation, vector_ivf_maintenance.OF_MEMBERS: mark}
+        world.slots[("a", ns, COPY)] = {"value": vi.READY, "detail": detail}
+
+    world.rows = {("a", "large"): THRESHOLD}
+    await _pass()
+    assert world.members == [("a", "large")]
+    assert world.slot("a", "large")[1][vector_ivf_maintenance.OF_MEMBERS] == 8
+    assert world.served == [("a", "large", 8)]
+
+    world.rows = {("a", "other"): THRESHOLD}
+    backfill.reset()  # the next day's order
+    await _pass()
+    assert world.members == [("a", "large")]
+    assert world.served == [("a", "large", 8), ("a", "other", 9)]
 
 
 @pytest.mark.parametrize("case", ["passed", "failed", "late"])
@@ -772,7 +841,9 @@ async def test_the_centroid_deletes_run_inside_the_ivf_builds_journal_path(
     await _pass()
     await _pass()
 
-    assert world.deleted_below == [("a", "large", 5 if case == "passed" else 6)]
+    # A passed check keeps the means of the trained generation's rows (6) and deletes 5;
+    # a failed one deletes both; centroids written late go before any mean is taken.
+    assert world.deleted_below == [("a", "large", 7 if case == "failed" else 6)]
     assert governance_journal.bypasses() == []
     # Outside the back-fill the guard refuses the same statement.
     with pytest.raises(GovernanceBypass, match="loom.vector_centroids"):
@@ -793,11 +864,13 @@ async def test_a_check_the_budget_ends_keeps_what_it_reached_for_the_next(
     assert await _pass() == {"copy.ready": 1}
     assert world.served == [] and world.deleted_below == []
     value, detail = world.slot("a", "large")
-    assert value == vi.READY and detail["generation"] == 5
+    assert value == vi.READY and detail["generation"] == 6
     assert (detail["probes"], detail["codes_multiplier"]) == (128, 90)
 
     await _pass()
     assert world.checks == [(None, None), (128, 90)]
+    # its centroids moved to the means of their members once
+    assert world.members == [("a", "large")]
 
 
 async def test_a_generation_an_erasure_forgot_leaves_the_copy_one_cluster(
@@ -878,10 +951,67 @@ async def test_a_generation_forgotten_while_its_check_ran_is_not_named(
 
     await _pass()
 
-    assert world.served == [("a", "large", 5)]
+    assert world.served == [("a", "large", 6)]
     assert world.cleared == [("a", "large", filed)]
     assert world.slot("a", "large", GEN)[0] == ""
     assert world.deleted_below == []
+
+
+async def test_a_check_waits_while_another_holder_keeps_the_clusters_lease(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An erasure's re-centre or a split holds the lease: the generation moves to the
+    means of its members, and is named, only once the check holds it. A check whose
+    serve waited keeps what it reached."""
+    world.rows = {("a", "large"): THRESHOLD}
+    world.slots[("a", "large", COPY)] = {
+        "value": vi.READY,
+        "detail": {"model": MODEL, "generation": 5, "band": 16},
+    }
+    world.lease_held = True
+    assert await _pass() == {"copy.check_waiting": 1}
+    assert world.members == [] and world.checks == [] and world.served == []
+
+    world.lease_held = False
+    check = world.check_recall
+
+    async def then_held(*args: Any, **kw: Any) -> Any:
+        world.lease_held = True
+        return await check(*args, **kw)
+
+    monkeypatch.setattr(vector_ivf_build, "check_recall", then_held)
+    assert await _pass() == {"copy.check_waiting": 1}
+    assert world.members == [("a", "large")] and world.served == []
+    _value, detail = world.slot("a", "large")
+    assert (detail["generation"], detail["probes"]) == (6, 64)
+
+    world.lease_held = False
+    monkeypatch.setattr(vector_ivf_build, "check_recall", check)
+    assert await _pass() == {"copy.ready": 1}
+    assert world.served == [("a", "large", 6)] and world.members == [("a", "large")]
+
+
+async def test_a_generation_an_erasure_deleted_while_its_check_ran_is_not_named(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An erasure's re-centre deletes every generation no read serves: the serve, under
+    the lease, finds it gone, and the copy stays one cluster."""
+    world.rows = {("a", "large"): THRESHOLD}
+    world.slots[("a", "large", COPY)] = {
+        "value": vi.READY,
+        "detail": {"model": MODEL, "generation": 5, "band": 16},
+    }
+    check = world.check_recall
+
+    async def then_erased(org: str, ns: str, *args: Any, **kw: Any) -> Any:
+        world.gone.add((org, ns))
+        return await check(org, ns, *args, **kw)
+
+    monkeypatch.setattr(vector_ivf_build, "check_recall", then_erased)
+    assert await _pass() == {"copy.ready": 1}
+    assert world.served == [] and world.slot("a", "large", GEN) == ("", {})
+    _value, detail = world.slot("a", "large")
+    assert "generation" not in detail and vector_ivf_maintenance.OF_MEMBERS not in detail
 
 
 async def test_a_copy_and_an_hnsw_build_of_one_org_share_its_slot(
@@ -927,7 +1057,7 @@ async def test_a_check_waits_for_a_slot_of_its_org(
     assert world.checks == [] and world.since == []
 
     assert await _pass() == {"copy.ready": 2}
-    assert world.served == [("a", "large", 5)] and len(world.since) == 1
+    assert world.served == [("a", "large", 6)] and len(world.since) == 1
 
 
 async def test_only_a_walk_under_way_holds_a_slot_and_not_one_its_ivf_build_holds(
@@ -990,6 +1120,57 @@ async def test_an_erasure_forgets_the_generation_each_copys_row_names(world: _Wo
     assert world.slot("a", "trained", GEN)[0] == "5" and world.cleared == []
     assert world.slot("a", "other")[1]["generation"] == 7
     assert world.slot("b", "trained")[1]["generation"] == 2
+
+
+async def test_an_erasure_finds_the_clusters_the_backfill_trained_and_no_read_serves(
+    world: _World,
+) -> None:
+    """Of the namespaces it reaches and of every trained walk under way in the org, each
+    that is not `ivf`, whose copy's row names a generation and whose `generation` row
+    names none is found, and found again until its copy's row forgets the generation. A
+    generation that serves is the erasure's re-centre's, and the rest stay as they are."""
+
+    def copy(value: str, **detail: Any) -> dict[str, Any]:
+        return {"value": value, "detail": {"model": MODEL, **detail}}
+
+    world.configured[("a", "kb")] = vi.IVF
+    world.slots.update(
+        {
+            ("a", "trained", COPY): copy(vi.READY, generation=5, band=16, probes=80),
+            ("a", "trained", GEN): {"value": "5", "detail": {}},
+            ("a", "checking", COPY): copy(vi.READY, generation=8, band=24),
+            ("a", "walking", COPY): copy(vi.BACKFILLING, phase="walk", generation=6, band=8),
+            ("a", "plain", COPY): copy(vi.READY),
+            ("a", "kb", COPY): copy(vi.READY, generation=3),
+            ("a", "kb", GEN): {"value": "3", "detail": {}},
+            ("a", "named", COPY): copy(vi.READY),
+            ("a", "named", GEN): {"value": "4", "detail": {}},
+            ("a", "other", COPY): copy(vi.READY, generation=7),
+            ("b", "walking", COPY): copy(vi.BACKFILLING, phase="walk", generation=2),
+        }
+    )
+    reached = ["trained", "checking", "plain", "kb", "named"]
+
+    async def found() -> list[str]:
+        return backfill.trained_namespaces(await backfill.cluster_state("a"), reached)
+
+    trained = await found()
+    assert trained == ["checking", "walking"]
+    assert await found() == trained
+    assert world.rewritten == [] and world.cleared == []
+
+    await backfill.forget_clusters("a", trained, actor="erasure")
+
+    assert await found() == []
+    assert world.slot("a", "checking") == (vi.READY, {"model": MODEL})
+    assert world.slot("a", "walking") == (vi.BACKFILLING, {"model": MODEL, "phase": "walk"})
+    assert world.slot("a", "trained")[1]["generation"] == 5
+    assert world.slot("a", "trained", GEN)[0] == "5"
+    assert world.slot("a", "kb") == (vi.READY, {"model": MODEL, "generation": 3})
+    assert world.slot("a", "kb", GEN)[0] == "3"
+    assert world.slot("a", "named", GEN)[0] == "4"
+    assert world.slot("a", "other")[1]["generation"] == 7
+    assert world.slot("b", "walking")[1]["generation"] == 2
 
 
 async def test_a_ready_copy_missing_rows_backfills_again_and_a_clean_one_moves_on(

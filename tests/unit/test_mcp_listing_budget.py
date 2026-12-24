@@ -781,16 +781,17 @@ def test_roster_sizes_derive_from_the_registry():
 # `proposed` and `namespace` field descriptions of memory.set, the 25 of `loom_search`'s
 # sentences on what its coverage says of an empty answer, the 9 of the clause that ends
 # its `contains` description, the 28 of its sentence on reading a document hit without
-# `next` whole, the 6 of `knowledge.cut.next` in its paging rule, the 4 of
-# `vocabulary` among `loom_context_pack`'s `only_sections`, and the 101 of memory.set's
-# `stage` and `only_for` with the sentence that names them: how an agent saves an idea or a
-# one-off without making it a rule.
-CODING_CEILING_END = 10_605
+# `next` whole, the 6 of `knowledge.cut.next` in its paging rule, the 4 each
+# of `vocabulary` and `private_notes` among `loom_context_pack`'s `only_sections`, the
+# 99 of memory.set's `stage` and `only_for` with the sentence that names them: how an agent
+# saves an idea or a one-off without making it a rule, and the 77 of its `private`: how an
+# agent keeps a person's own note out of the team's memory, and what tells it that it did not.
+CODING_CEILING_END = 10_682
 COMPACT_CEILING_END = 4_052
-CODING_CEILING = 10_601
+CODING_CEILING = 10_680
 COMPACT_CEILING = 4_034
-CORE_CEILING = 5_479
-CORE_CODE_CEILING = 8_948
+CORE_CEILING = 5_700
+CORE_CODE_CEILING = 9_168
 
 # The `context` listing: `loom_search`, `loom_fetch` and `loom_query`, each with its fixed
 # set of options and its WHAT / WHEN / WHEN NOT / RETURNS / LIMITS / EXAMPLE text, and
@@ -799,11 +800,13 @@ CORE_CODE_CEILING = 8_948
 # joins it to another roster, `loom_search` carries the union of both schemas, at most
 # 1,800, and the listing may reach its parent's ceiling less the parent's own `loom_search`
 # and `loom_op` (1,242 and 223 tokens on core, 877 and 216 on coding), plus the whole
-# context listing and 200 for the union. The texts measure `loom_search` at 1,308 tokens on
-# `context` and 1,700 on `core+context` (76 of them its `linked_to` and `not_linked`
-# options, each listed as an object alone with a sentence that names its options),
-# `loom_fetch` at 672 (33 of them its `links` option, listed the same way, and 4 the items
-# its LIMITS line admits with `links`), `loom_query` at 887 and `loom_op` at 230 and 228.
+# context listing and 200 for the union. The texts measure `loom_search` at 1,401 tokens on
+# `context` and 1,792 on `core+context` (76 of them its `linked_to` and `not_linked`
+# options, each listed as an object alone with a sentence that names its options, and 93
+# its `facets`, listed the same way, and `facet_counts`),
+# `loom_fetch` at 680 (41 of them its `links` option, listed the same way, its sentence
+# naming `derived` too, and 4 the items its LIMITS line admits with `links`), `loom_query`
+# at 887 and `loom_op` at 232 and 230.
 CONTEXT_CEILING_END = 3_550
 CONTEXT_SEARCH_END = 1_600
 CONTEXT_FETCH_END = 700
@@ -813,17 +816,14 @@ UNION_SEARCH_END = 1_800
 CORE_CONTEXT_END = CORE_CEILING - 1_242 - 223 + CONTEXT_CEILING_END + 200
 CORE_CODE_CONTEXT_END = CORE_CODE_CEILING - 1_242 - 223 + CONTEXT_CEILING_END + 200
 CODING_CONTEXT_END = CODING_CEILING_END - 877 - 216 + CONTEXT_CEILING_END + 200
-# What `loom_fetch` on `context` keeps free under CONTEXT_FETCH_END: room for the clause
-# the `links` description gains when `links.derived` is served.
-CONTEXT_FETCH_HEADROOM = 20
-CONTEXT_CEILING = 3_112
-CORE_CONTEXT_CEILING = 7_396
-CORE_CODE_CONTEXT_CEILING = 10_866
-CODING_CONTEXT_CEILING = 12_808
+CONTEXT_CEILING = 3_204
+CORE_CONTEXT_CEILING = 7_617
+CORE_CODE_CONTEXT_CEILING = 11_087
+CODING_CONTEXT_CEILING = 12_978
 # The `coding+context` listing of a plugin that loads on demand, with no repository
 # header: the `coding` plugin listing, `loom_fetch`, `loom_query` and the `context` texts
-# in the compact shapes, measured at 9,054 tokens.
-CODING_CONTEXT_PLUGIN_CEILING = 9_072
+# in the compact shapes, measured at 9,176 tokens.
+CODING_CONTEXT_PLUGIN_CEILING = 9_186
 
 
 def test_the_working_ceilings_stay_within_the_end_state():
@@ -942,8 +942,21 @@ def test_listing_budget_chars_over_four():
     # search instead of one fetch per hit.
     # The coding and tasks listings, at their ceilings, leave it out.
     # memory.set's `stage` and `only_for`, with the sentence of its text that names them
-    # (101 tokens; 92 on the atomic listing, whose text does not), on every listing here:
+    # (99 tokens; 91 on the atomic listing, whose text does not), on every listing here:
     # an agent saves an idea or a one-off without making it a rule.
+    # memory.set's `private` (77 tokens), on every listing here, the coding and the atomic
+    # one: an agent keeps a person's own note out of the team's memory, and tells the
+    # person when the answer does not say it did.
+    # memory.set's `labels` field (51 tokens), on every listing here, the core listings with
+    # `context` and the atomic one: a bot whose run recorded no read names where its content
+    # came from, or `[]` for content from outside Loom. The coding listing, at its end-state
+    # ceiling, leaves it out.
+    # `loom_search`'s `facets`, with the sentence that the other sections are then
+    # skipped, and `facet_counts`, with the sentence that the counts cover every readable
+    # item that passes the filters (105 tokens), on every listing here and the atomic one:
+    # an agent asked how many items each value holds gets the counts in the search it
+    # already makes. The coding and tasks listings leave them out, and the sentence with
+    # them; the context listings list both with the same sentences (93 tokens).
     assert _tok({"tools": _listing("core", True)}) <= CORE_CODE_CEILING
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
@@ -978,7 +991,7 @@ def test_listing_budget_chars_over_four():
     # run.complete's `memories_misled`, and its text on the calls that only report (64
     # tokens): an agent says which memory sent it the wrong way, and one whose run its
     # plugin or application ends must know it reports rather than closes.
-    assert _tok({"tools": _listing("atomic", False)}) <= 5_925
+    assert _tok({"tools": _listing("atomic", False)}) <= 6_157
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.
     # The longest is the core write tool's, with the review rule's sentence.
@@ -1486,10 +1499,12 @@ def test_tracker_toolset_lists_the_tracker_record_bisect_pr_check_and_impact_wit
     # `loom_search`'s sentences on what its coverage says of an empty answer (25 tokens)
     # and on reading a document hit without `next` whole (28 tokens). The clause that
     # ends `loom_search`'s `contains` description (9 tokens).
-    # `loom_context_pack`'s `only_sections` value `vocabulary` (3 tokens).
+    # `loom_context_pack`'s `only_sections` values `vocabulary` (3 tokens) and
+    # `private_notes` (4 tokens).
     # `loom_search`'s paging rule names `knowledge.cut.next` (6 tokens).
-    # memory.set's `stage` and `only_for`, with the sentence that names them (101 tokens).
-    assert _tok({"tools": union}) <= 13_380
+    # memory.set's `stage` and `only_for`, with the sentence that names them (99 tokens),
+    # and its `private` (77 tokens).
+    assert _tok({"tools": union}) <= 13_459
     assert "tracker.answer" not in _MCP_CORE_OPS
     assert _tok({"tools": _listing("tracker", False)}) <= 9_000
 
@@ -1570,12 +1585,15 @@ def test_a_nested_models_marked_fields_are_unlisted_too():
     assert m.links is not None and m.links.authority == "all" and m.links.derived
 
 
-def test_loom_fetch_leaves_derived_headroom():
-    """`loom_fetch` on `context`, `links` listed, stays CONTEXT_FETCH_HEADROOM tokens
-    under its ceiling, so its `links` description can name `derived` without raising it."""
+def test_loom_fetch_on_context_names_the_derived_option_it_serves_unlisted():
+    """`links.derived` is served when sent though no schema lists it: the sentence of the
+    `links` object `context` lists names it, so an agent there learns it exists."""
     tool = {t["name"]: t for t in _listing("context", False)}["loom_fetch"]
-    assert "links" in tool["inputSchema"]["properties"]
-    assert _tok(tool) <= CONTEXT_FETCH_END - CONTEXT_FETCH_HEADROOM
+    links = tool["inputSchema"]["properties"]["links"]
+    assert (
+        "properties" not in links
+        and "derived: links the namespace's rules compute" in (links["description"])
+    )
 
 
 @pytest.mark.parametrize("toolset", ["core", "coding", "atomic"])

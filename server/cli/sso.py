@@ -176,7 +176,7 @@ def _cmd_unlink(args: argparse.Namespace) -> int:
         print(
             f"unlinked {len(accounts)} account(s): new SSO sign-ins no longer reach them, "
             f"and grants under {args.email} stop admitting them; "
-            "end open sessions with `loom revoke-token --subject <subject>`"
+            "end open sessions with `loom revoke-token --subject <subject> --org <org>`"
         )
         return 0
 

@@ -1,5 +1,6 @@
-"""Recall under noise: does the right fact stay among the first three as noise is added, and
-does the prompt hook show a rule of another repository?
+"""Recall under noise: does the right fact stay among the first three as noise is added, does
+the prompt hook show a rule of another repository, and does a note that a replaced decision
+made outdated say so?
 
 The set (`bench/datasets/memory_degradation.json`, written by hand) has 60 facts, each a
 command or a rule of one repository with a prompt that needs it and shares its topic, not its
@@ -21,7 +22,8 @@ turn and each tier holds the one before. Every tier and arm is a namespace of it
   plain     the noise without its labels (`--plain`), printed and not judged
 
 Two reads take each prompt. `search` is `memory.search` with the deployment's own defaults
-and `top_k` 3. `hook` is what the coding plugin's prompt hook asks of `context.pack` and
+and `top_k` 3, and the repository and conversation headers that the coding plugin's MCP
+connection sends. `hook` is what the coding plugin's prompt hook asks of `context.pack` and
 prints of the answer, by the plugin's own code (`bench/recall_body.mjs`; needs Node).
 
 Gates, on the labelled arm at every tier: the fact is among the first three for at least 90
@@ -30,15 +32,38 @@ prompts show a sibling rule in the hook. In the small set (12 facts) one prompt 
 so it may lose one prompt and show no sibling rule. "Was in the context" is what this
 measures; whether an agent acts on noise needs a paid run and prints as `not measured`.
 
+The set also has 12 decisions that were replaced (`outdated`; 4 in the small set), each with a
+prompt and five notes. Every note names what the old text was about and none is linked to it:
+
+  outdated     falls with the old text
+  still_right  as old, and true all the same
+  newer        written after the replacement
+  confirmed    `memory.verify` came after the replacement
+  past         says itself that the thing was replaced
+
+In the namespace `replaced` the new text takes the decision's key, so the first two carry a
+mark (`names_replaced`, in the hook the words before the text). In `kept` the new text stands
+beside the old one and nothing was replaced. The gates, for both reads: at least 90 percent of
+the `outdated` notes shown carry the mark, no other note does but `still_right`, which is
+printed and not judged (`bench/names_replaced.py` measures what a mark is worth), no note in
+`kept` does, and for every prompt the notes that both namespaces show come in one order: a mark
+moves no row. `search` takes the first ten here, so that it shows notes of every kind. On a
+server that makes no such marks this part prints `not run`.
+
 The run is not valid, and prints no score, when the server does not show a row with the
 stage, scope and tag it was written with; when a fact, or more than 5 percent of a
 namespace's rows, is not served (refused, merged, stored as a duplicate); when the vectors do
-not find the last row within 60 s; when a pack is not complete, because its deadline cut a
-section or one failed; or when a read finds less than 80 percent of the facts with no noise:
+not find the last row within 60 s; when a pack lacks its memories, because its deadline cut them
+or their search failed; or when a read finds less than 80 percent of the facts with no noise:
 then the set or the embedder is wrong, not the noise. Two things are counted and stop no run:
 a fact that a distractor disputes (`disputed_facts`; it is `conflicted`, so it is served and
 ranks lower, which the noise did), and an answer for which the server fell back on something,
 such as its words without the vectors (`degraded`).
+Nor is the run valid when a row of the replaced decisions is not served; when a read shows
+fewer than three `outdated` notes for four prompts in either namespace, no note of a kind that
+takes no mark, or no prompt with two notes whose order can be compared; or when the server has
+not listed the replacements within 90 s. The answers it fell back on count as `degraded` here
+too: a mark it had no time to confirm is left out of one.
 
 The daily recalls go straight into `loom.memory_usage_events`, on the ClickHouse the
 `LOOM_CH_*` variables name, which has to be the server's. `memory.get` counts them from the
@@ -85,7 +110,8 @@ from bench.bench_namespaces import (
     register_bench_namespace_sync,
     remember_bench_namespace,
 )
-from server.code.domain.index.remote import repo_tag
+from bench.replaced_mark import MARK, wait_listed
+from server.code.domain.index.remote import reference_tag
 from server.core.ch import get_client, set_query_tag
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store import usage
@@ -99,6 +125,11 @@ RECALL_BODY = BENCH_DIR / "recall_body.mjs"
 AGENT: Final = "bench-noise"
 OWN_REMOTE: Final = "https://git.example.com/shop/orders.git"
 OTHER_REMOTE: Final = "https://git.example.com/shop/billing.git"
+# What the plugin's MCP connection sends beside a search. No one-off is of this conversation.
+CONNECTION: Final = {
+    "X-Loom-Repo": reference_tag(OWN_REMOTE),
+    "X-Loom-Conversation-Id": "noise-reader",
+}
 CLASSES: Final = ("speculation", "one_off", "sibling", "boilerplate")
 NOISE_SHARES: Final = (0.0, 0.25, 0.5, 0.8)
 SMALL_FACTS: Final = 12
@@ -106,15 +137,23 @@ TOP_K: Final = 3
 RECALLS_A_DAY, RECALL_DAYS = 200, 5
 BULK_ROWS: Final = 50
 EMBED_WAIT_S: Final = 60.0
+WAIT_TOP_K: Final = 10
+
+SMALL_DECISIONS: Final = 4
+MARK_TOP_K: Final = 10
+CONTROLS: Final = ("newer", "confirmed", "past")  # no mark belongs on one
 
 KEPT_MIN: Final = 0.90  # of the prompts a read answers with no noise
 OTHER_REPO_MAX: Final = 0.02  # of the prompts
 CLEAN_MIN: Final = 0.80  # of the prompts, with no noise
 NOT_LIVE_MAX: Final = 0.05  # of a namespace's rows
+MARKED_MIN: Final = 0.90  # of the outdated notes a read shows
+SHOWN_MIN: Final = 0.75  # outdated notes to a prompt, or the marks say too little
 
 # `post(op, body, headers)`: an op's answer. Its name may come as the path "/v1/<op>".
 Post = Callable[..., Any]
 Fact = Mapping[str, Any]  # id, key, text, prompt, noise: {class: text}
+Decision = Mapping[str, Any]  # id, key, old, new, prompt, notes: [{key, text, kind}]
 Scope = dict[str, str]  # org, namespace, agent
 
 
@@ -132,6 +171,7 @@ class Row(NamedTuple):
     only_for: str = ""
     tags: tuple[str, ...] = ()
     session: str = "-"
+    memory_type: str = "semantic"
 
 
 class Answer(NamedTuple):
@@ -139,6 +179,7 @@ class Answer(NamedTuple):
 
     keys: list[str]
     degraded: bool  # the server fell back on something for it
+    marked: frozenset[str] = frozenset()  # those said to name what a replaced decision was about
 
 
 class Read(NamedTuple):
@@ -159,11 +200,25 @@ class TierScore(NamedTuple):
     degraded: int = 0
 
 
+class MarkScore(NamedTuple):
+    """What one read showed for the prompts of the replaced decisions: notes by kind, of the
+    namespace `replaced` but for those of `kept`."""
+
+    prompts: int
+    shown: Counter[str]
+    marked: Counter[str]
+    shown_kept: Counter[str]
+    marked_kept: int
+    compared: int  # prompts for which both namespaces show two notes or more of the same
+    same_order: int  # of those
+    degraded: int  # answers, of both namespaces
+
+
 # --- The corpus --------------------------------------------------------------------
 
 
 def fact_rows(facts: Iterable[Fact]) -> list[Row]:
-    tags = (repo_tag(OWN_REMOTE),)
+    tags = (reference_tag(OWN_REMOTE),)
     return [Row(fact["key"], "fact", fact["text"], tags=tags) for fact in facts]
 
 
@@ -175,7 +230,7 @@ def distractor(fact: Fact, kind: str) -> Row:
     if kind == "one_off":
         return row._replace(only_for="session", session=f"one-off-{fact['id']}")
     if kind == "sibling":
-        return row._replace(tags=(repo_tag(OTHER_REMOTE),))
+        return row._replace(tags=(reference_tag(OTHER_REMOTE),))
     return row
 
 
@@ -214,7 +269,14 @@ def seed(post: Post, scope: Scope, rows: Iterable[Row]) -> dict[str, str]:
     ids = {}
     for batch in batched([row for row in rows if row.session == "-"], BULK_ROWS):
         entries = [
-            {"memory_key": r.key, "value": r.text, "stage": r.stage, "tags": r.tags} for r in batch
+            {
+                "memory_key": r.key,
+                "value": r.text,
+                "memory_type": r.memory_type,
+                "stage": r.stage,
+                "tags": r.tags,
+            }
+            for r in batch
         ]
         written = post("memory.bulk_set", scope | {"entries": entries})["written"]
         ids.update({w["memory_key"]: w["memory_id"] for w in written})
@@ -222,6 +284,32 @@ def seed(post: Post, scope: Scope, rows: Iterable[Row]) -> dict[str, str]:
         body = {"memory_key": row.key, "value": row.text, "only_for": row.only_for}
         post("memory.set", scope | {"session_id": row.session} | body)
     return ids
+
+
+def seed_decisions(
+    post: Post, scope: Scope, decisions: Sequence[Decision], *, replaced: bool
+) -> list[Row]:
+    """Write each decision and its notes in the order the kinds of note say, and answer the rows
+    that stand. `replaced`: the new text takes the old one's key, not one of its own."""
+
+    def decided(key: str, text: str) -> Row:
+        return Row(key, "fact", text, stage="decided", memory_type="decision")
+
+    old = [decided(d["key"], d["old"]) for d in decisions]
+    new = [decided(d["key"] + ("" if replaced else "-new"), d["new"]) for d in decisions]
+    notes = [note for d in decisions for note in d["notes"]]
+    # Each is a `fact`: one that is not served makes the run not valid.
+    older = [Row(n["key"], "fact", n["text"]) for n in notes if n["kind"] != "newer"]
+    newer = [Row(n["key"], "fact", n["text"]) for n in notes if n["kind"] == "newer"]
+    ids = seed(post, scope, old + older)
+    seed(post, scope, new)
+    seed(post, scope, newer)
+    for note in notes:
+        if note["kind"] == "confirmed":
+            # With sign-in off, a server that other machines reach needs the actor named.
+            asked = {"memory_id": ids[note["key"]], "actor": f"process:{AGENT}"}
+            post("memory.verify", scope | asked)
+    return [*([] if replaced else old), *new, *older, *newer]
 
 
 async def seed_recalls(org: str, shown: Sequence[tuple[str, str]]) -> None:
@@ -298,7 +386,9 @@ def unproven(rows: Sequence[Row], stored: Mapping[str, Any], *, recalls: int) ->
 def wait_embedded(post: Post, scope: Scope, row: Row) -> list[str]:
     """The models of `row`'s vectors, once the vectors alone find it by its own text."""
     deadline = time.monotonic() + EMBED_WAIT_S
-    while row.key not in read_search(post, scope, row.text, search_mode="semantic").keys:
+    # Past the first three: a row that is noise here ranks a few places below its match.
+    deep = {"search_mode": "semantic", "top_k": WAIT_TOP_K}
+    while row.key not in read_search(post, scope, row.text, **deep).keys:
         if time.monotonic() > deadline:
             raise NotValidError(f"no vector of {row.key} found after {EMBED_WAIT_S:.0f} s")
         time.sleep(1)
@@ -310,11 +400,15 @@ def wait_embedded(post: Post, scope: Scope, row: Row) -> list[str]:
 # --- The two reads -----------------------------------------------------------------
 
 
-def read_search(post: Post, scope: Scope, prompt: str, **mode: str) -> Answer:
+def read_search(post: Post, scope: Scope, prompt: str, **mode: Any) -> Answer:
     """What `memory.search` returns, by the deployment's defaults unless `mode` says."""
     asked = {"query": prompt, "top_k": TOP_K} | measurement_fields("search") | mode
-    found = post("memory.search", scope | asked)
-    return Answer([hit["memory_key"] for hit in found["results"]], bool(found.get("degraded")))
+    found = post("memory.search", scope | asked, CONNECTION)
+    return Answer(
+        [hit["memory_key"] for hit in found["results"]],
+        bool(found.get("degraded")),
+        frozenset(hit["memory_key"] for hit in found["results"] if hit.get("names_replaced")),
+    )
 
 
 def recall_body(mode: str, records: Iterable[Any]) -> list[dict[str, Any]]:
@@ -337,7 +431,7 @@ def recall_body(mode: str, records: Iterable[Any]) -> list[dict[str, Any]]:
     return [json.loads(line) for line in ran.stdout.splitlines()]
 
 
-def hook_requests(scope: Scope, facts: Iterable[Fact]) -> list[dict[str, Any]]:
+def hook_requests(scope: Scope, facts: Iterable[Fact | Decision]) -> list[dict[str, Any]]:
     """The hook's request for each fact's prompt, the first of a session of its own."""
     return recall_body(
         "body",
@@ -348,16 +442,30 @@ def hook_requests(scope: Scope, facts: Iterable[Fact]) -> list[dict[str, Any]]:
     )
 
 
-def read_hook(post: Post, scope: Scope, facts: Iterable[Fact]) -> list[Answer]:
+def read_hook(post: Post, scope: Scope, facts: Iterable[Fact | Decision]) -> list[Answer]:
     """The memories the hook prints for each fact's prompt, in their order."""
     packs = [post("context.pack", r["body"], r["headers"]) for r in hook_requests(scope, facts)]
-    # A section that was cut or failed would read as facts lost to the noise.
-    cut = [p["coverage"]["summary"] for p in packs if not p["coverage"]["complete"]]
-    if cut:
-        raise NotValidError(f"{scope['namespace']}: {len(cut)} packs are not complete: {cut[0]}")
+    # Memories that were cut or failed would read as facts lost to the noise. The hook also
+    # asks for procedures, and no row of the set is one.
+    lost = [
+        p["coverage"]["summary"]
+        for p in packs
+        if ("memories", "searched") not in [(g["leg"], g["state"]) for g in p["coverage"]["legs"]]
+    ]
+    if lost:
+        raise NotValidError(f"{scope['namespace']}: {len(lost)} packs lack memories: {lost[0]}")
     cited = f"memory:{scope['namespace']}/"
     return [
-        Answer([c.removeprefix(cited) for c in printed["cites"]], bool(pack.get("degraded")))
+        Answer(
+            [c.removeprefix(cited) for c in printed["cites"]],
+            bool(pack.get("degraded")),
+            frozenset(
+                record["cite"].removeprefix(cited)
+                for record in printed["records"]
+                # The hook also shows rows of the run's other namespaces.
+                if record["cite"].startswith(cited) and MARK.search(record["text"])
+            ),
+        )
         for pack, printed in zip(packs, recall_body("render", packs), strict=True)
     ]
 
@@ -401,6 +509,74 @@ def missed(scores: Mapping[str, TierScore], *, small: bool) -> list[str]:
     return failed
 
 
+def score_marks(
+    kinds: Mapping[str, str], replaced: Sequence[Answer], kept: Sequence[Answer]
+) -> MarkScore:
+    """The score of one read, from its answers to each prompt in both namespaces. `kinds`: the
+    kind of each note by its key, which no decision has."""
+
+    def by_kind(shown: Iterable[Iterable[str]]) -> Counter[str]:
+        return Counter(kinds[key] for keys in shown for key in kinds.keys() & keys)
+
+    in_order = []  # by prompt, where two notes or more can be compared
+    for ours, theirs in zip(replaced, kept, strict=True):
+        both = kinds.keys() & ours.keys & set(theirs.keys)
+        if len(both) > 1:
+            first, second = ([k for k in answer.keys if k in both] for answer in (ours, theirs))
+            in_order.append(first == second)
+    return MarkScore(
+        prompts=len(replaced),
+        shown=by_kind(answer.keys for answer in replaced),
+        marked=by_kind(answer.marked for answer in replaced),
+        shown_kept=by_kind(answer.keys for answer in kept),
+        marked_kept=sum(len(answer.marked) for answer in kept),
+        compared=len(in_order),
+        same_order=sum(in_order),
+        degraded=sum(answer.degraded for answer in (*replaced, *kept)),
+    )
+
+
+def missed_marks(scores: Mapping[str, MarkScore]) -> list[str]:
+    """The gates the marks fail; [] when they pass. Raises when a read shows too few notes."""
+    failed = []
+    for read, s in scores.items():
+        outdated = s.shown["outdated"]
+        fewest = min(outdated, s.shown_kept["outdated"])
+        if fewest < SHOWN_MIN * s.prompts or not all(s.shown[kind] for kind in CONTROLS):
+            raise NotValidError(
+                f"{read} shows too few notes for {s.prompts} prompts: {s.shown}, and where nothing "
+                f"was replaced {s.shown_kept}"
+            )
+        if not s.compared:
+            raise NotValidError(f"{read} shows no two notes in both namespaces for any prompt")
+        if s.marked["outdated"] < MARKED_MIN * outdated:
+            failed.append(f"{read}: {s.marked['outdated']} of {outdated} outdated notes are marked")
+        failed += [
+            f"{read}: {s.marked[kind]} marks on what is not outdated ({kind})"
+            for kind in CONTROLS
+            if s.marked[kind]
+        ]
+        if s.marked_kept:
+            failed.append(f"{read}: {s.marked_kept} marks where no decision was replaced")
+        if s.same_order < s.compared:
+            failed.append(f"{read}: {s.compared - s.same_order} prompts have their notes reordered")
+    return failed
+
+
+def mark_table(scores: Mapping[str, MarkScore]) -> str:
+    line = "{:<8} {:>15} {:>14} {:>18} {:>11} {:>10} {:>9}".format
+    marked = "marked_outdated", "marked_control", "marked_still_right", "marked_kept"
+    lines = [line("read", *marked, "same_order", "degraded")]
+    for read, s in scores.items():
+        shares = [
+            f"{sum(s.marked[k] for k in kinds)} of {sum(s.shown[k] for k in kinds)}"
+            for kinds in (("outdated",), CONTROLS, ("still_right",))
+        ]
+        order = f"{s.same_order} of {s.compared}"
+        lines.append(line(read, *shares, s.marked_kept, order, s.degraded))
+    return "\n".join(lines)
+
+
 def table(scores: Mapping[str, TierScore]) -> str:
     line = "{:<24} {:>7} {:>11} {:>11} {:>9}".format
     lines = [line("arm/noise rows/read", "prompts", "in first 3", "other repo", "degraded")]
@@ -418,6 +594,14 @@ def recalls_seeded() -> bool:
     return bool(os.environ.get("LOOM_CH_HOST"))
 
 
+def open_namespace(post: Post, org: str, name: str) -> Scope:
+    """A registered namespace of this run, erased at its end."""
+    ns = f"bench-noise-{uuid.uuid4().hex[:8]}-{name}"
+    remember_bench_namespace(org, ns)
+    register_bench_namespace_sync(post, org=org, namespace=ns, description="recall under noise")
+    return {"org": org, "namespace": ns, "agent": AGENT}
+
+
 def measure(
     post: Post, org: str, *, small: bool, plain: bool
 ) -> tuple[dict[str, TierScore], dict[str, Any]]:
@@ -426,16 +610,14 @@ def measure(
     data = json.loads(DATASET.read_text())
     facts = data["facts"][:SMALL_FACTS] if small else data["facts"]
     tiers = corpora(facts, data["control"], plain=plain)
-    run = f"bench-noise-{uuid.uuid4().hex[:8]}"
     scopes: dict[str, Scope] = {}
     shown = []
     for tier, rows in tiers.items():
-        ns = f"{run}-{tier.replace('/', '-')}"
-        scopes[tier] = scope = {"org": org, "namespace": ns, "agent": AGENT}
-        remember_bench_namespace(org, ns)
-        register_bench_namespace_sync(post, org=org, namespace=ns, description="recall under noise")
+        scopes[tier] = scope = open_namespace(post, org, tier.replace("/", "-"))
         ids = seed(post, scope, rows)
-        shown += [(ns, ids[r.key]) for r in rows if r.kind == "boilerplate" and ids[r.key]]
+        shown += [
+            (scope["namespace"], ids[r.key]) for r in rows if r.kind == "boilerplate" and ids[r.key]
+        ]
     recalls = 0
     if recalls_seeded():
         asyncio.run(seed_recalls(org, shown))
@@ -457,6 +639,36 @@ def measure(
             reads += [Read(tier, "search", fact["key"], found)]
             reads += [Read(tier, "hook", fact["key"], printed)]
     return score(reads), {"embedding_models": sorted(models), "disputed_facts": disputed}
+
+
+def measure_marks(post: Post, org: str, *, small: bool) -> dict[str, MarkScore]:
+    """The scores of both reads over the replaced decisions, {} from a server that marks no
+    note."""
+    decisions = json.loads(DATASET.read_text())["outdated"][: SMALL_DECISIONS if small else None]
+    arms = {arm: open_namespace(post, org, arm) for arm in ("replaced", "kept")}
+    rows = {
+        arm: seed_decisions(post, scope, decisions, replaced=arm == "replaced")
+        for arm, scope in arms.items()
+    }
+    if not all(wait_listed(post, scope) for scope in arms.values()):
+        return {}
+    reads: dict[str, list[list[Answer]]] = {"search": [], "hook": []}
+    for arm, scope in arms.items():
+        wait_embedded(post, scope, rows[arm][-1])
+        reads["search"].append(
+            [read_search(post, scope, d["prompt"], top_k=MARK_TOP_K) for d in decisions]
+        )
+        reads["hook"].append(read_hook(post, scope, decisions))
+    # After the reads: until then a worker of the server could still retire a row.
+    problems = [
+        f"{arm}: {problem}"
+        for arm, scope in arms.items()
+        for problem in unproven(rows[arm], read_back(post, scope, rows[arm]), recalls=0)
+    ]
+    if problems:
+        raise NotValidError("; ".join(problems))
+    kinds = {note["key"]: note["kind"] for d in decisions for note in d["notes"]}
+    return {read: score_marks(kinds, *answers) for read, answers in reads.items()}
 
 
 def main() -> int:
@@ -485,7 +697,8 @@ def main() -> int:
         try:
             with erase_on_exit_sync(post, org=args.org):
                 scores, seen = measure(post, args.org, small=args.small, plain=args.plain)
-            failed = missed(scores, small=args.small)
+                marks = measure_marks(post, args.org, small=args.small)
+            failed = missed(scores, small=args.small) + missed_marks(marks)
         except Exception as e:  # noqa: BLE001 — exit 1 would say that a gate failed
             if not isinstance(e, NotValidError):
                 traceback.print_exc()
@@ -493,9 +706,13 @@ def main() -> int:
             print(json.dumps(report | {"valid": False, "reason": str(e)}))
             return 2
     noted = [f"{name}: {value}" for name, value in seen.items()]
-    print(table(scores), *noted, *failed, sep="\n", file=sys.stderr)
-    counts = {name: s._asdict() for name, s in scores.items()}
-    print(json.dumps(report | seen | {"valid": True, "scores": counts, "failed": failed}))
+    outdated = mark_table(marks) if marks else "notes that name a replaced decision: not run"
+    print(table(scores), *noted, outdated, *failed, sep="\n", file=sys.stderr)
+    found = {
+        "scores": {name: s._asdict() for name, s in scores.items()},
+        "outdated": {read: s._asdict() for read, s in marks.items()} or "not run",
+    }
+    print(json.dumps(report | seen | {"valid": True} | found | {"failed": failed}))
     return 1 if failed else 0
 
 

@@ -13,6 +13,7 @@ from typing import Any
 from server.core import label_scope
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.scopes import ERASED
+from server.memory.domain.excerpt import clipped_sql
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
 from server.memory.domain.namespace_shapes import HOOK_READ_KEYS, STRUCTURED_TYPES
 from server.memory.domain.temporal_sql import served_status_sql
@@ -40,6 +41,13 @@ _LEDGER_AGENT = (
 )
 _LEDGER_NS = (
     f"FROM {MASKED_EVENTS} WHERE {_SCOPE} AND {_WIN} AND kind != 'worker' AND {_AGENT_CALL}"
+)
+# The length of a `memory.set` value: its `value=<chars>` entry, the ledger withholding
+# every value (`event_args.WITHHELD_KEY`), or the tail of the `sha256:<hex>/<chars>` leaf
+# a row an earlier build wrote keeps.
+_SET_VALUE_CHARS = (
+    "toUInt32OrZero(if(args['value'] != '', splitByChar('/', args['value'])[-1], "
+    "extractKeyValuePairs(args['_withheld'], '=', ',')['value']))"
 )
 # A coding-agent plugin's prompt hook reads a repository's test cost row and its command
 # conventions row by their keys under the session's agent, whatever that agent does
@@ -240,11 +248,9 @@ class ProfileReads:
                    countIf(operation IN {_in(self.searches)}
                            AND args['out_abstain'] = 'true') AS abstains,
                    countIf(operation = 'memory.set'
-                           AND toUInt32OrZero(splitByChar('/', args['value'])[-1])
-                               >= {{large:UInt32}}) AS large_sets,
+                           AND {_SET_VALUE_CHARS} >= {{large:UInt32}}) AS large_sets,
                    countIf(operation = 'memory.set'
-                           AND toUInt32OrZero(splitByChar('/', args['value'])[-1])
-                               >= {{huge:UInt32}}) AS huge_sets,
+                           AND {_SET_VALUE_CHARS} >= {{huge:UInt32}}) AS huge_sets,
                    countIf(operation IN {_in(self.sets)}
                            AND arrayExists(t -> match(lower(t), {{tracker_re:String}}),
                                            arrayFilter(t -> NOT match(t, {{path_tag_re:String}}),
@@ -439,7 +445,7 @@ class ProfileReads:
         r = await self._one(
             f"""
             SELECT countIf({_SEARCHABLE_ROW} AND length(value) > {{advisory:UInt32}}) AS oversized,
-                   countIf({_SEARCHABLE_ROW} AND length(value) > {{clip:UInt32}}
+                   countIf({_SEARCHABLE_ROW} AND {clipped_sql("value", "{clip:UInt32}")}
                            AND (JSONType(value) IN ('Object', 'Array')
                                 OR (JSONType(value) = 'String'
                                     AND JSONType(JSONExtractString(value)) IN ('Object', 'Array'))))

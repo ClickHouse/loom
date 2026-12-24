@@ -645,6 +645,19 @@ _WORKERS: tuple[_Worker, ...] = (
         60,
         max_pass_attr="MAX_PASS_SECONDS",
     ),
+    # Always on: pairs name-only entity mentions and records that share a name or a reused
+    # key with candidate records, as suggestions for a namespace admin; it writes once
+    # every live replica holds the suggestion table. A pass that left a namespace a full
+    # window, or stopped at its deadline, is followed by the next one after the behind
+    # interval.
+    _Worker(
+        "entity_resolution",
+        "server.memory.workers.entity_resolution",
+        None,
+        "knowledge_entity_resolution_interval_seconds",
+        behind_interval="knowledge_entity_resolution_behind_interval_seconds",
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
     _Worker(
         "orphan_vector_reconcile",
         "server.memory.workers.orphan_vector_reconcile",
@@ -774,6 +787,15 @@ _WORKERS: tuple[_Worker, ...] = (
         "server.memory.workers.expiry_sweep",
         "memory_expiry_sweep_enabled",
         "memory_expiry_sweep_interval_seconds",
+    ),
+    # Always on: a namespace's `clean_up_auto` is the opt-in, and a pass with none turned on
+    # is two statements: the fleet read and the namespaces.
+    _Worker(
+        "memory_clean_up",
+        "server.memory.workers.clean_up",
+        None,
+        "memory_clean_up_interval_s",
+        behind_interval="memory_clean_up_behind_interval_s",
     ),
     _Worker(
         "delete_version_check",
@@ -957,6 +979,23 @@ _WORKERS: tuple[_Worker, ...] = (
         "knowledge_source_sync_enabled",
         600,
     ),
+    # Derives a source's stored items again from their stored rows after a profile apply,
+    # a build that applies a new rule class, or a derive a failed wave left pending: a
+    # page a source a round, under the source's turn lease; a settled source reads no
+    # item text. Then gives the items stored before the link writers ran their alias.
+    _Worker(
+        "knowledge_item_derive",
+        "server.knowledge.workers.item_derive",
+        "knowledge_source_sync_enabled",
+        60,
+        # the pass stops starting pages at four fifths of it
+        max_pass_setting="knowledge_source_sync_max_pass_seconds",
+    ),
+    # Records whether each source-asserted link's target resolves: the links written since
+    # its last visit of a namespace, a backfill on the first, and the unresolved rows again
+    # once they age; a link to a scheme its source declares unresolvable is never looked up.
+    # Idle until every replica runs the check table's migration.
+    _Worker("link_target_check", "server.knowledge.workers.link_target_check", None, 300),
     # Asks Zoom about the stored transcripts of a recording source whose store check runs
     # or which follows the store; spends the store's quota for an org. A pass that left
     # checking to do is followed by the next one after the behind interval.
@@ -1058,9 +1097,11 @@ _WORKERS: tuple[_Worker, ...] = (
     # Builds, verifies and drops the document vector index of each namespace whose
     # method is `hnsw`, then completes, clusters and checks the coded copy of each whose
     # method is `ivf`, then back-fills every other namespace's copy, most searched
-    # first, in the same build slots. Once every copy is ready a pass reads the state
-    # table and the copy rows, the back-fill's order once a day, and each ready copy's
-    # rows written since its last check hourly.
+    # first, in the same build slots, then splits the oversized clusters of each
+    # clustered copy and assigns its rows of no cluster, counting each hourly. Once
+    # every copy is ready a pass reads the state table and the copy rows, the
+    # back-fill's order once a day, and each ready copy's rows written since its last
+    # check hourly.
     _Worker(
         "knowledge_vector_index",
         "server.knowledge.workers.vector_index",
@@ -1592,6 +1633,10 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.memory.store.entity_identity.next_namespace",
         "server.memory.app.entity_redecide._Pass",
     ),
+    "entity_resolution": _picks(
+        "server.identity.store.ontology.next_entity_namespace",
+        "server.memory.app.entity_suggest_pass.run",
+    ),
     "sensitivity_sweep": _picks("server.memory.workers.sensitivity_sweep.run_pass"),
     "conversation_titler": _picks(
         "server.knowledge.store.conversations.titler_candidates",
@@ -1652,6 +1697,9 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "memory_expiry_sweep": _picks(
         "server.memory.store.sweeps.find_expired_candidates", "server.memory.app.expiry.run_pass"
     ),
+    "memory_clean_up": _picks(
+        "server.memory.store.clean_up.clean_up_namespaces", "server.memory.app.clean_up_pass.run"
+    ),
     "observe_extract": _picks(
         "server.memory.workers.observe_extract.find_ready_sessions",
         "server.memory.workers.observe_extract.run_pass",
@@ -1695,6 +1743,9 @@ ORG_PICKS: dict[str, OrgPicks] = {
         )
     ),
     "discussion_turn_backfill": _picks("server.knowledge.app.turn_backfill.run_backfill"),
+    "knowledge_item_derive": _picks("server.knowledge.app.item_derive.run_pass"),
+    # the pick read takes `refused`; each namespace is checked with org_registry.takes_work
+    "link_target_check": _picks("server.knowledge.app.link_checks.run_pass"),
     # spends an org's store quota: the pick read takes `refused`, each source's slice is
     # checked with org_registry.takes_work
     "knowledge_store_check": _picks(
@@ -1716,6 +1767,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
             "server.core.vectors.index.build.run_once",
             "server.knowledge.app.vector_ivf_build.run_once",
             "server.knowledge.app.vector_copy_backfill.run_once",
+            "server.knowledge.app.vector_ivf_maintenance.run_once",
         ),
     ),
     "knowledge_chunk_terms": _picks("server.knowledge.workers.chunk_terms.run_once"),

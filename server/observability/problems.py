@@ -19,7 +19,7 @@ import sys
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from server.core import pg, secrets_at_rest
 from server.core.ch_errors import error_code
@@ -105,12 +105,16 @@ class HealthState:
     # booted without a label.
     instance_label: str | None = None
     # How this process differs from the deployment's published configuration
-    # (`deployment_config.drift()`); None = not a server process.
+    # (`deployment_config.drift()`): the embedding endpoint's values only in a platform
+    # admin's `/v1/health`; None = not a server process.
     config_drift: tuple[str, ...] | None = None
     # OTel metrics tables without the `mapValues(Attributes)`
     # skip index the erasure leg needs; `None` = not probed (doctor shell,
     # ClickHouse down, leg off).
     otel_metrics_unindexed: tuple[str, ...] | None = None
+    # How loom.run_reads is stored (`run_reads.Shape`: postgres, shared, single, quorum,
+    # two_replicas); None = not probed (doctor shell, ClickHouse down).
+    run_reads_shape: str | None = None
     # Seconds since this process read loom.revoked_tokens (inf = never);
     # None = not a server process.
     revocation_age_s: float | None = None
@@ -151,6 +155,11 @@ class HealthState:
     # Why this process found the SQL surface admitting no row under the Postgres authority
     # (`sql_surface_pg.closed()`): '' when it reads Postgres, None when not looked at.
     sql_surface_closed: str | None = None
+    # Whether the `sql_surface_unprovisioned` message carries that reason, which can name
+    # the Postgres host, database and role, a ClickHouse replica's host and the host
+    # LOOM_CH_ANALYST_HOST names: a platform admin's `/v1/health` alone. Anyone else reads
+    # that the views admit no row.
+    sql_surface_cause_shown: bool = False
     # Whether a sign-in lately found loom.oauth_signin_state at its key limit; under the
     # Postgres authority, whether a device start was refused at its bound.
     oauth_signin_state_full: bool = False
@@ -164,8 +173,9 @@ class HealthState:
     # (`rmt_carry.pinned_overdue()`): None = not a server process.
     carry_pinned: tuple[Mapping[str, Any], ...] | None = None
     # Why the dashboard's stored model configuration is not applied: a server's
-    # (`provider_runtime.refused_configuration()`), or `loom doctor`'s own gateway check
-    # of the saved configuration (`provider_runtime.gateway_refusal`); '' otherwise.
+    # (`provider_runtime.refused_configuration()`, naming the host it found off the gateway
+    # only in a platform admin's `/v1/health`), or `loom doctor`'s own gateway check of the
+    # saved configuration (`provider_runtime.gateway_refusal`); '' otherwise.
     refused_configuration: str = ""
     # The code-index tiers failing past the warn threshold, one row per entry and
     # tier (`server.code.app.index.tier_health.problem_rows`): org, namespace, tier,
@@ -1107,6 +1117,31 @@ def _otel_problems(settings: Any, state: HealthState) -> list[Problem]:
     ]
 
 
+# A run's record of the namespaces it read, on two ClickHouse replicas: its waited insert
+# needs both, so one replica down refuses the reads of every bot that can write, and every
+# run.begin whose run is recorded, a person's too, since its begin row is that insert.
+RUN_READS_TWO_REPLICAS: Final = (
+    "two ClickHouse replicas: while one is down, reads of bots that can write are refused, "
+    "and so is run.begin for persons and those bots (run_label_unavailable). Configure the "
+    "Postgres authority, or add a third replica in a third zone."
+)
+
+
+def _run_reads_problems(state: HealthState) -> list[Problem]:
+    """loom.run_reads on two replicas, where a majority quorum is both."""
+    if state.run_reads_shape != "two_replicas":
+        return []
+    return [
+        Problem(
+            "run_reads_durability",
+            "warn",
+            RUN_READS_TWO_REPLICAS,
+            "LOOM_PG_DSN (the Postgres authority) or a third ClickHouse replica",
+            source="runtime",
+        )
+    ]
+
+
 def _drift_problems(settings: Any, state: HealthState) -> list[Problem]:
     """A process whose token keys or MUST_MATCH settings differ from the
     deployment's: it is not ready, so the load balancer sends it nothing."""
@@ -2041,19 +2076,24 @@ NOT_DEPLOYMENT_FAULTS = frozenset({"code_tier_failing"})
 
 def _sql_surface_problems(state: HealthState) -> list[Problem]:
     """Under the Postgres authority the SQL surface reads its grants from Postgres; when it
-    cannot, its views admit no row (docs/reference/sql-surface.md)."""
+    cannot, its views admit no row (docs/reference/sql-surface.md). The reason can name the
+    Postgres host, database and role, a ClickHouse replica's host and the host
+    LOOM_CH_ANALYST_HOST names, so only the answers `sql_surface_cause_shown` allows carry
+    it; `loom migrate` names it to the operator."""
     if not state.sql_surface_closed:
         return []
-    return [
-        Problem(
-            "sql_surface_unprovisioned",
-            "warn",
-            f"The SQL surface's views admit no row: {state.sql_surface_closed}",
+    message = "The SQL surface's views admit no row."
+    fix = (
+        "Run `loom migrate`, which opens the views or names why it cannot; `loom doctor` "
+        "checks each replica."
+    )
+    if state.sql_surface_cause_shown:
+        message = f"The SQL surface's views admit no row: {state.sql_surface_closed}"
+        fix = (
             "Act on the cause above, then run `loom migrate`, which opens the views or names "
-            "why it cannot; `loom doctor` checks each replica.",
-            source="runtime",
+            "why it cannot; `loom doctor` checks each replica."
         )
-    ]
+    return [Problem("sql_surface_unprovisioned", "warn", message, fix, source="runtime")]
 
 
 def collect_problems(settings: Any, state: HealthState | None = None) -> list[Problem]:
@@ -2071,6 +2111,7 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _keyring_problems(st)
         + _deployment_problems(settings, st)
         + _otel_problems(settings, st)
+        + _run_reads_problems(st)
         + _drift_problems(settings, st)
         + _sandbox_problems(settings, st)
         + _ingest_trigger_problems(settings, st)

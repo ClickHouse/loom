@@ -24,7 +24,12 @@ from server.identity.domain.read_scope import (
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.app import blacklist_guard, bulk_set, pin_guard, write
-from server.memory.app.bulk_rows import _bulk_build_rows, _bulk_skip_gate, _BulkWriteState
+from server.memory.app.bulk_rows import (
+    _bulk_build_rows,
+    _bulk_skip_gate,
+    _BulkWriteState,
+    _pinned_holder,
+)
 from server.memory.app.bulk_set import _apply_verdicts
 from server.memory.app.write import _guard_existing_row
 from server.memory.domain import fact_scope, review_policy
@@ -37,6 +42,7 @@ from server.memory.store.rows import (
     Identity,
     build_first_version_row,
     build_memory_version_row,
+    identity_key,
 )
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
@@ -246,7 +252,7 @@ async def test_an_agents_new_pin_stands_beside_no_row_a_person_stands_behind() -
         state = _BulkWriteState(people_only=people_only)
         item = SimpleNamespace(memory_key=_KEY, pinned=True)
         assert _bulk_skip_gate(item, sha256_value(_OTHER), state, None, persons) == people_only
-        assert state.skipped_pinned == blocked
+        assert (state.skipped_protected, state.skipped_pinned) == (blocked, [])
 
 
 @pytest.mark.parametrize(
@@ -260,7 +266,7 @@ async def test_an_agents_new_pin_stands_beside_no_row_a_person_stands_behind() -
         # Neither sends the pin it keeps, nor the second the scope.
         (_THIRD, {"ttl_seconds": 60}, {"valid_to": _PAST}, True),
         (_THIRD, {"ttl_seconds": 60}, {"tags": ["scope:session"], "expires_at": _PAST}, True),
-        # The commit judges a head a person stands behind.
+        # A set leaves a head a person stands behind to its commit; a batch skips it.
         (_OTHER, {"pinned": True}, {"pinned_by": ""}, False),
     ],
     ids=[
@@ -282,7 +288,7 @@ async def test_an_agents_own_pin_takes_no_new_text_or_scope_beside_a_persons_row
     own: dict[str, Any],
     refused: bool,
 ) -> None:
-    """A set and a batch entry over the agent's own pinned row answer alike."""
+    """A set and a batch entry over the agent's own pinned row are refused alike."""
     head = _head(_THIRD, **({"pinned": True, "pinned_by": "agent"} | own))
     held_scope = fact_scope.scope_id(head.tags, head.session_id)
     scope_id = "session|l1" if fields.get("tags") else held_scope
@@ -311,8 +317,9 @@ async def test_an_agents_own_pin_takes_no_new_text_or_scope_beside_a_persons_row
     state = await _batch(
         monkeypatch, {"value": sent, **fields}, stored=head, holder=persons, people_only=True
     )
-    assert state.skipped_pinned == [_KEY] * refused
-    assert {r.pinned_blocker_id for r in state.results} == {"pin-1" if refused else ""}
+    blocker = "pin-1" if refused else str(head.memory_id) if not head.pinned_by else ""
+    assert (state.skipped_protected, state.skipped_pinned) == ([_KEY] * bool(blocker), [])
+    assert {r.pinned_blocker_id for r in state.results} == {blocker}
 
 
 @pytest.mark.pinned_holders
@@ -339,6 +346,36 @@ async def test_a_pinning_write_asks_for_another_identitys_row(
     )
     await bulk_set._bulk_existing_lookup(None, batch, _BulkWriteState())
     assert asked[2:] == [True, True]
+
+
+@pytest.mark.pinned_holders
+async def test_a_batch_over_a_private_note_asks_for_the_pins_of_its_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The key's row keeps its team, so a pinned memory of no team is no pin of it."""
+    note = _head(_THIRD, tags=["private-to:payments"])
+    scope_id = fact_scope.scope_id(note.tags, note.session_id)
+    pins = [_holder(), _holder(scope_id=scope_id)]
+
+    async def holders(
+        _ch: Any, _writer: Any, keys: Any, scope_ids: Any, **_: Any
+    ) -> dict[tuple[str, str], PinnedHolder]:
+        return {(k, h.scope_id): h for k in keys for h in pins if h.scope_id in scope_ids}
+
+    async def stored(*_: Any, **__: Any) -> dict[Any, MemoryRow]:
+        return {identity_key(note): note}
+
+    monkeypatch.setattr(conflict_candidates, "pinned_key_holders", holders)
+    monkeypatch.setattr("server.memory.store.memory_rows_by_identity_keys", stored)
+    batch = MemoryBulkSetInput(
+        **_WRITER.model_dump(), entries=[{"memory_key": _KEY, "value": _OTHER}]
+    )
+    for held in (pins[1], None):
+        state = _BulkWriteState()
+        await bulk_set._bulk_existing_lookup(None, batch, state)
+        (entry,) = batch.entries
+        assert _pinned_holder(state, entry, sha256_value(_OTHER), batch.session_id) == held
+        pins = pins[:1]
 
 
 async def test_under_postgres_the_policy_is_captured_before_the_guard_asks_for_the_rule(

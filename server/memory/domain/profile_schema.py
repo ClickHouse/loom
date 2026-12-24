@@ -132,7 +132,7 @@ def _bad(message: str) -> ValidationError:
 
 
 def _scalar_spec(
-    where: str, spec: dict[str, Any], allowed: set[str]
+    where: str, spec: dict[str, Any], allowed: set[str], *, stored: bool
 ) -> tuple[str, tuple[str, ...], tuple[tuple[str, Any], ...]]:
     """(type, enum, constraints) of a scalar property or an array's items."""
     unknown = sorted(set(spec) - allowed)
@@ -155,15 +155,16 @@ def _scalar_spec(
             raise _bad(f"{where}: enum is 1-{MAX_ENUM_VALUES} non-empty strings")
         enum = tuple(values)
     constraints = {_CONSTRAINT_KEYS[k]: spec[k] for k in _CONSTRAINT_KEYS if k in spec}
-    reason = record_constraints.validate_shape(where, kind, constraints)
+    reason = record_constraints.validate_shape(where, kind, constraints, stored=stored)
     if reason:
         raise _bad(reason)
     return kind, enum, tuple(sorted(constraints.items()))
 
 
-def parse(schema: Any) -> list[ProfileProperty]:
+def parse(schema: Any, *, stored: bool = False) -> list[ProfileProperty]:
     """The schema's properties in declaration order; ValidationError naming
-    the first thing wrong with it."""
+    the first thing wrong with it. `stored` is a schema read back from the store, as
+    `record_constraints.validate_shape` takes it."""
     if not isinstance(schema, dict):
         raise _bad("must be a JSON object")
     if len(stored_form(schema).encode()) > MAX_SCHEMA_BYTES:
@@ -182,7 +183,7 @@ def parse(schema: Any) -> list[ProfileProperty]:
         raise _bad(f"at most {MAX_PROPERTIES} properties, got {len(props)}")
     out: list[ProfileProperty] = []
     for name, spec in props.items():
-        if not FIELD_RE.match(name):
+        if not FIELD_RE.fullmatch(name):
             raise _bad(f"property name {name!r} must match {FIELD_RE.pattern}")
         if not isinstance(spec, dict):
             raise _bad(f"property {name!r} must be an object")
@@ -203,7 +204,9 @@ def parse(schema: Any) -> list[ProfileProperty]:
                 raise _bad(f"property {name!r}: maxItems must be an integer")
             if not 1 <= max_items <= MAX_ITEMS:
                 raise _bad(f"property {name!r}: maxItems is 1-{MAX_ITEMS}")
-            kind, enum, constraints = _scalar_spec(f"{name}.items", items, _ITEM_KEYS)
+            kind, enum, constraints = _scalar_spec(
+                f"{name}.items", items, _ITEM_KEYS, stored=stored
+            )
             out.append(
                 ProfileProperty(
                     name=name,
@@ -216,7 +219,7 @@ def parse(schema: Any) -> list[ProfileProperty]:
                 )
             )
         else:
-            kind, enum, constraints = _scalar_spec(name, spec, _SCALAR_KEYS)
+            kind, enum, constraints = _scalar_spec(name, spec, _SCALAR_KEYS, stored=stored)
             out.append(
                 ProfileProperty(
                     name=name,
@@ -241,7 +244,7 @@ def parse(schema: Any) -> list[ProfileProperty]:
 
 @memo(maxsize=256)
 def _parsed(schema_json: str) -> tuple[ProfileProperty, ...]:
-    return tuple(parse(json.loads(schema_json)))
+    return tuple(parse(json.loads(schema_json), stored=True))
 
 
 def parse_stored(schema_json: str) -> list[ProfileProperty]:

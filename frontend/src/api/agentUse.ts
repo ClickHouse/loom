@@ -110,10 +110,11 @@ export async function codeAgentUse(
 }
 
 /** One coding-agent session the caller may see: everyone's on a repository it maintains,
- *  its own elsewhere. */
+ *  its own elsewhere; one that used only memory, by the memory namespace it ran in. */
 export interface AgentSessionRow {
   session_id: string;
-  /** The client of the session's latest event or call. */
+  /** The client of the session's latest event or call; when it used only memory, the one its
+   *  run named, in any words or "". */
   client: string;
   /** Who ran the session: the principal of its latest row. */
   actor: string;
@@ -121,7 +122,7 @@ export interface AgentSessionRow {
   own: boolean;
   first_ts: string;
   last_ts: string;
-  /** The session's namespaces, the first 16 by name. */
+  /** The session's code namespaces, the first 16 by name; none when it used only memory. */
   namespaces: string[];
   checked: number;
   answered: number;
@@ -129,6 +130,9 @@ export interface AgentSessionRow {
   worked_around: number;
   /** Code ops the agent called itself. */
   mcp_calls: number;
+  /** Memories Loom served in the session, as far as the reader may see them; absent from a
+   *  server a release behind. A session that used only memory has 0 in every other count. */
+  memories_served?: number;
 }
 export interface CodeAgentSessions {
   sessions: AgentSessionRow[];

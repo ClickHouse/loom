@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import uuid
 from typing import Any
 
 import pytest
@@ -14,7 +15,7 @@ import pytest
 from server.core import ch_params
 from server.core.errors import ValidationError
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
-from server.knowledge.app import knowledge_search, search
+from server.knowledge.app import knowledge_search
 from server.knowledge.app.knowledge_search import SearchScope
 from server.knowledge.app.link_filters import LinkFilterTerms
 from server.knowledge.app.search import HybridSearchQuery, _common_where, filtered, hybrid_search
@@ -98,8 +99,10 @@ async def test_a_requests_lists_are_rendered_once(monkeypatch: pytest.MonkeyPatc
 
     for name in ("one_of", "none_of"):
         monkeypatch.setattr(ch_params, name, counting(getattr(ch_params, name)))
-    search._document_terms.cache_clear()
-    q = _q(linked_docs=(("ns", "issues/1.md"),), unlinked_docs=(("ns", "issues/2.md"),))
+    # Addresses no earlier call has bound: the first statement renders the lists and
+    # `_document_terms`'s memo answers the next two.
+    uri = f"issues/{uuid.uuid4().hex}.md"
+    q = _q(linked_docs=(("ns", uri),), unlinked_docs=(("team", uri),))
     for each in (q, dataclasses.replace(q, top_k=40), q):
         where, params = await _common_where(each)
         assert IN in where and NOT_IN in where and "lt_docs" in params

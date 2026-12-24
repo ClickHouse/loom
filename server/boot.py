@@ -1088,12 +1088,12 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     "heads_copied:knowledge_source_exclusions": _knowledge_source_exclusions,
     # Each record schema name's newest row with its fields; the ClickHouse rows stay.
     "heads_copied:record_schemas": _record_schemas,
-    # Each legal hold's newest row, recorded; the ClickHouse rows stay and serve every read.
-    "heads_copied:legal_holds": _legal_holds,
     # The active keyed records, then their field rows: the field rows' copy keeps those of
     # a record a head holds. The ClickHouse rows stay, the projection the heads publish to.
     "heads_copied:records": _records,
     "heads_copied:record_fields": _record_fields,
+    # Each legal hold's newest row, recorded; the ClickHouse rows stay and serve every read.
+    "heads_copied:legal_holds": _legal_holds,
     COPY_INSTANCES: _copy_instances,
     # Last: the shared copies' heads from loom.shared, then loom.shared rebuilt
     # unpartitioned.
@@ -1626,6 +1626,28 @@ async def ensure_default_namespace() -> None:
     from server.auth.default_namespace import ensure_default_namespace_cached
 
     await ensure_default_namespace_cached()
+    await _warn_of_resting_protection()
+
+
+async def _warn_of_resting_protection() -> None:
+    """Say that the memory protection stored for these namespaces keeps nothing while the
+    server requires no sign-in: no call can be told from a person's."""
+    from server.memory.store import protected_reads
+
+    log = logging.getLogger(__name__)
+    named = 10  # not a setting: the namespaces the line names
+    try:
+        found = await protected_reads.namespaces_with_rule(named + 1)
+    except Exception as e:  # noqa: BLE001 — a log line never fails the start
+        log.warning("memory protection not read at start: %s", type(e).__name__)
+        return
+    if found:
+        log.warning(
+            "sign-in is off, so memory_protection keeps nothing in %s%s: any caller changes "
+            "a pinned or verified memory there. It holds again once sign-in is required.",
+            ", ".join(found[:named]),
+            " and more" if len(found) > named else "",
+        )
 
 
 def start_probe_listener() -> Listener | None:
@@ -2060,6 +2082,11 @@ def register_readiness_checks(ch: Any) -> None:
         required=False,
         ttl_s=15.0,
     )
+    # Reported, not required: a restore that missed its recovery target leaves the
+    # operator a checklist, and every replica serves meanwhile.
+    from server.core import restore_state
+
+    readiness.register(restore_state.CHECK, restore_state.check, required=False, ttl_s=60.0)
     # Only where an assistant is configured: a missing check means none is.
     if settings.assistant_enabled:
         readiness.register("assistant", assistant_service.readiness_check, required=False)
@@ -2223,7 +2250,7 @@ def require_embedder() -> None:
         sealed_configuration_unread,
     )
 
-    if refusal := refused_configuration():
+    if refusal := refused_configuration(hosts=True):  # the operator's log names the host
         logging.getLogger(__name__).warning(
             "Embedder not checked: model work is held, as the saved model configuration "
             "is not applied: %s",

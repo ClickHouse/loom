@@ -15,6 +15,15 @@ audience sent, and an answer without the echo as not applied. The generators' ta
 (`scripts/codegen/common.py` `applied_fields()`) adds `reply_offset` to every op whose input
 takes `ReplyResume`: a server a release behind serves a continuation from the start."""
 
+# The fields a labelled write declares its derivation with, and the answer field a server
+# that applies them sends.
+_LABEL_FIELDS: dict[str, str] = {
+    "derived_from": "label_checked",
+    "derived_from_complete": "label_checked",
+    "derived_from_run": "label_checked",
+    "labels": "label_checked",
+}
+
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind answers every row of the namespace, unfiltered, as though
     # each were about the document or the term, and with `mirror_purges` the namespace's
@@ -89,18 +98,21 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # switch names it in `ignored_args`; nothing else in the answer tells. A server a
     # release behind names the attribution opt-out lists and `dry_run` there too and writes
     # the rest of the call; a current one answers no `attribution_preview` for empty lists.
-    # A server that does not restrict names `classification` and stores nothing of it.
+    # A server that does not restrict names `classification` and stores nothing of it, and
+    # one that does not keep the memory protection or the automatic clean-up names it.
     "namespace.register": {
         "archived_down_rank_factor": "",
         "archived_on": "",
         "attribution_opt_out_add": "",
         "attribution_opt_out_remove": "",
         "classification": "classification",
+        "clean_up_auto": "",
         "document_auto_anchors": "document_rules",
         "document_repo": "document_rules",
         "document_review": "document_rules",
         "dry_run": "",
         "link_suggestions": "",
+        "memory_protection": "memory_protection",
         "preferred_namespaces": "",
         "protected_prefixes": "document_rules",
     },
@@ -139,6 +151,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "discover_org_wide": "",
         "profile": "",
     },
+    # A server a release behind answers the list without the unresolved-reference reports
+    # and names `unresolved` in `ignored_args`; a current one answers a report on each
+    # source entry to a namespace admin, and names the field in `applied` to anyone else.
+    "knowledge.source.list": {"unresolved": ""},
     # A server a release behind records a plain sync request in place of a qualification,
     # and names `qualify` in `ignored_args`; one that qualifies no revision names
     # `profile_digest` and qualifies the assigned spec.
@@ -209,11 +225,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # `machine_authored` serves the text bots and agents wrote, as `include` does, and one
     # before `fresh` the stored copy alone (a missing document answers no fresh field
     # either way). A server that reads several documents answers them in `items`. A deleted
-    # document answers no `graph` with `links`.
+    # document answers no `graph` with `links`, and a document without facets no
+    # `facet_explain` with `explain`.
     "knowledge.get": {
         "chars": "",
         "draft": "",
         "draft_id": "",
+        "explain": "",
         "fresh": "",
         "include_hidden": "",
         "include_turns": "",
@@ -274,6 +292,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # One a release behind names `expand` in `ignored_args`, and its hits carry no
     # `linked`, which a hit with no readable link lacks too. One a release behind serves
     # documents without the link filters, and names `linked_to` and `not_linked`.
+    # One a release behind serves hits without the facet filter and counts nothing;
+    # `ignored_args` alone tells, since a current server's answer lacks `facet_counts`
+    # when it could not read them.
     "knowledge.search": {
         "collapse_documents": "",
         "contains_whole": "",
@@ -281,6 +302,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "exclude": "",
         "exclude_tags": "",
         "expand": "",
+        "facet_counts": "",
+        "facet_values": "",
+        "facets": "",
         "include_hidden": "",
         "include_turns": "",
         "kinds": "",
@@ -328,15 +352,25 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "protected": "protected",
     },
     # `change_note`, `decisions` and `expected_draft_sha256` change no answer field of
-    # every answer: `ignored_args` alone tells.
+    # every answer: `ignored_args` alone tells. A server that labels writes answers
+    # `label_checked` for the label fields; one a release behind names them in
+    # `ignored_args` and stores the write unlabelled.
     "knowledge.upsert": {
         "change_note": "",
         "decisions": "",
         "derived_from": "",
+        "derived_from_complete": "label_checked",
+        "derived_from_run": "label_checked",
         "expected_draft_sha256": "",
         "expected_revision": "outcome",
+        "labels": "label_checked",
         "replaces": "",
     },
+    # A server a release behind sets the documents method of the whole namespace in place
+    # of the class and scope asked for, and answers every class's status in the old flat
+    # shape; it names `vector_class` and `scope` in `ignored_args`.
+    "knowledge.vector_search_set": {"scope": "", "vector_class": ""},
+    "knowledge.vector_search_status": {"vector_class": ""},
     # A server a release behind lists every author's links, as though each were the
     # caller's own, and names `own` in `ignored_args`; one that applied it answers `own`.
     "memory.export_evidence": {"own": "own"},
@@ -361,10 +395,14 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind stores the edge as a plain re-link: the call's fields and
     # the caller as its author, at to_key.
     "memory.link": {"reaffirm": "", "successor_key": ""},
-    # A server a release behind stores a one-off as a rule that applies everywhere and an
-    # open idea as decided, and names both fields in `ignored_args`.
-    "memory.pin": {"only_for": "", "stage": ""},
-    "memory.set": {"only_for": "", "stage": ""},
+    # A server a release behind stores a one-off as a rule that applies everywhere, an
+    # open idea as decided and a private note in the team's namespace, and names the fields
+    # in `ignored_args`. Python raises `PrivateNotKept` for the note. A server that labels
+    # writes answers `label_checked` (true, or false with the reason); one a release behind
+    # names the label fields in `ignored_args` and stores the write unlabelled. memory.pin
+    # takes memory.set's fields.
+    "memory.pin": {**_LABEL_FIELDS, "only_for": "", "private": "", "stage": ""},
+    "memory.set": {**_LABEL_FIELDS, "only_for": "", "private": "", "stage": ""},
     # The answer echoes no class: `ignored_args` alone tells.
     "memory.set_from_messages": {"source_class": ""},
     # No answer field proves it was applied: `ignored_args` alone tells.
@@ -379,6 +417,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # were the pull request's, and lists no presence of other namespaces' runs; it names
     # `pr_number` and `my_repos` in `ignored_args`.
     "run.active": {"my_repos": "", "pr_number": ""},
+    # A server a release behind opens the run without linking it to the run it continues,
+    # and names `parent_run` in `ignored_args`; one that links it echoes it.
+    "run.begin": {"parent_run": "parent_run"},
     # A window and the tag fields, as for memory.search; `include_turns` as for
     # knowledge.search. A server a release behind gives the live sources its own deadline
     # and names `live_deadline_ms` in `ignored_args`. One a release behind serves hits
@@ -389,7 +430,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # documents without `session_ids`, `source_classes`, `formats` or `block_types`; it
     # names each in `ignored_args`. The ranking options change the order, not what is
     # read, so they are not checked. `recheck_permissions`, `expand` and the link filters
-    # as for knowledge.search.
+    # as for knowledge.search, and so are the facet fields.
     "search.query": {
         "block_types": "",
         "collapse_documents": "",
@@ -399,6 +440,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "exclude": "",
         "exclude_tags": "",
         "expand": "",
+        "facet_counts": "",
+        "facet_values": "",
+        "facets": "",
         "formats": "",
         "include_turns": "",
         "kinds": "",

@@ -35,7 +35,8 @@ from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.insights.domain.audit_verify import REQUEUE_EVENT
 from server.memory.domain.record_kinds import KINDS
-from server.memory.store import pg_memory, pg_records, review_gate
+from server.memory.domain.sensitivity import receipt_hash
+from server.memory.store import pg_memory, pg_records, protection_gate, review_gate
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.pg_memory import (
     AUDIT_ROW,
@@ -84,8 +85,9 @@ def use_writer(writer: Callable[[], str]) -> None:
 
 
 def audit_row_for(row: Mapping[str, Any], *, request_id: str, writer: str) -> dict[str, Any]:
-    """The hash-only audit row of one committed revision, naming `writer` (else `-` in a
-    request and `process:loom` outside one, Loom's own jobs), never the value."""
+    """The audit row of one committed revision, naming `writer` (else `-` in a request and
+    `process:loom` outside one, Loom's own jobs), never the value, and of a `high` one no
+    hash (`sensitivity.receipt_hash`)."""
     from server.observability.audit import audit_row
 
     return audit_row(
@@ -97,7 +99,7 @@ def audit_row_for(row: Mapping[str, Any], *, request_id: str, writer: str) -> di
             "memory_key": str(row["memory_key"]),
             "memory_id": str(row["memory_id"]),
             "version": int(row["version"]),
-            "content_sha256": str(row.get("content_sha256") or ""),
+            **receipt_hash(row),
             "source_class": str(row.get("source_class") or ""),
             "status": str(row.get("status") or "active"),
             "pinned": bool(row.get("pinned")),
@@ -158,22 +160,23 @@ async def commit(
         admission = replace(admission or Admission(), generations={**held, **added})
     rules = await review_gate.rules_for(rows, writer=writer, ch=None)
     try:
-        return await pg_memory.commit_versions(
-            rows,
-            # the caller, never the earlier writer a copy carries
-            [audit_row_for(r, request_id=rid, writer=writer) for r in rows],
-            writer=writer,
-            rules=rules.review,
-            protection=rules.protection,
-            targets=targets,
-            admission=admission,
-            request_id=rid,
-            idempotency=idempotency.bound_key() if idempotent else None,
-            documents=documents,
-            follow_ups=follow_ups,
-            refuse_values=refuse_values,
-            caused=caused,
-        )
+        async with protection_gate.refusals():
+            return await pg_memory.commit_versions(
+                rows,
+                # the caller, never the earlier writer a copy carries
+                [audit_row_for(r, request_id=rid, writer=writer) for r in rows],
+                writer=writer,
+                rules=rules.review,
+                protection=rules.protection,
+                targets=targets,
+                admission=admission,
+                request_id=rid,
+                idempotency=idempotency.bound_key() if idempotent else None,
+                documents=documents,
+                follow_ups=follow_ups,
+                refuse_values=refuse_values,
+                caused=caused,
+            )
     except AdmissionMoved as moved:
         # Generations the caller captured are the caller's to capture again.
         if moved.generations and all(scope in added for scope in moved.generations):

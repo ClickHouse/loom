@@ -63,7 +63,7 @@ const LAPSE: Record<string, { why: string; next: string }> = {
   },
   gone: {
     why: "Its definition was deleted.",
-    next: "Restore it from Memories → Recently deleted, or write the definition again under the same key.",
+    next: "Restore it from Memories → Recently deleted. If its text is refused, write the definition in other words under the same key.",
   },
   superseded: {
     why: "Its definition was retired in favour of another memory.",

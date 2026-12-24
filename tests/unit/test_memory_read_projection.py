@@ -76,6 +76,8 @@ _NOT_ON_A_PLAIN_READ = {
     "events",
     "upstream_changes",
     "upstream_changes_more",
+    "names_replaced",  # only when the memory names something a replaced decision was about
+    "names_replaced_more",
     *_UNSCOPED,
     *CodeStateOptional.model_fields,
     *DependenciesOptional.model_fields,
@@ -90,12 +92,13 @@ _NOT_ON_A_PLAIN_READ = {
     "evidence_class",  # only when the writer declared one
     "files",  # only when the memory names one
     "audience",  # only on an answer to a request that named an audience
+    "protected",  # only on a memory the namespace's protection covers
 }
 # What an entry of a list with no time field never carries: the item fields and the
 # provenance of the version a list at another time serves; `instruction_refs` while the
 # memory has none; the scope fields while it applies everywhere; the code state while it is
-# linked to no code; the decision trust fields on a row that is no decision, and
-# `kind_state` on a row of no kind.
+# linked to no code; the decision trust fields on a row that is no decision; `kind_state`
+# on a row of no kind, and `protected` on a memory the namespace's protection does not cover.
 _NOT_ON_TODAYS_LIST = {
     "canonical_key",
     "actor",
@@ -103,6 +106,7 @@ _NOT_ON_TODAYS_LIST = {
     "valid_to",
     "instruction_refs",
     "kind_state",
+    "protected",
     *_UNSCOPED,
     *CodeStateOptional.model_fields,
     *PAST_TIME_ITEM_FIELDS,

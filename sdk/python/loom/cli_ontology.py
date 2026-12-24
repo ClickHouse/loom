@@ -61,7 +61,10 @@ stands changes nothing.
 `closure` follows one relation the namespace marks transitive from an entity, in one
 direction, through the facts recorded in memories, and prints each entity reached with
 the chain of facts behind it. An alias of the relation walks as its name does, and its
-inverse walks the relation's facts the other way.
+inverse walks the relation's facts the other way. Each arrow names the relation as the
+closure serves its fact, the verb's name for an alias, and a fact stored under the
+inverse is written as the closure reads it, its arrow naming the inverse:
+`cart -depends_on (read from needed_by)-> pricing` for `pricing needed_by cart`.
 
 `--json` prints the operation's answer: the term as listed for `show`, for a run without
 --apply `{"register_ontology": <the body --apply sends>}`, with `preview` (the try answer
@@ -92,6 +95,7 @@ from loom import _checkout, cli_output
 from loom.cli_apply import APPLY_HINT, add_apply_flags
 from loom.cli_curator import _line, _session, _session_options
 from loom.cli_docs_marks import known_roles
+from loom.cli_facts import relation_cell
 from loom.cli_person import ago
 from loom.errors import NotAppliedError, NotFound, Overloaded, PreconditionFailed, ValidationError
 
@@ -762,7 +766,7 @@ async def _confirm(args: argparse.Namespace, agent: Any) -> int:
             )
             await asyncio.sleep(wait)
         except NotFound as e:
-            if e.code == "UNKNOWN_OP":  # a server a release behind
+            if cli_output.op_not_served(e):  # a server a release behind
                 raise _Stop(1, _OLDER_SERVER_CONFIRM) from e
             raise
         except PreconditionFailed as e:
@@ -961,12 +965,12 @@ def _unchanged(name: str) -> str:
 async def _tried(agent: Any, body: Mapping[str, Any]) -> dict[str, Any] | None:
     """The try answer for the term as `body` would leave it, with its refs checked as a
     register checks them (a refusal raises, as --apply would); None from a server without
-    the op, which answers its route's 404 with no code."""
+    the op (`cli_output.op_not_served`)."""
     entry = {key: body[key] for key in _TRY_FIELDS if key in body}
     try:
         answer: dict[str, Any] = await agent.call(TRY_OP, {"entry": entry})
     except NotFound as e:
-        if (e.detail or {}).get("code"):
+        if not cli_output.op_not_served(e):
             raise
         return None
     return answer
@@ -1119,7 +1123,10 @@ async def _retire_or_restore(args: argparse.Namespace, agent: Any) -> int:
 
 def render_closure(answer: Mapping[str, Any], seed: str, relation: str, direction: str) -> str:
     """What a closure reached, as a tree: each entity under the one it was reached from,
-    with the chain of facts behind it, written in the facts' own direction."""
+    with the chain of facts behind it, written in the direction the closure serves them.
+    Each arrow names its fact's relation as the closure serves it (the verb's name when
+    `relation` is an alias) and the inverse the fact is read from, as `loom facts` does, so
+    an arrow holds registered names alone. The head line keeps the spelling asked."""
     seed, relation = _line(seed), _line(relation)
     nodes = [n for n in answer.get("nodes") or () if isinstance(n, Mapping)]
     if not nodes:
@@ -1128,11 +1135,20 @@ def render_closure(answer: Mapping[str, Any], seed: str, relation: str, directio
         return f"Nothing reaches {seed} by {relation}."
     head = f"What {seed} reaches" if direction == "out" else f"What reaches {seed}"
     lines = [f"{head} by {relation} (facts recorded in memories):"]
-    arrow = f" -{relation}-> "
     for node in _tree(nodes):
         path = [_line(name) for name in node.get("path") or ()]
-        chain = arrow.join(path if direction == "out" else reversed(path))
-        lines.append(f"{'  ' * int(node.get('hop') or 1)}{_line(node.get('entity'))}  via: {chain}")
+        # The fact from path[i] to path[i + 1] is chain[i].
+        chain = node.get("chain") or []
+        facts = [chain[i] if i < len(chain) else {} for i in range(len(path) - 1)]
+        arrows = [
+            relation_cell(f.get("relation") or relation, f.get("via_inverse"), f.get("read_from"))
+            for f in facts
+        ]
+        if direction != "out":
+            path.reverse()
+            arrows.reverse()
+        via = "".join([*path[:1], *(f" -{a}-> {n}" for a, n in zip(arrows, path[1:], strict=True))])
+        lines.append(f"{'  ' * int(node.get('hop') or 1)}{_line(node.get('entity'))}  via: {via}")
     if answer.get("truncated"):
         lines.append(f"Stopped at {len(nodes)} nodes; raise --max-nodes (up to {_NODES_MAX}).")
     return "\n".join(lines)
@@ -1311,7 +1327,7 @@ async def _try(args: argparse.Namespace, agent: Any) -> int:
     try:
         answer = await agent.call(TRY_OP, body)
     except NotFound as e:
-        if (e.detail or {}).get("code"):
+        if not cli_output.op_not_served(e):
             raise
         raise _Stop(1, _NO_TRY) from e
     session = cli_output.session_words(args)

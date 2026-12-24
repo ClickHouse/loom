@@ -210,7 +210,7 @@ def vector_leg(
     what the request may read of the namespace. The semi-join and the namespace
     condition are in `WHERE`, after `FINAL`; `PREWHERE` holds the identity alone, the
     namespace by its names, which is stable across versions. `ORDER BY` is the bare
-    value distance, the form the codes-first read needs. The codes-first setting is the
+    value distance, the form the codes-first read needs. The vector settings are the
     caller's (`codes_settings`)."""
     query = SearchQuery(
         org=org,
@@ -243,8 +243,8 @@ def vector_leg(
 
 async def codes_settings(limit: int, ch: _CHClient | None = None) -> str:
     """The `SETTINGS` fragment of a vector leg of `limit` rows, as the fact leg of a
-    search with no time field carries it: the codes-first read when it applies, else
-    none."""
+    search with no time field carries it: the concurrent-read threshold, and the
+    codes-first read when it applies (`vector_search_settings`)."""
     from server.settings import settings
 
     ch = ch or _default_client()
@@ -261,8 +261,9 @@ def words_leg(
     """The words leg's statement and its parameters: `score`, the lexical score of a
     search with no time field over a row `e` with `content_excerpt` and `memory_key`,
     on the head version of each key of the as-of set that `label` admits, its text the
-    first 2,048 characters of the value. The best `limit` rows above 0, ties by key. The
-    caller adds the parameters `score` names.
+    first 2,048 characters of the stored JSON, which `score` reads with each non-ASCII
+    character as its escape (`stored_json`). The best `limit` rows above 0, ties by key.
+    The caller adds the parameters `score` names.
 
     The score is computed one level below the filter on it, so `score` in that filter
     names a column of the block it reads and no alias of its own level."""
@@ -344,7 +345,7 @@ def shared_vector_leg(
     writes the copy and its search row with one version, and a demote or a later
     promote writes a row above it, so a stored vector ranks only a copy unchanged
     since. The search's type filter applies. The caller binds `pairs` and adds the
-    codes-first setting (`codes_settings`)."""
+    vector settings (`codes_settings`)."""
     params: dict[str, Any] = {
         "org": org,
         "scope": "shared",
@@ -381,7 +382,8 @@ def shared_words_leg(
     """The words leg over the shared copies at a record bound: `score`, the lexical
     score of a search with no time field over a row `e` with `content_excerpt` and
     `memory_key`, on the version `{pairs}` names for each shared key, its text the
-    first 2,048 characters of the stored value. A scrubbed value is never scored, and
+    first 2,048 characters of the stored JSON, read as `words_leg` reads it. A scrubbed
+    value is never scored, and
     the search's type filter applies. The best `limit` rows above 0, ties by key. The
     caller binds `pairs` and adds the parameters `score` names."""
     params: dict[str, Any] = {

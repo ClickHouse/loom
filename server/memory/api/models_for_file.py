@@ -68,9 +68,14 @@ from server.knowledge.api.models_covering import (
     HookMarkRow,
     RepositoryDocumentsOut,
 )
-from server.memory.api.models_common import without_unscoped_fields
+from server.memory.api.models_common import (
+    HoldsPrivateNotes,
+    PrivateNoteOptional,
+    without_unscoped_fields,
+)
 from server.memory.api.models_crud import CodeLink
 from server.memory.api.models_kinds import KindStateOptional
+from server.memory.api.models_replaced import NamesReplacedOptional
 from server.memory.api.models_trust import DecisionTrustOptional, without_unset_trust
 from server.memory.domain.code_change import CodeState
 from server.memory.domain.event_refs import EventFlag
@@ -99,7 +104,8 @@ class MemoryForFileInput(ReplyResume, PerItemInput, AudienceInput):
     # Cap on the rendered block's rows other than decisions and constraints, which print
     # whole outside it; the hook injects `rendered` verbatim. The header, removal footer and
     # "… more" line can exceed it: the header and footer always print, the "… more" line
-    # whenever a row is left out.
+    # whenever a row is left out. So can what a line says of a replaced decision its memory
+    # names (`names_replaced`): it is not counted, so it pushes no row out.
     token_budget: int = Field(default=300, ge=50, le=4000)
     # Conflicted rows are still live facts a reader should see; duplicates,
     # superseded and rejected rows are not.
@@ -132,7 +138,9 @@ class MemoryForFileInput(ReplyResume, PerItemInput, AudienceInput):
     )
 
 
-class _MemoryForFileHit(DecisionTrustOptional, KindStateOptional):
+class _MemoryForFileHit(
+    DecisionTrustOptional, KindStateOptional, PrivateNoteOptional, NamesReplacedOptional
+):
     memory_key: str
     memory_type: str
     # The stored JSON text, cut at 600 bytes (a decision or constraint at 48 bytes a token
@@ -193,6 +201,7 @@ class _MemoryForFileHit(DecisionTrustOptional, KindStateOptional):
     @model_validator(mode="after")
     def _scope(self) -> _MemoryForFileHit:
         self.fact_scope, self.fact_branch = wire_of(self.tags)
+        self.mark_private(self.tags)
         return self
 
     @model_serializer(mode="wrap")
@@ -216,7 +225,7 @@ class _MemoryForFilePrintedRow(BaseModel):
     binding: bool = False
 
 
-class MemoryForFileOutput(AudienceEcho):
+class MemoryForFileOutput(AudienceEcho, HoldsPrivateNotes):
     @model_serializer(mode="wrap")
     def _omit_zero_instruction_drops(
         self, handler: SerializerFunctionWrapHandler
@@ -232,20 +241,24 @@ class MemoryForFileOutput(AudienceEcho):
 
     # The path matched, normalised to repo-relative form.
     path: Annotated[str, CONTENT]
-    # Number of `hits` returned (after the `top_k` cut, with the taken-up rows).
+    # Number of `hits` returned (after the `top_k` cut, with the taken-up rows and the
+    # private notes).
     total: int
     # Matching rows: `constraint`-tagged first, then pinned, then by confidence,
     # then newest; a row the conflict check linked to an older one of its namespace is
     # placed above it (two typed decisions keep their order). The rows the caller wrote in
     # their other namespaces (a deployment whose default scope is all_mine) follow these,
     # in the same order among themselves. The rows of the taken-up namespaces
-    # (`include_taken_up`) are last, namespace by namespace in the take-up order.
+    # (`include_taken_up`) follow, namespace by namespace in the take-up order. Last, at
+    # most two of the caller's own private notes about this namespace that name the file,
+    # each with `private: true`: nobody else's answer has them.
     hits: list[_MemoryForFileHit]
     # Prompt-ready block: decisions and constraints whole, the other rows (a refuted or
     # set-aside decision or constraint among them) cut at token_budget;
     # a row the caller wrote in another of their namespaces on one capped line, in the room
     # the others left; a taken-up namespace's row on one capped line that names its
-    # namespace and author, after the other rows and outside token_budget. A row that
+    # namespace and author, after the other rows and outside token_budget; a private note
+    # so too, labelled `(private)`. A row that
     # names code says on its line its code state, the commit
     # its link was anchored at and the day it was first written, and one sentence after the
     # header says

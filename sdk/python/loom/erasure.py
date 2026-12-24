@@ -180,9 +180,8 @@ class ErasureClient:
         `speaker_request_from_preview(...)`. The answer is `in_progress`; follow it with
         `status`. PRECONDITION_FAILED `preview_stale` when the person's words in a
         selected document changed since the preview: preview again. OVERLOADED
-        `rollout_incomplete` while a request naming an upstream id or a mirror line, or
-        accepting a passage removed since the preview, waits for every server to run this
-        version: try again in a minute."""
+        `rollout_incomplete` until every server runs a version that erases a person the
+        way this one does: try again in a minute."""
         body = speaker_request_from_preview(
             preview,
             requester=requester,

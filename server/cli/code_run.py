@@ -23,6 +23,8 @@ log = logging.getLogger("loom.cli.code")
 
 # The options that select the code namespace a `loom code` command acts on.
 _CODE_OPTIONS = (("--org", "org"), ("--namespace", "namespace"))
+# The entries an exit names by their flags; past these it names `loom code entries`.
+_NAMED_ENTRIES = 4
 
 
 def code_command(args: argparse.Namespace, *words: str) -> str:
@@ -63,12 +65,12 @@ def _identity(args: argparse.Namespace) -> tuple[str, str]:
 
 
 def _repo_cfg(args: argparse.Namespace) -> Any:
-    """Per-repo config for the addressed namespace (multi-repo aware).
-
-    An explicitly addressed namespace that is not configured is an error,
-    never a fallback to the first entry: when LOOM_CODE_REPOS_JSON fails to
-    parse, configured_repos() degrades to the scalar entry, and falling back
-    would index one branch's tree under another branch's namespace."""
+    """The entry of the addressed `(org, namespace)`, passed or the default; a command
+    exits when no entry holds it. No other entry stands in: a command writes under the
+    name it addresses, and another entry's checkout under that name is another
+    repository's tree. The exit names why the loader holds no such entry
+    (`config_errors_for`), else the flags of the entries the command can mean: the
+    org's own and another org's under this namespace, else every entry's."""
     from server.code.domain.index.repos import (
         config_errors_for,
         configured_repos,
@@ -87,37 +89,28 @@ def _repo_cfg(args: argparse.Namespace) -> Any:
             "or list it under another namespace"
         )
     repos = configured_repos()
+    if skipped := config_errors_for(ns):
+        raise SystemExit(
+            f"namespace {org}/{ns} is not a configured code repo entry "
+            f"(configured: {', '.join(r.namespace for r in repos) or 'none'}). "
+            f"{'; '.join(skipped)}."
+        )
     if not repos:
         raise SystemExit(
             f"namespace {org}/{ns} is not a configured code repo entry and none is "
             "configured: set LOOM_CODE_REPO (with LOOM_CODE_ORG / LOOM_CODE_NAMESPACE) or "
             "LOOM_CODE_REPOS_JSON, or add the repository from the Repositories page."
         )
-    if getattr(args, "namespace", None) and ns != repos[0].namespace:
-        errors = config_errors_for(ns)
-        why = (
-            "; ".join(errors) + "."
-            if errors
-            else "Check LOOM_CODE_REPOS_JSON — a JSON parse failure degrades it to the "
-            "scalar entry; quote the value with single quotes in .env."
-        )
-        raise SystemExit(
-            f"namespace {org}/{ns} is not a configured code repo entry "
-            f"(configured: {', '.join(r.namespace for r in repos)}). {why}"
-        )
-    if repos[0].org != org:
-        # The fallback entry is another org's: its checkout is never indexed under this
-        # org, and on a cell an org named only on the command line is never recorded.
-        own = [r.namespace for r in repos if r.org == org]
-        remedy = (
-            f"pass --namespace {' or '.join(own)}"
-            if own
-            else f"pass --org {repos[0].org} for {repos[0].org}/{repos[0].namespace}"
-        )
-        raise SystemExit(
-            f"{org}/{ns} is not a configured code repo entry: {remedy}, or configure {org}/{ns}"
-        )
-    return repos[0]
+    flags = [f"--namespace {r.namespace}" for r in repos if r.org == org]
+    # With the namespace: the default one is refused for an entry added from the page.
+    flags += sorted(f"--org {r.org} --namespace {ns}" for r in repos if r.namespace == ns)
+    flags = flags or [f"--org {r.org} --namespace {r.namespace}" for r in repos]
+    if len(flags) > _NAMED_ENTRIES:
+        flags = ["the --org and --namespace of an entry `loom code entries` lists"]
+    raise SystemExit(
+        f"{org}/{ns} is not a configured code repo entry: pass {' or '.join(flags)}, "
+        f"or configure {org}/{ns}"
+    )
 
 
 def _local_entry(cfg: Any) -> Any:

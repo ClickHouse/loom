@@ -33,7 +33,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -45,13 +45,14 @@ from server.core.errors import caller_text
 from server.core.shielded import to_its_end
 from server.memory.app import graph_write_marks, webhooks
 from server.memory.domain import lock as _lock
+from server.memory.domain import protection
 from server.memory.domain.expire_reasons import (
     ANONYMIZED_REASON,
     ANONYMIZED_SHA,
     ANONYMIZED_VALUE,
     is_anonymized,
 )
-from server.memory.store.rows import IdentityKey, MemoryRow, identity_key
+from server.memory.store.rows import IdentityKey, MemoryRow, identity_key, row_field
 
 log = logging.getLogger(__name__)
 
@@ -114,6 +115,17 @@ def _still_expired(head: MemoryRow, now: datetime) -> bool:
     if head.tombstoned_at is not None or head.expires_at is None:
         return False
     return to_naive_utc(head.expires_at) <= now
+
+
+def awaits_delete(row: MemoryRow | Mapping[str, Any]) -> bool:
+    """Whether `row` is past an expiry that deletes it and the sweep has not reached it."""
+    end = to_naive_utc(row_field(row, "expires_at"))
+    return (
+        end is not None
+        and end <= naive_utc_now()
+        and row_field(row, "tombstoned_at") is None
+        and row_field(row, "on_expire") in ("", DEFAULT_ACTION)
+    )
 
 
 def plan(row: Any, *, now: datetime, cfg: ExpiryConfig) -> dict[str, Any]:
@@ -280,7 +292,11 @@ async def run_pass(cfg: ExpiryConfig | None = None) -> ExpiryResult:
 
         cancelled = False
         try:
-            with governance_journal.not_journalled("memory.expiry_sweep"):
+            with (
+                governance_journal.not_journalled("memory.expiry_sweep"),
+                # Its writer or a person gave the row its end, and reads hide it already.
+                protection.exempt("retention"),
+            ):
                 version_rows, mirrors = await _over_unmoved_heads(
                     version_rows, mirrors, res, ch=ch, on_commit=committed
                 )

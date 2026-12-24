@@ -1,8 +1,10 @@
 import { useId, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Switch } from "@clickhouse/click-ui/Switch";
+import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { inspectKnowledgeSource, previewSourceProfile, setSourceProfile } from "../api/knowledgeSources";
 import { Alert } from "../components/ui/Alert";
+import { described, fieldError } from "../components/ui/fieldError";
 import { SectionHeading } from "../components/ui/SectionHeading";
 import { ApiError, errorRequestId } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";
@@ -12,6 +14,7 @@ import type { ExtractorDefault, KnowledgeSourceDetail } from "../lib/knowledgeSo
 import {
   canonicalJson,
   changedKeys,
+  type PreviewBlock,
   type PreviewItem,
   type PreviewLink,
   type PreviewMatch,
@@ -49,8 +52,22 @@ const SWITCHES = [
   },
 ] as const;
 
+const SCHEMES = "unresolvable_schemes";
+export const SCHEMES_HELP =
+  "One per line: a scheme as a link's address spells it (legacy, issue), or a site as https://host. Links to them are counted apart and never looked up.";
+
+/** The schemes the input's text holds: one a line, blank lines dropped. */
+const schemesOf = (text: string) =>
+  text
+    .split("\n")
+    .map((s) => s.trim())
+    .filter(Boolean);
+const schemesText = (profile: SourceProfile | undefined) => (profile?.unresolvable_schemes ?? []).join("\n");
+
 /** "Previewed 1 item", "Previewed 200 items". */
 export const previewedLine = (n: number) => `Previewed ${fmtInt(n)} ${n === 1 ? "item" : "items"}`;
+/** How many stored items the apply's backfill would re-derive. */
+export const backfillLine = (n: number) => `${fmtInt(n)} ${n === 1 ? "item" : "items"} will be re-derived`;
 
 const counted = (counts: Readonly<Record<string, number>> | undefined) =>
   Object.entries(counts ?? {})
@@ -104,8 +121,110 @@ function Matches({ item }: { item: PreviewItem }) {
   );
 }
 
-/** A dry run's answer: how many items it read, the rule changes, the totals and each
- *  listed item's extractor matches and links, added (+), rewritten (~) and removed (-). */
+/** The exact keys a write under the previewed profile gives an item's chunks, and how many
+ *  more it would get than are listed; nothing when no extractor has a key output. */
+function Keys({ item }: { item: PreviewItem }) {
+  const keys = item.keys ?? [];
+  const more = (item.keys_total ?? keys.length) - keys.length;
+  if (keys.length === 0 && more <= 0) return null;
+  return (
+    <div>
+      <span className="text-text-muted">Keys: </span>
+      <ul aria-label={`Keys of ${item.source_uri}`} className="inline">
+        {keys.map((k, i) => (
+          <li key={`${i}:${k.kind}:${k.value}`} className="mr-2 inline break-all font-mono">
+            {k.kind}:{k.value}
+          </li>
+        ))}
+      </ul>
+      {more > 0 && <span className="text-text-muted">+{fmtInt(more)} more</span>}
+    </div>
+  );
+}
+
+/** The prefix of a facet rule's drop in a previewed item's `dropped`. */
+const FACET_DROP = "facet:";
+const FACET_SIGN = { added: "+", removed: "-", unchanged: " " } as const;
+
+/** An item's facet values under the change, added (+), removed (-) and kept, then what each
+ *  facet rule dropped, by reason; nothing when no facet rule ran. */
+function Facets({ item }: { item: PreviewItem }) {
+  const facets = item.facets ?? [];
+  const drops = Object.entries(item.dropped ?? {}).filter(([k]) => k.startsWith(FACET_DROP));
+  if (facets.length === 0 && drops.length === 0) return null;
+  return (
+    <ul aria-label={`Facets of ${item.source_uri}`}>
+      {facets.map((f) => (
+        <li key={`${f.change}:${f.field}:${f.value}`} className="break-all font-mono whitespace-pre-wrap">
+          {`${FACET_SIGN[f.change]} facet ${f.field}=${f.value}  (${f.rule_id})`}
+        </li>
+      ))}
+      {drops.map(([key, n]) => {
+        const [rule, reason] = key.slice(FACET_DROP.length).split(":");
+        return (
+          <li key={key} className="text-text-muted">
+            dropped {rule}: {(reason ?? "").replaceAll("_", " ")} {fmtInt(n)}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/** What the change's strip rules would remove from an item's stored text: each passage's
+ *  rule, characters and first characters; nothing when no strip rule ran. */
+function Stripped({ item }: { item: PreviewItem }) {
+  const strips = item.stripped ?? [];
+  if (strips.length === 0) return null;
+  return (
+    <div>
+      <span className="text-text-muted">Stripped: </span>
+      <ul aria-label={`Stripped from ${item.source_uri}`}>
+        {strips.map((st) => (
+          <li key={`${st.start}:${st.rule}`} className="break-all font-mono whitespace-pre-wrap">
+            {`${st.rule} [${st.start}, ${st.end}) ${fmtInt(st.chars)} chars: ${st.excerpt}`}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** How one previewed block reads: why it is ignored, or whether its author counts. */
+const blockState = (b: PreviewBlock) =>
+  b.state === "valid" ? (b.trusted ? "counts" : "untrusted") : (b.reason ?? b.state);
+
+/** The machine blocks the change's block rules read in an item, each with its author and
+ *  whether it counts; nothing when no block rule ran. */
+function Blocks({ item }: { item: PreviewItem }) {
+  const blocks = item.blocks ?? [];
+  if (blocks.length === 0) return null;
+  return (
+    <div>
+      <span className="text-text-muted">Blocks: </span>
+      <ul aria-label={`Blocks in ${item.source_uri}`}>
+        {blocks.map((b, i) => (
+          <li key={`${i}:${b.block}`} className="break-all font-mono">
+            {`${b.block} by ${b.author || "unknown author"}: ${blockState(b).replaceAll("_", " ")}`}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** "2 items need a fetch": the sampled items a changed strip rule left lacking text. */
+export const refetchLine = (n: number) =>
+  `${fmtInt(n)} ${n === 1 ? "item needs" : "items need"} a fetch: a changed strip rule removed text it now keeps`;
+
+/** An item's drops past its facet rules', which `Facets` lists. */
+const linkDrops = (dropped: Readonly<Record<string, number>> | undefined) =>
+  Object.fromEntries(Object.entries(dropped ?? {}).filter(([k]) => !k.startsWith(FACET_DROP)));
+
+/** A dry run's answer: how many items it read, how many the apply would re-derive, how
+ *  many need a fetch, the rule changes, the totals and each listed item's extractor
+ *  matches, keys, links, added (+), rewritten (~) and removed (-), facet values, stripped
+ *  passages and machine blocks. */
 function Preview({ preview }: { preview: ProfilePreview }) {
   const rules = Object.entries(preview.rules ?? {}).flatMap(([key, changes]) =>
     (["added", "removed", "changed"] as const)
@@ -116,6 +235,8 @@ function Preview({ preview }: { preview: ProfilePreview }) {
   return (
     <div className="space-y-1 text-xs">
       <p className="text-sm font-semibold">{previewedLine(preview.sampled)}</p>
+      {!!preview.backfill?.items && <p>{backfillLine(preview.backfill.items)}</p>}
+      {!!preview.totals?.refetch && <p>{refetchLine(preview.totals.refetch)}</p>}
       {rules.length > 0 && (
         <ul aria-label="Rule changes">
           {rules.map((line) => (
@@ -131,6 +252,7 @@ function Preview({ preview }: { preview: ProfilePreview }) {
               <div className="break-all font-mono">{item.source_uri}</div>
               {item.title && <div>{item.title}</div>}
               <Matches item={item} />
+              <Keys item={item} />
               {(
                 [
                   ["+", item.added],
@@ -145,19 +267,31 @@ function Preview({ preview }: { preview: ProfilePreview }) {
                 )),
               )}
               <div className="text-text-muted">{fmtInt(item.unchanged)} unchanged</div>
-              {(["refused", "invalid", "dropped"] as const).map(
-                (word) =>
-                  Object.keys(item[word] ?? {}).length > 0 && (
+              {(
+                [
+                  ["refused", item.refused],
+                  ["invalid", item.invalid],
+                  ["dropped", linkDrops(item.dropped)],
+                ] as const
+              ).map(
+                ([word, counts]) =>
+                  Object.keys(counts ?? {}).length > 0 && (
                     <div key={word} className="text-text-muted">
-                      {word}: {counted(item[word])}
+                      {word}: {counted(counts)}
                     </div>
                   ),
               )}
+              <Facets item={item} />
+              <Stripped item={item} />
+              <Blocks item={item} />
+              {item.refetch && <div className="text-text-muted">Only a fetch makes this item whole.</div>}
             </li>
           ))}
         </ul>
       )}
-      {preview.truncated && <p className="text-text-muted">More items or links than listed.</p>}
+      {preview.truncated && (
+        <p className="text-text-muted">More items, links, facets, keys, strips or blocks than listed.</p>
+      )}
     </div>
   );
 }
@@ -231,6 +365,8 @@ export function SourceProfileSection({
   const [read, setRead] = useState<ProfileDetail>(detail);
   const [readError, setReadError] = useState<unknown>(null);
   const [draft, setDraft] = useState<SourceProfile>(detail.profile ?? {});
+  // The schemes input's text as typed; the draft holds its lines.
+  const [schemes, setSchemes] = useState(schemesText(detail.profile));
   const [applies, setApplies] = useState(0);
   const [busy, setBusy] = useState<"dry" | "apply" | null>(null);
   const [previewed, setPreviewed] = useState<{ body: string; preview: ProfilePreview } | null>(null);
@@ -246,6 +382,7 @@ export function SourceProfileSection({
         if (!live()) return;
         setRead(fresh);
         setDraft(fresh.profile ?? {});
+        setSchemes(schemesText(fresh.profile));
         setReadError(null);
       } catch (e) {
         if (live()) setReadError(e);
@@ -304,13 +441,16 @@ export function SourceProfileSection({
   };
   const field = refusalField(error);
   const requestId = errorRequestId(error);
+  const schemesRefused =
+    field.startsWith(`profile.${SCHEMES}`) && error instanceof ApiError
+      ? error.serverMessage || humanizeError(error)
+      : "";
   return (
     <section aria-labelledby={headingId} className="space-y-3">
       <SectionHeading id={headingId} label="Link profile" level={4} />
       <p className="text-sm text-text-muted">
         How this source's items link to each other and to people. A dry run previews a change on a sample of the items;
-        an apply writes it. Each item takes it when it is derived again: at its next write or, for a source whose sync
-        compares its stored copies, at the sync turns that follow, up to 2,000 items a turn.
+        an apply writes it and starts a backfill that derives the stored items again, which Jobs shows and cancels.
       </p>
       {SWITCHES.map((s) =>
         s.key in loaded ? (
@@ -352,6 +492,27 @@ export function SourceProfileSection({
           />
         );
       })}
+      {SCHEMES in loaded ? (
+        <div>
+          <TextAreaField
+            id={`${headingId}-schemes`}
+            label="Unresolvable schemes"
+            rows={3}
+            value={schemes}
+            disabled={busy !== null}
+            onChange={(v) => {
+              setSchemes(v);
+              edit({ ...draft, [SCHEMES]: schemesOf(v) });
+            }}
+            {...described(`${headingId}-schemes-help`, fieldError(`${headingId}-schemes-error`, schemesRefused))}
+          />
+          <p id={`${headingId}-schemes-help`} className="mt-1 text-xs text-text-muted">
+            {SCHEMES_HELP}
+          </p>
+        </div>
+      ) : (
+        <p className="text-xs text-text-muted">{unservedKeyLine(SCHEMES)}</p>
+      )}
       {error !== null && (
         <div role="alert" className="space-y-1">
           <Alert state="danger" text={errorText(error)} />

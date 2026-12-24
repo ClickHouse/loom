@@ -151,7 +151,9 @@ _BY_NAME: dict[str, Any] = {
 _SKIP_HANDLERS = {
     # LLM / embedder round trips, or writers whose statements the repos render.
     "handle_memory_set",
+    "handle_memory_set_op",
     "handle_memory_pin",
+    "handle_memory_pin_op",
     "handle_memory_update",
     "handle_memory_update_by_id",
     "handle_memory_consolidate",
@@ -159,6 +161,7 @@ _SKIP_HANDLERS = {
     "handle_knowledge_add",
     "handle_knowledge_bulk_add",
     "handle_knowledge_upsert",
+    "handle_knowledge_upsert_op",
     "handle_knowledge_synthesize",
     "handle_knowledge_search",
     "handle_memory_import_curated",
@@ -835,6 +838,8 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await K.delete_versions(ORG, NS, [("doc://a", 5)], ch=ch)
     await D.get_many_by_uris(ORG, NS, ["doc://a"], include_superseded=f, ch=ch)
     await D.get_one(ORG, NS, "doc://a", include_superseded=f, ch=ch)
+    # What a write's label reads of the documents it cites.
+    await D.head_reach(ORG, NS, ["doc://a"], ch=ch)
     await D.ordinary_live_source_uris(ORG, NS, ["doc://a"], ch=ch)
     # The documents behind a page of search hits, by their addresses.
     await D.page_documents(ORG, [(NS, "doc://a"), ("n2", "doc://b")], ch=ch)
@@ -859,6 +864,21 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await D.list_with_chunk_counts(ORG, [NS, "n2"], exclude=_WITHHELD.sql, ch=ch)
     # A repository's list of attached documents: the documents made from its files left out.
     await D.list_with_chunk_counts(ORG, [NS], tags_none=["source-kind:repo_file"], ch=ch)
+    # A folder of the documents (`knowledge.list` with `delimiter`): the top, and a later
+    # page of a folder under the filters a list takes.
+    await D.directory_entries(
+        ORG,
+        [NS, "n2"],
+        prefix="doc://" if f else "",
+        limit=50,
+        after=(NS, "doc://a0", True) if f else None,
+        include_superseded=f,
+        tag_filter=TagFilter(("t",), "folded_any") if f else None,
+        dated=DateRange(_DT.replace(tzinfo=None), _DT.replace(tzinfo=None)) if f else None,
+        exclude_replaced=f,
+        exclude=_WITHHELD.sql if f else None,
+        ch=ch,
+    )
     # `loom rechunk`'s pages: one source's documents by its tag or its address prefix.
     await D.live_addresses(
         ORG,
@@ -903,6 +923,7 @@ async def _vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     # What the op that sets a namespace's method writes, and reads before it does.
     await S.write_method(DOCS, ORG, NS, "hnsw", actor="user:x", ch=ch)
     await V.live_chunks(ORG, NS, model="m", ch=ch)
+    await V.written_7d(ORG, NS, model="m", ch=ch)
     await S.graph_bytes_held(DOCS, ORG, NS, ch=ch)
     await preflight.oldest_replica_version(ch)
 
@@ -930,6 +951,62 @@ async def _vector_copy(ch: RecordingCH, c: dict[str, Any]) -> None:
         )
     move = RevisionMove("doc://a", revision=2, upto_version=5, to_version=7, tags=["t"])
     await C.copy_revisions_rows(ORG, NS, [move], stamp=stamp, ch=ch)
+
+
+async def _vector_copy_split(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A split of an oversized cluster by the clustered copy's upkeep
+    (`vector_ivf_maintenance`): the count of each cluster's rows; the halving of one
+    (its sample, the copy of its rows nearer the second centre under the new cluster,
+    the copies whose rows a delete outside the clusters lease took and their delete,
+    each side's mean, and the delete of the copies when a side is empty or reads never
+    switched to the split); then the delete of the copied rows from the cluster they
+    left, a page of keys at a time, the re-centre of the split clusters from their live
+    rows when a re-centre since the switch took their means with the copied rows, and
+    the delete of the generations below the serving one."""
+    import numpy as np
+
+    from server.knowledge.app.vector_ivf_maintenance import NONE_ERASED
+    from server.knowledge.store import vector_centroids
+    from server.knowledge.store import vector_copy as C
+
+    centres = (np.ones(4, dtype=np.float32), np.zeros(4, dtype=np.float32))
+    key = (0, "doc://a", 0, 1)
+    await C.cluster_sizes(ORG, NS, model=MODEL, ch=ch)
+    await C.split_sample(ORG, NS, model=MODEL, cid=1, rows=10, ch=ch)
+    await C.copy_side_b(ORG, NS, model=MODEL, cid=1, to=2, centres=centres, ch=ch)
+    await C.unheld_copies(ORG, NS, model=MODEL, cid=1, to=2, ch=ch)
+    await C.delete_moved(ORG, NS, model=MODEL, cid=2, keys=[key], wait=True, ch=ch)
+    await C.split_means(ORG, NS, model=MODEL, cid=1, to=2, centres=centres, ch=ch)
+    await C.delete_copies(ORG, NS, model=MODEL, cid=2, ch=ch)
+    await C.moved_keys(ORG, NS, model=MODEL, to=2, after=(0, "", 0, 0), rows=10, ch=ch)
+    await C.delete_moved(ORG, NS, model=MODEL, cid=1, keys=[key], ch=ch)
+    # `_resume` passes the clusters it split as `cids`, one array parameter, so one id
+    # renders the shape.
+    await C.survivor_means(
+        ORG,
+        NS,
+        model=MODEL,
+        cids=[1],
+        where=NONE_ERASED.where,
+        params=dict(NONE_ERASED.params),
+        rows={1: 1},
+        ch=ch,
+    )
+    await vector_centroids.delete_generations_below(ORG, NS, "documents", "", generation=3, ch=ch)
+
+
+async def _ivf_build_generations(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Two centroid generation statements of an `ivf` build (`vector_ivf_build`) and of
+    the copy back-fill's check (`vector_copy_backfill`): whether the generation it
+    trained is still stored, which an erasure may have deleted, and the delete of the
+    generations below one but the serving one (`keep`; the check keeps none). Their reads
+    of a generation and of the newest one render through `erasure.chunk_ivf_recentre`."""
+    from server.knowledge.store import vector_centroids
+
+    await vector_centroids.has_generation(ORG, NS, "documents", "", 2, ch=ch)
+    await vector_centroids.delete_generations_below(
+        ORG, NS, "documents", "", generation=2, keep=1, ch=ch
+    )
 
 
 # The index build's reads find one partition, one index row and one process below the
@@ -1180,6 +1257,37 @@ async def _allowlist_remove(ch: RecordingCH, c: dict[str, Any]) -> None:
     await C.allowlist_remove(ORG, NS, "k1", "k2", reason="note", removed_by="me", ch=ch)
 
 
+async def _session_receipt(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads of `session.receipt`, `session.list` and the memory half of
+    `code.agent_sessions`, with and without background work that names an MCP connection's
+    run alone."""
+    from server.core.session_sql import SessionRows
+    from server.insights.store import session_cost
+    from server.memory.store import reads, receipt_reads, usage
+    from server.tasks.store import run_state, runs
+
+    rows = SessionRows(ORG, "s1", ("r1",), (NS, "n2"), (NS,), ("ana@x",), _DT, _DT)
+    connections = ["c1"] if c["connections"] else []
+    window: dict[str, Any] = {"since": _DT, "until": _DT}
+    await runs.session_runs(ch, ORG, "s1")
+    await runs.still_in_session(ch, ORG, "s1", [(NS, "r1")])
+    await session_cost.ledger_namespaces(ORG, "s1", ["r1"], **window, ch=ch)
+    await receipt_reads.receipt_namespaces(ORG, "s1", ["r1"], **window, ch=ch)
+    await session_cost.shared_connections(rows, ["c1"], ch=ch)
+    await session_cost.ledger_cost(rows, connections, [], ch=ch)
+    await session_cost.turn_cost(rows, ch=ch)
+    await session_cost.call_facts(rows, ["q1"], ch=ch)
+    await receipt_reads.session_servings(rows, ch=ch)
+    await reads.heads_at_keys(ORG, [NS, "n2"], ["k1"], ch=ch)
+    await usage.session_signals(ORG, [NS], [_UUID], ["r1"], ch=ch)
+    await run_state.own_namespaces(ch, ORG, ["human:ana@x"])
+    await run_state.repo_namespaces(ch, ORG, ["r1"], ["human:ana@x"])
+    await run_state.recent_sessions(
+        ch, ORG, [NS, "n2"], admin=[NS], own_actors=["human:ana@x"], since=_DT, limit=51
+    )
+    await receipt_reads.served_counts(ORG, ["s1"], own_subjects=["ana@x"], since=_DT, ch=ch)
+
+
 async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.core import namespace_write_marks as W
     from server.insights.store import audit as A
@@ -1190,6 +1298,15 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import redaction as R
 
     f = c["filters"]
+    await A.list_page(
+        ORG,
+        scope_where=" AND namespace = {ns:String}",
+        scope_params={"ns": NS},
+        event_type="memory.conflict_resolver",
+        resolver_memory_ids=[_UUID],
+        limit=501,
+        ch=ch,
+    )
     await A.earliest_audit_ts(ch=ch)
     await A.latest_checkpoints(10, ch=ch)
     await A.list_by_request_id("r1", ch=ch)
@@ -1850,6 +1967,15 @@ async def _scope_decision_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
     await code_plane_reads.scope_undecided_count(ORG, NS, **where, ch=ch)
 
 
+async def _served_excerpts(ch: RecordingCH, _v: dict[str, Any]) -> None:
+    """A code read's lessons: the served rows of the memories linked to the file read
+    (`served_excerpts`)."""
+    from server.memory.store import code_plane_reads
+
+    memory = (NS, "a", "-", "-", "k", "00000000-0000-0000-0000-000000000001")
+    await code_plane_reads.served_excerpts(ORG, [NS], [memory], limit=3, ch=ch)
+
+
 async def _runs_without_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads that leave a curator pass's row out and that no other drive reaches:
     run.list's ungraded page and its count (a filled input takes the first value of
@@ -1937,13 +2063,30 @@ async def _rebuild_session_chunks(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _clean_up(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The clean-up report: a group's rows, the last day each was served, and since when
-    the org's reads are kept."""
+    the org's reads are kept; and what the automatic clean-up reads beside it: its
+    namespaces, its own audit rows, and the list and count of what it expired."""
+    from server.insights.store import audit as A
     from server.memory.store import clean_up
+    from server.memory.store.reads import Identity, count_by_namespace, list_by_namespace
 
     await clean_up.group_rows(
-        ORG, NS, c["group"], since=_DT, operations=["memory.search"], limit_s=2.0, ch=ch
+        ORG,
+        NS,
+        c["group"],
+        since=_DT,
+        operations=["memory.search"],
+        limit_s=2.0,
+        only_takeable=c["only_takeable"],
+        ch=ch,
     )
     await clean_up.kept_since(ORG, limit_s=2.0, ch=ch)
+    await clean_up.clean_up_namespaces((ORG, NS), limit=500, refused=["x"], ch=ch)
+    scope = {"scope_where": " AND namespace = {ns:String}", "scope_params": {"ns": NS}}
+    await A.list_page(ORG, **scope, reasons=["clean_up_unused"], limit=1600, ch=ch)
+    ident = Identity(org=ORG, namespace=NS, agent="a", user_id="-", session_id="-")
+    gone = {"deleted_only": True, "include_tombstoned": True, "scope": WHOLE_NAMESPACE}
+    await list_by_namespace(ident, preview=True, limit=101, ch=ch, **gone)
+    await count_by_namespace(ident, ch=ch, **gone)
 
 
 _CLEAN_UP_ROW = {
@@ -2357,6 +2500,97 @@ async def _facts_relation_support(ch: RecordingCH, c: dict[str, Any]) -> None:
                 windowed=windowed,
             )
             await ch.query_all(walked, params={**at, **hop})
+
+
+async def _facts_oriented_list(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A `facts.list` over a registered relation with aliases or an inverse: its forms as
+    stated and its inverse forms with the ends swapped, merged per served row, under each
+    anchor, with and without the support test and its window, now and at a past time;
+    each with and without the inverse half and the merged `min_co_occur` test, and from a
+    bound end the halves of a verb that is its own inverse."""
+    from server.memory.store import fact_relations
+
+    past = bool(c["past"])
+    ends = {"pair": ["subj", "obj"], "side": ["subj"], "entity": ["ent"], "none": []}[c["anchor"]]
+    where = [
+        "org = {org:String}",
+        "namespace = {ns:String}",
+        fact_relations.interval_sql(past=past),
+    ]
+    params: dict[str, Any] = {
+        "org": ORG,
+        "ns": NS,
+        "lim": 51,
+        "min_co": 2,
+        "subj": ["alice"],
+        "obj": ["acme"],
+        "ent": ["alice"],
+        "fwd": ["own", "hold"],
+        "bwd": ["own_by"],
+        "shown": "owns",
+    }
+    if past:
+        params["as_of"] = _dt.datetime(2026, 1, 1)
+    # (backward, symmetric): a verb that is its own inverse reads its forms the other way
+    # only from a bound end (`Forms.read_by`).
+    halves = [(False, False), (True, False)]
+    if c["anchor"] in ("pair", "side"):
+        halves.append((True, True))
+    for backward, symmetric in halves:
+        for min_co in (False, True):
+            shape = {
+                "ends": ends,
+                "backward": backward,
+                "symmetric": symmetric,
+                "min_co": min_co,
+                "sort_by": c["sort_by"],
+            }
+            if c["read"] == "plain":
+                sql = fact_relations.oriented_list_sql(where, **shape)
+                await ch.query_all(sql, params=params)
+                continue
+            first, second = fact_relations.oriented_statements(where, past=past, **shape)
+            await ch.query_all(first if c["read"] == "window" else second, params=params)
+
+
+async def _facts_inverse_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads of a namespace that registers a verb with an inverse beside the oriented
+    list: the neighbours of an entity, each relation stored under an inverse counted on the
+    other side, and a closure hop that walks the inverse's facts from the other end, with
+    and without the support test, now and at a past time."""
+    from server.core.ch_params import one_of
+    from server.memory.app.facts import RELATIONS_SQL
+    from server.memory.app.facts_closure import INVERSE_SQL
+    from server.memory.store import fact_relations
+    from server.memory.store.fact_graph import _traverse_hop_sql
+
+    past = bool(c["past"])
+    inverse, bound = one_of("relation", ["own_by"], "inv")
+    params: dict[str, Any] = {"org": ORG, "ns": NS, "lim": 21, "ent": ["alice"], **bound}
+    if past:
+        params["as_of"] = _dt.datetime(2026, 1, 1)
+    await ch.query_all(fact_relations.related_sql(past=past, inverse=inverse), params=params)
+    for sql in fact_relations.related_statements(past=past, inverse=inverse):
+        await ch.query_all(sql, params=params)
+    hop = _traverse_hop_sql(
+        typed=True,
+        relation_predicate=RELATIONS_SQL,
+        validity_predicate=f"AND {fact_relations.interval_sql(past=past)}",
+        supported=bool(c["supported"]),
+        past=past,
+        closure=c["closure"],
+        inverse_predicate=INVERSE_SQL,
+    )
+    walked = {
+        "min_co": 1,
+        "rels": ["depend_on"],
+        "irels": ["need_by"],
+        "frontier": ["checkout"],
+        "visited": ["checkout"],
+        "top_k_per_hop": 5,
+        "cap": 401,
+    }
+    await ch.query_all(hop, params={**params, **walked})
 
 
 async def _facts_relation_hop(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3297,6 +3531,24 @@ _EVIDENCE_TURN_ROWS = rows_by_substring(
 )
 
 
+async def _private_note_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The namespaces a person owns, one of which a private save is addressed to, the heads a
+    namespace holds under a note's keys, whether it holds a note about a team, which of the
+    keys a run's report names it holds, and memory.list's page and count of those notes."""
+    from server.auth.personal_namespace import OWN_PREFIXES
+    from server.memory.store import private_notes
+    from server.memory.store.reads import Identity, count_by_namespace, list_by_namespace
+
+    await private_notes.owned_namespaces(ORG, "alice@example.test", OWN_PREFIXES)
+    await private_notes.heads(ORG, NS, ["k1", "k2"])
+    await private_notes.tagged(ORG, NS, "private-to:team")
+    await private_notes.keys_held(ORG, NS, ["k1", "k2"])
+    every = Identity(org=ORG, namespace=NS, agent="*")
+    notes: dict[str, Any] = {"scope": WHOLE_NAMESPACE, "private_tag": "private-to:team", "ch": ch}
+    await list_by_namespace(every, preview=True, limit=51, **notes)
+    await count_by_namespace(every, **notes)
+
+
 async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.knowledge.store import gaps, query_history
     from server.memory.domain.definitions import PRIVATE_CANDIDATE_KINDS
@@ -3764,6 +4016,9 @@ def cases() -> list[Case]:
         )
     )
     out.append(
+        Case("private_note_reads", "server.memory.store.private_notes", _private_note_reads, {})
+    )
+    out.append(
         Case(
             "definition_draft_reads",
             "server.knowledge.store.query_history",
@@ -3859,6 +4114,14 @@ def cases() -> list[Case]:
     )
     out.append(
         Case(
+            "served_excerpts",
+            "server.memory.store.code_plane_reads",
+            _served_excerpts,
+            {},
+        )
+    )
+    out.append(
+        Case(
             "user_corrections.reads",
             "server.memory.store.user_corrections",
             _user_correction_reads,
@@ -3912,7 +4175,7 @@ def cases() -> list[Case]:
             "clean_up.report",
             "server.memory.store.clean_up",
             _clean_up,
-            {"group": GROUPS},
+            {"group": GROUPS, "only_takeable": (False, True)},
             rows=rows_by_substring(
                 {"OVER () AS total": [_CLEAN_UP_ROW], "minOrNull(ts)": [{"since": _DT}]}
             ),
@@ -4020,6 +4283,27 @@ def cases() -> list[Case]:
             "server.memory.store.fact_graph",
             _facts_relation_hop,
             {"closure": (None, "out", "in"), "supported": (False, True), "past": (False, True)},
+        )
+    )
+    out.append(
+        Case(
+            "facts_oriented_list",
+            "server.memory.store.fact_relations",
+            _facts_oriented_list,
+            {
+                "anchor": ("pair", "side", "entity", "none"),
+                "read": ("plain", "exact", "window"),
+                "sort_by": ("co_occur", "recency"),
+                "past": (False, True),
+            },
+        )
+    )
+    out.append(
+        Case(
+            "facts_inverse_reads",
+            "server.memory.store.fact_relations",
+            _facts_inverse_reads,
+            {"closure": ("out", "in"), "supported": (False, True), "past": (False, True)},
         )
     )
     out.append(
@@ -4301,6 +4585,13 @@ def cases() -> list[Case]:
         ),
         Case("vector_index", "server.knowledge.store.vector_index", _vector_index, {}),
         Case("vector_copy", "server.knowledge.store.vector_copy", _vector_copy, {}),
+        Case("vector_copy.split", "server.knowledge.store.vector_copy", _vector_copy_split, {}),
+        Case(
+            "vector_centroids.build_generations",
+            "server.knowledge.store.vector_centroids",
+            _ivf_build_generations,
+            {},
+        ),
         Case(
             "vector_index_build",
             "server.knowledge.store.vector_index",
@@ -4366,6 +4657,12 @@ def cases() -> list[Case]:
         Case("suite_drafts", "server.knowledge.store.suite_drafts", _suite_drafts, {}),
         Case("suite_copies", "server.knowledge.store.suite_copies", _suite_copies, {}),
         Case("ledger_repos", "server.insights.store.audit", _ledgers, {"filters": (False, True)}),
+        Case(
+            "session_receipt",
+            "server.insights.store.session_cost",
+            _session_receipt,
+            {"connections": (False, True)},
+        ),
         Case(
             "document_check",
             "server.insights.store.audit",

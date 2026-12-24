@@ -42,10 +42,11 @@ from server.memory.app import capture_review, definition_allow, webhooks
 from server.memory.app.decision_trust import apply_page_trust, wanted_trust_fields
 from server.memory.app.review_routes import refuse_non_person
 from server.memory.domain import conflict_resolution as cr
-from server.memory.domain import review_policy
+from server.memory.domain import protection, review_policy
 from server.memory.domain.definitions import DEFINITION_KEY_PREFIX
 from server.memory.domain.sensitivity import HIGH
 from server.memory.domain.temporal_sql import PROPOSED_STATUS, SERVED_STATUSES
+from server.memory.store import protection_gate
 from server.memory.store.rows import stored_value_text
 from server.observability import degradations
 from server.operations.read_projection import project_rows
@@ -248,7 +249,11 @@ async def handle_conflicts_list(
     project_rows(
         out_rows, _ConflictRow, input.fields, always=frozenset({"memory_key", "sensitivity"})
     )
-    return ConflictsListOutput(rows=out_rows, next_before_version=next_before)
+    return ConflictsListOutput(
+        rows=out_rows,
+        next_before_version=next_before,
+        next_version_cursor=str(next_before) if next_before is not None else None,
+    )
 
 
 async def handle_conflicts_propose_revision(
@@ -647,13 +652,17 @@ async def handle_conflicts_bulk_accept(
     results: list[_ConflictBulkResult] = []
     for item in input.items:
         try:
-            result = await _accept_bulk_item(input, item)
+            with review_policy.known():
+                result = await _accept_bulk_item(input, item)
         except Exception as e:  # noqa: BLE001 — one item's failure must not stop the others
             from server.memory.store.pg_memory import AdmissionContendedError
 
             if review_policy.refused(e):
                 # The rule's answer for this item, in its words: no failure of the call.
                 results.append(_bulk_accept_result(item, "failed", review_policy.REVIEW_REQUIRED))
+                continue
+            if isinstance(e, protection.MemoryProtectedError):
+                results.append(_bulk_accept_result(item, "failed", protection.REASON))
                 continue
             degradations.partial("conflicts.bulk_accept", "item_unresolved", e)
             if isinstance(e, AdmissionContendedError):
@@ -672,6 +681,7 @@ async def handle_conflicts_bulk_accept(
         resolved=sum(r.status == "resolved" for r in results),
         stale=sum(r.status == "stale" for r in results),
         failed=sum(r.status == "failed" for r in results),
+        skipped_protected=sum(r.reason == protection.REASON for r in results),
     )
 
 
@@ -735,6 +745,10 @@ async def _resolve_reviewed_pair(
         winner, loser = await _bulk_memory_pair(memory_repo, input, item)
         if not _bulk_pair_is_current(winner, loser, item):
             return _bulk_accept_result(item, "stale", "Memory revision or conflict changed")
+        # First: it counts a person's pin, which the test after it refuses too.
+        leaves = await protection_gate.skipper(input.org, input.namespace, "retire")
+        if leaves(winner) or leaves(loser):
+            return _bulk_accept_result(item, "failed", protection.REASON)
         if _bulk_pair_is_protected(winner, loser):
             return _bulk_accept_result(item, "failed", "A memory is protected from bulk acceptance")
         # The resolver's own order and standing checks: a pair it would not retire is a

@@ -69,6 +69,7 @@ Accept reviewed update suggestions, each on its own.
 | `resolved` | `int` |  |
 | `stale` | `int` |  |
 | `failed` | `int` |  |
+| `skipped_protected` | `int` | The failed items that name a memory a person pinned or verified, which only a person's own call retires while the namespace's `memory_protection` is on (`reason` `memory_protected`). |
 
 ## `conflicts.list`
 
@@ -98,6 +99,7 @@ List unresolved conflicts: memories flagged as contradicting another, each with 
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `rows` | `list[_ConflictRow]` | Conflicted memories, newest version first, without a row whose listed version was gone before its value was read; empty on a `count_only` or `keys_only` call. |
 | `next_before_version` | `int \| None` | The version of the last row the page listed, in `rows` or left out: pass it as `before_version` for the next page; null on the last page. |
+| `next_version_cursor` | `str \| None` | The same cursor as decimal text for readers whose JSON numbers lose precision. |
 | `total` | `int \| None` | The live conflicted rows of the namespace; set on a count_only call. |
 | `open_conflicts` | `int \| None` | The open conflicts in the same scope, as a person decides them: two conflicted rows that name each other count once, and a conflicted row no other names back counts once; set on a count_only call. |
 | `proposals` | `int \| None` | The pending proposals in the same scope, from the same read; set on a count_only call. |

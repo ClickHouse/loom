@@ -316,11 +316,12 @@ def default_branches(org: str) -> set[str]:
     }
 
 
-def unknown_result(name: str, suggestions: list[str]) -> dict[str, Any]:
+def unknown_result(name: str, suggestions: list[str], org: str) -> dict[str, Any]:
     """The tool result for a namespace no repository or tracker has. A code read gets
-    `code_answers.unknown_namespace` instead."""
+    `code_answers.unknown_namespace` instead. `org`: the org the call acts in, whose
+    default a code tool that names no namespace reads."""
+    from server.code.app.source import served_default
     from server.code.domain.scope import current_code_scope
-    from server.settings import settings
 
     said = [f"no namespace {name!r}: no indexed repository or tracker record has that name."]
     if suggestions:
@@ -329,7 +330,7 @@ def unknown_result(name: str, suggestions: list[str]) -> dict[str, Any]:
     # What a code tool reads without the name; with neither, nothing.
     if current_code_scope():
         said.append("On a code tool, omit `namespace` to use this checkout's repository.")
-    elif settings.code_namespace:
+    elif served_default(org):
         said.append("On a code tool, omit `namespace` to use this server's default repository.")
     msg = " ".join(said)
     body = {"error": msg, "code": UNKNOWN_NAMESPACE, "namespace": name, "did_you_mean": suggestions}

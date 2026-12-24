@@ -28,7 +28,8 @@ from server.memory.app.search.scoring import per_key_fetch
 from server.memory.app.search.telemetry import credit_merged_hits
 from server.memory.app.search_tag_filter import stamp_row_tags
 from server.memory.domain import code_change
-from server.memory.domain.search_types import SearchHit
+from server.memory.domain.search_types import Looked, SearchHit
+from server.observability import degradations
 from tests.unit._search_plan import NO_DEADLINE, answered, search_plan, turns_found
 from tests.unit.checked_repo_search_fakes import install_repo_search
 from tests.unit.memory_search_fakes import install_search_fakes
@@ -359,10 +360,23 @@ async def test_a_failing_slow_or_abstaining_decision_search_leaves_the_base(
     monkeypatch.setattr(
         "server.memory.app.search.handle_memory_search", _search(PLANES, [], delay=0.05)
     )
-    assert await repo_decisions.search_repo_decisions(BASE, TRUNK) is None
+    assert await repo_decisions.search_repo_decisions(BASE, TRUNK) == "dropped"
     # the decision search abstains: its hits are not an answer
-    monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search({}, []))
+    empty = _search({}, [])
+    monkeypatch.setattr("server.memory.app.search.handle_memory_search", empty)
+    degradations.begin()
     assert await repo_decisions.search_repo_decisions(BASE, TRUNK) is None
+    assert degradations.current() == []
+
+    # its vector leg failed open: that it found none says nothing
+    async def fails_open(inp: MemorySearchInput) -> MemorySearchOutput:
+        out = await empty(inp)
+        out._looked = Looked(failed=[TRUNK])
+        return out
+
+    monkeypatch.setattr("server.memory.app.search.handle_memory_search", fails_open)
+    assert await repo_decisions.search_repo_decisions(BASE, TRUNK) == "dropped"
+    assert degradations.current() == ["loom_search: repo_decisions_dropped (vector_leg_empty)"]
 
 
 @pytest.mark.asyncio
@@ -408,6 +422,7 @@ async def test_the_decision_search_is_merged_llm_free_and_carries_the_tokens_rea
     try:
         set_current_auth(pinned)
         readmit = BASE.model_copy(update={"floor_mode": "readmit"})
+        readmit._ranks_settled = frozenset({"stage"})
         assert await repo_decisions.search_repo_decisions(readmit, TRUNK) is not None
         (settled,) = resolved
         assert (settled.user_id, settled.read_scope) == ("alice", "own_user")
@@ -417,9 +432,10 @@ async def test_the_decision_search_is_merged_llm_free_and_carries_the_tokens_rea
         assert (settled.top_k, settled.legs, settled.memory_type) == (fetch, ["memory"], "decision")
         assert settled.floor_mode == "drop"
         assert _is_llm_free(settled) and settled._merged_into_parent
-        # an own_user token that names no user is refused, and the leg answers nothing
+        assert settled._ranks_settled == readmit._ranks_settled
+        # an own_user token that names no user is refused, and the leg is dropped
         set_current_auth(unresolvable)
-        assert await repo_decisions.search_repo_decisions(BASE, TRUNK) is None
+        assert await repo_decisions.search_repo_decisions(BASE, TRUNK) == "dropped"
     finally:
         set_current_auth(None)
 

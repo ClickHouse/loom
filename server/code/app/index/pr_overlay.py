@@ -43,8 +43,9 @@ import hashlib
 import logging
 import re
 import time
-from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -52,6 +53,11 @@ from typing import Any, Literal, NamedTuple, cast
 
 from server.code.api.models_common import CHANGES_MAX
 from server.code.app.common import record_code_overlay
+from server.code.domain.extract.registrations import (
+    MAX_SOURCE_BYTES,
+    Registration,
+    registrations,
+)
 from server.code.domain.index.overlay_merge import (
     OVERLAY_TIER,
     SURE,
@@ -95,6 +101,8 @@ TYPE_KINDS = ("class", "struct", "interface", "enum", "type", "trait", "record")
 # not a setting: a coding agent's hook asks after each edit and stops waiting after a few
 # seconds; the parse one ask leaves running is kept for the next
 WORKING_PARSE_WINDOW_S = 1.0
+# The budget shape of a request that sends a working tree (OP_SHAPE_BUDGETS_P99_MS)
+WORKING_SHAPE = "working_tree"
 _CACHE_MAX = 64
 _HUNK_RE = re.compile(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
@@ -105,8 +113,8 @@ NO_MERGE_BASE = "no_merge_base"
 NOT_REACHED = "not reached"
 # There too: the changed files' index rows did not read, so their calls are the parsed ones
 INDEX_ROWS_UNREAD = "index rows of the changed files unread; a call may be missing"
-# What starts a part of the note that says what only the edges lack
-_EDGES_ONLY = ("calls of ", "callers of ")
+# What starts a part of the note a brief's verdict does not rest on
+_NOT_IN_BRIEF = ("calls of ", "callers of ")
 # Why a changed file keeps its index rows (`PrOverlay.unused`)
 LANGUAGE = "language"  # its calls cannot be listed
 NOT_PARSED = "not_parsed"  # no text, or its parse, its calls or their binding failed
@@ -146,9 +154,10 @@ def note_may_change(note: str) -> bool:
 
 
 def brief_note(note: str) -> str:
-    """An `overlay_note` without what only the edges of a live overlay lack: a brief judges the
-    lines the PR changes, and names the changed files it did not read by its own caps."""
-    return "; ".join(p for p in note.split("; ") if not p.startswith(_EDGES_ONLY))
+    """An `overlay_note` without what only the edges of a live overlay, or a working tree's
+    `overlay_changes`, lack: a brief judges the lines the PR changes, and names the changed
+    files it did not read by its own caps."""
+    return "; ".join(p for p in note.split("; ") if not p.startswith(_NOT_IN_BRIEF))
 
 
 @dataclass(frozen=True)
@@ -205,11 +214,15 @@ class PrOverlay:
     # The ids of the definitions the PR removes, which calls from other files still name
     gone: frozenset[str] = frozenset()
     changes: tuple[OverlayChange, ...] = ()  # of the calls in `replaced`, by path and line
-    changes_known: bool = False  # the replaced files were compared with their index rows
+    changes_known: bool = False  # each file in `replaced` was compared with its index rows
     # replaced path -> its calls that the extractor or the index declined
     misses: dict[str, tuple[CallSite, ...]] = field(default_factory=dict)
+    # replaced path -> what its text registers, in place of its `code_registrations` rows,
+    # which stay when that could not be read
+    registrations: dict[str, tuple[Registration, ...]] = field(default_factory=dict)
     # changed file that keeps its index rows -> why (`LANGUAGE` and the reasons below it)
     unused: dict[str, str] = field(default_factory=dict)
+    moves_known: bool = True  # False: git did not say which deleted files moved
     kind: Kind = "pr"
 
     @property
@@ -219,6 +232,13 @@ class PrOverlay:
     @property
     def added(self) -> list[OverlaySymbol]:
         return [s for s in self.symbols if s.status == "added"]
+
+    @property
+    def registrations_unread(self) -> frozenset[str]:
+        """The replaced paths whose text's registrations could not be read, which an
+        answer that lists registrations notes: their `code_registrations` rows describe
+        the indexed text."""
+        return self.replaced.difference(self.registrations)
 
     def symbols_named(self, name: str) -> list[OverlaySymbol]:
         """The definitions of the PR's post-image that `name` names (`symbols_named`)."""
@@ -255,6 +275,16 @@ def symbols_named[S: Any](symbols: Collection[S], name: str) -> list[S]:
         if not out and "." in name:
             return symbols_named(symbols, name.replace(".", "::"))
     return out
+
+
+# The keys of `working_disclosure`, for a reader of an op's answer that imports no wire
+# model: the brief builder copies them from its impact read.
+WORKING_FIELDS = (
+    "overlay_unused",
+    "overlay_changes",
+    "overlay_changes_more",
+    "overlay_changes_known",
+)
 
 
 def working_disclosure(
@@ -339,6 +369,17 @@ def posted(pr_number: int) -> PostImage | None:
     """The post-image this request sent for `pr_number`, if any."""
     img = _POSTED.get()
     return img if img is not None and img.kind == "pr" and img.pr_number == int(pr_number) else None
+
+
+@contextmanager
+def index_alone() -> Iterator[None]:
+    """Reads inside answer from the index alone: those of a namespace that the text this
+    request sent is not of."""
+    token = _POSTED.set(None)
+    try:
+        yield
+    finally:
+        _POSTED.reset(token)
 
 
 def has_working() -> bool:
@@ -431,7 +472,7 @@ def reads_post_image[H: Callable[..., Awaitable[Any]]](handler: H) -> H:
             _POSTED.reset(token)
             if img.kind == "working":
                 # last: a parse outweighs the shape the handler notes for its answer
-                note_budget_shape("working_tree")
+                note_budget_shape(WORKING_SHAPE)
 
     return run  # type: ignore[return-value]
 
@@ -809,11 +850,13 @@ async def _changed_in_mirror(ov: PrOverlay, git_dir: str) -> dict[str, str]:
     try:
         moves = await gitrepo.diff_paths_renamed(git_dir, ov.base_sha, ov.head_sha)
     except gitrepo.GitError as e:
-        # the hunks miss deleted, binary and cut files, and which files moved: noted, so the
-        # overlay is not cached
+        # the diff misses the files past its cut, and a moved one reads as deleted in it:
+        # noted, so the overlay is not cached
         degradations.partial("git_mirror", "overlay_paths_unread", e)
-        ov.changed_paths = list(ov.hunks)
-        return {}
+        ov.moves_known = False
+        deleted = deleted_paths(ov.diff)
+        ov.changed_paths = [*ov.hunks, *deleted]
+        return deleted
     ov.changed_paths = sorted({*moves, *filter(None, moves.values())})
     # a new path without a line in the diff is empty or binary: it has no calls
     return {
@@ -907,12 +950,14 @@ class _Facts(NamedTuple):
     sites: tuple[CallSite, ...] | None = None
     text: SentText = SentText()
     lang: str = ""  # '' when no parser reads it
+    registrations: tuple[Registration, ...] | None = ()  # None: they could not be read
 
     def weight(self) -> int:
         """Bytes it holds, near enough for the cache's `maxweight`: a repository chooses the
         size of its files."""
         text = len(self.text.code) + len(self.text.quoted) + len(self.text.imported)
-        return text + 500 * len(self.symbols) + 100 * len(self.sites or ())
+        rows = len(self.sites or ()) + len(self.registrations or ())
+        return text + 500 * len(self.symbols) + 100 * rows
 
 
 class _Edges(NamedTuple):
@@ -1087,6 +1132,7 @@ class ParsedSymbols(NamedTuple):
     lang: str  # '' when no parser reads the file
     kept: bool  # its facts, which are whole, were in the per-file cache: no parse ran
     code: str  # `SentText.code`; '' when its calls could not be listed
+    registrations: tuple[Registration, ...] | None  # as `_Facts` has them
 
 
 async def parse_symbols(
@@ -1101,7 +1147,9 @@ async def parse_symbols(
         return None
     pf, facts = got
     kept = pf is None and not facts.degraded  # a parse that failed leaves no `pf` either
-    return ParsedSymbols(facts.symbols, facts.degraded, facts.lang, kept, facts.text.code)
+    return ParsedSymbols(
+        facts.symbols, facts.degraded, facts.lang, kept, facts.text.code, facts.registrations
+    )
 
 
 def _parsed_facts(path: str, source: bytes) -> tuple[Any, _Facts] | None:
@@ -1139,8 +1187,21 @@ def _parsed_facts(path: str, source: bytes) -> tuple[Any, _Facts] | None:
         sites=sites,
         text=text,
         lang=pf.lang,
+        registrations=_registrations(pf, path, len(source)),
     )
     return pf, facts
+
+
+def _registrations(pf: Any, path: str, size: int) -> tuple[Registration, ...] | None:
+    """What the parsed file `path` of `size` bytes registers, as the ingest reads it; None
+    when that cannot be read."""
+    if size > MAX_SOURCE_BYTES or not settings.code_registration_facts:
+        return ()
+    try:
+        return tuple(registrations(pf, path))
+    except Exception as e:  # noqa: BLE001 — registrations never fail the file's symbols and calls
+        logger.debug("pr_overlay: registrations of %s failed: %s", path, e)
+        return None
 
 
 def _parsed_edges(path: str, source: bytes, names: _Names) -> _Edges | None:
@@ -1238,6 +1299,8 @@ async def _parse_post_image(
     )
     await _bind_files((org, ns), ov, sent, bindable, deadline, hard_end)
     ov.replaced = _replaced_paths(ov, sent, deleted)  # not a file whose calls did not bind
+    stated = {p: sent[p].facts.registrations if p in sent else () for p in ov.replaced}
+    ov.registrations = {p: facts for p, facts in stated.items() if facts is not None}
     left_out += await _merge_index(repo, org, ns, ov, sent, deleted, index)
     _note_left_out(ov, sent, left_out)
 
@@ -1279,11 +1342,17 @@ def _replaced_paths(
     ov: PrOverlay, sent: Mapping[str, _Sent], deleted: Mapping[str, str]
 ) -> frozenset[str]:
     """The sent files whose calls are all known, and the deleted ones but for the old path of
-    a file whose calls are not (`keeps_rows`)."""
+    a file whose calls are not (`keeps_rows`), which any deleted one can be while its move is
+    not known."""
+
+    def stays(path: str, moved_to: str) -> bool:
+        ends: Collection[str] = [moved_to] if ov.moves_known else ov.unused
+        return any(keeps_rows(path, end, ov.unused) for end in ends)
+
     return frozenset(
         [
             *(p for p in sent if p not in ov.unused),
-            *(p for p, moved_to in deleted.items() if not keeps_rows(p, moved_to, ov.unused)),
+            *(p for p, moved_to in deleted.items() if not stays(p, moved_to)),
         ]
     )
 
@@ -1525,9 +1594,14 @@ async def _merge_index(
     ov.changes = tuple(
         sorted((c for m in merged.values() for c in m.changes), key=lambda c: (c.path, c.line))
     )
-    ov.changes_known = True
     ov.misses = {p: m.misses for p, m in merged.items() if m.misses}
-    return []
+    # a deleted file past DELETED_MAX, or whose merge raised, stays hidden and its removed
+    # calls are not in `changes`, which only a working tree's answer lists
+    unlisted = len(ov.replaced - changed.keys() - set(moved.values()) - merged.keys())
+    ov.changes_known = not unlisted
+    if not unlisted or ov.kind != "working":
+        return []
+    return [f"calls of {unlisted} deleted file(s) not listed as removed"]
 
 
 async def _declined_calls(
@@ -1558,8 +1632,9 @@ def _merged_files(
     moved: Mapping[str, str],
     ov: PrOverlay,
 ) -> dict[str, FileMerge]:
-    """`merge_file` of each replaced file but those it raised for. One not in `changed` is
-    deleted, so it has no text; one in `moved` has its rows under the old path given there."""
+    """`merge_file` of each replaced file whose index rows were read, but those it raised for.
+    One not in `changed` is deleted, so it has no text; one in `moved` has its rows under the
+    old path given there."""
     from server.code.app.symbol.edges import _GRAPH_EDGE_KINDS
 
     out: dict[str, FileMerge] = {}
@@ -1580,7 +1655,7 @@ def _merged_files(
                 sites=(f.facts.sites or ()) if f else (),
                 missed=f.edges.misses if f else (),
                 declined=declined.get(at, ()),
-                was=[_indexed_definition(r) for r in defined],
+                was=[row_definition(r) for r in defined],
                 now=[_sent_definition(s) for s in f.facts.symbols] if f else (),
                 text=f.facts.text if f else SentText(),
                 lost=ov.gone,
@@ -1591,7 +1666,8 @@ def _merged_files(
     return out
 
 
-def _indexed_definition(r: Mapping[str, Any]) -> Definition:
+def row_definition(r: Mapping[str, Any]) -> Definition:
+    """The definition a symbol row is of: an index row, or a `SentFile.row`."""
     return Definition(
         name=norm(str(r["qualified_name"])),
         symbol_id=str(r["symbol_id"]),
@@ -1652,7 +1728,7 @@ def _note_left_out(ov: PrOverlay, sent: dict[str, _Sent], unmerged: list[str]) -
     over the size cap, a parse past its limits or one that raised, and calls the extractor
     could not list, fail the same way for the same content: an overlay with only those is
     cached with this note, and `degraded` does not list them. A file not reached keeps the
-    overlay out of the cache (`load_pr_overlay`). A part that starts as one of `_EDGES_ONLY`
+    overlay out of the cache (`load_pr_overlay`). A part that starts as one of `_NOT_IN_BRIEF`
     is not in a brief's note (`brief_note`)."""
     from server.code.app.symbol.diff import _parse_unified_diff_full, new_side_paths
 

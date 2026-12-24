@@ -505,12 +505,20 @@ UNTIMED_MEMOS: dict[str, str] = {
     "server/auth/keyring.py::_key_id": "none: a signing key's public PEM",
     "server/auth/keyring.py::_pem_root": "none: the signing secret a setting holds",
     "server/clients/bedrock.py::_connection": "none: a region a setting names",
+    "server/clients/github_issues.py::_exist_query": (
+        "none: a count of issues, at most `EXIST_BATCH`"
+    ),
     "server/code/app/index/shards.py::_listed": "none: a setting's value",
     "server/code/app/search/priors.py::_compiled_globs": "none: a setting's value",
     "server/code/domain/declaration.py::parser_for": "none: a grammar",
     "server/code/domain/extract/bounded_parse.py::_grammar": "none: a grammar",
     "server/code/domain/extract/lang_python.py::_reexport_facts": "stamped: a Python module's text",
     "server/code/domain/extract/lang_typescript_nodes.py::_parser": "none: a grammar",
+    "server/code/domain/extract/overlay_sites.py::_part_of": "none: a grammar's node type",
+    "server/code/domain/extract/registrations_events.py::_query": (
+        "none: a grammar and a query pattern the code names"
+    ),
+    "server/code/domain/index/repos.py::_credential_in_remote": "none: a setting's value",
     "server/core/ch_names.py::_tokens": "none: the database names the settings give",
     "server/core/credential_fields.py::_fields": "none: a model class",
     "server/core/credential_fields.py::carries_credential": "none: a model class",
@@ -520,9 +528,24 @@ UNTIMED_MEMOS: dict[str, str] = {
     "server/core/pg_mirrors.py::_table_pattern": "none: a table the code names and a database",
     "server/core/secrets_at_rest.py::_fernet": "none: a purpose the code names and a root secret",
     "server/core/vectors/code_tables.py::_parse": "none: a setting's value",
+    "server/core/vectors/index/pg_state.py::_write_slot_sql": "none: a slot `methods.slot` names",
+    "server/core/vectors/index/state.py::_write_slot_sql": (
+        "none: a table and a slot the code names"
+    ),
     "server/core/vectors/index/state.py::sql": "none: an index spec the code declares",
     "server/core/vectors/placeholders.py::_shared_placeholder": "none: a vector dimension",
+    "server/help/app/docs.py::_split_shipped": "none: the path of a page this build ships",
+    "server/help/domain/index.py::_fold_shipped": "none: a word of a page this build ships",
+    "server/identity/domain/relation_map.py::stored_form": (
+        "none: a relation spelling an admin's ontology register names"
+    ),
     "server/knowledge/domain/catalog_card.py::_phrase_patterns": "none: a setting's phrases",
+    "server/knowledge/domain/extraction.py::container_of": (
+        "none: a source profile's container rule"
+    ),
+    "server/knowledge/domain/link_audits.py::labels_to_promote": (
+        "none: an origin, label counts and the precision floor settings"
+    ),
     "server/knowledge/domain/near_duplicates.py::projection_matrix": "none: a dimension and a seed",
     "server/knowledge/domain/reference_rules.py::compiled_json": "none: a configured rule",
     "server/knowledge/domain/source_rules.py::occurrence_window": "none: a day and a time zone",
@@ -533,6 +556,9 @@ UNTIMED_MEMOS: dict[str, str] = {
     "server/memory/domain/record_constraints.py::_compiled": (
         "none: the pattern of a schema an admin registered, approved or set"
     ),
+    "server/observability/event_args.py::_ledger_hidden": "none: a model class",
+    "server/observability/event_args.py::_ledger_withheld": "none: a model class",
+    "server/observability/event_args.py::_vocabulary_fields": "none: a model class, or None",
     "server/operations/arguments.py::known_fields": "none: a model class",
     "server/operations/content.py::_holds_content": "none: a model class",
     "server/operations/content.py::_verdicts": "none: a model class",

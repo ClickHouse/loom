@@ -60,9 +60,9 @@ from server.memory.app.handlers import (
     handle_memory_clear,
     handle_memory_delete,
     handle_memory_delete_version,
-    handle_memory_get,
     handle_memory_get_by_id_op,
-    handle_memory_pin,
+    handle_memory_get_op,
+    handle_memory_pin_op,
     handle_memory_touch,
     handle_memory_unpin,
 )
@@ -71,12 +71,17 @@ from server.memory.app.query import (
     handle_memory_list_op,
     handle_memory_statuses,
 )
-from server.memory.app.read_receipts import memory_list_items, records_receipts
+from server.memory.app.read_receipts import (
+    memory_list_items,
+    records_receipts,
+    records_write_check,
+)
 from server.memory.app.restore import handle_memory_restore
 from server.memory.app.update import handle_memory_update, handle_memory_update_by_id
 from server.memory.app.verify import handle_memory_verify, verify_audit_subject
-from server.memory.app.write import handle_memory_set
+from server.memory.app.write import handle_memory_set_op
 from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S, Operation, Role
+from server.operations.reply_shape import OFFSET, ReplyShape
 
 # ============================================================
 # Operation declarations
@@ -86,7 +91,7 @@ memory_get = Operation(
     name="memory.get",
     input_model=MemoryGetInput,
     output_model=MemoryGetOutput,
-    handler=records_receipts()(handle_memory_get),
+    handler=records_receipts()(handle_memory_get_op),
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
@@ -97,7 +102,7 @@ memory_set = Operation(
     session_content=True,
     input_model=MemorySetInput,
     output_model=MemorySetOutput,
-    handler=handle_memory_set,
+    handler=records_write_check(handle_memory_set_op),
     idempotent=True,  # idempotent on (identity tuple, memory_key)
     required_role=Role.WRITER,
     audit=False,
@@ -108,7 +113,7 @@ memory_pin = Operation(
     maturity="experimental",
     input_model=MemorySetInput,  # reuses set's input shape
     output_model=MemorySetOutput,
-    handler=handle_memory_pin,
+    handler=records_write_check(handle_memory_pin_op),
     idempotent=True,
     required_role=Role.WRITER,
     audit=False,
@@ -176,6 +181,12 @@ memory_list = Operation(
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
+    reply_shape=ReplyShape(
+        kind="items",
+        paths=("entries",),
+        resume=OFFSET,
+        spare=("private_entries", "private_total", "private_namespace"),
+    ),
 )
 
 memory_keys = Operation(
@@ -284,7 +295,7 @@ memory_amend = Operation(
     idempotent=False,
     required_role=Role.WRITER,
     audit=True,
-    # The key, the span, the reason, both versions and the hash: never the text.
+    # The key, the span, the reason and both versions: never the text.
     audit_subject=amend_audit_subject,
 )
 

@@ -661,6 +661,7 @@ def listed(monkeypatch: pytest.MonkeyPatch, grants: dict) -> dict[str, Any]:
     """alice writes `a`, `b` and the collection `COL`, reads `v`, and `code-x` is a
     repository she writes. The owner's saved pick in the namespace picker is
     `state["saved"]`; the kinds read fresh each time."""
+    from server.auth import sharing
     from server.identity.app import caller_defaults, namespace_kinds
 
     grants.update(
@@ -684,8 +685,12 @@ def listed(monkeypatch: pytest.MonkeyPatch, grants: dict) -> dict[str, Any]:
             raise BackendUnavailableError("kinds could not be read")
         return dict(state["kinds"])
 
+    async def _tree(org: str) -> sharing.Tree:
+        return sharing.Tree(parent={COL: ""})  # the mint reads a collection's grants under it
+
     monkeypatch.setattr(caller_defaults, "saved_default", _saved)
     monkeypatch.setattr(namespace_kinds, "kind_map", _kinds)
+    monkeypatch.setattr(sharing, "tree", _tree)
     return state
 
 

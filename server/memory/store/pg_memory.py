@@ -4707,12 +4707,13 @@ async def live_key_heads(
     scope: Any,
     status: str = "",
     pinned: bool = False,
+    deleted: bool = False,
 ) -> list[dict[str, Any]]:
     """The live heads of `keys` in `namespace`, of every identity `scope` may read: what a
     write's same-key read decides on, current at the commit, where ClickHouse may not
     hold a write that answered at it yet. `status` keeps the heads in that status alone,
     and `pinned` the pinned ones, so a caller that wants those fetches no whole row of
-    another."""
+    another. `deleted` adds the deleted heads."""
     wanted = sorted({k for k in keys if not pg.unstorable(k)})
     if not wanted or pg.unstorable((org, namespace)):
         return []  # no head holds what Postgres cannot store
@@ -4723,14 +4724,50 @@ async def live_key_heads(
         kept = f" AND coalesce(row->>'status', 'active') = ${len(args)}"
     if pinned:
         kept += " AND coalesce((row->>'pinned')::boolean, false)"
+    if not deleted:
+        kept += " AND row->>'tombstoned_at' IS NULL"
     rows = await pg.fetch(
         f"SELECT {_COUNTED_ROW} FROM loom.memory_current c {_COUNTERS} "
         "WHERE org = $1 AND namespace = $2 "
-        "AND memory_key = ANY($3::text[]) AND row->>'tombstoned_at' IS NULL"
-        f"{kept}{pg_scope_and(scope, args)}",
+        f"AND memory_key = ANY($3::text[]){kept}{pg_scope_and(scope, args)}",
         *args,
     )
     return [_counted(r) for r in rows]
+
+
+async def newest_version(org: str, namespace: str) -> int:
+    """`reads.namespace_version` as of the last commit; 0 for a namespace with no memory."""
+    newest = await pg.fetchval(
+        "SELECT max(version) FROM loom.memory_current WHERE org = $1 AND namespace = $2",
+        org,
+        namespace,
+    )
+    return int(newest or 0)
+
+
+async def tagged_revisions(
+    org: str, namespace: str, prefix: str, *, limit: int
+) -> list[dict[str, Any]]:
+    """The heads of `namespace` with a tag that starts with `prefix`, deleted ones too, and
+    its revisions with one whose row ClickHouse's history lacks, still owed or parked, newest
+    version first."""
+    tagged = (
+        "EXISTS (SELECT 1 FROM jsonb_array_elements_text({row}->'tags') AS t(tag) "
+        "WHERE starts_with(t.tag, $3))"
+    )
+    rows = await pg.fetch(
+        f"SELECT {HEAD_COLUMNS} FROM loom.memory_current c "
+        f"WHERE c.org = $1 AND c.namespace = $2 AND {tagged.format(row='c.row')} "
+        f"UNION ALL SELECT {_JOURNAL} FROM loom.memory_deliveries d "
+        f"JOIN loom.memory_journal j ON {_POINTED} WHERE d.org = $1 AND d.namespace = $2 "
+        f"AND NOT d.settled AND d.targets & {MEMORY_ROW} <> 0 "
+        f"AND {tagged.format(row="j.payload->'row'")} ORDER BY version DESC LIMIT $4",
+        org,
+        namespace,
+        prefix,
+        limit,
+    )
+    return [decode_head(r) for r in rows]
 
 
 async def live_sibling_heads(

@@ -359,7 +359,8 @@ async def written_since(
 ) -> bool | None:
     """Whether a document the search by date `request` lists was written in the second
     of `listed_at`, when its first page was read, or after: write times hold whole
-    seconds, so a write earlier in that second reads as one too. One read of its order
+    seconds, so a write earlier in that second reads as one too. Its filters are the
+    search's, facet conditions included (`SearchRequest.docset`). One read of its order
     statement over its namespaces' own documents, ended at the first row
     (`recent_statement`'s `written_after`), and when none, the same statement over the
     copies in their mirrors that `plan` reads, ended at the first copy the caller's
@@ -377,7 +378,9 @@ async def written_since(
         top_k=1,
         words=words,
         tokens=words,
+        docset=request.docset(),
         source_homes=request.sources.homes if request.sources is not None else (),
+        kind_keys=request.kind_keys(),
     )
     ch = get_client()
     where, params = await search._where(query, ch)

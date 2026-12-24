@@ -22,9 +22,10 @@ import hashlib
 import json
 import re
 from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from itertools import combinations
 from typing import Any, Final
 
 from pydantic import ConfigDict, Field
@@ -54,6 +55,13 @@ from server.memory.domain.entity_blocking import name_keys
 # schemas/migrations/325_entity_records.sql: no record or spec is written until every live
 # replica runs it.
 ENTITY_RECORDS_MIGRATION: Final = 325
+# schemas/migrations/379_entity_pairs.sql: no suggestion or decision on an entity address is
+# written until every live replica runs it.
+ENTITY_PAIRS_MIGRATION: Final = 379
+# not a setting: a verified key held by more records is a shared address, not one identity
+VERIFIED_HOLDERS_MAX: Final = 8
+# The owner of an alias a decision on an entity address writes: `decision:<id>`.
+DECISION_OWNER: Final = "decision:"
 FIELD_NAME: Final = re.compile(r"[a-z][a-z0-9_]{0,31}")
 _FIELD: Final = f"^{FIELD_NAME.pattern}$"
 # Each bounds one record's row; the writer checks a built record against them again.
@@ -69,6 +77,10 @@ PUT_ROWS_MAX: Final = 50_000  # not a setting: the records one write takes
 ORIGIN_RE: Final = re.compile(
     r"(catalog:[A-Za-z0-9_.-]{1,128}/[A-Za-z0-9_.-]{1,128}|stream:[A-Za-z0-9_.-]{1,128})"
 )
+# A word of a name: a run of letters and digits, every separator and punctuation mark
+# splitting. The name scorer, the name keys a record is filed under and the suggestion
+# pass's blocking read all split names by it.
+NAME_WORD: Final = re.compile(r"[^\W_]+")
 
 
 class MatchKeySpec(ClosedModel):
@@ -234,22 +246,10 @@ def parse_address(address: str) -> EntityRef | None:
         return None
 
 
-# What a build answers an `entity:` value of `entity.decide` or `entity.history`: it decides
-# on stored names only, and no fleet wait clears that.
-ADDRESS_DECISIONS_UNSUPPORTED: Final = (
-    "this build does not decide on entity addresses; that needs every replica upgraded to "
-    "a release with entity address decisions"
-)
-
-
-def refuse_entity_addresses(**values: str | None) -> None:
-    """ValidationError (`entity_address_unsupported`, the field) for an entity address
-    among `values`, the name fields of an entity decision or history read."""
-    for name, value in values.items():
-        if value and value.lstrip()[: len(ENTITY_SCHEME)].lower() == ENTITY_SCHEME:
-            raise ValidationError(
-                ADDRESS_DECISIONS_UNSUPPORTED, reason="entity_address_unsupported", field=name
-            )
+def names_entity_address(value: str | None) -> bool:
+    """Whether a name field of an entity decision or history read holds an entity address
+    (`entity:` in any case), which those ops decide on or list apart from stored names."""
+    return value is not None and value.lstrip()[: len(ENTITY_SCHEME)].lower() == ENTITY_SCHEME
 
 
 class RecordRefused(ValueError):
@@ -277,6 +277,15 @@ class RecordInput:
     partition: str = ""
     keep_out_hashes: tuple[str, ...] = ()
     dropped: Mapping[str, int] = field(default_factory=dict)
+
+
+def record_name_keys(name: str) -> list[str]:
+    """The keys a record files its name `name` (in `normalize_name` form) under: its
+    blocking keys (`entity_blocking.name_keys`) and each of its words (`NAME_WORD`) as a
+    part, so a name whose words a comma joins is found by them."""
+    keys = [f"{nk.kind}:{nk.key}" for nk in name_keys(name)]
+    keys += (f"t:{w}" for w in NAME_WORD.findall(name) if w != name)
+    return list(dict.fromkeys(keys))
 
 
 @functools.lru_cache(maxsize=256)
@@ -355,9 +364,7 @@ def record_input(
         key=k,
         names=kept_names,
         name_keys=tuple(
-            dict.fromkeys(
-                f"{nk.kind}:{nk.key}" for n in kept_names for nk in name_keys(normalize_name(n))
-            )
+            dict.fromkeys(k for n in kept_names for k in record_name_keys(normalize_name(n)))
         ),
         aliases=kept_aliases,
         lookup_aliases=tuple(sorted(lookups)),
@@ -526,10 +533,34 @@ class EntityRecord:
     first_seen: datetime
     last_seen: datetime
     version: int
+    person_keys: tuple[str, ...] = ()
 
     @property
     def address(self) -> str:
         return address_of(self.kind, self.key)
+
+
+def pair_ends(a: str, b: str) -> tuple[str, str]:
+    """The canonical forms of two addresses, the lesser first: a pair has one key
+    whichever end it was found from."""
+    x, y = canonical(a), canonical(b)
+    return (x, y) if x <= y else (y, x)
+
+
+def verified_join(
+    holders: Sequence[EntityRecord], differents: Collection[tuple[str, str]] = ()
+) -> bool:
+    """Whether the holders of one verified key in one namespace and kind are one
+    identity: 2 to VERIFIED_HOLDERS_MAX of them, each from a different origin, with no
+    `different` decision (a `pair_ends` pair in `differents`) between any two. Holders
+    that share an origin make a reused key, and more than the bound a shared address."""
+    if not 2 <= len(holders) <= VERIFIED_HOLDERS_MAX:
+        return False
+    if len({h.origin for h in holders}) < len(holders):
+        return False
+    return not any(
+        pair_ends(a.address, b.address) in differents for a, b in combinations(holders, 2)
+    )
 
 
 @dataclass(frozen=True, slots=True)

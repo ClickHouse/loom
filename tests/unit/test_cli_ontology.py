@@ -736,6 +736,50 @@ def test_closure_in_writes_each_chain_in_the_facts_direction(
     ]
 
 
+def _chain_fact(a: str, b: str, direction: str, **read: Any) -> dict[str, Any]:
+    """A chain fact as a closure over `depends_on` serves it."""
+    return {"entity_a": a, "entity_b": b, "relation": "depends_on", "direction": direction} | read
+
+
+# A chain fact read from `needed_by`, the inverse of `depends_on`.
+READ_FROM_INVERSE = {"via_inverse": True, "read_from": "needed_by"}
+
+
+def test_closure_names_on_its_arrow_the_inverse_a_fact_is_read_from(
+    walks: Callable[..., Walks], capsys: pytest.CaptureFixture[str]
+) -> None:
+    # `cart needed_by pricing` is stored; the closure reads it as `pricing depends_on cart`.
+    node = _reached("pricing", "checkout", "cart", "pricing")
+    node["chain"] = [
+        _chain_fact("checkout", "cart", "in"),
+        _chain_fact("cart", "pricing", "in", **READ_FROM_INVERSE),
+    ]
+    walks({"seed": "checkout", "nodes": [node], "truncated": False})
+    _, out, _ = _run(capsys, "closure", "depends_on", "--from", "checkout", "--direction", "in")
+    assert out.splitlines()[1] == (
+        "    pricing  via: pricing -depends_on (read from needed_by)-> cart -depends_on-> checkout"
+    )
+
+
+def test_closure_asked_by_an_alias_names_each_arrow_by_the_relation_it_serves(
+    walks: Callable[..., Walks], capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Fails when an arrow names the alias typed: `requires (read from needed_by)` puts an
+    # alias beside the inverse's registered name, where the chain fact says `depends_on`.
+    node = _reached("pricing", "checkout", "cart", "pricing")
+    node["chain"] = [
+        _chain_fact("checkout", "cart", "out"),
+        _chain_fact("cart", "pricing", "out", **READ_FROM_INVERSE),
+    ]
+    server = walks({"seed": "checkout", "nodes": [node], "truncated": False})
+    _, out, _ = _run(capsys, "closure", "requires", "--from", "checkout")
+    assert server.sent[-1]["relations"] == ["requires"]
+    assert out.splitlines() == [
+        "What checkout reaches by requires (facts recorded in memories):",
+        "    pricing  via: checkout -depends_on-> cart -depends_on (read from needed_by)-> pricing",
+    ]
+
+
 @pytest.mark.parametrize(
     "direction, line",
     [
@@ -1125,11 +1169,20 @@ def test_confirm_at_a_commit_not_read_prints_each_change_not_read(
     )
 
 
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        _refused(404, "UNKNOWN_OP", "unknown operation namespace.confirm_ontology"),
+        # FastAPI's own, from a server that does not answer a missed route itself.
+        httpx.Response(404, json={"detail": "Not Found"}),
+    ],
+    ids=["coded", "uncoded"],
+)
 def test_a_server_without_confirm_is_said_as_such(
-    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str], refusal: httpx.Response
 ) -> None:
     server = wired(_stale_term())
-    server.confirms = [_refused(404, "UNKNOWN_OP", "unknown operation namespace.confirm_ontology")]
+    server.confirms = [refusal]
     code, out, err = _run(capsys, "confirm", "customer", "--seen", AT_SIG[:12])
     assert (code, out) == (1, "")
     assert err == (
@@ -1313,6 +1366,22 @@ def test_set_fails_on_a_ref_the_server_refuses_as_apply_would(
     assert code == 1 and APPLY_HINT not in out
     assert "names no symbol Customr" in err
     assert server.bodies(REGISTER) == []
+
+
+def test_a_server_that_names_the_op_it_lacks_is_said_to_have_no_try(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `UNKNOWN_OP`, unlike the 404 with no code the other tests answer, stops
+    `set`'s dry run or reaches `try` as a refusal."""
+    server = wired(_term("customer"))
+    unknown = {"code": "UNKNOWN_OP", "message": f"unknown operation {TRY}"}
+    server.tried = (404, {"detail": unknown})
+    code, out, _ = _run(capsys, "set", "customer", "--usage-notes", "x", "--json")
+    assert (code, json.loads(out)["preview"]) == (0, None)
+    assert _run(capsys, "try", "x")[0::2] == (
+        1,
+        "loom ontology try: this server cannot try a prompt yet\n",
+    )
 
 
 TRIED = {

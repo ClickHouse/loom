@@ -993,7 +993,7 @@ class Runtime:
                 base_url=self.env["LOOM_BASE_URL"],
                 api_key=admin,
             ) as agent:
-                await agent.namespaces.register(owner_email="dify-smoke@example.test")
+                await agent.namespaces.register(owner_email="dify-smoke-setup")
 
         asyncio.run(register())
 

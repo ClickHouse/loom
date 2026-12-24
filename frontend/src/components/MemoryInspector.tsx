@@ -61,7 +61,7 @@ import {
   relatedFacts,
 } from "../api";
 import { LockMemoryDialog, RedactVersionDialog, RejectMemoryDialog } from "../flows/MemoryReasonDialogs";
-import { navigationHref, useStore } from "../lib/state";
+import { navigationHref, reviewDecided, useStore } from "../lib/state";
 import { actorName } from "../lib/grantSubject";
 import { keyedTarget, openerUsable } from "../lib/place";
 import { graphSeedHref, isModifiedClick, openGraphAt } from "../lib/graphLink";
@@ -102,7 +102,7 @@ import { CopyButton } from "./CopyButton";
 import { PageLink } from "./PageLink";
 import { inFile, refPath, refRepo } from "../lib/instructionRefs";
 import { CODE_STATE, codeMark } from "../lib/codeState";
-import { factScopeOf, scopeBadge, scopeWords } from "../lib/factScope";
+import { factScopeOf, scopeBadge, scopeTip, scopeWords } from "../lib/factScope";
 import { AnchoredPopover } from "./ui/AnchoredPopover";
 import { CHIP_OUTLINE_CLASS } from "./ui/Chip";
 import { confirmAction } from "./ConfirmDialog";
@@ -119,6 +119,7 @@ import {
   isDecisionKey,
   listTimeTitle,
   PROPOSED_TAG,
+  PROTECTED_TIP,
   SENTINEL_AGENTS,
   tagLabel,
   USER_TAG,
@@ -127,7 +128,8 @@ import { parseChTime } from "../lib/chTime";
 import { docsText } from "../lib/docsText";
 import { isOwnPlace } from "../lib/namespace";
 import { detectEncodedValue } from "../lib/encoded";
-import { useNamespaceRoleRead } from "../lib/namespaceRole";
+import { roleOnNamespace, useNamespaceRoleRead } from "../lib/namespaceRole";
+import { PRIVATE_TAG } from "../lib/privateNotes";
 import { canCall } from "../lib/canCall";
 import { ACCESS_LOADING, callReason, codeMember } from "../lib/callReason";
 import {
@@ -180,7 +182,7 @@ import {
   editAlert,
   editLine,
   editNotSaved,
-  forgetRow,
+  forgetAttestation,
   lineNames,
   noLongerRestsOn,
   refusalLine,
@@ -194,6 +196,7 @@ import {
   SUPERSEDED_ABOUT,
 } from "../lib/upstream";
 import { useRestingOn } from "../lib/useRestingOn";
+import { deleteRefuses, EDIT_INSTEAD } from "../lib/deletedMemories";
 import { linkEdge } from "../api/upstream";
 import {
   repointFirst,
@@ -204,6 +207,7 @@ import {
   useUpstreamNow,
   type OpenRow,
 } from "./UpstreamChangesSection";
+import { NamesReplaced } from "./NamesReplaced";
 import { RestsOnPicker } from "./RestsOnPicker";
 import { SectionEmpty } from "./SectionEmpty";
 import { WhyPanel } from "./WhyPanel";
@@ -246,6 +250,7 @@ const ReportProblemDialog = lazy(() =>
 const AskToRemoveDialog = lazy(() =>
   import("../flows/AskToRemoveDialog").then((m) => ({ default: m.AskToRemoveDialog })),
 );
+const MoveToTeamDialog = lazy(() => import("../flows/MoveToTeamDialog").then((m) => ({ default: m.MoveToTeamDialog })));
 
 // The served revisions of the memory are read when their section opens: the chunk loads then.
 const ServedRevisions = lazy(() => import("../flows/ServedRevisions").then((m) => ({ default: m.ServedRevisions })));
@@ -354,6 +359,16 @@ interface InspectorProps {
 const NOT_JSON =
   "This memory holds an object and the text is not valid JSON, so it was not saved. Correct it, or cancel to keep the stored value.";
 
+const NOT_FOUND: MemoryDetail = {
+  found: false,
+  value: null,
+  memory_type: null,
+  confidence: null,
+  version: null,
+  pinned: false,
+  created_at: null,
+};
+
 const isStoredObject = (value: unknown) => typeof value === "object" && value !== null && !Array.isArray(value);
 
 function parsesAsJson(text: string) {
@@ -416,8 +431,8 @@ export function MemoryInspector({
   const [loading, setLoading] = useState(true);
   // A Restore in flight for the memory on screen; reset when the drawer moves on.
   const [restoring, setRestoring] = useState(false);
-  // A set-aside or its restore takes away the button that held focus: the row's Status
-  // value, and whether it takes focus once the row is read again.
+  // A set-aside, its restore or Still true takes away the button that held focus: the row's
+  // Status value, and whether it takes focus once the row is read again.
   const statusValue = useRef<HTMLElement>(null);
   const focusStatus = useRef(false);
   const [editing, setEditing] = useState(false);
@@ -455,6 +470,7 @@ export function MemoryInspector({
   const [proposing, setProposing] = useState<{ source: Identity; key: string; row: MemoryDetail } | null>(null);
   // A removal request of a meeting or chat decision, asked in a dialog over the drawer.
   const [askingRemoval, setAskingRemoval] = useState(false);
+  const [moving, setMoving] = useState(false);
   // The source conversation, replayed in a dialog over the drawer.
   const [sourceThread, setSourceThread] = useState<ReplayThread | null>(null);
   const menuHandsOff = useRef(false);
@@ -517,6 +533,7 @@ export function MemoryInspector({
   // Set by "Ask about this", which closes the drawer for the assistant panel's field.
   const leaving = useRef(false);
   const inspect = useStore((s) => s.inspect);
+  const fromSession = useStore((s) => s.inspectedFrom === "session");
   const openMemory = onInspectMemory ?? ((key: string) => inspect(key, { namespace: identity.namespace }));
   // Another definition of the name is a namespace-wide row: it opens as one, whoever reads.
   const openDefinition =
@@ -534,23 +551,30 @@ export function MemoryInspector({
         namespace: identity.namespace,
         exact: verifyWriter,
       }));
+  // A memory of another namespace opens in the app's drawer, whichever drawer this one is.
+  const openIn = (
+    namespace: string,
+    key: string,
+    writer: { agent?: string; userId?: string; sessionId?: string; exact?: boolean },
+  ) => {
+    onClose();
+    inspect(key, { ...writer, namespace });
+  };
   const readMemory = useCallback(async (): Promise<MemoryDetail> => {
     const row = await getMemory(identity, memoryKey, { include_recall_breakdown: true, include_shared: true });
+    // The namespace holds no such key and the reader has a private note under it, which is
+    // read and written in the namespace it names, never here.
+    if (row.namespace && row.namespace !== identity.namespace) {
+      const { namespace, agent, user_id, session_id } = row;
+      return verifyWriter ? NOT_FOUND : { ...NOT_FOUND, namespace, agent, user_id, session_id };
+    }
     // A key lookup can fall back to a namesake if the selected writer's row disappeared.
     if (
       verifyWriter &&
       row.found &&
       (row.agent !== identity.agent || row.user_id !== identity.user_id || row.session_id !== identity.session_id)
     ) {
-      return {
-        found: false,
-        value: null,
-        memory_type: null,
-        confidence: null,
-        version: null,
-        pinned: false,
-        created_at: null,
-      };
+      return NOT_FOUND;
     }
     return row;
   }, [identity, memoryKey, verifyWriter]);
@@ -563,6 +587,7 @@ export function MemoryInspector({
     stewardOf !== null ||
     reportOf !== null ||
     askingRemoval ||
+    moving ||
     sourceThread !== null ||
     reasonDialog !== null ||
     redacting !== null ||
@@ -635,6 +660,7 @@ export function MemoryInspector({
     setRedacting(null);
     setBringingBack(null);
     setStewardOf(null);
+    setMoving(false);
     setRestoring(false);
     focusStatus.current = false;
     setRestoreHold(null);
@@ -666,6 +692,11 @@ export function MemoryInspector({
     readMemory()
       .then((res) => {
         if (!live) return;
+        if (!res.found && res.namespace) {
+          const { agent, user_id: userId, session_id: sessionId } = res;
+          openIn(res.namespace, memoryKey, { agent, userId, sessionId, exact: true });
+          return;
+        }
         detailOf.current = inspection.current;
         setDetail(res);
         setLoading(false);
@@ -858,6 +889,16 @@ export function MemoryInspector({
   const setReason = ownRow ? null : why("memory.set");
   const deleteReason = ownRow ? null : why("memory.delete");
   const verifyReason = why("memory.verify");
+  // The team a private note is about, where the move writes too.
+  const noteTeam = (detail?.private && detail.private_to) || "";
+  const moveToTeamReason =
+    setReason ??
+    callReason(
+      "memory.move_to_team",
+      { ...roleRead, role: roleOnNamespace(whoami, roleRead.rows, noteTeam) },
+      whoami,
+      noteTeam,
+    );
   // A decision whose read serves its review actions is confirmed through them: Confirm takes
   // Verify's place, writing the same record, and Still true goes where Confirm is offered or
   // where the reviews went unread. A server a release behind serves none: Verify stays. A
@@ -1021,10 +1062,9 @@ export function MemoryInspector({
         return;
       }
     }
-    // A row whose tags read undecided changes stage on a pin or an unpin, and a pin writes
-    // its kept tags: read it again to show both.
-    if (detail.kept_tags?.length) await reread();
-    else onChanged();
+    // A pin or an unpin can also change the row's stage, its tags and whether it is
+    // protected, which the server decides: read it again to show them.
+    await reread();
   };
 
   // Attest (or revoke). The server picks the actor from the token and binds
@@ -1050,18 +1090,16 @@ export function MemoryInspector({
       if (showing())
         setDetail({ ...detail, verified_by: r.verified_by, verified_at: r.verified_at, verification: r.verification });
       // The settle memory follows, for a read that lags: a verify settles the row's upstream
-      // notes, and a revoke brings them back.
+      // notes, and a revoke brings back those it settled.
       if (detail.memory_id && hitRow) {
-        if (live) forgetRow(detail.memory_id, hitRow);
+        if (live) forgetAttestation(detail.memory_id, hitRow);
         else if (detail.upstream_changes?.length)
-          rememberRow(detail.memory_id, hitRow, parseChTime(r.verified_at)?.getTime() ?? 0);
+          rememberRow(detail.memory_id, hitRow, "attestation", parseChTime(r.verified_at)?.getTime() ?? 0);
       }
-      // A person's attestation decides a row that reads undecided and clears its code, event
-      // and upstream marks: such a row is read again to show it. So is every row after a
-      // revoke, which can bring back a mark the drawer no longer holds.
-      if (live || detail.stage || detail.code?.length || detail.events?.length || detail.upstream_changes?.length)
-        await reread();
-      else onChanged();
+      // A person's attestation can also decide the row, protect it and clear its code, event
+      // and upstream marks and what it names of a replaced decision, and a revoke can undo
+      // each: read it again to show them.
+      await reread();
     } catch (e) {
       await verifyFailed(e, "Verify failed");
     }
@@ -1079,9 +1117,10 @@ export function MemoryInspector({
   };
 
   // Still true signs the text the drawer shows as checked after the event that made it out
-  // of date and against its code as it is now. It always attests, never revokes: Verify
-  // toggles, and on a verified memory it would take the attestation away. A fresh
-  // attestation is dated after the marks, so they go, and the row is read again to show that.
+  // of date, against its code as it is now and after the decision it names something from was
+  // replaced. It always attests, never revokes: Verify toggles, and on a verified memory it
+  // would take the attestation away. A fresh attestation is dated after the marks, so they go,
+  // and the row is read again to show that.
   // On a row that rests on changed upstreams it also settles their notes, after re-pointing
   // each ticked upstream replaced at another key.
   const onStillTrue = async () => {
@@ -1116,13 +1155,16 @@ export function MemoryInspector({
       if (showing())
         setDetail({ ...detail, verified_by: r.verified_by, verified_at: r.verified_at, verification: r.verification });
       if (n > 0 && detail.memory_id && hitRow)
-        rememberRow(detail.memory_id, hitRow, parseChTime(r.verified_at)?.getTime() ?? 0);
+        rememberRow(detail.memory_id, hitRow, "attestation", parseChTime(r.verified_at)?.getTime() ?? 0);
       toast(n > 0 ? stillTrueDone(n, { cleared, moved }) : `Marked still true; ${cleared}.`, "ok");
-      await reread();
+      if (marks.replaced) reviewDecided();
+      // The button leaves with the marks.
+      await onStateChanged();
     } catch (e) {
       await verifyFailed(e, "Still true failed");
     }
   };
+  const standing = detail && standingMarks(detail);
   const stillTrueButton =
     repository || stillTrueHidden ? null : (
       <Unavailable reason={stillTrueReason}>
@@ -1132,7 +1174,8 @@ export function MemoryInspector({
       </Unavailable>
     );
 
-  // A person's verdict on the fact: it helped, or relying on it went badly.
+  // A person's verdict on the fact: it helped, or relying on it went badly. The session
+  // timeline's steps keep what the agent reported, so a mark made from one says so.
   const onOutcome = async (outcome: "positive" | "negative") => {
     if (!detail?.memory_id) return;
     try {
@@ -1142,13 +1185,14 @@ export function MemoryInspector({
         toast("Couldn't record that", "error");
         return;
       }
-      if (r.quarantined) {
+      const said = [
+        outcome === "positive" ? "Recorded as used." : "Recorded as misled.",
         // Enough bad outcomes retire the memory: it leaves search.
-        toast("Recorded as unhelpful; the memory is now rejected", "ok");
-        await reread();
-        return;
-      }
-      toast(outcome === "positive" ? "Recorded as helpful" : "Recorded as unhelpful", "ok");
+        r.quarantined && "The memory is now rejected.",
+        fromSession && "It counts for the memory; this session's steps show only what the agent reported.",
+      ];
+      toast(said.filter(Boolean).join(" "), "ok");
+      if (r.quarantined) await reread();
     } catch (e) {
       toastError("Couldn't record that", e);
     }
@@ -1366,7 +1410,7 @@ export function MemoryInspector({
     if (!detail) return;
     const v = detail.value;
     const valueText = typeof v === "string" ? v : v == null ? "" : JSON.stringify(v, null, 2);
-    const lastRecalled = recalledLabel(detail);
+    const lastServed = servedLabel(detail);
     const tags = detail.tags && detail.tags.length ? detail.tags.join(", ") : "—";
     const block = [
       `Key:           ${memoryKey}`,
@@ -1375,7 +1419,7 @@ export function MemoryInspector({
       `Status:        ${statusLabel(detail.status)}`,
       `Created:       ${detail.created_at ? relativeTime(detail.created_at) : "—"}`,
       `Expires:       ${detail.expires_at ? relativeTime(detail.expires_at) : "Never expires"}`,
-      `Last recalled: ${lastRecalled}`,
+      `Last served:   ${lastServed}`,
       `Recall credit: ${creditLabel(detail.recall_count)}`,
       `Tags:          ${tags}`,
       ``,
@@ -1504,7 +1548,8 @@ export function MemoryInspector({
       });
       // The new version is epoch nanoseconds: the settle memory keeps whole milliseconds, as
       // a note's `since` reads, so a note raised after this write still shows.
-      if (settles && detail.memory_id && hitRow) rememberRow(detail.memory_id, hitRow, Math.floor(saved.version / 1e6));
+      if (settles && detail.memory_id && hitRow)
+        rememberRow(detail.memory_id, hitRow, "edit", Math.floor(saved.version / 1e6));
       toast(savedLine(moved), "ok");
     } catch (e) {
       // A save that answers after its editor or the drawer closed, or after another Edit, has
@@ -1611,9 +1656,7 @@ export function MemoryInspector({
     if (
       !(await confirmAction({
         title: `Delete ${memoryKey}?`,
-        message: `The row gets tombstoned but stays restorable for 14 days from Recently deleted.${
-          resting ? ` ${deleteAdds(resting.n)}` : ""
-        }`,
+        message: `${deleteRefuses()} ${EDIT_INSTEAD}${resting ? ` ${deleteAdds(resting.n)}` : ""}`,
         confirmLabel: "Delete",
         danger: true,
       }))
@@ -1633,7 +1676,8 @@ export function MemoryInspector({
     }
   };
 
-  // Once the row is read again after a set-aside or its restore, focus goes to its Status value.
+  // Once the row is read again after a set-aside, its restore or Still true, focus goes to its
+  // Status value.
   useEffect(() => {
     if (!focusStatus.current || !statusValue.current) return;
     focusStatus.current = false;
@@ -1641,9 +1685,11 @@ export function MemoryInspector({
   });
   const onStateChanged = async () => {
     focusStatus.current = true;
-    // A row gone, or not read, shows no Status value to take focus.
     const row = await reread();
-    if (!row?.found) focusStatus.current = false;
+    if (row?.found) return;
+    // A row gone, or not read, shows no Status value to take focus.
+    focusStatus.current = false;
+    if (row) contentRef.current?.focus();
   };
   // Restore a set-aside row: its status stays; the notes its set-aside settled show again,
   // and the reinstated notes it ends, which its answer names, leave the Upstream changes
@@ -1740,24 +1786,28 @@ export function MemoryInspector({
             reason: applyEverywhereReason,
             onSelect: () => void onApplyEverywhere(),
           },
-        !repository && {
-          label: "Copy live to namespace…",
-          icon: "folder-open",
-          reason: copyReason,
-          onSelect: handOff(() => setCopyOpen(true)),
-        },
+        // A private note goes to its team by its own button alone, which says who will read it.
+        !repository &&
+          !detail.private && {
+            label: "Copy live to namespace…",
+            icon: "folder-open",
+            reason: copyReason,
+            onSelect: handOff(() => setCopyOpen(true)),
+          },
         // Reviewed in the other namespace, where a live copy is not: the target list holds
         // only the namespaces the person writes.
-        !repository && {
-          label: "Propose to namespace…",
-          icon: "share",
-          onSelect: handOff(() => setProposing({ source: identity, key: memoryKey, row: detail })),
-        },
+        !repository &&
+          !detail.private && {
+            label: "Propose to namespace…",
+            icon: "share",
+            onSelect: handOff(() => setProposing({ source: identity, key: memoryKey, row: detail })),
+          },
         !repository &&
           (detail.lock_mode
             ? { label: "Unlock", icon: "lock", reason: lockReason, onSelect: onUnlock }
             : { label: "Lock…", icon: "lock", reason: lockReason, onSelect: handOff(() => setReasonDialog("lock")) }),
         !repository &&
+          !detail.private &&
           shareable && {
             label: "Share with every agent here",
             icon: "users",
@@ -1766,6 +1816,7 @@ export function MemoryInspector({
           },
         // Only while the namespace shares the key; a server that does not say offers it always.
         !repository &&
+          !detail.private &&
           detail.shared !== false && {
             label: "Stop sharing",
             icon: "user",
@@ -1845,6 +1896,7 @@ export function MemoryInspector({
     menuId,
   );
   const scopeText = detail?.found ? scopeBadge(detail) : "";
+  const scopeAbout = detail?.found ? scopeTip(detail) : "";
   const kindState = detail?.found ? detail.kind_state : undefined;
 
   return (
@@ -1896,6 +1948,8 @@ export function MemoryInspector({
                 pinned={!!detail?.pinned}
                 decision={detail?.memory_type === "decision" ? detail : undefined}
               />
+              {detail?.protected && <AboutBadge state="neutral" text="Protected" about={PROTECTED_TIP} />}
+              {detail?.private && <Badge size="sm" state="info" text="Private" />}
               {detail?.stage === "undecided" && <UndecidedBadge />}
               {kindState && (
                 <>
@@ -1910,7 +1964,12 @@ export function MemoryInspector({
                   )}
                 </>
               )}
-              {scopeText && <Badge size="sm" state="neutral" text={scopeText} />}
+              {scopeText &&
+                (scopeAbout ? (
+                  <AboutBadge state="neutral" text={scopeText} about={scopeAbout} label="Who can read this memory" />
+                ) : (
+                  <Badge size="sm" state="neutral" text={scopeText} />
+                ))}
               {detail?.status === "duplicate" && detail.canonical_key && (
                 <RedirectBadge canonicalKey={detail.canonical_key} onFollow={openMemory} />
               )}
@@ -1954,9 +2013,10 @@ export function MemoryInspector({
             {!reading && detail && detail.found && (
               <>
                 <TrustPanel detail={detail} conflictCount={conflictCount} />
-                {/* One Still true for both marks: with an event it stands beside Edit and Delete. */}
+                {/* One Still true for these marks: with an event it stands beside Edit and Delete,
+                    else with the code mark, else with what it names of a replaced decision. */}
                 <CodeMark detail={detail} confirmClears={confirmOffered}>
-                  {!standingMarks(detail).event && stillTrueButton}
+                  {!standing?.event && stillTrueButton}
                 </CodeMark>
                 <CodeLinks links={detail.code ?? []} />
                 <OutOfDateEvents detail={detail}>
@@ -1977,6 +2037,21 @@ export function MemoryInspector({
                     </Unavailable>
                   )}
                 </OutOfDateEvents>
+                <NamesReplaced
+                  detail={detail}
+                  namespace={identity.namespace}
+                  settledBy={confirmOffered ? "Confirm" : stillTrueButton && "Still true"}
+                  onOpen={(m) =>
+                    inspect(m.memory_key, {
+                      agent: m.agent,
+                      userId: m.user_id,
+                      sessionId: m.session_id,
+                      namespace: m.namespace,
+                    })
+                  }
+                >
+                  {!standing?.event && !standing?.code && stillTrueButton}
+                </NamesReplaced>
                 {detail.memory_id && hitRow && (
                   <UpstreamChangesSection
                     key={detail.memory_id}
@@ -2214,7 +2289,7 @@ export function MemoryInspector({
                         />
                       )}
                     </dd>
-                    <TipRow label="Last recalled" tip={RECALLED_TIP} value={recalledLabel(detail)} />
+                    <TipRow label="Last served" tip={SERVED_TIP} value={servedLabel(detail)} />
                     <TipRow label="Recall credit" tip={CREDIT_TIP} value={creditLabel(detail.recall_count)} />
                     {(() => {
                       // Drop sentinel agents (* wildcard, - no-agent default);
@@ -2225,7 +2300,7 @@ export function MemoryInspector({
                       if (rows.length === 0) return null;
                       return (
                         <>
-                          <dt className="text-text-muted">Recalled by</dt>
+                          <dt className="text-text-muted">Served to</dt>
                           <dd>
                             <div className="flex flex-wrap gap-1">
                               {rows.map((r) => (
@@ -2266,7 +2341,8 @@ export function MemoryInspector({
                                 : `Show all memories tagged ${label}`
                             }
                             onClick={elsewhere ? undefined : () => searchByTag(t)}
-                            onRemove={setReason ? undefined : () => onRemoveTag(t)}
+                            // The server keeps a private note's tag whatever a write sends.
+                            onRemove={setReason || t.startsWith(PRIVATE_TAG) ? undefined : () => onRemoveTag(t)}
                           />
                         );
                       })}
@@ -2832,6 +2908,13 @@ export function MemoryInspector({
                   </Button>
                 </Unavailable>
               )}
+              {noteTeam && !formOpen && !deleteLocked && (
+                <Unavailable reason={moveToTeamReason}>
+                  <Button type="secondary" htmlType="button" iconLeft="arrow-right" onClick={() => setMoving(true)}>
+                    {`Move to ${noteTeam}…`}
+                  </Button>
+                </Unavailable>
+              )}
               {/* Asking about a memory does not depend on editing it: it stays in view while
                   a form is open, unavailable until the form is saved or cancelled. */}
               <AskAboutThis
@@ -2953,6 +3036,21 @@ export function MemoryInspector({
                 target={{ memory_id: detail.memory_id }}
                 noun={detail.origin === "chat" ? "thread" : "meeting"}
                 onClose={() => setAskingRemoval(false)}
+              />
+            </Suspense>
+          )}
+          {moving && noteTeam && (
+            <Suspense fallback={null}>
+              <MoveToTeamDialog
+                org={identity.org}
+                team={noteTeam}
+                memoryKey={memoryKey}
+                onClose={() => setMoving(false)}
+                onMoved={(key) => {
+                  onChanged();
+                  openIn(noteTeam, key, { agent: "*" });
+                }}
+                onOpenTeam={(key) => openIn(noteTeam, key, { agent: "*" })}
               />
             </Suspense>
           )}
@@ -3194,8 +3292,8 @@ function ProvenanceSection({
   );
 }
 
-const RECALLED_TIP =
-  "Times an agent read recalled this memory (a search, a context pack or memory stack, an ask, a " +
+const SERVED_TIP =
+  "Times an agent read served this memory (a search, a context pack or memory stack, an ask, a " +
   "procedure match, a pre-edit file read), across its copies you can read. A read by key and the " +
   "dashboard's own reads are not counted, and a read takes a few seconds to show.";
 const CREDIT_TIP =
@@ -3208,7 +3306,7 @@ const CREDIT_TIP =
  *  than claiming no read. A missing time or the epoch sentinel (ClickHouse toDateTime(0) →
  *  1970-01-01) prints the count alone — the sentinel is truthy, so a plain `? :` would
  *  print "01/01/1970". */
-function recalledLabel(detail: {
+function servedLabel(detail: {
   recall_count?: number;
   last_recalled_at?: string | null;
   served_count?: number | null;
@@ -3935,10 +4033,25 @@ function LifecycleBadge({
   if (!key) return null;
   const info = key === "rejected" && decision ? rejectedDecision(decision) : LIFECYCLE[key];
   if (!info) return <Badge size="sm" state="neutral" text={key} />;
+  return <AboutBadge {...info} />;
+}
+
+/** A badge of the Inspector header with what it means on an info button beside it. */
+function AboutBadge({
+  state,
+  text,
+  about,
+  label = `About ${text.toLowerCase()}`,
+}: {
+  state: BadgeState;
+  text: string;
+  about: string;
+  label?: string;
+}) {
   return (
     <span className="inline-flex items-center gap-0.5">
-      <Badge size="sm" state={info.state} text={info.text} />
-      <IconButton icon="info-in-circle" size="sm" label={`About ${info.text.toLowerCase()}`} tooltip={info.about} />
+      <Badge size="sm" state={state} text={text} />
+      <IconButton icon="info-in-circle" size="sm" label={label} tooltip={about} />
     </span>
   );
 }

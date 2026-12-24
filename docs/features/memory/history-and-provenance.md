@@ -33,6 +33,13 @@ and `dispute` for the underlying facts. The first applicable rule selects the st
 | Eligible current content with a matching human attestation and applicable freshness checks satisfied | `follow_if_applicable` |
 | Other served claims, including authored claims without review and process-verified claims            | `validate_lead`        |
 
+A procedure's lifecycle is read from its stored body. When the body of the revision a read
+serves cannot be read, because reading it fails or a newer revision replaced it after the
+row was read, `lifecycle.procedure_status` is `unknown`, which counts as unavailable
+required evidence: a quarantined procedure loses `inspect_only` and no procedure reads
+`follow_if_applicable`. A body that fails to read is also noted in `degraded`, as
+`use_guidance: procedure_state_unknown`.
+
 A memory nobody decided (`stage=undecided`, see
 [stage and speaker](extraction.md#stage-and-speaker)) adds `stage_undecided` after the
 rules' reasons. It changes no step: the label a printed line carries says the memory is
@@ -561,10 +568,12 @@ ranks the memory down or leaves it out for them:
 - its [linked code](../../concepts/memory.md#memories-linked-to-code) changed, was not found
   again or is gone;
 - code that its linked code calls or reads changed (`dependencies_changed`);
-- [a PR or issue](../../concepts/memory.md#memories-made-stale-by-a-pr-or-issue) it calls
+- [a PR or issue](../../concepts/memory.md#memories-a-pr-or-issue-made-out-of-date) it calls
   unfinished merged or closed;
 - [a memory it rests on](../../concepts/memory.md#when-what-a-fact-rests-on-changes)
-  changed.
+  changed;
+- [a decision about something it names](#a-name-a-replaced-decision-was-about) was replaced
+  or set aside.
 
 A later change marks the memory again, and a code mark then names the later commit. A new
 text ends the confirmation with the text it was of. A revoke brings back the marks that
@@ -740,8 +749,9 @@ same 409. Both 404s carry the `memory_id`. A repeat writes no record and finishe
 write an earlier attempt left undone. A mark always beats a later write by the decision
 extractor; any other write after a review's record (a person's edit, another path's
 reject) wins over it. The audit row (`decision.review`) names the decision, the action,
-the hashes, the record, whether the caller took part, and for a withdraw whether it
-reopened the decision as an admin; never the reason, the note or a field's text.
+the record, whether the caller took part, and for a withdraw whether it reopened the
+decision as an admin; never the reason, the note, a field's text or the decision's
+hashes, which the review's record keeps.
 
 | Surface        | Confirm, correct, mark wrong or withdraw                                                                                                                                |
 | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -763,6 +773,103 @@ wrong ([decisions that wait for review](../tasks-and-decisions.md#decisions-that
 | TypeScript SDK | The generated op call for `decision.review_queue`                                                                                         |
 | CLI            | `loom review list --namespace <ns> --mine`, `--marked-wrong`                                                                              |
 | Dashboard      | The Review queue's **Meetings and chat** tab, with its count; the memory drawer's **Unconfirmed** label opens it on a decision that waits |
+
+## A name a replaced decision was about
+
+"Sessions live in Redis" becomes "Sessions live in Postgres". An older memory, "Export
+`REDIS_URL` before the integration tests", was never linked to that decision, so no
+[upstream note](../../concepts/memory.md#when-what-a-fact-rests-on-changes) reaches it.
+`memory.get` and `memory.get_by_id` then answer `names_replaced`:
+
+```json
+"names_replaced": [{
+  "name": "REDIS_URL",
+  "about": "Redis",
+  "change": "replaced",
+  "changed_at": "2026-12-03T09:14:07Z",
+  "namespace": "acme",
+  "memory_key": "decisions/session-store",
+  "memory_id": "…",
+  "agent": "claude-code",
+  "user_id": "-",
+  "session_id": "-",
+  "text": "Names `REDIS_URL`. A decision about Redis was replaced on 3 December: acme/decisions/session-store. Check this note before you rely on it."
+}]
+```
+
+It says what happened, not that the memory is wrong. It changes no rank and hides nothing.
+`memory_key` is the memory to open: the one that took the decision's place, or the decision
+itself when its own text changed or it was set aside (`change: "set_aside"`). An answer
+lists the three newest, and `names_replaced_more` counts the rest of the 20 newest it checks.
+Both fields are left out when there is nothing to say, and a read of a `high` memory without
+its value has neither.
+
+**Where it shows.** The hits of `memory.search`, `loom_search` and `memory.for_file` carry the
+newest mark alone in `names_replaced`, with a shorter `text`, and count the others in
+`names_replaced_more`. The lines printed for an agent (`context.pack`, `loom_search`,
+`memory.for_file` and the coding-agent plugins that print them) say it after the label and
+before the memory's own text: "names `REDIS_URL`; a decision about Redis was replaced on 3
+December (acme/decisions/session-store)". On a memory copied from outside Loom that sentence
+opens the fenced text over MCP, since the names it quotes are text that writers chose. In the
+dashboard, the
+memory's drawer has a line for each mark with a link to the decision. The memories of a
+namespace that carry one are listed by
+[`namespace.worklist`](../namespaces-and-sharing.md#names-of-a-replaced-decision-in-the-worklist),
+`loom worklist --kind names_replaced` and the Review queue. `memory.ask`, a read for a past
+time and the rows a search answers in `taken_up_results` carry none. A
+[private note](../namespaces-and-sharing.md#private-notes) is marked by the decisions of the
+team it is about, for its owner alone, and no list names it.
+
+**When.** A decision, a preference or a memory tagged `constraint` that applies to the whole
+namespace got another text, was superseded or was set aside, after the memory was last
+written or confirmed. A memory with a `repo:` tag is marked by the decisions of its own
+repositories and by those with no such tag. An undecided memory, one about a stated time,
+and the types `episodic` and `experiment` are not marked, and a memory linked to the decision
+has its upstream note instead.
+
+**Which names.** Products, packages, services, commands, flags, variables and paths that the
+old text used and the new one does not keep in force. The new text must say that the name is
+gone, or bring a name of its own: a rewording that only leaves a word out marks nothing. The
+memory uses the name when it writes it, or an identifier with it as a whole part
+(`REDIS_URL`, not `RedisStore`), and does not say that it is gone. A name marks nothing when
+more than 20 live memories of the namespace use it, or when another live decision, written
+or confirmed after the replacement, still does.
+
+**What clears it.** Undoing the replacement, deleting or redacting the decision, _Still
+true_ (`memory.verify`) or a corrected text of the memory: each at the next read, because
+the mark is computed at the read and never stored. A new replacement shows within about a
+minute. A server process lists a namespace's replaced decisions at its first such read; one
+that cannot be listed or confirmed in time leaves the marks out and names
+`names_replaced_unread` in `degraded`.
+
+A read looks up how the namespace uses at most eight names, and the process keeps each answer
+for ten minutes. A memory that uses more of them gets the marks of the first eight, with
+`names_replaced_unread` in `degraded`, and its next read looks up the names after those. The
+same entry stands for a mark whose texts could not all be read; the other marks are served.
+Of a page of hits, the first 20 of each namespace that use such a name are checked, and the
+entry stands for the rest.
+
+Replacements made before the upgrade count too: an older note can be marked at its first
+read. _Still true_ or a corrected text clears it.
+
+Not found:
+
+- a product written in lower case with no backticks, unless Loom knows it as a tool, and an
+  unknown one at the start of a sentence;
+- GitHub, Kubernetes and other words that name too many things to point at one;
+- a ban on one use: "never run Terraform on a laptop" keeps Terraform in force;
+- "gone" said in another language than English;
+- a memory imported after the replacement: it counts as written at its import;
+- a decision that was moved to another key, or deleted with nothing in its place;
+- a replaced decision past the newest 4,000 of a namespace, or past the newest 2,000 that
+  dropped a name (`loom.memory.names_replaced.cut`, in
+  [telemetry](../observability/telemetry.md#retrieval-quality));
+- a name past the first 4,000 characters of either text;
+- in the hits of a search and in the lists, a name past the first 1,200 characters of the
+  memory.
+
+How often a mark is worth a look is measured on a labelled set:
+[names a replaced decision was about](../../benchmarks/running.md#names-a-replaced-decision-was-about).
 
 ## Scrubbing history: `memory.redact`
 
@@ -1164,8 +1271,9 @@ The four operations are not MCP tools of the default listings; call them by name
 ## The audit log
 
 Every write that creates or changes memory leaves one hash-only row in `loom.audit_log`
-(key, id, content hash, actor, source class, verdict; never the value). Hourly
-checkpoints chain the log. See [audit](../observability/audit.md).
+(key, id, content hash, actor, source class, verdict; never the value, and no content
+hash of a `high` row). Hourly checkpoints chain the log. See
+[audit](../observability/audit.md).
 
 ## Limits
 
@@ -1176,7 +1284,9 @@ checkpoints chain the log. See [audit](../observability/audit.md).
 - **The record clock is the version history.** A read or a search at a record time
   reads `loom.memory_versions`; there is no separate transaction-time table.
 - **`thread_exists=false` is not an error.**
-- **A rollback does not restore hard-deleted keys** (`skipped_no_head`).
+- **A rollback does not restore hard-deleted keys** (`skipped_no_head`), and an agent's
+  leaves [protected memories](./conflicts-and-refusal.md#protected-memories) as they are
+  (`skipped_protected`). `truncated` says that more keys it can change remain.
 
 ## Related
 

@@ -165,7 +165,7 @@ export function promptContextOn(env = process.env) {
 }
 
 /** A setting's word as written: trimmed and in lower case, "" when unset or blank. */
-const settingWord = (v) =>
+export const settingWord = (v) =>
   String(v ?? "")
     .trim()
     .toLowerCase();
@@ -1448,9 +1448,12 @@ export async function postBoundedResult(opName, body, { token, serverUrl, timeou
 const PRIVATE_KEY_RE = /-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g;
 const TOKEN_SHAPES_RE =
   /\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}|(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{20,}|github_pat_\w{20,}|(?:xox[abeoprs]-|xapp-|xoxe\.xox[bp]-)[A-Za-z0-9-]{10,}|sk-(?:ant|proj)-[\w-]{20,}|glpat-[\w-]{20,})\b/g;
+const SECRET_NAME = String.raw`(?:password|passwd|secret|secret[_-]?key|token|api[_-]?key|access[_-]?key|private[_-]?key)\b`;
 // `password=…`, `"api_key": "…"`, `AWS_SECRET_ACCESS_KEY=…`: the name stays, the value goes.
-const SECRET_ASSIGNMENT_RE =
-  /\b([\w.-]{0,64}?(?:password|passwd|secret|secret[_-]?key|token|api[_-]?key|access[_-]?key|private[_-]?key)\b["']?\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s"'\\,;}]+)/gi;
+const SECRET_ASSIGNMENT_RE = new RegExp(
+  String.raw`\b([\w.-]{0,64}?${SECRET_NAME}["']?\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s"'\\,;}]+)`,
+  "gi",
+);
 // A database client's password on its command line (`mysql -p…`, `mongosh -p …`,
 // `redis-cli -a …`) or in its environment (`PGPASSWORD=…`): the flag or name and a quote
 // stay, the value goes, to its end.
@@ -1522,7 +1525,7 @@ const BEARER_RE = /\b(Bearer)\s+[^\s"'\\]+/gi;
 const BASIC_AUTH_RE = /(\bAuthorization["']?\s*[:=]\s*["']?Basic)\s+[^\s"'\\]+/gi;
 // `https://user:pass@host` or `redis://:pass@host`, its slashes escaped or not
 // (`https:\/\/` in JSON text): the scheme and host stay, the credentials go.
-const URL_CREDENTIALS_RE = /\b([a-z][a-z0-9+.-]{0,31}:(?:\\?\/){2})[^\s/@"':]{0,256}:[^\s/@"']{0,256}@/gi;
+const URL_CREDENTIALS_RE = /\b([a-z][a-z0-9+.-]{0,31}:(?:\\?\/){2})[^\s/@"':]{0,256}:([^\s/@"']{0,256})@/gi;
 
 /** `replacement` in the quotes `value` had, so redacted JSON still parses. */
 function quoted(value, replacement) {
@@ -1551,6 +1554,82 @@ export function redactSecrets(text, token = foundToken().token) {
     .replace(BEARER_RE, "$1 [redacted]")
     .replace(BASIC_AUTH_RE, "$1 [redacted]")
     .replace(URL_CREDENTIALS_RE, "$1[redacted]@");
+}
+
+// The patterns whose match is a secret whatever it holds, and those that match a value
+// which can be a placeholder: their second group, or what follows the first.
+const WHOLE_SECRET_RES = [PRIVATE_KEY_RE, TOKEN_SHAPES_RE, WEBHOOK_URL_RE];
+const SECRET_VALUE_RES = [
+  PASSWORD_ARGUMENT_RE,
+  SIGNED_LINK_RE,
+  CAPABILITY_URL_RE,
+  BEARER_RE,
+  BASIC_AUTH_RE,
+  URL_CREDENTIALS_RE,
+];
+// A literal a source file gives a secret's name, past what the language writes between
+// them: a type (`token: str = "…"`), `:=`, `=>`, `==`, the end of a key (`["token"] =`), and
+// the prefix of the literal (`b"…"`, `u8"…"`, `r#"…"#`, `@"…"`). An `f` is not one: such a
+// literal mostly holds an expression. Of a literal in three quotes the first line with text
+// counts, and none does below a line that ends in a colon: that is a docstring (`class Token:`).
+// The literal is only looked at, so an assignment in the text it holds is found as well.
+const SECRET_LITERAL_RE = new RegExp(
+  String.raw`(${SECRET_NAME}["'\]]{0,2}[^\n"'\`;,(){}]{0,64}?[=:>]\s*(?:u8|[bru]{1,2}|[L@])?#?)` +
+    String.raw`(?=((?<!:[^\S\n]*\n\s*r?)(?:"""\s*[^"\n]*|'''\s*[^'\n]*)|"[^"\n]*"|'[^'\n]*'|\`[^\`\n]*\`))`,
+  "gi",
+);
+// A bare value that is no call, member or index: `token=ab12cd34`, not `token = read(2)`.
+const BARE_LITERAL_RE = /^[\w+/=-]+(?![\w+/=(.[-])/;
+const PLACEHOLDER_RE = /\$\{|\{\{|<|%s|%\(|example|changeme|placeholder|your-/i;
+const isRealSecret = (value) =>
+  value.length >= 8 && /[a-z]/i.test(value) && /\d/.test(value) && !PLACEHOLDER_RE.test(value);
+
+// The files that take a bare word as it is: a shell script, and a Go template, whose text is
+// mostly the YAML or the settings it renders.
+const BARE_WORDS_RE = /\.(?:sh|sh\.in|bash|bats|command|dash|ksh|mksh|tmux|tool|zsh|tpl|tmpl|gotmpl)$/i;
+/** A notebook with its code as the kernel reads it: in the file each line is a JSON string,
+ *  so a quote in it is escaped. */
+const notebookText = (json) => json.replace(/\\(?:n(?:",\s*")?|(["\\]))/g, (_, char) => char ?? "\n");
+
+// A Lua long string where SECRET_LITERAL_RE looks for a literal: whole when it holds no
+// bracket, else its opener alone, so a long string inside it is found as well. A `[[`
+// elsewhere, in a quoted string or a comment, opens none, and a `]]` can close two indexes:
+// a quote in `token[ids[1]] = "…"` would part the name from its literal.
+const LUA_LITERAL_RE = /([=:>]\s*)\[(=*)\[(?:([^[\]]*)\]\2\])?/g;
+const luaText = (text) =>
+  text.replace(LUA_LITERAL_RE, (_, before, level, body) => `${before}"""${body === undefined ? "" : `${body}"`}`);
+
+/** `text` of the file at `path` with its literals in the quotes SECRET_LITERAL_RE reads, where
+ *  the format writes others: a notebook, Lua's `[[…]]`, a jsonnet text block. */
+function plainQuotes(text, path) {
+  if (/\.ipynb$/i.test(path)) return notebookText(text);
+  if (/\.lua$/i.test(path)) return luaText(text);
+  return /\.(?:jsonnet|libsonnet)$/i.test(path) ? text.replace(/([=:>]\s*)\|\|\|-?/g, '$1"""') : text;
+}
+
+/** Whether source `text`, the file at `path`, holds a secret: the shapes redactSecrets
+ *  takes out, less what only looks like one in source. That removes a value it is unsure
+ *  of (`token = read()`, `password: str`) and costs a word; here the whole file would be
+ *  kept back for it. So a secret's name needs a literal of 8 or more characters, a letter
+ *  and a digit among them, that is no placeholder. Best effort, as redactSecrets is.
+ *  sdk/testdata/secret_vectors.json holds the cases. */
+export function holdsSecret(text, { path = "", token = foundToken().token } = {}) {
+  const s = plainQuotes(String(text ?? ""), path);
+  if (token && token.length >= 8 && s.includes(token)) return true;
+  if (WHOLE_SECRET_RES.some((re) => s.search(re) >= 0) || redactJwts(s) !== s) return true;
+  const values = (re) => [...s.matchAll(re)].map((m) => (m[2] ?? m[0].slice(m[1].length)).trim());
+  if (SECRET_VALUE_RES.flatMap(values).some(isRealSecret)) return true;
+  // A shell expands what starts with these.
+  const expanded = BARE_WORDS_RE.test(path) ? /^"?[$(`]/ : null;
+  const literals = values(SECRET_LITERAL_RE)
+    .filter((v) => !expanded?.test(v))
+    .map((v) => v.replace(/^["'`]+|["'`]$/g, "").trim());
+  // In other source a bare word after a colon is a type or a name: `privateKey: Uint8Array`.
+  const typed = path && !expanded ? /:\s*$/ : null;
+  const bare = [...s.matchAll(SECRET_ASSIGNMENT_RE)]
+    .filter(([, name, value]) => !/^["']/.test(value) && !typed?.test(name))
+    .map(([, , v]) => (expanded ? (expanded.test(v) ? "" : v) : (BARE_LITERAL_RE.exec(v)?.[0] ?? "")));
+  return [...literals, ...bare].some(isRealSecret);
 }
 
 // Room past a cut for the longest bounded pattern (a JWT is under 10 KB), so

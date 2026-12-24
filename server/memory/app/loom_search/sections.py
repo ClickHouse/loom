@@ -47,6 +47,7 @@ from server.core.read_envelope import (
     TrimmedReason,
     WithheldReason,
 )
+from server.memory.domain.search_types import Looked
 from server.observability import degradations
 from server.observability.budgets import request_time_left_s
 
@@ -76,8 +77,8 @@ SECTION_MIN_WINDOW_S = 0.5
 _CANCEL_WAIT_S = 0.1
 
 
-# A literal, document or link filter of the request (`plan_filters`), which a section either
-# honours or reports itself skipped for (`filter_skip`).
+# A literal, document, facet or link filter of the request (`plan_filters`), which a section
+# either honours or reports itself skipped for (`filter_skip`).
 PlanFilter = Literal[
     "contains",
     "contains_whole",
@@ -87,14 +88,15 @@ PlanFilter = Literal[
     "source_classes",
     "formats",
     "block_types",
+    "facets",
     "linked_to",
     "not_linked",
 ]
 
 
 def plan_filters(input: SearchInput) -> frozenset[PlanFilter]:
-    """The literal, document and link filters `input` sets. `contains_whole` without
-    `contains` sets none."""
+    """The literal, document, facet and link filters `input` sets. `contains_whole`
+    without `contains` sets none, and neither does an empty `facets`."""
     on: dict[PlanFilter, bool] = {
         "contains": input.contains is not None,
         "contains_whole": input.contains is not None and input.contains_whole,
@@ -104,6 +106,8 @@ def plan_filters(input: SearchInput) -> frozenset[PlanFilter]:
         "source_classes": bool(input.source_classes),
         "formats": bool(input.formats),
         "block_types": bool(input.block_types),
+        # Only knowledge items carry facets.
+        "facets": bool(input.facets),
         "linked_to": input.linked_to is not None,
         "not_linked": input.not_linked is not None,
     }
@@ -218,9 +222,12 @@ def filter_skip(
 ) -> LegCoverage | None:
     """The skipped leg of section `name` when the request sets a literal or document
     filter outside `honours`, the ones the section applies, or a source filter the
-    section does not honour (`sources`): it serves no hit the filter leaves out. None
-    when it honours every one the request sets."""
-    if plan.filters - honours or (plan.selection is not None and not sources):
+    section does not honour: with `sources` it honours a filter's names and source kinds,
+    never its key kinds, which keep the knowledge chunks that hold a key. It serves no
+    hit the filter leaves out. None when it honours every one the request sets."""
+    selection = plan.selection
+    unsourced = selection is not None and (not sources or bool(selection.key_kinds))
+    if plan.filters - honours or unsourced:
         return LegCoverage(leg=name, state="skipped", reason="filtered_out")
     return None
 
@@ -297,7 +304,9 @@ class SectionResult:
     sources: list[SourceCoverage] = field(default_factory=list)
     # The error the section raised: some are the call's answer rather than a leg's state.
     error: BaseException | None = None
-    # Legs the section ran besides its own, listed after it: one per live source.
+    # Legs the section ran besides its own, listed after it: one per live source, or the
+    # knowledge section's facet counts when they left items out, could not be read or ran
+    # past the section's cut.
     legs: list[LegCoverage] = field(default_factory=list)
     # What those live legs served, for the answer's read receipts.
     live_legs: tuple[LegResult, ...] = ()
@@ -319,6 +328,8 @@ class SectionResult:
     # then alone. None for a section that counted nothing, whose leg reads so whenever the
     # request lost a namespace to its audience.
     audience_lost: bool | None = None
+    # What of its namespaces a section that answered did not read (`searched`).
+    looked: Looked = field(default_factory=Looked)
 
 
 class Section(Protocol):
@@ -444,15 +455,11 @@ async def finish_section(
 async def _wait_until(
     tasks: Collection[asyncio.Task[SectionResult]], deadline: Deadline
 ) -> set[asyncio.Task[SectionResult]]:
-    """Wait for `tasks` until `deadline`, read again every `cut_deadline.RECHECK_S` since
-    provider waits extend it, then stop the ones still running and return them. A
-    caller's cancellation stops every task and is raised: `wait` leaves its tasks
-    running."""
-    # A step started eagerly may be done already, deadline or not.
-    pending = {task for task in tasks if not task.done()}
+    """Wait for `tasks` until `deadline` (`cut_deadline.wait_before_cut`), then stop the
+    ones still running and return them. A caller's cancellation stops every task and is
+    raised: the wait leaves its tasks running."""
     try:
-        while pending and (left := deadline.left()) > 0:
-            _, pending = await asyncio.wait(pending, timeout=min(left, cut_deadline.RECHECK_S))
+        pending = await cut_deadline.wait_before_cut(tasks, left=deadline.left)
     except BaseException:
         await _stop(tasks)
         raise

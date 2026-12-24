@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { post } from "../api";
 import { ApiError } from "../lib/errors";
 import { ROLLOUT_LINE } from "../lib/errorWords";
+import type { SourceCaller } from "../lib/knowledgeSources";
 import type { ProfilePreview, SourceProfile } from "../lib/sourceProfile";
 import { axeViolations } from "../test/axe";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
@@ -11,8 +12,10 @@ import {
   PROFILE_UNREAD,
   PROFILE_UNSERVED,
   type ProfileDetail,
+  SCHEMES_HELP,
   SourceProfileSection,
 } from "./SourceProfileSection";
+import { sectionShown } from "./sourceDetail/sections";
 
 vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../api")>()), post: vi.fn() }));
 
@@ -103,6 +106,9 @@ const open = async (profile: SourceProfile = STORED, defaults?: typeof DEFAULTS)
 const dryRun = () => screen.getByRole("button", { name: "Dry run" });
 const apply = () => screen.getByRole("button", { name: "Apply" });
 const personEdges = () => screen.getByRole("switch", { name: "Write person edges" });
+const schemesInput = () => screen.getByRole("textbox", { name: "Unresolvable schemes" });
+/** A profile as a server that runs unresolvable schemes answers it. */
+const DECLARING: SourceProfile = { ...STORED, unresolvable_schemes: ["legacy"] };
 
 const refusal = (status: number, code: string, message: string, detail: Record<string, unknown> = {}) =>
   new ApiError({ status, code, message, requestId: "req-7", detail: { code, message, ...detail } });
@@ -451,12 +457,236 @@ describe("SourceProfileSection", () => {
     );
   });
 
+  it("lists each item's keys and counts the ones not listed", async () => {
+    const keyed: ProfilePreview = {
+      ...PREVIEW,
+      items: [
+        {
+          ...PREVIEW.items[0],
+          keys: [
+            { kind: "error_code", value: "62", span: [12, 20] },
+            { kind: "error_code", value: "7", span: [30, 37] },
+          ],
+          keys_total: 7,
+        },
+      ],
+      truncated: true,
+    };
+    server(EXTRACTING, { name: "tickets", preview: keyed });
+    await open(EXTRACTING);
+    await userEvent.click(personEdges());
+    await userEvent.click(dryRun());
+    const keys = await screen.findByRole("list", { name: "Keys of tracker://acme/ENG-1" });
+    expect(
+      within(keys)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual(["error_code:62", "error_code:7"]);
+    expect(screen.getByText("+5 more")).toBeInTheDocument();
+    expect(screen.getByText("More items, links, facets, keys, strips or blocks than listed.")).toBeInTheDocument();
+  });
+
+  // Fails when the dry run does not say how many stored items the apply's backfill would
+  // re-derive, or says it for a change that re-derives none.
+  it("says how many items the apply would re-derive", async () => {
+    server(
+      STORED,
+      { name: "tickets", preview: { ...PREVIEW, backfill: { items: 30, classes: ["links"] } } },
+      { name: "tickets", preview: { ...PREVIEW, backfill: { items: 0, classes: [] } } },
+    );
+    await open();
+    await userEvent.click(personEdges());
+    await userEvent.click(dryRun());
+    expect(await screen.findByText("30 items will be re-derived")).toBeInTheDocument();
+    await userEvent.click(dryRun());
+    await waitFor(() => expect(screen.queryByText(/will be re-derived$/)).not.toBeInTheDocument());
+    expect(await screen.findByText("Previewed 200 items")).toBeInTheDocument();
+  });
+
+  it("offers one whole rule per facet rule kind and sends only the facets", async () => {
+    const FACETING: SourceProfile = { ...EXTRACTING, facets: [] };
+    const calls = server(FACETING, { name: "tickets", preview: PREVIEW });
+    await open(FACETING);
+    const list = screen.getByRole("region", { name: "Facets" });
+    const kinds = [
+      "field",
+      "label_map",
+      "path_map",
+      "template",
+      "title_tag",
+      "section",
+      "derived",
+      "capture",
+      "block",
+      "stack_signature",
+      "dictionary",
+    ];
+    for (const kind of kinds) {
+      await userEvent.click(within(list).getByRole("button", { name: "Add rule to Facets" }));
+      const menu = await screen.findByRole("menu", { name: "Add rule to Facets" });
+      expect(
+        within(menu)
+          .getAllByRole("menuitem")
+          .map((i) => i.textContent),
+      ).toEqual(kinds);
+      await userEvent.click(within(menu).getByRole("menuitem", { name: kind }));
+      const field = await screen.findByRole("textbox", { name: "Rule JSON" });
+      expect(JSON.parse((field as HTMLTextAreaElement).value).rule.kind).toBe(kind);
+      await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    }
+    await userEvent.click(within(list).getByRole("button", { name: "Add rule to Facets" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "label_map" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    const [row] = within(list).getAllByRole("listitem");
+    expect(row).toHaveTextContent("component (keyword) from label_map");
+    expect(apply()).toBeDisabled();
+    await userEvent.click(dryRun());
+    await screen.findByText("Previewed 200 items");
+    expect(updates(calls)[0].profile).toEqual({
+      facets: [
+        {
+          id: "component",
+          field: "component",
+          type: "keyword",
+          rule: { kind: "label_map", path: "labels", entries: [{ match: ["comp-a"], prefix: true, value: "A" }] },
+        },
+      ],
+    });
+    expect(apply()).toBeEnabled();
+  });
+
+  it("lists each item's facet values and its facet drops apart from the link drops", async () => {
+    const faceted: ProfilePreview = {
+      ...PREVIEW,
+      items: [
+        {
+          ...PREVIEW.items[0],
+          dropped: { contact: 1, "facet:team:enum_unknown": 2 },
+          facets: [
+            { field: "component", value: "A", type: "keyword", rule_id: "component", change: "added" },
+            { field: "component", value: "B", type: "keyword", rule_id: "component", change: "removed" },
+            { field: "version", value: "26.10", type: "version", rule_id: "version", change: "unchanged" },
+          ],
+        },
+      ],
+    };
+    server(EXTRACTING, { name: "tickets", preview: faceted });
+    await open(EXTRACTING);
+    await userEvent.click(personEdges());
+    await userEvent.click(dryRun());
+    const facets = await screen.findByRole("list", { name: "Facets of tracker://acme/ENG-1" });
+    expect(
+      within(facets)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual([
+      "+ facet component=A  (component)",
+      "- facet component=B  (component)",
+      "  facet version=26.10  (version)",
+      "dropped team: enum unknown 2",
+    ]);
+    expect(screen.getByText("dropped: contact 1")).toBeInTheDocument();
+  });
+
+  it("lists block and strip rules with their summaries and sends only the list edited", async () => {
+    const VERDICT = {
+      id: "verdict",
+      version: 1,
+      marker: "verdict",
+      format: "kv",
+      fields: { outcome: { type: "keyword" }, related: { type: "keyword" } },
+      authors: ["review-bot@example.com"],
+    };
+    const FOOTER = { id: "footer", heading: "Sent from the tracker" };
+    const BLOCKING: SourceProfile = { ...EXTRACTING, facets: [], blocks: [VERDICT], boilerplate: [FOOTER] };
+    const calls = server(BLOCKING, { name: "tickets", preview: PREVIEW }, { name: "tickets", preview: PREVIEW });
+    await open(BLOCKING);
+    const blocks = screen.getByRole("region", { name: "Blocks" });
+    expect(within(blocks).getByRole("listitem")).toHaveTextContent("verdict (kv): outcome, related; 1 author");
+    const strips = screen.getByRole("region", { name: "Boilerplate" });
+    expect(within(strips).getByRole("listitem")).toHaveTextContent("heading Sent from the tracker");
+    await userEvent.click(within(strips).getByRole("button", { name: "Add rule to Boilerplate" }));
+    const menu = await screen.findByRole("menu", { name: "Add rule to Boilerplate" });
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((i) => i.textContent),
+    ).toEqual(["Heading", "Pattern"]);
+    await userEvent.click(within(menu).getByRole("menuitem", { name: "Pattern" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await userEvent.click(dryRun());
+    await screen.findByText("Previewed 200 items");
+    expect(updates(calls)[0].profile).toEqual({
+      boilerplate: [FOOTER, { id: "unsubscribe", pattern: "(?m)^To unsubscribe, .*$" }],
+    });
+  });
+
+  it("sends only the blocks when a block rule is removed", async () => {
+    const VERDICT = { id: "verdict", version: 1, marker: "verdict", format: "kv", fields: { k: { type: "keyword" } } };
+    const BLOCKING: SourceProfile = { ...EXTRACTING, facets: [], blocks: [VERDICT], boilerplate: [] };
+    const calls = server(BLOCKING, { name: "tickets", preview: PREVIEW });
+    await open(BLOCKING);
+    const blocks = screen.getByRole("region", { name: "Blocks" });
+    await userEvent.click(within(blocks).getByRole("button", { name: /^Actions for verdict/ }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: /^Remove/ }));
+    await userEvent.click(dryRun());
+    await screen.findByText("Previewed 200 items");
+    expect(updates(calls)[0].profile).toEqual({ blocks: [] });
+  });
+
+  it("lists what each item's strip rules remove, its blocks and the items only a fetch makes whole", async () => {
+    const stripping: ProfilePreview = {
+      ...PREVIEW,
+      totals: { ...PREVIEW.totals, stripped: 1, refetch: 2 },
+      items: [
+        {
+          ...PREVIEW.items[0],
+          stripped: [{ rule: "footer", start: 40, end: 62, chars: 22, excerpt: "Sent from the tracker" }],
+          blocks: [
+            { block: "verdict", author: "bo@example.com", state: "valid", trusted: false },
+            { block: "verdict", author: "", state: "invalid", trusted: false, reason: "block_invalid_enum" },
+            { block: "verdict", author: "review-bot@example.com", state: "valid", trusted: true },
+          ],
+          refetch: true,
+        },
+      ],
+    };
+    server(EXTRACTING, { name: "tickets", preview: stripping });
+    await open(EXTRACTING);
+    await userEvent.click(personEdges());
+    await userEvent.click(dryRun());
+    await screen.findByText("Previewed 200 items");
+    const items = (name: string) =>
+      within(screen.getByRole("list", { name }))
+        .getAllByRole("listitem")
+        .map((li) => li.textContent);
+    expect(items("Stripped from tracker://acme/ENG-1")).toEqual(["footer [40, 62) 22 chars: Sent from the tracker"]);
+    expect(items("Blocks in tracker://acme/ENG-1")).toEqual([
+      "verdict by bo@example.com: untrusted",
+      "verdict by unknown author: block invalid enum",
+      "verdict by review-bot@example.com: counts",
+    ]);
+    expect(screen.getByText("Only a fetch makes this item whole.")).toBeInTheDocument();
+    expect(screen.getByText(/^2 items need a fetch/)).toBeInTheDocument();
+  });
+
+  it("shows no key list for an item without keys", async () => {
+    server(EXTRACTING, { name: "tickets", preview: PREVIEW });
+    await open(EXTRACTING);
+    await userEvent.click(personEdges());
+    await userEvent.click(dryRun());
+    await screen.findByText("Previewed 200 items");
+    expect(screen.queryByRole("list", { name: /^Keys of / })).not.toBeInTheDocument();
+  });
+
   it("passes axe at desktop and phone width", async () => {
     const withMatch: ProfilePreview = {
       ...PREVIEW,
       items: [
         {
           ...PREVIEW.items[0],
+          keys: [{ kind: "error_code", value: "62", span: [0, 8] }],
+          keys_total: 2,
           matches: [
             {
               extractor: "default/closing_references@2",
@@ -488,5 +718,58 @@ describe("SourceProfileSection", () => {
     } finally {
       window.innerWidth = width;
     }
+  });
+
+  it("lists the profile's unresolvable schemes and sends only them on Dry run and Apply", async () => {
+    const answer = { profile_version: 3, digest: "d", changed: true };
+    const calls = server(
+      { ...DECLARING, unresolvable_schemes: ["https://docs.example.com", "legacy"] },
+      { name: "tickets", preview: PREVIEW },
+      { name: "tickets", profile: answer },
+    );
+    await open(DECLARING);
+    const input = schemesInput();
+    expect(input).toHaveValue("legacy");
+    expect(input).toHaveAccessibleDescription(SCHEMES_HELP);
+    fireEvent.change(input, { target: { value: "legacy\n https://docs.example.com \n\n" } });
+    await userEvent.click(dryRun());
+    await screen.findByText("Previewed 200 items");
+    await userEvent.click(apply());
+    expect(await screen.findByText("Applied: profile version 3.")).toBeInTheDocument();
+    const scope = { org: "acme", namespace: "eng", name: "tickets" };
+    const sent = { unresolvable_schemes: ["legacy", "https://docs.example.com"] };
+    expect(updates(calls)).toEqual([
+      { ...scope, profile: sent, dry_run: true },
+      { ...scope, profile: sent },
+    ]);
+    // the profile read after the apply fills the input, sorted as the server stored it
+    await waitFor(() => expect(schemesInput()).toHaveValue("https://docs.example.com\nlegacy"));
+  });
+
+  it("shows a refused scheme under the input", async () => {
+    const text = "profile.unresolvable_schemes[1]: 'https' is not a scheme or https://<host>.";
+    server(
+      DECLARING,
+      refusal(422, "VALIDATION_FAILED", text, { reason: "bad_scheme", field: "profile.unresolvable_schemes[1]" }),
+    );
+    await open(DECLARING);
+    fireEvent.change(schemesInput(), { target: { value: "legacy\nhttps" } });
+    await userEvent.click(dryRun());
+    await screen.findByRole("alert");
+    expect(schemesInput()).toHaveAttribute("aria-invalid", "true");
+    expect(schemesInput()).toHaveAccessibleDescription(`${SCHEMES_HELP} ${text}`);
+  });
+
+  it("names the schemes as unserved by a server that does not run them", async () => {
+    await open(STORED);
+    expect(screen.queryByRole("textbox", { name: "Unresolvable schemes" })).not.toBeInTheDocument();
+    expect(screen.getByText("This server does not run profile.unresolvable_schemes yet")).toBeInTheDocument();
+  });
+
+  it("is drawn for the place's administrator alone", () => {
+    const reader: SourceCaller = { subject: "rae", admin: false, writer: false, platformAdmin: false, closed: false };
+    expect(sectionShown("content", reader)).toBe(false);
+    expect(sectionShown("content", { ...reader, writer: true })).toBe(false);
+    expect(sectionShown("content", { ...reader, admin: true, writer: true })).toBe(true);
   });
 });

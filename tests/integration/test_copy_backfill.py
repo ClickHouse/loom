@@ -251,9 +251,7 @@ async def test_the_namespaces_searched_most_are_copied_first_and_read_from_their
         stamp = stamp_batches(org, ns, actor=actor)
 
         async def before(row: dict[str, Any]) -> bool:
-            block = await vector_search_option._copy(
-                org, ns, model=model, chunks_live=rows[(org, ns)]
-            )
+            block = await vector_search_option._copy(org, ns, model=model, rows=rows[(org, ns)])
             assert block is not None, ns
             shown = block.model_dump(mode="json")
             seen.append((ns, shown, knowledge_vector_search.copy_line(shown)))
@@ -446,8 +444,8 @@ async def test_a_user_erasure_mid_walk_leaves_no_copy_row_of_the_user(
 
 
 async def test_a_user_erasure_forgets_the_clusters_the_backfill_trained() -> None:
-    """`trained` is copied by a generation the back-fill trained, which the erasure
-    reaches; `other` holds one it does not reach and keeps."""
+    """`trained` is copied by a generation the back-fill trained and no read serves yet,
+    which the erasure reaches; `other` serves one it does not reach and keeps."""
     org = unique_org("copy-forget")
     embedder = get_embedder()
     model, width = embedder.model_name, embedder.dim
@@ -467,15 +465,15 @@ async def test_a_user_erasure_forgets_the_clusters_the_backfill_trained() -> Non
         await vector_copy_fill.rewrite_ready(
             org, ns, detail, actor=ACTOR, stamp=(vector_copy_backfill.CHECKED_TO,)
         )
-        await index_state.write_slot(
-            DOCUMENT_INDEX,
-            org,
-            ns,
-            vector_copy_backfill.GENERATION_SLOT,
-            str(generation),
-            detail="{}",
-            actor=ACTOR,
-        )
+    await index_state.write_slot(
+        DOCUMENT_INDEX,
+        org,
+        "other",
+        vector_copy_backfill.GENERATION_SLOT,
+        "7",
+        detail="{}",
+        actor=ACTOR,
+    )
     copy_fill = memory_steps.COPY_FILL
     assert await memory_steps.fill_wait_seconds(copy_fill, org, ["trained"]) >= 0
     assert await memory_steps.fill_wait_seconds(copy_fill, org, None) >= 0

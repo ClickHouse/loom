@@ -121,8 +121,11 @@ export interface MemoryDuplicateCluster {
   canonical_id: string;
   canonical_key: string;
   canonical_agent: string;
+  canonical_created_at?: string | null;
+  /** Absent on servers that do not check the whole group for bulk review. */
+  bulk_revision?: string;
   dup_count: number;
-  duplicates: { memory_id: string; memory_key: string; agent: string }[];
+  duplicates: { memory_id: string; memory_key: string; agent: string; created_at?: string | null }[];
 }
 
 export async function listMemoryDuplicates(
@@ -356,7 +359,7 @@ export interface MemoryProposal {
   created_at: string;
   graded_passes: number;
   graded_fails: number;
-  /** Graded runs that relied on the key and started before the proposal's current text was
+  /** Graded runs that used the key and started before the proposal's current text was
    *  written; they count toward neither number above. Absent from a server a release
    *  behind, whose two numbers count every run that named the key. */
   graded_set_aside?: number;

@@ -25,7 +25,12 @@ VERSION = "1790000000000000123"
 
 
 def _row(
-    key: str, reason: str, agent: str = "bot", user_id: str = "-", session_id: str = "-"
+    key: str,
+    reason: str,
+    agent: str = "bot",
+    user_id: str = "-",
+    session_id: str = "-",
+    **more: str,
 ) -> dict[str, Any]:
     return {
         "memory_key": key,
@@ -35,6 +40,7 @@ def _row(
         "user_id": user_id,
         "session_id": session_id,
         "reason": reason,
+        **more,
     }
 
 
@@ -129,6 +135,30 @@ def test_it_lists_every_group_and_ends_with_a_command_that_runs(
     assert cli.main(command.split()[1:]) == 0
     assert [body["target"]["rows"] for body in server.applied] == [
         [{"memory_key": "deploy", "version": VERSION}]
+    ]
+
+
+def test_a_row_says_when_it_was_last_served_and_what_it_came_from(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.rows = {
+        "misleading": [
+            _row("a", "x", last_served_on="2026-12-20", source_ref="https://example.test/runbook"),
+            _row("b", "x", last_served_on="2025-12-23"),
+            _row("c", "x", source_ref="two\nlines"),
+        ],
+        # Its reason names the day already.
+        "not_served": [_row("d", "Not served since 12 August", last_served_on="2026-08-12")],
+    }
+    _, out, _ = _run(capsys)
+    assert out[:-1] == [
+        "Misleading (3)",
+        "  a  x · last served 20 December · from https://example.test/runbook",
+        "  b  x · last served 23 December 2025",
+        "  c  x · from two\\nlines",
+        "No use reported (0)",
+        "Not served (1)",
+        "  d  Not served since 12 August",
     ]
 
 

@@ -30,6 +30,7 @@ _DATA_TABLES = frozenset(
         "loom.item_link_ends",
         "loom.item_links",
         "loom.link_audit_labels",
+        "loom.link_target_checks",
         "loom.memory_refusals",
         "loom.blob_uploads",
         "loom.governance_outbox",
@@ -121,6 +122,7 @@ _DATA_TABLES = frozenset(
         "loom.entity_communities",
         "loom.entity_decisions",
         "loom.entity_name_keys",
+        "loom.entity_pairs",
         "loom.entity_records",
         "loom.entity_degree",
         "loom.entity_edge_memories",
@@ -175,6 +177,7 @@ _DATA_TABLES = frozenset(
         "loom.memory_ask_precedents",
         "loom.memory_belief_sources",
         "loom.memory_categories",
+        "loom.memory_change_requests",
         "loom.memory_chunk_sources",
         "loom.memory_chunks",
         "loom.memory_code_link_queue",
@@ -281,6 +284,7 @@ _DATA_TABLES = frozenset(
         "loom.tasks",
         "loom.upstream_budgets_km",
         "loom.user_state",
+        "loom.vector_centroids",
         "loom.working_memory",
     }
 )

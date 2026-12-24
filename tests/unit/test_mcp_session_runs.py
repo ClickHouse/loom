@@ -141,7 +141,7 @@ def test_a_brief_save_that_names_no_run_is_labelled_and_fills_none(ledger: _Ledg
     asyncio.run(_run())
 
 
-def test_writes_stamp_reads_label_ledger_and_code_never() -> None:
+def test_writes_stamp_reads_label_and_the_ledger_and_code_writes_never() -> None:
     ops = OPERATIONS_BY_NAME
     assert mcp_runs.stamps_run(ops["memory.set"])
     assert mcp_runs.stamps_run(ops["memory.update"])
@@ -150,11 +150,24 @@ def test_writes_stamp_reads_label_ledger_and_code_never() -> None:
     for name in ("memory.search", "memory.ask", "memory.get"):
         assert mcp_runs.takes_run(ops[name]), name
         assert not mcp_runs.stamps_run(ops[name]), name
-    # The ledger's own verbs and the code plane are outside the session run.
-    for name in ("run.begin", "run.complete", "run.get"):
+    # The ledger's own verbs are outside the session run, and so is the code plane but for
+    # the reads that write a read receipt, which it labels and never stamps: `run.get` is
+    # one, its `run_id` naming the run it reads.
+    for name in ("run.begin", "run.complete"):
         assert not mcp_runs.takes_run(ops[name]), name
+    assert mcp_runs.takes_run(ops["run.get"]) and not mcp_runs.stamps_run(ops["run.get"])
     code = [o for n, o in ops.items() if n.startswith("code.")]
-    assert code and not any(mcp_runs.takes_run(o) for o in code)
+    assert code and not any(mcp_runs.stamps_run(o) for o in code)
+    assert {o.name for o in code if mcp_runs.takes_run(o)} == {
+        "code.search",
+        "code.symbol",
+        "code.edit_context",
+        "code.trace",
+        "code.ask",
+        "code.why",
+        "code.catch_up",
+        "code.review_brief",
+    }
     # A question is asked on the run the call names or claims, never the session's.
     assert not mcp_runs.takes_run(ops["question.ask"])
 
@@ -1352,8 +1365,9 @@ def test_a_pinned_token_naming_another_user_has_a_caller_where_the_input_has_no_
     a user field, and the call has no caller there. Where the token's scope is not
     `own_session`, the gate serves the call on an op that takes the session's run, has
     no such field and may be called by a token narrowed below the namespace: on each of
-    these five the caller is the pin. `knowledge.search` is one: every listing that
-    carries `loom_op` calls it by name, and the assistant toolset's sessions have no run."""
+    these seven the caller is the pin. `knowledge.search` is one: every listing that
+    carries `loom_op` calls it by name, and the assistant toolset's sessions have no run.
+    `memory.suggest_change` is another: a memory outside the pin's scope reads as missing."""
     from server.identity.domain.read_scope import honours_read_scope
 
     reached = {
@@ -1365,9 +1379,11 @@ def test_a_pinned_token_naming_another_user_has_a_caller_where_the_input_has_no_
     }
     assert reached == {
         "knowledge.get",
+        "knowledge.grep",
         "knowledge.list",
         "knowledge.search",
         "memory.get_by_id",
+        "memory.suggest_change",
         "search.query",
     }
     pinned = _token(read_scope="own_user", read_user_id="erin")

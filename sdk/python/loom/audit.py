@@ -35,6 +35,7 @@ class AuditClient:
         self,
         *,
         event_type: str | None = None,
+        resolver_memory_ids: list[str] | None = None,
         actor: list[str] | None = None,
         since: datetime | None = None,
         until: datetime | None = None,
@@ -60,6 +61,8 @@ class AuditClient:
         }
         if event_type is not None:
             payload["event_type"] = event_type
+        if resolver_memory_ids is not None:
+            payload["resolver_memory_ids"] = resolver_memory_ids
         if actor is not None:
             # Exact actors, at most 20; pass them again with every cursor.
             payload["actor"] = actor

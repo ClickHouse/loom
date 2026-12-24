@@ -21,12 +21,10 @@ from server.code.store.index.symbol_rank import (
     SYMBOL_NOISE_PATH_RE,
     _prefer_scip,
     collapse_outline_rows,
-    demote_generated_paths,
-    demote_member_rows,
-    demote_noise_paths,
+    rank_named,
     return_type_from_signature,
 )
-from server.core.ch_params import FIELD_BYTES, chunks, chunks_multi, pair_widths, rendered_width
+from server.core.ch_params import FIELD_BYTES, chunks, chunks_multi, rendered_width
 
 NameCandidates = dict[str, list[tuple[str, str, str]]]
 # The kinds `functions_for_paths` reads unless asked for others.
@@ -47,15 +45,20 @@ ENCLOSING_KINDS: tuple[str, ...] = (
     "model",
     "macro",
 )
+# not a setting: the rows of both tiers one `symbols_by_name` read takes, before it joins the
+# two tiers' rows of one definition
+NAME_ROWS = 50
 # not a setting: how long one `type_candidates` read may run, which `namespace.tune`'s
 # latency budget counts
 TYPE_READ_S = 10
 # not a setting: the keys one `type_rows_by_key` statement binds, CALLER_COUNT_IDS_MAX's
 # size for the same reason
 TYPE_ROW_KEYS_MAX = 800
-# not a setting: the definitions one `ids_at_paths` statement asks for
+# not a setting: the definitions one `ids_at_paths` statement asks for, fewer when they do not
+# fit a field; the read asks for every place in as many statements as that takes
 IDS_PLACES = 500
-# not a setting: the ids one page of that statement returns
+# not a setting: the ids one page of `ids_at_paths` returns; the read pages past it, so no
+# answer depends on it
 IDS_PAGE = 5_000
 
 # The callers note names three marked paths; a bounded read returns one more, so the
@@ -414,7 +417,7 @@ class SymbolsMixin(CodeRepoBase):
         return calls, reads
 
     async def symbols_by_name(
-        self, org: str, ns: str, name: str, *, limit: int = 50, path: str = ""
+        self, org: str, ns: str, name: str, *, limit: int = NAME_ROWS, path: str = ""
     ) -> list[dict[str, Any]]:
         """Exact/suffix symbol lookup, both tiers. `name` may be bare
         (`insert`), qualified (`DB::IColumn::insert`), or partially
@@ -525,9 +528,7 @@ class SymbolsMixin(CodeRepoBase):
                 "generated": SYMBOL_GENERATED_PATH_RE,
             },
         )
-        if "::" not in name:  # a bare name answers its top-level declaration first
-            rows = demote_member_rows(rows)
-        return _prefer_scip(demote_generated_paths(demote_noise_paths(rows)))
+        return _prefer_scip(rank_named(rows, name))
 
     async def functions_for_paths(
         self,
@@ -1387,28 +1388,38 @@ class SymbolsMixin(CodeRepoBase):
         self, org: str, ns: str, places: Sequence[tuple[str, str]], *, members: bool = False
     ) -> dict[tuple[str, str], list[str]]:
         """(path, qualified name) -> every symbol id either tier ever stored of the
-        definitions at `places`; with `members`, of those declared inside them too. No
-        liveness filter: an id holds the signature, and an unchanged caller's edge names the
-        id its callee had before a change of signature. Read a page at a time: a class has
-        an id for each signature its members ever had."""
-        inside = (
-            """OR arrayExists(n -> startsWith(qualified_name, concat(n, '::'))
-                                OR startsWith(qualified_name, concat(n, '.')),
-                           {names:Array(String)})"""
-            if members
-            else ""
-        )
-        out: dict[tuple[str, str], list[str]] = {}
-        batches = batched(places, IDS_PLACES)
-        for part in (p for some in batches for p in chunks_multi(some, widths=pair_widths)):
+        definitions at `places`; with `members`, of those declared inside them in the same
+        file too. The pairs are matched whole, never a name of one in the path of another,
+        and a pair read by two statements (one asked for and declared inside another) lists
+        each id once, so the answer does not depend on which pairs share a statement. Two
+        files' definitions under one id have one row once their parts merge, which names
+        one of the files (the sort key holds no path), so the other file's pair has no id
+        here; the read has no FINAL, so until then both rows come back. No liveness filter:
+        an id holds the signature, and an unchanged caller's edge names the id its callee
+        had before a change of signature. Read a page at a time: a class has an id for each
+        signature its members ever had."""
+        # The tuple IN prunes by the sort key's qualified_name and by the path skip index.
+        # The OR that adds the members uses neither, and `path IN` gives the skip index back.
+        asked = "(path, qualified_name) IN {places:Array(Tuple(String, String))}"
+        if members:
+            asked = f"""path IN {{paths:Array(String)}}
+                AND ({asked}
+                     OR arrayExists(
+                         p -> p.1 = path
+                              AND (startsWith(qualified_name, concat(p.2, '::'))
+                                   OR startsWith(qualified_name, concat(p.2, '.'))),
+                         {{places:Array(Tuple(String, String))}}))"""
+        # (path, qualified name) -> its ids in the order read, each once
+        out: dict[tuple[str, str], dict[str, None]] = {}
+        # a pair renders wider than its path: the paths of a part that fits a field fit one
+        for part in (p for some in batched(places, IDS_PLACES) for p in chunks(some)):
             after = "", "", ""
             while True:
                 rows = await self._ch.query_all(
                     f"""
                     SELECT DISTINCT path, qualified_name, symbol_id FROM loom.code_symbols
                     WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                      AND path IN {{paths:Array(String)}}
-                      AND (qualified_name IN {{names:Array(String)}} {inside})
+                      AND {asked}
                       AND (path, qualified_name, symbol_id)
                           > {{after:Tuple(String, String, String)}}
                     ORDER BY path, qualified_name, symbol_id
@@ -1417,18 +1428,18 @@ class SymbolsMixin(CodeRepoBase):
                     {
                         "org": org,
                         "ns": ns,
-                        "paths": sorted({path for path, _ in part}),
-                        "names": sorted({name for _, name in part}),
+                        "places": part,
                         "after": after,
                         "limit": IDS_PAGE,
+                        **({"paths": sorted({path for path, _ in part})} if members else {}),
                     },
                 )
                 for r in rows:
                     after = str(r["path"]), str(r["qualified_name"]), str(r["symbol_id"])
-                    out.setdefault(after[:2], []).append(after[2])
+                    out.setdefault(after[:2], {})[after[2]] = None
                 if len(rows) < IDS_PAGE:
                     break
-        return out
+        return {place: list(ids) for place, ids in out.items()}
 
     async def symbols_by_signatures(
         self,

@@ -40,26 +40,34 @@ A chunk write takes its copy row once every live replica runs the copy's migrati
   `copy/documents` row first, where an erasure waits it out, and a training whose
   centroids are written past that wait deletes them. One namespace trains at a time: a
   training holds its sample in memory and takes its band from those the pass holds.
-- **Check.** Once a trained namespace's copy is `ready`, the recall of its clustered
-  read is checked as the `ivf` build checks its own, from the probes and multiplier the
-  checks before reached. At the floor its `generation` row names the generation and
-  the cluster ids the copy's rows are filed under, which reads and writers route by
-  once the namespace's method says `ivf`, and whose ids its `ivf` build keeps, so the
-  rows are not moved again; below, the generation is deleted and the copy stays one
-  cluster. These deletes, and the walk's of centroids written too late, run on the
-  `ivf` build's journal path `vector_index.ivf_build`, which records none.
+- **Check.** Once a trained namespace's copy is `ready`, its generation first moves,
+  under the namespace's clusters lease, to the means of the copy rows each of its
+  clusters holds, as a new generation with the same ids that the copy's row names
+  (`vector_ivf_build.of_members`): the training's last mean step took each sample row by
+  the centroids before it, and the walk put each row under its nearest final one, so an
+  erasure's re-centre of the clusters that hold a user's rows could miss a centroid
+  computed from one. Then the recall of its clustered read is checked as the `ivf` build
+  checks its own, from the probes and multiplier the checks before reached. At the
+  floor its `generation` row names the generation and the cluster ids the copy's rows
+  are filed under, under the lease, which reads and writers route by once the
+  namespace's method says `ivf`, and whose ids its `ivf` build keeps, so the rows are
+  not moved again; below, the generation is deleted and the copy stays one cluster.
+  These deletes, and the walk's of centroids written too late, run on the `ivf` build's
+  journal path `vector_index.ivf_build`, which records none.
 - **Repair.** A ready namespace is checked hourly (`vi.AUDIT_SECONDS` after its last
   clean check, or after it became ready) for a live chunk row written since that check
   that has no copy row. One found writes `backfilling` again (`copy_rows_missing`):
   searches read `loom.chunks` at once, and the walk copies what is missing. A clean
   check counts the namespace's live rows again into the row's `total`, by which a
   search decides whether to read the whole copy (`vector_index_read`).
-- **Erasure.** A user erasure deletes the centroids of each namespace it touched, which
-  may be means of a sample that holds the user's vectors, and first the copy's row of
-  each forgets the generation the back-fill trained (`forget_clusters`). The copy is
-  read as one cluster from then on; a walk by the generation begins no batch once its
-  centroids are gone, and a walk or a check that finds them gone drops the generation
-  from the copy's row.
+- **Erasure.** A user erasure deletes the centroids the back-fill trained and no read
+  serves yet for the namespaces it reaches (`trained_namespaces`), which may be means of
+  a sample that holds the user's vectors, and first the copy's row of each forgets the
+  generation the back-fill trained (`forget_clusters`). The copy is read as one cluster
+  from then on; a walk by the generation begins no batch once its centroids are gone,
+  and a walk or a check that finds them gone drops the generation from the copy's row.
+  A generation that serves is re-centred from the rows left instead
+  (`vector_ivf_maintenance`).
 
 With every index turned off for the deployment (the memory budget at 0) copies still
 fill, since a copy holds no cache, but no centroids are trained, and `ivf` namespaces
@@ -86,7 +94,7 @@ from typing import Any, Final, get_args
 
 from server.auth import machines
 from server.core import governance_journal, org_registry
-from server.core.ch import get_client, set_query_tag
+from server.core.ch import decision_reads, get_client, own_write_reads, set_query_tag
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
 from server.core.vectors.index import budget, build, ivf, methods, thresholds
@@ -94,7 +102,12 @@ from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import IndexSpec, IndexState
 from server.embedding import get_embedder
-from server.knowledge.app import ivf_routers, vector_copy_fill, vector_ivf_build
+from server.knowledge.app import (
+    ivf_routers,
+    vector_copy_fill,
+    vector_ivf_build,
+    vector_ivf_maintenance,
+)
 from server.knowledge.domain.vector_copy import COPY_BACKFILL_MIGRATION, CopyState
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_centroids
@@ -125,6 +138,7 @@ COPY_STATES: Final[tuple[CopyState, ...]] = get_args(CopyState)
 _CLUSTERS: Final = (
     "generation",
     methods.FILED_IDS,
+    vector_ivf_maintenance.OF_MEMBERS,
     "band",
     "band_held_by",
     "clusters",
@@ -664,11 +678,17 @@ async def _settled(p: _Pass, org: str, namespace: str) -> str:
 
 
 async def _check(p: _Pass, org: str, namespace: str, detail: dict[str, Any]) -> str:
-    """Check the recall of the copy's clustered read, from the probes and multiplier the
-    checks before it reached, and name its generation in the `generation` row at the
-    floor; below it, delete the generation and keep the copy as one cluster. A check the
-    pass's budget ends keeps what it reached, with its sample, for the next."""
-    g = int(detail["generation"])
+    """Move the copy's generation to the means of its members once (`_to_members`), then
+    check the recall of its clustered read, from the probes and multiplier the checks
+    before it reached, and name its generation in the `generation` row at the floor,
+    under the namespace's clusters lease; below it, delete the generation and keep the
+    copy as one cluster. A check the pass's budget ends, or whose lease another holder
+    keeps, keeps what it reached, with its sample, for the next."""
+    if int(detail.get(vector_ivf_maintenance.OF_MEMBERS) or 0) != int(detail["generation"]):
+        moved = await _to_members(p, org, namespace)
+        if moved is None:
+            return "check_waiting"
+        detail = moved
     sizes = await copy_repo.cluster_sizes(org, namespace, model=p.model)
     cents = await _centroids(org, namespace, p.model, {**detail, "fresh_rows": sizes.get(0, 0)})
     if cents is None:  # an erasure deleted the generation
@@ -676,6 +696,7 @@ async def _check(p: _Pass, org: str, namespace: str, detail: dict[str, Any]) -> 
             org, namespace, _unclustered(detail), actor=DOCUMENT_INDEX.actor
         )
         return vi.READY
+    g = cents.generation
     facts = dict(detail)
     checked = await vector_ivf_build.check_recall(
         org,
@@ -690,10 +711,24 @@ async def _check(p: _Pass, org: str, namespace: str, detail: dict[str, Any]) -> 
     if checked.verdict == vector_ivf_build.SPENT:
         await vector_copy_fill.rewrite_ready(org, namespace, facts, actor=DOCUMENT_INDEX.actor)
         return vi.READY
-    facts.pop(vector_ivf_build.RECALL_REFERENCE, None)
     if checked.verdict == vector_ivf_build.PASSED:
         facts.update(recall=checked.recall, recall_strict=checked.strict)
-        await vector_ivf_build.serve_generation(org, namespace, g, facts, sizes)
+        async with vector_ivf_maintenance.clusters_lease(
+            org, namespace, wait_s=vector_ivf_maintenance.SERVE_WAIT_SECONDS
+        ) as mine:
+            if not mine:
+                await vector_copy_fill.rewrite_ready(
+                    org, namespace, facts, actor=DOCUMENT_INDEX.actor
+                )
+                return "check_waiting"
+            facts.pop(vector_ivf_build.RECALL_REFERENCE, None)
+            if not await vector_centroids.has_generation(org, namespace, _CLASS, "", g):
+                # an erasure's re-centre deleted it, as no read served it yet
+                await vector_copy_fill.rewrite_ready(
+                    org, namespace, _unclustered(facts), actor=DOCUMENT_INDEX.actor
+                )
+                return vi.READY
+            await vector_ivf_build.serve_generation(org, namespace, g, facts, sizes)
         if not await _still_trained(org, namespace, g, facts):
             return vi.READY
         if vector_ivf_build.RECALL_REFERENCE in detail:  # a check cut before kept its sample
@@ -709,6 +744,43 @@ async def _check(p: _Pass, org: str, namespace: str, detail: dict[str, Any]) -> 
     return vi.READY
 
 
+async def _to_members(p: _Pass, org: str, namespace: str) -> dict[str, Any] | None:
+    """Under the namespace's clusters lease, so no erased row is read: the copy's trained
+    generation made a new one with the same ids, each centroid at the mean of the copy
+    rows its id holds (`vector_ivf_build.of_members`), and named on the copy's row, read
+    now, which it returns. The row as it is when its generation is gone (an erasure
+    deleted it); None while another holder keeps the lease."""
+    async with vector_ivf_maintenance.clusters_lease(org, namespace) as mine:
+        if not mine:
+            return None
+        _value, detail, _age = await vector_copy_fill.copy_state(org, namespace)
+        cents = await _centroids(org, namespace, p.model, detail)
+        if cents is None:
+            return detail
+        g = await vector_ivf_build.next_generation(org, namespace)
+        trained = await vector_ivf_build.of_members(
+            org,
+            namespace,
+            model=p.model,
+            dim=p.env.dim,
+            ids=cents.ids,
+            capped=str(detail.get(methods.CLUSTERS_CAPPED_BY) or ""),
+            seed=g,
+        )
+        clusters = await vector_ivf_build.write_trained(
+            org, namespace, model=p.model, generation=g, trained=trained
+        )
+        detail |= {
+            "generation": g,
+            "clusters": clusters,
+            "sample_rows": trained.sample_rows,
+            vector_ivf_maintenance.OF_MEMBERS: g,
+        }
+        await vector_copy_fill.rewrite_ready(org, namespace, detail, actor=DOCUMENT_INDEX.actor)
+    _log("moved its centroids to the means of their rows", org, namespace, generation=g)
+    return detail
+
+
 async def _delete_generations(org: str, namespace: str, *, below: int) -> None:
     """Delete the namespace's centroid generations numbered below `below`, on the `ivf`
     build's journal path: no read routes by them."""
@@ -720,8 +792,8 @@ async def _delete_generations(org: str, namespace: str, *, below: int) -> None:
 
 async def _stored(org: str, namespace: str, generation: int) -> bool:
     """Whether the namespace's centroids of `generation` are still stored: a user erasure
-    deletes every one, and only a training writes them, each numbered above every
-    generation stored."""
+    deletes every one, and only a training or the move to its members' means writes
+    them, each numbered above every generation stored."""
     return await vector_centroids.latest_generation(org, namespace, _CLASS, "") >= generation
 
 
@@ -810,6 +882,37 @@ async def _repair(
         stamp=(CHECKED_TO,),
     )
     return vi.READY
+
+
+# The build state of an org's namespaces, and the rows of their `copy` and `generation` slots.
+ClusterState = tuple[list[IndexState], list[dict[str, Any]]]
+
+
+async def cluster_state(org: str) -> ClusterState:
+    """The org's `ClusterState`, read now for a user erasure, which acts on it."""
+    with own_write_reads(), decision_reads():
+        states = await index_state.org_build_states(DOCUMENT_INDEX, org)
+        rows = await index_state.read_slots(DOCUMENT_INDEX, [COPY_SLOT, GENERATION_SLOT], org=org)
+    return states, rows
+
+
+def trained_namespaces(state: ClusterState, namespaces: Collection[str]) -> list[str]:
+    """For a user erasure: the namespaces whose clusters the back-fill trained and no read
+    serves yet. Those are, of `namespaces` (the ones the erasure reaches) and of every
+    namespace of the org's `state` whose trained walk is under way (its sample may hold
+    vectors of rows it has not copied yet), each whose method is not `ivf`, whose copy's row names a
+    generation and whose `generation` row names none: its centroids are means of a sample
+    of `loom.chunks`. A namespace whose generation serves is re-centred by the erasure
+    (`vector_ivf_maintenance.recentre_and_delete`), and an `ivf` namespace is its build's.
+    Until `forget_clusters` the same namespaces are found again, so a saga that stops
+    between the centroids' delete and the forget deletes them again."""
+    states, rows = state
+    clustered = {s.namespace for s in states if s.method == vi.IVF}
+    copies = {str(r["namespace"]): r for r in rows if r["slot"] == COPY_SLOT}
+    served = {str(r["namespace"]) for r in rows if r["slot"] == GENERATION_SLOT and r["value"]}
+    trained = {ns for ns, r in copies.items() if int(r["detail"].get("generation") or 0)}
+    walking = {ns for ns in trained if copies[ns]["value"] == vi.BACKFILLING}
+    return sorted(((set(namespaces) | walking) & trained) - clustered - served)
 
 
 async def forget_clusters(org: str, namespaces: Collection[str], *, actor: str) -> None:

@@ -133,6 +133,15 @@ export function utcDate(time: string | null | undefined): string {
   return d ? utcMonthDayYear(d) : "";
 }
 
+/** A time's UTC day as a sentence names it: "12 November", or "12 November 2025" in another
+ *  year; "" for no time or one that does not parse. */
+export function utcDayWords(time: string | null | undefined): string {
+  const d = parseChTime(time);
+  if (!d) return "";
+  const day = `${d.getUTCDate()} ${fmt("utc-month", { month: "long", timeZone: "UTC" }).format(d)}`;
+  return d.getUTCFullYear() === new Date().getUTCFullYear() ? day : `${day} ${d.getUTCFullYear()}`;
+}
+
 function utcMonthDayYear(d: Date): string {
   return fmt("utc-month-day-year", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" }).format(d);
 }
@@ -296,6 +305,9 @@ export const SENSITIVE_READ_BY_KEY = "Sensitive: read it by key in Memories";
 export const UNDECIDED_TIP =
   "Undecided: put forward in a session, never decided. Left out of session start, prompts, " +
   "file edits and the profile; search still finds it, labelled. To decide it, pin it or edit it.";
+
+/** What the word Protected on a memory says. */
+export const PROTECTED_TIP = "Only a person can change it.";
 
 // Tags a chip prints in words; the stored tag stays the value a chip filters by.
 export const PROPOSED_TAG = "decision:proposed";

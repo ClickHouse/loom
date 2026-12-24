@@ -14,6 +14,7 @@ not run whose links are not held."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -284,6 +285,93 @@ def test_the_match_limit_is_shared_and_keeps_the_earlier_extractors_matches() ->
     assert c.matches_dropped == 1
 
 
+CODES: dict[str, Any] = {
+    "id": "error_codes",
+    "pattern": r"\berror (?P<code>[0-9]{1,4})\b",
+    "address": {"template": "https://errors.example.com/{code}", "context": "none"},
+    "output": [{"type": "key", "kind": "error_code", "capture": "code"}],
+}
+
+
+def test_an_extractor_of_keys_alone_takes_none_of_the_derives_limit() -> None:
+    """Its matches are the write path's: the derive runs it not at all, so an extractor
+    after it keeps the item's whole limit, and `key_matches` shares the limit among the
+    extractors with a key output alone, counting a match past it."""
+    inp = _input(_profile(CODES, TICKET), "error 1 error 2 error 3 ENG-1 ENG-2")
+    c = _run(inp, limit=2)
+    assert [a.to_address for a in c.links] == [
+        "https://tracker.example.com/ENG/1",
+        "https://tracker.example.com/ENG/2",
+    ]
+    assert c.matches_dropped == 0 and "deployment/error_codes@1" not in c.extractors
+    facts = extraction.item_facts(inp, extraction.NO_CONTAINER)
+    keys, dropped = extraction.key_matches(facts, inp.extractors, limit=2)
+    assert [(k.kind, k.value) for k in keys] == [("error_code", "1"), ("error_code", "2")]
+    assert dropped == {extraction.KEY_CAPPED: 1}
+
+
+def test_a_key_scan_stopped_short_is_counted_once_per_extractor() -> None:
+    """A defect: key matches past the scan budget or the reads dropped with no count."""
+    other = {**CODES, "id": "late_codes"}
+    many = "error 1 " * (reference_rules.SCAN_FLOOR + 10)
+    inp = _input(_profile(CODES, other), many)
+    facts = extraction.item_facts(inp, extraction.NO_CONTAINER)
+    keys, dropped = extraction.key_matches(facts, inp.extractors, limit=10)
+    assert [k.value for k in keys] == ["1"]
+    assert dropped == {extraction.KEY_READ_IN_PART: 2}
+
+
+def test_a_deployments_key_rules_read_at_most_their_characters_of_the_body() -> None:
+    """A key output's scan is bounded as the derive's is: a deployment's rule reads
+    DEPLOYMENT_SCAN_CHARS of the body and is counted read in part past them, while a rule
+    Loom ships reads the body whole. A defect: a deployment's rule scans a long body
+    whole on the write path."""
+    text = "x " * extraction.DEPLOYMENT_SCAN_CHARS + "error 62"
+    inp = _input(_profile(CODES), text)
+    facts = extraction.item_facts(inp, extraction.NO_CONTAINER)
+    keys, dropped = extraction.key_matches(facts, inp.extractors, limit=10)
+    assert keys == [] and dropped == {extraction.KEY_READ_IN_PART: 1}
+    (own,) = inp.extractors
+    shipped = CompiledExtractor(replace(own.spec, origin="default"), own.compiled)
+    keys, dropped = extraction.key_matches(facts, [shipped], limit=10)
+    assert [k.value for k in keys] == ["62"] and dropped == {}
+
+
+def _keys_of(text: str, hidden: list[tuple[int, int]], *, limit: int = 10) -> Any:
+    inp = _input(_profile(CODES), text)
+    facts = extraction.item_facts(inp, extraction.NO_CONTAINER)
+    return extraction.key_matches(facts, inp.extractors, limit=limit, hidden=hidden)
+
+
+def test_a_value_hidden_first_keys_where_it_shows() -> None:
+    """A match in a hidden passage is counted before the dedupe, so the same value later
+    in visible text is the match that gives the key; a defect: the hidden occurrence
+    wins the dedupe and the value gives no key at all."""
+    text = "A held note: error 62. The deploy failed with error 62."
+    keys, dropped = _keys_of(text, [(0, 22)])
+    assert [(k.value, k.start) for k in keys] == [("62", text.rindex("error 62"))]
+    assert dropped == {extraction.KEY_HIDDEN: 1}
+
+
+def test_a_hidden_match_takes_none_of_the_limit() -> None:
+    text = "error 1 error 2 error 3"
+    keys, dropped = _keys_of(text, [(0, 15)], limit=1)
+    assert [k.value for k in keys] == ["3"]
+    assert dropped == {extraction.KEY_HIDDEN: 2}
+
+
+def test_a_match_overlapping_a_passage_or_nested_ones_gives_no_key() -> None:
+    """Nested and overlapping passages count as their union; a match that only touches
+    one keeps its key."""
+    text = "error 7 then error 8 and error 9"
+    keys, dropped = _keys_of(text, [(0, 25), (5, 8), (16, 30)])
+    assert keys == [] and dropped == {extraction.KEY_HIDDEN: 3}
+    keys, _ = _keys_of(text, [(0, 7)])
+    assert [k.value for k in keys] == ["8", "9"]
+    keys, dropped = _keys_of(text, [(7, 13)])
+    assert [k.value for k in keys] == ["7", "8", "9"] and dropped == {}
+
+
 def test_an_extractor_for_other_kinds_or_authors_does_not_run() -> None:
     kinds = {**TICKET, "applies_to": {"kinds": ["gdrive"]}}
     authors = {**TEAM, "applies_to": {"authors": ["Bob Example"]}}
@@ -534,3 +622,70 @@ def test_an_extractor_this_build_does_not_run_holds_every_version_of_its_links()
     )
     assert c.held == {"extractor:tickets/shipped_later@", "extractor:tickets/later@"}
     assert [a.asserter for a in c.links] == ["extractor:tickets/ticket_refs@1"]
+
+
+# ---- what an audit shows of a link ----
+
+
+def test_asserted_spans_name_each_link_at_its_first_match() -> None:
+    """Fails when an audit's span is taken from a later match, from the other field, or
+    from an output that asserts no link."""
+    p = _profile(TICKET, TEAM)
+    ticket, team = _compiled(p)
+    inp = _input(p, "See OPS-7, then OPS-9 and OPS-7 again; ask @infra now", title="OPS-9 fails")
+    facts = extraction.item_facts(inp, extraction.NO_CONTAINER)
+
+    spans = extraction.asserted_spans(facts, ticket, limit=500)
+    assert spans == {
+        ("references", "https://tracker.example.com/OPS/9"): ("title", 0, 5),
+        ("references", "https://tracker.example.com/OPS/7"): ("body", 4, 9),
+    }
+    assert {to for (_, to) in extraction.asserted_spans(facts, team, limit=500)} == {
+        "entity:team/infra"
+    }
+    # The same ends as the derive asserts, under this extractor alone.
+    derived = {(r, to) for r, to, a in _ends(_run(inp)) if a.endswith("/ticket_refs@1")}
+    assert derived == set(spans)
+
+
+def _specs(*entries: dict[str, Any]) -> tuple[ExtractorSpec, ...]:
+    """The extractors a profile of `entries` runs."""
+    return extractor_specs(_profile(*entries).extractors, reference_rules.default_rules())
+
+
+# The shipped URL rule held inline with another pattern, at the shipped version.
+INLINE_URL: dict[str, Any] = {
+    **reference_rules.default_rule("url_references").model_dump(mode="json"),
+    "pattern": r"https?://example\.com/(?P<owner>\w+)/(?P<repo>\w+)/issues/(?P<number>\d+)",
+}
+
+
+def test_a_version_given_to_another_rule_is_found() -> None:
+    """Fails when a changed rule keeps its version unnoticed, when a shipped rule takes an
+    inline rule's id and version, or when an inline rule comes back at an audited version;
+    a rule run as it was, a new version and a shipped rule brought back pass."""
+    narrowed = {**TICKET, "pattern": r"\b(?P<project>OPS)-(?P<number>[0-9]{1,6})\b"}
+    before = _specs(TICKET)
+    assert extraction.reused_version(before, _specs(TICKET), set()) is None
+    assert extraction.reused_version(before, _specs({**narrowed, "version": 2}), set()) is None
+    assert extraction.reused_version(before, _specs(narrowed), set()) == _specs(narrowed)[0]
+    default = _specs({"default": "url_references"})
+    assert extraction.reused_version(_specs(INLINE_URL), default, set()) == default[0]
+    audited = {("ticket_refs", 1), ("url_references", 1)}
+    assert extraction.reused_version((), _specs(narrowed), audited) == _specs(narrowed)[0]
+    # The rows at a shipped rule's id and version are its own: an inline version's go
+    # with the apply that stops running it (`stopped_inline`).
+    assert extraction.reused_version((), default, audited) is None
+
+
+def test_an_inline_version_run_at_neither_origin_is_stopped() -> None:
+    """Fails when an inline version the change stops running keeps its audit rows, or
+    when a version run on, at either origin, or a shipped rule dropped loses them."""
+    before = _specs(TICKET, INLINE_URL)
+    assert extraction.stopped_inline(before, before) == []
+    assert extraction.stopped_inline(before, _specs({**TICKET, "version": 2})) == [
+        ("ticket_refs", 1),
+        ("url_references", INLINE_URL["version"]),
+    ]
+    assert extraction.stopped_inline(before, _specs(TICKET, {"default": "url_references"})) == []
+    assert extraction.stopped_inline(_specs({"default": "url_references"}), ()) == []

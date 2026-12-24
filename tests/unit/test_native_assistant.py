@@ -1851,7 +1851,7 @@ def test_an_unverified_citation_is_marked_and_the_answer_keeps_its_text(offline,
 
 
 def test_an_unknown_name_is_listed_and_makes_the_answer_unsupported(offline, monkeypatch):
-    async def unknown(text: str) -> list[str]:
+    async def unknown(text: str, _receipts: object) -> list[str]:
         return ["memory.frobnicate"] if "memory.frobnicate" in text else []
 
     monkeypatch.setattr(runtime.citations, "unknown_names", unknown)

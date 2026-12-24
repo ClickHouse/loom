@@ -139,7 +139,7 @@ whether or not the index holds its merge.
 | `code.index_status` with `commit`, `code.coverage.watch`                                                                                                                                                                                                                                                  | `ready` turns true when the index reaches the commit; until then the commit reads as one the mirror does not hold                            |
 | `code.pr_check`                                                                                                                                                                                                                                                                                           | none: a later duplicate is a duplicate                                                                                                       |
 | an unmerged change in the mirror: `open: true` on `code.review_brief`, the post-image of `pr_number` on `code.callers`, `code.callees` and `code.impact`, `head_sha` on `code.conventions`                                                                                                                | read against the indexed head while the change is unmerged or merged inside it; one merged after it reads as a head the mirror lacks (below) |
-| a change the caller sends: `pr_files` and `pr_diff` on those reads, `working_files` on those and `code.verify_citations`, `files` and `diff` on `code.conventions` and `code.test_gate`                                                                                                                   | none: it is the caller's own, read as sent against the indexed head                                                                          |
+| a change the caller sends: `pr_files` and `pr_diff` on those reads, `working_files` on those, `code.verify_citations`, `code.symbol` and `code.outline`, `files` and `diff` on `code.conventions` and `code.test_gate`                                                                                    | none: it is the caller's own, read as sent against the indexed head                                                                          |
 
 The mirror keeps a PR's `refs/pull/N/head` after the merge, so a read of an unmerged
 change by `pr_number` first asks whether the PR was merged after the indexed head. It
@@ -1328,8 +1328,11 @@ other receipts
 kept per person, code namespace and scope, so `src/` and `src/billing/` have one each, and
 it never moves back: the newest pull request a position names wins. An agent sets
 `remember` only when its person asks to mark the area as read, since a read on someone's
-behalf would move them past pull requests they never saw. `remembered` says whether the
-newest pull request listed is now your position, and `remember_cause` why not:
+behalf would move them past pull requests they never saw. The position is written once
+the list may leave: a list refused because its run's record of the namespaces read could
+not be stored ([run reads](../runs.md#run-reads-and-parent-runs)) keeps none.
+`remembered` says whether the newest pull request listed is now your position, and
+`remember_cause` why not:
 
 | `remember_cause`   | Meaning                                                                                                                  |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------ |
@@ -1338,7 +1341,7 @@ newest pull request listed is now your position, and `remember_cause` why not:
 | `already_past`     | your position here is past the newest pull request listed (a list from a date or a commit) and stays; nothing is written |
 | `receipts_off`     | `LOOM_READ_RECEIPTS_ENABLED` is off                                                                                      |
 | `replicas_behind`  | a replica one release behind cannot erase the receipt yet; run again in a minute                                         |
-| `write_failed`     | the receipt could not be written; the list is served all the same                                                        |
+| `write_failed`     | the position could not be confirmed and may have been kept; the list is served all the same                              |
 
 `coverage` holds `pr_history` (`off` while `LOOM_CODE_PR_HISTORY_ENABLED` is off, when
 nothing is listed), `indexed`, `pr_history_from` (the day of the PR history's oldest
@@ -1474,6 +1477,21 @@ broader and less precise investigation window.
    `rerank: true` asks for it.
 5. A report naming no fix and no issue borrows the fix of the issue the duplicate check
    matches, inside `LOOM_CODE_BISECT_DUPCHECK_TIMEOUT_S`.
+
+An issue's `caused_by` links can name the culprit before any scan. A strong link, one a
+trusted asserter wrote (such as a machine block whose author a source's trust policy
+names), makes the pull requests it names the candidates, `named_by: caused_by_edge`, and
+the verdict `graph_named`, with no scan. A lead, a link no trusted asserter wrote or a
+tracker `caused_by` edge, names no culprit: the scan runs, and the pull request the lead
+names carries `named_by: caused_by_lead`, keeps its scan score and ranks below every
+candidate the ranking ties it with. One the scan did not reach is listed last at 0.0
+when it was merged no later than the report and, when the scan has a release range or a
+time window, inside it, and counts as no hit for the verdict. With `rescan: true` the
+scan runs past a strong link too, and the pull request it names carries
+`named_by: caused_by_edge` where the scan ranks it, or last at 0.0, as no hit, when the
+scan does not reach it. A link counts only when the caller reads the item that asserts
+it and the tracker answers its pull request in the link's repository
+([authority in cause ranking](../../architecture/links.md#authority-in-cause-ranking)).
 
 Each candidate carries marks (backport, revert, reverted, re-land, whitespace- or
 rename-only, `touches_symbol` from the diff's hunk headers); `marks: false` returns the

@@ -422,14 +422,18 @@ def _plan_row(
         return Planned(key, "apply", row=row, sets=row)
     if head is None:
         return Planned(key, "held", HELD_NO_ROW)
-    if not own and _newer(table, head, at):
+    if not own and newer(table, head, at):
         return Planned(key, "held", HELD_NEWER)
     return Planned(key, "re-issue", "the record deleted the row, which a replay does not delete")
 
 
-def _newer(table: str, head: Mapping[str, Any], at: datetime) -> bool:
+def newer(table: str, head: Mapping[str, Any], at: datetime, *, strict: bool = False) -> bool:
+    """Whether `head`'s version was drawn at or after `at` (with `strict`, after it)."""
     drawn = written_at(head.get(version_column(table), 0))
-    return drawn is not None and drawn >= as_aware_utc(at)
+    if drawn is None:
+        return False
+    at = as_aware_utc(at)
+    return drawn > at if strict else drawn >= at
 
 
 def plan(
@@ -453,7 +457,7 @@ def plan(
             if table == "loom.runtime_overrides":
                 return Planned(key, "re-issue", NO_OVERRIDE)
             return Planned(key, "held", HELD_NO_ROW)
-        if not own and _newer(table, head, at):
+        if not own and newer(table, head, at):
             return Planned(key, "held", HELD_NEWER)
         updates: dict[str, Any] = {}
         for name, fragment in fields.items():
@@ -530,15 +534,19 @@ def _pg_type(column: Mapping[str, Any]) -> str:
 
 
 async def heads(
-    table: str, keys: Sequence[Mapping[str, Any]], *, ch: Any
+    table: str,
+    keys: Sequence[Mapping[str, Any]],
+    *,
+    ch: Any,
+    tag: str = "reconcile.journal.field",
 ) -> dict[tuple[Any, ...], dict[str, Any]]:
     """The restored rows of `keys`, by key (`governance_fields.rows_by_key`), read whole
-    from the table's head (`governance_journal.stored_rows`): ClickHouse's under FINAL at
-    sequential consistency, or the Postgres head. A decision read: it decides whether a
-    revocation is written."""
+    from the table's head (`governance_journal.stored_rows`) under the query tag `tag`:
+    ClickHouse's under FINAL at sequential consistency, or the Postgres head. A decision
+    read: it decides whether a revocation is written."""
     if not keys:
         return {}
-    with query_tag("reconcile.journal.field"), decision_reads():
+    with query_tag(tag), decision_reads():
         rows = await governance_journal.stored_rows(table, keys, client=ch)
     return {k: dict(r) for k, r in rows_by_key(table, rows).items()}
 

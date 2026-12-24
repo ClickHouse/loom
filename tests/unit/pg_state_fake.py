@@ -120,9 +120,11 @@ class FakePg:
                 self._reset((org, ns, vi.RESET), detail, actor, now)
         elif sql in (s.WRITE_RESET_EVERY_INDEX, s.WRITE_RESTORE_RESET):
             detail, actor = args
+            restore = sql == s.WRITE_RESTORE_RESET
+            methods = (vi.HNSW, vi.IVF) if restore else (vi.HNSW,)
             for org, ns, slot in sorted(self.rows):
-                if slot == vi.METHOD and self.rows[(org, ns, slot)]["value"] == vi.HNSW:
-                    if sql == s.WRITE_RESTORE_RESET:
+                if slot == vi.METHOD and self.rows[(org, ns, slot)]["value"] in methods:
+                    if restore:
                         self._write((org, ns, vi.RESET), "", detail, actor, now)
                     else:
                         self._reset((org, ns, vi.RESET), detail, actor, now)

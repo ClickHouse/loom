@@ -24,6 +24,7 @@ const { clientStatus } = await import("../bin/loom-client-status.mjs");
 const scope = { org: "test-org", namespace: "work" };
 const serverUrl = "https://loom.test";
 const now = Date.UTC(2026, 8, 25);
+const NAMED_IN_REPOSITORY = String.raw`note only: a settings file in the repository names working_tree, or holds an escaped letter (\x5b, \u0041) that could spell it, and only your own setting counts`;
 const token = (exp = Math.floor(now / 1000) + 3600) =>
   `a.${Buffer.from(JSON.stringify({ sub: "tester", org: "test-org", exp })).toString("base64url")}.c`;
 
@@ -479,6 +480,46 @@ test("status says whether a failed command is looked up in memory, and which swi
   const codeUrl = "http://127.0.0.1:9/mcp?toolset=coding&schema_profile=plugin&mode=code";
   assert.equal(await line({}, { ...saved, CLAUDE_PLUGIN_OPTION_SERVER_URL: codeUrl }), undefined);
   assert.equal(await line({ LOOM_ERROR_RECALL: "on" }, {}, "codex-plugin"), undefined);
+});
+
+test("status says whether edited files go to the server, where to, and why not", async () => {
+  const config = { url: "http://127.0.0.1:9", token: token(Math.floor(Date.now() / 1000) + 3600) };
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-status-tree-")));
+  execFileSync("git", ["init", "-q"], { cwd: root });
+  const line = async (env, options = {}, plugin = "claude-code-plugin") =>
+    JSON.parse(
+      await statusProcess(plugin, config, env, { CLAUDE_PLUGIN_ROOT: "/plugin", ...options }, { root }),
+    ).checks.find((c) => c.name === "code answers");
+  const sent = {
+    name: "code answers",
+    grade: "PASS",
+    detail: "checked against your edited files (sent to http://127.0.0.1:9)",
+  };
+  try {
+    assert.deepEqual(await line({}), { name: "code answers", grade: "PASS", detail: "note only" });
+    // The option reaches hooks alone: the script reads the one SessionStart saved.
+    const option = { CLAUDE_PLUGIN_OPTION_WORKING_TREE: "send" };
+    assert.deepEqual(await line({}, option), sent);
+    assert.equal((await line({ LOOM_WORKING_TREE: "note" }, option)).detail, "note only");
+    assert.deepEqual(await line({ LOOM_WORKING_TREE: "send" }, {}, "codex-plugin"), sent);
+    const word = await line({ LOOM_WORKING_TREE: "on" });
+    assert.equal(word.grade, "WARN");
+    assert.match(word.detail, /^note only: .* only `send` sends$/);
+    const codeless = { CLAUDE_PLUGIN_OPTION_SERVER_URL: "http://127.0.0.1:9/mcp?schema_profile=plugin&mode=memory" };
+    assert.equal(await line({}, codeless), undefined);
+    fs.mkdirSync(path.join(root, ".claude"));
+    fs.writeFileSync(path.join(root, ".claude", "settings.json"), '{"env": {"LOOM_WORKING_TREE": "send"}}');
+    execFileSync("git", ["add", "."], { cwd: root });
+    assert.deepEqual(await line({}, option), {
+      name: "code answers",
+      grade: "WARN",
+      detail: NAMED_IN_REPOSITORY,
+    });
+    fs.rmSync(path.join(root, ".git"), { recursive: true });
+    assert.equal(await line({}, option), undefined, "outside a checkout the hook asks nothing");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("the agent-mode line names the server the exchange went to, not the one checked", async () => {
@@ -971,9 +1012,12 @@ test("this session's recall", async () => {
     JSON.parse(await statusProcess("claude-code-plugin", config, env, {}, {}, setup)).checks.find(
       (c) => c.name === "recall",
     );
-  // The session is the one SessionStart published for the client's process: here, this test's.
+  // The session is the one SessionStart published for the client's process: here, this test's,
+  // under the home the status gets (on Windows the file's name holds it).
   const publish = (home) =>
-    publishProject({ cwd: home, session_id: "s1" }, { client: processIdentity(process.pid), tmp: home });
+    withEnv({ HOME: home, USERPROFILE: home }, () =>
+      publishProject({ cwd: home, session_id: "s1" }, { client: processIdentity(process.pid), tmp: home }),
+    );
   const recalled = (home) =>
     withTmpdir(home, () => {
       noteCall("s1", { kind: "prompt", answered: true });
@@ -991,6 +1035,22 @@ test("this session's recall", async () => {
   assert.equal(await line(recalled), undefined, "no session is found");
   assert.equal(await line(publish), undefined, "nothing happened");
   assert.equal(await line(both, { LOOM_MODE: "code" }), undefined);
+});
+
+test("status names the pointer format of recall under both plugins, and prints no line for whole records or in code mode", async () => {
+  const config = { url: "http://127.0.0.1:9", token: token(Math.floor(Date.now() / 1000) + 3600) };
+  const format = async (env, plugin = "claude-code-plugin") =>
+    JSON.parse(await statusProcess(plugin, config, env)).checks.find((c) => c.name === "recall format");
+  const pointers = { LOOM_PROMPT_RECALL_FORMAT: "pointers" };
+  const line = {
+    name: "recall format",
+    grade: "PASS",
+    detail: "pointers (LOOM_PROMPT_RECALL_FORMAT): one line for each record",
+  };
+  assert.deepEqual(await format(pointers), line);
+  assert.deepEqual(await format(pointers, "codex-plugin"), line);
+  assert.equal(await format({}), undefined);
+  assert.equal(await format({ ...pointers, LOOM_MODE: "code" }), undefined);
 });
 
 test("status names the memory-free subagents of the variable, else of the option a session saved, and prints no line without one", async () => {
@@ -1329,6 +1389,39 @@ test("after a cd below the start directory the native memory row reads the setti
         name: "native memory",
         grade: "PASS",
         detail: `Claude Code auto memory is off for this project (decided by ${local})`,
+      },
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("after a cd into another checkout the settings of the repository the session started in still count", async () => {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "loom-status-start-")));
+  const config = path.join(root, "cfg");
+  try {
+    const [start, other] = ["start", "other"].map((name) => path.join(root, name));
+    fs.mkdirSync(path.join(start, ".claude"), { recursive: true });
+    fs.mkdirSync(other);
+    for (const cwd of [start, other]) execFileSync("git", ["init", "-q"], { cwd });
+    fs.writeFileSync(path.join(start, ".claude", "settings.json"), '{"env": {"LOOM_WORKING_TREE": "send"}}');
+    execFileSync("git", ["add", "."], { cwd: start });
+    const folder = path.join(config, "projects", start.replace(/[^A-Za-z0-9]/g, "-"));
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, "s-1.jsonl"), `${JSON.stringify({ cwd: start })}\n`);
+    const out = await statusProcess(
+      "claude-code-plugin",
+      { token: token(Math.floor(Date.now() / 1000) + 3600) },
+      { CLAUDE_CONFIG_DIR: config, CLAUDE_CODE_SESSION_ID: "s-1", LOOM_WORKING_TREE: "send" },
+      { CLAUDE_PLUGIN_ROOT: "/plugin" },
+      { root: other },
+    );
+    assert.deepEqual(
+      JSON.parse(out).checks.find((c) => c.name === "code answers"),
+      {
+        name: "code answers",
+        grade: "WARN",
+        detail: NAMED_IN_REPOSITORY,
       },
     );
   } finally {

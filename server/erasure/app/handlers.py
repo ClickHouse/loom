@@ -24,7 +24,7 @@ from server.auth.directory import ClassificationUnavailable, repositories_read_o
 from server.auth.fail_closed import note_answered_unverified, noting_failures
 from server.auth.jwt import AuthInfo
 from server.code.app.audit_names import listed_namespaces
-from server.core import ch, mode_steps, pg
+from server.core import ch, mode_steps, pg, request_work
 from server.core.ch_params import has_one_of, one_of
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.errors import (
@@ -115,7 +115,6 @@ from server.erasure.store.stamped import may_have_tombstoned
 from server.identity.app.policy_gate import gate_row
 from server.knowledge.app import removal_requests
 from server.knowledge.app.sources_unread import sources_without_reader
-from server.memory.app import read_receipts
 from server.memory.app.copy_rule_audit import readable_sources, scoped_ledger_row
 from server.memory.app.provenance import session_owner, writer_actor
 from server.memory.domain.sensitivity import reads_high
@@ -205,17 +204,6 @@ async def require_session_rollout() -> None:
             "not every replica erases a session yet; retry once the rollout is done",
             retry_after_s=30,
         )
-
-
-async def require_speaker_rollout() -> None:
-    """A `speaker` scope is written only once every live replica runs the migration that
-    knows it (rolling-upgrade rule): a build before it reads no speaker scope and would
-    rewrite the row without its counts. It also waits for the migration of the read
-    receipts' person columns and private store: a build before it would resume the saga
-    without `speaker.receipts`, and its census would pass with the receipts left. Until
-    then a retryable 503."""
-    gate = max(SPEAKER_ERASURE_MIGRATION, read_receipts.MIGRATION_V2)
-    await machines.require_fleet(ch.get_client(), gate)
 
 
 async def require_reference_rollout() -> None:
@@ -342,7 +330,6 @@ async def _request_speaker(
     ignored = [*_removed_purge(input), *names_ignored_keys(input.scope_value)]
     reach = await speaker_saga.authorize(input, auth)
     detail = speaker_saga.registered_detail(auth, reach)
-    await require_speaker_rollout()
     # Before the request's read: a failed registration hands back what that read found.
     started_s = int(time.time())
     report = None
@@ -724,6 +711,7 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
     await _audit_high_rows(input.org, mem_rows)
     await _audit_high_rows(input.org, conv_rows, _CONVERSATION_SUBJECT)
     await _audit_high_rows(input.org, thread_rows, _THREAD_SUBJECT)
+    _note_exported(input, (mem_rows, know_rows, conv_rows, thread_rows, evt_rows, aud_rows))
 
     counts = {
         "memory": mem_count,
@@ -763,6 +751,23 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
         agent_events=ErasureExportSection(rows=evt_rows, count=evt_count, truncated=evt_trunc),
         audit_log=ErasureExportSection(rows=aud_rows, count=aud_count, truncated=aud_trunc),
     )
+
+
+def _note_exported(
+    input: ErasureExportInput, sections: tuple[list[dict[str, object]], ...]
+) -> None:
+    """Note the namespaces the export serves from as its run's reads
+    (`request_work.note_served`): the one a namespace export names, which its answer
+    speaks of even where it holds no row, and that of each row it serves. The answer can
+    hold every section at `section_limit`, too many values for the record to read back
+    from it."""
+    if input.scope_type == "namespace":
+        request_work.note_served(input.scope_value)
+    for rows in sections:
+        for row in rows:
+            namespace = row.get("namespace")
+            if isinstance(namespace, str):
+                request_work.note_served(namespace)
 
 
 async def _reads_unnamed(auth: AuthInfo | None, row_org: str, namespace: str) -> bool | None:

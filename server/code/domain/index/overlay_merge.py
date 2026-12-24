@@ -40,6 +40,8 @@ _CLASSES = frozenset({"class", "struct"})
 _CONSTRUCTORS = frozenset({"constructor", "__init__", "__new__", "__construct", "<init>"})
 _SEPARATOR = re.compile(r"::|[./#]")
 _OPERATOR = re.compile(r"operator(\W.*)")
+# One template argument list with no list inside it; `<=>` names an operator.
+_TEMPLATE_ARGUMENTS = re.compile(r"<(?!=>)[^<>]*>")
 _WORD = re.compile(r"[\w$]+")
 # Starts the kind of a group whose rows come from the SQL in the file's strings
 _SQL = "sql "
@@ -151,6 +153,15 @@ def norm(qualified: str) -> str:
             head = qualified[:i]
             cut = head and head[-1] not in ":./#" and not head.endswith("operator")
             return head if cut else qualified
+    return qualified
+
+
+def without_template_arguments(qualified: str) -> str:
+    """`qualified` as the compiler tier names a member of a template, `Box::init` for
+    `Box<T>::init`."""
+    dropped = 1
+    while dropped:  # innermost first: `A<B<int>>` takes two passes
+        qualified, dropped = _TEMPLATE_ARGUMENTS.subn("", qualified)
     return qualified
 
 
@@ -315,6 +326,13 @@ def _counterparts(was: _Definitions, now: _Definitions) -> dict[Definition, Defi
     return kept
 
 
+def counterparts(
+    path: str, indexed: Iterable[Definition], sent: Iterable[Definition]
+) -> dict[Definition, Definition]:
+    """`_counterparts` of every definition of the file `path`, in its two versions."""
+    return _counterparts(_Definitions(path, indexed), _Definitions(path, sent))
+
+
 def _by(
     key: Callable[[Definition], object], defs: Iterable[Definition], without: Collection[Definition]
 ) -> dict[object, list[Definition]]:
@@ -380,6 +398,39 @@ def _lines_by_word(lines: Sequence[str]) -> dict[str, list[int]]:
 # ---- pairing -------------------------------------------------------------------
 
 _FAR = 1 << 60
+
+
+def definition_changes(
+    path: str, indexed: Iterable[Definition], sent: Iterable[Definition]
+) -> tuple[OverlayChange, ...]:
+    """What the sent text of `path` does to its definitions, by name: one that only the text
+    has is `added`, one that only the index has is `removed`, and one that starts on another
+    line is `moved`."""
+    was, now = _starts(indexed), _starts(sent)
+    out: list[OverlayChange] = []
+    for name in {**was, **now}:
+        old, new = was.get(name, []), now.get(name, [])
+        pairs = pair_lines(old, new, 0)
+        out += [OverlayChange("moved", path, b, a, "", name) for a, b in pairs if a != b]
+        removed = Counter(old) - Counter(a for a, _ in pairs)
+        out += [OverlayChange("removed", path, a, a, "", name) for a in removed.elements()]
+        added = Counter(new) - Counter(b for _, b in pairs)
+        out += [OverlayChange("added", path, b, 0, "", name) for b in added.elements()]
+    return tuple(sorted(out, key=lambda c: (c.line, c.callee)))
+
+
+def _starts(defs: Iterable[Definition]) -> dict[str, list[int]]:
+    """Name -> the first lines of its definitions, in order: the first of those with one name
+    and signature, as the ingest keeps it. Without the SQL statements, whose names count the
+    statements above them."""
+    rows: dict[tuple[str, str], Definition] = {}
+    for d in defs:
+        if d.kind != STATEMENT_KIND:
+            rows.setdefault((d.name, d.symbol_id), d)
+    out: dict[str, list[int]] = {}
+    for d in sorted(rows.values(), key=lambda d: d.start):
+        out.setdefault(d.name, []).append(d.start)
+    return out
 
 
 def pair_lines(old: Sequence[int], new: Sequence[int], shift: int) -> list[tuple[int, int]]:

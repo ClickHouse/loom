@@ -312,6 +312,47 @@ def test_a_budget_shape_left_noted_fails_the_test(
     result.stdout.fnmatch_lines(["*test left the budget shape 'decision' noted*"])
 
 
+_HINT_TESTS = """
+import pytest
+
+from server.observability.ledger import _hint_code_var, current_hint_code, set_hint_context
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _a_code_published_for_the_module():
+    # Published before the guard's own setup for each test, so only the guard's clearing
+    # keeps it from the tests; checked at the end, so a guard that does not put it back
+    # errors.
+    token = _hint_code_var.set("m")
+    yield
+    assert current_hint_code() == "m"
+    _hint_code_var.reset(token)
+
+
+def test_a_code_left_published():
+    set_hint_context("x")
+
+
+def test_the_next_test_starts_with_no_code():
+    assert current_hint_code() == ""
+"""
+
+
+def test_a_hint_code_left_published_fails_the_test(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PYTHONPATH", str(_REPO))
+    pytester.makeconftest(
+        "from tests.unit.conftest import _hint_code_left_as_found  # noqa: F401\n"
+    )
+    pytester.makepyfile(test_inner=_HINT_TESTS)
+    result = pytester.runpytest_subprocess(
+        "-p", "no:randomly", "-p", "no:cacheprovider", timeout=600
+    )
+    result.assert_outcomes(passed=2, errors=1)
+    result.stdout.fnmatch_lines(["*test left the mentor hint code 'x' published*"])
+
+
 _WIRING_TESTS = """
 import pytest
 

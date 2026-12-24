@@ -2,10 +2,10 @@
 
 The connection may say where it works: the code scope the plugin resolved for the
 checkout, and the tag of the checkout's repository. The first of these that names a
-repository the caller is told of decides, else the deployment's default, else, for a
-client that says nothing of where it works, the one repository its caller reads, unless
-the answer is for an audience. The choice grants nothing: the gate authorizes it as a
-namespace the call named.
+repository the caller is told of decides, else the deployment's default. A client that
+says nothing of where it works takes that default only where its caller reads it, and else
+the one repository its caller reads, unless the answer is for an audience. The choice
+grants nothing: the gate authorizes it as a namespace the call named.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from server.auth.fail_closed import note_answered_unverified
 from server.code.app.repo_scope import namespace_repo_tag, repo_names, trunk_namespace_of
 from server.code.app.repos import known_readable_namespaces, repo_slug
 from server.code.domain.index.repos import (
+    configured_repos,
     default_code_namespace,
     derived_once,
     repo_for_namespace,
@@ -33,6 +34,7 @@ from server.core.ttl_cache import TtlCache
 from server.identity.app.directory import access_trunk
 from server.identity.app.namespace_membership import kept_from
 from server.memory.domain.request_repo import current_request_client, current_request_repo
+from server.settings import settings
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
@@ -89,14 +91,26 @@ def unbound_connection() -> bool:
     return not (current_code_scope() or current_request_repo() or current_request_client())
 
 
+def single_user_org() -> str:
+    """The org a code read with no token acts in where it names none and no code org is set:
+    on a single-user server, whose user reads every repository, the org that holds them
+    all. "" where several orgs do, and on any other server."""
+    orgs = {c.org for c in configured_repos()} if _single_user() else set()
+    return orgs.pop() if len(orgs) == 1 else ""
+
+
+def _single_user() -> bool:
+    return settings.effective_identity_provider() == "single-user"
+
+
 async def resolve_code_source(
     org: str, namespace: str, auth: AuthInfo | None, *, for_audience: bool = False
 ) -> CodeSource:
     """The source of a code call in `org` that names `namespace` ("" for none). A
     repository the caller is not told of (`_shown`) counts as one that is not configured,
     so the two give the same answer. An answer `for_audience` never takes the one
-    repository its caller reads, which the audience may not. RegistryUnread while the
-    registry is not read."""
+    repository its caller reads, which the audience may not, nor does a call with no token
+    on a server that is not single-user. RegistryUnread while the registry is not read."""
     if namespace:
         return CodeSource(namespace, "named")
     repo_id = current_request_repo()
@@ -113,7 +127,24 @@ async def resolve_code_source(
         # A scope of another org says where the checkout is indexed, so this org not
         # holding it does not make it unindexed.
         unindexed = bool(scoped or (checkout and scope is None))
-        if default := _default(org):
+        default = served_default(org)
+        if (
+            unbound_connection()
+            and not for_audience
+            and (auth is not None or _single_user())
+            and not await _reads_default(auth, org, default)
+        ):
+            readable = await readable_code(auth, org)
+            if readable is not None:
+                if len(readable.repositories) == 1:
+                    [only] = readable.repositories
+                    return CodeSource(
+                        only.namespace, "only_readable", only.repo, branch=only.branch
+                    )
+                # A check that failed says no too, so the list decides.
+                if default not in readable.namespaces:
+                    default = ""  # the gate refuses the deployment's
+        if default:
             return CodeSource(
                 default,
                 "deployment_default",
@@ -122,12 +153,12 @@ async def resolve_code_source(
                 unindexed,
                 _branch(org, default),
             )
-        if auth is not None and not for_audience and unbound_connection():
-            readable = await readable_code(auth, org)
-            if readable is not None and len(readable.repositories) == 1:
-                [only] = readable.repositories
-                return CodeSource(only.namespace, "only_readable", only.repo, branch=only.branch)
         return CodeSource("", "none", unindexed=unindexed)
+
+
+async def _reads_default(auth: AuthInfo | None, org: str, default: str) -> bool:
+    """Whether there is a `default` and the caller reads it, as one with no token does."""
+    return bool(default) and (auth is None or await reads_for_wording(auth, org, default))
 
 
 async def readable_code(auth: AuthInfo | None, org: str) -> ReadableCode | None:
@@ -252,8 +283,9 @@ def _branch(org: str, namespace: str) -> str:
     return cfg.git_branch
 
 
-def _default(org: str) -> str:
-    """The deployment's default code namespace; "" for one it refuses."""
+def served_default(org: str) -> str:
+    """The deployment's default code namespace, which a code tool that names none reads;
+    "" for one it refuses."""
     try:
         return default_code_namespace(org)
     except ValidationError:

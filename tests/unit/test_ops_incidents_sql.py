@@ -230,15 +230,26 @@ _STATES = [
 ]
 
 
+# The items a state's turns could not read, by (org, namespace, state key, version).
+_NO_ACCESS = {("o1", "team", "knowledge_source:broke", 2): ["acme/api", "acme/web"]}
+
+
+def _detail(o: str, ns: str, key: str, status: str, at: str, v: int) -> str:
+    if not status:
+        return "{}"
+    detail: dict[str, Any] = {"status": status, "last_synced_at": at}
+    if names := _NO_ACCESS.get((o, ns, key, v)):
+        detail["no_access"] = names
+    return json.dumps(detail)
+
+
 def _source_rows() -> list[str]:
     registry = ", ".join(
         f"('{o}', '{ns}', '{name}', '{access}', '{mode}', '{kind}', {active}, {v})"
         for o, ns, name, access, mode, kind, active, v in _REGISTRY
     )
     states = ", ".join(
-        f"('{o}', '{ns}', '{key}', '"
-        + (f'{{"status": "{status}", "last_synced_at": "{at}"}}' if status else "{}")
-        + f"', {v})"
+        f"('{o}', '{ns}', '{key}', '{_detail(o, ns, key, status, at, v)}', {v})"
         for o, ns, key, status, at, v in _STATES
     )
     return [
@@ -269,10 +280,16 @@ async def test_the_sources_read_counts_and_samples_the_orgs_own_failing_sources(
 
     assert failing == 4
     assert sample == [
-        {"namespace": "col-board", "name": "minutes", "status": "failed"},
-        {"namespace": "ops", "name": "runbooks", "status": "rate_limited"},
-        {"namespace": "team", "name": "decks", "status": "credential_invalid"},
-        {"namespace": "team", "name": "broke", "status": "failed"},
+        {"namespace": "col-board", "name": "minutes", "status": "failed", "no_access": []},
+        {"namespace": "ops", "name": "runbooks", "status": "rate_limited", "no_access": []},
+        {"namespace": "team", "name": "decks", "status": "credential_invalid", "no_access": []},
+        # The repositories its turns could not read, as its sync state names them.
+        {
+            "namespace": "team",
+            "name": "broke",
+            "status": "failed",
+            "no_access": ["acme/api", "acme/web"],
+        },
     ]
     failing, sample = await sources.failing_sources(
         "o1", sample=2, scope="", scope_params={}, ch=ch
@@ -280,7 +297,7 @@ async def test_the_sources_read_counts_and_samples_the_orgs_own_failing_sources(
     assert failing == 4 and [s["name"] for s in sample] == ["minutes", "runbooks"]
     assert await sources.failing_sources("o2", sample=5, scope="", scope_params={}, ch=ch) == (
         1,
-        [{"namespace": "team", "name": "decks", "status": "failed"}],
+        [{"namespace": "team", "name": "decks", "status": "failed", "no_access": []}],
     )
     assert await sources.failing_sources("o3", sample=5, scope="", scope_params={}, ch=ch) == (
         0,

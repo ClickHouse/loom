@@ -43,6 +43,7 @@ from server.code.app.index.repo_modes import PRIVATE_DIR_MODE, repo_dir_mode, se
 from server.code.domain.index.repos import INDEXED_ELSEWHERE, externally_indexed, token_refusal
 from server.code.domain.index.state import (
     CLONE_TIMED_OUT,
+    REMOTE_KEY,
     SANDBOX_REQUIRED_REFUSAL,
     STAGE_KEY,
     stage_stamp_key,
@@ -345,7 +346,7 @@ async def staged_clone(cfg: Any, repo: Any) -> str:
         if not indexed:
             await set_stage(repo, cfg.org, cfg.namespace, "error", reason=reason)
         return reason  # logged by the mirror job
-    await repo.set_state(cfg.org, cfg.namespace, "repo_remote", shown_remote(cfg))
+    await repo.set_state(cfg.org, cfg.namespace, REMOTE_KEY, shown_remote(cfg))
     await repo.set_state(cfg.org, cfg.namespace, "repo_branch", cfg.git_branch)
     logger.info("bootstrap: cloned %s -> %s", cfg.git_remote, cfg.git_dir)
     return ""

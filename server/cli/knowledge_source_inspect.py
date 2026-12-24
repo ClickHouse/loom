@@ -2,7 +2,9 @@
 (`knowledge.source.inspect`) or probed now (`knowledge.source.check`), as the token's
 principal. Each prints the answer's own field names as text, or the answer whole with
 `--json`. `inspect` names on standard error, in both forms, a held retirement and the
-files a required regression suite holds, as `list` does. The text form names on
+files a required regression suite holds, as `list` does, and each repository of a
+github source whose listing is stuck at a page with the command that syncs it again,
+which the text form's list of repositories marks `stuck`. The text form names on
 standard error the fields the server did not apply and what the answer is missing.
 `check` exits 0 only for an answer that says the source was reached. The server, the
 token and every refusal are `server.cli.knowledge_source._call`'s."""
@@ -45,6 +47,14 @@ SETTLE_UNMINED = (
     "for the mining notice is read either way, and none of its documents is mined until it "
     "is confirmed."
 )
+STUCK_STEP = (
+    "Loom retries this page every turn. If the code host reports an outage, wait for it to "
+    "end, then run: {command}. Raising knowledge_page_retries only gives the page more "
+    "time at the smallest size in each turn."
+)
+# How the list of a github source's repositories words the status of one whose listing is
+# stuck at a page: the wire's `no_access` there is an outage of the code host, not a refusal.
+STUCK = "stuck"
 # The states of a channel a confirmation takes: waiting for its notice, or offered by the
 # propose item. A read channel waiting for the mining notice is taken too, by its status.
 _CONFIRMABLE = ("pending_notice", "proposed")
@@ -99,6 +109,11 @@ INSPECT_SECTIONS = (
         ),
     ),
     ("resources", "worker", ()),
+    (
+        "repositories",
+        "sync",
+        ("repository", "status", "reason", "reset_at", "last_synced_at", "stamp", "documents"),
+    ),
     ("documents", "", ("source_uri", "title", "ingested_at", "time_precision", "item_time")),
     ("exclusions", "", ("source_uri", "title")),
     ("pending_changes", "", ("id", "cause", "deletes_at", "documents")),
@@ -137,8 +152,12 @@ COUNTED_AT_ZERO = "copies_withheld"
 CELLS_COUNTED_AT_ZERO = {"channels": frozenset({"documents"})}
 # not a setting: the hex characters of a digest the retirements block prints
 DIGEST_SHOWN = 8
-# The object of `sync` printed in words: the purge a credential revocation started.
+# The objects of `sync` printed in words: the purge a credential revocation started, and a
+# page store source's unshare bound and id pass.
 REVOCATION = "revocation"
+UNSHARE = "unshare"
+# What sets the smallest unshare bound a source holds, in words (`binds`).
+_UNSHARE_BINDS = {"turns": "sync turns", "rate": "rate budget"}
 
 _INSPECT_HELP = (
     "Print one source: its settings, who reads its copies, its sync state, its "
@@ -182,6 +201,8 @@ def _worded(value: Any, block: str, key: str) -> str:
     count."""
     if block == SYNC and key == REVOCATION and isinstance(value, dict):
         return _revocation(value)
+    if block == SYNC and key == UNSHARE and isinstance(value, dict):
+        return _unshare(value)
     if value is True:
         return "yes"
     if value is False:
@@ -217,6 +238,36 @@ def _revocation(held: dict[str, Any]) -> str:
         holds = [_one_line(str(h)) for h in held.get("hold_ids") or ()]
         words.append(f"{deferred} deferred" + (f" by {', '.join(holds)}" if holds else ""))
     return ", ".join(words)
+
+
+def _unshare(held: dict[str, Any]) -> str:
+    """A page store source's unshare bound in words: the bound, the last id pass's age and
+    the smallest bound the source holds, in hours and minutes, with what sets it, then the
+    pages left to a later pass and those retired past the bound when there are any; a value
+    an older server leaves out is not said."""
+    words = []
+    if type(bound := held.get("bound_s")) is int:
+        words.append(f"bound {_span(bound)}")
+    age = held.get("pass_age_s")
+    words.append(f"last id pass {_span(age)} ago" if type(age) is int else "no id pass yet")
+    if type(smallest := held.get("smallest_bound_s")) is int and smallest > 0:
+        by = _UNSHARE_BINDS.get(held.get("binds", ""))
+        words.append(f"smallest it holds: {_span(smallest)}" + (f" ({by})" if by else ""))
+    if type(deferred := held.get("deferred")) is int and deferred > 0:
+        words.append(f"{deferred} left to a later pass")
+    if type(missed := held.get("missed")) is int and missed > 0:
+        words.append(f"{missed} retired past the bound")
+    return " · ".join(words)
+
+
+def _span(seconds: int) -> str:
+    """`2 h 30 min`, `2 h`, `45 min` or `30 s`: whole hours and minutes, seconds under one."""
+    if seconds < 60:
+        return f"{max(seconds, 0)} s"
+    hours, minutes = divmod(seconds // 60, 60)
+    if not hours:
+        return f"{minutes} min"
+    return f"{hours} h {minutes} min" if minutes else f"{hours} h"
 
 
 def _pairs(held: dict[str, Any], block: str, unprinted: Collection[str]) -> list[str]:
@@ -304,12 +355,13 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
             + _suite_held_lines(args, listed)
             + _governance_lines(args, listed)
             + _waiting_lines(args, out)
+            + _stuck_lines(args, out)
         )
 
     def show(out: dict[str, Any]) -> None:
         recording = out.get("kind") == "recording"
         unprinted = INSPECT_UNPRINTED if recording else (*INSPECT_UNPRINTED, *RECORDING_ONLY)
-        for line in _text(out, INSPECT_BLOCKS, INSPECT_SECTIONS, unprinted):
+        for line in _text(_stuck_worded(out), INSPECT_BLOCKS, INSPECT_SECTIONS, unprinted):
             print(line)
         for line in _deferred(out) + _retirements(out) + _profile_block(out):
             print(line)
@@ -370,6 +422,50 @@ def _waiting_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
     if len(awaiting) > CONFIRM_CHANNELS:
         lines.append(f"and {len(awaiting) - CONFIRM_CHANNELS} more confirmed")
     return lines
+
+
+def _repositories(out: dict[str, Any]) -> list[Any]:
+    """The rows of a github source's sync block that name its repositories; [] for none."""
+    sync = out.get(SYNC)
+    held = sync.get("repositories") if isinstance(sync, dict) else None
+    return held if isinstance(held, list) else []
+
+
+def _is_stuck(row: Any) -> bool:
+    """Whether a repository's row says its listing is stuck at a page."""
+    return isinstance(row, dict) and bool(row.get("stuck_since"))
+
+
+def _stuck_repositories(out: dict[str, Any]) -> list[dict[str, Any]]:
+    """The repositories of a github source's sync block whose listing is stuck at a page."""
+    return [r for r in _repositories(out) if _is_stuck(r)]
+
+
+def _stuck_worded(out: dict[str, Any]) -> dict[str, Any]:
+    """`out` with each stuck repository's status worded STUCK; `out` itself when none is."""
+    rows = _repositories(out)
+    if not any(map(_is_stuck, rows)):
+        return out
+    worded = [{**r, "status": STUCK} if _is_stuck(r) else r for r in rows]
+    return {**out, SYNC: {**out[SYNC], "repositories": worded}}
+
+
+def _stuck_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
+    """A line for each repository whose listing is stuck at a page: since when, and the
+    size its next page failed at; then, once, the step to take with the command that syncs
+    the source again."""
+    stuck = _stuck_repositories(out)
+    if not stuck:
+        return []
+    lines = []
+    for row in stuck:
+        name, since, size = (
+            _one_line(str(row.get(key) or ""))
+            for key in ("repository", "stuck_since", "stuck_size")
+        )
+        lines.append(f"{name} stuck since {since}: its next page fails at size {size}")
+    command = _again(args, "sync-now", ["--name", args.name], notified=False)
+    return [*lines, STUCK_STEP.format(command=command)]
 
 
 def _waiting_line(channel: dict[str, Any]) -> str:

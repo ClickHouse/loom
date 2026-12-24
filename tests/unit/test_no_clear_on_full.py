@@ -141,6 +141,7 @@ UNBOUNDED: dict[str, str] = {
     "server/core/grant_cache.py::_running": _IN_FLIGHT,
     "server/core/grant_cache.py::_seen": "per-org: a change count per (org, kind), never dropped",
     "server/core/grant_cache.py::_warned": _CODE_KEYED,
+    "server/core/leg_work.py::_INSTRUMENTS": "code-keyed: one instrument per `loom.search.*` name a recorder of the module passes as a literal",
     "server/core/limiter_errors.py::_gates": _CODE_KEYED,
     "server/core/limiter_errors.py::_totals": "code-keyed: one entry per (op, outcome) the code names",
     "server/core/mode_steps.py::_passed": _CODE_KEYED,
@@ -216,7 +217,7 @@ UNBOUNDED: dict[str, str] = {
     "server/knowledge/app/ingest_jobs.py::_last_org": "code-keyed: one org per queue lane of `ingestions.Lane`",
     "server/knowledge/app/lexical_leg.py::_COUNTERS": _CODE_KEYED,
     "server/knowledge/app/read_item.py::READERS": "code-keyed: one fresh-read reader per source kind, registered at import",
-    "server/knowledge/app/revalidation.py::_REGISTRY": "code-keyed: at most one revalidator per source kind of KINDS, registered at import",
+    "server/knowledge/app/vector_ivf_maintenance.py::_COUNTERS": "code-keyed: one counter per name of `_COUNTED`, and a name it lacks stores none",
     "server/knowledge/workers/chunk_terms.py::_INSTRUMENTS": _CODE_KEYED,
     "server/live/app/query.py::_ROUTERS": "code-keyed: one router per reserved live source name (`RESERVED_NAMES`)",
     "server/llm/customer.py::_logged_at": _CODE_KEYED,
@@ -241,6 +242,7 @@ UNBOUNDED: dict[str, str] = {
     "server/memory/app/pg_delivery.py::_partitions": "code-keyed: one entry per sent table",
     "server/memory/app/pipeline.py::_REGISTRY": _CODE_KEYED,
     "server/memory/app/receipt_commit.py::_in_flight": "code-keyed: one row count per receipt table",
+    "server/memory/app/run_reads.py::_logged": "code-keyed: one time per cause the code names (a literal at a call of `refuse`, or a `RunReadsIncompleteReason`, alone or after `unmarked:`)",
     "server/memory/app/scope_ended.py::_reading": _IN_FLIGHT,
     "server/memory/app/search/user_contradicted.py::_LOADING": _IN_FLIGHT,
     "server/memory/app/worklist.py::_next": _IN_FLIGHT,
@@ -259,6 +261,7 @@ UNBOUNDED: dict[str, str] = {
     "server/observability/budget.py::_waiting": "in-flight: stale keys the background read takes within a second",
     "server/observability/credential_age.py::_counts": _REPLACED,
     "server/observability/events_stream.py::_dropped": _CODE_KEYED,
+    "server/observability/label_cap.py::_seen": "code-keyed: one per metric family that caps a label an admin names, each holding at most its cap of values",
     "server/observability/metrics.py::_read_batch_tables": "code-keyed: one per read batch table",
     "server/observability/metrics.py::_receipt_tables": "code-keyed: one per receipt table",
     "server/observability/metrics.py::_rerank_started": "code-keyed: one per endpoint name an admin set in the live LOOM_RERANK_ENDPOINTS_JSON since start, each builtin kind and other",
@@ -320,6 +323,10 @@ HAND_WRITTEN_LRU: dict[str, str] = {
     ),
     "server/knowledge/app/archive_parts.py::self._cache": (
         "one archive read's window of at most PARTS_CACHED upload parts"
+    ),
+    "server/knowledge/app/source_sync_notion_workspace.py::t.objects": (
+        "one sync turn's window of at most _OBJECTS_KEPT objects read by id, gone when the"
+        " turn ends"
     ),
     "server/memory/app/decision_cascade.py::_SEEN": (
         "the lineage worker's last backfill of each namespace, at most SEEN_MAX: a dropped"

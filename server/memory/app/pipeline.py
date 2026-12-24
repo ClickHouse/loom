@@ -24,17 +24,20 @@ from server.core.errors import PreconditionFailedError, caller_text
 from server.core.hashing import hash_text
 from server.core.naming import SENTINEL
 from server.embedding.documents import fit_inputs
+from server.identity.domain import ontology_notes
+from server.identity.domain.ontology_notes import SnapshotView
 from server.memory.api.models_bulk import (
     FORGOTTEN,
     REFUSED,
     REJECTED_BEFORE,
     MemoryBulkSetInput,
     _BulkSetEntry,
+    _BulkSetResult,
     _RefusedFact,
     refused_facts,
 )
 from server.memory.api.models_crud import MemoryDeleteInput
-from server.memory.app import capture_review, link_suggestions, user_corrections
+from server.memory.app import capture_review, link_suggestions, private_echo, user_corrections
 from server.memory.app.assistant_learnings import file_assistant_rules
 from server.memory.app.extract import line_isolation
 from server.memory.app.pipeline_state import PipelineStep, StepCallable, WorkflowState
@@ -65,6 +68,7 @@ from server.memory.domain.forget_requests import (
 from server.memory.domain.ownership import ownership_of, user_names_in
 from server.memory.domain.past_time import start_before_end
 from server.memory.domain.premise_facts import premise_facts_from_messages
+from server.memory.domain.protection import MemoryProtectedError
 from server.memory.domain.recall_echoes import key_tokens, recall_echoes
 from server.observability import degradations
 from server.settings import settings
@@ -209,11 +213,47 @@ async def _read_ontology(state: WorkflowState) -> None:
     state.namespace_verbs = [e.name for e in entries if e.kind == "relation_verb"]
 
 
-def _accepted_types(given: Any, accepted: list[tuple[str, str]]) -> dict[str, str]:
-    """Of a fact's `entity_types`, those whose type the namespace accepts, by the
-    registered name (the model's spelling is matched case-insensitively)."""
-    names = {name.lower(): name for name, _ in accepted}
-    return {e: names[t.lower()] for e, t in (given or {}).items() if t.lower() in names}
+async def _write_snapshot(state: WorkflowState, facts: list[dict[str, Any]]) -> SnapshotView | None:
+    """The namespace's ontology snapshot for the facts' notes and types: read only when a
+    fact states a relation or gives a type; None when it cannot be read (noted)."""
+    from server.identity.app.namespace_ontology import snapshot_or_none
+
+    if not any(f.get("relations") or f.get("entity_types") for f in facts):
+        return None
+    return await snapshot_or_none(state.org, state.namespace)
+
+
+def _fact_notes(
+    snap: SnapshotView | None,
+    fact: dict[str, Any],
+    rels: list[tuple[str, str, str]],
+    suggested: ontology_notes.Suggested,
+) -> ontology_notes.WriteNotes:
+    """A fact's ontology notes, and the types of its `entity_types` that name an accepted
+    type by its name or an alias, as canonical entity -> registered name
+    (`ontology_notes.for_write`), so the notes answered and the types stored agree. A type
+    the extractor gave an entity its fact does not name is dropped without a note: the
+    caller sent no `entity_types` to fix. `suggested` is shared by the extraction's facts."""
+    if snap is None:
+        return ontology_notes.WriteNotes([], {})
+    given = {str(e): str(t) for e, t in dict(fact.get("entity_types") or {}).items()}
+    entities = [str(e) for e in fact.get("entities") or []]
+    notes, types = ontology_notes.for_write(
+        snap, relations=rels, given=given, entities=entities, suggested=suggested
+    )
+    return ontology_notes.WriteNotes([n for n in notes if n.reason != "entity_not_named"], types)
+
+
+def _note_stored(
+    state: WorkflowState, entries: list[_BulkSetEntry], results: list[_BulkSetResult]
+) -> None:
+    """The notes of each written entry whose row states its facts, each once, in
+    `state.ontology_notes`: a note says what was stored. The bulk write answered and
+    counted each entry's notes (`write_notes.answered`)."""
+    notes_of = {e.memory_key: e._notes for e in entries}  # an extraction's keys are unique
+    for result in results:
+        if result._states_facts:
+            state.ontology_notes.update(dict.fromkeys(notes_of[result.memory_key] or ()))
 
 
 async def _step_fetch_existing_memories(
@@ -569,21 +609,26 @@ async def _fetch_for_forget_requests(
 async def _retire_forgotten(state: WorkflowState, keys: set[str]) -> int:
     """Tombstone the live row of every key the user asked to forget, under
     this identity's org/namespace and any agent/session (the row may have
-    been written in an earlier session). Refusal policy failures stop extraction."""
+    been written in an earlier session). Refusal policy failures stop extraction. A row
+    only a person may delete stays, its key in `skipped_protected`."""
     from server.memory.app.handlers import handle_memory_delete
 
     n = 0
     for key in sorted(keys):
-        out = await handle_memory_delete(
-            MemoryDeleteInput(
-                org=state.org,
-                namespace=state.namespace,
-                agent="*",
-                user_id=state.user_id or "-",
-                session_id="-",
-                memory_key=key,
+        try:
+            out = await handle_memory_delete(
+                MemoryDeleteInput(
+                    org=state.org,
+                    namespace=state.namespace,
+                    agent="*",
+                    user_id=state.user_id or "-",
+                    session_id="-",
+                    memory_key=key,
+                )
             )
-        )
+        except MemoryProtectedError:
+            state.skipped_protected.append(key)
+            continue
         n += 1 if getattr(out, "tombstoned", False) else 0
     return n
 
@@ -627,6 +672,9 @@ async def _retire_own_session_rows(state: WorkflowState, keys: set[str]) -> set[
             )
         except PreconditionFailedError:
             continue  # revised since the read: no longer the row the session wrote
+        except MemoryProtectedError:
+            state.skipped_protected.append(key)
+            continue
         if out.tombstoned:
             retired.add(key)
     return retired
@@ -1280,7 +1328,7 @@ async def _forget_plan(
             state.forgotten, state.forgotten_keys = len(retired), sorted(retired)
         else:
             state.forgotten = await _retire_forgotten(state, forget_keys)
-            state.forgotten_keys = sorted(forget_keys)
+            state.forgotten_keys = sorted(forget_keys - set(state.skipped_protected))
     return facts, forget_keys, keep
 
 
@@ -1488,6 +1536,25 @@ async def _step_bulk_write(
     return state
 
 
+# What of a fact can repeat a note. An entity or a concept is a name the two may share.
+_FACT_TEXTS = ("key", "value", "evidence", "derived")
+
+
+async def _drop_private(state: WorkflowState) -> None:
+    """Drop the facts that repeat a private note of the session's person: the turns were cut
+    before the extractor read them, but it can put a note together again from what they
+    left."""
+    facts = [*state.extracted_facts, *(fact for fact, _ in state.adopting)]
+    texts = [[fact.get(name) for name in _FACT_TEXTS] for fact in facts]
+    told = await private_echo.repeated(state.org, state.namespace, texts)
+    gone = {id(fact) for fact, repeats in zip(facts, told, strict=True) if repeats}
+    if not gone:
+        return
+    state.extracted_facts = [f for f in state.extracted_facts if id(f) not in gone]
+    state.adopting = [pair for pair in state.adopting if id(pair[0]) not in gone]
+    state.dropped_private += len(gone)
+
+
 async def _bulk_write(
     state: WorkflowState,
     config: dict[str, Any],
@@ -1496,6 +1563,7 @@ async def _bulk_write(
     undecided memories the verifier step routed here; a decision not adopted is
     written with the rest, so the fleet gate runs after the adoption."""
     del config
+    await _drop_private(state)
     await _file_agent_rules(state)
     state.extracted_facts += await _adopt(state, state.adopting)
     await line_isolation.hold_scoped_until_fleet(state)
@@ -1544,6 +1612,8 @@ async def _bulk_write(
     entries: list[_BulkSetEntry] = []
     entity_types: dict[str, dict[str, str]] = {}
     facts, forget_keys, keep = await _forget_plan(state, facts)
+    snap = await _write_snapshot(state, facts)
+    suggested: ontology_notes.Suggested = {}
     batch_user_names = user_names_in(facts, state.existing_memories)
     for fact in facts:
         mem_type, merged = _fact_row(state, fact)
@@ -1631,33 +1701,33 @@ async def _bulk_write(
             if "foresight" not in merged:
                 merged = [*merged, "foresight"]
             state.foresight += 1
-        types = _accepted_types(fact.get("entity_types"), state.namespace_entity_types)
-        if types:
-            entity_types[key] = types
-        entries.append(
-            _BulkSetEntry(
-                memory_key=key,
-                value=str(fact.get("value", "")),
-                memory_type=mem_type,
-                confidence=fact_confidence,
-                source_trace=trace,
-                source_class=state.source_class,
-                tags=merged,
-                entities=list(fact.get("entities") or []),
-                relations=rels,
-                derived=derived,
-                temporal_anchor=fact.get("temporal_anchor"),
-                temporal_confidence=float(fact.get("temporal_confidence") or 0.0),
-                valid_at=fact_valid_at,
-                valid_to=fact_valid_to,
-                files=[str(p) for p in (fact.get("files") or []) if str(p).strip()],
-                concepts=[str(c) for c in (fact.get("concepts") or []) if str(c).strip()],
-                topics=[str(t) for t in (fact.get("topics") or []) if str(t).strip()][:3],
-                question_topic=str(fact.get("question_topic") or ""),
-                evidence=str(fact.get("evidence") or "")[:400],
-                grounding=str(fact.get("grounding") or ""),
-            )
+        noted = _fact_notes(snap, fact, rels, suggested)
+        if noted.types:
+            entity_types[key] = noted.types
+        entry = _BulkSetEntry(
+            memory_key=key,
+            value=str(fact.get("value", "")),
+            memory_type=mem_type,
+            confidence=fact_confidence,
+            source_trace=trace,
+            source_class=state.source_class,
+            tags=merged,
+            entities=list(fact.get("entities") or []),
+            relations=rels,
+            derived=derived,
+            temporal_anchor=fact.get("temporal_anchor"),
+            temporal_confidence=float(fact.get("temporal_confidence") or 0.0),
+            valid_at=fact_valid_at,
+            valid_to=fact_valid_to,
+            files=[str(p) for p in (fact.get("files") or []) if str(p).strip()],
+            concepts=[str(c) for c in (fact.get("concepts") or []) if str(c).strip()],
+            topics=[str(t) for t in (fact.get("topics") or []) if str(t).strip()][:3],
+            question_topic=str(fact.get("question_topic") or ""),
+            evidence=str(fact.get("evidence") or "")[:400],
+            grounding=str(fact.get("grounding") or ""),
         )
+        entry._notes = tuple(noted.notes)
+        entries.append(entry)
 
     await _write_entries(state, entries, entity_types)
     return state
@@ -1707,7 +1777,9 @@ async def _write_entries(
         bulk_input._propose = state.propose
         bulk_input._replaces = replaces
         bulk_input._states_scope = bulk_input._extracted = True
-        _record_bulk_out(state, await handle_memory_bulk_set(bulk_input, entity_types=entity_types))
+        bulk_out = await handle_memory_bulk_set(bulk_input, entity_types=entity_types)
+        _record_bulk_out(state, bulk_out)
+        _note_stored(state, entries, bulk_out.written)
         _note_rejected_before(state)
     state.refused = [f.model_dump() for f in forgotten] + state.refused
 
@@ -1730,6 +1802,7 @@ def _record_bulk_out(state: WorkflowState, bulk_out: Any) -> None:
     state.written = [r.model_dump() for r in bulk_out.written if r.conflict_verdict not in REFUSED]
     state.refused = [f.model_dump() for f in refused_facts(bulk_out.written)]
     state.proposed = list(getattr(bulk_out, "proposed", None) or [])
+    state.skipped_protected += list(getattr(bulk_out, "skipped_protected", None) or [])
     for phase, ms in (getattr(bulk_out, "stage_ms", None) or {}).items():
         state.stage_ms[f"bulk.{phase}"] = float(ms)
 

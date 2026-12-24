@@ -66,7 +66,9 @@ Postgres in `loom.erasure_ledger`, ClickHouse in `loom.erasure_requests`.
   `loom.memory_refusals`, where each capture page also writes them (`copy_refusals`): a
   capture run again reads only what ClickHouse still holds, and a replay runs none.
 - An abandoned erasure (out of attempts) is not run: the operator's `loom
-  erasure-re-verify` owns it.
+  erasure-re-verify` owns it. After a Postgres restore the reconcile lists those
+  abandoned since the point (`abandoned_since`), and a run again reads the steps the
+  ledger row records and runs the Postgres steps it does not (`saga._run_steps`).
 - On a deployment with no Postgres authority the governance journal is the other store
   (`entry_from_journal`): an erasure whose completion record (`erasure.receipt`) the
   journal holds runs again under the receipt's requester and times, and one with none is
@@ -161,6 +163,7 @@ from server.core.naming import is_mirror_name
 from server.erasure.api.erasure import ErasureRequestInput
 from server.erasure.app import speaker_saga
 from server.erasure.app.saga import (
+    PG_STEPS,
     RECOVERY_WORKER_ACTOR,
     audit_actor,
     audit_namespace,
@@ -199,6 +202,7 @@ from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import pg_ledger, steps_pg
 from server.erasure.store import refusals as refusal_steps
 from server.erasure.store.rows import RequestRow
+from server.memory.domain import protection
 from server.observability import audit
 
 # The actor a replay's ledger rows and audit row name: a command, no principal.
@@ -221,16 +225,15 @@ async def still_open(restored: Restored) -> list[dict[str, Any]]:
     return await erasure_ledger.still_open()
 
 
-# The steps with a Postgres side: the authority's own, the replay answers' (a cache with
-# a Postgres copy) and the attribution opt-out adder's (the registry row it rewrites is a
-# head), which a Postgres restore undoes, and a speaker saga's that write through the
-# memory and knowledge funnels (`speaker.suppress` is ClickHouse only). A saga of either
-# authority runs the two named here, and neither marks the ledger row.
-PG_STEPS = (
-    PG_ONLY_STEPS
-    | {"idempotency.delete", "namespaces.forget_optout_adder"}
-    | speaker_saga.SPEAKER_PG_STEPS
-)
+async def abandoned_since(restored: Restored, point: datetime) -> list[dict[str, Any]]:
+    """The erasures ClickHouse records as abandoned (out of attempts) since `point`,
+    oldest first, which the reconcile lists after a Postgres restore and its erasure
+    steps do not run; the replay of a governance journal makes again the record of one
+    it selects. None after a ClickHouse restore, which reads no such list."""
+    if restored == "clickhouse":
+        return []
+    return await erasure_ledger.abandoned_since(point)
+
 
 # The refusal captures. Under the Postgres authority their rows are Postgres rows, one
 # transaction a page, so a Postgres restore can undo some while ClickHouse's checkpoint
@@ -261,9 +264,9 @@ async def copy_refusals(entries: Sequence[Mapping[str, Any]], point: datetime) -
 def _replayed(scope_type: str, restored: Restored) -> list[tuple[str, Any]]:
     """The Loom steps a replay runs whole on the restored store, in saga order (the
     external backends and the census are never among them). Of a session saga's steps, a
-    Postgres restore replays the deletion of its extraction jobs, its thread head and its
-    message heads alone. After a Postgres restore `replay` adds the Postgres side of a
-    user erasure's name rewrite (`_scrub_restored_names`)."""
+    Postgres restore replays the deletion of its extraction jobs, its thread head, its
+    message heads and its run reads alone. After a Postgres restore `replay` adds the
+    Postgres side of a user erasure's name rewrite (`_scrub_restored_names`)."""
     steps = steps_for(scope_type)
     if scope_type == "speaker":  # none is an authority's own: a ClickHouse restore runs all
         return [(n, step) for n, step in steps if restored == "clickhouse" or n in PG_STEPS]
@@ -694,12 +697,12 @@ async def _run_steps(
 ) -> None:
     """`steps` in order over the erasure's scope, as its saga runs them: each under its
     name in the mutation tag, its failure an `ErasureStepError` naming it, and all of
-    them, a speaker erasure's included, inside the removal path `erasure.request` as
-    quorum writes, as the saga's own run. `discover` reaches a speaker saga's steps
-    (`replay`)."""
+    them, a speaker erasure's included, inside the removal path `erasure.request` and the
+    erasure's exemption from the memory protection, as quorum writes, as the saga's own
+    run. `discover` reaches a speaker saga's steps (`replay`)."""
     from server.core import namespace_write_marks as marks
 
-    with governance_journal.journalled_by("erasure.request"):
+    with governance_journal.journalled_by("erasure.request"), protection.exempt("erasure"):
         if input.scope_type == "speaker":
             await speaker_saga.replay_steps(
                 input.org, erasure_id, input.scope_value, row, steps, discover=discover

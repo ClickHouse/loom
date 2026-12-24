@@ -79,6 +79,7 @@ Open a RUN — one execution of a task — BEFORE you start working on it.
 | `base_commit` | `str` | `''` | The commit the run's work started from, hex; "" keeps the stored one. |
 | `task_id` | `str` | `''` | The task the run works on, a Loom task id or the team's own; "" keeps the stored one. |
 | `presence` | `Literal['on', 'off'] \| None` | `None` | Whether people outside the run's namespace may see that it runs; null keeps the stored choice, and a run no begin chose for stores `off`. |
+| `parent_run` | `str` | `''` | The run this run continues, in the caller's run family: the reads its record holds count as this run's too. "" for none. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -86,6 +87,7 @@ Open a RUN — one execution of a task — BEFORE you start working on it.
 | `status` | `Literal['active', 'completed', 'failed', 'cancelled']` | Always `active` for a run just opened. |
 | `started_at` | `str` | When the run started, ISO UTC with a `Z`; a re-sent `run_id` keeps the first start. |
 | `next` | `str` | Protocol nudge: what to do with the run_id. |
+| `parent_run` | `str` | The run this run continues, once linked; '' when none was linked. |
 
 ## `run.compare_revisions`
 
@@ -144,11 +146,11 @@ Close the run when the task ends; a later call keeps that close's status and add
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `user_id` | `str` | `'-'` | The run's user and conversation, as run.begin took them: a token narrowed to one session resolves its scope from these, and completes only its own run. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
-| `run_id` | `str` | required | The agent run (task scope) the call belongs to; `'-'` for none. |
+| `run_id` | `str` | required | The run to close, by its id; it must be in this namespace. "-" names no run: the call is refused, unless it is an MCP call whose connection claims a run in an X-Loom-Run-Id header, which it then reports on and leaves open. |
 | `status` | `Literal['completed', 'failed', 'cancelled']` | required | How the run ended: `completed`, `failed` or `cancelled`; also picks the default `outcome`. |
 | `final_response` | `str` | `''` | The agent's final answer; stored on the run row. |
 | `confidence` | `float` | `0.0` | The agent's confidence in the result (0–1), stored on the run; 0 records the session outcome label at full confidence. |
-| `memories_used` | `list[str]` | *(computed)* | memory_keys the agent actually relied on (a subset of what it recalled). |
+| `memories_used` | `list[str]` | *(computed)* | memory_keys the agent actually used in its work (a subset of what it was served). |
 | `memories_misled` | `list[str]` | *(computed)* | memory_keys that sent the agent the wrong way. |
 | `memories_likely_used` | `list[str]` | *(computed)* | memory_keys the session's client judges were used, from what it saw of the session. |
 | `used_versions` | `list[int \| str]` | *(computed)* | The version of each `memories_used` key, in the same order, as memory.ask answered it in `memory_key_versions`; decimal text (a memory version is above 2^53, which a JSON number rounds in some clients) or an integer; 0 for unknown. |
@@ -172,6 +174,7 @@ Close the run when the task ends; a later call keeps that close's status and add
 | `duration_ms` | `int` | Run length in milliseconds: `duration_ms` from the call, else now minus `started_at`. |
 | `already_closed` | `bool` | True when the run's client had closed it already: `status` is that close's, which stands, this call ended the run at its own time and credited only the memories no close of the run had reported, as used, and the run's `metadata.closes`… |
 | `used_applied` | `int` | memories_used keys with a live memory row that the run had not reported before (each got `used`). |
+| `private_used` | `int` | The caller's own private notes among `memories_used` that the run had not reported before. |
 | `undelivered` | `int` | memories_used keys left uncredited because memories_delivered did not name them. |
 | `evidence_applied` | `int` | rows that also received a positive-outcome evidence event. |
 | `harm_applied` | `int` | rows that received a harm event: those used on a negative outcome, and those that misled. |
@@ -191,7 +194,7 @@ Close the run when the task ends; a later call keeps that close's status and add
 
 ## `run.get`
 
-Replay one run: goal, status, final response, the memories it relied on, the memory_keys it wrote, how many memories it recalled and observed, and what its model turns cost.
+Replay one run: goal, status, final response, the memories it used, the memory_keys it wrote, how many memories it recalled and observed, and what its model turns cost.
 
 `POST /v1/run.get` · MCP `loom_run_get` · role `viewer` · read · stable
 
@@ -204,7 +207,7 @@ Replay one run: goal, status, final response, the memories it relied on, the mem
 | `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `run_id` | `str` | required | The agent run (task scope) the call belongs to; `'-'` for none. |
+| `run_id` | `str` | required | The run to read, by its id; "-" names no run and is refused. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -257,7 +260,7 @@ A verdict on a CLOSED run, usually days after it — a maintainer confirmed the 
 | `run_ids` | `list[str]` | Ids of the runs whose grade was written. |
 | `skipped_active` | `int` | Runs of the target left alone because they are still active (not closed). |
 | `unchanged` | `int` | Closed runs that already carried this grade, source, reason and ref. |
-| `memories_counted` | `int` | Distinct memories the graded runs relied on (memories_used). |
+| `memories_counted` | `int` | Distinct memories the graded runs used (memories_used). |
 | `proposals_decided` | `list[RunGradeProposal]` | Proposals the owner-set `auto` policy rejected on this grade, each at `reject_after_fails` failed graded runs; no policy accepts a proposal. |
 
 ## `run.intent`
@@ -315,9 +318,9 @@ A page of a namespace's agent runs and their match count (`total`), filtered and
 | `status` | `Literal['', 'active', 'completed', 'failed', 'cancelled']` | `''` | Only runs in this status; "" lists every status. |
 | `limit` | `int` | `50` | At most this many runs, in `order_by` order; the server caps it at 200. |
 | `offset` | `int` | `0` | Runs to skip before the page (0-100,000); default 0, the first page. |
-| `order_by` | `Literal['started_desc', 'started_asc', 'duration_desc', 'duration_asc', 'relied_on_desc', 'relied_on_asc']` | `'started_desc'` | Sort by start time, duration (0 while active) or memories relied on; default newest first. |
+| `order_by` | `Literal['started_desc', 'started_asc', 'duration_desc', 'duration_asc', 'relied_on_desc', 'relied_on_asc']` | `'started_desc'` | Sort by start time, duration (0 while active) or memories used; default newest first. |
 | `q` | `str` | `''` | Only runs whose goal, run id or agent holds this text, in any case; "" is no filter. |
-| `memory_activity` | `Literal['', 'with', 'without']` | `''` | The Runs page folds closed runs that neither relied on nor wrote a memory, unless they went off the record. |
+| `memory_activity` | `Literal['', 'with', 'without']` | `''` | The Runs page folds closed runs that neither used nor wrote a memory, unless they went off the record. |
 | `grade` | `Literal['', 'ungraded', 'graded', 'pass', 'fail']` | `''` | `ungraded` / `graded` / a verdict (`pass`, `fail`); "" = every run. |
 | `served_key` | `str` | `''` | Only the runs whose read receipts name this item: a memory key, a document's source URI or a skill's name, by `served_kind`. "" is no filter. |
 | `served_kind` | `Literal['memory', 'document', 'skill']` | `'memory'` | What `served_key` names; default `memory`. |
@@ -369,7 +372,7 @@ Record what the run reports: its live state, the checks it ran, the commits it m
 
 ## `run.reliance`
 
-What run `run_id`, or the one request `request_id`, was served, at which revisions, and what the run's client reported relying on.
+What run `run_id`, or the one request `request_id`, was served, at which revisions, and what the run's client reported using.
 
 `POST /v1/run.reliance` · MCP `loom_run_reliance` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
 
@@ -382,7 +385,7 @@ What run `run_id`, or the one request `request_id`, was served, at which revisio
 | `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `run_id` | `str` | `''` | The run whose reads and report are listed. |
+| `run_id` | `str` | `''` | The run whose reads and report are listed; "" or "-" names none. |
 | `request_id` | `str` | `''` | List what this one request served instead of a run: the id its answer carried. |
 | `namespaces` | `list[str]` | *(computed)* | Also list what the run was served from these namespaces (`@me` is the end user's personal collection). |
 | `include_content` | `bool` | `False` | True adds, to each revision, the text the run was served where the history still holds it (`match`, `served`) and, to each item, what it says now (`now`); at most 200 items. |
@@ -420,6 +423,7 @@ Cancel the usage credit of one run, or of the caller's labels over at most 30 da
 | `harm_retracted` | `int` | Memories whose `harm` charge was cancelled. |
 | `misled_retracted` | `int` | Memories whose `misled` label was cancelled. |
 | `likely_used_retracted` | `int` | Memories whose `likely_used` label was cancelled. |
+| `private_retracted` | `int` | The caller's own private notes whose labels on the run were cancelled (or would be, under dry_run), of any kind. |
 | `events_written` | `int` | Compensating events sent (0 under dry_run, and when the credit was already cancelled). |
 | `more` | `bool` | True when more credit is left in scope than one call cancels (or a dry run counts); call again to cancel the rest. |
 | `dry_run` | `bool` | True when the call only reported and wrote nothing. |

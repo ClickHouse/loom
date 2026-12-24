@@ -16,7 +16,7 @@ from server.code.domain.clients import listed
 SHARE: Final = 0.6
 MAX_DIRS: Final = 3  # not a setting: the length of a hint, which bounds no work
 MIN_PLACES: Final = 3
-# not a setting: the path segments of a named directory, which bound no work
+# not a setting: the most path segments a named directory keeps; it bounds no work
 MAX_DEPTH: Final = 3
 
 

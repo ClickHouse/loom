@@ -2,7 +2,7 @@
 the writers stem each once, as they stem a point write's: a stem stemmed again can change
 ("founded by" -> "found_by" -> "find_by"), so an extracted fact and a write of the same
 fact store one relation, graph-mode search asks for that relation, and the ontology
-warnings compare verbs in that stored form."""
+notes compare verbs in that stored form."""
 
 from __future__ import annotations
 
@@ -14,12 +14,12 @@ from typing import Any
 import pytest
 
 from server.identity.app import namespace_ontology
-from server.identity.domain import relation_map, relations
+from server.identity.domain import ontology_notes, relation_map, relations
 from server.identity.domain.relations import RelationDef
 from server.llm.client import LLMResult
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry, _BulkSetResult
 from server.memory.api.models_crud import MemorySetInput
-from server.memory.app.extract import handler
+from server.memory.app import projections
 from server.memory.app.extract.keys import apply_relation_keys
 from server.memory.app.extract.models import ExtractedFact
 from server.memory.app.extract.parse import _parse_fact_list
@@ -99,6 +99,64 @@ async def test_an_extracted_verb_is_stored_as_a_point_writes(
     from_point_write = await _stored(_stated(("acme", stated, "ann")), [None])
     assert [t["relation"] for t in from_extraction] == [relation]
     assert from_extraction == from_point_write
+
+
+@pytest.mark.asyncio
+async def test_an_alias_is_stored_under_its_verbs_form_and_an_inverse_as_stated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rmap = relation_map.build(
+        [
+            RelationDef("customer_of", inverse="customer", aliases=("client_of",)),
+            RelationDef("concerns", aliases=("about",)),
+        ]
+    )
+
+    async def snapshot(org: str, namespace: str) -> SimpleNamespace:
+        return SimpleNamespace(relation_map=rmap)
+
+    monkeypatch.setattr(namespace_ontology, "snapshot_or_none", snapshot)
+    folds: list[int] = []
+    monkeypatch.setattr(projections.metrics, "record_ontology_fold", folds.append)
+    stated = _stated(
+        ("acme", "client of", "bob"),
+        ("bob", "customers", "acme"),
+        ("acme", "renews_on", "may"),
+        ("acme", "about", "billing"),
+    )
+    write = MemoryBulkSetInput(
+        org="o",
+        namespace="ns",
+        agent="coder",
+        entries=[
+            _BulkSetEntry(memory_key=f"k{i}", value="v", relations=rels, topics=["billing"])
+            for i, rels in enumerate(stated)
+        ],
+    )
+    results = [_BulkSetResult(memory_key=e.memory_key, version=0) for e in write.entries]
+    ch = RecordingCH(strict=False)
+    await write_entity_triples(write, results, ch=ch, arrived_at=_ARRIVED)
+    rows = ch.inserted("loom.entity_triples")
+    stored = [(t["subject"], t["relation"], t["object"]) for t in rows]
+    # The facet edge Loom mints on a topic is never folded: it is no writer's verb.
+    assert stored == [
+        ("acme", "custom_of", "bob"),
+        ("coder", "about", "billing"),
+        ("bob", "custom", "acme"),
+        ("coder", "about", "billing"),
+        ("acme", "renew_on", "may"),
+        ("coder", "about", "billing"),
+        ("acme", "concern", "billing"),
+        ("coder", "about", "billing"),
+    ]
+    links = ch.inserted("loom.entity_triple_memories")
+    assert [t["relation"] for t in links][0] == "custom_of"
+    # Two stated triples folded; a replay that only repairs inserts, and counts, none.
+    assert folds == [2]
+    await write_entity_triples(
+        write, results, ch=RecordingCH(strict=False), inserted_at=_ARRIVED, repaired=[]
+    )
+    assert folds == [2]
 
 
 @pytest.mark.asyncio
@@ -431,9 +489,9 @@ def test_a_customer_relation_keeps_its_own_key_beside_the_users_in_one_batch() -
     assert keep_latest_relation_keyed(facts) == (facts, [])
 
 
-async def _warnings(accepted: list[str | RelationDef], *verbs: str) -> list[str]:
-    """The ontology warnings for an extracted fact stating each verb, under these accepted
-    verbs, each a name or a whole definition."""
+def _notes(accepted: list[str | RelationDef], *verbs: str) -> list[tuple[str, str]]:
+    """The (verb, reason) of each ontology note on a write stating each verb, under these
+    accepted verbs, each a name or a whole definition."""
     defs = [RelationDef(a) if isinstance(a, str) else a for a in accepted]
     snapshot = namespace_ontology.OntologySnapshot(
         entries=tuple(
@@ -442,67 +500,53 @@ async def _warnings(accepted: list[str | RelationDef], *verbs: str) -> list[str]
         relations=relations.index(defs),
         relation_map=relation_map.build(defs),
     )
-    state = SimpleNamespace(extracted_facts=[{"relations": [("acme", v, "ann") for v in verbs]}])
-
-    async def load(org: str, namespace: str) -> namespace_ontology.OntologySnapshot:
-        return snapshot
-
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(namespace_ontology, "load_snapshot", load)
-        scope = SimpleNamespace(org="o", namespace="ns")
-        return await handler._ontology_warnings(scope, state)  # type: ignore[arg-type]
+    triples = [("acme", v, "ann") for v in verbs]
+    notes = ontology_notes.for_write(snapshot, relations=triples, given=None, entities=())
+    return [(n.name, n.reason) for n in notes.notes]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("accepted", "extracted"),
+    ("accepted", "extracted", "expected"),
     [
-        ("manag_by", "managed by"),  # a tune draft names the stored form
-        ("founded_by", "founded by"),  # a registered name, as said
-        ("owns", "owns"),
-        ("depends_on", "depends on"),
-        (RelationDef("depends_on", aliases=("requires",)), "requires"),
+        ("manag_by", "managed by", []),  # a tune draft names the stored form
+        ("founded_by", "founded by", []),  # a registered name, as said
+        ("owns", "owns", []),
+        ("depends_on", "depends on", []),
+        (RelationDef("depends_on", aliases=("requires",)), "requires", [("requires", "alias")]),
         # A draft whose stored form stems again, with the verb as said as its alias.
-        (RelationDef("found_by", aliases=("founded_by",)), "founded by"),
+        (
+            RelationDef("found_by", aliases=("founded_by",)),
+            "founded by",
+            [("founded by", "alias")],
+        ),
     ],
 )
-async def test_an_accepted_name_or_alias_accepts_each_verb_stored_as_it(
-    accepted: str | RelationDef, extracted: str
+def test_an_accepted_name_or_alias_registers_each_verb_stored_as_it(
+    accepted: str | RelationDef, extracted: str, expected: list[tuple[str, str]]
 ) -> None:
-    assert await _warnings([accepted], extracted) == []
+    assert _notes([accepted], extracted) == expected
 
 
-@pytest.mark.asyncio
-async def test_an_unaccepted_verb_warns_once_under_its_stored_form() -> None:
+def test_an_unregistered_verb_draws_one_note_per_stored_form() -> None:
     # `find_by` is `founded by` stemmed twice.
-    warnings = await _warnings(["find_by"], "founded by", "Managed  By", "managed_by")
-    assert warnings == [
-        "relation_verb:found_by not in accepted ontology",
-        "relation_verb:manag_by not in accepted ontology",
-    ]
+    notes = _notes(["find_by"], "founded by", "Managed  By", "managed_by")
+    assert notes == [("founded by", "unregistered"), ("Managed By", "unregistered")]
 
 
-@pytest.mark.asyncio
-async def test_an_accepted_name_is_read_as_a_stated_verb() -> None:
-    # Fails when the warnings read a name in another form than declared cardinality and a
+def test_an_accepted_name_is_read_as_a_stated_verb() -> None:
+    # Fails when the notes read a name in another form than declared cardinality and a
     # closure do: an accepted `found_by` is stored `find_by`, so it covers `found by`
-    # (located), and `founded by`, stored `found_by`, warns.
-    assert await _warnings(["found_by"], "found by") == []
-    assert await _warnings(["found_by"], "founded by") == [
-        "relation_verb:found_by not in accepted ontology"
-    ]
+    # (located), and `founded by`, stored `found_by`, is unregistered.
+    assert _notes(["found_by"], "found by") == []
+    assert _notes(["found_by"], "founded by") == [("founded by", "unregistered")]
 
 
-@pytest.mark.asyncio
-async def test_a_form_two_accepted_verbs_claim_draws_no_warning() -> None:
-    # Fails when the warnings read the map's forward forms, which leave a collision out:
-    # both names are in the vocabulary, and the snapshot logs the collision instead.
-    assert await _warnings(["find_by", "found_by"], "found by") == []
+def test_a_form_two_accepted_verbs_claim_draws_no_note() -> None:
+    # Fails when the notes read only the map's resolved forms, which leave a collision
+    # out: both names are in the vocabulary, and the snapshot logs the collision instead.
+    assert _notes(["find_by", "found_by"], "found by") == []
 
 
-@pytest.mark.asyncio
-async def test_a_verb_stated_by_its_inverse_warns() -> None:
-    # No declaration of `depends_on` reads a fact stored under `need_by`.
-    assert await _warnings([RelationDef("depends_on", inverse="needed_by")], "needed by") == [
-        "relation_verb:need_by not in accepted ontology"
-    ]
+def test_a_verb_stated_by_its_inverse_draws_no_note() -> None:
+    # The relation map reads a triple stored under `need_by` from its other end.
+    assert _notes([RelationDef("depends_on", inverse="needed_by")], "needed by") == []

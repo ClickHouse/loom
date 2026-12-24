@@ -20,10 +20,12 @@ from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store.inserts import insert_embedding_rows
 from server.memory.store.rows import (
+    ATTESTATION_COLUMNS,
     EMBEDDING_PERSISTED_COLS,
     IDENTITY_COLUMNS,
     IdentityKey,
     KeyInNamespace,
+    attested_flag,
     build_embedding_row,
     created_month,
     identity_key,
@@ -150,6 +152,9 @@ async def mirror_status_to_embeddings(
 
     `carry` names more columns copied from the memory row (a decision's `tags`): a vector
     whose carried column differs is re-emitted even when its status is mirrored already.
+    `verified` among them is derived (`_carried`): loom.memory holds the attestation, and
+    a search reads the flag from the vector row. It needs whole version rows: one without
+    the attestation columns raises KeyError.
 
     `judged` (a verdict reached after the write): only the vectors of the memory row's
     `content_sha256` are copied, at a version drawn before a sequential read, so a
@@ -170,7 +175,7 @@ async def mirror_status_to_embeddings(
         )
         overrides: dict[str, Any] = {
             "status": m.get("status"),
-            **{column: m.get(column) for column in carry},
+            **{column: _carried(m, column) for column in carry},
         }
         # A served head's None is its value too: a vector served again loses the end a
         # retirement stamped on it.
@@ -233,6 +238,18 @@ async def mirror_status_to_embeddings(
             _log.warning("status mirror: embeddings re-emit failed (%d rows): %s", len(out), e)
             return 0
     return len(out)
+
+
+def _carried(memory_row: Mapping[str, Any], column: str) -> Any:
+    """What a vector row takes for a carried `column` of `memory_row`: the row's value.
+    `verified` is no loom.memory column: it is the flag the row's search document is
+    written with (`rows.attested_flag`) and the drift repair reads, so a decision that
+    attests sets it and one that removes the attestation clears it."""
+    if column != "verified":
+        return memory_row.get(column)
+    # Indexed: a row without the attestation columns fails here; read with a default it
+    # would clear a live flag.
+    return attested_flag({c: memory_row[c] for c in ATTESTATION_COLUMNS})
 
 
 async def _retire_held_status_copies(
@@ -533,7 +550,7 @@ async def stub_heads(
 async def conflict_marks(
     keys: list[IdentityKey], *, model: str, ch: _CHClient | None = None
 ) -> dict[IdentityKey, tuple[str, datetime | None]]:
-    """The content hash and conflict resolver mark of each identity key's live private
+    """The content hash and conflict resolver mark of each identity key's own live
     row of `model`, the row a stub of the key replaces (absent when there is none), at
     most `_HEAD_READ_BATCH` keys per statement."""
     ch = ch or _default_client()

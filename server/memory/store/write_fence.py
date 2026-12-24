@@ -13,7 +13,7 @@ from server.core.ch import write_limit_s
 from server.core.leases import SlotGroup
 from server.core.repo_base import _CHClient
 from server.memory.domain.admission import admit
-from server.memory.store import review_gate, suite_gate
+from server.memory.store import protection_gate, review_gate, suite_gate
 from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.reads import memory_rows_by_identity_keys
 from server.memory.store.rows import IdentityKey, MemoryRow, identity_key, memory_head_state
@@ -73,9 +73,12 @@ async def checked_write(
     writer = review_gate.writer()
     rules = await review_gate.rules_for(rows, writer=writer, ch=ch)
     required = await suite_gate.read(rows, ch)
-    async with lease_writes.fenced_many(
-        sorted(names), gates=gates, slots=slots, ch=_lease_client(ch), wait_s=wait_s
-    ) as mark:
+    async with (
+        protection_gate.refusals(),
+        lease_writes.fenced_many(
+            sorted(names), gates=gates, slots=slots, ch=_lease_client(ch), wait_s=wait_s
+        ) as mark,
+    ):
         current = await memory_rows_by_identity_keys(
             list(fenced_keys), ch=ch, sequential=True, include_tombstoned=True
         )

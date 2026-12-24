@@ -31,12 +31,14 @@ from server.identity.api.models_namespace_catalog import (
 from server.identity.app import code_refs, ontology_lease, ontology_refs
 from server.identity.app import namespace_ontology as onto
 from server.identity.domain import relation_map, relations
+from server.identity.domain.type_tree import TypeLookup
 from server.identity.domain.vocabulary import (
     CODE_REFS_MIGRATION,
     DESCRIPTION_CHARS,
     VOCABULARY_MIGRATION,
 )
 from server.identity.store import ontology as store
+from server.memory.domain.graph_quality import lemma_relation
 from server.operations.base import Role
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
@@ -62,9 +64,17 @@ SEED_DEFAULTS: dict[str, Any] = {
 }
 
 
+def _selected(sql: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """`rows` with only the columns the statement's SELECT names, as ClickHouse answers
+    them: a read that leaves a column out never sees it."""
+    named = set(re.findall(r"\w+", sql.split(" FROM ", 1)[0]))
+    return [{k: v for k, v in r.items() if k in named} for r in rows]
+
+
 class Ontology:
     """loom.namespace_ontology over RecordingCH: each key answers its newest
-    `updated_at`, the later insert on a tie, as FINAL does."""
+    `updated_at`, the later insert on a tie, as FINAL does, with the columns each read
+    selects."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.ch = RecordingCH()
@@ -89,64 +99,81 @@ class Ontology:
             r for r in self.final() if (r["org"], r["namespace"]) == (params["org"], params["ns"])
         ]
 
-    def _entry(self, _sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        return [
-            r
-            for r in self._scoped(params)
-            if (r["kind"], r["name"]) == (params["kind"], params["name"])
-        ]
+    def _entry(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return _selected(
+            sql,
+            [
+                r
+                for r in self._scoped(params)
+                if (r["kind"], r["name"]) == (params["kind"], params["name"])
+            ],
+        )
 
-    def _snapshot(self, _sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        return [
-            r
-            | {
-                "description": r["description"][: params["chars"]]
-                if r["kind"] == "entity_type"
-                else ""
-            }
-            for r in self._scoped(params)
-            if r["status"] == "accepted" or r["kind"] == "relation_verb"
-        ]
+    def _snapshot(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return _selected(
+            sql,
+            [
+                r
+                | {
+                    "description": r["description"][: params["chars"]]
+                    if r["kind"] == "entity_type"
+                    else ""
+                }
+                for r in self._scoped(params)
+                if r["status"] in ("accepted", "pending") or r["kind"] == "relation_verb"
+            ],
+        )
 
-    def _verbs(self, _sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    def _verbs(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         """The relation verbs of the namespaces a list parameter (`namespaces`,
         `namespaces_1`, ...) names, each with its namespace; `verb_reads` notes whether
         each read was sequential."""
         self.verb_reads.append(sequential_reads_active())
         names = {ns for k, v in params.items() if k.startswith("namespaces") for ns in v}
-        return [
-            r
-            for r in self.final()
-            if r["org"] == params["org"]
-            and r["namespace"] in names
-            and r["kind"] == "relation_verb"
-        ]
+        return _selected(
+            sql,
+            [
+                r
+                for r in self.final()
+                if r["org"] == params["org"]
+                and r["namespace"] in names
+                and r["kind"] == "relation_verb"
+            ],
+        )
 
-    def _layers(self, _sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    def _layers(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         keys = {tuple(k) for k in params["keys"]}
         cut = params["chars"]
-        return [
-            r
-            | {
-                "description": r["description"]
-                if (r["kind"], r["name"]) in keys
-                else r["description"][:cut]
-                if r["kind"] == "entity_type"
-                else ""
-            }
-            for r in self._scoped(params)
-            if r["status"] == "accepted"
-            or r["kind"] == "relation_verb"
-            or (r["kind"], r["name"]) in keys
-        ]
+        return _selected(
+            sql,
+            [
+                r
+                | {
+                    "description": r["description"]
+                    if (r["kind"], r["name"]) in keys
+                    else r["description"][:cut]
+                    if r["kind"] == "entity_type"
+                    else ""
+                }
+                for r in self._scoped(params)
+                if r["status"] == "accepted"
+                or r["kind"] == "relation_verb"
+                or (r["kind"], r["name"]) in keys
+            ],
+        )
 
-    def _entries(self, _sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        return [
-            r
-            for r in self._scoped(params)
-            if params.get("kind", r["kind"]) == r["kind"]
-            and (r["kind"] == "relation_verb" or params.get("status", r["status"]) == r["status"])
-        ]
+    def _entries(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return _selected(
+            sql,
+            [
+                r
+                for r in self._scoped(params)
+                if params.get("kind", r["kind"]) == r["kind"]
+                and (
+                    r["kind"] == "relation_verb" or params.get("status", r["status"]) == r["status"]
+                )
+            ],
+        )
 
 
 @pytest.fixture
@@ -288,6 +315,7 @@ async def test_a_registration_stores_every_relation_field(
         "transitive": 0,
         "ever_accepted": 1,
         "entity_spec": "",
+        "derived_json": "",
     }
     assert out.previous is not None and out.previous.origin == "seed"
     assert (out.previous.inverse, out.previous.created_by) == ("fixed_by", "")
@@ -815,7 +843,8 @@ def test_the_audit_subject_holds_before_and_after_without_free_text() -> None:
     after = subject["after"]
     assert after["attributes"] == [["sev", "enum", True, 2]] and after["aliases"] == ["closes"]
     assert after["description_chars"] == len("Ours, with a note.")
-    assert len(after["description_sha256"]) == 64 and len(after["attributes_sha256"]) == 64
+    # The description's length, and no hash of it, which would confirm a guess.
+    assert "description_sha256" not in after and len(after["attributes_sha256"]) == 64
     text = repr(subject)
     assert "admin@example.com" not in text and "Ours, with" not in text and "high" not in text
     assert "created_by" not in after and "updated_at" not in after
@@ -2471,7 +2500,7 @@ async def test_the_audit_digests_the_refs_without_naming_them(
     before, after = subject["before"], subject["after"]
     assert before["code_refs_sha256"] == after["code_refs_sha256"]
     assert (after["code_refs_count"], after["usage_notes_chars"]) == (2, len("Notes."))
-    assert before["usage_notes_sha256"] != after["usage_notes_sha256"]
+    assert "usage_notes_sha256" not in before and "usage_notes_sha256" not in after
     text = repr(subject)
     assert "a.py" not in text and "secret" not in text and "Notes." not in text
 
@@ -2515,6 +2544,61 @@ async def test_a_seed_relation_reaches_the_relation_map_only_under_a_namespace_e
     assert rmap.resolve("caus") == relation_map.Resolved(  # `causes` as stored
         "caused_by", "causes", is_inverse=True, via="inverse"
     )
+
+
+async def test_the_snapshot_holds_the_types_and_verb_states_a_write_is_noted_against(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    assert (await onto.load_snapshot("acme", "eng")).cold
+    await _register(kind="entity_type", name="service", aliases=["svc"])
+    await _register(kind="entity_type", name="vendor", status="pending")
+    await _register(name="renews_on", status="pending", aliases=["renewed_on"])
+    await _register(name="owned_by", status="tombstoned")
+    snapshot = await onto.load_snapshot("acme", "eng")
+    # An accepted type warms the namespace, though it accepts no verb.
+    assert not snapshot.cold and not snapshot.relation_map.defs
+    assert snapshot.types.resolve("SVC") == TypeLookup("accepted", "service")
+    assert snapshot.types.resolve("vendors") == TypeLookup("pending", "vendor")
+    # By the spelling's key or its stored form, the name's or an alias's.
+    states = [
+        snapshot.relation_state(v, lemma_relation(v))
+        for v in ("Renews On", "renewed", "owned by", "owns")
+    ]
+    assert states == ["pending", None, "retired", None]
+    assert snapshot.relation_state("renewed on", lemma_relation("renewed on")) == "pending"
+    # The stored form is the caller's, not stemmed again.
+    assert snapshot.relation_state("zz", lemma_relation("renews on")) == "pending"
+
+
+async def test_a_verb_state_is_read_by_key_and_by_stored_form_apart(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    # Fails when one map holds both kinds of key: "found by" keys as `found_by`, the
+    # stored form of "founded by", and is stored as `find_by`, another verb.
+    await _register(name="founded_by", status="pending")
+    eng = await onto.load_snapshot("acme", "eng")
+    assert eng.relation_state("found by", lemma_relation("found by")) is None
+    assert eng.relation_state("Founded By", lemma_relation("Founded By")) == "pending"
+    # The other way round: "founded by" is stored as `found_by`, the key of "found by".
+    await _register(namespace="ops", name="found_by", status="pending")
+    ops = await onto.load_snapshot("acme", "ops")
+    assert ops.relation_state("founded by", lemma_relation("founded by")) is None
+    assert ops.relation_state("found by", lemma_relation("found by")) == "pending"
+
+
+async def test_an_unread_snapshot_leaves_a_write_unnoted_and_says_so_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def down(org: str, namespace: str) -> onto.OntologySnapshot:
+        raise RuntimeError("TIMEOUT")
+
+    monkeypatch.setattr(onto, "load_snapshot", down)
+    with onto.degradations.scoped() as noted:
+        # A write's handler and its triple projection each read the snapshot: the answer
+        # names the unread vocabulary once.
+        assert await onto.snapshot_or_none("acme", "eng") is None
+        assert await onto.snapshot_or_none("acme", "eng") is None
+    assert noted == ["identity: ontology_unread (RuntimeError)"]
 
 
 async def test_a_declared_cardinality_covers_the_verbs_aliases_in_their_stored_form(

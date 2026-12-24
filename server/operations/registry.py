@@ -48,6 +48,7 @@ from server.insights.api import ops_compliance as compliance
 from server.insights.api import ops_cost as cost
 from server.insights.api import ops_mentor as mentor
 from server.insights.api import ops_ops as ops
+from server.insights.api import ops_session as coding_session
 from server.insights.api import ops_sql_access as sql_access
 from server.insights.api import ops_ui as ui
 from server.insights.api import ops_usage as usage
@@ -55,6 +56,7 @@ from server.knowledge.api import ops_access_explain as knowledge_access_explain
 from server.knowledge.api import ops_archive_import as knowledge_archive_import
 from server.knowledge.api import ops_catalog as knowledge_catalog
 from server.knowledge.api import ops_citations as knowledge_citations
+from server.knowledge.api import ops_composite as knowledge_composite
 from server.knowledge.api import ops_connections as connections
 from server.knowledge.api import ops_conversations as conversations
 from server.knowledge.api import ops_corrections as knowledge_corrections
@@ -65,6 +67,7 @@ from server.knowledge.api import ops_grep as knowledge_grep
 from server.knowledge.api import ops_held as knowledge_held
 from server.knowledge.api import ops_knowledge as knowledge
 from server.knowledge.api import ops_legal_holds as knowledge_legal_holds
+from server.knowledge.api import ops_link_audits as knowledge_link_audits
 from server.knowledge.api import ops_query_history as query_history
 from server.knowledge.api import ops_reports as knowledge_reports
 from server.knowledge.api import ops_schema_checks as schema_checks
@@ -121,9 +124,11 @@ _OPERATION_MODULES = (
     knowledge_sources,
     knowledge_source_health,
     knowledge_catalog,
+    knowledge_composite,
     knowledge_access_explain,
     knowledge_archive_import,
     knowledge_legal_holds,
+    knowledge_link_audits,
     knowledge_held,
     knowledge_source_live,
     knowledge_worker_setup,
@@ -149,6 +154,7 @@ _OPERATION_MODULES = (
     conflicts,
     erasure,
     cost,
+    coding_session,
     usage,
     analysis,
     sql_access,

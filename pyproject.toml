@@ -31,12 +31,18 @@ dependencies = [
   "python-dotenv>=1.2.0",
   # The YAML settings file (server/settings/_file.py); uvicorn[standard] pulls it in too.
   "pyyaml>=6.0",
-  "clickhouse-connect>=1.7", # older ones drop milliseconds (<1.2) or bind a naive datetime as local time
-  "aiohttp>=3.10",           # clickhouse-connect's async client requires it
-  "anyio>=4",                # a wait no cancellation cuts short: server.core.shielded
+  # server/core/remote_ch.py reads private names of both packages to hold a client of
+  # another ClickHouse to its address: the driver's `AsyncClient._backend` and that
+  # backend's `_new_session`, and aiohttp's `ClientSession._request`. The driver's floor
+  # is the release the module was written against, and the lock pins the releases
+  # tests/unit/test_remote_ch_follows_no_redirect.py checks it on: the lock and that test
+  # are the check. A release without those names builds no such client.
+  "clickhouse-connect>=1.14.0",
+  "aiohttp>=3.10",              # clickhouse-connect's async client requires it
+  "anyio>=4",                   # a wait no cancellation cuts short: server.core.shielded
   "httpx[http2]>=0.27",
-  "idna>=3.7",               # UTS 46 host names: server.settings.catalog.ascii_host
-  "dnspython>=2.6",          # a cancellable lookup for names a tenant chooses: server.core.hosts
+  "idna>=3.7",                  # UTS 46 host names: server.settings.catalog.ascii_host
+  "dnspython>=2.6",             # a cancellable lookup for names a tenant chooses: server.core.hosts
   "tenacity>=9.0",
   "pyjwt[crypto]>=2.15",
   # Application Default Credentials for the native Vertex AI client.
@@ -78,8 +84,10 @@ dependencies = [
   # The conflict resolver's sibling check and the Postgres memory authority's admission check.
   "numpy>=1.26",
   # lemmagen3 (the English lemmatizer) is the `[lemma]` extra below, not a
-  # core dep: it ships no wheel and compiles against Python.h, and a host
-  # that only wants the `loom` CLI (`loom up`) may have no build toolchain.
+  # core dep. The lockfile ships wheels for CPython 3.12 through 3.14 on
+  # macOS, Linux x86_64 and Windows. A platform with no wheel, such as Linux
+  # arm64, compiles against Python.h. A host that only wants the `loom` CLI
+  # (`loom up`) installs neither this extra nor a toolchain.
 ]
 
 [project.optional-dependencies]
@@ -274,6 +282,7 @@ markers = [
   "code_lead: a unit test that runs the lead block of code.symbol and code.grep (off by default in unit)",
   "page_documents: a unit test that runs a search page's read of its hits' documents (off by default in unit)",
   "budget_store: a unit test that runs the upstream budget's choice of store (an in-memory store by default in unit)",
+  "names_replaced: a unit test that builds or answers the list of a namespace's replaced decisions (off by default in unit)",
   "upstream_edges: a unit test that runs the read of the watched edges out of served rows' keys (off by default in unit)",
   "review_rules: a unit test that runs the review gate's reads of rules and protected documents (off by default in unit)",
   "pinned_holders: a unit test that runs or answers the read of the pinned row that holds a write's key (off by default in unit)",

@@ -9,6 +9,7 @@ import logging
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
 
+from server.core.background import gather_or_cancel
 from server.core.ch import get_client
 from server.core.errors import ValidationError
 from server.embedding import get_embedder
@@ -16,10 +17,21 @@ from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import READ_SCOPE_KEY, stored_read_scope
 from server.memory.api.models_identity import IdentityEntry
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
-from server.memory.app.search import date_window, pg_validation, taken_up, term_leg
+from server.memory.app.search import (
+    date_window,
+    pg_validation,
+    private,
+    settled_first,
+    taken_up,
+    term_leg,
+)
 from server.memory.app.search.context import SearchContext, entities_for
 from server.memory.app.search.evidence import _decorate_hits
-from server.memory.app.search.guidance import attach_search_guidance, hit_in_read_scope
+from server.memory.app.search.guidance import (
+    attach_search_guidance,
+    flag_replaced,
+    hit_in_read_scope,
+)
 from server.memory.app.search.knobs import _ground_relative_excerpts_enabled
 from server.memory.app.search.payload import (
     _apply_bodies,
@@ -52,7 +64,7 @@ from server.memory.domain.context_block import keeps_served_place
 from server.memory.domain.cut_mark import marked
 from server.memory.domain.memory_kinds import kind_tags, of_kind, serve_kinds_first
 from server.memory.domain.search_sql import hard_tag_filter
-from server.memory.domain.search_types import PageFilters, is_shared_row
+from server.memory.domain.search_types import PageFilters, hit_row_key, is_shared_row
 from server.memory.store.entities import RowEntities, row_entities
 from server.observability import degradations as _degradations
 from server.settings import settings
@@ -194,6 +206,8 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
         bool(payload.get("reviewed_only")), payload.get("date_window"), payload.get("tag_filter")
     )
     out._reply_cut = bool(payload.get("reply_cut"))
+    # A note of a namespace the caller no longer reads is among the withheld rows.
+    out._counted_notes = tuple(ns for ns in payload.get("counted_notes") or () if ns in readable)
     return out
 
 
@@ -388,6 +402,7 @@ async def _parked_slice(
                 hits.append(hit)
                 if served_at is not None:
                     served_at.append(at)
+    await flag_replaced(input, hits)
     return hits, (j if j < len(rows) else -1), dropped
 
 
@@ -454,27 +469,21 @@ async def flag_upstream(
         h._upstream_ranked_down = move and flag is not None and not notes.held
 
 
-def mark_not_current(hits: list[_MemorySearchHit]) -> None:
-    """Mark each refuted or set-aside row to move below current rows of equal relevance,
-    as a row whose code changed moves (`code_change.rank_down`, under the same setting): it
-    stays findable. Read from the tags its leg read, since `kind_state` is set only after
-    the move (`attach_stage`)."""
+def mark_not_current(hits: list[_MemorySearchHit], caller: settled_first.Caller | None) -> None:
+    """Mark each refuted or set-aside row, and each that `caller` ranks lower
+    (`settled_first.mark`), to move below current rows of equal relevance, as a row whose
+    code changed moves (`code_change.rank_down`, under the same setting): it stays findable.
+    Read after the head read, which says the kind and the stage (`attach_stage`)."""
     for h in hits:
-        h._kind_ranked_down = bool(record_kinds.state_value(h.memory_type, h._row_tags or ()))
+        h._kind_ranked_down = bool(record_kinds.pursuit(h.kind_state))
+    settled_first.mark(hits, caller)
 
 
 def move_stale(hits: list[Any], input: Any) -> list[Any]:
-    """`hits` with each one whose linked code or upstream changed, and each refuted or
-    set-aside row, moved down (`code_change.rank_down`), its explanation rewritten with the
-    score it is served with."""
+    """`hits` with each marked one (`code_change.rank_down`) moved down, its explanation
+    rewritten with the score it is served with."""
     out = code_change.rank_down(hits, settings.memory_search_code_changed_places)
-    moved = [
-        h
-        for h in out
-        if h.score_components.get("code_changed_places")
-        or h.score_components.get("upstream_changed_places")
-        or h.score_components.get("not_current_places")
-    ]
+    moved = [h for h in out if code_change.moved_places(h)]
     for h in moved:
         # only fact rows are marked, and their explanation is `_decorate_hits`' own:
         # cleared here, it is written again with the score the row is served with
@@ -497,9 +506,11 @@ def _kinds_first(
 
 
 async def _select_served_hits(
-    ctx: SearchContext, final_hits: list[_MemorySearchHit]
-) -> tuple[list[_MemorySearchHit], bool]:
-    """Select and authorize the served rows while their retrieval excerpts are intact."""
+    ctx: SearchContext, run: _SearchRun, final_hits: list[_MemorySearchHit]
+) -> tuple[list[_MemorySearchHit], bool, list[_MemorySearchHit]]:
+    """Select and authorize the served rows while their retrieval excerpts are intact. Also
+    whether a check left out a row of the window, and the rows that settled ones took the
+    place of (`settled_first`)."""
     input = ctx.input
     _decorate_hits(final_hits, input=input)
     recent, stale_recent = await _prepend_recent(
@@ -509,7 +520,7 @@ async def _select_served_hits(
         recent, input, ctx.stale_versions, work=ctx.actual_work
     )
     ctx.stale_dropped += stale_recent + stale_anchor
-    final_hits = _apply_min_body_chars(anchored, input)
+    window = _apply_min_body_chars(anchored, input)
     # After the verdict, which read relevance, and the tiers and body floor, which cut
     # rows: a memory whose code or upstream changed is served lower, never left out. Every
     # pass reads its rows' upstream notes, which their guidance below reads, and marks
@@ -517,24 +528,47 @@ async def _select_served_hits(
     # move, marks and all, to that search, whatever it reads the query as. Under
     # chronological intent the search does not move such a row: it spends the mark, so no
     # merge moves it either (rows merged in from another search are its own to move). A
-    # refuted or set-aside row is marked and moved the same way.
-    await flag_upstream(input, final_hits, move=True)
-    mark_not_current(final_hits)
-    if not getattr(input, "_merged_into_parent", False):
+    # refuted or set-aside row, and one that is unsettled or applies elsewhere, is marked
+    # and moved the same way.
+    merged = input._merged_into_parent
+    caller = await settled_first.caller_of(input)
+    rows = (
+        []
+        if merged or ctx.chronological_intent
+        else await settled_first.rising(ctx, run, window, caller)
+    )
+    hits = settled_first.beside(window, rows)
+    await flag_upstream(input, hits, move=True)
+    hits = await attach_search_guidance(input, hits)
+    kept = {id(h) for h in hits}
+    dropped = any(id(h) not in kept for h in window)
+    mark_not_current(hits, caller)
+    cut: list[_MemorySearchHit] = []
+    if not merged:
         if ctx.chronological_intent:
-            code_change.spend_marks(final_hits)
+            code_change.spend_marks(hits)
         else:
-            final_hits = move_stale(final_hits, input)
+            hits, rows = settled_first.put_back(hits, rows)
+            hits = move_stale(hits, input)
+            if rows:
+                hits, cut = settled_first.cut_back(ctx, hits, len(window), rows)
         # last: a row whose place either branch settled keeps it (`holds_place`)
-        ctx.reader_order = list(final_hits)
-        final_hits = _kinds_first(final_hits, input, ctx.actual_work)
+        ctx.reader_order = list(hits)
+        hits = _kinds_first(hits, input, ctx.actual_work)
 
-    guided_hits = await attach_search_guidance(input, final_hits)
     if input._serve_line is not None:
         # Before the verdict is settled and the taken-up copies are told: neither may rest
         # on an idea a pack does not print.
-        drop_unsettled(guided_hits, input._repo_tags, surface="context_pack")
-    return guided_hits, len(guided_hits) < len(final_hits)
+        served = len(hits)
+        drop_unsettled(hits, input._repo_tags, surface="context_pack")
+        dropped = dropped or len(hits) < served
+    if input.recent_first or input.anchor_first:
+        # A later page would serve the ranked copy of a tier's row again. Dropped last: the
+        # session cap in `rising` counts the row by that copy, since a tier's hit names no session.
+        shown = {hit_row_key(h, input.namespace) for h in hits}
+        ctx.page_tail = [h for h in ctx.page_tail if hit_row_key(h, input.namespace) not in shown]
+    await flag_replaced(input, hits)
+    return hits, dropped, cut
 
 
 async def _shape_final_hits(
@@ -717,32 +751,38 @@ def _build_search_output(
         term_leg=ctx.term_leg_status,
     )
     if getattr(input, "render", "") == "reader":
-        from server.memory.app.ask.reader_render import reader_instructions
-
         # in memory.ask's order, not `kinds_first`'s
         _output._reader_rows = tuple(ctx.reader_order or final_hits)
-        _output.reader_block, fenced = _reader_block(_output._reader_rows, input)
-        # A block rendered again fences the same rows: which are copied does not change.
-        _output.reader_instructions = reader_instructions(fenced=fenced)
+        _render_reader_block(_output, input)
     _output.set_expansion_phrases = len(ctx.set_expansion_phrases)
     return _output
 
 
-def _reader_block(rows: Sequence[_MemorySearchHit], input: MemorySearchInput) -> tuple[str, bool]:
-    """The reader block of `rows` for the search `input` settled, and whether it fences
-    any text; a row served short ends with the call that reads the rest."""
-    from server.memory.app.ask.reader_render import READER_EXCERPT_CHARS, reader_block
-
-    return reader_block(
-        [marked(h, READER_EXCERPT_CHARS) for h in rows], input.query, namespace=input.namespace
+def _render_reader_block(out: MemorySearchOutput, input: MemorySearchInput) -> None:
+    """Set the reader block of `out`'s rows for the search `input` settled, and how to read
+    it; a row served short ends with the call that reads the rest."""
+    from server.memory.app.ask.reader_render import (
+        READER_EXCERPT_CHARS,
+        reader_block,
+        reader_instructions,
     )
+
+    rows = [marked(h, READER_EXCERPT_CHARS) for h in out._reader_rows]
+    out.reader_block, fenced = reader_block(rows, input.query, namespace=input.namespace)
+    out.reader_instructions = reader_instructions(fenced=fenced)
 
 
 def render_reader_block_again(out: MemorySearchOutput) -> None:
     """`out.reader_block`, when the search rendered one, rendered again from its rows as
     their labels read now: a label set after the search is in the block too."""
     if out.reader_block and out._settled_input is not None:
-        out.reader_block, _ = _reader_block(out._reader_rows, out._settled_input)
+        _render_reader_block(out, out._settled_input)
+
+
+async def finish_beside(ctx: SearchContext, output: MemorySearchOutput) -> None:
+    """Join the reads of other namespaces the pass made beside its own, whose hits `output`
+    answers apart from its results: the taken-up ones and the caller's private notes."""
+    await gather_or_cancel(taken_up.finish(ctx, output), private.finish(ctx, output))
 
 
 async def _finish_search_output(
@@ -757,8 +797,11 @@ async def _finish_search_output(
     # The count is free and always on; the handle costs one small insert and is made only when
     # asked for and only when there is a tail to serve.
     _output.candidates_total = max(int(ctx.candidates_total), len(final_hits))
+    _output._counted_notes = private.counted(ctx, final_hits)
     # What a caller re-renders the reader block with, or credits a merged pass with.
     _output._settled_input = input
+    # What the reads beside this pass add to (`finish_beside`), for `searched`.
+    _output._looked = ctx.looked
     if getattr(input, "_merged_into_parent", False):
         # Only this pass's hits reach the caller, through the parent that merges them: the
         # page, the trace log, the exposure record and the hints are the parent's.
@@ -784,6 +827,7 @@ async def _finish_search_output(
                 reviewed_only=input.reviewed_only,
                 date_window=date_window.parked_window(input),
                 tag_filter=parked_tag_filter(input),
+                counted_notes=_output._counted_notes,
             )
             _blob_key = await _pages.store_page(
                 get_client(), **_pages.page_owner(input), content=_content
@@ -810,7 +854,7 @@ async def _finish_search_output(
     )
     _record_gap_miss(input, _output)
     _disclose_and_expose(ctx, _output)
-    await taken_up.finish(ctx, _output)
+    await finish_beside(ctx, _output)
     if _output.results:
         from server.memory.api.models_common import run_next_hint
 

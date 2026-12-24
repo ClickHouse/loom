@@ -81,6 +81,7 @@ _READ = {
     # The facts on trial and their graded counts
     "memory.proposals",
     "memory.suggestions",
+    "memory.change_requests",
     "memory.copy_rule.list",
     # A proposed edit to a repository's instruction file; it writes nothing
     "memory.instructions_plan",
@@ -95,8 +96,12 @@ _UPDATE = {
     # A rename revises where the fact lives; the old key
     # stays readable as a redirect, so it is not a delete.
     "memory.move",
+    # So does a private note that becomes the team's
+    "memory.move_to_team",
     # Accepting or rejecting a proposal revises its lifecycle
     "memory.proposal_decide",
+    # Accepting an agent's text for a protected memory revises it
+    "memory.change_request_decide",
     # A new version without the scope tags, or with them back
     "memory.apply_everywhere",
 }
@@ -116,6 +121,8 @@ _ANNOTATE = {
     "memory.set_aside",
     # A person's verdict on suggested links and kinds: an accept writes the edge or the kind
     "memory.suggestion_decide",
+    # A request for a person to change a pinned or protected memory; the memory stays
+    "memory.suggest_change",
     # Records which memories a repository's instruction files carry; writes no memory row
     "memory.instructions_sync",
     # Pins a correction the user gave in two sessions, writing its row when none states it

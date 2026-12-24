@@ -21,7 +21,7 @@ import re
 import sys
 from bisect import bisect_left, bisect_right
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any, Final, Literal, NamedTuple
@@ -650,6 +650,12 @@ def code_spans(p: Prepared) -> list[tuple[int, int]]:
     return _hidden(p).code.spans
 
 
+def code_end(p: Prepared) -> int | None:
+    """Where the scan `code_spans` reads stopped at its bound: past it no code is known.
+    None when it read the whole text."""
+    return _hidden(p).code.end
+
+
 def comment_spans(p: Prepared) -> list[tuple[int, int]]:
     """HTML comments outside code, sorted."""
     return _hidden(p).comments.spans
@@ -766,7 +772,7 @@ def _sections(p: Prepared) -> list[tuple[str, int, int]]:
             stop = start
             break
         read += 1
-        if _inside(blocks, start):
+        if inside(blocks, start):
             continue
         line = text[start:end].lstrip(" ")
         title = line.lstrip("#")
@@ -780,10 +786,28 @@ def _sections(p: Prepared) -> list[tuple[str, int, int]]:
     return sections
 
 
-def _inside(spans: list[tuple[int, int]], at: int) -> bool:
+def inside(spans: Sequence[tuple[int, int]], at: int) -> bool:
     """`at` lies in one of the sorted, disjoint `spans`."""
     i = bisect_right(spans, (at, sys.maxsize)) - 1
     return i >= 0 and at < spans[i][1]
+
+
+def disjoint(ranges: Iterable[tuple[int, int]]) -> tuple[tuple[int, int], ...]:
+    """`ranges` sorted, those that overlap or touch joined into one."""
+    out: list[tuple[int, int]] = []
+    for start, end in sorted(ranges):
+        if out and start <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], end))
+        else:
+            out.append((start, end))
+    return tuple(out)
+
+
+def _overlaps(spans: Sequence[tuple[int, int]], span: tuple[int, int]) -> bool:
+    """`span` overlaps one of the sorted, disjoint `spans`: the last that starts before
+    it ends, since their ends rise with their starts, ends past its start."""
+    i = bisect_left(spans, (span[1], -1)) - 1
+    return i >= 0 and spans[i][1] > span[0]
 
 
 # ---- match ----
@@ -794,6 +818,10 @@ class MatchContext:
     container: Mapping[str, str] = field(default_factory=dict)  # the item's container fields
     highest_known: int | None = None  # the highest number known in the item's container
     within: tuple[int, int] | None = None  # one section's span (applies_to.sections)
+    # Passages whose text gives no match, as sorted, disjoint ranges (`disjoint`): a
+    # candidate that overlaps one is counted `hidden` before the dedupe and the limit, so
+    # a value it holds is still matched where it shows.
+    hidden: Sequence[tuple[int, int]] = ()
 
 
 @dataclass(slots=True)
@@ -854,7 +882,8 @@ class Match:
 @dataclass(slots=True)
 class MatchResult:
     matches: list[Match]  # accepted, distinct by (address, outputs), in text order
-    counts: Counter[str]  # every reason, plus "matched", "repeated" and "range_unchecked"
+    # every reason, plus "matched", "repeated", "range_unchecked" and "hidden"
+    counts: Counter[str]
     sample: list[Match]  # the first SAMPLE_MAX candidates that were not accepted
     # the scan stopped short, at the scan budget or the reads, so text went unread
     saturated: bool = False
@@ -887,7 +916,8 @@ def match(
 ) -> MatchResult:
     """The rule's matches in the text, or in `ctx.within`. Each candidate spends one of
     `budget.scan_max` and each distinct accepted match one of `budget.limit`; a candidate
-    past the scan budget is not read (`saturated`), one past the limit is `capped`. With
+    past the scan budget is not read (`saturated`), one past the limit is `capped`, and
+    one in a passage of `ctx.hidden` is counted `hidden` and never sampled. With
     `reads`, the scan pays for what it reads as it reads it: the text up to each
     candidate, then the candidate's exclusion windows, then the text past the last one.
     Its search stops where the characters left run out, at the last blank, line end or
@@ -923,6 +953,9 @@ def match(
         # once no exclusion drops it.
         skip, caps = _read(c, p.data, at, stop) if c.ref_group else (0, None)
         span = (start + skip, end)
+        if ctx.hidden and _overlaps(ctx.hidden, span):
+            res.counts["hidden"] += 1
+            continue
         if scans is None:
             scans = _scans(c.rule.exclusions, p)
         if reason := _excluded(c, text, span, scans, reads):
@@ -1179,7 +1212,7 @@ def _excluded(
     if any(spans.end is not None and s >= spans.end for spans, _ in scans):
         return "excluded_saturated"
     for spans, reason in scans:
-        if _inside(spans.spans, s):
+        if inside(spans.spans, s):
             return reason
     # Each search reads a bounded slice, so a text of one long line costs no more.
     window = c.rule.exclusions.negation_window

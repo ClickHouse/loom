@@ -42,6 +42,14 @@ RECOVERY_POINT: Final[Mapping[Group, timedelta]] = {
     "memory": timedelta(hours=1),
     "content": timedelta(hours=24),
 }
+# The capacity class a deployment is sized for: up to 10 or 100 million vectors.
+CapacityClass = Literal["10m", "100m"]
+# How long a restore of every group may take, by capacity class: from an empty ClickHouse
+# to the last reset vector index built again (`loom restore-drill run` measures it).
+RECOVERY_TIME: Final[Mapping[CapacityClass, timedelta]] = {
+    "10m": timedelta(hours=4),
+    "100m": timedelta(hours=24),
+}
 # How often each group is backed up, half its recovery point or less, so one failed
 # 30-minute backup stays inside it.
 BACKUP_INTERVAL: Final[Mapping[Group, timedelta]] = {
@@ -223,6 +231,9 @@ PATH_RE: Final = re.compile(
     r"^(?P<group>governance|memory|content)/(?P<point>\d{8}T\d{9})Z-m(?P<head>\d+)"
     r"(?:-i(?P<in_flight>\d{8}T\d{9})Z)?(?P<retake>-r1)?$"
 )
+# What every reason a restore's paths are refused for starts with (`parse_path`,
+# `server.cli.backup.restore_refusal`).
+RESTORE_PREFIX: Final = "loom backup restore: "
 
 
 @dataclass(frozen=True)
@@ -270,7 +281,7 @@ def parse_path(path: str) -> BackupPath:
     """The facts a path `backup_path` wrote names; ValueError for any other text."""
     m = PATH_RE.fullmatch(path)
     if m is None:
-        raise ValueError(f"loom backup restore: {path} is not a path loom backup run wrote")
+        raise ValueError(f"{RESTORE_PREFIX}{path} is not a path loom backup run wrote")
     in_flight = m["in_flight"]
     return BackupPath(
         group=m["group"],  # type: ignore[arg-type]  # the pattern admits only a Group
@@ -351,11 +362,17 @@ LITE: Final = (
 )
 
 
-def _span(t: timedelta) -> str:
-    seconds = max(0, int(t.total_seconds()))
-    if seconds < 3600:
-        return f"{seconds // 60}m"
-    return f"{seconds // 3600}h" if seconds < 48 * 3600 else f"{seconds // 86400}d"
+def duration_text(t: timedelta) -> str:
+    """`45m`, `5h12m`, `4h`, `9d3h`: minutes below an hour, hours and minutes below two
+    days, days and hours from there."""
+    minutes = max(0, int(t.total_seconds())) // 60
+    if minutes < 60:
+        return f"{minutes}m"
+    hours, minute = divmod(minutes, 60)
+    if hours < 48:
+        return f"{hours}h{minute:02d}m" if minute else f"{hours}h"
+    days, hour = divmod(hours, 24)
+    return f"{days}d{hour}h" if hour else f"{days}d"
 
 
 def backups_check(reading: RestorableSet, now: datetime) -> tuple[CheckStatus, str, str]:
@@ -376,12 +393,12 @@ def backups_check(reading: RestorableSet, now: datetime) -> tuple[CheckStatus, s
             repair,
         )
     ages = [
-        f"{g} {_span(now - reading.points[g])} ago"
+        f"{g} {duration_text(now - reading.points[g])} ago"
         if g in reading.points
         else f"{g}: no restorable point"
         for g in GROUPS
     ]
-    spans = ", ".join(_span(RECOVERY_POINT[g]) for g in GROUPS)
+    spans = ", ".join(duration_text(RECOVERY_POINT[g]) for g in GROUPS)
     detail = (
         f"restorable at migration head {reading.head}: {', '.join(ages)} (recovery points {spans})"
     )

@@ -157,7 +157,19 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
 9. **Embed** (`_set_embed`) the value and, when the key carries words, the key, in one
    batched call where the embedder supports it. A write that replaces a live,
    searchable value adds that value's text to the same call
-   (`restates.set_retired_text`), for the restate probe in step 13.
+   (`restates.set_retired_text`), for the restate probe in step 13. The excerpt and the
+   text embedded are cut from the canonical JSON with each `\uXXXX` escape of a
+   non-ASCII character read back to the character (`build_excerpt`,
+   `server/memory/domain/excerpt.py`), so the vector, the excerpt columns' text indexes
+   and the term views see a Chinese, Thai or Cyrillic word as written. The stored value
+   and every hash a write, a precondition or an attestation compares keep the escaped
+   JSON. Every path that builds a search document from a stored value (the embedding
+   worker's fill, `memory.reindex`, a rollback, a promote, a Postgres lane) builds it
+   with the same function, and the profile leg's section text
+   (`profile_search.profile_embed_text`) reads its value back the same way, and so does
+   every path that prints an excerpt (`served_label.text`). `memory.reindex` also
+   re-embeds the memories and shared copies whose search document holds such an escape
+   (`excerpt.ESCAPED_TEXT_RE2`).
 10. **Conflict verdict** (`_set_conflict_verdict`, `memory/app/conflicts.py`
     `check_on_commit`). Peers are active rows of the same type under other keys whose
     cosine reaches the conflict threshold: the type's `dedup_threshold`, else the
@@ -708,9 +720,9 @@ batch form of the point write:
 - one insert per table, then links, projections and follow-row supersessions.
 
 Versions are nanosecond stamps, so last-writer-wins holds per key inside a batch. A
-blacklisted entry is skipped, not raised; pinned and locked keys come back in
-`skipped_pinned` and `skipped_locked`. One hash-only `memory.bulk_set` audit row records
-the write.
+blacklisted entry is skipped, not raised; pinned, locked and protected keys come back in
+`skipped_pinned`, `skipped_locked` and `skipped_protected`. One hash-only
+`memory.bulk_set` audit row records the write.
 
 An entry that repeats a key's stored bytes writes a version only when it names a new
 sensitivity, adds a pin or sets `ttl_seconds`; otherwise it counts in `skipped_unchanged`.
@@ -748,9 +760,11 @@ linker never retires a live memory on its behalf. `conflict_check_cap` set to th
 entries it writes: the conflict check reaches every entry whatever
 `bulk_conflict_check_max_entries` says. `reinforce=False`: no restatement, merge or identity
 duplicate records an `evidence` event, so a re-run reinforces nothing. Its dry run passes
-`dry_run=True`, and the bulk write returns once the verdicts are in: every check has run,
-and nothing is written but a blacklist pattern's hit count and the vectors it embedded,
-which land in `loom.embedding_cache`, as on a `memory.set` dry run. Category links go
+`dry_run=True`, and the bulk write returns once the verdicts are in and the rows it would
+insert have passed the commit's check of deleted values (`refusals.check_rows`,
+[memory consent](memory-consent.md)): every check has run, and nothing is written but a
+blacklist pattern's hit count and the vectors it embedded, which land in
+`loom.embedding_cache`, as on a `memory.set` dry run. Category links go
 through `memory/store/categories.py`, the statements `memory.assign_category` runs. The
 import reads the links of its keys before the write and adds only pairs never stored, so a
 link the owner rescinded stays rescinded (a rescind that lands between that read and the
@@ -826,8 +840,9 @@ supersession and a templated substitution under `newest_wins`, a templated pair 
 one bulk batch, the memory behind a repaired single-valued triple, the value-update pass
 and the conflict resolver. Each but the last retires through a `RetirementTracker`
 (`memory/app/auto_resolution.py`), whose `skip` leaves a row above its successor live as
-it leaves a locked or pinned one; the resolver asks before it retires, and the batch
-path before it stamps the earlier row. A write that names its row (`memory.update`,
+it leaves a locked or pinned one, and one only a person may change
+([memory protection](security.md#memory-protection)); the resolver asks before it retires,
+and the batch path before it stamps the earlier row. A write that names its row (`memory.update`,
 `memory.delete`, `conflicts.resolve`, `memory.dedup_resolve`, `memory.consolidate`,
 `memory.restore`) never asks, and neither does a keep in review of a session memory in
 the writer's own namespace (`apply_refines(by_decision=True)`, recorded as
@@ -1800,7 +1815,12 @@ and shared duplicate selection by phrase completion.
    When the served rows are shaped, after the tiers and the body floor, a row whose
    linked code changed, was not found again or is gone moves down within them (`output.move_stale`,
    `code_change.rank_down`); the verdict has already been read, so a move never decides
-   whether the search abstains.
+   whether the search abstains. In `memory.search` and `search.query` a row that is undecided,
+   or that applies elsewhere than where the caller works, moves the same way, after the read
+   of its head, which knows a pin and a person's attestation (`settled_first.py`). When the
+   window holds such a row, the next settled rows of the ranked tail join it for that move,
+   and it is then cut back to its length; recall credit is booked after it, for the rows
+   served.
    Trace and query-node rows are inserted directly, fire-and-forget. The exposure row joins
    the process's read batch, sent every half second (`server/memory/app/read_batch.py`);
    one a breadth rule counts is a waited insert before the answer.
@@ -1931,7 +1951,10 @@ tags are the union of its sources'. A summary its writer tags `consolidated` and
 tag names a key of the row's own namespace, and a user erasure retires the row only
 through a key the user wrote there. A `definition` never joins a cluster, and neither does
 a session, branch or person row (`fact_scope.scoped_sql` in the candidate statement): a
-summary applies everywhere.
+summary applies everywhere. Where the namespace's
+[memory protection](security.md#memory-protection) judges the call, a row a person verified
+never joins one either, and `skipped_protected` counts it (0, with `protected_uncounted`
+in `degraded`, when the count fails or takes over 2 seconds).
 
 A `dry_run` answers each cluster with its members and a `cluster_hash`: an HMAC-SHA256,
 under a key derived from the deployment's root secret, over the organization, namespace,
@@ -2066,20 +2089,54 @@ were last written at, `''` on a link they are not computed for.
 
 - **What counts.** One hop, over the calls and `reads` edges the index resolved
   (confidence 0.8 and over), from and to product code: test paths are left out on both
-  sides. A class calls what its methods in its own file call, less its own members; a method
-  defined in another file (a C++ `.cpp`, another file of a Go package) is not read. A link
-  to a file calls nothing. A class or another type is not a callee, because its text holds
-  its methods. An edit of comments, whitespace or a docstring's text is no change, and every
-  overload of a name counts as one function. A callee that was deleted or renamed is not
-  recorded: its caller had to change too, and the caller's own state says so. A C, C++ or Go
-  function or constant moved to another file under its name is not followed there, although
-  no caller changes: a link written before the move records no later change of it. A
-  function or constant that `code_symbol_uses_hub_fan_in` or more definitions outside tests
-  use, under all the signatures it had, is not recorded on the memories of its callers; a
-  definition that uses several overloads of it counts once for each.
-- **Which definition.** An edge names its callee by symbol id, which holds the name and the
-  signature. Two C or C++ files may each define a static function of one name and
-  signature, under one id: code calls the one in its own file.
+  sides. [Language support](../features/code-index/overview.md#language-support) says
+  which reads of a constant have an edge, by language. A class calls what its methods in
+  its own file call, less its own members; a method defined in another file (a C++ `.cpp`,
+  another file of a Go package) is not read. A link to a file calls nothing. A class or
+  another type is not a callee, because its text holds its methods. An edit of comments,
+  whitespace or a docstring's text is no change, and every overload of a name counts as
+  one function. A callee that was deleted or renamed is not recorded: its caller had to
+  change too, and the caller's own state says so. A C, C++ or Go function or constant
+  moved to another file under its name is not followed there, although no caller changes:
+  a link written before the move records no later change of it. A function or constant
+  that `code_symbol_uses_hub_fan_in` or more definitions outside tests use, under all the
+  signatures it had, is not recorded on the memories of its callers; a definition that
+  uses several overloads of it counts once for each.
+- **Which definition.** An edge names its callee by symbol id, which holds the name and
+  the signature. Two C or C++ files may each define a function of one name and signature
+  (a static function, one in an anonymous namespace, `main`) under one id, whose row in
+  the index names one of the files. Go qualifies a name by its package, not its file, so
+  two files of a package that build for two platforms by their names (`open_linux.go` and
+  `open_windows.go`), with no `//go:build` line or the same one, share the id of a
+  function both define with one signature, as do two `init` functions on the same line of
+  two files (`init@L<n>`). Code calls the one in its own file: a Go file that defines it
+  builds only where the other does not, and nothing calls `init`. A link to either takes
+  the ids of its definition and what is declared inside it from the text of its own file.
+  The names of other languages hold a module path, which two files can share, and which a
+  Go package's scope can equal: `web/app.service.ts`, `web/app/service.ts` and package
+  `service` in `web/app/` all name `web.app.service::check`, and `lib/index.mjs` and
+  `lib/index.cjs` both name `lib.index::check`, so a function they define with one
+  signature has one id too. Code calls the one in its own file: the pass reads the
+  caller's file only where the callee has the same name inside its module there as in its
+  own file. A link outside C, C++ and Go takes the ids of its definition from its own file
+  when the index holds no id at its place. A link on a class that holds its own id does
+  not, so the calls of a method whose id's row names another file are not followed when
+  the link is computed whole: a change to what the method calls made between the link's
+  anchor and that computation is never marked, and a later range marks only the changes
+  of its own commits.
+  The pass computes links in batches of up to 100 and the rest of the links on its last
+  path. For each id the index has at the places of a batch's links, it reads up to 200
+  call sites, those in the batch's linked files first, so the linked files that share the
+  id share those 200. An id that only a link's own text gives, because no link of the
+  batch is on the definition its row names or one that holds it, is read once for the
+  links of that file, with 200 sites of its own: a class and its methods read the call
+  sites of each method once. A range reads up to 200 callers of each id that changed,
+  those in the changed C, C++ and Go files first, so other files' callers of an id they
+  share do not push out the changed file's own. Code in a third file that calls one of two
+  Go build variants, or a C++ method defined in two platform `.cpp` files, is marked by a
+  range when either variant changes, while a link to it computed whole follows only the
+  variant the row names: the pass reads that definition by its name, and the merged row
+  names one file.
 - **A range.** The pass compares the two ends of each file changed since the head in
   `memory_deps_checked`, finds the callers of what differs through the edges, and compares
   each callee with its text at the commit the link was written against
@@ -2111,9 +2168,10 @@ were last written at, `''` on a link they are not computed for.
   names them in the order of the members. None is shown while one of those links is stale.
   `dependencies_changed_more` adds up the links' `deps_more`, which hold no names, so a
   callee past the fifth on two links counts twice. `memory.bulk_get`, `memory.get_by_id`,
-  `memory.list`, search and recall do not show it: a changed callee often leaves the memory
-  true, and `bench/dependency_marks.py` measures how often on a repository's history. It
-  moves no rank and hides nothing: under a token cap the lessons are fitted without it, and
+  `memory.list`, `memory.for_file`, search and recall do not show it: a changed callee
+  mostly leaves the memory true. Of 50 marks drawn from two repositories' history,
+  [3 were worth a second look](../benchmarks/results.md#changed-dependencies-of-linked-notes).
+  It moves no rank and hides nothing: under a token cap the lessons are fitted without it, and
   it takes the room they leave.
 - **Bounds.** The step reads file versions out of the 256 a pass may read of one
   repository to date changes, after the links' own. A pass that may read no more, or found
@@ -2885,11 +2943,16 @@ postings worker started in its scope, which the namespace's `terms` row records:
 statement that read a chunk before `chunks.supersede` ended would otherwise write its
 postings after the delete. With no fill that recent, it does not wait.
 
-The `chunk_ivf.delete` step follows `chunk_terms.erase` in both sagas. It deletes the
+The `chunk_ivf.recentre` step follows `chunk_terms.erase` in both sagas. It deletes the
 scope's rows of `loom.chunk_ivf`, the coded copy of each chunk's vector, by lightweight
 delete under the legal-hold filter: those of the named namespaces, or, for a user, those
 whose row carries the user's `user_id`, which the copy takes from its chunk, in every
-namespace of the org. A partition of the table holds other namespaces' rows, so the step
+namespace of the org. A user's step, and a namespace's under a legal hold, first moves
+each cluster that holds an erased row to the mean of the rows left, and every cluster of
+each namespace that serves a generation and holds a document of the user, or of the held
+namespaces, since the copy's retention TTL takes rows with no record; a namespace's with
+no hold deletes the namespace's centroids with its rows
+([clusters of the coded copy](clickhouse.md#clusters-of-the-coded-copy)). A partition of the table holds other namespaces' rows, so the step
 drops none. The census counts the table, so a copy row a write lands after the delete
 fails the saga and its resume runs the step again. A legal hold's release runs it for the
 released documents ([the coded copy](clickhouse.md#the-coded-copy-of-document-vectors)).
@@ -3492,7 +3555,8 @@ person. Tags match as stored, case-sensitively.
   `branch:<b>` and, for a continued session, `lineage:<id>`. The MCP helper sends the
   repository and the client but no branch and no lineage: it runs once per connection,
   so a branch read then would go stale, and a plugin's `loom_search` needs
-  `include_scoped` for this task's notes. The extractor labels each fact
+  `include_scoped` for this task's notes, those its agent saved with `only_for` among
+  them. The extractor labels each fact
   (`ExtractedFact.scope`: `session`, `branch` or `everywhere`, parsed by
   `extract/scope_parse.py`; an unclear label applies everywhere), and the write stamps
   `scope:session`, or `scope:branch` when the capture carries a `branch:` and a `repo:`
@@ -3506,8 +3570,15 @@ person. Tags match as stored, case-sensitively.
 - **Direct saves.** `memory.set`, `memory.pin` and each `memory.bulk_set` entry take
   `stage` and `only_for`, and store them as `decision:proposed` and the tags above, which
   every reader already reads. `fact_scope.said_tags` adds them before any lock or read,
-  from the request's line, the call's `session_id` standing in for a lineage; a call that
-  names no such line is refused (422 `SCOPE_UNKNOWN`) rather than stored everywhere.
+  from the request's line. For a lineage the request does not name, the call's
+  `session_id` stands in, else the conversation the client declared
+  (`X-Loom-Conversation-Id`), which is all that the Claude Code plugin's MCP connection
+  sends; no read takes its line from it, since the connection outlives a `/clear`. For a
+  branch it does not name, the save's own `branch:` tag stands in, `main` and `master`
+  aside. A save for a branch that stays unknown is stored for the session, as a captured
+  branch fact is, with the advisory `branch_unknown` (`fact_scope.branch_advisory`),
+  unless the same text is kept for a branch already; a call that names no session either
+  is refused (422 `SCOPE_UNKNOWN`) rather than stored everywhere.
   `in_line` serves a row on any line its tags name, so a branch save keeps no `repo:` tag
   but the request's (MCP adds the one of the connection's indexed repository), and a
   restatement of the same bytes that names no scope keeps the row's and loses its own
@@ -3560,6 +3631,11 @@ person. Tags match as stored, case-sensitively.
   none, and one a person stands behind keeps its own when an agent restates it
   (`protection_gate.holds`). Another text still replaces or disputes a row whatever
   repository either names.
+- **Private notes.** The tag `private-to:<team>` of a
+  [private note](security.md#private-notes) is the last part of its scope key, whatever its
+  line: the note is no peer, duplicate or conflict of a plain memory of the person's
+  namespace, nor of a note about another team. It scopes nothing else, so an
+  `apply_everywhere` keeps it.
 - **Rolling upgrade.** N-1 ignores the headers and serves scoped rows on every line
   ([rule 224](rolling-upgrades.md#the-rules)), N stamps no scope tag until every
   replica has the one-scope rules ([rule 232](rolling-upgrades.md#the-rules)), and a
@@ -3607,6 +3683,41 @@ capture: it notes `user_corrections_record_failed`.
 - **The fleet.** No corrections call is made and no row is written until every live
   replica runs the table's migration (`instances.every_live_replica_at`): an older
   replica's erasure has no step for it ([rolling upgrades](rolling-upgrades.md#the-rules)).
+
+## Change requests
+
+What an agent [asks a person to change](../features/memory/conflicts-and-refusal.md#asking-for-a-change)
+on a pinned or protected memory is held in `loom.memory_change_requests`, apart from the
+memory: no read of the memory serves it, and only `memory.change_request_decide`, on a
+person's own call, writes the memory from it.
+
+- **The offer.** The commit's refusal asks `change_requests.explain` for its `next`
+  (`protection_gate.use_next`, set in `server/wiring.py`, since the store imports no
+  handler), and the pin guard asks `change_requests.offer`. A failed read of the requests
+  leaves the refusal as it is. The refused change carries the users of the memory and of
+  the write, and whether either is labelled `high`, so a restore or a copy refused beside a
+  pin never hands back a text its user deleted or one whose reads are audited.
+- **What is stored.** Every row goes through `refusals.publication`, as a
+  [user correction](#user-corrections) does: a text that was deleted is refused, and no row
+  lands after an erasure of the memory's user, the asker, either session or the namespace.
+  A text for a `high` memory, or one that reads as a secret, is refused before that.
+- **One row a session.** The key is the memory, the change (`fingerprint`: a hash of the
+  action and the text with its spacing normalized) and the asker (`requester`: a hash of the
+  actor and the session, run or request). Two agents that ask at once insert two rows, so no
+  count is read and written back. The decision is a row of the same change with no
+  requester.
+- **Open or settled.** A change is open when its last ask is later than its decision, and a
+  rejected one never is. A read compares each open change with the memory's head and leaves
+  out one the memory already shows (`is_settled`), then closes it after the response with a
+  row dated as the last ask: two readers write the same row, a person's decision stands over
+  it, and a later ask opens the change again. The close reads the head again with
+  sequential consistency, since the replica that served the list may hold the ask and not
+  yet the version it was refused on.
+- **The accept** writes through the revision of the row it read, inside the person's own
+  call, so the pin guard, a lock and the refusal list judge it as that person's edit. The
+  decision row follows it: when that insert fails, the memory's own text settles the change.
+- **The fleet.** No row is written until every live replica runs the table's migration
+  ([rolling upgrades](rolling-upgrades.md#the-rules)).
 
 ## Link suggestions
 
@@ -3717,7 +3828,8 @@ pass's own share.
 
 Every write that creates or changes memory leaves one hash-only row in `loom.audit_log`
 (`server/observability/audit.py`): no value, only identity, actor, key, id, content
-hash, source class and verdict. The row hash and the checkpoint chain are described in
+hash (none for a `high` row, `sensitivity.receipt_hash`), source class and verdict. The
+row hash and the checkpoint chain are described in
 [audit](../features/observability/audit.md).
 
 A successful ClickHouse `memory.set` insert requires an acknowledged receipt. Receipt storage

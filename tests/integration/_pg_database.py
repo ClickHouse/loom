@@ -53,6 +53,25 @@ async def create_database(admin_dsn: str, *, locale: str = "") -> tuple[str, str
     return name, with_database(admin_dsn, name)
 
 
+async def copy_database(admin_dsn: str, name: str) -> tuple[str, str]:
+    """A new database copied from `name` as its template, once every backend still on
+    `name` is ended, since a template takes none: the copy's name and its DSN."""
+    import asyncpg
+
+    copy = f"loom_it_{uuid.uuid4().hex[:10]}"
+    admin = await asyncpg.connect(admin_dsn)
+    try:
+        await admin.execute(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
+            " WHERE datname = $1 AND pid <> pg_backend_pid()",
+            name,
+        )
+        await admin.execute(f'CREATE DATABASE "{copy}" TEMPLATE "{name}"')
+    finally:
+        await admin.close()
+    return copy, with_database(admin_dsn, copy)
+
+
 async def drop_database(admin_dsn: str, name: str, *, force: bool = True) -> None:
     """Drop `name`; without `force`, an open backend refuses the drop instead."""
     import asyncpg

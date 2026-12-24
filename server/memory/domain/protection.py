@@ -13,13 +13,15 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Final, Literal
 
 from server.core.datetimes import naive_utc_now, to_naive_utc, to_naive_utc_second
 from server.core.errors import LoomServerError
+from server.core.hashing import served_row_value
 from server.memory.domain import fact_scope, trust
-from server.memory.domain.conflicts import ConflictResult
+from server.memory.domain.conflicts import ConflictResult, refused_advice
 from server.memory.domain.memory_stage import row_stage
 from server.memory.domain.proposal_review import row_field, row_identity
 from server.memory.domain.record_kinds import SET_ASIDE
@@ -29,19 +31,38 @@ from server.memory.domain.temporal_sql import SERVED_STATUSES
 # The stored values of `loom.namespaces.memory_protection`.
 OFF: Final = ""
 PEOPLE: Final = "people"
+# The migration of the first build whose bulk operations and workers skip a protected
+# memory: the rule is turned on only once every live replica runs it, since an older build
+# changes one, or fails a whole call because of one.
+MEMORY_PROTECTION_MIGRATION: Final = 372
 # The stored value of `pinned_by` and `verified_via` for a pin or an attestation made by any
 # call but a person's own (`provenance.hold_mark`). '' is a person's: a row older than the
 # columns errs to protected.
 AGENT: Final = "agent"
 
+# The `reason` of the refusal, and what a call that skips such a row says of it.
+REASON: Final = "memory_protected"
+
+# The `next` of an agent's pin where the rule is on.
+AGENTS_PIN: Final = (
+    "Pinned. An agent set this pin, so other agents can still change it. To protect it, a "
+    "person opens it in the dashboard and presses Verify."
+)
+
 Action = Literal[
     "text", "delete", "retire", "move", "unpin", "unverify", "lower", "reject", "expire"
 ]
 HeldBy = Literal["pin", "verification", ""]
-# What a write inside `exempt` does that no agent asked for: `review_record` replays a
-# decision's review records, which were judged when they were stored, and `sensitivity`
-# labels a text by what the detector reads in it.
-Cause = Literal["review_record", "sensitivity"]
+# Why the writes inside `exempt` are judged by no rule: each is one route of `ROUTES`.
+Cause = Literal[
+    "review_record",
+    "sensitivity",
+    "erasure",
+    "redaction",
+    "retention",
+    "restore",
+    "source_purge",
+]
 
 # The (org, namespace) pairs of a batch whose rule is on and judges it: none for a
 # person's own call.
@@ -56,38 +77,78 @@ _WHY: Final[Mapping[str, str]] = {
 _CONFIDENCE_EPSILON: Final = 1e-6
 
 _exempt: ContextVar[Cause | None] = ContextVar("memory_protection_exempt", default=None)
+_unanswered: ContextVar[bool] = ContextVar("memory_protection_unanswered", default=False)
+
+
+@dataclass(frozen=True)
+class RefusedChange:
+    """What a refused call would have done to a pinned or protected memory: what a request
+    to a person asks for. The text is in no log line and in no field of the refusal but
+    its `next`."""
+
+    org: str
+    namespace: str
+    memory_id: str
+    memory_key: str
+    version: int
+    action: Action
+    # The new value, decoded, of a `text` change; None for any other.
+    value: Any = field(default=None, repr=False)
+    # The row the change was refused on, for whether its writer may read it; None when
+    # that was checked.
+    head: Any = field(default=None, repr=False)
+    # The users of the memory and of the write that held the new text: what either deleted
+    # is not repeated.
+    users: frozenset[str] = frozenset()
+    # Whether the memory, or the write that held the new text, is labelled `high`.
+    high: bool = False
 
 
 class MemoryProtectedError(LoomServerError):
     """423 — a protected memory was not changed: `held_by` says whether a pin or a person's
-    verification holds it, and `refused_action` what was refused."""
+    verification holds it, and `refused_action` what was refused. `next` is the call that
+    asks a person for the change; without it, `rejected_on` is the day a person rejected
+    the same change."""
 
     code = "LOCKED"
     status_code = 423
 
     def __init__(
-        self, memory_key: str, held: HeldBy, action: Action, *, memory_id: str, version: int
+        self,
+        memory_key: str,
+        held: HeldBy,
+        action: Action,
+        *,
+        memory_id: str,
+        version: int,
+        change: RefusedChange | None = None,
     ) -> None:
         super().__init__(
             refusal_text(memory_key, held, action),
-            reason="memory_protected",
+            reason=REASON,
             memory_key=memory_key,
             memory_id=memory_id,
             version=version,
             refused_action=action,
             held_by=held,
         )
+        # None where the caller may not be told of the memory: no request can name it.
+        self.change = change
+
+    def advise(self, advice: str, fields: Mapping[str, Any]) -> None:
+        """Say `advice` in the message, and answer `fields` beside it."""
+        extra = self.extra
+        self.message = refusal_text(
+            extra["memory_key"], extra["held_by"], extra["refused_action"], advice
+        )
+        self.args = (self.message,)
+        extra.update(fields)
 
 
-def refusal_text(memory_key: str, held: HeldBy, action: Action) -> str:
+def refusal_text(memory_key: str, held: HeldBy, action: Action, advice: str = "") -> str:
     """What the refused agent reads: why, and what to do instead."""
-    text = (
-        f"`{memory_key}` is protected and was not changed: {_WHY[held]}. Keep following it. "
-        "If it is wrong or out of date, tell the user what you would change."
-    )
-    if action in ("text", "move"):
-        text += " Do not save your version under another key."
-    return text
+    why = f"`{memory_key}` is protected and was not changed: {_WHY[held]}."
+    return f"{why} {advice or refused_advice(action)}"
 
 
 def rule_on(raw: Any) -> bool:
@@ -120,7 +181,7 @@ def person_verified(row: Any) -> bool:
 def held_by(head: Any, *, now: datetime | None = None) -> HeldBy:
     """What protects `head`: a person's pin, else their verification; '' for no head, a
     tombstoned or expired one, and one nobody stands behind."""
-    if head is None or row_field(head, "tombstoned_at") is not None or _expired(head, now):
+    if head is None or row_field(head, "tombstoned_at") is not None or expired(head, now):
         return ""
     if pin_held(head):
         return "pin"
@@ -146,9 +207,9 @@ def refused_change(row: Any, head: Any) -> Action | Literal[""]:
         return "unpin"
     if person_verified(head) and not person_verified(row):
         return "unverify"
-    if _confidence(row) < _confidence(head) - _CONFIDENCE_EPSILON:
+    if confidence_lowered(row, head):
         return "lower"
-    if _ends_sooner(row, head, "expires_at") or _ends_sooner(row, head, "valid_to"):
+    if ends_sooner(row, head):
         return "expire"
     return "retire" if _applies_elsewhere(row, head) else ""
 
@@ -162,7 +223,7 @@ def _applies_elsewhere(row: Any, head: Any) -> bool:
         or _scope(row, tags) != _scope(head, head_tags)
         or _repos(tags) != _repos(head_tags)
         or (row_stage(head) == "decided" and row_stage(row) == "undecided")
-        or (_set_aside(tags) and not _set_aside(head_tags))
+        or (set_aside(row) and not set_aside(head))
         or (row_field(row, "sensitivity") == HIGH and row_field(head, "sensitivity") != HIGH)
     )
 
@@ -189,8 +250,14 @@ def _repos(tags: list[str]) -> set[str]:
     return {t for t in tags if t.startswith(fact_scope.REPO_PREFIX)}
 
 
-def _set_aside(tags: list[str]) -> bool:
-    return any(t.startswith(SET_ASIDE) for t in tags)
+def set_aside(row: Any) -> bool:
+    """Whether the row is set aside, whatever for."""
+    return any(t.startswith(SET_ASIDE) for t in _tags(row))
+
+
+def confidence_lowered(row: Any, head: Any) -> bool:
+    """Whether `row` holds a lower confidence than `head`."""
+    return _confidence(row) < _confidence(head) - _CONFIDENCE_EPSILON
 
 
 def _confidence(row: Any) -> float:
@@ -204,14 +271,18 @@ def _time(value: Any) -> datetime | None:
     return to_naive_utc(datetime.fromisoformat(value) if isinstance(value, str) else value)
 
 
-def _expired(head: Any, now: datetime | None = None) -> bool:
+def expired(head: Any, now: datetime | None = None) -> bool:
     """Whether reads hide `head` as expired, until the sweep removes it."""
     expires_at = _time(row_field(head, "expires_at"))
     return expires_at is not None and expires_at <= (now or naive_utc_now())
 
 
-def _ends_sooner(row: Any, head: Any, column: str) -> bool:
+def ends_sooner(row: Any, head: Any) -> bool:
     """Whether `row` ends before `head` does, to the second a DateTime column keeps."""
+    return _sooner(row, head, "expires_at") or _sooner(row, head, "valid_to")
+
+
+def _sooner(row: Any, head: Any, column: str) -> bool:
     end, head_end = _time(row_field(row, column)), _time(row_field(head, column))
     return end is not None and (
         head_end is None or to_naive_utc_second(end) < to_naive_utc_second(head_end)
@@ -233,17 +304,43 @@ def enforce_protection(
             continue
         head = heads.get(row_identity(row))
         if (held := held_by(head, now=now)) and (action := refused_change(row, head)):
-            raise refusal(head, held, action)
+            raise refusal(head, held, action, row=row)
 
 
-def refusal(head: Any, held: HeldBy, action: Action) -> MemoryProtectedError:
-    """The refusal of `action` on the protected `head`."""
+def refusal(
+    head: Any, held: HeldBy, action: Action, *, row: Mapping[str, Any] | None = None
+) -> MemoryProtectedError:
+    """The refusal of `action` on the protected `head`; `row` is the version refused, whose
+    text a `text` change asks for."""
+    text = served_row_value(row) if action == "text" and row is not None else None
+    change = change_of(head, action, text, written=row)
     return MemoryProtectedError(
-        str(row_field(head, "memory_key")),
+        change.memory_key,
         held,
         action,
+        memory_id=change.memory_id,
+        version=change.version,
+        change=change,
+    )
+
+
+def change_of(
+    head: Any, action: Action, value: Any = None, *, written: Any = None
+) -> RefusedChange:
+    """The change `action`, to `value` for a new text, refused on `head`. `written` is the
+    write that held the text: a version row or a call's input."""
+    held = [head] if written is None else [head, written]
+    return RefusedChange(
+        org=str(row_field(head, "org")),
+        namespace=str(row_field(head, "namespace")),
         memory_id=str(row_field(head, "memory_id")),
+        memory_key=str(row_field(head, "memory_key")),
         version=int(row_field(head, "version") or 0),
+        action=action,
+        value=value,
+        head=head,
+        users=frozenset(str(row_field(row, "user_id") or "-") for row in held),
+        high=any(row_field(row, "sensitivity") == HIGH for row in held),
     )
 
 
@@ -259,6 +356,21 @@ def exempt(cause: Cause) -> Iterator[None]:
 
 def exempt_now() -> bool:
     return _exempt.get() is not None
+
+
+@contextmanager
+def unanswered() -> Iterator[None]:
+    """A refusal inside is not the call's answer: the write is judged again, or reported as
+    one row of many, so it offers no request to a person."""
+    token = _unanswered.set(True)
+    try:
+        yield
+    finally:
+        _unanswered.reset(token)
+
+
+def unanswered_now() -> bool:
+    return _unanswered.get()
 
 
 def vouched(head: Any, sha: str, *, actor: str, at: datetime) -> dict[str, Any]:
@@ -280,7 +392,12 @@ def pin_mark(head: Any, *, persons: bool, mark: str) -> str:
         return ""
     if head is None or not row_field(head, "pinned"):
         return mark
-    return str(row_field(head, "pinned_by") or "") or (mark if _expired(head) else "")
+    return str(row_field(head, "pinned_by") or "") or (mark if expired(head) else "")
+
+
+def pin_held_sql(alias: str = "") -> str:
+    """The ClickHouse twin of `pin_held`, as `protected_sql`."""
+    return f"({alias}pinned = 1 AND {alias}pinned_by != '{AGENT}')"
 
 
 def protected_sql(alias: str = "") -> str:
@@ -289,9 +406,194 @@ def protected_sql(alias: str = "") -> str:
     a = alias
     return (
         f"({a}tombstoned_at IS NULL AND ({a}expires_at IS NULL OR {a}expires_at > now())"
-        f" AND (({a}pinned = 1 AND {a}pinned_by != '{AGENT}')"
+        f" AND ({pin_held_sql(a)}"
         f" OR ({a}verified_via != '{AGENT}'"
         f" AND startsWith({a}verified_by, '{trust.HUMAN_PREFIX}')"
         f" AND {a}verified_sha256 NOT IN ('', '0')"
         f" AND {a}verified_sha256 = {a}content_sha256)))"
     )
+
+
+# ---------------------------------------------------------------- every writing op
+#
+# What the rule answers an agent on each op that can change a memory, and what it does in
+# each worker and handler that writes one for another reason.
+# `tests/unit/test_memory_protection_routes.py` fails for an op that is not read-only and
+# is neither here nor in `review_policy.NO_SHARED_CONTENT`, and for a module that skips or
+# is exempt and is not here.
+
+CHECKED = "checked"
+SKIPS_AND_COUNTS = "skips_and_counts"
+EXEMPT = "exempt"
+
+
+@dataclass(frozen=True)
+class Route:
+    """What the rule does with a protected memory in `ops` and in `modules`."""
+
+    outcome: str
+    says: str
+    ops: tuple[str, ...] = ()
+    modules: tuple[str, ...] = ()
+    cause: Cause | None = None  # of an exempt route
+
+
+ROUTES: tuple[Route, ...] = (
+    Route(
+        CHECKED,
+        "refused with 423 memory_protected before the first of its writes, or at its commit, "
+        "when the write changes a protected memory in a way only a person may",
+        ops=(
+            "conflicts.resolve",
+            "decision.outcome",
+            "decision.record",
+            "decision.review",
+            "experiment.record",
+            "facts.expire_by_adapter",
+            "hypothesis.record",
+            "knowledge.corrections.apply",
+            "learnings.review",
+            "memory.amend",
+            "memory.append_batch",
+            "memory.apply_everywhere",
+            "memory.change_request_decide",
+            "memory.copy_to",
+            "memory.cross_promote",
+            "memory.dedup_collapse",
+            "memory.dedup_resolve",
+            "memory.delete",
+            "memory.delete_version",
+            "memory.demote",
+            "memory.instructions_sync",
+            "memory.link",
+            "memory.lock",
+            "memory.move",
+            "memory.move_to_team",
+            "memory.outcome",
+            "memory.outcome_run",
+            "memory.pin",
+            "memory.promote",
+            "memory.proposal_decide",
+            "memory.reindex",
+            "memory.reject",
+            "memory.resolve_orphan_duplicates",
+            "memory.restore",
+            "memory.set",
+            "memory.set_aside",
+            "memory.suggestion_decide",
+            "memory.unlock",
+            "memory.unpin",
+            "memory.update",
+            "memory.update_by_id",
+            "memory.user_corrections.accept",
+            "memory.verify",
+            "namespace.guide_set",
+            "namespace.tune_apply",
+            "observe.crystallize",
+            "observe.record",
+            "procedure.add",
+            "procedure.evolve",
+            "procedure.fork",
+            "procedure.revise",
+            "profile.append",
+            "profile.replace",
+            "profile.set",
+            "question.answer",
+            "requirement.record",
+            "run.complete",
+            "run.grade",
+            "run.retract_credit",
+            "stewardship.review",
+        ),
+    ),
+    Route(
+        SKIPS_AND_COUNTS,
+        "leaves the protected memory as it is, says so (`skipped_protected`) and goes on with "
+        "the rest",
+        ops=(
+            "blacklist.add",
+            "blacklist.sweep",
+            "conflicts.bulk_accept",
+            "memory.apply",
+            "memory.bulk_set",
+            "memory.clear",
+            "memory.consolidate",
+            "memory.consolidate_apply",
+            "memory.import",
+            "memory.import_curated",
+            "memory.set_from_messages",
+            "memory.touch",  # of many keys; for one it is refused
+            "namespace.restore",
+            "namespace.rollback",
+        ),
+    ),
+    Route(
+        SKIPS_AND_COUNTS,
+        "queues the batch again and answers before it is extracted: the worker leaves the "
+        "protected memory and counts it in `loom.memory.protected`",
+        ops=("memory.extraction_retry_mine",),
+    ),
+    Route(
+        SKIPS_AND_COUNTS,
+        "retires, merges or deletes memories as it goes: a protected one is left, and counted "
+        "in `loom.memory.protected`",
+        modules=(
+            "server.memory.app.apply_ops",
+            "server.memory.app.auto_resolution",  # each path that supersedes rows
+            "server.memory.app.blacklist_sweep",
+            "server.memory.app.conflict_resolver",
+            "server.memory.app.conflicts_ops",
+            "server.memory.app.consolidate",
+            "server.memory.app.handlers",
+            "server.memory.app.namespace_rollback",
+            "server.memory.app.ops",
+            "server.memory.store.lifecycle",
+        ),
+    ),
+    Route(
+        EXEMPT,
+        "stores on the memory what the review record of its decision says, which was judged "
+        "when it was stored",
+        modules=("server.memory.app.decision_review",),
+        cause="review_record",
+    ),
+    Route(
+        EXEMPT,
+        "labels a memory `high`, which takes it out of search, when the detector reads a "
+        "secret in it",
+        modules=("server.memory.app.sensitivity_sweep",),
+        cause="sensitivity",
+    ),
+    Route(
+        EXEMPT,
+        "erases what a request to erase covers",
+        modules=("server.erasure.app.replay", "server.erasure.app.saga"),
+        cause="erasure",
+    ),
+    Route(
+        EXEMPT,
+        "removes a secret or personal data from the memory and from what was derived from it",
+        ops=("memory.redact",),
+        modules=("server.memory.app.curation",),
+        cause="redaction",
+    ),
+    Route(
+        EXEMPT,
+        "ends a memory at the date it was given",
+        ops=("memory.sweep_expired",),
+        modules=("server.memory.app.expiry",),
+        cause="retention",
+    ),
+    Route(
+        EXEMPT,
+        "writes the memories of an exported instance as they were",
+        modules=("server.cli.instance_import",),
+        cause="restore",
+    ),
+    Route(
+        EXEMPT,
+        "deletes what was read from a source whose terms or whose owner removed it",
+        modules=("server.memory.app.decision_cascade",),
+        cause="source_purge",
+    ),
+)

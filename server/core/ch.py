@@ -30,7 +30,14 @@ from clickhouse_connect.driver.asyncclient import AsyncClient
 from clickhouse_connect.driver.binding import quote_identifier
 from clickhouse_connect.driver.external import ExternalData
 
-from server.core import diagnostics, request_work, scan_slots, write_deadline
+from server.core import (
+    diagnostics,
+    leg_work,
+    remote_ch,
+    request_work,
+    scan_slots,
+    write_deadline,
+)
 from server.core.ch_class_settings import is_read_statement, traffic_class_settings
 from server.core.ch_errors import (
     MEMORY_LIMIT_EXCEEDED_CODE,
@@ -940,17 +947,19 @@ def bulk_share() -> Iterator[None]:
 
 def shared_context() -> Context:
     """A copy of the current context without its `best_effort()`, `bulk_share()` or
-    `stops_when_cut()` block or its search's scan slot account (`scan_slots.counting`),
-    for a task whose work outlives the block or is shared beyond it: a load other requests
-    join, a deferred write. Its statements hold none of a best-effort claim's slots, are
-    never refused for them and keep no deadline of the claim's, take no slot of the pool's
-    share or of the org's scan slots and are sent as any read; a `statement_timeout()`
-    around the block (a claim's bound) still applies."""
+    `stops_when_cut()` block, its search's scan slot account (`scan_slots.counting`) or its
+    search leg run (`leg_work.search_leg`), for a task whose work outlives the block or is
+    shared beyond it: a load other requests join, a deferred write. Its statements hold
+    none of a best-effort claim's slots, are never refused for them and keep no deadline of
+    the claim's, take no slot of the pool's share or of the org's scan slots, are sent as
+    any read and are counted in no search's leg; a `statement_timeout()` around the block
+    (a claim's bound) still applies."""
     ctx = copy_context()
     ctx.run(_best_effort_var.set, None)
     ctx.run(_bulk_share_var.set, False)
     ctx.run(_stops_when_cut_var.set, False)
     ctx.run(scan_slots.ACCOUNT.set, None)
+    ctx.run(leg_work.RUN.set, None)
     return ctx
 
 
@@ -958,16 +967,18 @@ def shared_context() -> Context:
 def shared_work() -> Iterator[None]:
     """`shared_context()` for work awaited inline: a fill of a process-wide cache or
     snapshot, whose answer every request reads. Its statements run outside the
-    `best_effort()`, `bulk_share()` and `stops_when_cut()` blocks and the search's scan slot
-    account, so a refusal is never kept as everyone's answer and the fill never queues behind
-    one request's share or slot."""
+    `best_effort()`, `bulk_share()` and `stops_when_cut()` blocks, the search's scan slot
+    account and its leg run, so a refusal is never kept as everyone's answer, the fill never
+    queues behind one request's share or slot, and its cost is charged to no search's leg."""
     token = _best_effort_var.set(None)
     share_token = _bulk_share_var.set(False)
     cut_token = _stops_when_cut_var.set(False)
     account_token = scan_slots.ACCOUNT.set(None)
+    leg_token = leg_work.RUN.set(None)
     try:
         yield
     finally:
+        leg_work.RUN.reset(leg_token)
         scan_slots.ACCOUNT.reset(account_token)
         _stops_when_cut_var.reset(cut_token)
         _bulk_share_var.reset(share_token)
@@ -1004,6 +1015,11 @@ def _short_of_memory(op_name: str, e: BaseException) -> OverloadedError:
             error_line(e),
         )
     return OverloadedError("ClickHouse is short of memory; retry shortly", retry_after_s=5)
+
+
+class NoRoom(Exception):
+    """Optional work beside a request's own reads was not sent: the pool had no free slot for
+    it (`pool_has_room`)."""
 
 
 def pool_has_room(slots: int) -> bool:
@@ -1062,7 +1078,8 @@ def statement_settings(
     (`server.core.scan_slots`) runs at most on the slot's `max_threads`, ends
     inside the slot's hold, is sent read-only, as in `stops_when_cut()`, and
     ends its `log_comment` with `scan_slots.MARK`, the whole comment under
-    private work."""
+    private work. A statement of a search leg (`leg_work.search_leg`) names the leg
+    before that mark, outside private work and the analyst's statements."""
     session = _coordination_session.get()
     if session is not None:
         session.check()
@@ -1097,6 +1114,10 @@ def statement_settings(
             out.setdefault(name, value)
     _apply_caller_ceilings(out, cls)
     _apply_statement_ceilings(out, cls)
+    leg = leg_work.comment_word()
+    if leg and not diagnostics.codes_only():
+        # After the op and the request id, which readers split off by position.
+        out["log_comment"] = f"{out.get('log_comment') or ''} {leg}".strip()
     counted = scan_slots.running()
     if counted is not None:
         # The slot's pin and its hold bound every statement it counts, whatever the
@@ -2019,7 +2040,7 @@ class CHClient:
                     log.warning(
                         "ch %s: replica-bound server error (%s), retry %d/%d on a new connection",
                         op_name,
-                        str(last)[:80],
+                        error_line(last, 80),  # the statement may set a password
                         attempt,
                         settings.ch_replica_bound_retries,
                     )
@@ -2727,7 +2748,7 @@ class ExternalCHClient(CHClient):
 
     async def connect(self) -> None:
         # A record database has no Loom schema or vector-capability probes.
-        client = await clickhouse_connect.get_async_client(
+        client = await remote_ch.driver_client(
             **self._connection,
             compress=True,
             tz_source="server",

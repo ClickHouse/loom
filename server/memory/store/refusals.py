@@ -737,17 +737,19 @@ async def refused_rows(ch: _CHClient, rows: Sequence[Mapping[str, Any]]) -> list
         else:
             stack.enter_context(sequential_reads())
 
-        async def refuses(key: _Key, retired: bool, inspected: list[Any]) -> bool:
+        for (key, retired), members in groups.items():
+            inspected = [v for own in members.values() for v in own]
             ids = frozenset(sessions[(key, retired)])
+            # The group probe also waits for unfinished erasures.
             if conn is not None:
-                return await _matches_postgres(
+                found = await _matches_postgres(
                     conn, key, inspected, erasure_only=retired, sessions=ids
                 )
-            return await _matches_clickhouse(ch, key, inspected, erasure_only=retired, sessions=ids)
-
-        for (key, retired), members in groups.items():
-            # The group probe also waits for unfinished erasures.
-            if not await refuses(key, retired, [v for own in members.values() for v in own]):
+            else:
+                found = await _matches_clickhouse(
+                    ch, key, inspected, erasure_only=retired, sessions=ids
+                )
+            if not found:
                 continue
             if len(members) == 1:
                 refused.extend(members)
@@ -1018,16 +1020,27 @@ def content_policy_row(row: Mapping[str, Any], value: Any) -> dict[str, Any]:
     }
 
 
+async def check_rows(ch: _CHClient, rows: Sequence[Mapping[str, Any]]) -> None:
+    """Answer `rows` what the refused-value check of their commit would, for a caller
+    that inserts none of them here: 422 `forgotten` for a value its writer deleted, 503
+    while an unfinished erasure may reach them. On ClickHouse it is the write fence's
+    check; under Postgres the commit's, on a transaction that holds the rows' refusal
+    locks. It takes no fence and writes nothing, so the commit still checks a deletion
+    that lands after it."""
+    if not rows:
+        return
+    if pg.enabled():
+        async with pg.transaction() as conn:
+            await lock_postgres(conn, rows)
+            await check_postgres(conn, rows)
+    else:
+        await check_clickhouse(ch, rows)
+
+
 async def check_intake(ch: _CHClient, row: Mapping[str, Any], *values: Any) -> None:
     """Refuse content its writer deleted before any of it is stored. Each value is checked
     as the write fence checks one row, in one policy read."""
-    policy = [content_policy_row(row, value) for value in values]
-    if pg.enabled():
-        async with pg.transaction() as conn:
-            await lock_postgres(conn, policy)
-            await check_postgres(conn, policy)
-    else:
-        await check_clickhouse(ch, policy)
+    await check_rows(ch, [content_policy_row(row, value) for value in values])
 
 
 async def refused_values(
@@ -1112,17 +1125,17 @@ def _scopes_params(probes: Sequence[ReadProbe], uids: Sequence[str]) -> dict[str
 
 
 def read_sizes_leg(probes: Sequence[ReadProbe], uids: Sequence[str]) -> tuple[str, dict[str, Any]]:
-    """One ` UNION ALL` leg for a statement of four columns (`units` and three strings)
-    and what it binds: each literal length, anchor and whole-value hash the refusal
-    scopes of the users `uids` hold, with the scope that holds it. `sizes_of` gives
-    each of `probes` the rows of its own scope. The leg reads one range of the table
-    for any number of users: a leg for each probe costs a page of many users more
-    than its other statements together."""
+    """A `SELECT` of four columns (`units` and three strings), sent alone or as one leg
+    of a `UNION ALL`, and what it binds: each literal length, anchor and whole-value
+    hash the refusal scopes of the users `uids` hold, with the scope that holds it.
+    `sizes_of` gives each of `probes` the rows of its own scope. The leg reads one
+    range of the table for any number of users: a leg for each probe costs a page of
+    many users more than its other statements together."""
     # A literal too long to look for everywhere is found through its anchor once it
     # carries the `anchored` mark (`refusals.literal`). The filter names the table's
     # `units`: the bare name is the Int64 output alias.
     leg = (
-        f" UNION ALL SELECT DISTINCT toInt64(units) AS units, {_HOLDER}, "
+        f"SELECT DISTINCT toInt64(units) AS units, {_HOLDER}, "
         f"toString(kind) AS held {_IN_SCOPES} AND (kind = 'value' OR (kind IN ('literal', "
         "'anchor') AND memory_refusals.units <= {max:UInt32})) AND (kind != 'literal' OR "
         "memory_refusals.units <= {anchor:UInt32} OR (scope_kind, scope_value, user_id, "
@@ -1160,7 +1173,7 @@ async def _read_sizes(ch: _CHClient, probes: Sequence[ReadProbe]) -> list[list[i
     held: list[tuple[str, str, str, int]] = []
     for uids in chunks(sorted({probe.key[2] for probe in probes})):
         leg, binds = read_sizes_leg(probes, uids)
-        for r in await ch.query_all(leg.removeprefix(" UNION ALL "), binds):
+        for r in await ch.query_all(leg, binds):
             held.append((str(r["held_kind"]), str(r["holder"]), str(r["held"]), int(r["units"])))
     return sizes_of(probes, held)
 

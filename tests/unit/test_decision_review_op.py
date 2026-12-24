@@ -567,8 +567,6 @@ def test_the_audit_row_names_the_review_and_never_the_note() -> None:
         "action": "confirm",
         "via": "decision.review",
         "participant": True,
-        "sha256_before": SHA,
-        "sha256_after": SHA,
         "review_id": "r1",
         "changed": True,
     }

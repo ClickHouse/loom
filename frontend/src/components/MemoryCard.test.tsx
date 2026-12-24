@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MemoryListEntry } from "../api";
 import { axeViolations } from "../test/axe";
+import { PROTECTED_TIP } from "../lib/format";
 import { MemoryCard, valuePairs } from "./MemoryCard";
 
 const getMemory = vi.hoisted(() => vi.fn());
@@ -188,6 +189,23 @@ describe("MemoryCard", () => {
     );
     expect(screen.getByText("Sensitive: open it to read")).toBeTruthy();
     expect(getMemory).not.toHaveBeenCalled();
+  });
+});
+
+describe("MemoryCard protection", () => {
+  afterEach(() => cleanup());
+
+  it("Protected only where the rule covers it", () => {
+    const card = (row: MemoryListEntry) => (
+      <MemoryCard identity={identity} entry={row} onSelect={() => {}} active={false} value="oat milk" />
+    );
+    const { rerender } = render(card(entry));
+    expect(screen.queryByText("Protected")).toBeNull();
+    rerender(card({ ...entry, protected: true }));
+    expect(screen.getByText("Protected")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /prefs\/coffee/ })).toHaveAccessibleDescription(
+      expect.stringContaining(`Protected (${PROTECTED_TIP})`),
+    );
   });
 });
 
@@ -416,6 +434,17 @@ describe("MemoryCard scope", () => {
     expect(screen.getByText(badge)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "prefs/coffee" })).toHaveAccessibleDescription(new RegExp(badge));
     expect(await axeViolations(container)).toEqual([]);
+  });
+
+  // Where a memory applies is not who can read it, except in a private note.
+  it("says who can read a person's memory, and not of a private note", () => {
+    const scoped = { fact_scope: "person" as const, fact_scope_label: "(applies to you)" };
+    const everyone = expect.stringContaining("applies to you (Everyone in this namespace can read it.)");
+    const { rerender } = render(card(scoped));
+    const row = screen.getByRole("button", { name: "prefs/coffee" });
+    expect(row).toHaveAccessibleDescription(everyone);
+    rerender(card({ ...scoped, private: true }));
+    expect(row).not.toHaveAccessibleDescription(everyone);
   });
 
   it("shows no scope badge on a row that applies everywhere", () => {

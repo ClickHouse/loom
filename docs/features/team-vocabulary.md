@@ -5,7 +5,7 @@ seo:
 
 # Team vocabulary
 
-A namespace's team vocabulary is its ontology entries (entity types, relations and attributes) with what a team knows about each word: usage notes, the code that implements it, other spellings, and for a relation whether it is transitive. This page covers the fields, the code ref grammar, who sees which refs, what happens when the code changes, what agents are told and when, trying a prompt, the `loom ontology` command, the dashboard, following a transitive relation and the refusals. How the entries are stored and compared is in [team vocabulary internals](../architecture/team-vocabulary.md).
+A namespace's team vocabulary is its ontology entries (entity types, relations and attributes) with what a team knows about each word: usage notes, the code that implements it, other spellings, and for a relation whether it is transitive. This page covers the fields, the code ref grammar, who sees which refs, what happens when the code changes, what a memory write is told about the words it used, what agents are told and when, trying a prompt, the `loom ontology` command, the dashboard, following a transitive relation and the refusals. How the entries are stored and compared is in [team vocabulary internals](../architecture/team-vocabulary.md).
 
 ## Terms and fields
 
@@ -88,6 +88,25 @@ A confirm is refused while a ref is missing (remove or replace it first: no conf
 `namespace.list_ontology` with `names` (at most 50) keeps the terms whose name or alias matches one of them with case, `-`, `_`, spaces, CamelCase and plurals folded ([the comparison](../architecture/team-vocabulary.md#the-comparison-space)). `Customers`, `customer` and `CUSTOMER` all find `customer`, and `user IDs` finds `user_id`. It is a filter: two terms of one kind that fold alike (a retired `customers` beside an accepted `customer`) are both listed.
 
 The same comparison keeps two accepted terms from sharing a word, whichever is written first: a write is refused when a word of the term folds as another accepted term's name or alias, of any kind. The words checked are the name of a new term or of one accepted for the first time, and the aliases the term serves after the write, on such a write and on one that sends aliases or relation fields, which decide them. A term's aliases are those the list serves: a relation that follows the seed has the seed's, so a write that first stores `references` serves `related_to` even when it sends only a description. Beside an accepted `RelatedTo` it is refused, as `RelatedTo` is refused once `references` is stored. A seed relation the namespace never stored is not compared. A write that stores a term retired is not checked, so a draft is rejected whatever its name, and neither is a retire or a restore of a term accepted before, so a collision stored earlier never blocks one.
+
+## Notes on a write
+
+`memory.set`, `memory.pin`, `memory.update`, `memory.update_by_id`, each entry of `memory.bulk_set` and `memory.set_from_messages` answer `ontology_notes`: a note for each relation verb (and, from extraction, each entity type) the write used that the vocabulary does not hold as written. A note never refuses or changes the write, and nothing needs retrying. A note says what was stored, so a write that states no fact answers none: a dry run, a merge into another writer's row, an entry refused, locked, pinned, unchanged or merged, a proposal from `memory.set`, and a `high` row. The field is left out of an answer with no note, and a namespace that accepts no relation and no entity type gets none.
+
+Each note carries `kind` (`relation_verb` or `entity_type`), `name` (as the write spelled it), `reason`, `stored_as` (on an `alias` or `endpoint_type` note, the registered verb the fact was stored under: the relation's name, or its inverse for a fact written with the inverse), `text` (one sentence for the writer) and `suggest` (the closest accepted term, when one folds as `name` does or is within two edits of it):
+
+| `reason`            | When                                                                                            | `text`, for example                                                                                                                                                       |
+| ------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `alias`             | the verb is an accepted relation's alias; the fact is stored under the relation's own form      | client_of is an alias of customer_of; stored as customer_of. Nothing to do.                                                                                               |
+| `unregistered`      | no accepted relation holds the verb as its name, an alias or its inverse                        | renews_on is not a relation in this namespace's vocabulary; the fact was stored as written. Nothing to do.                                                                |
+| `pending`           | the verb is a pending relation's name, inverse or alias                                         | customer_of is pending in this namespace; the fact was stored. Nothing to do.                                                                                             |
+| `retired`           | the verb is a retired relation's name, inverse or alias                                         | owned_by is retired in this namespace; the fact was stored as written. Nothing to do.                                                                                     |
+| `type_unregistered` | no accepted entity type holds the type by its name or an alias; the type is not stored          | customer_acct is not an entity type here; the memory was stored, the type was not. Accepted types include account, person, ticket.                                        |
+| `type_pending`      | the type is a pending entity type's name or alias                                               | customer is pending; an admin accepts it. The memory was stored, the type was not.                                                                                        |
+| `type_ambiguous`    | the type is an alias two accepted types hold                                                    | client is an alias of both account and customer; the memory was stored, the type was not.                                                                                 |
+| `endpoint_type`     | an end of an accepted relation is typed, and the relation lists other entity types for that end | depends_on expects a service as its subject; platform_team is typed team. The fact was stored; if platform_team is not a service, check the verb. Nothing needs retrying. |
+
+A verb is compared in the form triples store it, so the relation's name in any inflection or spacing (`Customer Of`, `customers of`), its aliases and its inverse draw no `unregistered` note, and neither does a form two accepted relations claim (the server logs it). An alias of a relation whose own name's form two relations claim is stored as written and draws no note. A relation that lists only item types, or the bare `entity` class, for an end draws no `endpoint_type` note. The graph keeps a memory row's first 8 triples, and a triple past them draws no note. `memory.set_from_messages` lists each note once across the facts it stored, and its `ontology_warnings` holds the `text` of each note but an alias's. A type its extractor gave an entity the fact does not name is dropped without a note. The `reason` value `entity_not_named` is answered by no op: no write takes `entity_types` from its caller. A write that cannot read the vocabulary answers no notes, stores every verb as stated and names `identity: ontology_unread` once in its degradations. The counters `loom.ontology.notes` and `loom.ontology.fold` count the notes by reason and the triples stored under a relation's name in place of an alias ([telemetry](observability/telemetry.md#memory-writes)).
 
 ## Delivery
 
@@ -218,6 +237,8 @@ loom audit term 'entity_type/Sales Order' --scope org
 
 In the dashboard, the Audit log takes the term in its address (`?term=entity_type/customer`) and shows it as a **Term** chip that removes the filter. Under a term the page reads the whole history, so the time window is unavailable, and each row reads as the same sentence. A term with no row says so, and in a namespace read when it was last saved and by whom; an org admin's page reads the whole org and names no one namespace's entry. A server a release behind ignores the filter: the page says so, and the list holds every event, not only the term's.
 
+**Derived rules**, below the terms, lists the namespace's [derived rules](knowledge.md#derived-links): relations computed at read from a path of stored relations, each with its path, the facet it returns and its status. A rule whose path is longer than the deployment's limit (`knowledge_derived_rule_max_path`) reads "Skipped: longer than this deployment's limit of N steps": reads skip it until an admin shortens it. An admin adds a rule with **Add rule** and changes one with **Edit**: the name, up to the limit's number of steps, each an accepted relation with its direction and, after the first, whether the path may end before it (only the last steps may be optional), and the facet field to return, picked from those the namespace's sources declare. Editing a skipped rule shows its whole path and names the steps past the limit, which stay until the admin removes them. **Tombstone** asks first, then retires the rule, and reads stop returning its links. A rule is not listed among the terms.
+
 ## Following a transitive relation
 
 A relation marked transitive can be followed from an entity in one direction, through the facts recorded in memories (`facts.traverse` with `closure`, [entity graph](entity-graph.md#following-one-transitive-relation)). It walks facts, not code imports: for code dependencies use `code.impact` or `code.callers`.
@@ -227,15 +248,15 @@ loom ontology closure depends_on --from checkout --namespace billing
 loom ontology closure depends_on --from checkout --direction in --max-nodes 1000 --namespace billing
 ```
 
-`--direction out`, the default, lists what the entity reaches, and `--direction in` what reaches it. The output is a tree by hop, each entity with the chain of facts behind it, written in the facts' own direction:
+`--direction out`, the default, lists what the entity reaches, and `--direction in` what reaches it. The output is a tree by hop, each entity with the chain of facts behind it, written in the direction the closure reads them. A fact stored under the inverse, here `pricing needed_by cart`, is written as the closure reads it, its arrow naming the inverse:
 
 ```text
 What checkout reaches by depends_on (facts recorded in memories):
   cart  via: checkout -depends_on-> cart
-    pricing  via: checkout -depends_on-> cart -depends_on-> pricing
+    pricing  via: checkout -depends_on-> cart -depends_on (read from needed_by)-> pricing
 ```
 
-A closure walks 4 hops unless `--max-hops` says fewer, and lists at most 400 entities unless `--max-nodes` says otherwise (up to 5000); "Stopped at N nodes" says when that bound ended it. `--as-of` follows the facts valid at that time, and `--json` prints the answer. An alias of the relation walks as its name does, and its inverse walks the other way; every hop reads the facts stored under the name and each alias, not those stated under the inverse. A relation not marked transitive is refused with the command that marks it ([every cause](entity-graph.md#following-one-transitive-relation)), and a server that cannot follow one relation makes the command print "this server cannot follow one relation yet" and exit 1.
+A closure walks 4 hops unless `--max-hops` says fewer, and lists at most 400 entities unless `--max-nodes` says otherwise (up to 5000); "Stopped at N nodes" says when that bound ended it. `--as-of` follows the facts valid at that time, and `--json` prints the answer. An alias of the relation walks as its name does, each arrow naming the relation by its registered name, and its inverse walks the other way; every hop reads the facts stored under the name and each alias, and those stated under the inverse from the other end. A relation not marked transitive is refused with the command that marks it ([every cause](entity-graph.md#following-one-transitive-relation)), and a server that cannot follow one relation makes the command print "this server cannot follow one relation yet" and exit 1.
 
 On the dashboard, the Graph's **Follow one relation** lists the namespace's transitive relations and draws the closure from the walked seed.
 
@@ -291,6 +312,14 @@ The refusals of `namespace.confirm_ontology`:
 `namespace.try_ontology` refuses with 422 `VALIDATION_FAILED` and `try_entry_with_prompt` for an `entry` sent with a `prompt` or a `file_path`, and with `ref_repository_required`, `ref_repository_unknown` or `ref_repository_ambiguous` for the repository of `file_path`, worded for a read, with the path and repository quoted as a ref refusal quotes them. It answers 503 `BACKEND_UNAVAILABLE` with `reason: "vocabulary_unread"` and a 10-second wait when the namespace's vocabulary could not be read, never an empty block.
 
 A write of `usage_notes`, `code_refs`, `transitive` or an entity type's `aliases` while a replica of an earlier build serves answers 503 `OVERLOADED` with `reason: "rollout_incomplete"`, and nothing is written; so does a write of `code_refs` while a replica serves that cannot follow them ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules)).
+
+## Where to use it
+
+- `namespace.register_ontology` ([reference](../reference/operations/namespace.md#namespaceregister_ontology)):
+  in the dashboard, Settings → Structure (**Add term**, a term's dialog, its status
+  buttons, and **Derived rules**); `loom ontology set`, `retire` and `restore`;
+  `loom call namespace.register_ontology`, which also stores a derived rule with
+  `derived`; over MCP, through `loom_op`.
 
 ## Related
 

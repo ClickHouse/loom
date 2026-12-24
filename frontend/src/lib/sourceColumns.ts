@@ -12,6 +12,7 @@ import {
 } from "./knowledgeSources";
 import { listTimeTitle } from "./format";
 import { contractMode } from "./sourceContract";
+import { derivationProgress } from "./sourceDerivation";
 
 export type SourceColumnKey = "name" | "kind" | "state" | "mode" | "progress" | "who_reads" | "last_success" | "rate";
 
@@ -29,9 +30,10 @@ export interface SourceColumn {
 
 const ABSENT = "—";
 
-/** How far a source's import has come, in the server's words; "—" while it sends none. */
-export function progressText(s: Pick<KnowledgeSource, "progress">): string {
-  return s.progress?.summary || ABSENT;
+/** How far a source's import has come, in the server's words; while it sends none, how far
+ *  a running backfill of its profile has come (`Re-deriving 1,200 / 5,000`), else "—". */
+export function progressText(s: Pick<KnowledgeSource, "progress" | "derivation">): string {
+  return s.progress?.summary || derivationProgress(s.derivation) || ABSENT;
 }
 
 /** A source's list columns, in order. Each reads only what the answer carries, so an older

@@ -13,7 +13,7 @@ the block's calls with the run (see `RunScope`).
 `memories_used` is the credit-assignment signal: each key gets a `used`
 usage event (search-side reinforcement), and on a completed run a positive
 `evidence` event as well. `used_versions` names the version of each key the
-run relied on, so `run.reliance` can say that the run was served that
+run used, so `run.reliance` can say that the run was served that
 revision. The server derives what the run wrote and recalled from the
 run_id, and its cost from the session.
 
@@ -363,8 +363,9 @@ class RunClient:
         base_commit: str = "",
         task_id: str = "",
         presence: Literal["on", "off"] | None = "on",
+        parent_run: str = "",
     ) -> dict[str, Any]:
-        """Open a run. Returns {run_id, status, started_at, next}. Pass the
+        """Open a run. Returns {run_id, status, started_at, next, parent_run}. Pass the
         run_id on writes (memory.set, memory.update, observe.record); on
         memory.search or memory.ask a body run_id filters to the run's rows,
         so label reads with `run_scope` (the `X-Loom-Run-Id` header) instead.
@@ -382,8 +383,15 @@ class RunClient:
         may see that it runs: `on` shows its presence (never its goal or
         replies) to its repository's maintainers, as the deployment's
         `run_presence_scope` allows; None sends no choice, so a re-begin keeps
-        the stored one and a run no begin chose for stays `off`. Each is sent
-        only when set."""
+        the stored one and a run no begin chose for stays `off`.
+        `parent_run` names the run this run continues, one the caller's run
+        family began: the reads recorded for it count as this run's too, and
+        the answer echoes it once linked. A begin the server records nothing
+        for opens the run without the link and echoes none, so this raises
+        `NotAppliedError` after the run opened: with auth off, for a read-only
+        bot without a companion writer, before every replica runs the release
+        that records runs, and for a person while the replicas cannot be read
+        or an older release serves again. Each is sent only when set."""
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "namespace": self._agent.namespace,
@@ -403,6 +411,8 @@ class RunClient:
             payload["budget_seconds"] = budget_seconds
         if run_id:
             payload["run_id"] = run_id
+        if parent_run:
+            payload["parent_run"] = parent_run
         if session_id is not None:
             payload["session_id"] = session_id
         if user_id is not None:
@@ -542,12 +552,12 @@ class RunClient:
         memories_misled: Sequence[str] | None = None,
         memories_likely_used: Sequence[str] | None = None,
     ) -> dict[str, Any]:
-        """Close a run once. `memories_used` = memory_keys you relied on;
+        """Close a run once. `memories_used` = memory_keys you used;
         `used_versions` = the version of each of them, in the same order (as
         `memory.ask` answers it in `memory_key_versions`; 0 for unknown), sent
         as decimal text; one entry for each key, or the server refuses the call.
         `recalled_keys` = memory_keys your searches RETURNED (recorded,
-        never credited — a served row is not a relied-on row;
+        never credited — a served row is not a used row;
         ≤500, the plugin's hooks send the same list).
         `memories_delivered` = memory_keys the client put in front of the
         model; when given, a `memories_used` key outside it earns nothing.
@@ -625,7 +635,8 @@ class RunClient:
         of `run_id` and `since`. Calling it twice cancels once. Returns
         {run_id, used_retracted, evidence_retracted, harm_retracted,
         misled_retracted, likely_used_retracted, events_written, more,
-        dry_run}; `more` means call again."""
+        dry_run}, and `private_retracted` when the run's report named private
+        notes of yours; `more` means call again."""
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "namespace": self._agent.namespace,
@@ -736,7 +747,7 @@ class RunClient:
         keys: Sequence[str] | None = None,
     ) -> dict[str, Any]:
         """What the run was served, at which revisions, and what its client
-        reported relying on: `found`, `items` (each with `namespace`, `kind`,
+        reported using: `found`, `items` (each with `namespace`, `kind`,
         `key`, `state`, `revisions` and `last_served_at`), `truncated` and
         `coverage`. `request_id` lists what one request served instead of a
         run; send one of the two. `namespaces` are other namespaces whose
@@ -897,7 +908,7 @@ class RunClient:
         """Runs in `order_by` order (newest first by default).
 
         `memory_activity="with"` keeps active runs, whose lists their close
-        writes, and runs that relied on or wrote a memory or went off the
+        writes, and runs that used or wrote a memory or went off the
         record, `"without"` only the others;
         `grade="ungraded"` the closed runs still owed a verdict (`"graded"`,
         `"pass"`, `"fail"` also work).
@@ -948,7 +959,7 @@ class RunClient:
         usually once the verdict arrives: a maintainer confirmed the finding,
         CI passed, a reviewer rejected it. Pass `run_id` for one run or
         `session_id` for every closed run of a session. Each memory the runs
-        relied on (`memories_used`) is counted against the grade. Under an
+        used (`memories_used`) is counted against the grade. Under an
         owner-set `auto` proposal policy, the grade rejects a proposal among
         them once its failed graded runs reach `reject_after_fails`; no
         policy accepts one."""
@@ -996,7 +1007,7 @@ class RunScope:
         self._begin_kwargs = begin_kwargs
         self.run_id: str = str(begin_kwargs.get("run_id") or "")
         self.used_keys: list[str] = []
-        # The version the run relied on of a used key, where an answer or a hit named
+        # The version the run used of a key, where an answer or a hit named
         # one: the first recorded for the key.
         self.used_versions: dict[str, int] = {}
         # The keys the client put in front of the model (`delivered()`); None bounds nothing.
@@ -1021,9 +1032,9 @@ class RunScope:
         self._turn: asyncio.Future[Any] | Future[Any] | None = None
 
     def used(self, *items: str | Mapping[str, Any]) -> None:
-        """Name memories the run relied on (in addition to what recall cited): each a
+        """Name memories the run used (in addition to what recall cited): each a
         memory key, or a hit (a mapping with `memory_key` and `version`), which also
-        names the version relied on."""
+        names the version used."""
         for item in items:
             if isinstance(item, Mapping):
                 self._use(str(item.get("memory_key") or ""), item.get("version"))

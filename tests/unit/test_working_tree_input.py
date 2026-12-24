@@ -16,7 +16,7 @@ import pytest
 from server.auth.session_protection import request_declaration
 from server.code.api.models_common import _WorkingTree
 from server.code.api.models_review import CodeReviewBriefInput
-from server.code.api.models_symbol import CodeCallersInput, CodeImpactInput
+from server.code.api.models_symbol import CodeCallersInput, CodeImpactInput, CodeSymbolInput
 from server.code.api.models_verify import CodeVerifyCitationsInput
 from server.code.app.index import gitrepo, ingest_parse
 from server.code.app.index import pr_overlay as po
@@ -80,7 +80,7 @@ def _checkout(monkeypatch: pytest.MonkeyPatch) -> None:
     """The namespace indexes `pkg/` of one repository and has no mirror on this host: a
     working tree is answered with no git read."""
     from server.code.app import citations, review_brief
-    from server.code.app.symbol import graph, impact
+    from server.code.app.symbol import graph, impact, outline, symbol
 
     async def refuse(*a: Any, **kw: Any) -> Any:
         raise AssertionError("a working tree must not read git")
@@ -99,7 +99,7 @@ def _checkout(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: [cfg])
     monkeypatch.setattr("server.code.app.common.index_as_of", _as_of)
     monkeypatch.setattr(settings, "code_intel_enabled", True)
-    for module in (citations, graph, impact, review_brief):
+    for module in (citations, graph, impact, outline, review_brief, symbol):
         monkeypatch.setattr(module, "schedule_code_trace", lambda **kw: None)
         monkeypatch.setattr(module, "CodeRepo", lambda: index)
     monkeypatch.setattr(impact, "_dispatch_seeds", no_dispatch)
@@ -107,7 +107,7 @@ def _checkout(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _input(model: type[Any], **kw: Any) -> Any:
     """An input of `model` with what it needs besides the working tree."""
-    needed = {"name": "run", "text": "`run`"}
+    needed = {"name": "run", "text": "`run`", "path": APP}
     return model(
         org=ORG, namespace=NS, **{k: v for k, v in needed.items() if k in model.model_fields}, **kw
     )
@@ -136,6 +136,7 @@ def _changes(answer: dict[str, Any]) -> list[tuple[str, str, int, int, str]]:
         (CodeCallersInput, {"working_files": {APP: ""}, "pr_number": 7}, "leave out pr_number"),
         (CodeImpactInput, {"working_deleted": [APP], "pr_number": 7}, "leave out pr_number"),
         (CodeReviewBriefInput, {"working_files": {APP: ""}, "merge_sha": "ab" * 20}, "merge_sha"),
+        (CodeSymbolInput, {"working_files": {APP: ""}, "presence": True}, "leave out presence"),
         (
             CodeVerifyCitationsInput,
             {"working_files": {APP: ""}, "at_commit": "ab" * 20},
@@ -484,6 +485,22 @@ def test_a_citation_of_an_edited_line_is_judged_on_the_sent_text(
         ("added", PARTS, 0, 9, f"{PARTS}:9"),
         ("moved", PARTS, 5, 8, "dropParts"),
     ]
+
+
+def test_a_line_after_a_function_of_a_sent_notebook_is_a_line_of_its_cells(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The JSON sent has more than 9 lines, its one code cell has two."""
+    source = ["def cleanRows(rows):\n", "    return rows"]
+    sent = json.dumps({"cells": [{"cell_type": "code", "source": source}]}, indent=1)
+    book = "pkg/clean.ipynb"
+    text = "`cleanRows` at line 2 and at line 9"
+    out = _cited(monkeypatch, text, working_files={book: sent})
+    assert _verdicts(out) == {
+        "cleanRows": "resolved",
+        f"{book}:2": "resolved",
+        f"{book}:9": "stale",
+    }
 
 
 def test_a_deleted_file_the_base_namespace_still_has_does_not_resolve(

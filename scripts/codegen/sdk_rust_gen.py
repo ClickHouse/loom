@@ -105,6 +105,7 @@ FIELD_NAMES = {
 OPEN_ENUMS = frozenset(
     {
         "CatalogCardState",
+        "CatalogCardType",
         "CatalogSearchHitState",
         "CatalogSearchHitType",
         "ChainNodeDirection",
@@ -112,6 +113,7 @@ OPEN_ENUMS = frozenset(
         "CheckFlagOutCategory",
         "CheckFlagOutField",
         "ConfirmationState",
+        "DryRunWarningCode",
         "KindAssessmentOutcome",
         "KindAssessmentSource",
         "KindStateKind",
@@ -119,9 +121,11 @@ OPEN_ENUMS = frozenset(
         "KnowledgeSearchHitEvidence",
         "KnowledgeSearchHitMatchedByItem",
         "KnowledgeSourceRateState",
+        "KnowledgeSourceRepositoryStateStatus",
         "LiveSourceOutcomeStatus",
         "OpsIncidentKind",
         "ProbeOutStatus",
+        "ScopeWarningCode",
         "SessionBriefCloseOutputState",
         "SetAsideReason",
         "SettledNoteChange",

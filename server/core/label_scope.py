@@ -32,6 +32,11 @@ from server.core import ch_params, naming, readiness
 # (schemas/migrations/350_label_state.sql). A default label is written only once every live
 # build reads it: this build's gate refuses a namespace that has one to every caller.
 LABEL_READER_MIGRATION: Final = 350
+# The migration that records which namespaces each run read (schemas/migrations/373_run_reads.sql),
+# and the label-write gate: reads are recorded, and a write is labelled from them, only once
+# every live build runs it. Every build at or above it reads every labelled table through
+# this module.
+LABEL_MIGRATION: Final = 373
 
 # The head tables: those a write that stores content writes.
 LABELLED_TABLES: Final = frozenset(
@@ -82,6 +87,13 @@ DEPENDENT_COLUMNS: Final[Mapping[str, Any]] = MappingProxyType(
 DEPENDENT_COLUMNS_DDL: Final = (
     "`label_set_id` UInt64 DEFAULT 0, `reach_removed` Array(String) DEFAULT []"
 )
+# What starts a person entry of a label, as against a namespace entry.
+PERSON_ENTRY_PREFIX: Final = "user:"
+
+
+def is_person_entry(entry: str) -> bool:
+    """Whether a label entry names a person ('user:<subject>') rather than a namespace."""
+    return entry.startswith(PERSON_ENTRY_PREFIX)
 
 
 def newest_label(order: str = "version") -> str:
@@ -718,6 +730,10 @@ _LABEL_STATE = (
     "the label entries of the label sets and the removal records: namespace names, "
     "subjects and rules, read only to decide a label"
 )
+_RUN_READS = (
+    "the namespaces each run read and the people it read as or for: names and subjects, "
+    "no content, read only to label the run's writes"
+)
 
 UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
     {
@@ -725,10 +741,16 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
         "loom.shared_versions": _PROMOTED,
         "loom.chunk_vectors": _INDEX_COPY,
         "loom.memory_vectors": _INDEX_COPY,
+        "loom.vector_centroids": (
+            "the cluster centres a vector read routes a query by, each the mean of a cluster "
+            "of one namespace's coded copy (`loom.chunk_ivf`): a read takes cluster ids from "
+            "them and serves none"
+        ),
         **dict.fromkeys(
             (
                 "loom.item_links",
                 "loom.item_link_ends",
+                "loom.link_target_checks",
                 "loom.address_aliases",
                 "loom.address_alias_owners",
                 "loom.document_facets",
@@ -802,6 +824,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.code_run_links",
                 "loom.code_search_outcome",
                 "loom.code_search_trace",
+                "loom.compliance_exports",
                 "loom.consolidation_runs",
                 "loom.delete_version_checks",
                 "loom.document_mark_events",
@@ -871,6 +894,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.entity_edge_rows",
                 "loom.entity_edges",
                 "loom.entity_name_keys",
+                "loom.entity_pairs",
                 "loom.entity_summaries",
                 "loom.entity_triple_memories",
                 "loom.entity_triple_rows",
@@ -879,6 +903,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.entity_vectors",
                 "loom.knowledge_gaps",
                 "loom.memory_categories",
+                "loom.memory_change_requests",
                 "loom.memory_doc_stats",
                 "loom.memory_evidence",
                 "loom.memory_record_conflicts",
@@ -978,5 +1003,6 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
         "loom.entity_records": _ENTITY_RECORD,
         "loom.label_sets": _LABEL_STATE,
         "loom.label_removals": _LABEL_STATE,
+        "loom.run_reads": _RUN_READS,
     }
 )

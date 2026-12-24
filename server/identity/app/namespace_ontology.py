@@ -7,9 +7,12 @@ type's aliases and a relation verb's transitive flag. The statements are in
 and cached (`load_snapshot`): the extraction prompt offers the accepted entity types and
 verbs, `facts.list` and `facts.related` read the accepted types (`load_ontology`), link
 writers and readers read the relation registry, the seed vocabulary merged under the
-namespace's relation verbs (`load_relations`), and the triple writer's cardinality
+namespace's relation verbs (`load_relations`), and the cardinality of stored triples
 (`load_relation_cardinality`) and a closure walk read the relation map, the namespace's
-own verbs in the form triples store them (`relation_map`).
+own verbs in the form triples store them (`relation_map`). A memory write folds an alias
+into its verb's stored form, judges its closes on that map's cardinality, and answers its
+ontology notes from the snapshot (`snapshot_or_none`): the relation map, the type tree
+(`types`) and the pending and retired verbs (`relation_state`).
 
 A register holds the namespace's vocabulary claim (`ontology_lease`) from its read to its
 insert, so two saves of one namespace take turns and each checks the rows the other
@@ -17,6 +20,9 @@ stored. It reads those rows from ClickHouse (`store.read_layers`), never from th
 snapshot, and refuses a spelling another verb of the namespace already claims in stored
 form. Each entry carries a digest of its stored fields (`ontology_hash`): a save sent with
 `if_match_sha256` over a term changed since it was read is refused naming who changed it.
+
+A relation verb may instead be a derived rule (`derived`), a relation computed at read
+from a path of stored ones (`server/knowledge/domain/derived_rules.py`).
 """
 
 from __future__ import annotations
@@ -26,12 +32,12 @@ import logging
 import shlex
 import time
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from functools import cached_property
 from hashlib import sha256
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 from server.auth import authz, machines
 from server.auth.fail_closed import answered_unverified
@@ -40,7 +46,9 @@ from server.code.domain.anchor import names_symbol
 from server.code.domain.index.repos import RegistryUnread
 from server.core.ch import get_client, query_step_tag, sequential_reads
 from server.core.datetimes import ago, iso_utc_ms, naive_utc_now_seconds, to_naive_utc
+from server.core.error_summary import error_summary
 from server.core.errors import PreconditionFailedError, ValidationError
+from server.core.repo_base import _CHClient
 from server.core.ttl_cache import TtlCache
 from server.identity.api.models_namespace_catalog import (
     RELATION_FIELDS,
@@ -49,17 +57,20 @@ from server.identity.api.models_namespace_catalog import (
     NamespaceRegisterOntologyInput,
     NamespaceRegisterOntologyOutput,
     VocabularyDelivery,
+    _OntologyDerivedRule,
+    _OntologyDerivedStep,
     _OntologyEntry,
     _OntologyRef,
     _RelationAttribute,
 )
 from server.identity.app import code_refs, ontology_lease, ontology_refs, vocabulary
 from server.identity.app.code_refs import ResolvedRef
-from server.identity.domain import ontology_hash, relation_map, relations
+from server.identity.domain import ontology_hash, relation_map, relations, type_tree
 from server.identity.domain.code_refs import shown_ref, split_stored
 from server.identity.domain.ontology_refs import STALE_SHOWN
 from server.identity.domain.relation_map import Collision, RelationMap
 from server.identity.domain.relations import AttributeDef, RelationDef, RelationIndex
+from server.identity.domain.type_tree import TypeEntry, TypeTree
 from server.identity.domain.vocabulary import (
     CODE_REFS_MAX,
     DESCRIPTION_CHARS,
@@ -73,6 +84,7 @@ from server.identity.domain.vocabulary_fold import key_text
 from server.identity.store import ontology as store
 from server.identity.store import ontology_refs as refs_store
 from server.identity.store.ontology_refs import RefRow
+from server.knowledge.domain import derived_rules, facet_counts
 from server.knowledge.domain.addresses import KIND_RE
 from server.memory.domain.entity_kinds import (
     ENTITY_RECORDS_MIGRATION,
@@ -173,6 +185,22 @@ _TEXT = {
         "knowledge_relations_max ({max}) allows. Retire one, or ask an operator to raise "
         "the limit."
     ),
+    "derived_relation_fields": (
+        "Not registered: a derived rule takes no inverse, direction, authority_class, "
+        "from_types, to_types, attributes or aliases."
+    ),
+    "relation_kind_change_to_derived": (
+        "Not registered: {name} is a stored relation and cannot become a derived rule; "
+        "tombstone it first."
+    ),
+    "relation_kind_change_to_stored": (
+        "Not registered: {name} is a derived rule and cannot become a stored relation; "
+        "tombstone it first."
+    ),
+    "unknown_facet": (
+        "Not registered: derived.project names no facet field a source of this namespace "
+        "declares: {field}. Declared: {fields}."
+    ),
     "relation_spelling_taken": (
         "Not registered: {spelling} would be stored as the same verb as {holder}; choose "
         "another spelling."
@@ -220,6 +248,12 @@ async def require_registry_fleet() -> None:
     await machines.require_fleet(get_client(), relations.RELATION_REGISTRY_MIGRATION)
 
 
+async def require_derived_fleet() -> None:
+    """A derived rule is stored only once every live replica runs its migration: an older
+    build's register would rewrite the row as a plain relation."""
+    await machines.require_fleet(get_client(), derived_rules.DERIVED_RULES_MIGRATION)
+
+
 async def handle_namespace_register_ontology(
     input: NamespaceRegisterOntologyInput,
 ) -> NamespaceRegisterOntologyOutput:
@@ -232,6 +266,8 @@ async def handle_namespace_register_ontology(
     _check_entity(input)
     if sent and input.kind == "relation_verb":
         await require_registry_fleet()
+    if input.derived is not None:
+        await require_derived_fleet()
     if input.entity is not None:
         # Uncached: an older build's register would write the row without the spec.
         await machines.require_fleet(get_client(), ENTITY_RECORDS_MIGRATION)
@@ -270,7 +306,13 @@ async def _guarded_write(
         stored = layers.stored(input.kind, input.name)
         live = await _live_rows(org, ns, stored)
     _check_description(input, stored)
-    candidate = _candidate(input, stored, sent) if relation else RelationDef(input.name)
+    candidate = RelationDef(input.name)
+    if relation:
+        candidate = (
+            _candidate(input, stored, sent)
+            if input.derived is None
+            else await _derived_candidate(input, stored, layers.defs)
+        )
     refs = await _final_refs(input, stored, live)
     row = _row(input, stored, candidate, refs.final, actor)
     if stored is not None and _same(stored, row):
@@ -501,8 +543,10 @@ def _refuse_misplaced(input: NamespaceRegisterOntologyInput, sent: Mapping[str, 
     if input.aliases is not None and input.kind == "attribute":
         raise ValidationError(_TEXT["aliases_on_attribute"], reason="aliases_on_attribute")
     allowed = "aliases" if input.kind == "entity_type" else ""
-    if input.kind != "relation_verb" and set(sent) - {allowed}:
+    if input.kind != "relation_verb" and (set(sent) - {allowed} or input.derived is not None):
         raise ValidationError(_TEXT["relation_fields_on_kind"], reason="relation_fields_on_kind")
+    if input.derived is not None and sent:
+        raise ValidationError(_TEXT["derived_relation_fields"], reason="derived_relation_fields")
 
 
 @dataclass(frozen=True)
@@ -545,6 +589,7 @@ def _hashed(row: Mapping[str, Any], refs: Sequence[str], hidden: int = 0) -> dic
         "attributes": _parsed(row.get("attributes")),
         "aliases": list(row.get("aliases") or ()),
         "entity": _parsed(row.get("entity_spec")),
+        "derived": _parsed(row.get("derived_json")),
         "code_refs": list(refs),
         "code_refs_hidden": hidden,
     }
@@ -1005,7 +1050,8 @@ def _candidate(
     replaces its own over the fields the list serves for the name: the stored entry's, or
     the seed's when the entry follows it or the namespace has none, which this call then
     copies. A stored entry this build cannot read is replaced only by a call that sends
-    all seven relation fields."""
+    all seven relation fields. A stored derived rule is kept when no field is sent;
+    sending one refuses unless the rule is retired, which it then replaces."""
     base = RelationDef(input.name)
     if stored is not None:
         parsed = relations.from_row(stored)
@@ -1015,7 +1061,10 @@ def _candidate(
             )
         base = parsed or base
     if sent:
-        base = relations.inherited(base)
+        if base.derived and base.status != "tombstoned":
+            text = _TEXT["relation_kind_change_to_stored"].format(name=input.name)
+            raise ValidationError(text, reason="relation_kind_change", field=next(iter(sent)))
+        base = relations.inherited(replace(base, derived=""))
     changed: dict[str, Any] = {}
     for name, value in sent.items():
         if name == "direction":
@@ -1033,6 +1082,64 @@ def _candidate(
         cardinality=input.cardinality,
         **changed,
     )
+
+
+async def _derived_candidate(
+    input: NamespaceRegisterOntologyInput,
+    stored: Mapping[str, Any] | None,
+    defs: list[RelationDef],
+) -> RelationDef:
+    """The derived rule this call stores, with no relation fields, under the call's name,
+    status, description and cardinality. A live relation of the name, or a seed one the
+    namespace never stored, is a stored relation and refuses; so does a path
+    `derived_rules.parse` refuses over the seed and the relations `defs` but its own, and
+    a facet to project that no source of the namespace declares."""
+    derived = input.derived
+    assert derived is not None
+    live = stored is not None and stored["status"] != "tombstoned"
+    if (live and not (stored or {}).get("derived_json")) or (
+        stored is None and relations.seed_entry(input.name) is not None
+    ):
+        text = _TEXT["relation_kind_change_to_derived"].format(name=input.name)
+        raise ValidationError(text, reason="relation_kind_change", field="derived")
+    steps = [derived_rules.Step(s.relation, s.direction, s.optional) for s in derived.path]
+    rule = derived_rules.parse(
+        input.name,
+        steps,
+        derived.project,
+        relations.index([d for d in defs if d.name != input.name]),
+        max_path=settings.knowledge_derived_rule_max_path,
+    )
+    if rule.project:
+        await _check_project(input.org, input.namespace, rule.project)
+    return RelationDef(
+        input.name,
+        status=input.status,
+        description=input.description,
+        cardinality=input.cardinality,
+        derived=derived_rules.to_json(rule),
+    )
+
+
+async def _check_project(org: str, namespace: str, field: str) -> None:
+    """Refuses a facet to project that no source of the namespace declares, so a
+    misspelt one is refused here rather than projecting nothing. The refusal names the
+    declared fields in `declared` and `declared_more`, as a search's does."""
+    # Imported where it is called: it reaches the document write path, which loads this
+    # module's relation registry.
+    from server.knowledge.app import facet_reads
+
+    declared = await facet_reads.declared(org, [namespace])
+    if field not in declared:
+        shown, more = facet_counts.declared_named(declared)
+        text = _TEXT["unknown_facet"].format(field=field, fields=", ".join(shown) or "none")
+        raise ValidationError(
+            text,
+            reason="unknown_facet",
+            field="derived.project",
+            declared=shown,
+            declared_more=more,
+        )
 
 
 def _check_definition(
@@ -1183,6 +1290,7 @@ def _columns(rel: RelationDef) -> dict[str, Any]:
         "to_types": list(dict.fromkeys(rel.to_types)),
         "attributes": relations.attributes_json(rel.attributes),
         "aliases": list(dict.fromkeys(rel.aliases)),
+        "derived_json": rel.derived,
     }
 
 
@@ -1210,7 +1318,9 @@ def _relation_defs(rows: Iterable[Mapping[str, Any]]) -> tuple[list[RelationDef]
 
 
 def _relation_wire(rel: RelationDef) -> dict[str, Any]:
-    """The relation fields as an entry serves them, the attributes as objects."""
+    """The relation fields as an entry serves them, the attributes as objects, and a
+    derived rule's path; none for a rule this build cannot read."""
+    rule = derived_rules.from_json(rel.name, rel.derived) if rel.derived else None
     return {
         "inverse": rel.inverse,
         "direction": relations.direction_text(rel.direction),
@@ -1222,7 +1332,16 @@ def _relation_wire(rel: RelationDef) -> dict[str, Any]:
             for a in rel.attributes
         ],
         "aliases": list(rel.aliases),
+        "derived": None if rule is None else _derived_wire(rule),
     }
+
+
+def _derived_wire(rule: derived_rules.DerivedRule) -> _OntologyDerivedRule:
+    steps = [
+        _OntologyDerivedStep(relation=s.relation, direction=s.direction, optional=s.optional)
+        for s in rule.path
+    ]
+    return _OntologyDerivedRule(path=steps, project=rule.project)
 
 
 def shown_refs(refs: Iterable[str], view: RefView) -> tuple[list[str], list[str]]:
@@ -1444,6 +1563,7 @@ async def handle_namespace_list_ontology(
         entries=entries,
         org=input.org,
         namespace=input.namespace,
+        derived_max_path=settings.knowledge_derived_rule_max_path,
         delivery=VocabularyDelivery(
             enabled=delivery.enabled, deliverable=delivery.deliverable, capped=delivery.capped
         )
@@ -1456,8 +1576,9 @@ def register_audit_subject(
     input: NamespaceRegisterOntologyInput, response: dict[str, Any]
 ) -> dict[str, Any]:
     """Before and after of the entry, never its free text, a code path or a writer's name:
-    loom.audit_log outlives erasures. The description and usage notes as their sha256 and
-    length, the attributes as their shape and a digest, and the code refs as their count
+    loom.audit_log outlives erasures. The description and usage notes as their length
+    alone, since a hash of a short text confirms a guess of it, the attributes as their
+    shape and a digest, and the code refs as their count
     and a digest of the id forms the writer reads beside the count of the others. A write
     never changes the refs its writer cannot read, so an equal digest means the refs were
     kept, and none of a repository the writer may not read can be guessed from it.
@@ -1502,14 +1623,14 @@ def _audited(entry: Mapping[str, Any] | None) -> dict[str, Any] | None:
         "aliases": list(entry.get("aliases") or []),
         "attributes": shape,
         "attributes_sha256": sha256(canonical.encode()).hexdigest(),
-        "description_sha256": sha256(description.encode()).hexdigest(),
         "description_chars": len(description),
-        "usage_notes_sha256": sha256(notes.encode()).hexdigest(),
         "usage_notes_chars": len(notes),
         "code_refs_count": len(declared) + hidden,
         "code_refs_sha256": sha256("\n".join([*declared, f"hidden={hidden}"]).encode()).hexdigest(),
         "transitive": bool(entry.get("transitive")),
         "entity_sha256": _spec_digest(entry.get("entity")),
+        # relation and facet names only, as stored
+        "derived": _canonical(entry["derived"]) if entry.get("derived") else "",
     }
 
 
@@ -1517,7 +1638,11 @@ def _spec_digest(spec: Mapping[str, Any] | None) -> str:
     """The sha256 of an entity spec's canonical JSON; '' for none."""
     if spec is None:
         return ""
-    return sha256(json.dumps(spec, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return sha256(_canonical(spec).encode()).hexdigest()
+
+
+def _canonical(value: Mapping[str, Any]) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
 class OntologyEntry(NamedTuple):
@@ -1527,17 +1652,39 @@ class OntologyEntry(NamedTuple):
     cardinality: str
 
 
+RelationState = Literal["pending", "retired"]
+
+
 @dataclass(frozen=True, slots=True)
 class OntologySnapshot:
-    # accepted entries of every kind, the seed left out: what load_ontology answers
+    # accepted entries of every kind, the seed and derived rules left out: what
+    # load_ontology answers
     entries: tuple[OntologyEntry, ...]
     # the seed merged under the namespace's relation verbs, pending and retired ones kept
     relations: RelationIndex
-    # the namespace's accepted relation verbs in their stored form; a seed relation only
-    # under a namespace entry of its name
+    # the namespace's accepted relation verbs in their stored form, derived rules left
+    # out; a seed relation only under a namespace entry of its name
     relation_map: RelationMap
     # the accepted entity types whose spec this build reads: the namespace's entity kinds
     entity_kinds: Mapping[str, EntitySpec] = field(default_factory=dict)
+    # the namespace's accepted and pending entity types, by name and alias
+    types: TypeTree = type_tree.EMPTY
+    # each spelling of the namespace's pending and retired verbs -> its state, by `key_text`
+    # and by stored form apart: one spelling's key may be another's stored form ("found by"
+    # keys as `found_by`, the stored form of "founded by"). Pending first where both claim one.
+    states_by_key: Mapping[str, RelationState] = field(default_factory=dict)
+    states_by_stored: Mapping[str, RelationState] = field(default_factory=dict)
+
+    @property
+    def cold(self) -> bool:
+        """Whether the namespace accepts no verb and no entity type: a write gets no notes."""
+        return not self.relation_map.defs and self.types.empty
+
+    def relation_state(self, spelling: str, stored: str) -> RelationState | None:
+        """Whether a verb spelled `spelling`, by `key_text` or by its stored form `stored`
+        (`lemma_relation`, which the caller has), is one of the namespace's pending or
+        retired verbs; None for neither."""
+        return self.states_by_key.get(key_text(spelling)) or self.states_by_stored.get(stored)
 
 
 # (org, namespace) -> (loaded_at_monotonic, snapshot), kept the TTL read at the put; the
@@ -1578,6 +1725,8 @@ async def load_snapshot(org: str, namespace: str) -> OntologySnapshot:
         rows = await store.read_snapshot(org, namespace, chars=DESCRIPTION_CHARS)
     defs, unreadable = _relation_defs(rows)
     index = relations.index(defs, unreadable=unreadable)
+    # A derived rule's name computes links at read: it is no memory verb.
+    own = [d for d in index.relations.values() if d.origin == "namespace" and not d.derived]
     snapshot = OntologySnapshot(
         entries=tuple(
             OntologyEntry(
@@ -1587,25 +1736,32 @@ async def load_snapshot(org: str, namespace: str) -> OntologySnapshot:
                 str(r.get("cardinality") or ""),
             )
             for r in rows
-            if r["status"] == "accepted"
+            if r["status"] == "accepted" and not r.get("derived_json")
         ),
         relations=index,
-        relation_map=_relation_map(org, namespace, index),
+        relation_map=_relation_map(org, namespace, own),
         entity_kinds=_entity_kinds(org, namespace, rows),
+        types=type_tree.build(
+            TypeEntry(str(r["name"]), str(r["status"]), tuple(r.get("aliases") or ()))
+            for r in rows
+            if r["kind"] == "entity_type"
+        ),
+        states_by_key=_relation_states(own, key_text),
+        states_by_stored=_relation_states(own, relation_map.stored_form),
     )
     if _registrations == registrations:
         _ontology_cache.put(key, (now, snapshot), started=now)
     return snapshot
 
 
-def _relation_map(org: str, namespace: str, index: RelationIndex) -> RelationMap:
+def _relation_map(org: str, namespace: str, own: Iterable[RelationDef]) -> RelationMap:
     """The relation map of the namespace's own verbs; an entry of a seed name that sets no
     relation field carries the seed's aliases and inverse (`relations.inherited`). A form
     the map leaves out declares no cardinality and refuses a closure, and nothing else
     shows it: one warning per snapshot build names the first, so the line repeats about
     once per `namespace_ontology_cardinality_ttl_s` per process, and on every build that
     races a register or another miss."""
-    rmap = relation_map.build(d for d in index.relations.values() if d.origin == "namespace")
+    rmap = relation_map.build(own)
     if rmap.collisions:
         stored, names = min(rmap.collisions.items())
         log.warning(
@@ -1619,6 +1775,24 @@ def _relation_map(org: str, namespace: str, index: RelationIndex) -> RelationMap
             len(rmap.collisions),
         )
     return rmap
+
+
+def _relation_states(
+    own: Iterable[RelationDef], keyed: Callable[[str], str]
+) -> dict[str, RelationState]:
+    """Each spelling of the namespace's pending and retired verbs, by `keyed` of it
+    (`key_text` or the stored form), with its state; a key both claim reads as pending."""
+    states: dict[str, RelationState] = {}
+    for d in own:
+        state: RelationState | None = (
+            "pending" if d.status == "pending" else "retired" if d.status == "tombstoned" else None
+        )
+        if state is None:
+            continue
+        for spelling, _ in d.spellings():
+            if (key := keyed(spelling)) and states.get(key) != "pending":
+                states[key] = state
+    return states
 
 
 def _entity_kinds(
@@ -1653,8 +1827,9 @@ def _entity_kinds(
 
 async def load_ontology(org: str, namespace: str) -> tuple[OntologyEntry, ...]:
     """The namespace's accepted ontology entries, by kind and name; empty on a cold
-    namespace. Seed relations are not entries: the memory extraction prompt, the triple
-    writer and the typed facts reads see only what the namespace registered."""
+    namespace. Seed relations and derived rules are not entries: the memory extraction
+    prompt, the triple writer and the typed facts reads see only the verbs and types the
+    namespace registered."""
     return (await load_snapshot(org, namespace)).entries
 
 
@@ -1725,31 +1900,42 @@ async def kind_namespaces(org: str, kind: str) -> tuple[str, ...]:
     return hit[0]
 
 
-async def load_namespace_ontology(org: str, namespace: str) -> dict[str, list[str]]:
-    """{kind: [accepted names]} for the namespace, but under `relation_verb` the form
-    triples store each accepted verb's name and alias in (`relation_map.stored_form`), as
-    declared cardinality and a closure read them; empty lists on a cold one. A failed read
-    raises, for the warnings check that reports it."""
-    snapshot = await load_snapshot(org, namespace)
-    out: dict[str, list[str]] = {"entity_type": []}
-    for entry in snapshot.entries:
-        if entry.kind != "relation_verb":
-            out.setdefault(entry.kind, []).append(entry.name)
-    out["relation_verb"] = sorted(
-        {
-            relation_map.stored_form(spelling)
-            for d in snapshot.relation_map.defs.values()
-            for spelling, inverse in d.spellings()
-            if not inverse
-        }
-    )
-    return out
+async def next_entity_namespace(
+    org: str, namespace: str, refused: Collection[str], *, ch: _CHClient | None = None
+) -> tuple[str, str] | None:
+    """The first `(org, namespace)` after (`org`, `namespace`) holding an entity kind,
+    leaving out the orgs `refused` lists; None past the last."""
+    return await store.next_entity_namespace(org, namespace, refused, ch=ch)
+
+
+async def snapshot_or_none(org: str, namespace: str) -> OntologySnapshot | None:
+    """The namespace's snapshot for a memory write, or None when it cannot be read, noted
+    `identity: ontology_unread` on the answer: a write is never refused for its vocabulary,
+    so it proceeds with no alias folded, the seed list's cardinality and no notes. The
+    handler's read and its triple projection's note one entry: the provider is the
+    vocabulary's plane, not the op."""
+    try:
+        return await load_snapshot(org, namespace)
+    except Exception as e:  # noqa: BLE001 — a vocabulary read never blocks a write
+        degradations.partial("identity", "ontology_unread", e)
+        log.warning("the ontology of %s/%s is unread: %s", org, namespace, error_summary(e))
+        return None
+
+
+async def relation_map_or_identity(org: str, namespace: str) -> RelationMap:
+    """The namespace's relation map for a triple write, its repair, a follow, an Undo or a
+    settle; the identity map when the snapshot is unread (`snapshot_or_none`), so the verbs
+    are stored and read as stated and judged on the seed list's cardinality."""
+    snap = await snapshot_or_none(org, namespace)
+    return snap.relation_map if snap else relation_map.IDENTITY
 
 
 async def load_relation_cardinality(org: str, namespace: str) -> Mapping[str, str]:
     """{stored form: "one" | "many"} declared for the namespace's verbs, each name and
-    alias in the form triples store it (`RelationMap.cardinality`), read by the triple
-    writer before its seed list on every write; empty when the read fails, so the writer
+    alias in the form triples store it (`RelationMap.cardinality`), read before the seed
+    list by the judges of stored triples that compare no two forms of a verb (a replay's
+    recorded closes, a merged fact); the interval repair, an Undo and a settle read the
+    map itself (`relation_map_or_identity`). Empty when the read fails, so the caller
     falls through to its seed list, never to a guess."""
     try:
         snapshot = await load_snapshot(org, namespace)

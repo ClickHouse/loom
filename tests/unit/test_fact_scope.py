@@ -331,6 +331,8 @@ NO_LINE = {**SAVE_LINE, "lineage": "", "branch": "", "repo": ""}
             {"stage": "undecided", "only_for": "session"},
             ["scope:session", "lineage:s-abc", "a", PROPOSED_TAG],
         ),
+        # The branch the request names, as git spells it.
+        (["branch:Feat/X", "a"], {"only_for": "branch"}, [*BRANCH_TAGS, "a"]),
     ],
 )
 def test_said_tags(tags: list[str], say: dict[str, str], expected: list[str]) -> None:
@@ -360,18 +362,53 @@ def test_said_tags_names_the_session_the_lineage_outranks() -> None:
 
 
 @pytest.mark.parametrize(
-    ("only_for", "line", "message"),
+    ("tags", "line", "expected"),
     [
-        ("session", {**SAVE_LINE, "lineage": ""}, "This call names no session."),
-        ("branch", {**SAVE_LINE, "branch": ""}, "This call names no branch and repository."),
-        ("branch", {**SAVE_LINE, "repo": ""}, "This call names no branch and repository."),
+        (["branch:Feat/X"], {"branch": ""}, BRANCH_TAGS),
+        # Kept for the session: no branch, one the plugins send no branch on, one that is no
+        # branch name, or no repository.
+        ([], {"branch": ""}, ["scope:session", "lineage:s-abc"]),
+        (["branch:Main"], {"branch": ""}, ["scope:session", "lineage:s-abc", "branch:Main"]),
+        (["branch:a b"], {"branch": ""}, ["scope:session", "lineage:s-abc", "branch:a b"]),
+        (["branch:feat/x"], {"repo": ""}, ["scope:session", "lineage:s-abc", "branch:feat/x"]),
+    ],
+)
+def test_said_tags_of_a_branch_save_whose_request_names_no_branch(
+    tags: list[str], line: dict[str, str], expected: list[str]
+) -> None:
+    said = fact_scope.said_tags(tags, stage="", only_for="branch", **{**SAVE_LINE, **line})
+    assert said == expected
+
+
+@pytest.mark.parametrize(
+    ("tags", "repo", "advisory"),
+    [
+        (["a"], "0123456789", fact_scope.BRANCH_UNKNOWN_ADVISORY),
+        # The tag it would advise is there, or would change nothing without a repository.
+        (["branch:main"], "0123456789", fact_scope.BRANCH_UNUSABLE_ADVISORY),
+        (["a"], "", fact_scope.BRANCH_UNUSABLE_ADVISORY),
+    ],
+)
+def test_a_branch_advisory_names_the_tag_only_where_it_would_help(
+    tags: list[str], repo: str, advisory: str
+) -> None:
+    assert fact_scope.branch_advisory(tags, repo) == advisory
+
+
+@pytest.mark.parametrize(
+    ("only_for", "tags", "line", "message"),
+    [
+        ("session", [], NO_LINE, "names no session: pass session_id"),
+        ("branch", [], NO_LINE, "no branch and repository, and no session: pass session_id"),
+        # Kept for the session, it would say two scopes.
+        ("branch", ["scope:branch"], {**SAVE_LINE, "branch": ""}, "no branch and repository.$"),
     ],
 )
 def test_said_tags_refuses_a_line_the_call_does_not_name(
-    only_for: str, line: dict[str, str], message: str
+    only_for: str, tags: list[str], line: dict[str, str], message: str
 ) -> None:
     with pytest.raises(ScopeUnknownError, match=message) as refused:
-        fact_scope.said_tags([], stage="", only_for=only_for, **line)
+        fact_scope.said_tags(tags, stage="", only_for=only_for, **line)
     assert refused.value.extra["memory_key"] == "k"
 
 
@@ -512,6 +549,11 @@ SCOPE_ROWS: list[tuple[str, list[str], str]] = [
     ("non_ascii_session", ["scope:session"], "S-ÄÖ-é"),
     ("person_without_tag", ["scope:person"], "s"),
     ("provenance_only", ["branch:feat/x", "lineage:abc", f"repo:{REPO}", "topic"], "s"),
+    ("private", ["topic", "private-to:team-a"], "s"),
+    ("private_other_team", ["private-to:team-b"], "s"),
+    ("private_session", ["scope:session", "lineage:abc", "private-to:team-a"], "s"),
+    ("private_branch", ["private-to:team-a", *BRANCH_TAGS], "s"),
+    ("private_person", ["scope:person", f"person:{MINE}", "private-to:team-a"], "s"),
 ]
 
 

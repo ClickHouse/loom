@@ -316,6 +316,8 @@ SCOPED_OPS = frozenset(
         # A reached key is shown and walked on only when a row in the scope holds it, and
         # every row read about the shown keys carries the scope; the rest are a count.
         "memory.chain",
+        # A card is listed and counted only when its memory lies inside the scope.
+        "memory.change_requests",
         # Every statement carries the scope, the counts too.
         "memory.changes",
         # The report is the namespace's; its rows and totals are cut to the scope's.
@@ -566,6 +568,10 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "lie inside the scope, else it reads as not found; a kind is set only on the pinned "
     "user's rows, and a link is accepted only by a namespace-wide token, since an edge has "
     "no user axis; a reject refuses the pair at its keys for every user of the namespace",
+    "memory.suggest_change": "a write: a memory outside the scope reads as missing; the "
+    "answer counts how many sessions and agents asked for the same change, and names none",
+    "memory.change_request_decide": "a write: a request on a memory outside the scope reads "
+    "as missing",
     "memory.outcome": "a write",
     "working_memory.set": "a write",
     "working_memory.append": "a write",
@@ -624,6 +630,9 @@ NARROW_REFUSED_OPS = frozenset(
         "code.agent_use",
         "code.hook_events",
         "code.session_timeline",
+        # As those: a session's receipt and list go by principal, never by user.
+        "session.list",
+        "session.receipt",
         # The answers carry the runs linked to the lines or the area, with their goals,
         # checks and decisions, read with no user filter: a token of one user would read
         # the runs of every user of the namespaces its principal reads.
