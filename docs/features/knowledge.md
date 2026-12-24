@@ -366,6 +366,16 @@ operation.
   presses **Confirm** and signs in with the alias. `loom call person.alias_confirm`
   answers only the ticket that starts the proof, from the person's own sign-in session,
   and finishes nothing. Not served over MCP: only the person proves an alias.
+- `org.set_identity_source` ([reference](../reference/operations/org.md#orgset_identity_source)):
+  in the dashboard, Settings → Identity → Org identity source, where an org admin sets or
+  clears the org's identity source; `loom call org.set_identity_source` from the org
+  admin's own sign-in. Not served over MCP: an org admin decides whose directory every
+  source declaring org group evidence trusts ([org identity source](#org-identity-source)).
+- `org.identity_source` ([reference](../reference/operations/org.md#orgidentity_source)):
+  in the dashboard, Settings → Identity → Org identity source;
+  `loom call org.identity_source`; over MCP, through `loom_op`. It answers the designated
+  source, when its last complete turn started, and its `kept_out`, `depth_cut` and
+  `cycle_cut`.
 - `knowledge.source.worker.put_identities` ([reference](../reference/operations/knowledge.md#knowledgesourceworkerput_identities)):
   the worker package sends a source's users and groups with it in an identity turn;
   `loom call knowledge.source.worker.put_identities` with the worker subject's token;
@@ -3492,6 +3502,43 @@ grant such an address again once the alias is verified.
   entered for other people. Another person's alias at an email the user only typed stays.
 - `admin.users` lists each person's aliases with their state, and `GET /v1/me/aliases`
   the caller's own.
+
+### Org identity source
+
+An org admin designates one source assigned to a worker, with its identity stream on, as
+the org's directory: under Settings → Identity → Org identity source, **Set…** with the
+source's collection and name, or `loom call org.set_identity_source` with `org`,
+`namespace` (the collection) and `name`; `clear=true` clears it. A source with its identity
+stream off is refused 422 `identity_stream_off`. The designation is made only in the org
+admin's own sign-in, never by a bot, a service token or an MCP session, and only once every
+server of the deployment reads it (503 `rollout_incomplete` until then).
+
+- Its turns load the directory: each group's members, with the members of the groups it
+  holds, flattened at most `LOOM_KNOWLEDGE_IDENTITY_NESTING_MAX_DEPTH` levels (default
+  10); a member reached only through a deeper path is cut, and so is a group held back
+  into a cycle. Each edge between groups that a turn cuts is counted once (`depth_cut`,
+  `cycle_cut`). A record's addresses beyond its primary become `verified` aliases of the
+  person whose account holds the primary, under the claim check above; an alias whose
+  person's record no longer lists it is removed by the next complete turn, even when
+  another record lists the address now.
+- A mirrored source reads that evidence for its group entries once its admin declares
+  `group_evidence: org` on `knowledge.source.update`; the source's Access tab in the
+  dashboard shows it under Group evidence. A dry run (`dry_run=true`) lists the 100 most
+  named of the matches between the group entries the source's copies name and the
+  directory's groups, the copies naming each entry and the members the directory adds
+  beyond the source's own evidence, and counts every match in `groups_matched`, since the
+  confirm admits them all; an entry that matches two groups counts twice. The confirm
+  sends its `preview_sha256` (409 `preview_required` or `preview_changed` otherwise). An
+  entry matches a directory group by its stable id, and by one of its addresses only with
+  `authoritative_directory: true`; a group known only by its display name admits nobody.
+- A person an erasure keeps out joins no membership and gets no directory alias, counted as
+  `kept_out` on `org.identity_source`. An erased address stays held out for good, even once
+  the org gives it to someone else.
+- A clear retires every membership, directory alias and person the source loaded before it
+  answers; if it fails part way, clear again. The designated source's identity stream
+  stays on until the designation is cleared. A removed designated source's evidence serves
+  until the retirement worker's next passes retire it
+  ([org identity evidence](../architecture/document-sources.md#org-identity-evidence)).
 
 ### Whether a source's permissions are current
 

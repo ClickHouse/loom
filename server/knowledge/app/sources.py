@@ -108,7 +108,10 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceDerivation,
     KnowledgeSourceDocument,
     KnowledgeSourceEntry,
+    KnowledgeSourceEvidenceGroup,
     KnowledgeSourceExclusion,
+    KnowledgeSourceGroupEvidencePreview,
+    KnowledgeSourceGroupEvidenceShown,
     KnowledgeSourceIdentities,
     KnowledgeSourceInspectInput,
     KnowledgeSourceInspectOutput,
@@ -222,6 +225,7 @@ from server.knowledge.domain.mcp_worker_source import (
     decode_worker_source,
     encode_worker_source,
 )
+from server.knowledge.domain.org_identity import ORG_IDENTITY_MIGRATION
 from server.knowledge.domain.removal_request import requester_of
 from server.knowledge.domain.slack_archive import ARCHIVE_KINDS
 from server.knowledge.domain.source_links import (
@@ -230,7 +234,7 @@ from server.knowledge.domain.source_links import (
     parse_links,
 )
 from server.knowledge.domain.source_rules import Rule, parse_rule
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sources import GroupEvidence, KnowledgeSource
 from server.knowledge.domain.sync_health import success_age_s
 from server.knowledge.domain.transcripts import parse_time
 from server.knowledge.store import catalog as catalog_store
@@ -300,6 +304,10 @@ _RECHECK_PER_ITEM = (
     "item through each copy's access list, which a live re-read can ask; a crawl's "
     "copies are never re-read live, and a source assigned to a worker bounds its lists "
     "with permission_lag_bound_s instead"
+)
+_EVIDENCE_WORKER = (
+    "group_evidence applies to a source whose copies the namespace's readers read; a "
+    "source worker's own registration keeps its copies for its owner"
 )
 # The days of retirements inspect counts, inside the 120 days a finished removal record
 # is kept.
@@ -1278,14 +1286,18 @@ def _assigned_sync(
     if counted:
         shown.update(domain.checks_held_shown(detail))
     if src.identity_stream:
-        shown["identities"] = _identities_shown(detail, bound_s=assigned_bound_s(config), now=now)
+        shown["identities"] = _identities_shown(
+            detail, bound_s=assigned_bound_s(config), now=now, designated=src.org_identity
+        )
     return KnowledgeSourceSync(**_held_as_read(shown))
 
 
 def _identities_shown(
-    detail: dict[str, Any], *, bound_s: int, now: datetime
+    detail: dict[str, Any], *, bound_s: int, now: datetime, designated: bool = False
 ) -> KnowledgeSourceIdentities:
-    """The identity clock of a source whose worker reads its users and groups."""
+    """The identity clock of a source whose worker reads its users and groups, and for the
+    org's designated identity source the counts of its last complete turn under the org's
+    key."""
     state = schedule.identity_state(detail)
     due = schedule.identities_due_at(state, bound_s=bound_s, now=now)
     return KnowledgeSourceIdentities(
@@ -1295,6 +1307,10 @@ def _identities_shown(
         groups=state.groups,
         users_status=state.users_status,
         due_at=due.replace(microsecond=0).isoformat(),
+        org_identity=designated,
+        kept_out=state.org_turn.kept_out if designated else None,
+        depth_cut=state.org_turn.depth_cut if designated else None,
+        cycle_cut=state.org_turn.cycle_cut if designated else None,
     )
 
 
@@ -2301,6 +2317,7 @@ async def handle_knowledge_source_inspect(
             reads_as=mapped.mapping,
             reads_as_person=mapped.persons,
             reads_as_unchecked=mapped.unchecked,
+            group_evidence=await _group_evidence_shown(src, viewer),
             identity_stream=src.identity_stream,
             identity_kind=src.identity_kind if src.identity_stream else "",
             repo=src.repo,
@@ -3175,7 +3192,13 @@ async def _require_free(org: str, namespace: str, name: str, *, owner_subject: s
         # name is free once its retirement entry is cleared; until then the retirement
         # holds the turn lease the name's next source would sync under.
         freed = earlier is not None and domain.is_assigned(earlier)
-        if earlier is not None and freed and await _retirement_pending(earlier):
+        # A removed org identity source's row holds the option until the retirement
+        # pass has retired its evidence; a new row of the name would hide it from that pass.
+        if (
+            earlier is not None
+            and freed
+            and (earlier.org_identity or await _retirement_pending(earlier))
+        ):
             raise SourceRetiringError(
                 f"the removed source {name!r} is still being retired; "
                 "retry once that is done, or use another name"
@@ -3645,12 +3668,17 @@ def _require_unshare_held(bound_s: int, smallest: int, listing: int) -> None:
 async def _update(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput
 ) -> KnowledgeSourceUpdateOutput:
-    # A dry run previews a `reads_as` mapping or a profile (`_set_profile`): no other change
-    # runs as one.
-    if input.reads_as is None and (input.dry_run or input.preview_sha256):
+    # A dry run previews a `reads_as` mapping, a group evidence change or a profile
+    # (`_set_profile`): no other change runs as one.
+    if (
+        input.reads_as is None
+        and input.group_evidence is None
+        and (input.dry_run or input.preview_sha256)
+    ):
         raise BadConfigError(
-            "dry_run previews a reads_as mapping or a profile, and preview_sha256 confirms "
-            "a reads_as mapping: send them with reads_as or profile",
+            "dry_run previews a reads_as mapping, a group_evidence change or a profile, and "
+            "preview_sha256 confirms a reads_as mapping or a group_evidence change: send "
+            "them with reads_as, group_evidence or profile",
             reason="nothing_to_preview",
         )
     # First: the secret policy, of a source of any kind, set in a call of its own.
@@ -3660,12 +3688,8 @@ async def _update(
     # any other change is.
     if catalog_admin.card_fields_sent(input):
         return await catalog_admin.update_card(src, input)
-    if input.reads_as is not None:
-        return await _set_reads_as(src, input, input.reads_as)
-    if input.discover_org_wide is not None:
-        return await _set_discovery(src, input, input.discover_org_wide)
-    if input.recheck_after_s is not None:
-        return await _set_recheck_age(src, input, input.recheck_after_s)
+    if (alone := await _set_alone(src, input)) is not None:
+        return alone
     # Before `paused`, which a source assigned to a worker takes beside it.
     if (budget := _sent_rate_budget(input.rate_budget)) is not None:
         return await _set_rate_budget(src, input, budget)
@@ -3764,6 +3788,23 @@ async def _update(
         notice=config.notice if config is not None else "",
         **_registration_answer(updated, links.value),
     )
+
+
+async def _set_alone(
+    src: KnowledgeSource, input: KnowledgeSourceUpdateInput
+) -> KnowledgeSourceUpdateOutput | None:
+    """The answer of a change set in a call of its own, beside only its dry run and its
+    confirm: the `reads_as` mapping, the discovery switch, the recheck age or the group
+    evidence. None when the call sends none of them."""
+    if input.reads_as is not None:
+        return await _set_reads_as(src, input, input.reads_as)
+    if input.discover_org_wide is not None:
+        return await _set_discovery(src, input, input.discover_org_wide)
+    if input.recheck_after_s is not None:
+        return await _set_recheck_age(src, input, input.recheck_after_s)
+    if input.group_evidence is not None:
+        return await _set_group_evidence(src, input)
+    return None
 
 
 class _ConfigChange(NamedTuple):
@@ -4015,6 +4056,134 @@ def _require_reads_as_confirmed(
             "the mapping or the source changed since its dry run; run it again and confirm "
             "the new preview_sha256",
             reason="preview_changed",
+        )
+
+
+async def _group_evidence_shown(
+    src: KnowledgeSource, viewer: _WorkerViewer
+) -> KnowledgeSourceGroupEvidenceShown | None:
+    """A mirrored source's group evidence, and with `org`, to the namespace's admin, the
+    designated identity source and when its last complete turn started: what its card
+    shows. The designated source may sit in a namespace the reader cannot reach, so no
+    other caller is told its name."""
+    from server.knowledge.app import org_identity  # it imports this module
+
+    if src.access != domain.MIRRORED_ACCESS:
+        return None
+    evidence = src.group_evidence
+    shown = KnowledgeSourceGroupEvidenceShown(
+        mode=evidence.mode,
+        authoritative_directory=evidence.authoritative_directory,
+    )
+    if evidence.org and await viewer.admin(src):
+        found = await org_identity.answer(src.org)
+        if found.namespace is not None and found.name is not None:
+            shown.identity_source = [found.namespace, found.name]
+            at = found.last_complete_turn_at
+            shown.identity_read_at = at.replace(microsecond=0).isoformat() if at else ""
+    return shown
+
+
+_EVIDENCE_CALL = frozenset({"group_evidence", "dry_run", "preview_sha256"})
+_EVIDENCE_ADMIN = "group_evidence is set by a namespace administrator"
+_EVIDENCE_PREVIEWED = 100  # not a setting: the groups a group_evidence dry run lists
+
+
+def _evidence_widens(was: GroupEvidence, now: GroupEvidence) -> bool:
+    """Whether a source going from `was` to `now` admits a member it did not: the org's
+    directory where it read its own groups, or the directory's addresses where it did not
+    match them."""
+    return (now.org and not was.org) or (
+        now.authoritative_directory and not was.authoritative_directory
+    )
+
+
+async def _set_group_evidence(
+    src: KnowledgeSource, input: KnowledgeSourceUpdateInput
+) -> KnowledgeSourceUpdateOutput:
+    """Set where the source's group entries find their members, sent with no other change
+    but `dry_run` and `preview_sha256`, for a namespace administrator, and for a crawl
+    source its current operator, as every change of one needs; under the sources lease,
+    and a value the source holds writes nothing. A source assigned to a worker keeps it in
+    its stored options, changed only by the subject that assigned it
+    (`assigned_sources.registrant_change`), as its access and `discover_org_wide` are. The
+    dry run answers the most named of the matches between the group entries the source's
+    copies name and the org identity source's groups, how many matches there are and the
+    hash a confirm sends; a change that widens needs it (`preview_required`,
+    `preview_changed`). A source worker's own registration refuses it: its copies are its
+    owner's. A source whose copies are not mirrored, which no group entry admits to, is
+    refused `org`: a preview of no group would otherwise confirm what a later switch to
+    mirrored access admits."""
+    from server.knowledge.app import org_identity  # it imports this module
+    from server.knowledge.app.assigned_sources import registrant_change
+
+    sent = input.group_evidence
+    if sent is None:
+        raise ValidationError("send group_evidence", field="group_evidence")
+    if domain.is_worker_source(src) and not domain.is_assigned(src):
+        raise ValidationError(_EVIDENCE_WORKER, code="SOURCE_WORKER_OWNED")
+    if other := sorted(catalog_admin.sent_fields(input) - _EVIDENCE_CALL):
+        raise BadConfigError(
+            f"group_evidence is set in its own call: send it without {', '.join(other)}",
+            reason="group_evidence_alone",
+        )
+    if src.credential_mode == "crawl":
+        from server.knowledge.app.crawl_sources import require_operator as crawl_operator
+
+        await crawl_operator(src)
+    await require_source_admin(input.org, input.namespace, refused=_EVIDENCE_ADMIN)
+    wanted = GroupEvidence(sent.mode, sent.mode == "org" and sent.authoritative_directory)
+    if wanted.org:
+        _require_mirrored_evidence(src)
+        # An older build ignores the option and reads the source's own groups (narrower),
+        # but a crawl source's options must parse there.
+        await machines.require_fleet(ch.get_client(), ORG_IDENTITY_MIGRATION)
+    if input.dry_run:
+        shown = await org_identity.evidence_preview(src, wanted, limit=_EVIDENCE_PREVIEWED)
+        designated = shown.designated
+        preview = KnowledgeSourceGroupEvidencePreview(
+            mode=wanted.mode,
+            authoritative_directory=wanted.authoritative_directory,
+            identity_source=None if designated is None else [designated.namespace, designated.name],
+            groups=[KnowledgeSourceEvidenceGroup(**dataclasses.asdict(g)) for g in shown.groups],
+            groups_matched=shown.matched,
+            preview_sha256=shown.preview_sha256,
+        )
+        return KnowledgeSourceUpdateOutput(
+            name=src.name, group_evidence=preview, **await card_update_registration(src)
+        )
+    async with sources_lease(input.org, input.namespace):
+        fresh = await fresh_under_lease(src, "knowledge.source.update")
+        if wanted.org:
+            _require_mirrored_evidence(fresh)
+        assigned = domain.is_assigned(fresh)
+        row = (
+            registrant_change(fresh, group_evidence=wanted)
+            if assigned
+            else dataclasses.replace(fresh, group_evidence=wanted)
+        )
+        if row is not None and fresh.group_evidence != wanted:
+            if _evidence_widens(fresh.group_evidence, wanted):
+                designated = await org_identity.source_of(fresh.org)
+                widening.require_preview(
+                    input.preview_sha256,
+                    org_identity.evidence_hash(fresh, wanted, designated),
+                    needs="trusting the org's directory for a source's groups needs the "
+                    "preview_sha256 of the same call with dry_run",
+                )
+            if assigned:
+                await store.insert_assigned_source(row)
+            else:
+                await store.insert_source(row)
+    return KnowledgeSourceUpdateOutput(name=fresh.name, **await card_update_registration(fresh))
+
+
+def _require_mirrored_evidence(src: KnowledgeSource) -> None:
+    if src.access != domain.MIRRORED_ACCESS:
+        raise ValidationError(
+            f"source {src.name!r} does not mirror its copies' access lists, so no group entry "
+            "admits to them; switch it to mirrored access first",
+            reason="group_evidence_unmirrored",
         )
 
 

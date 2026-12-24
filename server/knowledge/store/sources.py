@@ -101,6 +101,7 @@ from server.knowledge.domain.source_links import MAX_SLACK_TEAMS
 from server.knowledge.domain.sources import (
     DISCOVER_ORG_WIDE,
     DOCUMENT_MAPS,
+    GROUP_EVIDENCE,
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
     PASSED_STATUSES,
@@ -117,12 +118,14 @@ from server.knowledge.domain.sources import (
     MappedSource,
     WorkerSourceHistory,
     discovers_org_wide,
+    group_evidence_option,
     id_list_config,
     identity_options,
     is_worker_source,
     items_from_config,
     json_object,
     options_in,
+    org_identity_option,
     paused_option,
     recheck_after,
     retired,
@@ -353,9 +356,10 @@ async def _invalidate_crawl_approvals(org: str, *, ch: _CHClient) -> None:
 
 
 def _crawl_options(row: dict[str, Any]) -> dict[str, Any]:
-    """A crawl row's selectors. `discover_org_wide` and the pause share the column and
-    are read apart (`discovers_org_wide`, `paused_option`), so each is left out here when
-    true; any other value of either makes the selectors unread."""
+    """A crawl row's selectors. `discover_org_wide`, the pause and `group_evidence` share
+    the column and are read apart (`discovers_org_wide`, `paused_option`,
+    `group_evidence_option`), so the switches are left out here when true and the evidence
+    always; any other value of a switch makes the selectors unread."""
     if row.get("credential_mode") != "crawl":
         return {}
     raw = str(row.get("options_json") or "{}")
@@ -364,6 +368,8 @@ def _crawl_options(row: dict[str, Any]) -> dict[str, Any]:
         for flag in (DISCOVER_ORG_WIDE, PAUSED):
             if isinstance(stored, dict) and stored.get(flag) is True:
                 del stored[flag]
+        if isinstance(stored, dict):
+            stored.pop(GROUP_EVIDENCE, None)
         return Options.parse(stored).stored()
     except (ValueError, RecursionError):
         # A retired row holds no selectors: this build's retirement keeps only the
@@ -478,6 +484,9 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
         # Only a source assigned to a worker runs identity turns, so only its row sets them.
         identity_stream=identity_stream and mode == "worker",
         identity_kind=identity_kind,
+        # Only a source assigned to a worker is designated its org's identity source.
+        org_identity=org_identity_option(stored) and mode == "worker",
+        group_evidence=group_evidence_option(stored),
         created_by=str(row.get("created_by") or ""),
         active=bool(row.get("active")),
         pending_delete=bool(row.get("pending_delete")),
@@ -863,6 +872,80 @@ async def pending_delete_sources(*, ch: _CHClient | None = None) -> list[Knowled
     return [_source(r) for r in rows]
 
 
+# The rows whose stored options designate an org identity source (`org_identity_option`):
+# assigned rows only, whose options are JSON this build wrote.
+_ORG_IDENTITY_CH = (
+    "credential_mode = 'worker' AND JSONExtractRaw(options_json, 'org_identity') = 'true'"
+)
+_ORG_IDENTITY_PG = (
+    "credential_mode = 'worker' AND COALESCE(CASE WHEN pg_input_is_valid(options_json, 'jsonb') "
+    "THEN (options_json::jsonb -> 'org_identity') = 'true'::jsonb END, false)"
+)
+
+
+async def org_identity_sources(
+    org: str, *, limit: int, ch: _CHClient | None = None
+) -> list[KnowledgeSource]:
+    """The org's active rows designated its identity source, at most `limit`, read past
+    every write another replica committed: a decision statement, since the answer decides
+    whose turns write the org's evidence."""
+    if pg.enabled():
+        if pg.unstorable(org):
+            return []
+        found = await pg_sources.rows(
+            f"org = $1 AND active AND {_ORG_IDENTITY_PG}", org, limit=limit
+        )
+        return [_source(r) for r in found]
+    with sequential_reads(), decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE org = {{org:String}} AND active "
+            f"AND {_ORG_IDENTITY_CH} ORDER BY namespace, name LIMIT {{limit:UInt32}}",
+            params={"org": org, "limit": limit},
+        )
+    return [_source(r) for r in rows]
+
+
+async def designated_sources(
+    *, after: tuple[str, str, str], limit: int, ch: _CHClient | None = None
+) -> list[KnowledgeSource]:
+    """Active rows designated their org's identity source, in every org, by (org,
+    namespace, name) after `after`, at most `limit`."""
+    if pg.enabled():
+        found = await pg_sources.rows(
+            f"active AND {_ORG_IDENTITY_PG} AND (org, namespace, name) > ($1, $2, $3)",
+            *after,
+            limit=limit,
+        )
+        return [_source(r) for r in found]
+    org, namespace, name = after
+    with sequential_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE active AND {_ORG_IDENTITY_CH} "
+            "AND (org, namespace, name) > ({org:String}, {ns:String}, {name:String}) "
+            "ORDER BY org, namespace, name LIMIT {limit:UInt32}",
+            params={"org": org, "ns": namespace, "name": name, "limit": limit},
+        )
+    return [_source(r) for r in rows]
+
+
+async def retired_org_identity_sources(
+    *, limit: int, ch: _CHClient | None = None
+) -> list[KnowledgeSource]:
+    """Inactive rows that still designate an org identity source, by org, at most `limit`:
+    a removed designated source whose evidence the retirement worker has yet to retire.
+    A decision statement."""
+    if pg.enabled():
+        found = await pg_sources.rows(f"NOT active AND {_ORG_IDENTITY_PG}", limit=limit)
+        return [_source(r) for r in found]
+    with sequential_reads(), decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE NOT active AND {_ORG_IDENTITY_CH} "
+            "ORDER BY org, namespace, name LIMIT {limit:UInt32}",
+            params={"limit": limit},
+        )
+    return [_source(r) for r in rows]
+
+
 async def retired_since(after: datetime, *, ch: _CHClient | None = None) -> list[KnowledgeSource]:
     """The retired sources whose inactive row was written at or after `after`, in no set
     order: the caller orders them by their removals. A name added again since has an
@@ -1150,7 +1233,7 @@ def _raw_columns(src: KnowledgeSource) -> dict[str, str]:
         else {}
     )
     if src.credential_mode != "crawl":
-        # A crawl source's options are its selectors and the two switches below: it is
+        # A crawl source's options are its selectors and the options below: it is
         # mirrored, never mined, tagged or rechecked live (`takes_recheck`).
         stored = {
             **({"mine_decisions": False} if not src.mine_decisions else {}),
@@ -1165,6 +1248,8 @@ def _raw_columns(src: KnowledgeSource) -> dict[str, str]:
     if src.paused:
         # Every native mode keeps it, a crawl row beside its selectors as the switch above.
         stored[PAUSED] = True
+    if (evidence := src.group_evidence.stored()) is not None:
+        stored[GROUP_EVIDENCE] = evidence
     return {
         "kind": src.kind if id_list_config(src) is not None else "",
         "source_kind": src.kind,

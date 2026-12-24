@@ -6924,6 +6924,11 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:reads_as_unchecked"
     );
     assert_eq!(
+        encoded["group_evidence"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:group_evidence"
+    );
+    assert_eq!(
         encoded["identity_stream"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "knowledge.source.inspect:identity_stream"
@@ -7456,6 +7461,11 @@ fn knowledge_source_update() {
         encoded["preview"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.update:preview"
+    );
+    assert_eq!(
+        encoded["group_evidence"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.update:group_evidence"
     );
     assert_eq!(
         encoded["derivation"],
@@ -12454,6 +12464,11 @@ fn namespace_register() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.register:attribution_preview"
     );
+    assert_eq!(
+        encoded["label_person_writes"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.register:label_person_writes"
+    );
 }
 #[test]
 fn namespace_list() {
@@ -14714,6 +14729,88 @@ fn org_retention() {
         encoded["changed"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "org.retention:changed"
+    );
+}
+#[test]
+fn org_set_identity_source() {
+    let value: clickhouse_loom::OrgSetIdentitySourceInput =
+        serde_json::from_str("{\"org\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::OrgIdentitySourceOutput =
+        serde_json::from_str("{\"org\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["namespace"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.set_identity_source:namespace"
+    );
+    assert_eq!(
+        encoded["name"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.set_identity_source:name"
+    );
+    assert_eq!(
+        encoded["last_complete_turn_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.set_identity_source:last_complete_turn_at"
+    );
+    assert_eq!(
+        encoded["kept_out"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.set_identity_source:kept_out"
+    );
+    assert_eq!(
+        encoded["depth_cut"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.set_identity_source:depth_cut"
+    );
+    assert_eq!(
+        encoded["cycle_cut"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.set_identity_source:cycle_cut"
+    );
+}
+#[test]
+fn org_identity_source() {
+    let value: clickhouse_loom::OrgIdentitySourceInput =
+        serde_json::from_str("{\"org\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::OrgIdentitySourceOutput =
+        serde_json::from_str("{\"org\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["namespace"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.identity_source:namespace"
+    );
+    assert_eq!(
+        encoded["name"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.identity_source:name"
+    );
+    assert_eq!(
+        encoded["last_complete_turn_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.identity_source:last_complete_turn_at"
+    );
+    assert_eq!(
+        encoded["kept_out"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.identity_source:kept_out"
+    );
+    assert_eq!(
+        encoded["depth_cut"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.identity_source:depth_cut"
+    );
+    assert_eq!(
+        encoded["cycle_cut"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.identity_source:cycle_cut"
     );
 }
 #[test]

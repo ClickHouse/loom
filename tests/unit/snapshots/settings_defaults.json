@@ -769,6 +769,7 @@
  "knowledge_hit_authors_max": 20,
  "knowledge_identity_alias_max_per_person": 10,
  "knowledge_identity_max_groups_per_reader": 2000,
+ "knowledge_identity_nesting_max_depth": 10,
  "knowledge_ingest_enabled": true,
  "knowledge_ingest_idle_interval_seconds": 15,
  "knowledge_ingest_interval_seconds": 2,

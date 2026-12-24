@@ -790,10 +790,11 @@ namespace, so the transport first requires the writer role there and refuses a c
 without it as it refuses any namespace the caller cannot write; past that gate every
 failure is one answer, 409 `CLAIM_LOST`: a missing source, another subject's source, a
 claim that is not current. A namespace writer who is not the worker subject cannot
-commit, and nobody claims a source assigned to another subject. `stored`, `put` and
-`renew` are answered as a commit is: the writer role on the namespace they name, then
-the assignment and a current claim, and 409 `CLAIM_LOST` for anything else, with nothing
-written. A token with a narrowed read scope is refused all five ops.
+commit, and nobody claims a source assigned to another subject. `stored`, `put`,
+`put_identities` and `renew` are answered as a commit is: the writer role on the
+namespace they name, then the assignment and a current claim, and 409 `CLAIM_LOST` for
+anything else, with nothing written. A token with a narrowed read scope is refused all
+six ops.
 
 **One turn per source.** A turn is the lease every source's sync turn takes
 (`knowledge-source-sync:` and the source's key, in the Keeper-backed lease table),
@@ -1166,16 +1167,16 @@ shows, or `copies: none` when it holds no copy. A resume answers `copies: kept`.
 `profile_digest`, `selection` and `changed_since` to the subject that assigned it, in
 `assignment`.
 
-The five ops have their own rate classes, apart from the knowledge buckets a reader
-draws from: `source.worker.poll` for `claim`, `stored` and `renew` (20 burst, 2 per
-second per namespace; 200 and 40 per org) and `source.worker.write` for `commit` and `put` (40
-burst, one per two seconds per namespace; 200 and 20 per org), so a fleet of agents that
-each poll one namespace is bounded by the org and never by one agent's readers. A claim
-names no namespace, so its handler draws the poll's buckets before it reads anything.
-An agent's claim draws the namespace bucket on the agent's own namespace. The claim of
-a subject that is no agent's draws a slot of the caller's own in its place, keyed on
-the token's org and subject, so one worker's polls spend no other's. The other three
-ops are drawn by the transport, as for any op that names a namespace.
+The six ops have their own rate classes, apart from the knowledge buckets a reader draws
+from: `source.worker.poll` for `claim`, `stored` and `renew` (20 burst, 2 per second per
+namespace; 200 and 40 per org) and `source.worker.write` for `commit`, `put` and
+`put_identities` (40 burst, one per two seconds per namespace; 200 and 20 per org), so a
+fleet of agents that each poll one namespace is bounded by the org and never by one
+agent's readers. A claim names no namespace, so its handler draws the poll's buckets
+before it reads anything. An agent's claim draws the namespace bucket on the agent's own
+namespace. The claim of a subject that is no agent's draws a slot of the caller's own in
+its place, keyed on the token's org and subject, so one worker's polls spend no other's.
+The other five ops are drawn by the transport, as for any op that names a namespace.
 
 ### Removing an assigned source
 
@@ -3167,6 +3168,107 @@ connected `notion` source, the owner alone, so only the owner sees a page. The l
 lives and dies with its document: a retirement's tombstone carries no list, and no read
 op returns the column.
 
+### Org identity evidence
+
+An org admin may designate one source assigned to a worker, with its
+[identity stream](access-lists.md#identity-stream) on, as the org's identity source
+(`org.set_identity_source`; Settings → Identity). Its memberships are evidence for every
+source that declares `group_evidence: org`: such a source's group entries read the org
+identity source's memberships instead of its own. A source admin declares it, after a dry
+run that lists the 100 most named of the matches between the group entries the source's
+copies name and the directory's groups, the copies naming each entry and the members the
+directory adds beyond the source's own evidence, and counts every match
+(`groups_matched`, an entry that matches two groups counted twice), since the confirm
+admits them all. One statement matches the entries the copies name with the directory's live
+groups before it orders and cuts them, so a match named less often than entries the
+directory does not hold is still listed or counted; only the listed matches have their
+members counted. The confirm sends the dry run's `preview_sha256`, which holds while the
+source's version and the designated source are unchanged. The declaration and the
+designation are two people's acts: the declaration trusts whichever source the org admin
+designates, and both are journalled as widenings. A group entry matches a directory group
+by its stable id; by one of the group's addresses only where the source declares the
+directory authoritative; and never by a display name, so a group the directory knows only
+by its name admits nobody. Only a source whose copies are mirrored may declare it
+(`group_evidence_unmirrored` otherwise), so no dry run of a source with no group entry
+confirms what a later switch to mirrored access admits.
+
+A designated source's turn writes under the org's key (namespace `''` of
+`loom.knowledge_group_members`) whatever its `access`: each group's own members
+(`org-identity-direct`) and, at the turn's end, each group's members flattened through the
+groups it holds, breadth first, at most `knowledge_identity_nesting_max_depth` levels
+(`org-identity`). A path deeper than that is cut and its members are not admitted through
+that group; a group held back into a cycle is cut once. The cuts are counted as edges
+between groups, each once per turn however many groups' walks cut it (`depth_cut`,
+`cycle_cut`, on `org.identity_source` and on the source's `inspect`). A depth cut is an
+edge from a group exactly the bound below some group, by its shortest path, to one that
+group reaches by no path within the bound: members reached only through it are not that
+group's. Only a group whose longest path below passes the bound can cut one; the walks of
+those groups run breadth first together, 1,024 at a time, each group reached carrying the
+walks that reached it as the bits of one integer, so a group many of them hold is crossed
+once per level of a pass, not once per walk. A cycle cut is an edge back into the path of
+one depth-first walk over the turn's groups, one for each cycle it breaks. A group
+flattened through one whose members were not read whole admits nobody. The flattening
+reads each group's own members once and joins the members of a group several groups hold
+once, so a directory where many groups hold one large group reads that group once, not
+once per holder; each holder's flattened row still carries the large group's members, and
+the turn's end hashes each address once however many rows carry it. The planning of the
+walks and their joins run off the event loop a page of walks at a time, and a page ends
+once the walks it joined hold the members one page of the turn sends (50,000), so the
+large group's holders are joined over many pages, not in one; each page plans only the
+walks no earlier page planned. The turn also writes
+a row per address a directory record lists, kept only as
+`person_hash(org, "email", address)` with a state (`loom.org_identity_people`), and the
+record's other addresses as `verified` aliases, `origin: directory`, of the person whose
+account holds its primary, through the org's alias claim check; an address the person
+already holds as an alias an admin entered, `pending` included, stays the admin's. A page
+proves again each directory alias its records still list for the alias's person, setting
+`proved_at` to the turn's claim time under the org's alias lease, so a page whose records
+list an alias takes that lease even when it claims none. A complete turn retires every
+group and person it did not list, past the bound on one source's groups, and every
+directory alias no page of it proved. The proof is of the (person, address) pair,
+not of the address: an address another record lists now keeps no alias of a person whose
+record no longer lists it, as when that person left the directory or no longer maps to one
+active account, and the other person's claim, refused while the alias stood, passes at the
+next turn. An alias the turn holds out is not proved again, so the turn retires it too. A
+directory group it did not list keeps no address or held group, so it matches no group
+entry. That retirement, and the count of readers past the per-reader cap, run after the
+turn is proved again but outside the sources lease, whose hold is bounded for a few
+statements: they admit no one, and remove only what the turn did not list.
+
+Each write of the turn holds its source's sources lease from its proof that the source is
+still designated and active, and its read of two keep-out lists, to its insert: the
+erasure keep-out entries of the source's namespace, and the people rows in state `erased`.
+An address either holds is left out of every membership and alias; the addresses of the
+directory's people held out are counted (`kept_out`, of the last complete turn). A list
+that cannot be read writes nothing, and the turn is not complete. A user erasure writes
+the user's addresses `erased` first, waits for the designated source's running turn, then
+rewrites every org membership row that names the user without them. It finds those rows
+by their member counts and reads and writes them whole within the members one page of the
+turn sends, since each holder of a large group carries all of its members. An `erased`
+hash is never lifted, since a refusal record outlives the person on purpose: an address
+the org later gives to someone else joins no org membership and no directory alias, so
+that person is admitted through their sources' own evidence and their grants, as a person
+outside the directory is, and `kept_out` shows how many listed addresses are held out.
+
+A clear writes the designation off under the source's sources lease, which every write of
+its turn holds from its proof to its insert, then retires every org membership, directory
+alias and people row before it answers. The retirement runs on every clear, so a clear that
+failed part way leaves no source designated and clearing again finishes it. A replace keeps
+them serving until the new source's first complete turn retires what its directory lacks.
+Each `knowledge_source_retire` pass counts a designated source that has run no complete
+turn within its bound into `loom.knowledge.identity.org_stale` (`LoomOrgIdentityStale`),
+the bound counted from the designation until its first complete turn.
+While designated, a source's identity stream cannot be turned off (`org_identity_source`),
+and `org.identity_source` shows only turns that ran under the org's key since the
+designation. A removal of the designated source, or of its namespace, writes only the
+inactive row, which ends its turns' writes, and the source's name is not taken again until
+that row no longer holds the designation; the `knowledge_source_retire` worker retires
+its evidence, in the first `ORPHAN_SECONDS` (10 s) of each pass. Until then the removed
+source's evidence serves: about one pass for each 10 s of retirement work, passes
+`knowledge_source_sync_interval_seconds` (900 s) apart while work is left and the first
+within `knowledge_source_sync_idle_interval_seconds` (1,800 s) after an idle pass, so a
+directory near the per-source group bound (50,000) can take several passes.
+
 ### Who may read
 
 A reader sees a mirrored document when all of these hold:
@@ -3294,8 +3396,10 @@ a mapped email, or a mapped group whose members row of the source is current and
 deleted, whoever its members are: the mapping says the bot reads as the group, and the
 row says the group still exists upstream. A source assigned to a worker subject has its
 memberships read only while its identity stream is on, each row current within the
-source's own bound, so its mapped groups admit nobody while the stream is off. The bot
-is never admitted as a list's
+source's own bound, so its mapped groups admit nobody while the stream is off. A source
+that declares `group_evidence: org` reads its mapped groups from the org identity source's
+rows, matched as its group entries are ([org identity evidence](#org-identity-evidence)),
+and reads no over-cap row for a bot. The bot is never admitted as a list's
 owner or through a domain; an `anyone` list admits it as it admits every reader. A
 delegation token of the bot, its agents' tokens and a bot acting for a person read no
 mapping and cost no row read. A token alone cannot tell a bot from another service

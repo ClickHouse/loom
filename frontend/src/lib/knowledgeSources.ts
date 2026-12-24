@@ -1368,6 +1368,41 @@ export interface KnowledgeSourceDetail extends KnowledgeSource {
   /** What the server could not read for this answer, each `<op>: <effect> (<reason>)`.
    *  Absent when it read everything, and from an older server. */
   degraded?: string[];
+  /** Where a mirrored source's group entries find their members; null for any other
+   *  source, absent from an older server. */
+  group_evidence?: SourceGroupEvidence | null;
+}
+
+/** `server/knowledge/api/models_sources.py::KnowledgeSourceGroupEvidenceShown`. With
+ *  `org`, the namespace's admin is also told the org's identity source as [namespace,
+ *  name] (null when none is designated, and to anyone else) and when its last complete
+ *  turn started ("" before the first). */
+export interface SourceGroupEvidence {
+  mode: "source" | "org";
+  authoritative_directory: boolean;
+  identity_source: [string, string] | null;
+  identity_read_at: string;
+}
+
+/** The Access line for a source's group evidence: where its group entries find their
+ *  members, and with the org's directory the identity source it reads, as the server
+ *  answered it. */
+export function groupEvidenceLine(evidence: SourceGroupEvidence): string {
+  if (evidence.mode === "source") return "Group entries admit the members this source reads.";
+  const how = evidence.authoritative_directory ? " by group id or address" : " by group id";
+  const base = `Group entries admit the members of the org directory's group${how}`;
+  if (!evidence.identity_source) return `${base}.`;
+  const [namespace, name] = evidence.identity_source;
+  return `${base}, read from ${name} in ${namespace}.`;
+}
+
+export const NO_IDENTITY_SOURCE_LINE = "No identity source is designated, so group entries admit nobody.";
+
+/** Whether the Access tab tells the place's administrator that org evidence admits nobody
+ *  because no identity source is designated. The server names the identity source only to
+ *  that administrator, so for anyone else a null one says nothing. */
+export function noIdentitySource(evidence: SourceGroupEvidence, admin: boolean): boolean {
+  return admin && evidence.mode === "org" && !evidence.identity_source;
 }
 
 export interface KnowledgeSourceList {

@@ -19,7 +19,7 @@ from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
 from server.memory.app import search_pages as sp
 from server.memory.app.search import guidance
 from server.memory.domain.procedural_contract import PROCEDURAL_TYPE
-from server.memory.store.rows import IdentityKey
+from server.memory.store.rows import IdentityKey, MemoryRow
 from server.observability import degradations
 from server.transport.reply_budget import PARKERS
 from tests.unit._search_pages_fakes import PageStore, callers_namespaces, search_hit
@@ -118,19 +118,23 @@ def decisions(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
             for key in params["keys"]
         ]
 
-    async def heads(idents: Any) -> dict[Any, Any]:
+    async def heads(idents: list[IdentityKey]) -> dict[IdentityKey, MemoryRow]:
         return {
-            ident: SimpleNamespace(
+            ident: MemoryRow(
                 memory_id=f"id-{ident[5]}",
-                version=1,
-                memory_type="decision",
+                org=ident[0],
                 namespace=ident[1],
                 agent=ident[2],
                 user_id=ident[3],
                 session_id=ident[4],
                 memory_key=ident[5],
+                memory_type="decision",
                 value="o",
-                source_resource_id="",
+                confidence=1.0,
+                version=1,
+                pinned=False,
+                created_at=datetime(2026, 1, 1),
+                expires_at=None,
             )
             for ident in idents
         }

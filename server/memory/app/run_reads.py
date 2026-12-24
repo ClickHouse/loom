@@ -144,9 +144,13 @@ def _reader(p: Principal, ident: Ident) -> Reader:
     return (ident.namespace, ident.session_id, tuple(_subjects(p, ident)))
 
 
-def _subjects(p: Principal, ident: Ident) -> list[str]:
+def _subjects(p: Principal, ident: Ident, namespace: str = "") -> list[str]:
     return subjects_of(
-        user_id=ident.user_id, actor=ident.actor, family=p.family, principal_set=p.principal_set
+        user_id=ident.user_id,
+        actor=ident.actor,
+        family=p.family,
+        principal_set=p.principal_set,
+        namespace=namespace,
     )
 
 
@@ -168,12 +172,33 @@ def claims_of(auth: AuthInfo) -> Claims:
         reads_as_creator=bool(auth.reads_as_creator),
         bot_flagged=bool(auth.bot_flags.in_token()),
         person=own_namespace.person_behind(auth),
+        credential_kind=str(auth.credential_kind or ""),
     )
 
 
 def principal(auth: AuthInfo | None) -> Principal | None:
     """The writer of a request; None with auth off."""
     return labels.principal_of(None if auth is None else claims_of(auth))
+
+
+def credential_kind(auth: AuthInfo) -> str:
+    """The kind of credential a request writes as (`labels.writer_of`): the kind its token
+    names, else the kind its other claims show, and a bot's kind for a caller acting for a
+    person, whatever its token names."""
+    return labels.writer_of(claims_of(auth))[1]
+
+
+def bot_family(auth: AuthInfo) -> str:
+    """The run family of a request that follows the bot rules, '' for a person's: the bot
+    a person entry of its label names (`namespace_labels.install`)."""
+    p = principal(auth)
+    return p.family if p is not None and p.rule == "bot" else ""
+
+
+def working_bot(p: Principal | None) -> str:
+    """The registered bot whose working namespaces a request reads in place of themselves
+    (`served_entries`): its bot's name when it follows the bot rules, else ''."""
+    return p.bot_name if p is not None and p.rule == "bot" else ""
 
 
 @dataclass(slots=True)
@@ -457,7 +482,7 @@ async def _record(rec: Recording, op: Operation, names: set[str], served: Served
     try:
         # Read on every reply, before `_seen`: a namespace erasure gives the namespace a
         # new incarnation and deletes its rows, so a read after it is a row to write again.
-        entries = await _entries(rec.org, names)
+        entries = await _entries(rec.org, names, bot=working_bot(p))
         if label_held := await label_entries(rec.org, served):
             entries = sorted({*entries, *label_held}, key=lambda e: (e.namespace, e.incarnation))
     except namespace_labels.LabelStateUnavailable as e:
@@ -641,11 +666,11 @@ async def _keys(org: str, p: Principal, audience: str) -> tuple[list[str], str]:
     return keys, begins
 
 
-async def _entries(org: str, names: Iterable[str]) -> list[ServedEntry]:
+async def _entries(org: str, names: Iterable[str], *, bot: str = "") -> list[ServedEntry]:
     """Each namespace served with its incarnation, and each namespace its default label
-    names with that one's."""
+    names with that one's, a working namespace of `bot` as `served_entries` reads it."""
     served = list(names)
-    return served_entries(await label_state(org, served), served)
+    return served_entries(await label_state(org, served), served, bot=bot)
 
 
 async def label_state(
@@ -666,16 +691,23 @@ async def label_state(
 
 
 def served_entries(
-    known: Mapping[str, NamespaceLabelFacts], names: Iterable[str]
+    known: Mapping[str, NamespaceLabelFacts], names: Iterable[str], *, bot: str = ""
 ) -> list[ServedEntry]:
     """What a read of each of `names` records, from their `label_state`: its own entry
-    and those of the namespaces its default label names."""
+    and those of the namespaces its default label names. A working namespace of `bot` (its
+    `working_for` names the bot, and it has a default label) passes on its default label
+    in place of itself: its rows' own labels are recorded beside it (`label_entries`)."""
     found = {
         ServedEntry(n, int(known[n].incarnation))
         for name in names
-        for n in (name, *known[name].default_label)
+        for n in (*_own_entry(name, known[name], bot), *known[name].default_label)
     }
     return sorted(found, key=lambda e: (e.namespace, e.incarnation))
+
+
+def _own_entry(name: str, f: NamespaceLabelFacts, bot: str) -> tuple[str, ...]:
+    """`name` as a read of it records itself: none for a working namespace of `bot`."""
+    return () if bot and bot in f.working_for and f.default_label else (name,)
 
 
 async def label_entries(org: str, served: Served) -> set[ServedEntry]:
@@ -799,7 +831,7 @@ def _row(
         "session_id": ident.session_id,
         "session_namespace": ident.namespace,
         "actor": ident.actor,
-        "subjects": _subjects(p, ident),
+        "subjects": _subjects(p, ident, namespace),
         "first_read_at": now,
         "expires_at": expires,
     }
@@ -945,12 +977,18 @@ async def reads_of(org: str, key: str, *, chain: bool = True) -> RunReads:
     runs, each once; a chain that holds more, grown past the limit after its links were
     checked (a run it continues took a parent later), reads as truncated. Raises
     `RunReadsUnavailable`."""
-    reads = _reads()
     begin_row, walked = await asyncio.gather(
-        reads.begin_of(org, key), label_reads(org, key, chain=chain)
+        _reads().begin_of(org, key), marked_reads(org, key, chain=chain)
     )
-    marked = await reads.incomplete_of(org, walked.chain, PARENT_CHAIN_MAX + 1)
-    return replace(walked, begin=begin_row, incomplete=walked.incomplete or bool(marked))
+    return replace(walked, begin=begin_row)
+
+
+async def marked_reads(org: str, key: str, *, chain: bool = True) -> RunReads:
+    """`label_reads` with the separate marker read `reads_of` adds, without the begin row:
+    for a write that a run's lost reads refuse. Raises `RunReadsUnavailable`."""
+    walked = await label_reads(org, key, chain=chain)
+    marked = await _reads().incomplete_of(org, walked.chain, PARENT_CHAIN_MAX + 1)
+    return replace(walked, incomplete=walked.incomplete or bool(marked))
 
 
 async def label_reads(org: str, key: str, *, chain: bool = True) -> RunReads:
@@ -1023,19 +1061,21 @@ DERIVATION_UNKNOWN_TEXT: Final = (
 )
 
 
-async def cited(org: str, run_id: str, p: Principal) -> RunReads:
-    """The record of the run a write cites (`derived_from_run`), with the runs it continues.
-    Raises `DerivationUnknownError`, in one text for every case, for a run with no begin row
-    in this org, one begun before the record's retention, and one of another family whose
-    bot has not named the writer its companion writer; `RunReadsUnavailable` when the
-    record cannot be read."""
+async def cited(org: str, run_id: str, p: Principal, *, marked: bool = False) -> RunReads:
+    """The record of the run a write cites (`derived_from_run`), with the runs it continues
+    and its begin row; with `marked`, its markers too (`marked_reads`), for a write that a
+    run's lost reads refuse. Raises `DerivationUnknownError`, in one text for
+    every case, for a run with no begin row in this org, one begun before the record's
+    retention, and one of another family whose bot has not named the writer its companion
+    writer; `RunReadsUnavailable` when the record cannot be read."""
     b = await family_of_run(org, run_id)
     oldest = naive_utc_now() - timedelta(days=int(settings.run_reads_retention_days))
     if b is None or to_naive_utc(b.began_at) < oldest:
         raise DerivationUnknownError(DERIVATION_UNKNOWN_TEXT)
     if b.family != p.family and not await companion_of(org, b.family, p.family):
         raise DerivationUnknownError(DERIVATION_UNKNOWN_TEXT)
-    return await label_reads(org, labels.run_key(run_id), chain=True)
+    read = marked_reads if marked else label_reads
+    return replace(await read(org, labels.run_key(run_id), chain=True), begin=b)
 
 
 async def companion_of(org: str, parent_family: str, child_family: str) -> bool:

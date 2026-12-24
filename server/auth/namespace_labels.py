@@ -35,7 +35,7 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Coroutine, Iterable, Mapping, Sequence
+from collections.abc import Callable, Coroutine, Iterable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, fields, replace
 from types import MappingProxyType
@@ -52,7 +52,8 @@ from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
 if TYPE_CHECKING:
-    from server.auth.jwt import AuthorizationClaims
+    from server.auth.jwt import AuthInfo, AuthorizationClaims
+    from server.auth.reach import Reach
     from server.operations.base import Role
 
 log = logging.getLogger(__name__)
@@ -139,6 +140,13 @@ async def default_label(org: str, namespace: str) -> frozenset[str]:
     """The namespaces `namespace`'s default label names, from the org's cached settings
     alone: no incarnation is read. Raises `LabelStateUnavailable` when unread."""
     return frozenset((await _state(org)).settings.get(namespace, _DEFAULT).default_label)
+
+
+async def label_person_writes(org: str, namespace: str) -> bool:
+    """Whether `namespace`'s settings label people's writes from their runs, from the org's
+    cached settings alone: no incarnation is read. Raises `LabelStateUnavailable` when
+    unread."""
+    return (await _state(org)).settings.get(namespace, _DEFAULT).label_person_writes
 
 
 async def configured_names(org: str) -> list[str]:
@@ -334,8 +342,29 @@ reach_memo: ContextVar[dict[tuple[str, str, Any], bool | None] | None] = Context
 )
 
 
-def install() -> None:
-    """Make `request_scope` the loader of `label_scope.scope` in this process."""
+# The login handle each address a request reads as stands for, by (org, address): the
+# directory is read once per request (`_reader_handle`). Binding a principal gives the
+# request a fresh one, which the tasks it starts share (`context.set_current_auth`).
+reader_memo: ContextVar[dict[tuple[str, str], str] | None] = ContextVar(
+    "loom_label_readers", default=None
+)
+
+
+def _no_bot(auth: AuthInfo) -> str:
+    return ""
+
+
+# The run family of a request that follows the bot rules, '' for a person's: the bot a
+# person entry's bot form admits (`label_scope.entry_admitted`). The memory plane's writer
+# rule, installed at boot; until then no request reads as a bot.
+_bot_of: Callable[[AuthInfo], str] = _no_bot
+
+
+def install(bot_of: Callable[[AuthInfo], str]) -> None:
+    """Make `request_scope` the loader of `label_scope.scope` in this process, reading a
+    request's bot family with `bot_of`."""
+    global _bot_of
+    _bot_of = bot_of
     label_scope.install(request_scope)
 
 
@@ -630,30 +659,37 @@ async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
     not load whole is `capped`, and a statement judges its sets in SQL by what the request
     holds of the namespaces the loaded sets name (`admit`); under the Postgres authority
     no statement can read the sets, so a scope holds no `admit` and a term binds the
-    readable ids it holds. Label state that cannot be read serves no shadow row; the
-    removal part of `scope` is kept."""
+    readable ids it holds. A person entry is held by whom the request reads as, and one its
+    caller holds that its audience hides is noted as the audience's cut. Label state that
+    cannot be read serves no shadow row; the removal part of `scope` is kept."""
     targets = [t for t in scope.targets or () if not naming.is_reserved_name(t)]
     if not targets:
         return scope
     try:
         sets = await shadow_sets(org, [naming.shadow_of(t) for t in targets])
-        named = {
-            label_scope.entry_namespace(e)
-            for held in sets.values()
-            for _, entries in held.sets
-            for e in entries
-            if not label_scope.is_person_entry(e)
-        }
-        if not named:
+        entries = {e for held in sets.values() for _, found in held.sets for e in found}
+        if not entries:
             return scope
-        admit = await _admission(org, named)
+        named = {
+            label_scope.entry_namespace(e) for e in entries if not label_scope.is_person_entry(e)
+        }
+        # A capped shadow's statement judges sets the loader did not read, which may name
+        # a person too.
+        needs_persons = any(held.capped for held in sets.values()) or any(
+            label_scope.is_person_entry(e) for e in entries
+        )
+        admit = await _admission(org, named, needs_persons=needs_persons)
     except Exception as e:  # noqa: BLE001 — unreadable label state serves no shadow row
         log.warning("label sets of org %s unread: %s", log_value(org), error_summary(e))
         return scope
+    if _audience_hides_a_person(entries, admit):
+        from server.auth import reach
+
+        reach.note_uncounted()
     shadows: dict[str, tuple[int, ...]] = {}
     for shadow, held in sets.items():
         if readable := tuple(
-            i for i, entries in held.sets if label_scope.set_admitted(entries, admit)
+            i for i, members in held.sets if label_scope.set_admitted(members, admit)
         ):
             shadows[shadow] = readable
     return replace(
@@ -666,12 +702,27 @@ async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
     )
 
 
+def _audience_hides_a_person(entries: Iterable[str], admit: AdmitContext) -> bool:
+    """Whether the request's audience hides a person entry its caller holds without one:
+    a person reading for a group leaves out their own rows, which no read counts, as a
+    namespace the audience cuts does (`_admission`)."""
+    if not admit.audience:
+        return False
+    caller = AdmitContext(reader=admit.reader, bot=admit.bot)
+    return any(
+        label_scope.is_person_entry(e)
+        and label_scope.entry_admitted(e, caller)
+        and not label_scope.entry_admitted(e, admit)
+        for e in entries
+    )
+
+
 # The label namespaces one admission asks the gate about at once.
 # not a setting: one request's fan-out; the client pools bound the total
 _ADMISSION_AT_ONCE: Final = 16
 
 
-async def _admission(org: str, names: set[str]) -> AdmitContext:
+async def _admission(org: str, names: set[str], *, needs_persons: bool = False) -> AdmitContext:
     """What the request holds of `names` (the namespaces label sets name), each at its
     current incarnation: those the gate admits the request to now (`authz.row_reach`, its
     caller's own reach, its audience and the label settings, as for a namespace it names).
@@ -682,8 +733,11 @@ async def _admission(org: str, names: set[str]) -> AdmitContext:
     the audience cost it included. The checks decide which rows a read may show, not a
     namespace the call acts on, so none is kept for a repeat of the call
     (`request_work.handler_checks_unnoted`). Within a request the gate is asked once per
-    namespace (`reach_memo`), whatever scope asks."""
+    namespace (`reach_memo`), whatever scope asks. With `needs_persons` (a set may name a
+    person), the context also says whom the request reads as, its bot and its audience
+    (`_person_context`)."""
     from server.auth import authz, reach
+    from server.auth.context import current_auth
     from server.auth.fail_closed import note_answered_unverified
     from server.core.background import bounded_gather
 
@@ -703,7 +757,50 @@ async def _admission(org: str, names: set[str]) -> AdmitContext:
         reach.note_uncounted()
     held = [n for n in sorted(names) if known[(org, n, bound)]]
     incarnations = await facts(org, held)
-    return AdmitContext(frozenset(f"{n}#{incarnations[n].incarnation}" for n in held))
+    auth = current_auth()
+    reader, bot, audience = (
+        await _person_context(org, auth, bound)
+        if needs_persons and auth is not None
+        else ("", "", "")
+    )
+    return AdmitContext(
+        frozenset(f"{n}#{incarnations[n].incarnation}" for n in held),
+        reader=reader,
+        bot=bot,
+        audience=audience,
+    )
+
+
+async def _person_context(org: str, auth: AuthInfo, bound: Reach | None) -> tuple[str, str, str]:
+    """Whom a request reads as for a person entry (its person's login handle,
+    lower-cased: a person's own or personal token, a delegation's person, the person a
+    strict caller acts for; '' for a bot's own token and an attribution caller), its run
+    family when it follows the bot rules (`_bot_of`), and its audience, lower-cased."""
+    from server.auth.own_namespace import person_behind
+
+    if auth.impersonated_by:
+        reader = auth.subject if auth.bot_flags.acting_for == "strict" else ""
+    else:
+        reader = person_behind(auth)
+    if "@" in reader:
+        reader = await _reader_handle(org, reader)
+    audience = bound.audience.wire() if bound is not None else ""
+    return reader.lower(), _bot_of(auth), audience.lower()
+
+
+async def _reader_handle(org: str, address: str) -> str:
+    """The login handle the address a request reads as stands for
+    (`aliases.canonical_subject`, uncached as it is on the audience path), read once per
+    request; a failed read raises and is kept by no request."""
+    from server.auth import aliases
+
+    memo = reader_memo.get()
+    if memo is None:  # no principal bound: nothing to share the read with
+        return await aliases.canonical_subject(org, address)
+    key = (org, address)
+    if key not in memo:
+        memo[key] = await aliases.canonical_subject(org, address)
+    return memo[key]
 
 
 async def _everyone_granted(

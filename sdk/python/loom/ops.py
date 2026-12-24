@@ -537,6 +537,7 @@ OpName = Literal[
     "org.domain.remove",
     "org.domain.verify",
     "org.get",
+    "org.identity_source",
     "org.issuers.delete",
     "org.issuers.get",
     "org.issuers.set",
@@ -545,6 +546,7 @@ OpName = Literal[
     "org.retention",
     "org.scim.issue",
     "org.scim.revoke",
+    "org.set_identity_source",
     "org.set_model_calls",
     "org.set_retention",
     "org.sso.delete",
@@ -1145,6 +1147,7 @@ OP_NAMES: tuple[str, ...] = (
     "org.domain.remove",
     "org.domain.verify",
     "org.get",
+    "org.identity_source",
     "org.issuers.delete",
     "org.issuers.get",
     "org.issuers.set",
@@ -1153,6 +1156,7 @@ OP_NAMES: tuple[str, ...] = (
     "org.retention",
     "org.scim.issue",
     "org.scim.revoke",
+    "org.set_identity_source",
     "org.set_model_calls",
     "org.set_retention",
     "org.sso.delete",
@@ -7067,6 +7071,18 @@ OPS: dict[str, OpSpec] = {
         False,
         False,
     ),
+    "org.identity_source": OpSpec(
+        "org.identity_source",
+        "OrgIdentitySourceInput",
+        "OrgIdentitySourceBody",
+        "OrgIdentitySourceOutput",
+        True,
+        "org_admin",
+        "experimental",
+        100,
+        False,
+        False,
+    ),
     "org.issuers.delete": OpSpec(
         "org.issuers.delete",
         "OrgIssuersDeleteInput",
@@ -7161,6 +7177,18 @@ OPS: dict[str, OpSpec] = {
         "org_admin",
         "experimental",
         100,
+        True,
+        False,
+    ),
+    "org.set_identity_source": OpSpec(
+        "org.set_identity_source",
+        "OrgSetIdentitySourceInput",
+        "OrgSetIdentitySourceBody",
+        "OrgIdentitySourceOutput",
+        True,
+        "org_admin",
+        "experimental",
+        3000,
         True,
         False,
     ),
@@ -8753,6 +8781,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "document_review": "document_rules",
         "dry_run": "",
         "facet_person_grouping": "",
+        "label_person_writes": "label_person_writes",
         "link_suggestions": "",
         "memory_protection": "memory_protection",
         "preferred_namespaces": "",
@@ -9708,6 +9737,7 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_observe_record": "observe.record",
     "loom_ops_capabilities": "ops.capabilities",
     "loom_ops_incidents": "ops.incidents",
+    "loom_org_identity_source": "org.identity_source",
     "loom_org_model_calls": "org.model_calls",
     "loom_org_retention": "org.retention",
     "loom_policy_check": "policy.check",
@@ -27956,6 +27986,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     reads_as: NotRequired[Optional[dict[str, list[str]]]]
     reads_as_person: NotRequired[Optional[list[str]]]
     reads_as_unchecked: NotRequired[Optional[list[str]]]
+    group_evidence: NotRequired[Optional["KnowledgeSourceGroupEvidenceShown"]]
     identity_stream: NotRequired[bool]
     identity_kind: NotRequired[str]
     repo: NotRequired[str]
@@ -28227,6 +28258,10 @@ class KnowledgeSourceIdentities(TypedDict, total=False):
     groups: NotRequired[int]
     users_status: NotRequired[str]
     due_at: NotRequired[str]
+    org_identity: NotRequired[bool]
+    kept_out: NotRequired[Optional[int]]
+    depth_cut: NotRequired[Optional[int]]
+    cycle_cut: NotRequired[Optional[int]]
 
 
 class KnowledgeSourceDocument(TypedDict, total=False):
@@ -28239,6 +28274,15 @@ class KnowledgeSourceDocument(TypedDict, total=False):
     hold_ids: NotRequired[Optional[list[str]]]
     item_time: NotRequired[str]
     time_precision: NotRequired[str]
+
+
+class KnowledgeSourceGroupEvidenceShown(TypedDict, total=False):
+    "Where a source's group entries find their members, as stored."
+
+    mode: Required[Literal["source", "org"]]
+    authoritative_directory: NotRequired[bool]
+    identity_source: NotRequired[Optional[list[str]]]
+    identity_read_at: NotRequired[str]
 
 
 class KnowledgeSourceWorker(TypedDict, total=False):
@@ -29138,6 +29182,7 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     profile: NotRequired[Optional["SourceProfile"]]
     reads_as: NotRequired[Optional[dict[str, list[str]]]]
     dry_run: NotRequired[bool]
+    group_evidence: NotRequired[Optional["KnowledgeSourceGroupEvidence"]]
     preview_sha256: NotRequired[str]
     recheck_after_s: NotRequired[Optional[int]]
     derivation: NotRequired[Optional[Literal["cancel", "resume"]]]
@@ -29167,6 +29212,13 @@ class TermsInput(TypedDict, total=False):
     storage: Required[Literal["allowed", "bounded", "forbidden"]]
     bounded_days: NotRequired[Optional[int]]
     note: NotRequired[str]
+
+
+class KnowledgeSourceGroupEvidence(TypedDict, total=False):
+    "Where a source's group entries find their members."
+
+    mode: Required[Literal["source", "org"]]
+    authoritative_directory: NotRequired[bool]
 
 
 class KnowledgeSourceUpdateBody(TypedDict, total=False):
@@ -29217,6 +29269,7 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     profile: NotRequired[Optional["SourceProfile"]]
     reads_as: NotRequired[Optional[dict[str, list[str]]]]
     dry_run: NotRequired[bool]
+    group_evidence: NotRequired[Optional["KnowledgeSourceGroupEvidence"]]
     preview_sha256: NotRequired[str]
     recheck_after_s: NotRequired[Optional[int]]
     derivation: NotRequired[Optional[Literal["cancel", "resume"]]]
@@ -29256,6 +29309,7 @@ class KnowledgeSourceUpdateOutput(TypedDict, total=False):
     preview_sha256: NotRequired[str]
     profile: NotRequired[Optional["ProfileAnswer"]]
     preview: NotRequired[Optional["ProfilePreview"]]
+    group_evidence: NotRequired[Optional["KnowledgeSourceGroupEvidencePreview"]]
     derivation: NotRequired[Optional["KnowledgeSourceDerivation"]]
 
 
@@ -29383,6 +29437,24 @@ class PreviewBackfill(TypedDict, total=False):
 
     items: NotRequired[int]
     classes: NotRequired[list[str]]
+
+
+class KnowledgeSourceGroupEvidencePreview(TypedDict, total=False):
+    mode: Required[Literal["source", "org"]]
+    authoritative_directory: Required[bool]
+    identity_source: NotRequired[Optional[list[str]]]
+    groups: NotRequired[list["KnowledgeSourceEvidenceGroup"]]
+    groups_matched: NotRequired[int]
+    preview_sha256: Required[str]
+
+
+class KnowledgeSourceEvidenceGroup(TypedDict, total=False):
+    entry: Required[str]
+    group_id: Required[str]
+    matched_by: Required[Literal["id", "email"]]
+    items: Required[int]
+    members: Required[int]
+    added: Required[int]
 
 
 class KnowledgeSourceWorkerClaimInput(TypedDict, total=False):
@@ -29738,6 +29810,8 @@ class KnowledgeSourceWorkerIdentityUser(TypedDict, total=False):
     name: NotRequired[str]
     email: NotRequired[str]
     email_verified: NotRequired[bool]
+    emails: NotRequired[list[str]]
+    active: NotRequired[bool]
 
 
 class KnowledgeSourceWorkerIdentityGroup(TypedDict, total=False):
@@ -29746,6 +29820,9 @@ class KnowledgeSourceWorkerIdentityGroup(TypedDict, total=False):
     id: Required[str]
     members: NotRequired[list[str]]
     complete: NotRequired[bool]
+    display_name: NotRequired[str]
+    emails: NotRequired[list[str]]
+    member_groups: NotRequired[list[str]]
 
 
 class KnowledgeSourceWorkerPutIdentitiesBody(TypedDict, total=False):
@@ -40385,6 +40462,7 @@ class NamespaceRegisterInput(TypedDict, total=False):
     facet_person_grouping: NotRequired[Optional[Literal["allow", "deny"]]]
     dry_run: NotRequired[bool]
     preview_sha256: NotRequired[Optional[str]]
+    label_person_writes: NotRequired[Optional[bool]]
 
 
 class NamespaceRetrievalDefaults(TypedDict, total=False):
@@ -40482,6 +40560,7 @@ class NamespaceRegisterBody(TypedDict, total=False):
     facet_person_grouping: NotRequired[Optional[Literal["allow", "deny"]]]
     dry_run: NotRequired[bool]
     preview_sha256: NotRequired[Optional[str]]
+    label_person_writes: NotRequired[Optional[bool]]
 
 
 class NamespaceRegisterOutput(TypedDict, total=False):
@@ -40496,6 +40575,7 @@ class NamespaceRegisterOutput(TypedDict, total=False):
     clean_up_auto: NotRequired[Literal["", "misleading", "misleading_and_unused"]]
     document_rules: NotRequired[Optional["DocumentRulesOut"]]
     attribution_preview: NotRequired[Optional["AttributionPreview"]]
+    label_person_writes: NotRequired[Optional[bool]]
 
 
 class NamespaceRegisterCategoryInput(TypedDict, total=False):
@@ -42088,6 +42168,28 @@ class OrgGetBody(TypedDict, total=False):
     name: Required[str]
 
 
+class OrgIdentitySourceInput(TypedDict, total=False):
+    "Read the org's identity source and its last complete identity turn."
+
+    org: Required[str]
+
+
+class OrgIdentitySourceBody(TypedDict, total=False):
+    "Read the org's identity source and its last complete identity turn."
+
+    org: NotRequired[str]
+
+
+class OrgIdentitySourceOutput(TypedDict, total=False):
+    org: Required[str]
+    namespace: NotRequired[Optional[str]]
+    name: NotRequired[Optional[str]]
+    last_complete_turn_at: NotRequired[Optional[str]]
+    kept_out: NotRequired[Optional[int]]
+    depth_cut: NotRequired[Optional[int]]
+    cycle_cut: NotRequired[Optional[int]]
+
+
 class OrgIssuersDeleteInput(TypedDict, total=False):
     "Remove one of the org's own end-user token issuers."
 
@@ -42247,6 +42349,24 @@ class OrgScimRevokeBody(TypedDict, total=False):
 
 class OrgScimRevokeOutput(TypedDict, total=False):
     revoked: Required[int]
+
+
+class OrgSetIdentitySourceInput(TypedDict, total=False):
+    "Designate the org's identity source, or clear the designation with `clear`."
+
+    org: Required[str]
+    namespace: NotRequired[str]
+    name: NotRequired[str]
+    clear: NotRequired[bool]
+
+
+class OrgSetIdentitySourceBody(TypedDict, total=False):
+    "Designate the org's identity source, or clear the designation with `clear`."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: NotRequired[str]
+    clear: NotRequired[bool]
 
 
 class OrgSetModelCallsInput(TypedDict, total=False):

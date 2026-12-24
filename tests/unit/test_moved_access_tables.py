@@ -594,6 +594,7 @@ BRANCHED_BY: dict[str, tuple[str, ...]] = {
         "server/auth/alias_rows.py::_read_for_check",
         "server/auth/alias_rows.py::addresses_of",
         "server/auth/alias_rows.py::admitted",
+        "server/auth/alias_rows.py::persons_of",
     ),
     "server/auth/aliases.py::_rows_in_clickhouse": ("server/auth/aliases.py::_rows",),
     "server/auth/aliases.py::_ties_in_clickhouse": ("server/auth/aliases.py::_tie_rows",),
