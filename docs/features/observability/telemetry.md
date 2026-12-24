@@ -785,8 +785,10 @@ otherwise it runs `ensure`.
   to a refused proof's cleanup of its own key).
 - `outcome`: `absent` (its requests are admitted), `set` (the latch is set: a 409 for a
   request, the confirmed write for `ensure`), `unreadable` (the proof passed its
-  deadline or met a store too busy to run a statement) and `unavailable` (every other
-  refusal). A request answered `unreadable` or `unavailable` waits for one more proof
+  deadline; the store could not answer one of its statements: no connection, a busy
+  store, or a state of the store's own that clears by itself; or the process's ClickHouse
+  client reconnected while the proof ran) and `unavailable` (every other refusal). A
+  request answered `unreadable` or `unavailable` waits for one more proof
   while it has time left, and answers 503 or 409 by the last proof it waited for. A
   cancelled proof reached no decision and records nothing. `kept` counts only `absent`
   and `set`: a refusal is never kept.
