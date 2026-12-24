@@ -42,7 +42,8 @@ needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse bin
 # ann, boss, gil, lister, mem and vic each own a standard namespace of their name. Three
 # namespaces are restricted: `vault`, which ann and gil hold a viewer grant on and vic
 # an admin grant; `crypt`, soft-deleted; and `repo`, a repository whose rule resolves to
-# approval. Nobody holds a grant on the last two.
+# approval. Nobody holds a grant on the last two. `vault` alone sets memory protection and
+# the daily clean-up.
 _ROWS = (
     ddl("namespaces"),
     "INSERT INTO loom.namespaces (org, namespace, owner_email, classification, active,"
@@ -55,10 +56,10 @@ _ROWS = (
     " ('o', 'vic', 'vic', 'standard', 1, now(), now()),"
     " ('o', 'crypt', 'vic', 'restricted', 0, now(), now())",
     "INSERT INTO loom.namespaces (org, namespace, owner_email, description, tags,"
-    " budget_alert_inbox, retention_days, daily_cost_cap_usd, classification, active,"
-    " created_at, updated_at) VALUES"
+    " budget_alert_inbox, retention_days, daily_cost_cap_usd, memory_protection,"
+    " clean_up_auto, classification, active, created_at, updated_at) VALUES"
     " ('o', 'vault', 'vic', 'merger plan', ['legal'], 'vault-alerts', 30, 12.5,"
-    " 'restricted', 1, now(), now())",
+    " 'people', 'misleading', 'restricted', 1, now(), now())",
     "INSERT INTO loom.namespaces (org, namespace, owner_email, kind, visibility,"
     " join_policy, tags, classification, active, created_at, updated_at) VALUES"
     " ('o', 'repo', 'vic', 'code', 'private', 'approval', ['code'], 'restricted', 1,"
@@ -218,8 +219,9 @@ _ONE_PARAMETER_TEXT = (
     " conversation_logging_enabled, capture_generation_io, coverage_sweep,"
     " consolidation_enabled, daily_cost_cap_usd, daily_user_cost_cap_usd,"
     " budget_alert_inbox, reminder_inbox, conflict_threshold, retention_days, warm_days,"
-    " toString(visibility) AS visibility, curator_mode, review_policy, user_corrections,"
-    " link_suggestions, toString(classification) AS classification, created_at, updated_at"
+    " toString(visibility) AS visibility, curator_mode, review_policy, memory_protection,"
+    " clean_up_auto, user_corrections, link_suggestions,"
+    " toString(classification) AS classification, created_at, updated_at"
     " FROM loom.namespaces FINAL"
     " WHERE org = {org:String}"
     " AND (NOT startsWith(namespace, {col_prefix:String})"
@@ -321,10 +323,15 @@ async def test_a_caller_the_gate_admits_lists_it_whole(handler_client: _Recordin
         "visibility": "private",
         "curator_mode": "off",
         "review_policy": "off",
+        "memory_protection": "people",
+        "clean_up_auto": "misleading",
         "user_corrections": None,
         "link_suggestions": None,
         "classification": "restricted",
     }
+    # A row that never set them serves memory protection off and no daily clean-up.
+    own = next(row for row in out.rows if row.namespace == "ann")
+    assert (own.memory_protection, own.clean_up_auto) == ("off", "")
     # The dashboard leaves a restricted row out of what an org admin's reach manages.
     assert {r.classification for r in out.rows if r.namespace != "vault"} == {"standard"}
     assert _names(await _list(ann, tags=["legal"])) == ["vault"]
