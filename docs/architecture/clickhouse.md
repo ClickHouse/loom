@@ -3772,10 +3772,11 @@ is built, tasks spawned inside it included, or sends `ch.decision_settings()` it
 funnels that do are the erasure residue census, the speaker erasure's census, its copy of
 the preview record under the erasure's id, which every step erases by, and the reads of the
 record's marker and the copy's that say whether it copies a namespace or fails
-`preview_stale` (`_copy_preview`, `_preview_held`), its reads of the passages its preview
-showed in a listed document whose head holds none of the person's selected turns, or that
-has no head, and of the copies below that head, which decide whether the rewrite records
-the document `erased` or `already_removed` (`_copies_holding`), its judgement of the
+`preview_stale` (`_copy_preview`, `_preview_held`) and whether a journal replay lists the
+erasure for re-issue (`preview_lost`), its reads of the passages its preview showed in a
+listed document whose head holds none of the person's selected turns, or that has no
+head, and of the document's stored copies, which decide whether the rewrite records it
+`erased` or `already_removed` (`_copies_holding`), its judgement of the
 decisions mined from a document's versions (`_judged_decisions` in
 `server/erasure/app/speaker_saga.py`, which its steps, the release runner and
 `after_mined` share), its read of a namespace's selection and the labels its preview
