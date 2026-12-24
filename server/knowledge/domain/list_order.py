@@ -39,6 +39,16 @@ PathBound = tuple[str, str, bool]
 # The character after '/', so every address under a prefix entry `P…/` sorts below `P…0`.
 _AFTER_SLASH = "0"
 
+# The start of an address that names a scheme: the scheme, its ':' and every '/' right
+# after it (`doc://`, `file:///`), as a pattern RE2 and Python's `re` read alike. Those
+# slashes separate the scheme from the address's first segment, so a folder listing ends
+# no folder at them: the first folder of `doc://kb/a.md` is `doc://kb/`, not `doc:/` and
+# then a folder with an empty name. The pattern takes the whole run, a single '/' too
+# (`file:/etc/`): were `ab:/` a folder beside `ab://x/`, it would be a prefix of
+# addresses listed under another entry, and the bound after it (`after_path_entry`)
+# would pass them unread.
+SCHEME_START = "^[A-Za-z][A-Za-z0-9+.-]*:/+"
+
 
 def keys(order: str) -> tuple[str, str, str]:
     """The three keys a list in `order` sorts by, each descending, and compares as one
@@ -57,10 +67,12 @@ def after_path_entry(namespace: str, entry: str, is_prefix: bool) -> PathBound:
     """Where a folder listing continues after `entry`: past every address under a prefix
     entry (its last '/' raised to '0', an address the next page may start at), or past a
     document's address. No character lies between '/' and '0', so no other address falls
-    between a prefix entry's subtree and that bound."""
+    between a prefix entry's subtree and that bound. The subtree is the entry's whole
+    count: every address that starts with a prefix entry is counted under it
+    (`SCHEME_START`), so the bound passes no address of another entry."""
     if is_prefix:
         return (namespace, entry[:-1] + _AFTER_SLASH, True)
     return (namespace, entry, False)
 
 
-__all__ = ["PathBound", "Position", "after_path_entry", "keys", "position"]
+__all__ = ["SCHEME_START", "PathBound", "Position", "after_path_entry", "keys", "position"]

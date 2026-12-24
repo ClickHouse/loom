@@ -6763,6 +6763,15 @@ With the documents `docs/adr/0001.md`, `docs/adr/0002.md`, `docs/adr/drafts/a.md
 
 `docs/adr/` sorts before `docs/adr0.md` because `/` is the byte below `0`.
 
+An address that starts with a scheme keeps the scheme, its `:` and the slashes right
+after it in its first segment, so the `//` of `doc://kb/policy.md` names no folder of
+its own: the top lists it under the prefix `doc://kb/`, and `file:///srv/runbook.md`
+under `file:///srv/`. A prefix that ends before the first segment (`doc:`, `doc:/`,
+`doc://`) lists the same entries. A scheme is a letter followed by letters, digits, `+`,
+`.` or `-`, at the start of the address. Every other `/` ends a segment, an empty one
+too: `docs/` lists `docs//x.md` under the prefix `docs//`. An address with no `/` after
+its scheme's slashes, such as `https://example.com`, is a row of the top.
+
 - **Filters.** The tag, date, namespace and `include_superseded` filters combine with
   `delimiter`, and narrow the counts too. A filter that orders the list another way or
   selects documents by their [properties](#frontmatter-properties) does not: `delimiter`

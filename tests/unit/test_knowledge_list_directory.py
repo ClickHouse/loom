@@ -101,6 +101,58 @@ def test_the_top_is_listed_without_a_prefix() -> None:
 
 
 @needs_clickhouse
+def test_the_slashes_after_a_scheme_end_no_folder() -> None:
+    """The first folder of `doc://kb/…` is `doc://kb/`, from the top and from every
+    prefix that ends inside `doc://`. Fails when the cut is the first '/' after the
+    prefix: the top then lists `doc:/`, which lists `doc://`, a folder with an empty
+    name, and the address is three listings away."""
+    uris = ("doc://kb/policy.md", "doc://kb/hr/leave.md", "doc://ops/x.md")
+    tree = [_doc(u) for u in (*uris, "docs/a.md", "file:///srv/runbook.md", "file:/etc/hosts")]
+    assert _entries(*tree, prefix="") == [
+        ("team", "doc://kb/", True, 2),
+        ("team", "doc://ops/", True, 1),
+        ("team", "docs/", True, 1),
+        ("team", "file:///srv/", True, 1),
+        ("team", "file:/etc/", True, 1),
+    ]
+    under_scheme = [("team", "doc://kb/", True, 2), ("team", "doc://ops/", True, 1)]
+    for prefix in ("doc:", "doc:/", "doc://"):
+        assert _entries(*tree, prefix=prefix) == under_scheme, prefix
+    assert _entries(*tree, prefix="doc://k") == under_scheme[:1]
+    assert _entries(*tree, prefix="doc://kb/") == [
+        ("team", "doc://kb/hr/", True, 1),
+        ("team", "doc://kb/policy.md", False, 1),
+    ]
+    assert _entries(*tree, prefix="file://") == [("team", "file:///srv/", True, 1)]
+
+
+@needs_clickhouse
+def test_an_empty_segment_past_the_scheme_is_a_folder() -> None:
+    """A doubled '/' inside a path names a folder with an empty name, which lists what is
+    under it, and an address that ends at its authority is a document of the top. Fails
+    when the scheme's rule reaches past the start of an address, or when an address with
+    no '/' after its scheme is listed as a folder."""
+    uris = ("docs//x.md", "docs/y.md", "https://example.com", "https://example.com/a//b.md")
+    tree = [_doc(u) for u in (*uris, "mirror/doc://kb/z.md")]
+    assert _entries(*tree, prefix="") == [
+        ("team", "docs/", True, 2),
+        ("team", "https://example.com", False, 1),
+        ("team", "https://example.com/", True, 1),
+        ("team", "mirror/", True, 1),
+    ]
+    assert _entries(*tree, prefix="docs/") == [
+        ("team", "docs//", True, 1),
+        ("team", "docs/y.md", False, 1),
+    ]
+    assert _entries(*tree, prefix="docs//") == [("team", "docs//x.md", False, 1)]
+    assert _entries(*tree, prefix="https://example.com/a/") == [
+        ("team", "https://example.com/a//", True, 1)
+    ]
+    assert _entries(*tree, prefix="mirror/") == [("team", "mirror/doc:/", True, 1)]
+    assert _entries(*tree, prefix="mirror/doc:/") == [("team", "mirror/doc://", True, 1)]
+
+
+@needs_clickhouse
 def test_a_document_at_the_prefix_itself_is_an_entry_of_that_folder() -> None:
     tree = [_doc(u) for u in ("docs/adr/", "docs/adr/a.md")]
     assert _entries(*tree, prefix="docs/adr/") == [
@@ -143,6 +195,37 @@ def test_pages_cover_every_entry_once() -> None:
         after: PathBound | None = None
         while True:
             page = _entries(*tree, namespaces=("n1", "n2"), prefix="", after=after, limit=size)
+            paged += page
+            if len(page) < size:
+                break
+            ns, entry, is_prefix, _ = page[-1]
+            after = list_order.after_path_entry(ns, entry, is_prefix)
+        assert paged == whole, size
+
+
+@needs_clickhouse
+def test_pages_cover_every_entry_once_under_schemes() -> None:
+    """Addresses of one scheme with one, two and three slashes after it, read 1 to 4
+    entries a page: the pages hold each entry of one page of 500 once. Fails when only
+    a scheme's `//` ends no folder: `ab:/z/w.md` is then listed under `ab:/`, a prefix
+    of the addresses under `ab://x/`, and the page after it continues at `ab:0`, past
+    every `ab://` address."""
+    uris = ["ab.md", "ab:/z/w.md", "ab://solo", "ab://x/y.md", "ab://x/z.md", "ab:///q/r.md"]
+    tree = [_doc(u) for u in (*uris, "abc/d.md")]
+    whole = _entries(*tree, prefix="")
+    assert whole == [
+        ("team", "ab.md", False, 1),
+        ("team", "ab:///q/", True, 1),
+        ("team", "ab://solo", False, 1),
+        ("team", "ab://x/", True, 2),
+        ("team", "ab:/z/", True, 1),
+        ("team", "abc/", True, 1),
+    ]
+    for size in range(1, 5):
+        paged: list[Any] = []
+        after: PathBound | None = None
+        while True:
+            page = _entries(*tree, prefix="", after=after, limit=size)
             paged += page
             if len(page) < size:
                 break
