@@ -722,7 +722,8 @@ A fresh `bench-…` namespace is classed `bench`, so a load test does not starve
 ### Rate limits
 
 `server/core/ratelimit.py` keeps token buckets per (namespace, op class) and per (org, op
-class); the org tier is three times the namespace tier. A subject tier per (org,
+class); the org tier is three times the namespace tier, except the two worker classes'
+(`source.worker.poll` 200 / 40, `source.worker.write` 200 / 20). A subject tier per (org,
 credential, op class) takes a fraction of the org bucket (`LOOM_RATELIMIT_SUBJECT_FRACTION`,
 default 1.0, the org bucket's size). An optional per-actor tier takes a fraction of the
 namespace bucket (`LOOM_RATELIMIT_ACTOR_FRACTION`, 1.0 = off). For the two worker classes
