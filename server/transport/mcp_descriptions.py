@@ -874,7 +874,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "stewardship.list": (
         "Show shared memories and documents scheduled for review, their owners and "
         "which items are due. Use mine=true for the caller's assignments. Only "
-        "items added for review appear here."
+        "items added for review appear here. For a group assignment, mine=true "
+        "matches the backup owner only. Find group assignments in the full list."
     ),
     "stewardship.review": (
         "Record the signed-in person's review of a memory or document "

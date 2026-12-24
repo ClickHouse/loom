@@ -15,6 +15,7 @@ type Owner = { subject: string; role: string; self: boolean; viewer: boolean };
 export function OwnerPicker({
   org,
   namespace,
+  allowGroup,
   value,
   error,
   disabled,
@@ -22,6 +23,7 @@ export function OwnerPicker({
 }: {
   org: string;
   namespace: string;
+  allowGroup: boolean;
   value: string;
   error: string | null;
   disabled: boolean;
@@ -67,7 +69,14 @@ export function OwnerPicker({
     },
     [org, namespace, me],
   );
-  const matches = people.filter((p) => p.subject.toLowerCase().includes((query ?? "").trim().toLowerCase()));
+  const term = (query ?? "").trim().toLowerCase();
+  const matches = people.filter((p) => p.subject.toLowerCase().includes(term));
+  const group = value.trim().toLowerCase().startsWith("group:");
+  const hint = group
+    ? allowGroup
+      ? "A group names a team. Only the backup owner sees this item under Mine. Choose a person for direct follow-up."
+      : "Choose a person as the backup owner."
+    : status || (!matches.length && "No matching members. Check the account or add a writer under Members.");
   const expanded = query !== null && !disabled;
   const open = expanded && matches.length > 0;
   const close = () => {
@@ -171,13 +180,14 @@ export function OwnerPicker({
             </li>
           ))}
       </ul>
-      {expanded && (status || !matches.length) && (
+      {(expanded || group) && hint && (
         <p role="status" className="mt-1 text-xs text-text-muted">
-          {status || "No matching members. Check the account or add a writer under Members."}
+          {hint}
         </p>
       )}
       <p id="steward-hint" className="mt-1.5 text-xs text-text-muted">
         People with a writer or admin grant on this namespace can review. Manage access under Members.
+        {allowGroup && " For a group synced by your organization, enter group:<id>."}
       </p>
     </div>
   );

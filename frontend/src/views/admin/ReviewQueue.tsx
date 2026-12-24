@@ -287,6 +287,7 @@ const HOW_TO: Partial<Record<QueueTab, { title: string; steps: string[] }>> = {
     steps: [
       "An admin selects Add for review here or chooses Owners & review dates from a shared memory or document’s menu.",
       "Choose a person with direct writer or admin access and set a review interval of 30 to 730 days. A backup owner covers existing items when their owner cannot act.",
+      "A person you choose from Members sees the item under Mine. If you name a synced group, only the backup owner sees it under Mine.",
       "A signed-in writer or admin selects Review to confirm the content, ask for evidence or request a correction. Review history shows who checked which version and when. An agent can prepare the review. Only a person can record it.",
     ],
   },

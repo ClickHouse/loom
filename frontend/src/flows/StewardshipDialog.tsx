@@ -220,6 +220,7 @@ export function StewardshipDialog({
                   <OwnerPicker
                     org={org}
                     namespace={namespace}
+                    allowGroup={forItem}
                     value={steward}
                     error={stewardError}
                     disabled={busy}

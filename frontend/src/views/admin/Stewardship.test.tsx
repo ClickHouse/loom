@@ -202,6 +202,28 @@ describe("the Stewardship tab", () => {
     expect(within(box).queryByRole("radiogroup")).toBeNull();
   });
 
+  it("explains how to name an existing group without treating its ID as a missing member", async () => {
+    seed("admin");
+    vi.mocked(listGrants).mockResolvedValueOnce({ rows: [] });
+    vi.mocked(getStewardship).mockResolvedValue({ found: false });
+    dialog();
+    const picker = await screen.findByRole("combobox", { name: "Review owner" });
+    expect(picker).toHaveAccessibleDescription(/group:<id>/);
+    await userEvent.type(picker, "group:ops");
+    expect(screen.getByText(/Only the backup owner sees this item under Mine/)).toBeVisible();
+    expect(screen.queryByText(/No matching members|No eligible members/)).toBeNull();
+    await userEvent.tab();
+    expect(screen.getByText(/Only the backup owner sees this item under Mine/)).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(assignStewardship).toHaveBeenCalledWith(
+        SCOPE,
+        { kind: "memory", key: "refund-window", agent: "-" },
+        { steward: "group:ops", review_every_days: 90 },
+      ),
+    );
+  });
+
   it("lists the current person first and lets an admin pick a writer from a later page", async () => {
     seed("admin");
     const owner = {
@@ -383,6 +405,10 @@ describe("the Stewardship tab", () => {
     const box = await screen.findByRole("dialog", { name: "Backup owner" });
     const steward = await within(box).findByRole("combobox", { name: "Review owner" });
     expect(steward).toHaveValue("lead@example.com");
+    expect(steward).not.toHaveAccessibleDescription(/group:<id>/);
+    await userEvent.clear(steward);
+    await userEvent.type(steward, "group:ops");
+    expect(within(box).getByText("Choose a person as the backup owner.")).toBeVisible();
     expect(vi.mocked(getStewardship).mock.calls[0].slice(0, 2)).toEqual([SCOPE, { kind: "namespace" }]);
     expect(within(box).queryByRole("spinbutton")).toBeNull();
     await userEvent.clear(steward);

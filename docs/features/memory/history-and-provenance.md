@@ -1348,7 +1348,11 @@ loom call stewardship.assign namespace=<ns> target_kind=document \
 ```
 
 A steward is a Loom account that holds a direct grant of writer or above on the
-namespace, or `group:<id>` of a live group with a member. A role carried only by a token
+namespace, or `group:<id>` of a live group with a member. The picker lists people
+from Members. For a team that rotates reviews, enter the ID of an existing group
+provisioned through SCIM, for example `group:support`. A group names the team.
+Members need their own access to review from the full list. Only the backup owner
+sees the group’s items under Mine. A role carried only by a token
 is not a grant: give the account one with `grants.create` first. `target_kind=namespace`
 names the fallback steward, a person who answers for every item whose own steward cannot
 act. The interval is 30 to 730 days; `review_every_days:=0` ends stewardship of the
