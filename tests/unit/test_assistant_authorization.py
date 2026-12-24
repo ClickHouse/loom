@@ -193,11 +193,20 @@ def test_the_answer_token_is_viewer_on_the_namespace_for_one_answer(world: _Worl
 
 
 @pytest.mark.parametrize(
-    ("reads_as_creator", "live_accounts"),
-    [(True, True), (True, False), (False, False)],
+    ("reads_as_creator", "live_accounts", "impersonated_by", "inherited"),
+    [
+        (True, True, "", True),
+        (True, False, "", False),
+        (False, False, "", False),
+        (True, True, "trusted-ui", False),
+    ],
 )
 def test_the_answer_inherits_the_callers_live_account_access(
-    world: _World, reads_as_creator: bool, live_accounts: bool
+    world: _World,
+    reads_as_creator: bool,
+    live_accounts: bool,
+    impersonated_by: str,
+    inherited: bool,
 ) -> None:
     caller = _caller(
         subject="sa:personal" if reads_as_creator else "sa:ci",
@@ -205,9 +214,10 @@ def test_the_answer_inherits_the_callers_live_account_access(
         is_service_account=True,
         reads_as_creator=reads_as_creator,
         live_accounts=live_accounts,
+        impersonated_by=impersonated_by,
     )
     asyncio.run(runtime.open_answer(caller, ORG, NS))
-    assert world.delegated["live_accounts"] is live_accounts
+    assert world.delegated["live_accounts"] is inherited
 
 
 def test_the_answer_token_carries_the_answers_request_class(world: _World) -> None:
