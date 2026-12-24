@@ -1145,9 +1145,8 @@ CHECKS_HELD_SHOWN = 20  # not a setting: a wire bound the status's readers rely 
 
 # The sync state's end of a source's first full listing that completed, set once.
 FIRST_FULL_KEY = "first_full_at"
-# The parts of a stored sync state a reader sees, with their types. `full_listed_at`
-# shows as `last_full_at` (`sync_of_state`). The rest
-# (`full`, `file_waits`, `waits_reset_for`, `retry_granted_for`,
+# The parts of a stored sync state a reader sees, with their types. The rest
+# (`full`, `full_listed_at`, `file_waits`, `waits_reset_for`, `retry_granted_for`,
 # `request_idle_at`, `push_delivered_at`, `cut_at`, and a page store's `child_pages`) is
 # the worker's own bookkeeping, and an assigned source's `rate_budget` its admin's
 # declared rate, which inspect answers to an admin. `checks_held` and
@@ -1189,8 +1188,8 @@ SYNC_FIELDS: dict[str, type] = {
     "secrets_masked": int,
     "secrets_held": int,
     "documents_refused": int,
-    # When a full listing last and first completed: a mirrored source's namespace row
-    # holds both as times, its mirror row `full_listed_at`.
+    # When a full listing last and first completed; a mirrored source's namespace row
+    # copies both from its mirror row.
     "last_full_at": str,
     FIRST_FULL_KEY: str,
 }
@@ -1221,8 +1220,6 @@ def sync_of(detail: str) -> dict[str, Any]:
 def sync_of_state(state: dict[str, Any]) -> dict[str, Any]:
     """`sync_of` of a stored sync state already decoded."""
     shown = {k: v for k, t in SYNC_FIELDS.items() if isinstance(v := state.get(k), t)}
-    if isinstance(listed := state.get("full_listed_at"), str):
-        shown.setdefault("last_full_at", listed)
     cut_at = state.get("cut_at")
     of_last_turn = isinstance(cut_at, str) and cut_at == state.get("last_synced_at")
     if not of_last_turn or shown.get("cut_reason") not in CUT_REASONS:

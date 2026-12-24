@@ -176,8 +176,8 @@ the most one turn saw (`ListingProgress.relisted`, `source_passes.advance_native
 native listing ends with a turn that reached its end and read every item of its kind
 whole (`source_passes.listing_ended`), and only such a turn's pass is recorded `complete`
 and `ok`: a Slack turn ends complete with channel walks still open, which later turns go
-on with, and its items are the channels a walk reads, those whose last check read them
-`ok`, as for the end of its full listing (`full_listed_at`). A worker turn whose claim
+on with, and its items are the channels its walks read (`slack.walks_read`), whose
+finished walks date its full listing (`full_listed_at`). A worker turn whose claim
 handed out no checkpoint, after a new row version or a listing that keeps none, lists
 from the start, so its first commit drops the listing the last turn left. A worker turn's
 own commits carry its running counts, which `progress` adds to the listing until its last
@@ -3464,10 +3464,13 @@ however the turn ends. Names come from `users.info` through a per-process cache 
 
 A Slack turn never sets `TurnResult.full`: no single listing covers the source, since each
 channel's walk is its own and resumes across turns. It writes `full_listed_at` as the
-oldest finished walk's start, and `complete` says whether it served the request: a plain
-request once leg 1 ran, a full one (`sync_now(full=true)`) once every readable channel's
-walk started after it. A generic `complete` would never settle while one channel lacks
-the app.
+oldest finished walk's start of the channels its walks read (`slack.walks_read`: a
+channel item or one the follow item reads, whose last check read it `ok`), and the turn
+that moves it dates the source's last complete listing (`last_full_at`) at its own end,
+as a full turn that completes dates it for any other kind. `complete` says whether it
+served the request: a plain request once leg 1 ran, a full one (`sync_now(full=true)`)
+once every readable channel's walk started after it. A generic `complete` would never
+settle while one channel lacks the app.
 
 ### Governance on a Slack turn
 

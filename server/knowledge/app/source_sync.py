@@ -3088,6 +3088,7 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
         # When every copy was last confirmed current, for a kind without a finer clock; a
         # turn that fails or stops short keeps the last one.
         detail["last_complete_at"] = now
+    _date_last_full(detail, turn, now)
     detail.update(turn.kind_state)
     blocked = merge_blocked(detail.get("blocked"), checked=turn.block_checked, found=turn.blocked)
     if blocked:
@@ -3115,6 +3116,17 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
                 detail["checks_held_over"] = turn.checks_held_over
     detail.pop("checks_released", None)  # a turn's own, never stored
     turn.checks_held_total = checks_held_in(detail)[1]
+
+
+def _date_last_full(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
+    """When the source's last complete full listing ended (`last_full_at`), set in the sync
+    state `detail` before the turn's kind state joins it: `now`, when a full turn
+    completes, or when a kind that lists in full over many turns records a new
+    `full_listed_at` in its own state. Slack dates that one by the start of its oldest
+    finished channel walk, so the listing ended with the turn that moved it."""
+    walked = turn.kind_state.get("full_listed_at")
+    if (turn.full and turn.complete) or (walked and walked != detail.get("full_listed_at")):
+        detail["last_full_at"] = now
 
 
 async def mirror_state(src: KnowledgeSource, mirror: str) -> dict[str, str]:
@@ -3159,10 +3171,9 @@ async def _write_mirrored_state(
         ended = _advance_listing(src, detail, turn, now)
         if turn.complete and turn.full:
             detail["full_listed_at"] = now
-        if isinstance(listed := detail.get("full_listed_at"), str) and listed:
-            shown["last_full_at"] = listed
-        if isinstance(first := detail.get(FIRST_FULL_KEY), str) and first:
-            shown[FIRST_FULL_KEY] = first
+        for key in ("last_full_at", FIRST_FULL_KEY):
+            if isinstance(at := detail.get(key), str) and at:
+                shown[key] = at
         await store.write_state(
             src.org,
             turn.mirror,

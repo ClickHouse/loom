@@ -409,6 +409,7 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
                 "status": "ok",
                 "changed": 2,
                 "full_listed_at": "t0",
+                "last_full_at": "t-last",
                 "first_full_at": "t-first",
             }
         ),
@@ -422,7 +423,7 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     sync = listed.sources[0].sync.model_dump()
     assert (sync["requested_at"], sync["status"], sync["changed"]) == ("t", "ok", 2)
     # When the last and the first full listing completed, as the sync state holds them.
-    assert (sync["last_full_at"], sync["first_full_at"]) == ("t0", "t-first")
+    assert (sync["last_full_at"], sync["first_full_at"]) == ("t-last", "t-first")
     # The pending count is shown, never the mined documents' addresses.
     # The fields only a source assigned to a worker subject fills stay empty.
     assigned_only = {"reason", "verified_at", "copies_expired_at", "silent", "next_due_at"}
@@ -1268,9 +1269,8 @@ def test_sync_state_of_reports_only_reader_fields() -> None:
     detail = json.dumps(
         {"requested_at": "t", "full": True, "full_listed_at": "t0", "changed": "2", "removed": 1}
     )
-    # The worker's bookkeeping stays out, and a field of the wrong type is left out; the
-    # last full listing's end is shown as `last_full_at`.
-    assert domain.sync_of(detail) == {"requested_at": "t", "removed": 1, "last_full_at": "t0"}
+    # The worker's bookkeeping stays out, and a field of the wrong type is left out.
+    assert domain.sync_of(detail) == {"requested_at": "t", "removed": 1}
     assert domain.sync_of("not json") == {}
 
 

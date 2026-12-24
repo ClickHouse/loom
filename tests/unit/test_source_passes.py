@@ -201,6 +201,32 @@ def test_a_kind_counts_the_items_its_listing_read_whole() -> None:
     assert passes.kind_progress(_source(), {}) == passes.KindProgress()
 
 
+def test_a_chat_listing_counts_the_channels_whose_walks_date_its_full_listing() -> None:
+    """Fails when the channels a Slack listing counts as its items differ from those whose
+    finished walks date its full listing (`full_listed_at`): a channel the follow item
+    reads, which a turn whose resolution failed does not walk, or one no walk reads."""
+    from types import SimpleNamespace
+
+    from server.knowledge.app import source_sync_slack
+    from server.knowledge.domain import slack
+
+    stored = {
+        "C1": {"walked_at": T1, "status": "ok"},
+        "C2": {"walked_at": T0, "follow": "reading"},
+        "C3": {"walked_at": "2026-01-01T00:00:00+00:00", "status": "not_in_channel"},
+        "C4": {"walked_at": "2026-01-01T00:00:00+00:00", "follow": "follow_capped"},
+        "C5": {"walked_at": "2026-01-01T00:00:00+00:00", "status": "archived"},
+    }
+    # A turn whose follow resolution failed reads its channel items alone.
+    turn = SimpleNamespace(
+        entries={c: slack.channel_entry(e) for c, e in stored.items()},
+        items={"C1": {"type": "channel", "id": "C1"}},
+    )
+    assert source_sync_slack._changes_reflected(turn) == T0  # type: ignore[arg-type]
+    chat = _source(kind="slack")
+    assert passes.kind_progress(chat, {"slack_channels": stored}) == passes.KindProgress(2, 2)
+
+
 def test_a_reader_not_shown_a_sources_counts_sees_only_what_it_may_read() -> None:
     """Fails when a mirrored source's listing reaches anyone but a platform admin, or a
     listing whose pages no turn counted shows a number of them."""
@@ -496,7 +522,8 @@ def test_a_mirrored_turn_keeps_its_counts_and_listing_in_the_mirror(
     shown, kept = writes[NS], writes["mirror-1"]
     assert passes.LISTING in kept and passes.LISTING not in shown
     assert "documents_seen" not in shown and kept["documents_seen"] == 5
-    assert (shown["last_full_at"], shown["first_full_at"]) == (kept["full_listed_at"], T0)
+    assert (shown["last_full_at"], shown["first_full_at"]) == (kept["last_full_at"], T0)
+    assert kept["last_full_at"] == kept["full_listed_at"]
     assert (home.namespace, home.written, mirror.namespace, mirror.written) == (
         NS,
         0,

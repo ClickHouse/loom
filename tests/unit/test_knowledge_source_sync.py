@@ -3857,7 +3857,7 @@ def test_a_turn_advances_its_listing_and_records_its_pass(
     assert (one.listed, one.written, one.unchanged, one.retired) == (7, 2, 5, 1)
     # The full listing's end is shown as `last_full_at`.
     shown = sync_of(world.states[src.name]["detail"])
-    assert shown["last_full_at"] == detail["full_listed_at"]
+    assert shown["last_full_at"] == detail["last_full_at"] == detail["full_listed_at"]
 
 
 @pytest.mark.parametrize(
@@ -4109,7 +4109,7 @@ def test_a_prompt_turn_writes_what_a_poll_turn_writes(
         _file("deck1", SLIDES, "2026-01-02T00:00:00.000Z"),
     ]
     # Read off the wall clock, so two turns a second apart differ in them.
-    times = {"last_synced_at", "full_listed_at", "cut_at"}
+    times = {"last_synced_at", "full_listed_at", "last_full_at", "cut_at"}
 
     def _written() -> tuple[Any, ...]:
         docs = [(inp.model_dump(), actor) for inp, actor in world.upserts]

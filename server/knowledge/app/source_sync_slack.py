@@ -3173,8 +3173,9 @@ async def _purge_whole(t: _Turn, held: HeldSet) -> None:
 
 
 def _changes_reflected(t: _Turn) -> str:
-    """The oldest finished walk's start of the readable channels; '' while one has none."""
-    ok = [e for cid, e in t.entries.items() if cid in t.items and e["status"] == "ok"]
+    """The oldest finished walk's start of the channels the walks read
+    (`slack_domain.walks_read`); '' while one has none."""
+    ok = [e for e in t.entries.values() if slack_domain.walks_read(e)]
     times = [(at, e["walked_at"]) for e in ok if (at := parse_iso_aware(e["walked_at"]))]
     if not ok or len(times) < len(ok):
         return ""

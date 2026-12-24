@@ -12996,7 +12996,10 @@ in ClickHouse as before.
      counts the turns N runs, and a worker turn N-1 claimed that lapses is dated by the
      last turn N claimed. A Slack channel walk N-1 starts keeps the count of the walk
      before it, which N's turns of that walk add to until the channel's next walk starts
-     on N. N-1 rewrites a mirrored source's namespace row without `last_full_at` and
+     on N. A native turn on N dates the end of a complete full listing in the sync
+     state's `last_full_at`, which N-1 keeps and never moves: while both builds run, a
+     source shows the last complete listing a turn on N ended, and none before one has.
+     N-1 rewrites a mirrored source's namespace row without `last_full_at` and
      `first_full_at`, which N's next turn copies back from the mirror row. A source
      worker sends `counts.pages`, `counts.passed` and the commit's `total_estimate`;
      N-1 drops the two counts and names `total_estimate` in `ignored_args`, and N reads

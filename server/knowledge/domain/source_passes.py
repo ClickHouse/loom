@@ -20,6 +20,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Literal
 
+from server.knowledge.domain import slack
 from server.knowledge.domain.assigned_source import (
     PUSH_READER,
     TABLE_READER,
@@ -203,6 +204,12 @@ class ListingProgress:
         }
 
 
+def _going_on(prev: ListingProgress | None, started: str) -> ListingProgress:
+    """The listing a turn that started at `started` adds to: `prev` while it runs, else a
+    new one."""
+    return prev if prev is not None and not prev.ended_at else ListingProgress(started)
+
+
 def advance(
     prev: ListingProgress | None,
     *,
@@ -220,7 +227,7 @@ def advance(
     unknown; the listing ends at `now` when the turn reached its end (`complete`); an
     estimate the turn sent replaces the listing's, which it keeps otherwise. `turn` names
     a worker turn, so its counts are not added twice."""
-    base = prev if prev is not None and not prev.ended_at else ListingProgress(started)
+    base = _going_on(prev, started)
     return ListingProgress(
         started_at=base.started_at,
         ended_at=now if complete else "",
@@ -249,22 +256,18 @@ def advance_native(
     documents its channels' walks counted (`walked`, `walked_documents`), never fewer than
     it held: a walk that starts again inside the listing counts its channel's history
     once. No native kind counts its listing's pages or estimates its documents."""
-    current = prev if prev is not None and not prev.ended_at else None
-    most = current.relisted if current is not None else 0
+    base = _going_on(prev, started)
     # What the listing holds past the documents its turns list again.
-    held = max(0, current.base_done - most) if current is not None else 0
+    held = max(0, base.base_done - base.relisted)
     held = held + carried if walked is None else max(held, walked)
-    relisted = max(most, seen - carried)
-    listing = advance(
-        prev,
-        started=started,
-        now=now,
-        pages=None,
-        done=0,
-        complete=complete,
-        total_estimate=None,
+    relisted = max(base.relisted, seen - carried)
+    return ListingProgress(
+        started_at=base.started_at,
+        ended_at=now if complete else "",
+        base_pages=None,
+        base_done=held + relisted,
+        relisted=relisted,
     )
-    return replace(listing, base_done=held + relisted, relisted=relisted)
 
 
 @dataclass(frozen=True, slots=True)
@@ -344,19 +347,12 @@ class KindProgress:
 
 
 def _walked_channels(detail: Mapping[str, Any]) -> list[Mapping[str, Any]]:
-    """The entries of the channels a chat source's walks read, from its sync state
-    `detail`: those its last check read `ok`, as the walks and the end of its full listing
-    (`full_listed_at`) take them, that a channel item or its follow item reads."""
+    """The entries of the channels a chat source's walks read (`slack.walks_read`), from
+    its sync state `detail`."""
     channels = detail.get("slack_channels")
     if not isinstance(channels, Mapping):
         return []
-    return [
-        e
-        for e in channels.values()
-        if isinstance(e, Mapping)
-        and e.get("status", "ok") == "ok"
-        and _text(e.get("follow")) in ("", "reading")
-    ]
+    return [e for e in channels.values() if isinstance(e, Mapping) and slack.walks_read(e)]
 
 
 def _chat(detail: Mapping[str, Any], src: KnowledgeSource) -> KindProgress:

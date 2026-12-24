@@ -288,6 +288,14 @@ def stored_entry(entry: Mapping[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in entry.items() if k not in _FOLLOW_KEYS or v != ENTRY_DEFAULTS[k]}
 
 
+def walks_read(entry: Mapping[str, Any]) -> bool:
+    """Whether the source's walks read the channel of `entry`, as stored or filled
+    (`channel_entry`): a channel item or its follow item reads it, and its last check read
+    it `ok`. Their finished walks date the source's full listing (`full_listed_at`), and
+    its listing's progress counts them as its items (`source_passes`)."""
+    return entry.get("status", "ok") == "ok" and entry.get("follow", "") in ("", "reading")
+
+
 def parse_link(url: str) -> SlackLink | str:
     """The channel, and message, a Slack link names; a str saying why it names no public
     channel. A workspace's `https://<ws>.slack.com/archives/<C…>[/p<16 digits>]` (with a
@@ -1496,5 +1504,6 @@ __all__ = [
     "ts_of",
     "utc_day",
     "valid_optout",
+    "walks_read",
     "with_authors",
 ]
