@@ -35,9 +35,9 @@ The round's writes are buffered, and a read of this namespace writes the buffer 
 when it could see a buffered row. `name_candidate_views` (and `name_candidates`, which
 goes through it), `return_types_for_qualified`, `declared_types_for_symbols` and a callee
 read of `edges_for_symbols` do only when an unwritten row carries one of their keys
-(`_BufferedKeys`); a read called with a `path` or `paths` argument does only when it
-names a buffered path; any other read, such as `symbols_by_name` without `path`, does
-whenever the round holds an unwritten row.
+(`_BufferedKeys`); a read called with a non-empty `path` or a `paths` argument does only
+when it names a buffered path; any other read, such as `symbols_by_name` without `path`
+or with an empty one, does whenever the round holds an unwritten row.
 
 Rows are the same either way: the round-wide edge read groups by the same
 full key with `path` in it, and the name read groups per key with no LIMIT,
@@ -189,7 +189,10 @@ class RoundReads:
         """Whether a repository read could return a row this round buffered.
         Only a read of THIS namespace scoped to paths none of which the buffer
         holds is known not to; anything else (a name lookup, a namespace-wide
-        read, an unknown shape) flushes first, so it sees what it saw before."""
+        read, an unknown shape) flushes first, so it sees what it saw before.
+        An empty `path` scopes nothing: a read whose path is optional
+        (`symbols_by_name`, `symbols_fuzzy`) drops its path filter for it. An
+        empty `paths` reads no file."""
         try:
             bound = inspect.signature(fn).bind(*args, **kwargs).arguments
         except (TypeError, ValueError):
@@ -198,7 +201,7 @@ class RoundReads:
         if ns is not None and ns != self._ns:
             return False
         if "path" in bound:
-            return self._holds(str(bound["path"]))
+            return not bound["path"] or self._holds(str(bound["path"]))
         if "paths" in bound and isinstance(bound["paths"], (list, tuple, set, frozenset)):
             return any(self._holds(str(p)) for p in bound["paths"])
         return True
