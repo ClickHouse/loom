@@ -1631,7 +1631,8 @@ stays parked until a reconcile run completes: with none running, run it again wh
 `payload cleared, nothing to send` stays parked, and keeps this alert firing, until its row
 is deleted ([parked deliveries](postgres.md#what-the-boot-checks)).
 A knowledge delivery parked with `not published: a purged privacy removal at its address`
-was not sent, and a retry parks it again: the same section says what removes it.
+was not sent and is not retried:
+[parked deliveries](postgres.md#what-the-boot-checks) says what removes it.
 With
 `source="task_outbox"` it is a task event, logged by the `task_event_send` worker with its
 org, inbox, task and seq; its row in `loom.task_outbox` carries the `last_error`, and a

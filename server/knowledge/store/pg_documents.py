@@ -638,9 +638,10 @@ async def owed_originals(org: str, namespace: str) -> set[str]:
 
 async def unpublished(org: str, namespace: str) -> tuple[int, int]:
     """The namespace's commits whose publication has not finished: (owed, parked), owed
-    ones still within a publisher's lease or due for the delivery worker, parked ones past
-    LOOM_PG_DELIVERY_MAX_ATTEMPTS refusals. A delivery whose row landed but whose older
-    chunk versions are not retired yet counts too."""
+    ones still within a publisher's lease or due for the delivery worker, parked ones
+    that ClickHouse kept refusing, a reconcile holds or a publication withheld. A
+    delivery whose row landed but whose older chunk versions are not retired yet counts
+    too."""
     if pg.unstorable([org, namespace]):
         return 0, 0  # no delivery holds what Postgres cannot store
     row = await pg.fetchrow(
@@ -654,8 +655,8 @@ async def unpublished(org: str, namespace: str) -> tuple[int, int]:
 
 
 async def owed_ending(org: str, namespace: str, suffix: str) -> Literal["parked", "owed", ""]:
-    """`parked` when a delivery of a source whose address ends in `suffix` is parked
-    past LOOM_PG_DELIVERY_MAX_ATTEMPTS, else `owed` when one is still owed, else ""."""
+    """`parked` when a delivery of a source whose address ends in `suffix` is parked,
+    else `owed` when one is still owed, else ""."""
     if pg.unstorable([org, namespace, suffix]):
         return ""  # no delivery holds what Postgres cannot store
     row = await pg.fetchrow(
@@ -817,8 +818,8 @@ async def backlog(cap: int) -> pg_pipeline.Backlog:
 
 
 async def parked_count() -> int:
-    """Deliveries past LOOM_PG_DELIVERY_MAX_ATTEMPTS: documents committed in Postgres
-    that ClickHouse keeps refusing; an operator reads `last_error`."""
+    """Parked deliveries: documents committed in Postgres that ClickHouse kept refusing,
+    a reconcile holds or a publication withheld; an operator reads `last_error`."""
     return int(
         await pg.fetchval(
             "SELECT count(*) FROM loom.knowledge_deliveries "

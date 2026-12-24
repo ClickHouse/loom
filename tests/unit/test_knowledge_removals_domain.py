@@ -199,10 +199,11 @@ def test_a_record_of_no_mechanism_adds_nothing_to_its_audit_row() -> None:
     assert removals.decision_subject(mechanism="", **unset) == {}
 
 
-# When a `purged` record entered the state, a whole second, and that moment as a
-# document version (nanoseconds since the epoch).
-_PURGED_AT = datetime(2026, 5, 1, 10, 0, 0, tzinfo=UTC)
-_PURGED_NS = int(_PURGED_AT.timestamp()) * 1_000_000_000
+# When a `purged` record entered the state, at a millisecond as the store answers it (one
+# a float of seconds cannot hold), and that moment as a document version (nanoseconds
+# since the epoch), counted in whole numbers.
+_PURGED_AT = datetime(2026, 5, 1, 10, 0, 0, 123_000, tzinfo=UTC)
+_PURGED_NS = (int(_PURGED_AT.replace(microsecond=0).timestamp()) * 1_000 + 123) * 1_000_000
 _ONE = "11111111-1111-4111-8111-111111111111"
 _TWO = "22222222-2222-4222-8222-222222222222"
 

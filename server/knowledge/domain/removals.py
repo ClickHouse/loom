@@ -17,7 +17,7 @@ import re
 import uuid
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal, Protocol, get_args
 
 KINDS: Final = ("privacy", "restorable")
@@ -55,6 +55,9 @@ TRANSITIONS: Final[Mapping[str, frozenset[str]]] = {
     "cancelled": frozenset(),
 }
 NIL_DOC_ID: Final = "00000000-0000-0000-0000-000000000000"
+# A record's time against a document version, which is nanoseconds since the epoch.
+_EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
+_MICROSECOND: Final = timedelta(microseconds=1)
 # The audit row that says no live copy of a source is left after a purge its credential's
 # revocation decided: the receipt of the purge.
 COPIES_PURGED: Final = "knowledge.source.copies_purged"
@@ -218,9 +221,12 @@ def of_purged_document(doc_id: str, version: int, purged: Iterable[tuple[str, da
     `purged` at its address stands for. `purged`: each such record's document id and
     when it entered the state. A record names the row's id (the zero UUID for a row
     with none), or entered the state after the version was written: each text write of
-    a document stored another id."""
+    a document stored another id. A record's time is counted in whole nanoseconds since
+    the epoch, as a version is: a float of seconds cannot hold one."""
     own = doc_id or NIL_DOC_ID
-    return any(named == own or version < int(at.timestamp() * 1e9) for named, at in purged)
+    return any(
+        named == own or version < (at - _EPOCH) // _MICROSECOND * 1000 for named, at in purged
+    )
 
 
 @dataclass(frozen=True, slots=True)

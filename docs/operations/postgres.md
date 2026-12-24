@@ -579,7 +579,9 @@ pass takes them.
 `loom.documents` row ClickHouse refused `LOOM_PG_DELIVERY_MAX_ATTEMPTS` times: the head
 serves `knowledge.get` and search, which leaves out the older version's chunks that
 ClickHouse reads as live until the delivery's retirement runs
-([knowledge search](../architecture/storage-authority.md#knowledge-search)). A parked
+([knowledge search](../architecture/storage-authority.md#knowledge-search)). The count
+also holds a knowledge delivery a restore reconcile holds and one a publication withheld
+(below). A parked
 delete's retirement runs before its row: `knowledge.get` answers it deleted, search
 serves none of its chunks, and `knowledge.restore` answers 503 while a publication of the
 source may still land: until the delivery lands, and for the insert bound after. The
@@ -594,13 +596,22 @@ UPDATE loom.knowledge_deliveries SET attempts = 0, lease_until = now() WHERE …
 ```
 
 A knowledge delivery parked with `last_error`
-`not published: a purged privacy removal at its address` was not sent. It stands at an
+`not published: a purged privacy removal at its address` was not sent, and
+`parked_knowledge_deliveries` counts it. It stands at an
 address where a privacy removal record reads `purged`, and its row carries the document id that
-record names or a version older than the moment the record entered `purged`. A retry
-parks it again. `loom reconcile --restored postgres --point <time> --apply` deletes it
-with its head ([restoring one store](backup-and-recovery.md#restoring-one-store)). Where
+record names or a version older than the moment the record entered `purged`. It is
+removed, not retried: a retry parks it again only while that record is kept, 120 days
+after it entered `purged`
+([removal records](../architecture/decision-lineage.md#removal-records)).
+`loom reconcile --restored postgres --point <time> --apply` deletes it
+where it deletes its head
+([restoring one store](backup-and-recovery.md#restoring-one-store)). Where
 the head stays, have the document's source write it again, then delete the row by its
-key:
+key. Where that head is a delete (`knowledge.get` answers the document deleted), have
+the source write the document and delete it again before the row is deleted: a delete
+of a document that reads deleted commits no version, and with the row gone the deleted
+head owes nothing and ClickHouse holds no row at its version, so a read leaves it out
+and serves the older version. The statement:
 
 ```sql
 DELETE FROM loom.knowledge_deliveries

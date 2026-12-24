@@ -2997,6 +2997,22 @@ async def _owed_and_due(org: str, ns: str, *uris: str) -> None:
     )
 
 
+async def _numbered_now(org: str, ns: str, uri: str) -> None:
+    """The head of the address at a version drawn from the clock now, as a write of this
+    moment numbers one; the row keeps its document id and its text."""
+    from server.core import pg
+
+    await pg.execute(
+        "UPDATE loom.knowledge_heads h SET version = c.ns, "
+        "row = jsonb_set(h.row, '{version}', to_jsonb(c.ns)) "
+        "FROM (SELECT (extract(epoch FROM clock_timestamp()) * 1e9)::bigint AS ns) c "
+        "WHERE h.org = $1 AND h.namespace = $2 AND h.source_uri = $3",
+        org,
+        ns,
+        uri,
+    )
+
+
 async def _deliveries(org: str, ns: str, uri: str) -> list[tuple[bool, bool, str]]:
     """The deliveries of the address: (settled, parked, last_error) of each."""
     from server.core import pg
@@ -3012,27 +3028,32 @@ async def _deliveries(org: str, ns: str, uri: str) -> list[tuple[bool, bool, str
 
 
 _THE_PASS, _THE_RECONCILE = "the delivery pass", "the reconcile of a ClickHouse restore"
+# The head whose delivery is due, by what its row carries.
+_NAMED, _EARLIER_TEXT = "the id the record names", "the id of an earlier text"
+_NAMED_SINCE = "the id the record names, at a version since the purge"
 
 
 @pytest.mark.parametrize("publisher", [_THE_PASS, _THE_RECONCILE])
-@pytest.mark.parametrize("text_written_again", [False, True])
+@pytest.mark.parametrize("head", [_NAMED, _EARLIER_TEXT, _NAMED_SINCE])
 async def test_a_publication_parks_the_delivery_of_a_document_whose_removal_reads_purged(
     control_plane_url: str,
     mint_test_token: Any,
     stores: Any,
     ch_client: Any,
-    text_written_again: bool,
+    head: str,
     publisher: str,
 ) -> None:
     """A due delivery of the head of a document whose privacy removal record reads
-    `purged`, the head carrying the id the record names or the id of an earlier text
-    with a version older than the moment the record entered the state, beside a due
-    delivery of a live document of the namespace. The delivery pass, and the
-    publication of a ClickHouse restore's reconcile, publish the live document and send
-    nothing of the other: ClickHouse holds no row at its address, and its delivery is
-    parked with the text an operator reads. The reconcile of a Postgres restore, with
-    `--apply`, then deletes that head and delivery, and the live document reads as
-    written. Fails when a publication inserts a `loom.documents` row at the address."""
+    `purged`, beside a due delivery of a live document of the namespace. The head
+    carries the id the record names or the id of an earlier text, at a version older
+    than the moment the record entered the state; or it carries the id the record names
+    at a version drawn after that moment, which the id alone tells. The delivery pass,
+    and the publication of a ClickHouse restore's reconcile, publish the live document
+    and send nothing of the other: ClickHouse holds no row at its address, and its
+    delivery is parked with the text an operator reads. The reconcile of a Postgres
+    restore, with `--apply`, then deletes that head and delivery, and the live document
+    reads as written. Fails when a publication inserts a `loom.documents` row at the
+    address."""
     from server.core import pg
     from server.knowledge.app import pg_delivery
     from tests.integration.test_erasure_legal_holds import _rows
@@ -3042,8 +3063,10 @@ async def test_a_publication_parks_the_delivery_of_a_document_whose_removal_read
         mint_test_token,
         ch_client,
         "restorepurgedowed",
-        text_written_again=text_written_again,
+        text_written_again=head == _EARLIER_TEXT,
     )
+    if head == _NAMED_SINCE:
+        await _numbered_now(org, ns, uri)
     live = "doc://made-up/two"
     api.add(live)
     written = api.ok("knowledge.get", source_uri=live)

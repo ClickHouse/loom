@@ -790,8 +790,8 @@ in ClickHouse as before.
     `purged` and parks it (`not published: a purged privacy removal at its address`);
     N-1's delivery worker publishes every delivery it claims, so after a Postgres
     restore the applied reconcile runs with N and ends before an N-1 process starts, and
-    a delivery parked with that text is not retried while an N-1 replica can run the
-    workers.
+    a delivery parked with that text is removed, not retried
+    ([parked deliveries](../operations/postgres.md#what-the-boot-checks)).
     N
     refuses to boot with `LOOM_RETENTION_DOCUMENTS_DAYS` set under this
     authority (unset it first, step 2) and puts no namespace retention TTL on
