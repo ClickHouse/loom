@@ -1886,8 +1886,24 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   directory does not tie to the user as verified. The file holds only their hashes: ask
   the user which emails they verified after the backup, and verify those for the user
   again before either runs, on a server started with `LOOM_ERASURE_RECOVERY_ENABLED=false`
-  until they are, so its recovery worker resumes no saga first. The line of an erasure
-  whose request is older than the file's window (below) carries no pin and says none.
+  until they are, so its recovery worker resumes no saga first. Its steps and its census
+  read the user's other spellings from the copy's directory, as they do in the store: the
+  file's `spelling_hashes` are the hashes of every spelling the store's directory tied to
+  the user when the saga first ran, the user id and an email the account only claims
+  among them. When the copy's directory does not tie one of them to the user, such as an
+  email linked to the user's login handle after the backup, a run in the copy would leave
+  what the saga deleted under it, a search miss filed under the email, and its census
+  would count none of it: the entry is not carried, dry run included, the apply runs no
+  step, writes nothing for it and exits 3, and its line says how many spellings the
+  copy's directory does not tie, naming none. The file holds only their hashes: find the
+  spellings in the store's directory or ask the user, tie them to the user again in the
+  copy on a server started with `LOOM_ERASURE_RECOVERY_ENABLED=false`, then send
+  `erasure.request` again for the scope the line names. A line not carried for another
+  reason says how many such spellings a run in the copy misses. A line that names none,
+  from a saga of an older build that pinned none, runs by the copy's directory as it is,
+  and may leave what the saga deleted under a spelling tied after the backup. The line of
+  an erasure whose request is older than the file's window (below) carries no pin and
+  says none.
   When the copy holds a row of its scope, as its census counts them, the entry is not
   carried: the apply runs no step, writes nothing for it and exits 3. An `erasure.request`
   sent again for the scope the record's line of that erasure names deletes every row of it

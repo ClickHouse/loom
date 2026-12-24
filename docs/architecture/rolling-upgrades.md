@@ -18319,10 +18319,11 @@ in ClickHouse as before.
      `entity.erase_person` on N-1 does not run it again, which leaves nothing, since no
      person record existed then. A speaker saga N-1 resumes after N completed
      `speaker.entities` ignores that name. N pins the person hashes of the user's verified
-     emails in a user saga's ledger row (`detail`), which N-1 carries unchanged on its
-     checkpoints of that saga and reads only for a speaker saga, and under Postgres in its
-     Postgres ledger row (`person_hashes`, `159_erasure_ledger_person_hashes.sql`), a column
-     N-1 never names, so the rows it inserts leave it NULL. The index is metadata N-1 never
+     emails, and the hashes of the user's spellings, in a user saga's ledger row
+     (`detail`), which N-1 carries unchanged on its checkpoints of that saga and reads only
+     for a speaker saga, and under Postgres the person hashes in its Postgres ledger row
+     (`person_hashes`, `159_erasure_ledger_person_hashes.sql`), a column N-1 never names,
+     so the rows it inserts leave it NULL. The index is metadata N-1 never
      reads, added without `MATERIALIZE INDEX`, which would be a mutation: the parts written
      or merged after the migration carry it, and a count reads an older part whole until a
      merge rewrites it. A rollback below 384 after person records were written leaves them:

@@ -22,6 +22,7 @@ from server.cli._apply import APPLY_HINT
 from server.core.past_time import CLOCK_MARGIN_S
 from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
 from server.erasure.app.saga_steps import USER_STEPS, authority_steps
+from server.erasure.domain.person_hash import person_hash
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store.census import STEP_ONLY_TABLES
 from server.memory.domain.delete_marks import Removed
@@ -32,8 +33,10 @@ from tests.unit.ch_fake import Answer, RecordingCH
 
 DEPLOYMENT = "d-1"
 SECRET = "the vault code is 4417"
-# A person hash a user's saga pinned (`saga_steps.pin_person_hashes`).
+# A person hash and the hashes of the spellings a user's saga pinned
+# (`saga_steps.pin_person_hashes`): its user id's alone, which a copy's directory ties.
 PINNED = "c" * 64
+SPELLED = [person_hash("o", "form", "u1")]
 NOW = datetime.now(UTC).replace(microsecond=0)
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 POINT = NOW - timedelta(hours=2)
@@ -193,8 +196,11 @@ def _store(
             "status": "completed",
             "completed_at": "2000-01-01T00:00:00Z",
             "verified_at": "1999-12-31 23:59:30",
-            # The person hashes its saga pinned, beside a run's record of what it reached.
-            "detail": json.dumps({"person_hashes": [PINNED], "reach": {"mirrors": 1}}),
+            # The person hashes and the spellings' hashes its saga pinned, beside a run's
+            # record of what it reached.
+            "detail": json.dumps(
+                {"person_hashes": [PINNED], "spelling_hashes": SPELLED, "reach": {"mirrors": 1}}
+            ),
         },
         *(ledger or []),
     ]
@@ -390,9 +396,10 @@ def test_the_export_writes_every_kind_owner_only_without_a_value(
         "requested_at",
         "first_at",
         "person_hashes",
+        "spelling_hashes",
     }
     # The pin its saga's steps and census keyed, and nothing else of the ledger's detail.
-    assert erasure["person_hashes"] == [PINNED]
+    assert (erasure["person_hashes"], erasure["spelling_hashes"]) == ([PINNED], SPELLED)
     assert "mirrors" not in out.read_text()
     assert erasure["first_at"] == erasure["at"]  # no receipt names an earlier completion
     assert revoke["subject"] == "carol"
@@ -655,7 +662,7 @@ class _Copy:
         import server.memory.store as memory_repo
         from server.auth import aliases
         from server.code.app.index import repo_registry
-        from server.erasure.app import saga, saga_steps
+        from server.erasure.app import saga
         from server.erasure.store import census
         from server.identity.app import grants
         from server.knowledge.store import connected_accounts
@@ -676,10 +683,13 @@ class _Copy:
         self.sessions: dict[str, int] = {}
         self.scopes: dict[str, int] = {}
         # The emails the copy's directory ties to each user as verified, each user it was
-        # read for, and the contact keys each census of a user scope was given.
+        # read for, and the contact keys each census of a user scope was given; the other
+        # spellings it ties to each user, and the spellings each such census was given.
         self.verified: dict[str, list[str]] = {}
         self.directory_reads: list[str] = []
         self.census_keys: list[list[str]] = []
+        self.tied: dict[str, list[str]] = {}
+        self.census_spellings: list[list[str]] = []
         # The history rows `keep_history_row` was asked for, each with the ops issued before.
         self.history: list[tuple[Any, ...]] = []
         # What the copy holds of a version it lacks, by key: whether any row its key and
@@ -748,8 +758,8 @@ class _Copy:
             self.audits.append((op, kwargs))
             return ""
 
-        async def spellings(org: str, kind: str, scope: Any) -> list[str]:
-            return [str(scope)] if kind == "user_id" else []
+        async def spellings(org: str, subject: str, **_: Any) -> list[str]:
+            return [subject, *self.tied.get(subject, [])]
 
         async def verified_spellings(org: str, subject: str, **_: Any) -> list[str]:
             self.directory_reads.append(subject)
@@ -772,6 +782,7 @@ class _Copy:
                 if spellings is None or contact_keys is None:
                     raise TypeError("a user-scope census needs spellings and contact keys")
                 self.census_keys.append(list(contact_keys))
+                self.census_spellings.append(list(spellings))
             if kind != "session":
                 # A namespace's scope lists its derived shadow beside it (`erased_scope`).
                 names = scope if isinstance(scope, list) else [scope]
@@ -834,7 +845,7 @@ class _Copy:
         monkeypatch.setattr(blacklist, "add", issuer("blacklist.add", blacklist_add))
         monkeypatch.setattr(saga, "run_saga", issuer("erasure", erased))
         monkeypatch.setattr(census, "table_residue", census_of)
-        monkeypatch.setattr(saga_steps, "census_spellings", spellings)
+        monkeypatch.setattr(aliases, "spellings", spellings)
         monkeypatch.setattr(aliases, "verified_spellings", verified_spellings)
         monkeypatch.setattr(entity_key, "ensure", ensure)
         monkeypatch.setattr(memory_repo, "find_history_target", find_history_target)
@@ -1953,6 +1964,61 @@ def test_a_user_erasure_runs_and_counts_by_the_person_hashes_its_saga_pinned(
     applied(after)
     ((_, kwargs),) = copy.issued
     assert pinned_person_hashes(kwargs["row"]) is None
+
+
+def test_a_user_erasure_is_not_carried_where_the_copy_ties_no_spelling_its_saga_keyed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A user saga pins the `form` hashes of the user's spellings, and its steps and its
+    census read the spellings from the directory. The copy's directory may be older: an
+    email tied to the user's handle after the backup is tied to no one there, so a run in
+    the copy would leave the rows the saga deleted under it and count none of them. Such
+    an entry is not carried, dry run included: no census of the copy and no step runs, and
+    its line counts the spellings, names none, and says to tie them again first. One whose
+    pinned spellings the copy's directory all ties, in any case, is carried, its rerun's
+    row keeping the pin, and so is one that pins none. A line not carried for another
+    reason says how many spellings a run in the copy misses."""
+    from server.erasure.app.saga_steps import pinned_spelling_hashes
+
+    first = (POINT - timedelta(minutes=2)).replace(tzinfo=None)
+    trusted: list[dict[str, Any]] = []
+    ch = RecordingCH().on("AND (last_checkpoint_at < {before:DateTime}", trusted)
+    copy = _Copy(monkeypatch, _copy(ch.on("SELECT mirror, namespace FROM", [])))
+    end = POINT + timedelta(minutes=4)
+    pinned = sorted(person_hash("o", "form", s) for s in ("u1", "u1@acme.com"))
+    untied = "not carried: the copy's directory does not tie to the user 1 of the spellings"
+
+    def applied(entry: dict[str, Any], *, apply: bool = True, rc: int = 0) -> str:
+        copy.issued.clear()
+        copy.census_spellings.clear()
+        assert _run(_record(tmp_path, entry), apply=apply, ch=copy.ch, backup_end=end) == rc
+        return capsys.readouterr().out
+
+    # Completed after the backup, and 70 seconds into it, whose census would decide.
+    after = _erasure(end + timedelta(seconds=CLOCK_MARGIN_S + 1))
+    for entry in (after, _erasure(POINT + timedelta(seconds=70))):
+        for apply in (False, True):
+            out = applied(entry | {"spelling_hashes": pinned}, apply=apply, rc=3)
+            assert untied in out and "`LOOM_ERASURE_RECOVERY_ENABLED=false`" in out, out
+            assert "u1@acme.com" not in out
+            assert (copy.issued, copy.census_spellings) == ([], [])
+    # The copy's directory ties the email, in another case: carried, its row keeping the pin.
+    copy.tied["u1"] = ["U1@acme.com"]
+    applied(after | {"spelling_hashes": pinned})
+    ((name, kwargs),) = copy.issued
+    assert name == "erasure" and pinned_spelling_hashes(kwargs["row"]) == pinned
+    copy.tied.clear()
+    # A line that pins none, an older build's saga's, runs by the copy's directory.
+    applied(after)
+    ((_, kwargs),) = copy.issued
+    assert pinned_spelling_hashes(kwargs["row"]) is None
+    # Not carried as an earlier run's: the line says what a run in the copy misses.
+    trusted.append(_ledger("completed", ["memory.tombstone"]) | {"completed_at": first})
+    later = _erasure(POINT + timedelta(minutes=6))
+    out = applied(later | {"spelling_hashes": pinned}, rc=3)
+    assert "not carried: the copy holds the completed row of an earlier run of it" in out
+    assert "spellings the copy's directory does not tie to the user (1)" in out, out
+    assert "u1@acme.com" not in out
 
 
 @pytest.mark.parametrize("resumed", [True, False])

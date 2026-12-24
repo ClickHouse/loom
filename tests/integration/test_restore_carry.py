@@ -692,6 +692,121 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     assert "older than the last run of a build that wrote a" in err, err
 
 
+@pytest.mark.parametrize("tied", ["after the backup", "before the backup"])
+async def test_a_user_erasure_is_carried_where_the_copy_ties_every_spelling_its_saga_keyed(
+    control_plane_url: str,
+    mint_test_token: Any,
+    store: Any,
+    ch_client: Any,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tied: str,
+) -> None:
+    """A user saga's steps and census read the user's spellings from the directory, and
+    the saga pins their hashes. A miss filed under an email before the backup, the email
+    tied to a login handle, and an erasure by that handle after the backup: the store's
+    saga finds the email's miss through the tie and deletes it. The record's line carries
+    the spellings' hashes and no spelling. Tied after the backup, the copy's directory
+    ties the handle to no email: a run there would leave the miss and count none, so the
+    entry is not carried, its line counts the spelling and names none, and the miss stays
+    for the operator. Tied before it, the copy's directory ties both, and the apply's rerun
+    deletes the miss. The email is one the account's owner typed, which no link vouches
+    for: a revocation reaches it, and no person hash is pinned for it."""
+    from server.cli import restore_carry
+    from server.core import instances
+    from server.erasure.domain.person_hash import person_hash
+    from server.knowledge.store import connected_accounts
+    from server.memory.domain.provenance import cli_actor, pipeline_actor
+    from tests.integration._resources import seed_namespaces
+
+    async def no_worker_ran(ch: Any = None) -> int:
+        return 0
+
+    async def none_live(ch: Any, **_: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(connected_accounts, "restore_workers_recent", no_worker_ran)
+    monkeypatch.setattr(instances, "read_live", none_live)
+    monkeypatch.setattr(restore_carry, "margin", lambda: timedelta(seconds=1))
+
+    o = _Org(control_plane_url, mint_test_token)
+    tag = uuid.uuid4().hex[:8]
+    handle, email = f"ana-{tag}", f"ana-{tag}@acme.test"
+    written = datetime.now(UTC).replace(microsecond=0)
+    late = tied == "after the backup"
+    # A password account under the handle, with the email or with none yet.
+    account = {
+        "org": o.org,
+        "namespace": f"home-{handle}",
+        "owner_email": handle,
+        "contact_email": "" if late else email,
+        "password_hash": "a-password-hash",
+        "description": "",
+        "tags": [],
+        "active": True,
+        "visibility": "private",
+        "created_at": written,
+        "updated_at": written,
+    }
+    seed_namespaces(ch_client, [account])
+    miss = {"org": o.org, "namespace": o.ns, "asker": email, "normalized": "where is the runbook"}
+    ch_client.insert("loom.search_misses", [list(miss.values())], column_names=list(miss))
+    misses = "SELECT count() FROM loom.search_misses WHERE org = {o:String} AND asker = {a:String}"
+    await asyncio.sleep(1.1)
+    point = datetime.now(UTC).replace(microsecond=0)
+    await asyncio.sleep(1.1)
+    backup = {
+        t: _rows(ch_client, o.org, t) for t in ("namespaces", "search_misses", "erasure_requests")
+    }
+    ended = datetime.now(UTC)
+
+    # After the backup: the email tied to the handle where it was not, then the erasure by
+    # the handle, past the backup's end and the clocks' skew after it.
+    if late:
+        linked = account | {"contact_email": email, "updated_at": written + timedelta(seconds=1)}
+        seed_namespaces(ch_client, [linked])
+    past_skew = ended.replace(microsecond=0) + timedelta(seconds=_SKEW_S + 1.1)
+    await asyncio.sleep(max(0.0, (past_skew - datetime.now(UTC)).total_seconds()))
+    erased = {"scope_type": "user_id", "scope_value": handle, "purge": True, "requester": "drill"}
+    erasure = await o.call("erasure.request", erased)
+    assert erasure["status"] == "completed", erasure
+    assert not _count(ch_client, misses, o.org, a=email)
+
+    _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
+    record = tmp_path / "carry.jsonl"
+    assert await restore_carry.export(store, record, orgs={o.org}) == 0
+    entries = [json.loads(line) for line in record.read_text().splitlines()[1:]]
+    (line,) = [e for e in entries if e["kind"] == "erasure" and e["id"] == erasure["erasure_id"]]
+    spelled = sorted(person_hash(o.org, "form", s) for s in (email, handle))
+    assert (line["spelling_hashes"], line["person_hashes"]) == (spelled, []), line
+    assert email not in record.read_text()
+
+    # The restore: the account and the miss as the backup held them.
+    for t, rows in backup.items():
+        _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
+    assert _count(ch_client, misses, o.org, a=email) == 1
+    with pipeline_actor(cli_actor("restore-carry")):
+        rc = await restore_carry.apply_record(
+            record, point, apply=True, ch=store, backup_end=ended, orgs={o.org}
+        )
+    out = capsys.readouterr().out
+    (rerun,) = [x for x in out.splitlines() if f" erasure {erasure['erasure_id']} " in x]
+    left = _count(ch_client, misses, o.org, a=email)
+    held = "SELECT count() FROM loom.erasure_requests WHERE org = {o:String} AND id = {id:UUID}"
+    rows_of_it = _count(ch_client, held, o.org, id=erasure["erasure_id"])
+    if late:
+        # No step ran and nothing of it was written: the miss stays for the operator.
+        assert (rc, left, rows_of_it) == (3, 1, 0), out
+        assert ": not carried: the copy's directory does not tie to the user 1 of the " in rerun
+        assert "`LOOM_ERASURE_RECOVERY_ENABLED=false`" in rerun, rerun
+        assert email not in out and handle not in out, out
+        return
+    assert (rc, rerun.endswith(": issued, residue 0"), left) == (0, True, 0), out
+    status = await o.call("erasure.status", {"erasure_id": erasure["erasure_id"]})
+    assert status["status"] == "completed" and status["residue_count"] == 0, status
+
+
 @pytest.mark.parametrize("fails", ["nothing", "completed_row", "receipt"])
 async def test_a_backup_between_a_session_census_and_its_receipt_keeps_the_turn_after_it(
     control_plane_url: str,

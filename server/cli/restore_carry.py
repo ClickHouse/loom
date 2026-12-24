@@ -649,7 +649,7 @@ _BLACKLIST = (
 )
 # The ledger's erasures, completed or not, whose request the live ledger holds: the
 # export appends `LIVE_LEDGER` to this `WHERE`. With the `detail` of each, where a user's
-# saga pins its person hashes (`saga_steps.pin_person_hashes`).
+# saga pins its person hashes and the hashes of its spellings (`saga_steps.pin_person_hashes`).
 _ERASURES = (
     "SELECT id, org, scope_type, scope_value, purge, requester, urgency, mirror_marked, "
     "reference, requested_at, status, completed_at, verified_at AS census_at, detail "
@@ -1084,7 +1084,7 @@ async def _entries(
     late: list[dict[str, Any]],
 ) -> AsyncIterator[dict[str, Any]]:
     from server.core.ch_stream import stream_rows
-    from server.erasure.app.saga_steps import pinned_person_hashes
+    from server.erasure.app.saga_steps import pinned_person_hashes, pinned_spelling_hashes
     from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE, WITHDRAW_VERSION_TRACE
     from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
 
@@ -1124,8 +1124,11 @@ async def _entries(
         scope["requested_at"] = _when(r["requested_at"])
         if r["scope_type"] == "user_id":
             # The person hashes its saga pinned, which key its steps and its census, an
-            # empty list too; None for an older build's saga, which pinned none.
+            # empty list too, and the hashes of the spellings its steps keyed, which the
+            # apply finds in the copy's directory; None for an older build's saga, which
+            # pinned none.
             scope["person_hashes"] = pinned_person_hashes(r)
+            scope["spelling_hashes"] = pinned_spelling_hashes(r)
         if r["scope_type"] == "session":
             # The census of its last run found the session empty then: its deletes' bound.
             scope["verified_at"] = _when(r["verified_at"]) if r["verified_at"] else ""
@@ -4929,7 +4932,10 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     none, so one requested before then is not carried in such a copy either. Nor is one
     whose completed row in the copy is an earlier run's, in any copy (`_last_run_in_copy`):
     its later run ran again the steps the failed row it resumed from lacked, which the copy
-    does not show, and a step may reach rows no census counts."""
+    does not show, and a step may reach rows no census counts. Nor, dry run included, is a
+    user's whose saga found the user's rows under a spelling the copy's directory does not
+    tie to the user (`_untied_spellings`): its steps and its census read the spellings from
+    that directory, so its run would leave those rows and count none of them."""
     from server.erasure.app.saga import (
         audit_namespace,
         complete_session_carried,
@@ -4979,7 +4985,21 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     if completed and e["scope_type"] != "session":
         run.not_carried.add(erasure_id)
         why = _held_by_earlier_run()
-        return _scope_not_carried(e, why) + await _resumed(run, erasure_id) + await _repinned(e)
+        return (
+            _scope_not_carried(e, why)
+            + await _resumed(run, erasure_id)
+            + await _repinned(e)
+            + await _respelled(e)
+        )
+    # Its run and its census here read the user's spellings from the copy's directory.
+    if untied := await _untied_spellings(e):
+        run.not_carried.add(erasure_id)
+        return (
+            _scope_not_carried(e, _spellings_untied(untied))
+            + _TIE_FIRST
+            + await _resumed(run, erasure_id)
+            + await _repinned(e)
+        )
     # A session saga runs every step again.
     done = set(trusted["done"]) if trusted is not None and e["scope_type"] != "session" else set()
     # A speaker's saga fences no write (`scopes.may_cover_intake`): from its request on.
@@ -5103,6 +5123,58 @@ async def _repinned(e: dict[str, Any]) -> str:
         "; its saga keyed the user's person records by verified emails the copy's "
         f"directory does not tie to the user ({missing}), which a run in the copy misses: "
         "verify them for the user again before it runs"
+    )
+
+
+async def _untied_spellings(e: dict[str, Any]) -> int:
+    """How many of the spellings the saga of user erasure `e` found the user's rows under
+    (the record's `spelling_hashes`) the copy's directory does not tie to the user, as an
+    email linked to the user's handle after the backup: each of the copy's spellings is
+    hashed as the saga hashed its own (`saga_steps.folded_spelling_hashes`), which needs no
+    key. 0 for another scope, and for a line that pins none (an older build's saga), whose
+    run reads the copy's directory as it is."""
+    from server.erasure.app.saga_steps import folded_spelling_hashes
+
+    if e["scope_type"] != "user_id" or not (pinned := e.get("spelling_hashes")):
+        return 0
+    held = await folded_spelling_hashes(str(e["org"]), str(e["scope_value"]))
+    return len(set(pinned) - set(held))
+
+
+def _spellings_untied(untied: int) -> str:
+    """Why a user erasure whose saga found the user's rows under `untied` spellings the
+    copy's directory does not tie to the user is not carried: its steps and its census
+    read the spellings from that directory, so its run here would leave what the saga
+    deleted under them and its census would count none of it."""
+    return (
+        f"the copy's directory does not tie to the user {untied} of the spellings its saga "
+        "found the user's rows under (the record's `spelling_hashes`), so its run here "
+        "would not reach what it deleted under them, nor would its census count it"
+    )
+
+
+# What a line not carried for spellings the copy's directory does not tie adds: they are
+# tied again before the request is sent again, on a server whose recovery worker is off.
+_TIE_FIRST = (
+    "; first tie those spellings to the user again, on a server started with "
+    "`LOOM_ERASURE_RECOVERY_ENABLED=false` until they are, so its recovery worker resumes "
+    "no saga before"
+)
+
+
+async def _respelled(e: dict[str, Any]) -> str:
+    """What a user erasure not carried for another reason adds to its line when the
+    copy's directory does not tie to the user some spellings its saga found the user's
+    rows under (`_untied_spellings`): a run in the copy, an `erasure.request` sent again
+    or the recovery worker's, reads the copy's directory and misses the rows filed under
+    them. '' when it ties them all, or the record pins none. The line counts them and
+    names none."""
+    if not (untied := await _untied_spellings(e)):
+        return ""
+    return (
+        "; its saga found the user's rows under spellings the copy's directory does not tie "
+        f"to the user ({untied}), which a run in the copy misses: tie them to the user "
+        "again before it runs"
     )
 
 
@@ -5316,7 +5388,9 @@ def _ledger_row(e: dict[str, Any], actor: str, *, detail: str) -> tuple[Any, Any
     an empty list too): those of the emails the store's directory tied to the user as
     verified when the saga first ran, which the copy's older directory may not tie. A
     line that names none, an older build's saga, pins none, and the run reads the copy's
-    directory."""
+    directory. The line's `spelling_hashes` are pinned beside them as they are, so a record
+    of the copy carries the store's; its steps read the spellings from the copy's
+    directory, which `_untied_spellings` found tying each."""
     from server.erasure.app.saga import input_from_ledger_row, request_row_template
     from server.erasure.app.saga_steps import pin_detail
 
@@ -5335,7 +5409,7 @@ def _ledger_row(e: dict[str, Any], actor: str, *, detail: str) -> tuple[Any, Any
         attempts=1,
         mirror_marked=bool(e["mirror_marked"]),
         reference=str(e.get("reference") or ""),
-        detail=pin_detail(e.get("person_hashes"), detail),
+        detail=pin_detail(e.get("person_hashes"), detail, spelling_hashes=e.get("spelling_hashes")),
     )
     return input_obj, row
 
