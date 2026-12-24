@@ -121,7 +121,8 @@ def _named(tree: ast.AST) -> dict[str, int]:
     and a text constant, since `getattr(module, "<name>")` reaches a function by its
     name as text. A text counts whole and by each word of it that holds an underscore:
     such a word is a name, not prose, and `pkgutil.resolve_name("<module>:<name>")`
-    reaches a function by one."""
+    reaches a function by one. A name bound by `def`, `class`, a parameter,
+    `except ... as` or a match capture is no name node and is not held."""
     names: dict[str, int] = {}
     for node in ast.walk(tree):
         found: list[str] = []
@@ -262,11 +263,13 @@ def test_the_curator_writes_only_drafts_and_corrections() -> None:
     them."""
     handlers = _handlers(ALL_OPERATIONS)
     assert {ALLOWED, *OTHER_WRITES} <= handlers and len(handlers) > 300
-    # The names the module docstring gives as not found inside a longer text.
-    assert {n for n in handlers if "_" not in n} == {"decide", "suggest"}, (
-        "a handler's name with no underscore is found only as a whole name or text: list "
-        "it in this module's docstring beside `decide` and `suggest`"
+    # The handlers the module docstring gives as not found inside a longer text.
+    plain = {n for n in handlers if "_" not in n}
+    assert plain == {"decide", "suggest"}, (
+        "keep this set and the list in this module's docstring equal to the handlers "
+        "with no underscore in their name"
     )
+    words = ", ".join(f"`{word}`" for word in sorted({"handler", *plain}))
     assert {path.name for path in MODULES} >= {
         "curator.py",
         "curator_corrections.py",
@@ -292,8 +295,8 @@ def test_the_curator_writes_only_drafts_and_corrections() -> None:
         named = _refused(name, tree, handlers)
         assert not named, (
             f"{name}: a handler, an operation's `handler` or the accepting module, named "
-            f"as a name or in a text at {named} (name: line). The plain words `handler`, "
-            "`decide` and `suggest` are refused whatever they name"
+            f"as a name or in a text at {named} (name: line). The plain words {words} "
+            "are refused whatever they name"
         )
         beyond = _correction_calls(tree) - CORRECTION_CALLS
         assert not beyond, (name, sorted(beyond))
@@ -456,7 +459,12 @@ _SECOND = (0, [2])
         pytest.param(
             "import os, server.memory.app.write\n",
             _FIRST,
-            id="the write module beside another import",
+            id="the write module after another import",
+        ),
+        pytest.param(
+            "import server.memory.app.write, os\n",
+            _FIRST,
+            id="the write module before another import",
         ),
         pytest.param("from server.memory.app import write\n", _FIRST, id="the write module"),
         pytest.param(
@@ -585,7 +593,9 @@ def test_a_name_a_curator_module_may_not_hold_is_refused(
 ) -> None:
     """Fails when the census passes a curator module that holds the handler of an
     operation, the word `handler` or the accepting module, refuses the handlers of the
-    two reports in the module that runs them, or allows them in another."""
+    two reports in the module that runs them, or allows them in another; or when it
+    refuses a function defined under a handler's name or the import of `memory.set`'s
+    function."""
     assert set(REPORTS) == {"memory/app/finding_counts.py"}
     assert _refused(name, ast.parse(source), _handlers(ALL_OPERATIONS)) == refused
 
