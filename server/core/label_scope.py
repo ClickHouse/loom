@@ -1831,6 +1831,10 @@ _ANSWER_FEEDBACK = (
     "keys of the namespaces it read, and each labeler's own note; never served as content, "
     "and a namespace erasure deletes every row that names the namespace"
 )
+_CAPTURE_WAITING = (
+    "a capture waiting to land in loom.memory, its row and that row's label columns kept "
+    "whole; no search or fetch serves it, only its landing reads it"
+)
 
 UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
     {
@@ -1950,6 +1954,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
             _LEDGER,
         ),
         "loom.tasks": _TASKS,
+        "loom.capture_inbox": _CAPTURE_WAITING,
         **dict.fromkeys(
             (
                 "loom.instance_transfers",

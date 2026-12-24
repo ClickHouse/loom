@@ -3736,6 +3736,14 @@ settings:
   # 0. [live]
   # observe_extract_backoff_cap_seconds: 21600
 
+  # Seconds between passes of the capture sweep (ClickHouse authority only), which lands
+  # the captures loom.capture_inbox still holds in loom.memory. [restart]
+  # capture_sweep_interval_seconds: 15.0
+
+  # Seconds a capture inbox entry waits before the capture sweep lands it; until then it
+  # is left to the landing its own request runs after the answer. [live]
+  # capture_sweep_grace_seconds: 30.0
+
   # Tool names (case-insensitive globs, comma-separated) whose observations are stored
   # content-less and already distilled: loom's own MCP tools (observing one copies a
   # memory outside the key the user can delete) and the harness's meta tools, which say

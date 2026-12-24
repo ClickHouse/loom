@@ -167,6 +167,7 @@ DELETE_SITES: dict[str, str] = {
     "server.memory.app.reembed:reembed_all": "reembed.delete_old",
     "server.memory.domain.pg_followers:delete_deliveries_sql": "decision.purge",
     "server.memory.domain.pg_followers:delete_followers_sql": "decision.purge",
+    "server.memory.store.capture_inbox:delete": "store.settled",
     "server.memory.store.change_requests:purge_keys": "memory.redact",
     "server.memory.store.code_links:_drop_unlinkable": "store.derived",
     "server.memory.store.code_links:insert": "erasure.fence",

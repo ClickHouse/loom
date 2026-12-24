@@ -2,10 +2,12 @@
 
 A point write's own rows (`loom.memory` + `loom.memory_embeddings`) are the read-your-write
 contract and stay awaited, except the search document of an ordinary new memory, written
-after the answer (`set_after_answer`). What the write *projects* — the entity graph rows of
-`memory.set`, the BM25 statistics of a late row — is fail-open, repaired by a worker or a
-reindex when it is lost, and read by nothing on the write's own path, so it runs after the
-response: each is a few more inserts, seconds of them when the service's inserts are slow.
+after the answer (`set_after_answer`), and, under the ClickHouse authority, the row of an
+`observe.record` queued in `loom.capture_inbox` until it lands (`capture_landing`). What
+the write *projects* — the entity graph rows of `memory.set`, the BM25 statistics of a late
+row — is fail-open, repaired by a worker or a reindex when it is lost, and read by nothing
+on the write's own path, so it runs after the response: each is a few more inserts, seconds
+of them when the service's inserts are slow.
 
 `schedule` runs such a coroutine as a task of the request (it keeps the request's context,
 so its statements carry the request's `log_comment`, unless it is `detached`: a task that

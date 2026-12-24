@@ -314,6 +314,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.memory_user_corrections"),
         ),
     ),
+    ("capture_inbox.delete", ((D, "loom.capture_inbox"),)),
     (
         "link_suggestions.delete",
         (
@@ -603,6 +604,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.memory_user_corrections"),
         ),
     ),
+    ("capture_inbox.delete", ((D, "loom.capture_inbox"),)),
     (
         "link_suggestions.delete",
         (

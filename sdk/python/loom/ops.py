@@ -44034,6 +44034,7 @@ class ObserveRecordOutput(TypedDict, total=False):
     has_error: NotRequired[bool]
     narrative_chars: NotRequired[int]
     skipped_reason: NotRequired[str]
+    queued: NotRequired[bool]
 
 
 class OpsCapabilitiesInput(TypedDict, total=False):

@@ -133459,6 +133459,8 @@ pub struct ObserveRecordOutput {
     pub narrative_chars: Integer,
     #[serde(default = "default_observe_record_output_skipped_reason")]
     pub skipped_reason: String,
+    #[serde(default = "default_observe_record_output_queued")]
+    pub queued: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -181332,6 +181334,9 @@ fn default_observe_record_output_narrative_chars() -> Integer {
 }
 fn default_observe_record_output_skipped_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_observe_record_output_queued() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_ops_incident_age_s() -> Option<f64> {
     serde_json::from_str("null").expect("schema default")

@@ -23,7 +23,7 @@ from contextlib import (
 )
 from contextvars import ContextVar
 from dataclasses import dataclass
-from datetime import UTC
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from server.core import (
@@ -44,7 +44,7 @@ from server.core.hashing import hash_text, served_row_value, sha256_value
 from server.core.repo_base import _CHClient
 from server.core.vectors.index import state as index_state
 from server.erasure.domain.ledger_sql import LIVE_SESSION_ROWS
-from server.erasure.domain.scopes import may_cover_intake
+from server.erasure.domain.scopes import may_cover, may_cover_intake
 from server.memory.domain import refusals
 from server.memory.domain.vector_index import MEMORY_INDEX
 from server.settings import settings
@@ -64,6 +64,13 @@ _shared_permit: ContextVar[tuple[str, str, str, str] | None] = ContextVar(
 )
 # The (scope_type, scope_value) of the erasure whose own saga step writes (`within_erasure`).
 _own_erasure: ContextVar[tuple[str, str] | None] = ContextVar("own_erasure", default=None)
+# When the captures a write lands were accepted (`landing_captures`).
+_accepted_at: ContextVar[datetime | None] = ContextVar("captures_accepted_at", default=None)
+# The `units` of a policy read's erasure rows, where its other rows hold lengths, never
+# negative: an erasure not finished (`_CH_OPEN_ERASURES`), and one requested since the
+# captures a write lands were accepted (`_CH_ERASED_SINCE`).
+_OPEN_ERASURE = -1
+_ERASED_SINCE = -2
 
 
 @contextmanager
@@ -79,6 +86,19 @@ def within_erasure(scope_type: str, scope_value: str) -> Iterator[None]:
         yield
     finally:
         _own_erasure.reset(token)
+
+
+@contextmanager
+def landing_captures(accepted_at: datetime) -> Iterator[None]:
+    """Inside it, a write lands captures accepted at `accepted_at`
+    (`server.memory.app.capture_landing`), after their answer. An erasure requested since
+    then that may reach a capture's row erases the capture: its check refuses the row for
+    good, whether the erasure is done or not (`_erased_since`)."""
+    token = _accepted_at.set(accepted_at)
+    try:
+        yield
+    finally:
+        _accepted_at.reset(token)
 
 
 class RefusalLocked(pg.PostgresUnavailableError):
@@ -531,13 +551,15 @@ def _live_sessions(rows: Sequence[Mapping[str, Any]]) -> dict[_Key, frozenset[st
 def _wait_for_erasures(
     rows: Sequence[Mapping[str, Any]], namespace: str, user_id: str, sessions: frozenset[str]
 ) -> None:
-    """Refuse intake while the policy read lists (units -1) an unfinished erasure that may
-    reach rows of `namespace` and `user_id` whose session ids are `sessions`
+    """Refuse intake while the policy read lists (`_OPEN_ERASURE`) an unfinished erasure
+    that may reach rows of `namespace` and `user_id` whose session ids are `sessions`
     (`scopes.may_cover_intake`), but those a write runs `within_erasure` of, or a full page
     of them. The refusal holds the whole namespace unless only readable session scopes
     reach the rows."""
     listed = [
-        (str(r["erasure_type"]), str(r["erasure_value"])) for r in rows if int(r["units"]) < 0
+        (str(r["erasure_type"]), str(r["erasure_value"]))
+        for r in rows
+        if int(r["units"]) == _OPEN_ERASURE
     ]
     full = len(listed) >= _ERASURE_ROWS
     own = _own_erasure.get()
@@ -640,7 +662,8 @@ def _size_legs(in_scope: str) -> str:
 # only and the other orgs' rows cost their `org` column. Every version of an id carries
 # the same org and scope, so filtering them before FINAL keeps each id's newest version.
 _CH_OPEN_ERASURES = (
-    "SELECT toInt64(-1) AS units, scope_type, scope_value FROM loom.erasure_requests FINAL "
+    f"SELECT toInt64({_OPEN_ERASURE}) AS units, scope_type, scope_value "
+    "FROM loom.erasure_requests FINAL "
     "PREWHERE org={org:String} AND (scope_type NOT IN ('namespace', 'session', 'speaker') "
     "OR (scope_type = 'namespace' AND scope_value = {ns:String}) "
     "OR (scope_type = 'session' AND JSONExtractString(scope_value, 'namespace') = {ns:String})) "
@@ -648,6 +671,40 @@ _CH_OPEN_ERASURES = (
     "AND NOT startsWith(failure_reason, 'max_attempts (') "
     f"AND {LIVE_SESSION_ROWS} LIMIT {{erasures:UInt32}}"
 )
+
+
+# The erasures requested since the captures a write lands were accepted, done or not, but
+# those abandoned (`landing_captures`), of the scopes whose saga erases loom.memory rows:
+# none of a session or a speaker, and of the user scopes the captures' user's only.
+_CH_ERASED_SINCE = (
+    f"SELECT toInt64({_ERASED_SINCE}) AS units, scope_type, scope_value "
+    "FROM loom.erasure_requests FINAL "
+    "PREWHERE org={org:String} AND (scope_type NOT IN ('namespace', 'session', 'speaker') "
+    "OR (scope_type = 'namespace' AND scope_value = {ns:String})) "
+    "WHERE requested_at > {accepted:DateTime64(3)} "
+    "AND (scope_type != 'user_id' OR scope_value = {uid:String}) "
+    "AND NOT startsWith(failure_reason, 'max_attempts (') LIMIT {erasures:UInt32}"
+)
+
+
+def _erased_since(rows: Sequence[Mapping[str, Any]], namespace: str, user_id: str) -> None:
+    """Refuse for good the captures of `namespace` and `user_id` when the policy read lists
+    (`_ERASED_SINCE`) an erasure requested after they were accepted that erases them: a
+    user scope its own user's rows, any other scope the rows of the namespaces it names
+    (`scopes.may_cover`). A full page refuses too: the erasures past it go unread."""
+    listed = [
+        (str(r["erasure_type"]), str(r["erasure_value"]))
+        for r in rows
+        if int(r["units"]) == _ERASED_SINCE
+    ]
+    if len(listed) >= _ERASURE_ROWS or any(
+        value == user_id if scope == "user_id" else may_cover(scope, value, namespace)
+        for scope, value in listed
+    ):
+        raise ValidationError(
+            "The capture is erased by an erasure requested after it was accepted",
+            reason="forgotten",
+        )
 
 
 async def _matches_clickhouse(
@@ -660,14 +717,21 @@ async def _matches_clickhouse(
     sessions: frozenset[str] = frozenset(),
 ) -> bool:
     """Whether the policy of `key` refuses any of `inspected`. With `wait`, refuses first
-    while an unfinished erasure may reach the group's rows, whose session ids are
-    `sessions` (none: a session erasure holds back none of them)."""
+    while an unfinished erasure may reach the group's rows, whose session ids are `sessions`
+    (none: a session erasure holds back none of them). Landing captures
+    (`landing_captures`), it refuses them for good first when an erasure requested since
+    their acceptance reaches them."""
     params = _probe_params(key, inspected)
     in_scope = _in_scope(_CH_ERASURE_SCOPE if erasure_only else _CH_SCOPE)
-    lengths = await ch.query_all(
-        _size_legs(in_scope) + "UNION ALL " + _CH_OPEN_ERASURES,
-        params={**params, "erasures": _ERASURE_ROWS},
-    )
+    accepted_at = _accepted_at.get()
+    sql = _size_legs(in_scope) + "UNION ALL " + _CH_OPEN_ERASURES
+    read = {**params, "erasures": _ERASURE_ROWS}
+    if accepted_at is not None:
+        sql += " UNION ALL " + _CH_ERASED_SINCE
+        read["accepted"] = accepted_at - timedelta(seconds=refusals.CAPTURE_SKEW_S)
+    lengths = await ch.query_all(sql, params=read)
+    if accepted_at is not None:
+        _erased_since(lengths, key[1], key[2])
     if wait:
         _wait_for_erasures(lengths, key[1], key[2], sessions)
     return await _matches_sizes(ch, in_scope, params, inspected, _sizes(lengths))
@@ -1418,14 +1482,15 @@ WHERE a.units IS NOT NULL
 """
 
 
-# The policy read of one key (`_matches_postgres`, which a write runs inside the
-# commit's locks): `_PG_SIZES` for its one user, and the unfinished erasures that may
-# reach its namespace, at most $6 of them, each with units -1 (`_wait_for_erasures`).
+# The policy read of one key (`_matches_postgres`, which a write runs inside the commit's
+# locks): `_PG_SIZES` for its one user, and the unfinished erasures that may reach its
+# namespace, at most $6 of them, each with units `_OPEN_ERASURE` (`_wait_for_erasures`).
 _PG_POLICY = (
     "SELECT held_kind, holder, kind, units, NULL::text AS erasure_type, "
     "NULL::text AS erasure_value FROM ("
     + _PG_SIZES
-    + ") AS sizes UNION ALL (SELECT NULL, NULL, NULL, -1, scope_type, scope_value "
+    + f") AS sizes UNION ALL (SELECT NULL, NULL, NULL, {_OPEN_ERASURE}, "
+    "scope_type, scope_value "
     "FROM loom.erasure_ledger WHERE org=$1 AND completed_at IS NULL "
     "AND abandoned_at IS NULL "
     # A CASE: Postgres orders no AND/OR operands, and only a session's value is JSON.

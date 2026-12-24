@@ -110,6 +110,9 @@ _EXPECTED_MUTATIONS = Counter(
         # The leader's sweep, every ten minutes, of the heartbeat keys of processes gone an hour:
         # KeeperMap keys, not a MergeTree part.
         ("server/core/instances.py", "instances", "DELETE"): 1,
+        # The capture inbox's entries, once their rows land or are refused for good:
+        # KeeperMap keys, not a MergeTree part.
+        ("server/memory/store/capture_inbox.py", "capture_inbox", "DELETE"): 1,
         # Sign-in state, a KeeperMap key per pending login: a compare-and-swap on the key's
         # value under strict mode, its drop when the login ends, the sweep of expired keys,
         # and the drop of the keys the copy into Postgres moved.

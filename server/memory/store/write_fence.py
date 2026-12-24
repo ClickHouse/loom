@@ -21,6 +21,11 @@ from server.memory.store.reads import memory_rows_by_identity_keys
 from server.memory.store.rows import IdentityKey, MemoryRow, identity_key, memory_head_state
 from server.observability.otel import traced
 
+# Rows of one capture write (`observe.crystallize`, a capture landing): each row takes its
+# key fence and one refusal stripe of each scope.
+# not a setting: the fences one write holds.
+ROWS_PER_WRITE = 16
+
 
 def _lease_client(ch: _CHClient) -> _CHClient:
     return ch

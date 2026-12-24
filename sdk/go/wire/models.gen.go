@@ -23409,6 +23409,7 @@ type ObserveRecordOutput struct {
 	HasError          *bool              `json:"has_error,omitempty"`
 	NarrativeChars    *int64             `json:"narrative_chars,omitempty"`
 	SkippedReason     *string            `json:"skipped_reason,omitempty"`
+	Queued            *bool              `json:"queued,omitempty"`
 }
 
 // OlderNote is a model used by Loom operations.

@@ -36,6 +36,7 @@
  "auth_sender_constrained_tokens",
  "budget_spend_cache_seconds",
  "budget_spend_stale_seconds",
+ "capture_sweep_grace_seconds",
  "catalog_lint_agent_phrases",
  "ch_analysis_probe_interval_s",
  "ch_backup_interval_minutes",

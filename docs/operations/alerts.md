@@ -562,6 +562,12 @@ in none and costs no try.
   ends, except those of an org whose model calls are off, which stay without a vector, found
   by their words.
 
+## LoomCaptureLandingBehind
+
+A capture `observe.record` answered for has waited more than five minutes in
+`loom.capture_inbox` to land in `loom.memory`, for 10 minutes. The runbook is in
+[monitoring](monitoring.md#captures-landing-behind).
+
 ## LoomIntegrityInvariantBroken
 
 One of the `loom.integrity.*` gauges that read 0 on sound data is above 0: the integrity

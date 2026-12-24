@@ -392,12 +392,13 @@ vector search once the worker's walk over every memory reaches them, one slice o
    - Under the Postgres memory authority, a selected namespace has documents waiting for
      publication, or the upgrade's one-time steps have not passed (`loom migrate` runs
      them).
-2. Stop writes to the source, and let the work it queued finish: document ingestions,
-   memory extraction and webhook deliveries. The bundle holds the rows at the moment each
-   section is read. An erasure requested while the export reads refuses the export at its
-   end, which removes what it wrote. One the source runs after the export does not reach
-   the bundle: export again, or run the same erasure on the target once the import
-   finishes.
+2. Stop writes to the source, and let the work it queued finish: captures waiting in the
+   capture inbox (`SELECT count() FROM loom.capture_inbox WHERE org = 'acme'` reads 0),
+   document ingestions, memory extraction and webhook deliveries. The bundle holds the
+   rows at the moment each section is read. An erasure requested while the export reads
+   refuses the export at its end, which removes what it wrote. One the source runs after
+   the export does not reach the bundle: export again, or run the same erasure on the
+   target once the import finishes.
 3. Export, on the source:
 
    ```bash

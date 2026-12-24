@@ -143,6 +143,9 @@ _KEEPER: Final = (
 )
 NOT_BACKED_UP: Final[Mapping[str, str]] = {
     "loom.agent_run_claims": _KEEPER,
+    "loom.capture_inbox": (
+        "captures seconds old whose rows have not landed in loom.memory yet (KeeperMap)"
+    ),
     "loom.cell_heartbeats": _KEEPER,
     "loom.control_state": _KEEPER,
     "loom.graph_projections": _KEEPER,

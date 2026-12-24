@@ -529,6 +529,8 @@ server/memory/app/capacity.py::_count::1                                        
 server/memory/app/capacity.py::_rates::1                                               telemetry
 server/memory/app/capacity.py::observe::1                                              telemetry
 server/memory/app/capacity.py::observe::2                                              telemetry
+server/memory/app/capture_landing.py::_land_accepted::1                                logged_only_nonanswer
+server/memory/app/capture_landing.py::_try_landing::1                                  logged_only_nonanswer  # a landing after the answer, by the request's own step, crystallize, a fix record's read of its session or the sweep: the entry stays for a later landing or is refused and counted
 server/memory/app/change_requests.py::_close::1                                        write  # the deferred close of the changes a list read found settled: the list answered without them, the failure is logged, and the next read finds them settled again
 server/memory/app/change_requests.py::decide::1                                        write  # the decision row of an accepted change, written after the change itself: the memory is revised and the answer says accepted either way, the failure is logged, and a later list read closes the change its memory settled
 server/memory/app/change_requests.py::explain::1                                       fail_closed  # whether the caller may read the refused memory: unread, the refusal withholds what names the memory, as for one the caller may not read; the refusal answers either way and the failure is logged
@@ -711,6 +713,7 @@ server/memory/app/namespace_retrieval_defaults.py::parse::1                     
 server/memory/app/namespace_retrieval_defaults.py::resolve::1                          settings
 server/memory/app/namespace_types.py::get_type_config::1                               settings
 server/memory/app/observe.py::_coerce_str::1                                           full_answer_fallback
+server/memory/app/observe.py::_write_durably::1                                        full_answer_fallback  # the capture is written before the answer instead
 server/memory/app/ops.py::_open_conflict_for_edge::1                                   write
 server/memory/app/ops.py::_open_conflict_for_edge::2                                   write
 server/memory/app/ops.py::_page_vectors::timeout::1                                    deadline  # the write deadline's handoff: handle_memory_reindex ends its page at the last row decided

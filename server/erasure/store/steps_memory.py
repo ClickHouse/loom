@@ -18,7 +18,7 @@ from collections.abc import (
     Iterator,
     Sequence,
 )
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import partial
 from itertools import groupby
 from typing import Any, Final, NamedTuple
@@ -72,6 +72,8 @@ from server.erasure.store.mutations import (
     doc_filter_sql,
     namespaces_of,
     ns_list_predicate,
+    recorded_at,
+    run_keeper_delete,
     run_lightweight_delete,
     tombstone_scoped,
 )
@@ -136,6 +138,7 @@ from server.memory.domain.code_link_keys import (
 from server.memory.domain.entity_identity import PERSON_KINDS
 from server.memory.domain.link_suggestions import JOBS_TABLE, REJECTIONS_TABLE
 from server.memory.domain.link_suggestions import TABLE as SUGGESTIONS_TABLE
+from server.memory.domain.refusals import CAPTURE_SKEW_S
 from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX
 from server.observability.event_args import (
     IDENTIFIER_KEYS,
@@ -1671,6 +1674,40 @@ async def delete_raw_evidence_by_session(
             ch=ch,
         )
     return total
+
+
+async def _delete_capture_inbox(
+    org: str, scope_where: str, params: dict[str, Any], ch: _CHClient | None
+) -> int:
+    """Delete the captures in scope whose landing the erasure refuses (KeeperMap key drops;
+    none under the Postgres authority, which writes no entry); returns entries deleted."""
+    if pg.enabled():
+        return 0
+    if isinstance(params.get("ns"), (list, tuple)):
+        scope_where = ns_list_predicate(scope_where)
+        params = {**params, "ns": [str(x) for x in params["ns"]]}
+    where = f"org = {{org:String}} AND {scope_where} AND accepted_at < {{by:DateTime64(3)}}"
+    bound = {"org": org, **params, "by": recorded_at() + timedelta(seconds=CAPTURE_SKEW_S)}
+    ch = ch or _default_client()
+    row = await ch.query_one(f"SELECT count() AS n FROM loom.capture_inbox WHERE {where}", bound)
+    n = int(row["n"]) if row else 0
+    if n:
+        await run_keeper_delete("loom.capture_inbox", where=where, params=bound, ch=ch)
+    return n
+
+
+async def delete_capture_inbox_by_user(
+    org: str, user_id: str, *, ch: _CHClient | None = None
+) -> int:
+    """Delete the user's captures still in the capture inbox, in every namespace."""
+    return await _delete_capture_inbox(org, "user_id = {uid:String}", {"uid": user_id}, ch)
+
+
+async def delete_capture_inbox_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Delete a namespace's captures still in the capture inbox."""
+    return await _delete_capture_inbox(org, "namespace = {ns:String}", {"ns": namespace}, ch)
 
 
 # Link and kind suggestions: jobs and rejections go by predicate, suggestions by fingerprint

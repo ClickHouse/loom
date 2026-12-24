@@ -1347,6 +1347,12 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # beside the runs, not counted. Under the Postgres authority the first boot empties it,
     # and the claims are deleted by `pg_run_claims.delete`, the step right after this one.
     "agent_runs.delete": ("loom.agent_run_claims",),
+    # Captures accepted under the ClickHouse authority whose rows have not landed in
+    # loom.memory (KeeperMap); deleted, not counted, when accepted before the erasure was
+    # requested or within `CAPTURE_SKEW_S` after, as their landing would be refused
+    # (`refusals.landing_captures`). One accepted later waits while the erasure runs, then
+    # lands.
+    "capture_inbox.delete": ("loom.capture_inbox",),
     # What a grant, an invitation, a group and the collection tree say about a user
     # as a principal: identifiers, and a grant's reason (free text its granter wrote,
     # blanked in the rows rewritten); no memory content; rewritten, not counted.

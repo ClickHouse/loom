@@ -2531,9 +2531,14 @@ totals catch up. It does not take the row out of `silent`.
 - **An erasure is slow.** Each step waits for a mutation; budget minutes on a large scope.
   The TypeScript and Python SDKs wait up to 300 seconds for the first answer unless the
   caller set a timeout; poll `erasure.status` after that.
-- **Writes the erasure may reach wait for it.** Until it completes or is abandoned, a
-  memory write to an erased namespace answers a retryable 503; during a user erasure, so
-  does every memory write in the org ([memory consent](../../architecture/memory-consent.md)).
+- **Writes the erasure may reach wait for it.** Until it completes or is abandoned, a memory
+  write to an erased namespace answers a retryable 503; during a user erasure, so does every
+  memory write in the org ([memory consent](../../architecture/memory-consent.md)). Under
+  the ClickHouse authority a capture outside the namespace's shared scope may answer
+  `queued: true` instead. One accepted before the erasure was requested, or less than 5 s
+  after, is refused if the erasure's scope covers it; one accepted later lands once the
+  erasure completes or is abandoned
+  ([the capture inbox](../../architecture/memory-architecture.md#the-capture-inbox)).
 - **There is no `org` scope.** Erase an org's namespaces with `namespace_list`.
 - **Table TTLs cannot be restored from.** Use writer-set expiry with `on_expire` when an
   end of life should be reversible.

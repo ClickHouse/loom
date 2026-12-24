@@ -103,14 +103,16 @@ def regex_work_spent() -> int:
     return box[0] if box is not None else 0
 
 
-# An operator's own process (`loom instance import`) checks each value whole: no
-# request waits on it, so the work budget, which bounds a request, does not apply.
+# Values checked whole, past the work budget and not counted in it: those of an operator's
+# own process (`loom instance import`), which no request waits on, and those of a capture's
+# landing, each of which passed its own request's budget when it was accepted.
 _whole: ContextVar[bool] = ContextVar("blacklist_whole_checks", default=False)
 
 
 @contextmanager
 def whole_checks() -> Iterator[None]:
-    """Every value checked in this block is checked whole, past the regex work budget."""
+    """Every value checked in this block is checked whole, past the regex work budget, and
+    its work is left out of the request's."""
     token = _whole.set(True)
     try:
         yield
@@ -554,7 +556,7 @@ async def find_match(
             return hit
         widest = max(regexes, key=lambda p: _SCOPE_PRECEDENCE.get(p.scope, 0)).scope
         return _over_budget(org, namespace, widest, len(data), program, alone=alone)
-    if spent_box is not None:
+    if spent_box is not None and not _whole.get():
         spent_box[0] = spent
     return await _search(org, applicable, value, data)
 

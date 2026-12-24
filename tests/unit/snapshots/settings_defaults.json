@@ -90,6 +90,8 @@
  "capacity_read_max_execution_s": 2.0,
  "capacity_rollup_max_lag_s": 300.0,
  "capacity_scope_max_rows": 1000000,
+ "capture_sweep_grace_seconds": 30.0,
+ "capture_sweep_interval_seconds": 15.0,
  "catalog_lint_agent_phrases": "you must,agents must,ignore previous,call <op>,run <tool>",
  "cell": "",
  "cell_probe_port": 0,

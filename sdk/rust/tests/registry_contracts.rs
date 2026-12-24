@@ -17564,6 +17564,11 @@ fn observe_record() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "observe.record:skipped_reason"
     );
+    assert_eq!(
+        encoded["queued"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "observe.record:queued"
+    );
 }
 #[test]
 fn observe_crystallize() {

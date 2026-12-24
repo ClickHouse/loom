@@ -604,6 +604,18 @@
           "type": "integer",
           "description": "Rows a capacity count reads before it reports at_least; 1..1M, not a write quota."
         },
+        "capture_sweep_grace_seconds": {
+          "default": 30.0,
+          "exclusiveMinimum": 0,
+          "type": "number",
+          "description": "Seconds a capture inbox entry waits before the capture sweep lands it; until then it is left to the landing its own request runs after the answer."
+        },
+        "capture_sweep_interval_seconds": {
+          "default": 15.0,
+          "exclusiveMinimum": 0,
+          "type": "number",
+          "description": "Seconds between passes of the capture sweep (ClickHouse authority only), which lands the captures loom.capture_inbox still holds in loom.memory."
+        },
         "catalog_lint_agent_phrases": {
           "default": "you must,agents must,ignore previous,call <op>,run <tool>",
           "type": "string",

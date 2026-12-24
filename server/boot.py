@@ -587,6 +587,13 @@ async def carry_clickhouse_only_rows(ch: Any) -> None:
     await content_keys.seal_at_boot(sealed_tables())
 
 
+def _captures_landed(ch: Any, unfinished: Unfinished) -> Step:
+    from server.memory.app import capture_boot
+
+    # Any entry refuses the boot, one an unfinished erasure reaches too.
+    return capture_boot.mode_step(ch)
+
+
 def _carry_delete_version_checks(ch: Any, unfinished: Unfinished) -> Step:
     from server.memory.app import delete_checks_boot
 
@@ -1055,6 +1062,9 @@ def _record_fields(ch: Any, unfinished: Unfinished) -> Step:
 # delete already masked (such as the step's own), reads or writes once the step passed (the
 # Postgres-mode integration runs check it, tests/integration/_moved_tables.py).
 MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
+    # First: refuses the boot while the capture inbox holds an entry, before any step has
+    # copied or emptied a table.
+    "captures_landed": _captures_landed,
     "queue_carried:delete_version_checks": _carry_delete_version_checks,
     # The run-id claims Keeper holds, then the KeeperMap emptied.
     "run_claims_copied": _run_claims_copied,

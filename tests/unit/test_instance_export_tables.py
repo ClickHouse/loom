@@ -232,6 +232,7 @@ _OUTSIDE: dict[str, frozenset[str]] = {
     "which the export's procedure stops and lets drain first": frozenset(
         {
             "loom.acl_versions",
+            "loom.capture_inbox",
             "loom.delete_version_checks",
             "loom.embedding_cache",
             "loom.graph_projections",

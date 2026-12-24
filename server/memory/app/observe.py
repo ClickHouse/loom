@@ -1,16 +1,20 @@
 """Ambient-capture handlers — the zero-token episodic write path.
 
-`observe.record` fires on every agent tool call, so it must be one INSERT
-into the episodic plane (`memory_type='episodic'`, non-searchable) with no
-LLM round-trip and no synchronous embedding. Distillation (extraction,
-embedding, conflict) is deferred to the `observe_extract` worker, which
-reuses `memory.set_from_messages` at session-end. The blacklist is not: a
-step whose content matches a Refuse pattern is stored without its content
-(the cache is in-process, so the check costs no round trip once loaded).
+`observe.record` fires on every agent tool call, so it writes one row of the episodic plane
+(`memory_type='episodic'`, non-searchable) with no LLM round-trip and no synchronous
+embedding. Under the ClickHouse authority it answers once the row is an entry of the capture
+inbox, one Keeper write, and the row lands in loom.memory after the answer through the
+checked insert (`server.memory.app.capture_landing`). A capture that `may_queue` keeps out
+of the inbox, or that the inbox refuses, is written before the answer.
 
-`observe.crystallize` is the session-end flush: it tag-rewrites the
-session's pending observations to READY so the worker picks them up. It
-enqueues; it does not run the LLM.
+Distillation (extraction, embedding, conflict) is deferred to the `observe_extract` worker,
+which reuses `memory.set_from_messages` at session-end. The blacklist is not: a step whose
+content matches a Refuse pattern is stored without its content (the cache is in-process, so
+the check costs no round trip once loaded).
+
+`observe.crystallize` is the session-end flush: it lands the session's captures still in the
+inbox, then tag-rewrites the session's pending observations to READY so the worker picks
+them up. It enqueues; it does not run the LLM.
 
 Idempotency: rows are keyed `obs:{session_id}:{sha8}`, so a re-fired hook
 for the same tool call collapses onto the same RMT key.
@@ -19,15 +23,20 @@ for the same tool call collapses onto the same RMT key.
 from __future__ import annotations
 
 import itertools
+import logging
 import re
 from datetime import datetime
 from typing import Any, NamedTuple
 
 from server.auth.machines import fleet_at_cached
-from server.core.ch import get_client
+from server.core import request_work
+from server.core.ch import get_client, sequential_reads
 from server.core.ch_params import FIELD_BYTES, chunks
 from server.core.datetimes import naive_utc_now
+from server.core.errors import BackendUnavailableError
 from server.core.hashing import sha256_value as _content_sha256
+from server.core.log_every import LogEvery
+from server.core.repo_base import _CHClient
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_observe import (
     ObserveCrystallizeInput,
@@ -35,27 +44,33 @@ from server.memory.api.models_observe import (
     ObserveRecordInput,
     ObserveRecordOutput,
 )
-from server.memory.app import private_echo
+from server.memory.app import capture_landing, private_echo
 from server.memory.app.provenance import capture_origin, writer_actor
 from server.memory.domain.observation_tags import (
     BLACKLISTED_REASON,
     BLACKLISTED_TAG,
+    CALL_ID_KEYS,
     CRYSTALLIZE_DONE_TAG,
     CRYSTALLIZE_READY_TAG,
     OBSERVATION_TAG,
     SELF_REFERENTIAL_REASON,
     SELF_REFERENTIAL_TAG,
     is_self_referential,
+    step_narrative,
 )
+from server.memory.store import capture_inbox, protection_gate, write_fence
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.rows import MemoryRow, build_memory_version_row, version_over
 from server.observability import degradations
+from server.observability.otel import traced
+
+log = logging.getLogger(__name__)
+# A full or failing inbox refuses every capture until it recovers; one line a minute.
+_INBOX_REFUSED = LogEvery(60.0)
 
 # A (memory_id, version) pair renders in at most 64 bytes with its ", ".
 _PAIRS_PER_FIELD = FIELD_BYTES // 64
 _CAPTURE_DEMOTION_MIGRATION = 414
-# 16 rows take 16 key fences and one refusal stripe of each scope.
-_ROWS_PER_WRITE = 16
 
 # Episodic rows are replay fodder for the extractor, not durable facts;
 # truncate hard so a long tool_output can't bloat the extraction prompt.
@@ -71,7 +86,6 @@ _ERROR_LIMIT = 600
 # A field of the wrong kind or size is left out, never cut: a shortened id names no call.
 _DURATION_MS_MAX = 7 * 24 * 3600 * 1000  # not a setting: the range of a stored field
 _CALL_ID_MAX = 200  # not a setting: the size of a stored field
-_CALL_ID_KEYS = ("tool_use_id", "agent_id", "agent_type")
 
 # Heuristic tool-name → (observation_kind, extra_tags). Substring match,
 # case-insensitive — harnesses name tools inconsistently. First match wins,
@@ -226,7 +240,7 @@ def _build_narrative(
     """Assemble the truncated human-readable narrative stored as the
     episodic value. Deterministic, no LLM. The extractor reads this verbatim
     as one 'turn' when it distills the session."""
-    parts = [f"[{kind}] tool={tool_name}"]
+    parts = [step_narrative(kind, tool_name)]
     in_s = _coerce_str(tool_input, _INPUT_LIMIT)
     if in_s:
         parts.append(f"input: {in_s}")
@@ -252,7 +266,7 @@ def _call_fields(metadata: dict[str, Any]) -> dict[str, Any]:
         and 0 <= duration <= _DURATION_MS_MAX
     ):
         fields["duration_ms"] = duration
-    for key in _CALL_ID_KEYS:
+    for key in CALL_ID_KEYS:
         ident = metadata.get(key)
         if isinstance(ident, str) and 0 < len(ident) <= _CALL_ID_MAX:
             fields[key] = ident
@@ -303,7 +317,7 @@ async def _step_content(input: ObserveRecordInput, kind: str) -> _Step:
     read `metadata`, so it keyed the whole narrative. They keep, too, what the row leaves
     out because it repeats a private note of the caller's: a hook that fires again after
     the note was saved lands on the same key."""
-    step_only = f"[{kind}] tool={input.tool_name}"
+    step_only = step_narrative(kind, input.tool_name)
     call_ids = tuple(v for v in _call_fields(input.metadata).values() if isinstance(v, str))
     if is_self_referential(input.tool_name):
         skipped = (
@@ -346,7 +360,7 @@ async def _capture_demote_days(input: ObserveRecordInput) -> int | None:
 
 
 async def handle_observe_record(input: ObserveRecordInput) -> ObserveRecordOutput:
-    """Zero-token ambient capture. ONE insert into the episodic plane.
+    """Zero-token ambient capture. One durable write of an episodic row (`_write_durably`).
 
     Deliberately NOT `memory.set`: that path runs conflict + entity
     projection (and embedding for searchable types). On the hot path of every
@@ -461,7 +475,7 @@ async def handle_observe_record(input: ObserveRecordInput) -> ObserveRecordOutpu
         capture_origin=capture_origin(),
     )
 
-    await insert_memory_versions([row], ch=ch)
+    queued = await _write_durably(row, ch)
 
     return ObserveRecordOutput(
         memory_key=memory_key,
@@ -475,7 +489,34 @@ async def handle_observe_record(input: ObserveRecordInput) -> ObserveRecordOutpu
         narrative_chars=len(narrative),
         skipped_reason=skipped,
         capture_demote_days=days,
+        queued=queued,
     )
+
+
+async def _write_durably(row: dict[str, Any], ch: _CHClient) -> bool:
+    """Write `row` durably: as a capture inbox entry, landed after the answer, where it may
+    be one (`capture_landing.may_queue`); else, or when the entry is not written, into
+    loom.memory now. Whether it was queued."""
+    if await capture_landing.may_queue(row):
+        try:
+            with traced("capture.inbox"):
+                entry = await capture_inbox.put(row, judged=protection_gate.judges(), ch=ch)
+        except Exception as e:  # noqa: BLE001 — a capture the inbox refuses is written now
+            entry = None
+            since = _INBOX_REFUSED.count()
+            if since is not None:
+                log.warning(
+                    "captures written before their answer: the capture inbox refused them "
+                    "(%d since the last line): %s",
+                    since.total(),
+                    e,
+                )
+        if entry is not None:
+            request_work.note_accepted()
+            capture_landing.schedule(entry)
+            return True
+    await insert_memory_versions([row], ch=ch)
+    return False
 
 
 def _ready_version(existing: MemoryRow) -> dict[str, Any]:
@@ -486,27 +527,10 @@ def _ready_version(existing: MemoryRow) -> dict[str, Any]:
     return build_memory_version_row(existing, version=version_over(existing), tags=new_tags)
 
 
-async def handle_observe_crystallize(
-    input: ObserveCrystallizeInput,
-) -> ObserveCrystallizeOutput:
-    """Session-end flush. Mark a session's pending episodic observations
-    READY so the deferred-extraction worker distills them. Enqueues only.
-
-    Reads the live PENDING rows (tagged `observation`, not yet READY/DONE),
-    then writes a new RMT version of each with the READY tag added. Every
-    column is mirrored via build_memory_version_row (the RMT
-    mirror-every-column discipline) so the collapse keeps the row whole.
-
-    Under LOOM_LLM_PROVIDER=none no worker distills them: nothing is marked, and the
-    answer's `degraded` note says why. The observations stay pending, as recorded.
-    """
+async def _mark_ready(input: ObserveCrystallizeInput, ch: _CHClient) -> int:
+    """Write the READY version of each of the session's pending observations; returns how
+    many were marked."""
     import server.memory.store as memory_repo
-    from server.settings import settings
-
-    if settings.llm_disabled():
-        degradations.partial("llm", "crystallize_skipped", "LOOM_LLM_PROVIDER=none")
-        return ObserveCrystallizeOutput(enqueued=0, session_id=input.session_id)
-    ch = get_client()
 
     # FINAL collapses the RMT so we read current tag state.
     rows = await ch.query_all(
@@ -539,9 +563,6 @@ async def handle_observe_crystallize(
         },
     )
     keys = [str(r["memory_key"]) for r in rows]
-    if not keys:
-        return ObserveCrystallizeOutput(enqueued=0, session_id=input.session_id)
-
     identity = memory_repo.Identity(
         org=input.org,
         namespace=input.namespace,
@@ -549,19 +570,56 @@ async def handle_observe_crystallize(
         user_id=input.user_id,
         session_id=input.session_id,
     )
-
     # One strong read (whole rows, for the version builder) per slice that fits one
-    # ClickHouse field as its keys and as the read's (memory_id, version) pairs.
-    # Writes are smaller: a ClickHouse write holds every row's fences at once.
+    # ClickHouse field as its keys and as the read's (memory_id, version) pairs. Writes are
+    # smaller: a ClickHouse write holds every row's fences at once.
     enqueued = 0
     for batch in itertools.batched(keys, _PAIRS_PER_FIELD):
         for part in chunks(batch):
             heads = await memory_repo.get_many_by_keys(
                 identity, part, scope=WHOLE_NAMESPACE, strong=True
             )
-            for group in itertools.batched(heads, _ROWS_PER_WRITE):
+            for group in itertools.batched(heads, write_fence.ROWS_PER_WRITE):
                 version_rows = [_ready_version(existing) for existing in group]
                 await memory_repo.insert_versions_over_heads(version_rows, group, ch=ch)
                 enqueued += len(version_rows)
+    return enqueued
 
+
+async def handle_observe_crystallize(
+    input: ObserveCrystallizeInput,
+) -> ObserveCrystallizeOutput:
+    """Session-end flush. Mark a session's pending episodic observations READY so the
+    deferred-extraction worker distills them. Enqueues only.
+
+    Lands the session's captures still in the capture inbox first, and answers 503 while one
+    of them cannot land. Then reads the live PENDING rows (tagged `observation`, not yet
+    READY/DONE), and writes a new RMT version of each with the READY tag added. Every column
+    is mirrored via build_memory_version_row (the RMT mirror-every-column discipline) so the
+    collapse keeps the row whole.
+
+    Under LOOM_LLM_PROVIDER=none no worker distills them: nothing is marked, and the
+    answer's `degraded` note says why. The observations stay pending, as recorded.
+    """
+    from server.settings import settings
+
+    if settings.llm_disabled():
+        degradations.partial("llm", "crystallize_skipped", "LOOM_LLM_PROVIDER=none")
+        return ObserveCrystallizeOutput(enqueued=0, session_id=input.session_id)
+    ch = get_client()
+    # The session's captures still in the inbox land first, so the read below has them.
+    left = await capture_landing.land_session(
+        org=input.org,
+        namespace=input.namespace,
+        agent=input.agent,
+        user_id=input.user_id,
+        session_id=input.session_id,
+    )
+    if left:
+        raise BackendUnavailableError("the session's captures could not land yet; retry")
+
+    # Sequential: the session's last rows may have just landed through another replica, here
+    # or in another process.
+    with sequential_reads():
+        enqueued = await _mark_ready(input, ch)
     return ObserveCrystallizeOutput(enqueued=enqueued, session_id=input.session_id)
