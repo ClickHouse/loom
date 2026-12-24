@@ -33,7 +33,7 @@ import { notesOf, withNotes, withPrivateHits } from "../lib/privateNotes";
 // they are not named (a replica a release behind refuses a field it does not know).
 // `status` is how the Conflicted status keeps a row by its own status, not by a key another
 // agent's or user's row shares.
-const MEMORIES_LIST_FIELDS = [
+const LIVE_LIST_FIELDS = [
   "memory_key",
   "memory_type",
   "value",
@@ -44,13 +44,14 @@ const MEMORIES_LIST_FIELDS = [
   "user_id",
   "session_id",
   "tombstoned_at",
-  "expires_at",
   "verified_by",
   "verification",
   "status",
   // The revision a hit's guidance was made for.
   "version_text",
 ];
+// Search can add expired rows beyond the loaded page of Recently deleted.
+const MEMORIES_LIST_FIELDS = [...LIVE_LIST_FIELDS, "expires_at"];
 
 /** The marker an instruction-file line or a rules PR carries for a memory: the first 12 hex
  *  digits of its id and the first 8 of its content hash. Pasted into the search, it lists
@@ -88,7 +89,7 @@ function listRequest(filter: ListFilter, showDeleted: boolean) {
     undecidedOnly: filter.status === "undecided" && !showDeleted,
     instructionState: showDeleted ? undefined : INSTRUCTION_STATES[filter.status],
     applies: showDeleted ? undefined : APPLIES[filter.status],
-    fields: MEMORIES_LIST_FIELDS,
+    fields: showDeleted ? MEMORIES_LIST_FIELDS : LIVE_LIST_FIELDS,
     previewChars: CARD_VALUE_CHARS,
   };
 }

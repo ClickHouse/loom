@@ -13,6 +13,7 @@ vi.mock("../api", async (importOriginal) => {
   return {
     ...actual,
     listMemories: vi.fn(),
+    searchMemory: vi.fn(async () => ({ results: [], embedding_model: "fake" })),
     conflictKeys: vi.fn(async (): Promise<string[]> => []),
     listMine: vi.fn(async () => []),
     restoreMemory: vi.fn(async () => ({ restored: true })),
@@ -80,6 +81,7 @@ describe("Recently deleted status", () => {
     expect(vi.mocked(listMemories).mock.calls.at(-1)?.[2]).toMatchObject({
       include_tombstoned: true,
       deletedOnly: true,
+      fields: expect.arrayContaining(["expires_at"]),
     });
     const after = within(screen.getByLabelText("Search and filters")).getByRole("button", { name: "Status" });
     expect(after).toBe(status);
@@ -127,6 +129,27 @@ describe("Recently deleted status", () => {
     await waitFor(() => expect(screen.queryByText("No recently deleted memories")).toBeNull());
     // The status is a filter too, so the row names the filters in force, not the tag alone.
     expect(await screen.findByText(/No memories match/)).toHaveTextContent("No memories match the filters in force");
+  });
+
+  it("shows the restore countdown for an expired keyword match outside the loaded page", async () => {
+    vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts) => {
+      const match = {
+        ...entry("other/key"),
+        expired: true,
+        expires_at: opts?.fields?.includes("expires_at") ? new Date(Date.now() - 86_400_000).toISOString() : null,
+      };
+      const first = opts?.deletedOnly ? entry("gone/key", true) : entry("live/key");
+      return { entries: [opts?.contains ? match : first], total: 1, today: 0, truncated: false };
+    });
+    render(<Recent />);
+    await screen.findByText("live/key");
+    await userEvent.click(screen.getByRole("button", { name: "Status" }));
+    await waitFor(() => expect(item("deleted")).not.toBeNull());
+    await userEvent.click(item("deleted") as HTMLElement);
+    await screen.findByText("gone/key");
+    await userEvent.type(screen.getByLabelText("Search memories"), "other");
+    await screen.findByText("other/key");
+    expect(screen.getByText("Expired · 13 days left to restore")).toBeInTheDocument();
   });
 
   // The UTC rule itself is daysLeftToRestore's (lib/format.test.ts). The row's trace does
