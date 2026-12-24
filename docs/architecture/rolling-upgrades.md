@@ -17585,16 +17585,16 @@ in ClickHouse as before.
      that runs its step** (no migration; the stored form is the `args` map of a
      `loom.agent_events` or `loom.agent_events_private` row a user erasure or a person
      erasure rewrote): N writes `<erased>` over every entry that is not empty and whose
-     key is an identifier key that names what the call addressed, a text key,
-     `_sha256`, `_withheld`, `error`, `recall_cause`, `marked_sections`,
-     `document_sections`, `doc_sets`, `content_sha256`, or one of `outcome`,
-     `premise_conflict`, `kind`, `role`, `removed`, `proposed`, `as_of` and `scope`,
-     under its own name and under `out_`; an empty entry stays empty, and the entry under
-     `source_id` and under the name of every other count, flag, mode, measurement and
-     fixed word is kept as written (`steps_memory.ARGS_SCRUB_KEYS`). N-1
-     writes it over the request-side entries `memory_key`, `memory_id`, `memory_ids`,
-     `target_key`, `thread_id`, `block_key`, `message_id`, `entity` and `subject`, empty
-     or not. Each build's step rewrites by its own list, and a step selects a row by the
+     key is an identifier key that names what the call addressed, a text key, `_sha256`,
+     `_withheld`, `error`, `recall_cause`, `marked_sections`, `document_sections`,
+     `doc_sets`, `content_sha256`, or one of `outcome`, `premise_conflict`, `kind`,
+     `role`, `removed`, `proposed`, `as_of` and `scope`, under its own name and under
+     `out_`; an empty entry stays empty, and the entry under `source_id` and under the
+     name of every other count, flag, mode, measurement and fixed word is kept as
+     written (`steps_memory.ARGS_SCRUB_KEYS`). N-1 writes it over the request-side
+     entries `memory_key`, `memory_id`, `memory_ids`, `target_key`, `thread_id`,
+     `block_key`, `message_id`, `entity`, `subject` and `recall_cause`, empty or not.
+     Each build's step rewrites by its own list, and a step selects a row by the
      `user_id`, `subject` or `audience` that names the person, which it rewrites, so no
      later step selects the row, a second request for the same user or person included:
      a row keeps the form of the build whose step rewrote it for as long as the ledger

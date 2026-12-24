@@ -242,8 +242,8 @@ async def delete_working_memory_by_user(
     )
 
 
-# The keys of a ledger row's `args` whose entries an erasure rewrites: an
-# identifier key that `UNPLACED_ROW_KEYS` does not class as a count, a flag, a mode or a
+# The keys of a ledger row's `args` whose entries an erasure rewrites: an identifier key
+# that `UNPLACED_ROW_KEYS` does not class as a measurement, a count, a flag, a mode or a
 # fixed word; a text key (a digest and a length); and the names of the last three of the
 # four sets below. Each stands under its own name and under the result prefix. The entry
 # under `source_id`, the first set, stays as written, whatever the call sent there: the
