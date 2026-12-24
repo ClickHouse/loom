@@ -394,15 +394,17 @@ it.
 
 `--json` prints the operation's answer. With `--from` it prints
 `{"tune_apply": ..., "register_ontology": [...]}`: in a dry run the bodies `--apply`
-would send, with `--apply` the answers, each refused register as its name and error;
+would send, with `--apply` the answers, each refused register as its name and error,
+with `stored` true for one the server stored without a field it does not apply;
 `tune_apply` is null when no guide or category draft is chosen. Reading takes a viewer
 of the namespace, applying a guide or category draft a writer, an ontology draft an
 admin.
 
 Exit codes: 0 when the drafts or the dry run were printed, or every chosen draft is
 `applied` or `noop` or registered; 1 when the server refused the call, a chosen draft is
-`refused`, `not_proposed`, `not_applicable` or `failed`, or a register was refused; 2
-for a usage error, before any request.
+`refused`, `not_proposed`, `not_applicable` or `failed`, or a register was refused or
+stored without a field the server does not apply; 2 for a usage error, before any
+request.
 """
 
 _TAKE_UP_DOC = """Take a namespace up: record your visit to it.

@@ -229,7 +229,7 @@ const refusedAsChanged = () =>
         changed_at: new Date().toISOString(),
       },
     }),
-    { status: 409 },
+    { status: 409, headers: { "X-Request-Id": "req-moved" } },
   );
 /** What a draft of `name` refused that way says. */
 const changedLine = (name: string) => `ann@example.com changed ${name} just now, after these drafts were read.`;
@@ -658,12 +658,14 @@ describe("the tune card's ontology drafts", () => {
     expect(await within(item).findByText(changedLine("depends_on"))).toBeInTheDocument();
     expect(within(item).getByRole("button", { name: "Refresh drafts" })).toBeInTheDocument();
     expect(within(item).queryByRole("button", { name: "Reject depends_on" })).toBeNull();
-    // Its notice says the same, as information and not as a failure.
+    // Its notice says the same, as information and not as a failure, with the request id
+    // of the refused call.
     const notices = screen.getAllByText(changedLine("depends_on")).flatMap((el) => {
-      const notice = el.closest("[data-toast-kind]");
-      return notice ? [notice.getAttribute("data-toast-kind")] : [];
+      const notice = el.closest<HTMLElement>("[data-toast-kind]");
+      return notice ? [notice] : [];
     });
-    expect(notices).toEqual(["info"]);
+    expect(notices.map((notice) => notice.getAttribute("data-toast-kind"))).toEqual(["info"]);
+    expect(within(notices[0]).getByText("request id req-moved")).toBeInTheDocument();
     expect(screen.queryByText(/^Rejecting depends_on failed/)).toBeNull();
   });
 

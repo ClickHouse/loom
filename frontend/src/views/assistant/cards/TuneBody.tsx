@@ -14,7 +14,7 @@ import {
 import { termMoved } from "../../../api/structure";
 import { confirmAction } from "../../../components/ConfirmDialog";
 import { CopyButton } from "../../../components/CopyButton";
-import { toast, toastError, toastErrorLine } from "../../../components/Toast";
+import { toast, toastError, toastErrorLine, toastWithId } from "../../../components/Toast";
 import { Unavailable } from "../../../components/ui";
 import { GuideDialog } from "../../../flows/GuideDialog";
 import { TuneApplyDialog, tuneApplies } from "../../../flows/TuneApplyDialog";
@@ -303,7 +303,7 @@ export function TuneBody({
       failed: (p, e) => {
         undecide([p]);
         const changed = refusedOverChange(p, e);
-        if (changed) toast(changed, "info");
+        if (changed) toastWithId(changed, "info", e);
         else toastErrorLine(`Rejecting ${draftName(p)} failed: ${humanizeError(e, { bare: true })}`, e);
       },
       landed: (_p, answer) => sayUnchecked(answer),

@@ -2538,8 +2538,8 @@ only with `LOOM_CODE_SQL_STATEMENT_RECORDS` on ([code index](code-index/overview
   [read without its user info](code-index/repositories.md#how-loom-reads-a-repository-reference).
 - **Names.** A name the namespace holds at any status, of any kind, as a name or an alias,
   is never drafted, and neither is a name a draft from memories holds in the same answer:
-  the two share their ids. An Accept of a name the namespace stores, at any status, would
-  be refused.
+  the two share their ids. An Accept of a name the namespace stores as an entity type, at
+  any status, would be refused.
 - **Count.** At most `max_code_proposals` drafts (default 20, at most 50). A repository's
   first 20000 candidate types are read, schema types first; past that, `skipped` says so.
   The candidates are read without merging each definition's versions, so one can be

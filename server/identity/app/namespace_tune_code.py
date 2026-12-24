@@ -6,9 +6,9 @@ A draft is applied and declined as every ontology draft is, with
 `namespace.register_ontology` accepted or tombstoned, and both writes carry the drafted
 description and code refs. A ref is in id form, so it resolves to the repository it was
 drafted from even when another one shares its owner/name. A name registered at any
-status, of any kind, is never drafted: the register would refuse its Accept. Each cause
-of drafting nothing, or less, is a `skipped` line and, for a surface that words it
-itself, a `code_skipped` entry.
+status, of any kind, is never drafted: the register would refuse the Accept of one stored
+as an entity type. Each cause of drafting nothing, or less, is a `skipped` line and, for
+a surface that words it itself, a `code_skipped` entry.
 """
 
 from __future__ import annotations
