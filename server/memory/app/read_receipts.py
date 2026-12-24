@@ -959,12 +959,12 @@ async def catch_up_watermark(org: str, namespace: str, item_key: str) -> int:
 
 
 # Why the answer did not confirm a catch-up position.
-NotKept = Literal["", "receipts_off", "replicas_behind", "already_past", "write_failed"]
+NotConfirmed = Literal["", "receipts_off", "replicas_behind", "already_past", "write_failed"]
 
 
 async def note_catch_up(
     input: Any, org: str, namespace: str, item_key: str, watermark: int, *, past_kept: bool
-) -> tuple[bool, NotKept]:
+) -> tuple[bool, NotConfirmed]:
     """Keep `watermark` as the caller's catch-up position for the scope `item_key` in the
     code namespace: one receipt row, its `actor` the token's subject (the column user
     erasure matches) and its run `-`, so no run's reads list it. The insert is waited on,

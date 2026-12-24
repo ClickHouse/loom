@@ -143,7 +143,8 @@ _SDK_NAME = re.compile(r"agent((?:\.\w+)+)(\.\*)?")
 _SDK_MODULE = re.compile(r"(loom\.\w+)\.(\w+)")
 _SDK_METHOD = re.compile(r"\.(\w+)\(")
 # The first line `loom worklist` prints for a kind: its name, its total and, for the
-# kinds that count them, its changed upstream keys, its decisions or its open conflicts.
+# kinds that count them, its changed upstream keys, the replaced decisions its rows name
+# or its open conflicts.
 _KIND_HEAD = re.compile(
     r"(\w+): (at least )?(\d+) waiting"
     r"(?: (?:on (?:at least )?(\d+) (?:changed upstreams?|decisions?)|in (\d+) conflicts?))?"
