@@ -9,7 +9,9 @@ from pathlib import Path
 
 import pytest
 
+from server.code.app.index import tier_checkout
 from server.code.app.index.compiler_tier import resolve_checkout
+from server.code.app.index.tier_health import ToolOutputError
 from server.code.domain.index.compiler_tiers import TIER_PRODUCERS
 from server.code.domain.index.repos import RepoConfig
 from tests.unit.code_fixtures import repo_config
@@ -301,6 +303,66 @@ def test_a_sibling_that_is_another_entrys_checkout_is_refused(
     assert (_files(tree), _head(tree)) == (before, head)
     assert resolve_checkout(entries["a"], "go")[2] is None
     assert resolve_checkout(entries["b"], "typescript")[2] is None
+
+
+@pytest.mark.parametrize(
+    "nested", ["checkout", "missing", "mirror", "link", "own-checkout", "own-mirror"]
+)
+def test_a_tier_tree_that_holds_an_entry_s_path_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, nested: str
+) -> None:
+    """A's checkout for the JVM tier its tree calls for is `work/a.jvm`, a standalone clone
+    with `branch` inside: B's edited checkout, B's mirror, the link B reaches its checkout
+    by, or A's own checkout or mirror. The tier's forced checkout and `git clean -ffdxq`
+    would reach it, so the tier does not take the tree."""
+    bare = _packed_bare(tmp_path)
+    work, tree = tmp_path / "work", tmp_path / "work" / "a.jvm"
+    branch = tree / "branch"
+    work.mkdir()
+    for clone in (tree, tmp_path / "b" if nested == "link" else branch):
+        if nested != "missing" or clone == tree:
+            subprocess.run(["git", "clone", "-q", "--no-local", str(bare), str(clone)], check=True)
+    a = {"namespace": "a", "git_dir": str(bare), "scip_checkout_dir": str(work / "a")}
+    b = {"namespace": "b", "git_dir": str(bare), "scip_checkout_dir": str(branch)}
+    if nested == "link":
+        branch.symlink_to(tmp_path / "b", target_is_directory=True)
+    elif nested in ("mirror", "own-mirror"):
+        b["scip_checkout_dir"] = str(tmp_path / "b")
+        (b if nested == "mirror" else a)["git_dir"] = str(branch)
+    elif nested == "own-checkout":
+        b["scip_checkout_dir"] = str(tmp_path / "b")
+        (work / "a").symlink_to(branch, target_is_directory=True)
+    entries = _load(monkeypatch, {**a, "scip_producer": "go"}, {**b, "scip_producer": "typescript"})
+    before = _files(work)
+
+    _tree, _bare, missing = resolve_checkout(entries["a"], "jvm")
+
+    assert missing is not None and "holds the checkout or the mirror of an entry" in missing
+    for fresh in (False, True):
+        with pytest.raises(ToolOutputError, match="holds the checkout or the mirror of an entry"):
+            tier_checkout.own_checkout(entries["a"], tree, "jvm", fresh=fresh)
+    assert _files(work) == before
+    assert resolve_checkout(entries["b"], "typescript")[2] is None
+
+
+def test_a_named_jvm_checkout_that_holds_another_entry_s_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The JVM tier cleans the entry's own checkout too when the entry names the tier. Two
+    entries that name one directory still share it."""
+    bare = _packed_bare(tmp_path)
+    work = tmp_path / "work"
+    subprocess.run(["git", "clone", "-q", "--no-local", str(bare), str(work)], check=True)
+    mirror = {"git_dir": str(bare), "scip_producer": "jvm"}
+    entries = _load(
+        monkeypatch,
+        {**mirror, "namespace": "a", "scip_checkout_dir": str(work)},
+        {**mirror, "namespace": "b", "scip_checkout_dir": str(work / "b")},
+        {**mirror, "namespace": "c", "scip_checkout_dir": str(work / "b")},
+    )
+    with pytest.raises(ToolOutputError, match="holds the checkout or the mirror of an entry"):
+        tier_checkout.own_checkout(entries["a"], work, "jvm", fresh=False)
+    tier_checkout.own_checkout(entries["b"], work / "b", "jvm", fresh=True)
 
 
 def test_a_sibling_another_entry_names_is_refused_before_it_exists(

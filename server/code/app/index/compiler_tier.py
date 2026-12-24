@@ -33,6 +33,7 @@ from server.code.app.index.entry_lock import (
     entry_lock,
     pass_lease,
 )
+from server.code.app.index.entry_paths import HOLDS_ENTRY_PATH, holds_entry_path
 from server.code.app.index.git_proxy import GitProxyRefused, NetworkGit
 from server.code.app.index.gitrepo import git_args, is_local_remote, upload_pack_args
 from server.code.app.index.local_paths import path_entry_reason
@@ -653,10 +654,10 @@ def _share_mirror_packs(checkout: Path, bare: Path) -> None:
 def shared_tree(cfg: RepoConfig, producer: str) -> str:
     """Why `producer` must not move its checkout, '' when it may. A tier beside the entry's
     primary one works in a sibling directory: a link there, a link at the entry's checkout
-    that names the sibling, or an entry configured to work in it would send the tier's
-    forced checkout into a tree someone edits. Paths are compared resolved, so a link whose
-    target is still missing counts. The entry's own checkout may be a link, and so may a
-    parent, which both share. Workers run this in a thread."""
+    that names the sibling, or an entry configured to work in it or inside it would send
+    the tier's forced checkout into a tree someone edits. Paths are compared resolved, so a
+    link whose target is still missing counts. The entry's own checkout may be a link, and
+    so may a parent, which both share. Workers run this in a thread."""
     from server.code.domain.index.repos import configured_repos
 
     base, tree = entry_checkout(cfg), checkout_for(cfg, producer)
@@ -668,6 +669,8 @@ def shared_tree(cfg: RepoConfig, producer: str) -> str:
         return "it is the entry's own checkout; give the tier a directory of its own"
     if any(_same_tree(tree, entry_checkout(c)) for c in configured_repos()):
         return "it is another entry's checkout; give each entry a directory of its own"
+    if holds_entry_path(cfg, tree):
+        return f"it {HOLDS_ENTRY_PATH}"
     return ""
 
 

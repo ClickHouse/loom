@@ -7,6 +7,15 @@ from __future__ import annotations
 import os
 from collections.abc import Iterable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from server.code.domain.index.repos import RepoConfig
+
+# Why a tier takes no tree `holds_entry_path` is true of, after the tree's name.
+HOLDS_ENTRY_PATH = (
+    "holds the checkout or the mirror of an entry; give each a directory outside the others"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,6 +43,16 @@ def held(paths: Iterable[str], *, inside: bool = False) -> Held:
                 found.inodes.add(inode)
             here = os.path.dirname(here)
     return found
+
+
+def holds_entry_path(cfg: RepoConfig, tree: str | os.PathLike[str]) -> bool:
+    """Whether a checkout or a mirror of an entry, `cfg` included, or a link on the way to
+    one lies inside `tree`: a forced checkout or a clean of `tree` could overwrite or remove
+    it. A tier's sibling checkout lies beside its entry's, so that one stands for both."""
+    from server.code.domain.index.repos import configured_repos, entry_checkout
+
+    paths = {p for c in (cfg, *configured_repos()) for p in (c.git_dir, entry_checkout(c))}
+    return tree in held(paths, inside=True)
 
 
 def _inode(path: str) -> tuple[int, int] | None:
