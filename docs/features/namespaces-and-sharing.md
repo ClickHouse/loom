@@ -116,6 +116,12 @@ namespace changes it on their own call, under the conditions of the review rule 
 in the namespace's **Settings** in the [dashboard](dashboard.md). The change leaves an audit row
 `namespace.memory_protection`.
 
+`clean_up_auto` has Loom expire misleading memories on its own once a day: `''` (the default) for none, `misleading`, or
+`misleading_and_unused` ([automatic clean-up](memory/retention-and-erasure.md#automatic-clean-up)). An admin of the
+namespace sets it, here or under **Clean up automatically** in the namespace's **Settings** in the
+[dashboard](dashboard.md#clean-up). It is refused with 422 `RETENTION_APPLIES` where the namespace removes memories by age, and a change
+leaves an audit row `namespace.clean_up_auto` with the old value and the new one.
+
 | Field                                                              | What it controls                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `kind`                                                             | `memory`, `code` (one indexed repo and branch; read-only reference data) or `bench` (a throwaway harness namespace the GC erases once idle). Omitted on a fresh row, the name decides: a `LOOM_NAMESPACE_BENCH_PREFIXES` prefix is `bench`, anything else `memory`, as on a token's first write.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
@@ -223,14 +229,14 @@ loom call collection.settings_set org=acme namespace=col-research \
 ```
 
 then the same call with `preview_sha256=<hash>` in place of `dry_run:=true`. The list
-holds a keyed hash of each email and display name, never the address: `namespace.get` and
-`collection.list` read it back to an administrator as a masked hint (`a•••@example.com`)
-and when each person was added, and as null to anyone else. Only an administrator changes
-it too: the owner completing a first write's registration
-([registering a namespace](#registering-a-namespace)), who sets the namespace's other
-settings, is refused 403 `AUTH_INSUFFICIENT` on a call that sends either field, its dry
-run included, before anything is counted. Removing a person does not
-bring their name back to maps already rewritten. MCP refuses both fields (`OP_NOT_ON_MCP`),
+holds a SHA-256 of each email and display name salted by the org, with no secret in it,
+never the address: `namespace.get` and `collection.list` read it back to an administrator
+as a masked hint (`a•••@example.com`) and when each person was added, and as null to
+anyone else. Only an administrator changes it too: the owner completing a first write's
+registration ([registering a namespace](#registering-a-namespace)), who sets the
+namespace's other settings, is refused 403 `AUTH_INSUFFICIENT` on a call that sends either
+field, its dry run included, before anything is counted. Removing a person does not bring
+their name back to maps already rewritten. MCP refuses both fields (`OP_NOT_ON_MCP`),
 since the list is a person's decision about people. A change answers 503 `OVERLOADED`
 (`retry_after_s` 30) until every live replica runs the migration that adds the list.
 
@@ -416,7 +422,7 @@ async with Agent(org="acme", namespace="support", agent="triage-bot") as agent:
 
 The copy keeps the source key unless `target_key` names another, and it is namespace-owned in the target
 (`target_agent="-"`) unless you name an agent. `from_agent="*"` (the default) copies the row a read of the key under
-any agent serves: a live `active` or `conflicted` row before a retired one, the newest first. The rationale is not stored as text: the audit row keeps its SHA-256 and length.
+any agent serves: a live `active` or `conflicted` row before a retired one, the newest first. The rationale is not stored as text: the audit row keeps its length alone.
 
 Copies are not atomic across namespaces: a copy that fails
 halfway leaves the source intact and the target without the row. The learnings queue
@@ -1155,7 +1161,9 @@ candidates a seeder proposed that wait for an admin's review
 ([below](#learnings-in-the-worklist)), the `definition_dispute` kind the names whose
 definitions disagree ([below](#disputed-definitions-in-the-worklist)), the
 `user_contradicted` kind the memories people said are wrong
-([below](#memories-contradicted-by-users-in-the-worklist)), the `upstream_changed` kind
+([below](#memories-contradicted-by-users-in-the-worklist)), the `misleading_memory` kind
+the memories agents reported as misleading
+([below](#misleading-memories-in-the-worklist)), the `upstream_changed` kind
 the memories resting on a memory that changed since
 ([below](#changed-upstreams-in-the-worklist)), the `stale_section` kind the
 document sections that may be stale ([below](#stale-document-sections-in-the-worklist)),
@@ -1182,15 +1190,17 @@ pending [link and kind suggestions](memory/link-suggestions.md) that a writer ac
 rejects with `memory.suggestion_decide`
 ([below](#link-suggestions-in-the-worklist)). The `change_request` kind is the memories
 that agents [ask a person to change](memory/conflicts-and-refusal.md#asking-for-a-change)
-([below](#change-requests-in-the-worklist)). The order of kinds is fixed and
+([below](#change-requests-in-the-worklist)). The `names_replaced` kind is the memories that
+name something a replaced or set-aside decision was about
+([below](#names-of-a-replaced-decision-in-the-worklist)). The order of kinds is fixed and
 every answer keeps it: conflicts, disputed definitions, memories contradicted by users,
-changed evidence, changed upstreams, stale document sections, possibly stale terms,
+misleading memories, changed evidence, changed upstreams, stale document sections, possibly stale terms,
 reports, stale
 verifications, reviews, meeting and chat decisions,
-proposals, link suggestions, duplicates, learnings, drafted answers, skill drafts,
-document drafts, suite drafts, channels waiting for their notice, questions, then
-corrections, so
-what is served wrong comes first, then what waits unserved. The
+proposals, link suggestions, change requests, duplicates, learnings, drafted answers,
+skill drafts, document drafts, suite drafts, channels waiting for their notice, questions,
+corrections, then memories that name something of a replaced decision, so
+what is served wrong comes first, then what waits unserved, then what may only need a look. The
 conflict total counts conflicted rows, and the kind's `open_conflicts` counts the open
 conflicts as `conflicts.list` counts them: two conflicted rows that name each other are
 one, and a conflicted row that none names back is one on its own. Under every other kind
@@ -1247,9 +1257,9 @@ ClickHouse to catch up
 A call that asks while that read runs is answered by the read after it,
 together with every other call that asked meanwhile, whoever made it: forty such calls
 at once, from one member of the namespace or from forty, cost two reads of each kind.
-The `upstream_changed`, `link_suggestion`, `change_request`, `learning`, `question` and
-`correction` kinds are the exception: their answers depend on the caller, so each one's
-read is shared only by the calls of one caller under one principal.
+The `upstream_changed`, `link_suggestion`, `change_request`, `learning`, `question`,
+`correction` and `names_replaced` kinds are the exception: their answers depend on the
+caller, so each one's read is shared only by the calls of one caller under one principal.
 That read starts after the call asked, so the answer holds what the caller wrote before
 the call. Its statements run under the request of the call that asked first, which is
 the caller whose ClickHouse quota they count against. A read that fails is `unavailable`
@@ -1411,6 +1421,25 @@ when a writer revises it (`settle_op: memory.update_by_id`, `settle_role: writer
 it is deleted, or when an admin dismisses the corrections with
 `memory.user_corrections.dismiss`.
 
+#### Misleading memories in the worklist
+
+The `misleading_memory` kind lists the `misleading` group of the clean-up report, the most
+misleading first: each memory agents reported as misleading at least twice, and more often
+than they used it, since its text last changed
+([what is never read](memory/retention-and-erasure.md#prune-what-is-never-read)). A caller
+sees the memories inside their read scope.
+
+Each one is an entry: `target_kind` is `memory`, `target_key` and `label` the memory's
+key, `ref` its id, `agent` its agent, `state` `open`, `revision` null and `waiting_since`
+when the memory was last written. An entry carries no text of the memory;
+`loom memory prune --group misleading` shows the counts.
+
+A writer settles one (`settle_op: memory.update_by_id`, `settle_role: writer`) with a new
+text, by expiring it, or by verifying it when it is right: each takes it out of the group.
+The report is kept for 10 minutes, so a count read without its entries can still hold a
+memory settled since. The [automatic clean-up](memory/retention-and-erasure.md#automatic-clean-up)
+expires those of the kind that no person wrote.
+
 #### Changed evidence in the worklist
 
 The `evidence_changed` kind lists the served facts of the namespace whose source document
@@ -1520,6 +1549,30 @@ upstream keys in one window. A count that failed is null, and so is `upstream_ed
 when its read failed. `memory.backlinks` answers `dependents_total`: the counted links
 into its key whose source key holds a live memory the reader can see, one per resting
 key and relation.
+
+#### Names of a replaced decision in the worklist
+
+The `names_replaced` kind lists the memories that were never linked to a decision but name
+something it was about, when that decision was replaced or set aside after they were last
+written or confirmed
+([a name a replaced decision was about](memory/history-and-provenance.md#a-name-a-replaced-decision-was-about)).
+Each memory is one entry, under the newest decision that marks it: `target_key` and `ref` are
+its key and id, `agent`, `user_id` and `session_id` its writer identity, `state` is `replaced`
+or `set_aside`, `waiting_since` when that happened, and `replaced` the mark as a search hit
+carries it. The entries of one decision stand together, those of the newest replacement first,
+and `groups_total` counts the decisions.
+
+The read stops after 1 second, or what is left of the call's budget if that is shorter, after
+100 names or at 1,000 memories. One that stopped early, or that runs before the server process
+listed all the namespace's replaced decisions, is `capped`, and its totals are floors. A
+private note is in no list. Nor is a memory that uses the name only after its first 1,200
+characters, or one that carries a [removal entry](../architecture/labels.md); `memory.get`
+still marks it. As with changed upstreams, a call that lists the kind reads with sequential
+consistency.
+
+A writer settles an entry by correcting the memory's text (`memory.update_by_id`), or, when a
+person says the memory still holds, by confirming it (`memory.verify`). `memory.health` does
+not count the kind.
 
 #### Stale document sections in the worklist
 
@@ -1923,6 +1976,7 @@ loom call namespace.worklist namespace=<ns> kinds:='["definition_dispute"]'  # t
 loom worklist --namespace <ns> --kind evidence_changed     # the facts whose cited document changed or is gone
 loom worklist --namespace <ns> --kind upstream_changed     # the memories resting on a changed upstream, by upstream
 loom worklist --namespace <ns> --upstream <key>            # the memories resting on one changed upstream
+loom worklist --namespace <ns> --kind names_replaced       # the memories that name something of a replaced decision
 loom worklist --namespace <ns> --kind stale_section        # the document sections that may be stale
 loom call namespace.worklist namespace=<ns> kinds:='["curator_draft"]'  # the curator's drafted answers, for an admin
 loom call namespace.worklist namespace=<ns> kinds:='["skill_draft"]'  # the skill drafts, for a writer
@@ -1947,6 +2001,8 @@ tombstone:=true` that removes the link. Under a memory set aside for its premise
 upstream holds again (`reinstated`), the `settle:` line keeps it set aside and a
 `restore:` line is a ready `loom call memory.set_aside ... restore:=true` that brings it
 back. Each names the namespace and each `--org`, `--server` and `--profile` given.
+Under `names_replaced` a row prints its id, its key, its writer, what it names, when the
+decision was replaced and the key that reads it.
 Without `--json`, a last line counts the join requests of the org that wait for you to
 decide them, with `loom namespace requests`, which lists them.
 

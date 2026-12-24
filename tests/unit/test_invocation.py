@@ -764,9 +764,7 @@ async def test_http_timeouts_and_failures_keep_their_outcome(monkeypatch, spans,
     target = http.gates.Target(
         org="o", namespace="ns", named_namespace="ns", register_namespace="ns"
     )
-    call = SimpleNamespace(
-        request_id="request", raw_body={}, identity={"namespace": "ns"}, auth=None, target=target
-    )
+    call = http._HttpCall(request_id="request", identity={"namespace": "ns"}, target=target)
     with pytest.raises(HTTPException) as raised:
         with invocation.http_call({}, op.name):
             await http._run_handler(op, None, call)

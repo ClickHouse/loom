@@ -270,6 +270,16 @@ def symbols_named[S: Any](symbols: Collection[S], name: str) -> list[S]:
     return out
 
 
+# The keys of `working_disclosure`, for a reader of an op's answer that imports no wire
+# model: the brief builder copies them from its impact read.
+WORKING_FIELDS = (
+    "overlay_unused",
+    "overlay_changes",
+    "overlay_changes_more",
+    "overlay_changes_known",
+)
+
+
 def working_disclosure(
     unused: Mapping[str, str], changes: Sequence[OverlayChange], *, known: bool
 ) -> dict[str, Any]:

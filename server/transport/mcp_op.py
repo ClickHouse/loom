@@ -627,7 +627,7 @@ _INSTEAD: dict[str, str] = {
     "code.hook_events": "the code hook posts what it checked; nothing to call",
     "code.agent_use": "a person's report of how coding agents use the code index; nothing to call",
     "code.agent_sessions": (
-        "a person's list of the coding-agent sessions on the code index; nothing to call"
+        "a person's list of coding-agent sessions in the repositories they read; nothing to call"
     ),
     "code.session_timeline": "a person's replay of one coding-agent session; nothing to call",
     "code.coverage.watch": (
@@ -651,6 +651,15 @@ _INSTEAD: dict[str, str] = {
     "knowledge.suites.list": "a maintainer keeps the suite from a file; nothing to call",
     "knowledge.suites.submit_results": "a runner records results; nothing to call",
     "knowledge.suites.dismiss_drafts": "a maintainer dismisses drafts in the dashboard",
+    "session.list": operator_read(
+        "over HTTP or an SDK, where a person reads their own coding sessions too",
+        "the CLI's `loom call` with this operation",
+    ),
+    "session.receipt": operator_read(
+        "on the session timeline a run opens on the dashboard's Runs page, where a person reads "
+        "their own coding sessions too",
+        "the CLI's `loom call` with this operation",
+    ),
     "session.brief_close": (
         f"{OPERATIONS_BY_NAME['session.brief_close'].refused_instead} Nothing to call."
     ),

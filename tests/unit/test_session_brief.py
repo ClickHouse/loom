@@ -254,6 +254,10 @@ def test_overlay_keeps_what_the_agent_left_empty() -> None:
     out = sb.overlay_sections(prev, given)
     assert (out.goal, out.status, out.next_steps) == ("g", "done", ["x"])
     assert out.constraints == ["never y"] and out.decisions[0].why == "w"
+    unnamed, named = sb.BriefFile(role="notes"), sb.BriefFile(path="a.py")
+    first = sb.overlay_sections(prev, sb.BriefSections(files=[unnamed, named]))
+    assert first.files == [named]
+    assert sb.overlay_sections(first, sb.BriefSections(files=[unnamed])).files == [named]
 
 
 def test_deterministic_revision_reads_goal_status_files_rules_and_pointers() -> None:

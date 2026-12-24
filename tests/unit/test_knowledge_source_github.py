@@ -28,6 +28,7 @@ from server.knowledge.app import source_probes, source_sync_github
 from server.knowledge.app import sources as app
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.kinds import github
+from server.knowledge.domain.source_controls import GITHUB_RETENTION_MIGRATION
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import arg_check, mcp_op
@@ -106,6 +107,30 @@ def test_an_add_waits_for_every_build_that_knows_the_kind(
     assert e.value.to_detail()["reason"] == "rollout_incomplete"
     assert domain.GITHUB_SOURCE_MIGRATION in world.fleet["asked"]
     assert world.store.rows == {}
+
+
+def test_an_add_with_retention_waits_for_every_build_that_applies_it(
+    world: _World, hub: FakeGitHub, key: tuple[str, Any]
+) -> None:
+    """Fails when an add writes retention on a `github` source while a replica that reads
+    the controls row as unreadable still runs: that replica would block the source's turns."""
+    retention = {"retention_days": 365, "retention_scope": "all"}
+    world.fleet.update(ready=False, runs=GITHUB_RETENTION_MIGRATION - 1)
+    with pytest.raises(OverloadedError) as e:
+        asyncio.run(app.handle_knowledge_source_add(_add(key, retention=retention)))
+    assert e.value.to_detail()["reason"] == "rollout_incomplete"
+    assert world.fleet["asked"][-1] == GITHUB_RETENTION_MIGRATION
+    assert world.store.rows == {} and world.controls == {}
+    # A dry run stores nothing, so no build has to read it.
+    world.fleet["asked"].clear()
+    asyncio.run(app.handle_knowledge_source_add(_add(key, retention=retention, dry_run=True)))
+    assert GITHUB_RETENTION_MIGRATION not in world.fleet["asked"]
+    assert world.store.rows == {} and world.controls == {}
+    world.fleet["runs"] = GITHUB_RETENTION_MIGRATION
+    asyncio.run(app.handle_knowledge_source_add(_add(key, retention=retention)))
+    row = world.controls["issues"]
+    assert (row["retention_days"], row["retention_scope"]) == (365, "all")
+    assert (ORG, NS, "issues") in world.store.rows
 
 
 def test_an_add_stores_each_repository_and_answers_what_the_probe_found(

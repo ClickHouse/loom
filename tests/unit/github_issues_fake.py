@@ -6,13 +6,16 @@ issue and comment is made up here; none is a recording of real content.
 An installation token is minted for an assertion the App's key signed (checked with its
 public key) and states `permissions`. `repos` are the repositories by `owner/name`: their
 id, whether they are private and whether the installation lists them; the installation's
-list is paged `repo_page_size` at a time, and a repository it does not list is looked up
-only when it is public. `issues[full_name]` are a repository's issues, pull requests among
-them as the API lists them, sorted by `updated_at` when asked and paged `page_size` (or the
-request's smaller `per_page`) at a time, with next links that carry an offset into that
-order, as GitHub's do. `comments[(full_name, number)]` are an issue's comments, oldest
-first, read newest first a page at a time by the GraphQL query. `queue(path,
-response)` answers the next request to `path` with `response` instead.
+list is paged `repo_page_size` (or the request's smaller `per_page`) at a time, and a
+repository it does not list is looked up only when it is public. `issues[full_name]` are a
+repository's issues, pull requests among them as the API lists them, sorted by `updated_at`
+when asked and paged `page_size` (or the request's smaller `per_page`) at a time, with next
+links that carry an offset into that order as a cursor, or a page number (`numbered`), as
+GitHub's do. `comments[(full_name, number)]` are an issue's comments, oldest first, read
+newest first a page at a time by the GraphQL query. The existence query answers each issue
+of `issues` that is no pull request and `NOT_FOUND` for any other number, and an issue's own
+lookup answers its body or 404. `queue(path, response)` answers the next request to `path`
+with `response` instead.
 """
 
 from __future__ import annotations
@@ -85,6 +88,8 @@ class FakeGitHub:
     comments: dict[tuple[str, int], list[dict[str, Any]]] = field(default_factory=dict)
     page_size: int = 100
     repo_page_size: int = 100
+    # An issue listing's next links carry a page number, as GitHub's do, not a cursor.
+    numbered: bool = False
     requests: list[httpx.Request] = field(default_factory=list)
     answers: dict[str, list[httpx.Response]] = field(default_factory=dict)
 
@@ -179,11 +184,21 @@ class FakeGitHub:
 
     def graphql_numbers(self) -> list[int]:
         """The issue number of each comment query, in order."""
-        return [
-            json.loads(r.content)["variables"]["number"]
-            for r in self.requests
-            if r.url.path == "/graphql"
+        asked = [
+            json.loads(r.content)["variables"] for r in self.requests if r.url.path == "/graphql"
         ]
+        return [v["number"] for v in asked if "number" in v]
+
+    def exist_batches(self) -> list[list[int]]:
+        """The issue numbers of each existence query, in order."""
+        asked = [
+            json.loads(r.content)["variables"] for r in self.requests if r.url.path == "/graphql"
+        ]
+        return [[v[f"n{k}"] for k in range(len(v) - 2)] for v in asked if "number" not in v]
+
+    def lookups(self) -> list[str]:
+        """The path of each issue's own lookup, in order."""
+        return [p for p in self.paths() if p.count("/") == 5 and "/issues/" in p]
 
     # -- the API ---------------------------------------------------------------------------
 
@@ -207,6 +222,8 @@ class FakeGitHub:
             return self._lookup(f"{parts[1]}/{parts[2]}")
         if parts[0] == "repos" and len(parts) == 4 and parts[3] == "issues":
             return self._issues(f"{parts[1]}/{parts[2]}", request.url.params)
+        if parts[0] == "repos" and len(parts) == 5 and parts[3] == "issues":
+            return self._one_issue(f"{parts[1]}/{parts[2]}", int(parts[4]))
         if parts[0] == "repositories" and len(parts) == 3 and parts[2] == "issues":
             name = next((n for n, r in self.repos.items() if str(r.repo_id) == parts[1]), "")
             return self._issues(name, request.url.params)
@@ -228,11 +245,16 @@ class FakeGitHub:
     def _installed(self, params: httpx.QueryParams) -> httpx.Response:
         listed = [(n, r) for n, r in sorted(self.repos.items()) if r.installed]
         page = int(params.get("page", "1"))
-        start = (page - 1) * self.repo_page_size
-        shown = listed[start : start + self.repo_page_size]
+        per_page = int(params.get("per_page", "100"))
+        size = min(self.repo_page_size, per_page)
+        start = (page - 1) * size
+        shown = listed[start : start + size]
         headers = {}
-        if start + self.repo_page_size < len(listed):
-            url = f"https://api.github.com/installation/repositories?per_page=100&page={page + 1}"
+        if start + size < len(listed):
+            url = (
+                "https://api.github.com/installation/repositories"
+                f"?per_page={per_page}&page={page + 1}"
+            )
             headers["link"] = f'<{url}>; rel="next"'
         repositories = [self._repo_json(n, r) for n, r in shown]
         return httpx.Response(
@@ -259,12 +281,14 @@ class FakeGitHub:
             key=lambda i: (i["updated_at"], i["number"]),
             reverse=newest_first,
         )
-        start = int(params.get("after", "0") or 0)
         per_page = int(params.get("per_page", "100"))
         size = min(self.page_size, per_page)
+        number = int(params.get("page", "1"))
+        start = (number - 1) * size if self.numbered else int(params.get("after", "0") or 0)
         page = listed[start : start + size]
         headers = {}
         if start + size < len(listed):
+            after = {"page": str(number + 1)} if self.numbered else {"after": str(start + size)}
             query = httpx.QueryParams(
                 {
                     "state": "all",
@@ -272,15 +296,53 @@ class FakeGitHub:
                     "direction": params.get("direction", "asc"),
                     "per_page": str(per_page),
                     **({"since": since} if since else {}),
-                    "after": str(start + size),
+                    **after,
                 }
             )
             url = f"https://api.github.com/repositories/{self.repos[name].repo_id}/issues?{query}"
             headers["link"] = f'<{url}>; rel="next"'
         return httpx.Response(200, json=page, headers=headers)
 
+    def _listed(self, name: str, number: int) -> dict[str, Any] | None:
+        """The issue `number` of the repository, None for none or a pull request."""
+        return next(
+            (
+                i
+                for i in self.issues.get(name, [])
+                if i["number"] == number and "pull_request" not in i
+            ),
+            None,
+        )
+
+    def _one_issue(self, name: str, number: int) -> httpx.Response:
+        found = self._listed(name, number) if name in self.repos else None
+        if found is None:
+            return httpx.Response(404, json={"message": "Not Found"})
+        return httpx.Response(200, json=found)
+
+    def _exist(self, v: dict[str, Any]) -> httpx.Response:
+        name = f"{v['owner']}/{v['name']}"
+        if name not in self.repos:
+            error = {"type": "NOT_FOUND", "path": ["repository"]}
+            return httpx.Response(200, json={"data": {"repository": None}, "errors": [error]})
+        aliases: dict[str, Any] = {}
+        errors = []
+        for k in range(len(v) - 2):
+            number = v[f"n{k}"]
+            if self._listed(name, number) is None:
+                aliases[f"i{k}"] = None
+                errors.append({"type": "NOT_FOUND", "path": ["repository", f"i{k}"]})
+            else:
+                aliases[f"i{k}"] = {"number": number}
+        answer: dict[str, Any] = {"data": {"repository": aliases}}
+        if errors:
+            answer["errors"] = errors
+        return httpx.Response(200, json=answer)
+
     def _graphql(self, body: dict[str, Any]) -> httpx.Response:
         v = body["variables"]
+        if "number" not in v:
+            return self._exist(v)
         name = f"{v['owner']}/{v['name']}"
         said = self.comments.get((name, v["number"]))
         listed = any(i["number"] == v["number"] for i in self.issues.get(name, []))

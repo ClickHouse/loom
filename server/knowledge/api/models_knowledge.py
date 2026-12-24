@@ -154,11 +154,12 @@ from server.knowledge.domain.write_outcome import (
 )
 from server.live.domain.model import LegResult
 from server.memory.api.models_crud import CodeLink
+from server.memory.api.models_labels import LabelFields, LabelReply
 from server.memory.domain.read_receipts import Item, ReceiptedDocument
 from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
-from server.operations.base import MCP_HIDDEN
+from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow, project
 from server.operations.reply_shape import ReplyChars, ReplyResume
 from server.settings.catalog import DERIVED_FROM_CEILING, FETCH_ITEMS_CEILING, REPLACES_CEILING
@@ -203,13 +204,15 @@ class KnowledgeAddInput(PerItemInput, AudienceInput):
     # it. A new document is not stored at a `catalog://` address, a catalogue card's.
     source_uri: str
     # The document's extracted text; it is split into chunks, and each chunk is embedded.
-    content: str
+    # The secret screen reads it, the title and the description, and the original bytes
+    # hold it too: the ledger row keeps only their lengths.
+    content: Annotated[str, LEDGER_WITHHELD]
     # Document title, stored on the document and in each chunk's context, which heads
     # the chunk's embedded text and is scored by the lexical leg.
-    title: str = ""
+    title: Annotated[str, LEDGER_WITHHELD] = ""
     # Stored (with the title) in each chunk's context, so both search legs carry
     # doc-level context.
-    description: str = ""
+    description: Annotated[str, LEDGER_WITHHELD] = ""
     # Labels stored on the document and on every chunk; search and list filter on them.
     tags: list[str] = Field(default_factory=list, fail_fast=True)
     # Free-form JSON stored with the document and on every chunk; `knowledge.get` returns it.
@@ -224,7 +227,7 @@ class KnowledgeAddInput(PerItemInput, AudienceInput):
     source_modified_at: str | None = Field(default=None, max_length=MAX_DATE_CHARS)
     # Original file bytes (base64), preserved alongside extracted text so
     # users can download exactly what they uploaded.
-    original_bytes_b64: str | None = None
+    original_bytes_b64: Annotated[str | None, LEDGER_WITHHELD] = None
     # Name of the uploaded file; empty keeps the prior document's name when its blob carries over.
     original_filename: str = ""
     # Media type of `original_bytes_b64`; empty keeps the prior blob's type when it carries over.
@@ -369,14 +372,15 @@ class KnowledgeAddOutput(_TextWriteAnswer, AudienceEcho):
     decision_warnings: list[DecisionWarningOut] = Field(default_factory=list)
 
 
-class KnowledgeUpsertInput(KnowledgeAddInput):
-    """Same fields as knowledge.add. Behavior: replaces existing chunks for
-    the same (org, namespace, source_uri); old chunks are superseded by listing
-    their ingestion in loom.chunk_supersessions, so searches return the latest
-    content while the rows stay for audit and time-travel."""
+class KnowledgeUpsertInput(LabelFields, KnowledgeAddInput):
+    """The fields of knowledge.add, and what the write declares it came from beside what its
+    run recorded. Behavior: replaces existing chunks for the same (org, namespace,
+    source_uri); old chunks are superseded by listing their ingestion in
+    loom.chunk_supersessions, so searches return the latest content while the rows stay
+    for audit and time-travel."""
 
 
-class KnowledgeUpsertOutput(_TextWriteAnswer, AudienceEcho):
+class KnowledgeUpsertOutput(LabelReply, _TextWriteAnswer, AudienceEcho):
     # Id of the document version this call wrote (a fresh UUID per write); with
     # `unchanged` or `conflict`, the live document's ('' when none is live).
     doc_id: str
@@ -1219,7 +1223,9 @@ class KnowledgeBulkAddInput(PerItemInput, AudienceInput):
     namespace: str
     # The documents to add (1-500), each chunked and embedded like a `knowledge.add`;
     # each `source_uri` at most once, or the call is refused (422) with nothing written.
-    entries: list[_KnowledgeBulkEntry] = Field(..., min_length=1, max_length=500, fail_fast=True)
+    entries: Annotated[list[_KnowledgeBulkEntry], LEDGER_WITHHELD] = Field(
+        ..., min_length=1, max_length=500, fail_fast=True
+    )
     # The agent writing the documents, stored on each and on every chunk for
     # provenance; an end-user token's signed `agent` takes its place. Empty = '-'.
     agent: str = Field(default="", max_length=128)
@@ -1479,6 +1485,11 @@ class KnowledgeGetInput(ReplyResume, PerItemInput, AudienceInput):
     # strong links unless authority says otherwise. With `items`, one graph walks from
     # every item. The answer's `graph` holds them; unset reads none.
     links: LinksRequest | None = None
+    # `facets`: each of the item's facet values also names its rule and where it came
+    # from (a metadata path, the title or the text with its span, a map entry, a template
+    # generation or the facets it was derived from), in `facet_explain`. Unset explains
+    # nothing.
+    explain: Literal["facets"] | None = None
 
     @model_validator(mode="after")
     def _unit_of_a_page(self) -> KnowledgeGetInput:
@@ -1488,6 +1499,37 @@ class KnowledgeGetInput(ReplyResume, PerItemInput, AudienceInput):
                 "reply_unit continues a page: send it with reply_offset, as cut.next gives it"
             )
         return self
+
+
+class KnowledgeFacetExplain(BaseModel):
+    """Where one facet value of an item came from."""
+
+    field: str
+    value: Annotated[str, CONTENT]
+    # The value type: keyword, enum, number, version, datetime, duration, boolean, person
+    # or address.
+    type: str
+    # The source profile's facet rule that produced it.
+    rule_id: str
+    # What the rule read: metadata.<path>, title, text, or derived (other facets).
+    input: str
+    # The value's characters, start and end: in the title, or in the text this answer
+    # serves (before a page's cut, without the passages it leaves out). None unless the
+    # value was read from the revision this answer serves, and when such a passage
+    # overlaps the value.
+    span: tuple[int, int] | None = None
+    # Up to 160 characters of the served title or text at the span, sent with the span.
+    excerpt: Annotated[str | None, CONTENT] = None
+    # The map entry that gave the value, by its index in the rule.
+    entry: int | None = None
+    # The template generation the item matched.
+    generation: str | None = None
+    # The facet fields a derived value was computed from.
+    inputs: list[str] | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        return omit_none(handler(self), ("span", "excerpt", "entry", "generation", "inputs"))
 
 
 class HiddenPassageOut(BaseModel):
@@ -1756,9 +1798,13 @@ class DocumentAnswer(FetchEvidence):
             data.pop("bidi_controls", None)
         if not self.machine_omitted:
             data.pop("machine_omitted", None)
-        # The hold fields ride only on an answer to a namespace admin, and the fresh ones
-        # only on an answer to a request that sent `fresh`.
-        omitted = omit_none(data, ("on_hold", "hold_ids", "fresh", "fresh_unavailable"))
+        # The hold fields ride only on an answer to a namespace admin, the fresh ones only
+        # on an answer to a request that sent `fresh`, and the facet ones only on an
+        # answer about an item that has facets.
+        omitted = omit_none(
+            data,
+            ("on_hold", "hold_ids", "fresh", "fresh_unavailable", "facets", "facet_explain"),
+        )
         return self._shaped(project(omitted, self._projection))
 
     def _shaped(self, data: dict[str, Any]) -> dict[str, Any]:
@@ -1833,9 +1879,11 @@ class DocumentAnswer(FetchEvidence):
     # is at most and who uploaded it. Null for every other document, for a deleted one and
     # on a read with `known_as_of` or `revision`.
     synced_from: SyncedFrom | None = None
-    # The scalar values of the document's YAML frontmatter, as text, by key: up to 32
-    # keys of 64 characters, values of up to 256. None for a copy of a source and on an
-    # `identified` answer, which returns no text.
+    # The scalar values of the document's YAML frontmatter, as text, by key: up to
+    # knowledge_frontmatter_properties_max keys (32 by default) of 64 characters, values
+    # of up to 256. None for a copy of a source, on an `identified` answer, which returns
+    # no text, and when the answer leaves out text of the frontmatter: a hidden passage, or
+    # under `machine_authored: exclude` a document a machine wrote or a turn one wrote.
     properties: Annotated[dict[str, str] | None, CONTENT] = None
     # Where the document's text is changed. Null, as `write_note` and `stale_sections`
     # are, when not found and on a read with `known_as_of` or `revision`: the three
@@ -1856,11 +1904,14 @@ class DocumentAnswer(FetchEvidence):
     # when none does.
     replaced_by: ReplacedByOut | None = None
     # The documents this one replaces, each with who declared it and whether it is still
-    # live, as you may know of them; [] when it replaces none, null when not read.
+    # live, as you may know of them; [] when it replaces none, null when not read. When
+    # the answer leaves out text of the frontmatter, as for `properties`, only the
+    # documents a write's `replaces` field named.
     replaces: list[ReplacesOut] | None = None
     # The decisions this document rests on, in frontmatter order, as you may know of
     # them; [] when it names none, null when its marks or its links were not read
     # (degraded names marks_unread or links_unread) or no parse record holds its text yet.
+    # Null too, as `properties` is, when the answer leaves out text of the frontmatter.
     rests_on: list[RestsOnOut] | None = None
     # Whether an agent's change of the document is refused: a person protected it, or a
     # protected prefix of its namespace covers it.
@@ -1965,6 +2016,14 @@ class DocumentAnswer(FetchEvidence):
     # The holds that preserve it ("H-7"), lowest first.
     hold_ids: list[str] | None = None
 
+    # The item's current facet values by field, each list sorted: the values its source's
+    # profile read of it, but none read from text the answer leaves out. Absent when it
+    # has none, and on a read with `known_as_of` or `revision`.
+    facets: Annotated[dict[str, list[str]] | None, CONTENT] = None
+    # With `explain: "facets"`: one entry per facet value, naming its rule and where it
+    # came from. Absent otherwise.
+    facet_explain: list[KnowledgeFacetExplain] | None = None
+
 
 # What a deferred item of a read of several documents serves: its address alone.
 _DEFERRED_ITEM_FIELDS = frozenset({"found", "source_uri", "namespace", "deferred"})
@@ -2016,8 +2075,9 @@ class KnowledgeGetOutput(DocumentAnswer, AudienceEcho):
     # The `links` fields served otherwise than sent: a `depth` past
     # `knowledge_links_traverse_max_hops` is walked at that depth.
     applied: list[Applied] = Field(default_factory=list)
-    # The request fields this answer did not apply: `links` on a read at a past time or of
-    # a catalogue card, and `links.derived`, which this server does not serve.
+    # The request fields this answer did not apply: `links` and `explain` on a read at a
+    # past time, `links` on a read of a catalogue card, and `links.derived`, which this
+    # server does not serve.
     ignored_args: list[str] | None = None
     # The caller's namespaces past the fan-out cap, whose links the graph does not read.
     namespaces_unread_count: int | None = Field(default=None, ge=0)
@@ -2496,10 +2556,10 @@ class KnowledgeUpdateMetadataInput(PerItemInput, AudienceInput):
     # The live document to edit; an unknown or deleted one is a 404.
     source_uri: str
     # None means "leave unchanged" (sparse update); empty string is an
-    # explicit clear.
-    title: str | None = None
+    # explicit clear. The secret screen masks it and the description.
+    title: Annotated[str | None, LEDGER_WITHHELD] = None
     # New description; None leaves it unchanged, empty string clears it.
-    description: str | None = None
+    description: Annotated[str | None, LEDGER_WITHHELD] = None
     # New tag list, replacing the old one; None leaves it unchanged, `[]` clears it.
     tags: list[str] | None = Field(default=None, fail_fast=True)
     # Whether names this document writes as code become anchors where its repository and
@@ -2767,10 +2827,11 @@ class KnowledgeIngestInput(BaseModel):
     # `catalog://` address, a catalogue card's.
     source_uri: str
     # Document title; empty takes the upload's file name, or for a `.transcript.json`
-    # upload the file's own `title` when it has one.
-    title: str = ""
+    # upload the file's own `title` when it has one. The secret screen masks it and the
+    # description.
+    title: Annotated[str, LEDGER_WITHHELD] = ""
     # Prepended with the title to each chunk before embedding.
-    description: str = ""
+    description: Annotated[str, LEDGER_WITHHELD] = ""
     # Labels stored on the document and every chunk.
     tags: list[str] = Field(default_factory=list, fail_fast=True)
     # Free-form JSON stored with the document and every chunk.

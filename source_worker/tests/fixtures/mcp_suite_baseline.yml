@@ -1,0 +1,32 @@
+# The scenarios of the MCP conformance suite the model upstream of `model_upstream.py`
+# fails at the revision the suite runs at. The model serves what a read-only document
+# upstream serves: the handshake, a session, ping and the tools the readers call. A
+# scenario it passes must not be listed: the suite fails a stale entry.
+server:
+  # Features a document upstream does not offer.
+  - logging-set-level
+  - completion-complete
+  - resources-list
+  - resources-read-text
+  - resources-read-binary
+  - resources-templates-read
+  - resources-subscribe
+  - resources-unsubscribe
+  - prompts-list
+  - prompts-get-simple
+  - prompts-get-with-args
+  - prompts-get-embedded-resource
+  - prompts-get-with-image
+  # The suite's own test tools, which the model does not hold.
+  - tools-call-image
+  - tools-call-audio
+  - tools-call-embedded-resource
+  - tools-call-mixed-content
+  - tools-call-with-logging
+  - tools-call-with-progress
+  - tools-call-sampling
+  - tools-call-elicitation
+  - elicitation-sep1034-defaults
+  - elicitation-sep1330-enums
+  # The model listens on a loopback address alone and checks no Host header.
+  - dns-rebinding-protection

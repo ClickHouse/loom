@@ -101,13 +101,14 @@ async function session(t, serve) {
   return { dir, tmp, env, entry, sha, seed, index, requests, answered, ask, compact: () => run("PreCompact", {}) };
 }
 
-/** The environment of a git that runs `first` before each `git status` and `search` before
- *  each `git grep`, and the file that lists what it was called with. */
-function slowGit(t, first, search = ":") {
+/** The environment of a git that runs the shell command `status` before each `git status`,
+ *  `grep` before each `git grep` and `branch` before each `git symbolic-ref`, and the file
+ *  that lists what it was called with. */
+function slowGit(t, { status = ":", grep = ":", branch = ":" } = {}) {
   const bin = temp(t, "loom-note-bin-");
   const real = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
   const calls = path.join(bin, "calls");
-  const script = `#!/bin/sh\necho "$*" >> "${calls}"\ncase " $* " in *" status "*) ${first} ;; *" grep "*) ${search} ;; esac\nexec "${real}" "$@"\n`;
+  const script = `#!/bin/sh\necho "$*" >> "${calls}"\ncase " $* " in *" status "*) ${status} ;; *" grep "*) ${grep} ;; *" symbolic-ref "*) ${branch} ;; esac\nexec "${real}" "$@"\n`;
   fs.writeFileSync(path.join(bin, "git"), script, { mode: 0o755 });
   return { env: { PATH: `${bin}${path.delimiter}${process.env.PATH}` }, calls };
 }
@@ -169,6 +170,19 @@ test("a file only an example, a caller or a grep by file names gets the line, on
   assert.equal(await only("test_home", { candidates: [{ path: "a.py", score: 2 }] }), "");
 });
 
+test("a task briefing gets the line for the files it gives lines of", async (t) => {
+  const { dir, ask } = await session(t);
+  write(dir, "a.py", "a = 2\n");
+  write(dir, "b.py", "b = 2\n");
+  const pack = (source, context) => ask([], { tool: "context_pack", input: { task: "t" }, body: { source, context } });
+  assert.equal(await pack("task", "# Task briefing: t\n\n## Related tests\n- a.py\n- b.py"), "");
+  assert.equal(await pack("orientation", "- a.py:1-1 `a`"), "");
+  assert.equal(
+    await pack("task", "# Task briefing: t\n- a.py:1-1 `a`\n- `a` ← `b` (b.py:1)"),
+    "Loom: the lines for a.py and b.py are from the indexed commit; you have newer versions of both. Go by your files, not these lines.",
+  );
+});
+
 test("an outline of a file the index does not hold gets no line", async (t) => {
   const { dir, ask } = await session(t);
   write(dir, "a.py", "a = 2\n");
@@ -222,7 +236,7 @@ test("a git status that does not end gives the compare line once, and after two 
   skip: process.platform === "win32",
 }, async (t) => {
   const { dir, tmp, ask, compact } = await session(t);
-  const { env, calls } = slowGit(t, "exec sleep 20");
+  const { env, calls } = slowGit(t, { status: "exec sleep 20" });
   write(dir, "a.py", "a = 2\n");
   assert.equal(await ask(["a.py"], { env }), CANNOT_COMPARE);
   await compact();
@@ -449,15 +463,30 @@ test("an older server, a refusal and a slow server leave the note, inside 2.5 se
   assert.equal(requests.length, 4, "no request is repeated");
 });
 
+test("the git calls for a request's headers count as its time, so a slow server leaves the note", {
+  skip: process.platform === "win32",
+}, async (t) => {
+  const { dir, requests, ask } = await session(t, () => new Promise(() => {}));
+  git(dir, "remote", "add", "origin", "https://github.com/x/y.git");
+  write(dir, "a.py", "a = 2\n");
+  // The headers alone name the branch.
+  const env = { ...SEND, ...slowGit(t, { branch: "sleep 0.6" }).env };
+  assert.equal(await ask(["a.py"], { env }), NEWER("a.py"));
+  assert.equal(requests.length, 1, "the server was asked");
+});
+
 test("a server slow to list what changed takes no line that git alone gives, and does not count as a slow git", {
   skip: process.platform === "win32",
 }, async (t) => {
-  // The commit of the answer comes after a second, the list of what changed since not at all.
-  const { dir, tmp, requests, ask } = await session(t, (_, { as_of }) =>
-    as_of ? new Promise(() => {}) : new Promise((r) => setTimeout(r, 1_000, { as_of: NOWHERE })),
-  );
+  // The list of what changed never comes, and once the server is asked `git status` does not
+  // end: only a comparison made before that has a line.
+  const { dir, tmp, requests, ask } = await session(t, (_, { as_of }) => {
+    fs.writeFileSync(path.join(tmp, "asked"), "");
+    return as_of ? new Promise(() => {}) : { as_of: NOWHERE };
+  });
   write(dir, "a.py", "a = 2\n");
-  const env = { ...SEND, ...slowGit(t, "sleep 0.4").env };
+  const status = `[ ! -e "${path.join(tmp, "asked")}" ] || exec sleep 20`;
+  const env = { ...SEND, ...slowGit(t, { status }).env };
   const body = { as_of: { commit: NOWHERE.slice(0, 9) } };
   assert.equal(await ask(["a.py"], { body, env }), `${NEWER("a.py")}\n${CANNOT_COMPARE}`);
   assert.deepEqual(
@@ -475,7 +504,7 @@ test("a search for consent that does not end takes no line that git alone gives"
 }, async (t) => {
   const { dir, tmp, requests, ask } = await session(t, () => UNCHANGED);
   write(dir, "a.py", "a = 2\n");
-  const env = { ...SEND, ...slowGit(t, "sleep 1", "exec sleep 20").env };
+  const env = { ...SEND, ...slowGit(t, { status: "sleep 1", grep: "exec sleep 20" }).env };
   assert.equal(await ask(["a.py"], { env }), NEWER("a.py"));
   assert.equal(keptState(tmp).state.slow, 0);
   assert.deepEqual(requests, []);
@@ -485,7 +514,7 @@ test("the settings of the repository are searched only where a changed file coul
   skip: process.platform === "win32",
 }, async (t) => {
   const { dir, requests, ask } = await session(t, () => UNCHANGED);
-  const { env: slow, calls } = slowGit(t, ":");
+  const { env: slow, calls } = slowGit(t);
   const env = { ...SEND, ...slow };
   const searched = () => / grep /.test(` ${fs.readFileSync(calls, "utf8").replaceAll("\n", " \n ")}`);
   const outline = (file) => ask([], { tool: "outline", input: { path: file }, body: { path: file }, env });

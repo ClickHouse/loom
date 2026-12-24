@@ -414,6 +414,18 @@ def test_with_auth_off_every_entry_of_the_org_is_named_as_code_repos_lists_them(
 
 @TRANSPORTS
 @TOKENS
+def test_a_default_the_caller_cannot_read_is_refused_by_its_name(
+    served: Served, kind: str, token: Token, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Over HTTP and to a plugin: only another MCP client is told what to name instead."""
+    monkeypatch.setattr(settings, "code_namespace", "code-c")
+    _, body = served.refused(kind, CODE_OP, SEARCH, token("code-a", "code-b"))
+    assert (body["code"], body["reason"]) == ("AUTH_INSUFFICIENT", "NO_REPO_ACCESS")
+    assert body["namespace"] == "code-c" and "namespaces" not in body
+
+
+@TRANSPORTS
+@TOKENS
 def test_a_long_list_names_the_first_twenty_and_counts_the_rest(
     served: Served, kind: str, token: Token
 ) -> None:

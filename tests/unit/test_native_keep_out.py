@@ -27,7 +27,7 @@ from tests.unit.github_issues_fake import FakeGitHub, at
 from tests.unit.linear_fake import ORG_ID, FakeTracker, uid
 from tests.unit.test_knowledge_source_sync import ORG, _World
 from tests.unit.test_knowledge_source_sync import world as world  # the fixture
-from tests.unit.test_knowledge_source_sync_github import _github, _item
+from tests.unit.test_knowledge_source_sync_github import _github, _item, _listings
 from tests.unit.test_knowledge_source_sync_github import key as key  # the fixture
 from tests.unit.test_linear_teams_turn import _team, _teams_source
 from tests.unit.test_linear_teams_turn import tracker as tracker  # the fixture
@@ -91,6 +91,24 @@ def _keep_out(monkeypatch: pytest.MonkeyPatch, entry: Any) -> None:
 
 def _sync() -> None:
     asyncio.run(source_sync.run_sync())
+
+
+def _sync_now_full(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A person's `knowledge.source.sync_now` with `full` on the world's source."""
+
+    async def _no_marker(src: Any, state: Any) -> str:
+        return ""
+
+    async def _namespace(org: str, namespace: str) -> None:
+        return None
+
+    monkeypatch.setattr(source_ops, "start_soon", _no_marker)
+    monkeypatch.setattr(source_ops, "_require_source_namespace", _namespace)
+    src = world.sources[0]
+    body = KnowledgeSourceSyncNowInput(
+        org=src.org, namespace=src.namespace, name=src.name, full=True
+    )
+    asyncio.run(source_ops.handle_knowledge_source_sync_now(body))
 
 
 def test_every_participant_is_keyed_by_its_upstream_user_id() -> None:
@@ -182,6 +200,64 @@ def test_a_version_writing_the_person_s_form_at_an_erased_address_is_held(
     assert [inp.source_uri for inp, _ in world.upserts] == ["github://acme/api/issues/2"]
 
 
+def _listed_whole(
+    world: _World, hub: FakeGitHub, key: tuple[str, Any], monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """The repository's next turn writes its older issues again by a whole listing, which
+    its listing of changes, past them, does not name: a full sync asked for once their
+    copies are lost, or a change of the item's ignore lists, which changes every issue's
+    revision."""
+    hub.requests.clear()
+    world.upserts.clear()
+    if how == "sync_now_full":
+        world.docs.clear()
+        _sync_now_full(world, monkeypatch)
+    else:
+        world.sources = [_github(key[0], items=[_item(REPO, ignore_labels=["wontfix"])])]
+
+
+@pytest.mark.parametrize("how", ["sync_now_full", "ignore_lists_changed"])
+def test_a_kept_out_commenter_is_left_out_of_the_whole_listing_s_writes(
+    world: _World,
+    hub: FakeGitHub,
+    key: tuple[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    how: str,
+) -> None:
+    hub.issue(REPO, 1, updated=10)
+    hub.comment(REPO, 1, body="Ben says the planner is fine.", login="ben", user_id=502)
+    hub.comment(REPO, 1, body="Cy says it is not.", login="cy", user_id=503)
+    hub.issue(REPO, 2, updated=40)  # the stamp moves past issue 1
+    _sync()
+    assert "Ben says" in world.docs[URI]["content"]
+    _keep_out(monkeypatch, _entry(uids=("github:id:502",)))
+    _listed_whole(world, hub, key, monkeypatch, how)
+    _sync()
+    assert "" in _listings(hub, REPO)
+    [content] = [inp.content for inp, _ in world.upserts if inp.source_uri == URI]
+    assert "Cy says it is not." in content and "Ben says" not in content
+
+
+@pytest.mark.parametrize("how", ["sync_now_full", "ignore_lists_changed"])
+def test_a_whole_listing_holds_a_version_writing_the_person_s_form_at_an_erased_address(
+    world: _World,
+    hub: FakeGitHub,
+    key: tuple[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    how: str,
+) -> None:
+    hub.issue(REPO, 1, updated=10, body="Write to ana@example.com for access.")
+    hub.issue(REPO, 2, updated=40, body="Nothing about anyone.")
+    _sync()
+    assert URI in world.docs
+    forms = keep_out.form_sha256(ORG, keep_out.Identifiers(emails=["ana@example.com"]), [])
+    _keep_out(monkeypatch, _entry(added=(URI,), forms=forms))
+    _listed_whole(world, hub, key, monkeypatch, how)
+    _sync()
+    assert "" in _listings(hub, REPO)
+    assert [inp.source_uri for inp, _ in world.upserts] == ["github://acme/api/issues/2"]
+
+
 # The tracker's commenter 1 and 2 (`FakeTracker.comment`), keyed by their user ids.
 KEPT_OUT, OTHER = uid(601), uid(602)
 
@@ -236,20 +312,7 @@ def test_a_kept_out_tracker_commenter_is_left_out_of_the_full_listing_s_fetch(
     if request_full == "full_sync_request":
         asyncio.run(source_ops.request_full_sync(world.sources[0]))
     else:
-
-        async def _no_marker(src: Any, state: Any) -> str:
-            return ""
-
-        async def _namespace(org: str, namespace: str) -> None:
-            return None
-
-        monkeypatch.setattr(source_ops, "start_soon", _no_marker)
-        monkeypatch.setattr(source_ops, "_require_source_namespace", _namespace)
-        src = world.sources[0]
-        body = KnowledgeSourceSyncNowInput(
-            org=src.org, namespace=src.namespace, name=src.name, full=True
-        )
-        asyncio.run(source_ops.handle_knowledge_source_sync_now(body))
+        _sync_now_full(world, monkeypatch)
     _sync()
     content = _written(world, uri)
     assert "Cy says it is not." in content and "Ben says" not in content

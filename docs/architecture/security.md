@@ -159,9 +159,14 @@ answers a redirect to another of the store's hosts is read there once, without t
 Any other address that answers a redirect to another scheme, host or port fails as any
 status that is no success does; where it is a setting or a repository entry's remote,
 configure the address it redirects to. The cloud credential refresh follows no redirect:
-one fails the refresh as a credential service that cannot be reached does. The rule does not
-cover the download of pinned model files, which holds no credential and checks each file by
-hash, or the senders inside libraries, such as the database driver and the object store.
+one fails the refresh as a credential service that cannot be reached does. A client of
+another ClickHouse (a tracker host, a query-history source, a live source, a record
+database) follows none either: `server/core/remote_ch.py` builds each one, a redirect
+fails the statement as any status that is no success does, and a plain connection to a
+vetted address goes through no proxy the environment names. The rule does not cover the
+download of pinned model files, which holds no credential and checks each file by hash,
+or the senders inside libraries, such as the object store and the database driver's
+clients of the deployment's own ClickHouse.
 `tests/unit/test_server_senders_follow_no_redirect.py` reads the server with its client
 commands, the extractor and the source worker for a sender that asks otherwise.
 
@@ -589,7 +594,12 @@ repositories its startup instructions name and the only readable one, which answ
 code reads (`source.readable_code`). It is kept for 60 seconds per org, token and
 subject, never when it is empty or a read of it failed, and decides no access: the gate
 authorizes each call on the namespace it gives, so a grant revoked since is refused. What
-is kept is the caller's own. A call for an audience is never answered from the only
+is kept is the caller's own. A default of the deployment that such a connection's caller
+cannot read is passed over: its only readable repository answers, or the refusal names
+those it reads (`gates._default_not_read`), and a caller that reads none is refused on the
+default. A call with no token gets a repository this way only on a single-user server,
+where it reads them all; a server that signs its callers in gives it none, its MCP
+endpoint in `open` mode included. A call for an audience is never answered from the only
 readable repository, and its refusal looks up the namespaces both the caller and the
 audience read. A token bound to an audience, and a bot that must name one, are told of no
 repository at startup.
@@ -1890,11 +1900,14 @@ so that namespace's grants decide who reads it: the person, the agents that use 
 and the organisation's admins. The team's namespace never holds it
 (`server/memory/app/private_notes.py`).
 
-- **Every private save is refused.** `PRIVATE_NOTES_MIGRATION` names the migration by which
-  every live server is known to keep a private note private, and is None: `memory.set` or
-  `memory.pin` with `private: true` answers 503 `OVERLOADED`, `reason: "rollout_incomplete"`.
-  A build without the field would save the text in the team's namespace. The rest of this
-  section is what a server does once the number is set.
+- **Open once every server keeps notes private.** A build without the field saves the text
+  in the team's namespace, and one that does not cut what a session repeats files it there
+  later. So `memory.set` or `memory.pin` with `private: true` answers 503 `OVERLOADED`,
+  `reason: "rollout_incomplete"`, until every live server runs migration
+  `377_private_notes_gate.sql` (`PRIVATE_NOTES_MIGRATION`), and until then the MCP listing
+  leaves the field out. `GET /v1/whoami` says in `private_notes` whether the caller can keep
+  a note private, and if not, why and what to do. It makes no namespace: the token of a
+  person who has none is judged on the one their first note would create.
 - **Addressed before the gate.** `private_notes.address` runs in both transports before
   validation and authorization and rewrites the call: `namespace` becomes the person's own,
   `user_id` and `session_id` become `-`. Authorization, the read scope, policy, quotas,
@@ -1920,11 +1933,55 @@ and the organisation's admins. The team's namespace never holds it
   `restricted`. A move that lands leaves one audit row in the team, which names the team's
   memory. A conversation the team's namespace records still holds what the person typed,
   which the answer says (`recorded_conversation_note`).
+- **What a session leaves the team.** A session that wrote or read a note repeats it in its
+  turns, its commands' output and its reports. Before a call stores or queues such a text in
+  another namespace, each sentence that restates a private note of the session's person is
+  cut (`server/memory/app/private_echo.py`), whatever team the note is about: a session's
+  MCP calls and its hooks carry different ids, and nothing else ties them. This covers the
+  turns, session values, served keys and facts of `memory.set_from_messages` (a dropped fact
+  is counted in `dropped_private`, for the person alone), `observe.record`,
+  `session.brief_save`, working memory, and the texts, check names, metadata and reflection
+  of a run. An agent's own `memory.set` into the team, a question it asks, and the
+  conversation records of a namespace that keeps them are stored as sent.
+- **A note saved after the text.** What is stored or queued is cut again before more is made
+  of it. A deferred extraction cuts its turns when it runs, for the stored owner of the
+  session. The pass that distils a session's observed steps cuts each step by the notes of
+  the person who wrote it, whose token may be revoked since, and extracts one person's steps
+  apart from another's. `run.complete` cuts every text the run's row holds and the keys it
+  recalled. The server's own close of a run or an MCP session that its client left open cuts
+  the same texts, by the notes of the person who began it.
+- **What counts as repeating.** `server/memory/domain/private_echo.py` compares words, not
+  meaning, and leaves the common ones out. A sentence is cut when four fifths of its words
+  stand in one passage of a note, a run of neighbouring sentences of about 40 words, or when
+  it holds four fifths of the words of one of the note's sentences. A sentence of two words
+  counts only when they stand side by side in both. A secret or a name alone on its line, in
+  its field or in an item of a list, such as a password or a number, counts together with
+  what stands before it: the line, the field's name or the item. A paraphrase
+  is not recognised, and neither is a sentence a client cut short before sending it. The
+  newest 20,000 texts of a person's notes are compared, earlier versions and deleted notes
+  included; the server logs a warning at that number.
+- **A note that moved to the team.** Its text is the team's, so a sentence of it is not cut,
+  though an earlier version of the note held it too. A sentence that only an earlier version
+  held is still cut. One that says it together with the team's text beside it is cut when it
+  holds a word of the note that no moved note holds.
+- **A note's key.** It is cut as a word of its own and at the end of a longer name, as in
+  `[memory:<home>/<key>]`, unless the team holds a memory under that key. A key is looked for
+  when it is unlikely as plain text: with a `/` or a `:`, with a digit and six characters or
+  more, or of three joined parts. `release-notes` or a date is not. An entry of an object
+  whose name is such a key goes with its value.
+- **When the notes cannot be read.** The call answers 503 `OVERLOADED`,
+  `reason: "private_notes_unread"`, within a second a read, and stores no memory; a deferred
+  extraction stays queued. `run.begin`, `run.progress` and `run.intent` keep their row with
+  these texts empty, so that no run is lost, and a begin sent again leaves the texts its run
+  already holds. `run.complete` stores nothing, and the server's own close waits for its next
+  pass.
 - **What the reads show.** A read of the team by the note's owner carries their notes about
   it apart from the team's rows: up to three in `memory.search` and `loom_search`
   (`private_results`), up to 50 on the first page of `memory.list` (`private_entries`,
-  `private_total`), up to two after the rows of `memory.for_file`, and in `memory.get` one
-  under a key the team holds no row of. `private_notes.reach` decides who the owner is and
+  `private_total`), up to two after the rows of `memory.for_file`, in `memory.get` one
+  under a key the team holds no row of, and up to three in `context.pack`, five at a session
+  start (its [`private_notes`](../features/unified-search.md#contextpack) section, whose first
+  line names the person). `private_notes.reach` decides who the owner is and
   answers nobody for a service account, a token bounded to one user or session, one that
   does not reach the person's own namespace, and a reply narrowed to an audience. For
   everybody else the answer is, byte for byte, the one without notes. A note about another
@@ -1953,6 +2010,19 @@ and the organisation's admins. The team's namespace never holds it
   call. The latency budget of a `memory.list`, and of a `memory.get` whose key the team holds
   no row of, is the same for every person whose notes it asks for, whether they have one or
   not.
+- **What a run records.** A run is the team's: its row, metadata, reflection and usage
+  events name the team's memories alone. `run.complete` and `run.begin` ask whose each key
+  they are sent is (`private_notes.split_keys`). A key that both the team and the person's
+  home hold is the team's, a deleted memory's key included. A note the person reported as
+  used, misleading or likely used is labelled in their home under the run's id, and a key
+  neither holds is dropped, as is every key the team does not hold while the home cannot be
+  read. The person alone reads what they reported, as `private_used` on `run.complete` and
+  as `private_signals` on `run.get` and `run.list`: these read the caller's own home, which
+  holds no other person's report, and the caller's run has then read that namespace.
+  `run.retract_credit` on the run takes those labels back too and counts their notes in
+  `private_retracted`, for the person alone. The audit row of a `run.begin` or a
+  `run.complete` is made from the split input. For a caller whose private notes are not
+  read, nothing is split and nothing is read.
 - **A slow or failed read.** The notes are read beside the team's rows and cut (300 ms, 500 ms
   for `memory.for_file`), and not read when the ClickHouse pool has no free slot: the answer is
   the team's and `degraded` says `private_notes_unread`. That a person has no note about a team
@@ -2440,13 +2510,14 @@ there, by whom and when; each call that tests guesses writes a row of its own, w
 names that admin as its actor and counts the guesses in `asked`. An admin of another
 namespace gets other values from their own calls, so the same address asked on two
 namespaces gives two values. A rotated root secret parts rows written before it from rows
-written after. The ledger row of the same call (`loom.agent_events`), which
+written after. The ledger row such a call writes (`loom.agent_events`), which
 `erasure.export` returns with its `args` to an admin of the namespace and to an org admin,
 keeps nothing of the spellings: `subjects` is marked `LEDGER_HIDDEN`, so the row's `args`
-and their unkeyed digest (`args._sha256`) leave it out ([Secrets](#secrets)), and no
-ledger row holds a value a guessed address can be tested against offline. `grants.list`,
-open to a viewer, shows a member's alias address in `also` when a grant row is stored
-under it.
+and their unkeyed digest (`args._sha256`) leave it out ([Secrets](#secrets)). A row an
+earlier build wrote keeps its digest, which a guessed address can be tested against
+offline, until ledger retention removes it ([rolling upgrades](rolling-upgrades.md),
+rule 712). `grants.list`, open to a viewer, shows a member's alias address in `also` when
+a grant row is stored under it.
 
 With `LOOM_SCIM_TOKEN` set, the provider deactivates people over SCIM 2.0 (`/scim/v2`,
 `server/auth/scim.py`); that bearer token, compared in constant time, is the only credential
@@ -3600,15 +3671,16 @@ white text, an element styled `display:none`, invisible PDF text) is a way to pu
 in front of an agent that no person who read the file saw. The extractor marks it by
 formatting alone ([hidden text](living-documents.md#hidden-text)), and the server leaves
 those passages out of every agent read: search, `knowledge.get`, the outline, synthesis,
-grep, citation checks, list previews, the context pack and the text download. An
-agent is refused the original file of a document that holds them. Nothing judges what a
-passage says: a hidden passage is left out whatever it holds, and a visible one is served
-whatever it holds. Only a person's call over HTTP may read them, with `include_hidden`
-on the read; the server refuses it to an agent's token and to any call over MCP, where
-the answer reaches a model (403 `include_hidden_person_only`). That opt-in does not stop
-a person from pasting what they read into an agent's context. A hidden slide or sheet is
-served, labelled. Text an extractor did not check, or could not judge, is served as
-written.
+grep, citation checks, list previews, a source profile's dry run (whose links, keys and
+facet values can therefore differ from a write's), the context pack and the text
+download. An agent is refused the original file of a document that holds them. Nothing
+judges what a passage says: a hidden passage is left out whatever it holds, and a visible
+one is served whatever it holds. Only a person's call over HTTP may read them, with
+`include_hidden` on the read; the server refuses it to an agent's token and to any call
+over MCP, where the answer reaches a model (403 `include_hidden_person_only`). That
+opt-in does not stop a person from pasting what they read into an agent's context. A
+hidden slide or sheet is served, labelled. Text an extractor did not check, or could not
+judge, is served as written.
 
 The curator's [draft step](curator.md#the-draft-step) sends a model a question people
 keep asking, or the first 600 characters of an open missing-knowledge report, and
@@ -3979,7 +4051,17 @@ no search leg returns it. The other reads that could serve its value follow thre
   `if_match_sha256` (`memory.set`, `memory.update`, `memory.update_by_id`, `memory.amend`,
   `memory.move`, `memory.apply_everywhere`), of `memory.verify` and of `stewardship.review`
   carries no hash of a `high` row: `detail.current_sha256` is empty, and the hash comes
-  from a read by key.
+  from a read by key. Nor does a write's receipt: any viewer of the namespace reads the
+  audit log (`audit.list`), so the `memory.set`, `memory.update`, `memory.update_by_id`,
+  `memory.bulk_set`, `memory.append_batch` and `memory.revision` rows of a `high` row
+  leave `content_sha256` out (`sensitivity.receipt_hash`), and a `memory.amend` row keeps
+  none. An audit row built from an op's input keeps an argument named for a SHA-256
+  (`if_match_sha256`, `approved_sha256`), at any depth, as its length alone, and the rows of
+  `decision.review` and `knowledge.suites.submit_results` keep no content hash. A row an
+  earlier build wrote keeps its hash, and other audit events that name a value's hash
+  (`memory.restates_flagged`, a copy rule's run, `memory.unsupersede`, and the proposal
+  events `memory.proposal_accept`, `memory.proposal_reject` and `memory.proposal_reopen`)
+  keep it.
 
 Raw evidence has no caller to label it, so the text decides (`reads_high`, whatever
 `LOOM_MEMORY_SENSITIVITY_AUTODETECT` says). A passage whose text reads as high (any
@@ -4527,7 +4609,10 @@ destination, never about the proxy's host. The HTTP clients connect through
 `HTTPS_PROXY`, `HTTP_PROXY` or `ALL_PROXY`, except one built with `trust_env=False`,
 which uses none of them (`server/knowledge/app/mcp_worker_read.py`,
 `server/router/app.py`, `server/insights/app/cell_admin_auth.py`); the Vertex AI
-credential refresh connects through the same three (`server/llm/vertex_auth.py`); the
+credential refresh connects through the same three (`server/llm/vertex_auth.py`); a
+client of another ClickHouse connects through `HTTPS_PROXY` over TLS and `HTTP_PROXY`
+on a plain connection by name, never through `ALL_PROXY`, and through none on a plain
+connection to a vetted address (`server/core/remote_ch.py`); the
 local model download connects through `HTTPS_PROXY`, and the boto3 clients through
 `HTTPS_PROXY`, or `HTTP_PROXY` for an `http` endpoint, neither through `ALL_PROXY`. So is
 an address a resolver or a hosts file maps `localhost` to: loopback is decided on the
@@ -4931,25 +5016,66 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
 - **Ledger arguments.** `loom.agent_events` stores free-text arguments as
   `sha256:<digest>/<length>`, not text (`server/observability/event_args.py`). The digest
   of a call's arguments (`args['_sha256']`) and every entry of the map are built without
-  the fields the op marks as carrying a credential, without every argument that an op
-  which takes a credential does not declare, and without an undeclared argument whose
-  name marks a credential, so they are the same whatever such an argument holds. The
-  digest is unkeyed and names no org or namespace, so the same rule leaves out every
-  field an op marks `LEDGER_HIDDEN`, whose value its other records hold only as a hash
-  keyed by the root secret, and every argument such an op does not declare: the
-  addresses of a `grants.resolve` call, the cases of `knowledge.suites.publish` and
+  the fields the op marks as carrying a credential, without every argument that an op which
+  takes a credential does not declare, and without an undeclared argument whose name marks
+  a credential, so they are the same whatever such an argument holds. The digest is unkeyed
+  and names no org or namespace, so the same rule leaves out every field an op marks
+  `LEDGER_HIDDEN`, and every argument such an op does not declare: the addresses of a
+  `grants.resolve` call, the cases of `knowledge.suites.publish` and
   `knowledge.suites.add_draft`, and the `crawl_options` of `knowledge.source.add` and
-  `knowledge.source.update`. A reader of the row, such as an admin given it by
-  `erasure.export`, tests no guess of such a value against it. A call left with no
-  argument to digest has no `_sha256`. The identity keys are columns of the row, never
-  part of the map. A key the transports read
-  or the mark of a restricted namespace stays, whether the op declares it or not, with
-  text, a number, a switch or nothing (the mark as the server writes it), and is left out
-  with an object or a list. The row of a `policy.check` call reads the call it judges the
-  same way, an identity key of that call under the same rule, without those keys and the
-  identity keys where the judged op does not declare them, and keeps no other argument
-  that `policy.check` does not declare, nor an `operation` that names no op. The `error`
-  entry of a call its input model refused names the field and the rule it broke.
+  `knowledge.source.update`. The op's audit row holds such a value only as a hash keyed by
+  the root secret, and the ledger row has other readers and a longer life than the records
+  that hold the value: a namespace admin reads the row through `erasure.export` but cannot
+  read a crawl source's selectors, and an erasure keeps the row's `_sha256` after a suite's
+  cases are gone. A reader of the row tests no guess of such a value against it. A field an
+  op marks `LedgerWithheld` holds text that a secret's screen stores masked or the `high`
+  tier keeps from a reader ([Sensitivity](#sensitivity)). Where its mark withholds the text
+  sent there, the map and the digest leave the field out and keep only its length, under
+  `_withheld`, and the row keeps no `out_extract_prompt_keys`, the hashes of prompts that
+  hold the text. A document's text, title, description and bytes; every text of a call
+  whose handler writes a memory row or a decision record (a point write's value and
+  `relations`, an update's, a lock's, an expiry's or an apply's reason, a link's label,
+  explanation and evidence, a promotion's rationale, an observation's tool input and
+  output, a profile section, a procedure, a run's report and grade, a curated import, a
+  reviewer's rewrite, an answer to a question, the text of a decision, hypothesis,
+  requirement or experiment record, and a review's reason and note), but an amend's reason,
+  which its audit row keeps as sent and no row holds, and a redaction's reason and
+  redactor, which `memory.history` serves as written; a revision's, a batch's, a merge's or
+  a restore's value; a run's requirements, what its progress reports it doing, its last
+  action, checks and commits, and a declared intent's summary, which the run stores masked;
+  a question's texts, which its inbox stores masked; and the text and reason of a change an
+  agent asks a person for, which a request refuses for a `high` memory, are withheld
+  always: the screen reads the source's settings, the blacklist that empties a run's text
+  the namespace's patterns, a write that restates a held row (a refused one included) and a
+  revision keep the stored row's tier, a change request reads the memory's, and a record's
+  tier reads a statement the server composes, none of which the call tells.
+  `tests/unit/test_ledger_withheld_text.py` holds each field of an op whose handler reaches
+  `handle_memory_set`, `handle_decision_record`, a memory row's builder or insert, a
+  redaction that rewrites a stored version, or the Postgres commit of a revision to a mark,
+  or to a reason, under the op, that it holds no such text (a key, an id, a tag, a path);
+  it does not follow a read that waits for the publication pump or scores a document in
+  memory, which writes nothing the call sent. A conversation's text, a capture's messages,
+  a correction's reason and external sources, and a set-aside note are withheld when they
+  read as high, a label in one message and its value in the next included. The mark decides
+  from the call alone, so the policy gate, a `policy.check` dry run and the stored row
+  agree; it reads at most 4 KiB of a text on the event loop, withholds a longer one unread,
+  and withholds a text its check fails on. An argument named for a SHA-256
+  (`if_match_sha256`, `approved_sha256`), at any depth, is left out of every call: it holds
+  the hash the server answered of a stored text. Of an answer, only `skill.get`'s row keeps
+  `content_sha256`, which its fetch count reads; on the row of a `memory.get` or a write it
+  would be the hash of a value a viewer may not read. A reader of such a row, a viewer
+  below the tier included, confirms no guess of the withheld text from it; a row an earlier
+  build wrote keeps its digest until the ledger's retention. An `outcome` is kept as a word
+  only where the op declares a fixed set of them, and as a digest only where it is a text.
+  A call left with no argument to digest has no `_sha256`. The identity keys are columns of
+  the row, never part of the map. A key the transports read or the mark of a restricted
+  namespace stays, whether the op declares it or not, with text, a number, a switch or
+  nothing (the mark as the server writes it), and is left out with an object or a list. The
+  row of a `policy.check` call reads the call it judges the same way, an identity key of
+  that call under the same rule, without those keys and the identity keys where the judged
+  op does not declare them, and keeps no other argument that `policy.check` does not
+  declare, nor an `operation` that names no op. The `error` entry of a call its input model
+  refused names the field and the rule it broke.
 - **Errors.** A 500 carries only the request id, never exception text.
 - **Repository.** `make lint` runs `scripts/gates/check_no_secrets.py` over tracked files.
   It catches prefixed provider keys and tokens, private-key blocks, chat tokens with a 24+
@@ -5226,7 +5352,10 @@ meanwhile.
   `conversation.search` and the saved search) hold back one an earlier build embedded,
   except a chunk that holds only part of a key; see Sensitivity for the reads that serve
   it as written.
-- Every memory write leaves a hash-only audit row; no audit row carries a value.
+- Every memory write leaves an audit row that carries no value. Its receipt keeps no hash
+  of a `high` row's value, and an audit row built from an op's input keeps no hash of a
+  field the op marks `LedgerWithheld` or of an argument named for a SHA-256, only
+  lengths; see Sensitivity for the events that still name a hash.
 - An erasure saga succeeds only when its residue census finds nothing.
 - A SQL user of the SQL surface reads only the views, and only the scope rows granted to
   its own login.

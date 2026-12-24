@@ -417,6 +417,17 @@ loom sql-access revoke --user acme_bi
   refused, the views are already set and the command exits 2. It refuses a name already
   taken by a ClickHouse user that is on neither profile, and Loom's own users
   (`LOOM_CH_USER`, the reader user, `loom_analyst`, `default`).
+- A statement ClickHouse or Postgres fails, or a store that cannot answer, ends `grant`,
+  `revoke` or `list` with one line on stderr and exit status 1: ClickHouse's error code and
+  the first line of its message, Postgres's message, or Loom's words naming the store. A
+  refusal whose cause is such an error prints it the same way on the line after the
+  reason, and exits 2. A data error (SQLSTATE class 22) or a constraint error (class 23)
+  Postgres refuses is in Loom's words too: `Postgres refused the statement:`, the error
+  and its SQLSTATE, and for a constraint error the constraint, table or column Postgres
+  reports, never the row. A syntax error quotes the statement as sent, so the line goes
+  through `cut_passwords` (`server/core/ch_errors.py`): a `CREATE USER` or `ALTER USER`
+  that fails never prints the password it carried. A shutdown that fails after the
+  command's work returned is `loom`'s own line, which names the retirement to run.
 - Drop a user with `revoke`, not with `DROP USER`: its scope rows stay granted until
   `revoke` writes them again, and a later user of the same name with `SELECT` on the views
   would read them.
@@ -607,12 +618,22 @@ pointed at Postgres or a table they read is missing; `loom migrate` always sets 
 A setup that fails leaves both source views reading no table and admitting no row, so every
 SQL user reads nothing and no query opens a Postgres session, until a later `loom migrate`
 succeeds; boots do not try again. The boot and `loom migrate` go on, `/v1/health` reports
-`sql_surface_unprovisioned` with the cause, and `loom doctor` checks each replica's read of
-both views (`sql_surface`) and the session it opens to Postgres (`sql_surface_link`: it
-fails unless the DSN asks `sslmode=verify-full`, the session is TLS and it carries the
-role's bounds, and warns for a client address that is globally routable). Each serving
-process reads the views' state again on every heartbeat (`LOOM_INSTANCE_HEARTBEAT_SECONDS`),
-so its `/v1/health` follows a `loom migrate` that opened or closed them.
+`sql_surface_unprovisioned`, and `loom doctor` checks each replica's read of both views
+(`sql_surface`) and the session it opens to Postgres
+(`sql_surface_link`: it fails unless the DSN asks `sslmode=verify-full`, the session is TLS
+and it carries the role's bounds, and warns for a client address that is globally
+routable). Each serving process reads the views' state again on every heartbeat
+(`LOOM_INSTANCE_HEARTBEAT_SECONDS`), so its `/v1/health` follows a `loom migrate` that
+opened or closed them.
+
+The cause of a failed setup is Loom's reason (the link and its CA, the compute
+`LOOM_CH_ANALYST_HOST` names, the replicas' collection storage, the split of the connection
+limit, the role or the probe) or the error line of the store that failed, ClickHouse's or
+Postgres's, with any password it quotes cut out. It can name the Postgres host, database
+and role, a ClickHouse replica's host and the host `LOOM_CH_ANALYST_HOST` names, so
+`/v1/health` carries it only in a platform admin's answer: anyone else reads that the views
+admit no row and that `loom migrate` opens them or names why it cannot.
+`loom migrate` prints the cause, and so does the log line `the SQL surface admits no row`.
 
 Under ClickHouse-only nothing here runs: the source views read `loom.sql_access`, the
 directory and the code repo registry in ClickHouse.

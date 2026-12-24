@@ -12,6 +12,7 @@ from typing import Any, Final, Literal, get_args
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.memory.domain.lock import refuses_retirement
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
+from server.memory.domain.record_kinds import CLEAN_UP_TAKEN
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.trust import attests
 
@@ -26,6 +27,9 @@ MIN_SERVED_DAYS: Final = 10  # not a setting: the rule the report states in word
 
 # `memory.search` serves neither of these types, so an age or a use says nothing about one.
 KEPT_TYPES: Final = tuple(sorted(NON_SEARCHABLE_TYPES))
+
+# The source classes of what no person stated; a person's edit makes a memory `asserted`.
+CAPTURED: Final = ("extracted", "observed", "derived")
 
 WHY_NOT_EXPIRE: Final = (
     "This namespace removes memories by age, so Loom does not expire single ones here. "
@@ -77,6 +81,17 @@ def cleanable(head: Any) -> bool:
         and head.sensitivity != "high"
         and (expires_at is None or expires_at > naive_utc_now())
         and not head.reach_removed
+    )
+
+
+def takeable(head: Any) -> bool:
+    """Whether the automatic clean-up may expire a memory the report lists: captured by a
+    machine, with no expiry of its own, and never taken before. `store.clean_up.TAKEABLE`
+    over a head read on its own."""
+    return (
+        head.source_class in CAPTURED
+        and head.expires_at is None
+        and CLEAN_UP_TAKEN not in head.tags
     )
 
 

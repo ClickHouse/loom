@@ -194,6 +194,9 @@ class RequestWork:
     # What the caller reads of an org's code (`code.app.source.readable_code`), None where it
     # is not known, so that the call and its refusal look it up once.
     readable_code: dict[tuple[str, str, str], Any] = field(default_factory=dict, repr=False)
+    # The private notes the call's texts are compared with (`memory.app.private_echo`), by
+    # (org, namespace, person), read once; None where they could not be read.
+    private_notes: dict[tuple[str, str, str], Any] = field(default_factory=dict, repr=False)
     # The live legs the request ran, in the order the broker answered them
     # (`note_live_legs`). A leg holds parameters and items: kept out of the repr.
     live_legs: list[Any] = field(default_factory=list, repr=False)
@@ -633,8 +636,7 @@ def note_reply_carried(op_name: str, carried: Mapping[str, tuple[int, int, int]]
     places, an assistant connection's `namespace.worklist` rows). The ledger row reads
     both, once the fit has narrowed them (`reply_carried`). The read receipts take the
     note as it stands before the fit and follow what the fit keeps
-    (`mcp_outcome._answer_kept`); the MCP transport takes it before it notes the worklist
-    cut, so the receipts follow only the `code.search` places."""
+    (`mcp_outcome._answer_kept`)."""
     bag = _current.get()
     if bag is not None:
         bag.reply_carried_op, bag.reply_carried = op_name, dict(carried)
