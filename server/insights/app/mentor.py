@@ -640,11 +640,11 @@ async def mentor_profile(
 
 def warm_up_limit() -> int:
     """Warm-ups in flight at once in this process: an eighth of the pool (8 of the
-    default 64), at least one; 8 when the pool is unbounded.
-    A warm-up's reads wait for a pool slot as a request's do. The agent's reads run one
-    after another; the listing's directory read for the token sends its policies and
-    maintainers statements together, with an alias read on a cache miss, so warm-ups hold
-    or wait for at most three slots each."""
+    default 64), at least one; 8 when the pool is unbounded. A warm-up's reads wait for a
+    pool slot as a request's do. The agent's reads run one after another; the listing's
+    directory read for the token sends its policies and maintainers statements together,
+    with an alias read on a cache miss, so warm-ups hold or wait for at most three slots
+    each."""
     size = int(settings.ch_pool_maxsize)
     return max(1, size // 8) if size > 0 else 8
 

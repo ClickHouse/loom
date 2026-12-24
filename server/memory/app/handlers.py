@@ -520,9 +520,9 @@ async def _point_lookup(
     MCP default agent wrote it. The caller's own row wins over a namesake; the `*` form is
     the fallback, filtered to the caller's user, and it answers a live row before another
     agent's retired one (`reads.WILDCARD_KEY_ORDER`). With `fallback_at_once` (the memory.get
-    op), on ClickHouse, the fallback is read at once with the own row while a pool slot is
-    free for it, and the lookup stops waiting for it once the own row answers; otherwise it
-    is read after a miss."""
+    op), on ClickHouse, the fallback is read at once with the own row when its lane
+    (`_fallback_slots`) and the pool each have a slot free, and the lookup stops waiting for
+    it once the own row answers; otherwise it is read after a miss."""
     import server.memory.store as memory_repo
     from server.observability.otel import traced
 
@@ -553,7 +553,8 @@ async def _point_lookup(
     any_agent = functools.partial(read, namespace_wide, scope, "point_lookup_wide")
     any_agent_read = None
     if fallback_at_once and not pg.enabled():
-        # Built outside the lane, so the lookup is the lane's only statement.
+        # Built outside the lane and kept for the request (`namespace_labels.scope_memo`),
+        # so the lookup reuses it and is the lane's only statement.
         await label_scope.scope(identity.org, [identity.namespace])
         claim = BestEffortClaim(_fallback_slots(), width=asyncio.Semaphore(1))
         # A plain task: on a miss it is the get's own read, held to the request's blocks.

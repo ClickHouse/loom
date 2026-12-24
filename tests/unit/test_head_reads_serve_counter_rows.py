@@ -216,7 +216,7 @@ async def test_a_clickhouse_recall_breakdown_reads_its_agents_beside_the_usage_t
     async def served_by_agent(*_: Any, **__: Any) -> list[dict[str, Any]]:
         agents_started.set()
         await asyncio.wait_for(totals_started.wait(), 10)
-        return []
+        return [{"agent": "mcp", "n": 2, "n_30d": 2, "last_at": RECALLED}]
 
     read = ch.query_all
 
@@ -230,6 +230,7 @@ async def test_a_clickhouse_recall_breakdown_reads_its_agents_beside_the_usage_t
     monkeypatch.setattr(ch, "query_all", query_all)
     out = await handlers.handle_memory_get(_get_input(include_recall_breakdown=True))
     assert _recall(out) == (9, TOTALS["last_recalled_at"])
+    assert [r.agent for r in out.recall_by_agent] == ["mcp"]
 
 
 @pytest.mark.asyncio

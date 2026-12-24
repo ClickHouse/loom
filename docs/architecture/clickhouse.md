@@ -3487,7 +3487,8 @@ history policy gate a `lead` leg passes runs before the leg enters the lane, and
 binding gate its history leg's op runs reads outside it (`shared_work()`), so their
 statements hold ordinary pool slots and are never refused as best-effort work. A
 `memory.get` builds its label scope before its any-agent lookup enters the lane, for the
-same reason.
+same reason. That lookup stays in the lane after an own-row hit: it runs to its end and
+holds its slot past the answer, since a cancelled statement closes its pooled connection.
 
 `stops_when_cut()` is the block for a scan its caller cuts at a deadline of its own. A
 cancelled task closes its statement's connection, and ClickHouse stops a statement whose
