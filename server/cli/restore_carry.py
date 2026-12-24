@@ -53,6 +53,7 @@ from server.core.datetimes import (
 if TYPE_CHECKING:
     from server.memory.domain.delete_marks import Removed
     from server.memory.domain.redaction_lineage import Version
+    from server.memory.store.change_requests import HeldRow
     from server.memory.store.history import HistoryTarget
     from server.memory.store.rows import IdentityKey
     from server.storage import audit_retention
@@ -1080,11 +1081,12 @@ async def _redaction_entries(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]
     """The redaction entries of `org`, an earlier apply's kept heads among them, in the
     order the reads give them, each read to its end first (`_spooled`), so an entry's reads
     of its key run as it is given. A key's first entry names the shared copies of the key a
-    redaction scrubbed (`_scrubbed_shared`), and its first of a version a typed record may
-    copy the key's history in the store (`_key_history`): the apply reads both before the
-    steps. An entry whose store's head may serve the version's value, or of a version a
-    typed record may copy, carries the ids of the store's records of the key that a
-    redaction of the version keeps (`_kept_records`)."""
+    redaction scrubbed (`_scrubbed_shared`) and the change request rows the store holds on
+    the key (`change_requests.held_rows`), which its redactions left, and its first of a
+    version a typed record may copy the key's history in the store (`_key_history`): the
+    apply reads them before the steps. An entry whose store's head may serve the version's
+    value, or of a version a typed record may copy, carries the ids of the store's records
+    of the key that a redaction of the version keeps (`_kept_records`)."""
     from server.core.ch_stream import stream_rows
     from server.memory.domain.expire_reasons import (
         ANONYMIZED_REASON,
@@ -1092,6 +1094,7 @@ async def _redaction_entries(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]
         ANONYMIZED_STORED,
     )
     from server.memory.domain.promotion_source import promotion_source
+    from server.memory.store import change_requests
     from server.memory.store.redaction import QUOTES_DIGEST, TERMS_DIGEST
     from server.memory.store.sql import SERVED_VALUE
 
@@ -1119,6 +1122,8 @@ async def _redaction_entries(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]
                 shared = await _scrubbed_shared(ch, org)
             source = promotion_source(org, namespace, *key)
             entry |= {"shared": shared.get((namespace, source), [])}
+            held = await change_requests.held_rows(org, namespace, key, ch=ch)
+            entry |= {"requests_kept": [list(r) for r in held]}
         schemas = entry.get("record_schemas") or []
         if not (entry["head_keeps"] or entry["head_value"] or schemas):
             return entry
@@ -2828,8 +2833,10 @@ class _Apply:
     # shared copies of each key a redaction scrubbed there (`_key_carries`).
     histories: dict[tuple[str, ...], list[Version]] = field(default_factory=dict)
     shared: dict[tuple[str, ...], list[tuple[str, int, int]]] = field(default_factory=dict)
-    # When the record's last redaction of each key ended, as naive UTC (`_asked_through`).
+    # When the record's last redaction of each key ended, as naive UTC (`_asked_through`),
+    # and the change request rows the store holds on each key, which a copy keeps.
     asked_through: dict[tuple[str, ...], datetime] = field(default_factory=dict)
+    requests_kept: dict[tuple[str, ...], set[HeldRow]] = field(default_factory=dict)
     fingerprints: set[tuple[str, tuple[str, ...]]] = field(default_factory=set)
     # The erasures this run named not carried, by id (`_erasure`): their removal is the
     # operator's to send again.
@@ -3342,30 +3349,42 @@ def _later(a: Removed | None, b: Removed | None) -> Removed:
 
 def _key_carries(path: Path) -> dict[str, Any]:
     """What a key's first redaction entries in the record carry for every entry of the key
-    (`_redaction_entries`): its versions in the store (`histories`) and the shared copies
-    of it a redaction scrubbed there (`shared`), and when its last redaction ended
-    (`asked_through`), by the key, as `_Apply` holds them."""
+    (`_redaction_entries`): its versions in the store (`histories`), the shared copies of
+    it a redaction scrubbed there (`shared`) and the change request rows the store holds
+    on it (`requests_kept`), and when its last redaction ended (`asked_through`), by the
+    key, as `_Apply` holds them."""
     from server.memory.domain.redaction_lineage import Version
 
     histories: dict[tuple[str, ...], list[Version]] = {}
     shared: dict[tuple[str, ...], list[tuple[str, int, int]]] = {}
     asked: dict[tuple[str, ...], datetime] = {}
+    kept: dict[tuple[str, ...], set[HeldRow]] = {}
     for e in _read(path, "redaction"):
         key = _entry_key(e)
         if "key_history" in e:
             histories[key] = [Version(int(v), str(sha)) for v, sha in e["key_history"]]
         if "shared" in e:
             shared[key] = [(str(k), int(v), int(after)) for k, v, after in e["shared"]]
+        rows = e.get("requests_kept") or []
+        kept.setdefault(key, set()).update((str(m), str(f), str(r), int(t)) for m, f, r, t in rows)
         ended = _naive(e.get("asked_through") or e["ended_at"] or e["at"])
         asked[key] = max(asked.get(key, ended), ended)
-    return {"histories": histories, "shared": shared, "asked_through": asked}
+    return {"histories": histories, "shared": shared, "asked_through": asked, "requests_kept": kept}
 
 
 def _asked_through(run: _Apply, e: dict[str, Any]) -> datetime:
     """The change requests on the entry's key the store's redactions of it deleted
     (`change_requests.purge_keys`) were asked by the end of the record's last redaction of
-    the key, within `_asked_margin`. One asked since the store keeps, and so does the copy."""
+    the key, within `_asked_margin`. One asked since the store keeps, and so does the copy,
+    as one asked within that bound that the record names the store holding
+    (`_asked_kept`)."""
     return run.asked_through[_entry_key(e)] + _asked_margin()
+
+
+def _asked_kept(run: _Apply, e: dict[str, Any]) -> set[HeldRow]:
+    """The change request rows the store holds on the entry's key, which its redactions of
+    the key left (`change_requests.held_rows`): none of an older build's record."""
+    return run.requests_kept.get(_entry_key(e), set())
 
 
 def _asked_margin() -> timedelta:
@@ -3903,6 +3922,7 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
         kept_records=e["head_records"],
         shared_used=used,
         requests_through=_asked_through(run, e),
+        requests_kept=_asked_kept(run, e),
     )
     _take_requests(run, e)  # the call deleted the key's
     _take_shared(run, used, e)
@@ -3993,8 +4013,9 @@ async def _scrub_beside(
     for cache_key in cached:
         removed = await _key_caches(run, org, cache_key, count=True) or removed
     through = _asked_through(run, e)
+    kept = _asked_kept(run, e)
     asked = _take_requests(run, e) and await purge_change_requests(
-        key, apply=False, through=through, ch=run.ch
+        key, apply=False, through=through, kept=kept, ch=run.ch
     )
     if held["applied"] and not (quotes or terms or records or removed or shared or asked):
         await _keep_history(run, e, held, target)  # an earlier run stopped before it
@@ -4008,7 +4029,7 @@ async def _scrub_beside(
         if shared:
             await scrub_recorded_shared(entry, sha, apply=True, carried=shared_left, bounds=bounds)
         if asked:
-            await purge_change_requests(key, apply=True, through=through, ch=run.ch)
+            await purge_change_requests(key, apply=True, through=through, kept=kept, ch=run.ch)
         if records:
             await _purge_records(run, key, records, record_schemas(target))
         if quotes or terms:
@@ -4070,7 +4091,7 @@ async def _absent_version(run: _Apply, e: dict[str, Any]) -> str:
         if _take_requests(run, e):
             through = _asked_through(run, e)
             asked = await purge_change_requests(
-                _entry_key(e), apply=run.apply, through=through, ch=run.ch
+                _entry_key(e), apply=run.apply, through=through, kept=_asked_kept(run, e), ch=run.ch
             )
             found = asked or found
         for key in [memory_key, *sorted(keys - {memory_key})]:

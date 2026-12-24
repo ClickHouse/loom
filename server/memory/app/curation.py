@@ -16,7 +16,7 @@ from collections.abc import Collection, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException
 
@@ -96,6 +96,9 @@ from server.memory.store.rows import Identity, IdentityKey, MemoryRow
 from server.observability import audit as _audit
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
+
+if TYPE_CHECKING:
+    from server.memory.store.change_requests import HeldRow
 
 _CURATED_KEY_SLUG = re.compile(r"[^a-z0-9]+")
 
@@ -925,6 +928,7 @@ async def redact_version_with_copies(
     kept_records: Collection[str] = (),
     shared_used: set[tuple[str, int]] | None = None,
     requests_through: datetime | None = None,
+    requests_kept: Collection[HeldRow] = (),
 ) -> tuple[MemoryRedactOutput, tuple[int, ...]]:
     """`memory.redact` of `target`'s `version` once the caller may: the scrub of the
     version, its copies on the key and the profile versions built from it, their derived
@@ -944,7 +948,8 @@ async def redact_version_with_copies(
     (`_scrub_shared_copies`, which puts in `shared_used` those it takes), and
     `kept_records` the typed records of the key the store's redaction kept, though the
     copy's history may lack the version they were written with (`_purge_kind_records`),
-    and `requests_through` bounds the change requests deleted to those asked by then.
+    and `requests_through` bounds the change requests deleted to those asked by then, less
+    the `requests_kept` rows the store holds (`change_requests.held_rows`).
     Returns the answer and the later versions of the key scrubbed with the named one,
     which `loom restore-carry` ends with it."""
     import server.memory.store as memory_repo
@@ -1009,6 +1014,7 @@ async def redact_version_with_copies(
                 kept_records=kept_records,
                 shared_used=shared_used,
                 requests_through=requests_through,
+                requests_kept=requests_kept,
             )
 
 
@@ -1031,6 +1037,7 @@ async def _scrub_version(
     kept_records: Collection[str],
     shared_used: set[tuple[str, int]] | None,
     requests_through: datetime | None,
+    requests_kept: Collection[HeldRow],
 ) -> tuple[MemoryRedactOutput, tuple[int, ...]]:
     """`redact_version_with_copies`'s writes, once nothing refuses it."""
     import server.memory.store as memory_repo
@@ -1118,7 +1125,9 @@ async def _scrub_version(
         (target.agent, target.user_id, target.session_id, target.memory_key),
         *((p.agent, target.user_id, p.session_id, p.memory_key) for p in profiles),
     ]
-    await change_requests.purge_keys(org, target.namespace, asked_about, through=requests_through)
+    await change_requests.purge_keys(
+        org, target.namespace, asked_about, through=requests_through, kept=requests_kept
+    )
     # A redacted value may already be quoted in a cached answer (7-day TTL), a precedent
     # (30 days) or a cached code.ask answer; each carries the keys of the memory it was
     # shown, so the text leaves with the row it quoted. A failure here is reported, not
@@ -1532,20 +1541,26 @@ async def scrub_absent_version(
 
 
 async def purge_change_requests(
-    key: IdentityKey, *, apply: bool, through: datetime, ch: Any = None
+    key: IdentityKey,
+    *,
+    apply: bool,
+    through: datetime,
+    kept: Collection[HeldRow] = (),
+    ch: Any = None,
 ) -> bool:
     """For `loom restore-carry`, of a redaction of a version of `key` it carries in a
     restored copy that holds no such version, or keeps it as its head: what agents asked to
     change on the memory at `key` by `through`, which `memory.redact` deleted by the key, as
-    a request may quote the removed text (`change_requests.purge_keys`). Returns whether any
-    is held. Without `apply`, counted and left."""
+    a request may quote the removed text (`change_requests.purge_keys`), less the `kept`
+    rows the store holds. Returns whether any is held. Without `apply`, counted and left."""
     from server.memory.store import change_requests
 
     org, namespace, agent, user_id, session_id, memory_key = key
     asked = [(agent, user_id, session_id, memory_key)]
-    held = await change_requests.held_on_keys(org, namespace, asked, through=through, ch=ch)
+    bound = {"through": through, "kept": kept, "ch": ch}
+    held = await change_requests.held_on_keys(org, namespace, asked, **bound)
     if held and apply:
-        await change_requests.purge_keys(org, namespace, asked, through=through, ch=ch)
+        await change_requests.purge_keys(org, namespace, asked, **bound)
     return held
 
 

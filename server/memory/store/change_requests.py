@@ -256,17 +256,43 @@ async def texts(
     }
 
 
+# A row as `held_rows` names it: its memory id, fingerprint, requester and when it was
+# asked, in epoch milliseconds.
+HeldRow = tuple[str, str, str, int]
+
+
+async def held_rows(
+    org: str, namespace: str, key: KeyInNamespace, *, ch: _CHClient | None = None
+) -> list[HeldRow]:
+    """Every request and decision row stored on the memory at `key`, each once: `loom
+    restore-carry` names those its store keeps beside a redaction, which a copy keeps too
+    (`purge_keys`'s `kept`)."""
+    rows = await (ch or _default_client()).query_all(
+        f"""
+        SELECT DISTINCT toString(memory_id) AS mid, toString(fingerprint) AS fp, requester,
+          toUnixTimestamp64Milli(asked_at) AS asked
+        FROM loom.memory_change_requests
+        WHERE {_NS} AND (agent, user_id, session_id, memory_key)
+          = ({{a:String}}, {{u:String}}, {{s:String}}, {{k:String}})
+        ORDER BY mid, fp, requester, asked
+        """,
+        params=dict(zip(("a", "u", "s", "k"), key, strict=True)) | {"org": org, "ns": namespace},
+    )
+    return [(str(r["mid"]), str(r["fp"]), str(r["requester"]), int(r["asked"])) for r in rows]
+
+
 async def held_on_keys(
     org: str,
     namespace: str,
     keys: Collection[KeyInNamespace],
     *,
     through: datetime,
+    kept: Collection[HeldRow] = (),
     ch: _CHClient | None = None,
 ) -> bool:
     """Whether a request or a decision on the memories at `keys` asked by `through` is
     stored, which `purge_keys` with that bound deletes."""
-    where, params = _keys_where(org, namespace, keys, through)
+    where, params = _keys_where(org, namespace, keys, through, kept)
     rows = await (ch or _default_client()).query_all(
         f"SELECT 1 AS held FROM loom.memory_change_requests WHERE {where} LIMIT 1", params=params
     )
@@ -279,14 +305,16 @@ async def purge_keys(
     keys: Collection[KeyInNamespace],
     *,
     through: datetime | None = None,
+    kept: Collection[HeldRow] = (),
     ch: _CHClient | None = None,
 ) -> None:
     """Delete every request and decision on the memories at `keys`, waited for on every
     replica: a request may quote the text that was removed. By key and not by id: a key
     written again after a delete takes a new id. With `through`, those asked by then alone
-    (a decision is dated by its change's last ask): `loom restore-carry` deletes what a
-    redaction deleted, and the store keeps a request asked since."""
-    where, params = _keys_where(org, namespace, keys, through)
+    (a decision is dated by its change's last ask), less the `kept` rows (`held_rows`):
+    `loom restore-carry` deletes what a redaction deleted, and the store keeps a request
+    asked since, within the clocks' bound too."""
+    where, params = _keys_where(org, namespace, keys, through, kept)
     await (ch or _default_client()).execute(
         f"DELETE FROM loom.memory_change_requests WHERE {where}"
         " SETTINGS lightweight_deletes_sync = 2",
@@ -295,9 +323,13 @@ async def purge_keys(
 
 
 def _keys_where(
-    org: str, namespace: str, keys: Collection[KeyInNamespace], through: datetime | None
+    org: str,
+    namespace: str,
+    keys: Collection[KeyInNamespace],
+    through: datetime | None,
+    kept: Collection[HeldRow] = (),
 ) -> tuple[str, dict[str, Any]]:
-    """The rows on the memories at `keys`, asked by `through` when given."""
+    """The rows on the memories at `keys`, asked by `through` when given, but the `kept`."""
     where = (
         f"{_NS} AND (agent, user_id, session_id, memory_key)"
         " IN {keys:Array(Tuple(String, String, String, String))}"
@@ -306,4 +338,11 @@ def _keys_where(
     if through is not None:
         where += " AND asked_at <= {through:DateTime64(3)}"
         params["through"] = through
+    if kept:
+        where += (
+            " AND (toString(memory_id), toString(fingerprint), requester,"
+            " toUnixTimestamp64Milli(asked_at))"
+            " NOT IN {kept:Array(Tuple(String, String, String, Int64))}"
+        )
+        params["kept"] = sorted(kept)
     return where, params

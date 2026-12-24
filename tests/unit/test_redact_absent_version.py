@@ -108,7 +108,14 @@ async def _scrub(apply: bool, **flags: Any) -> tuple[bool, set[str]]:
 
 def _head(value: Any, memory_type: str = "semantic") -> Any:
     return SimpleNamespace(
-        value=value, memory_type=memory_type, content_sha256=sha256_value(value), redacted_at=None
+        value=value,
+        memory_type=memory_type,
+        content_sha256=sha256_value(value),
+        redacted_at=None,
+        entities=["vault"],
+        tags=["ops"],
+        files=[],
+        concepts=[],
     )
 
 
@@ -181,6 +188,9 @@ async def test_a_head_holding_the_text_keeps_its_copies_and_suggestions(
     assert await _scrub(True) == (False, set())
     ((_, kwargs),) = seen["derived"]
     assert (kwargs["head_live"], kwargs["live_sha"]) == (True, SHA)
+    # A search row of the text is the head's only when it names nothing the head does not.
+    facets = {"entities": ["vault"], "tags": ["ops"], "files": [], "concepts": []}
+    assert kwargs["live_facets"] == facets
     assert seen["read"] == seen["scrubbed"] == seen["held"] == []
 
 

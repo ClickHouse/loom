@@ -239,6 +239,7 @@ def _store(
         "ended": 1,
         "ended_at": "2000-01-01 00:00:03.000",
         "asked_through": "",  # the store's own call names no bound of its change requests
+        "redacted_by": "human:erin",  # the actor its row names
         "moved_to": "",
         "moved_at": 0,
         "head_version": 0,
@@ -248,6 +249,8 @@ def _store(
     ch.on("redacted_at IS NOT NULL", [redacted | r for r in (redactions or [{}])])
     ch.on("AS next_shared_version", shared or [])
     ch.on("JSONExtractString(subject, 'shared_source') AS source", [])
+    # The change request rows the store holds on a redacted key: none.
+    ch.on("toUnixTimestamp64Milli(asked_at) AS asked", [])
     ch.on("AS versions FROM (", [])
     ch.on(re.compile(r"AS sha FROM loom\.memory_versions\s+WHERE org"), history or [])
     ch.on("GROUP BY namespace, mid, v", kept or [])
@@ -3591,8 +3594,10 @@ def test_a_carried_redaction_scrubs_a_version_the_copy_serves_unscrubbed(
             "shared_bounds": [],
             "kept_records": [],
             "shared_used": set(),
-            # The change requests it deletes: asked by its end, within the clocks' bound.
+            # The change requests it deletes: asked by its end, within the clocks' bound,
+            # but those the store holds, of which the record names none.
             "requests_through": AFTER.replace(tzinfo=None) + _ASKED_MARGIN,
+            "requests_kept": set(),
         }
         (audit,) = [a for op, a in copy.audits if op == "memory.redact"]
         assert audit["subject"]["redacted_by"] == "human:erin" and audit["namespace"] == "n"
@@ -7785,6 +7790,7 @@ def test_a_key_moved_to_a_live_row_is_kept_through_its_redacted_tombstone(
     tables = ("memory", "memory_versions", "memory_refusals", "audit_log", "blacklist")
     setup = [clickhouse_local.ddl(t) for t in (*tables, "namespace_grants", *_SHARED)]
     setup += [clickhouse_local.ddl(t) for t in ("memory_records", "memory_record_versions")]
+    setup.append(clickhouse_local.ddl("memory_change_requests"))
     setup += [_insert("memory_versions", r) for r in (*versions, *heads[1:4], tenth, moved)]
     setup += [_insert("memory_versions", r) for r in left]
     setup += [_insert("memory", r) for r in (*heads, moved, *fresh)]

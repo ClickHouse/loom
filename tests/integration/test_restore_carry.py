@@ -2470,7 +2470,10 @@ async def test_a_redaction_of_a_version_a_split_backup_lacks_clears_its_rows(
         assert not await traced("shared"), out
 
 
-@pytest.mark.parametrize("case", ["replaced", "rewritten", "an older head's text"])
+@pytest.mark.parametrize(
+    "case",
+    ["replaced", "rewritten", "rewritten, asked within the clocks' bound", "an older head's text"],
+)
 async def test_a_redaction_of_a_held_version_carries_its_shared_copy_to_another_restore(
     control_plane_url: str,
     mint_test_token: Any,
@@ -2583,15 +2586,18 @@ async def test_a_redaction_of_a_held_version_carries_its_shared_copy_to_another_
         "redacted_by": "team|alice",
     }
     assert (await o.call("memory.redact", scrub))["redacted"]
-    if case == "rewritten":  # the store's head holds the version's text again, unshared
+    if case.startswith("rewritten"):  # the store's head holds the version's text again
         await o.call("memory.set", {**k, "value": f"the first head: {_HEAD_SECRET}"})
     assert not shared_held() and not asked_held()  # the store's scrub
-    # Asked past the redaction's end and its clocks' bound, cut to a second here, and
-    # before the first apply: the store keeps it, and a backup that copied the table after
-    # the redaction holds it, as this one does too. A record of the applied copy bounds
-    # the requests by the store's redaction, which its `memory.redact` row names, not by
-    # the apply's time.
-    monkeypatch.setattr(restore_carry, "_asked_margin", lambda: timedelta(seconds=1))
+    # Asked after the redaction ended and before the first apply: the store keeps it, and
+    # a backup that copied the table after the redaction holds it, as this one does too,
+    # past the redaction's end and its clocks' bound, cut to a second here, or within the
+    # default bound, where the backup ends after that copy: the record names the requests
+    # the store holds. A record of the applied copy bounds the requests by the store's
+    # redaction, which its `memory.redact` row names, not by the apply's time.
+    within = case == "rewritten, asked within the clocks' bound"
+    if not within:
+        monkeypatch.setattr(restore_carry, "_asked_margin", lambda: timedelta(seconds=1))
     await asyncio.sleep(2.1)
     later = request("a fresh text", "later", naive_utc_now())
     await change_requests.put([later], ch=store)
@@ -2601,6 +2607,8 @@ async def test_a_redaction_of_a_held_version_carries_its_shared_copy_to_another_
         result_rows=[*asked_early.result_rows, *asked_late.result_rows],
         column_names=asked_late.column_names,
     )
+    if within:
+        ended = datetime.now(UTC)
     _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
 
     async def traced() -> list[str]:
