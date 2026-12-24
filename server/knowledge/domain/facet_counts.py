@@ -95,7 +95,7 @@ def range_column(field: str, types: frozenset[str]) -> tuple[RangeColumn, tuple[
     if len(types) > 1:
         raise ValidationError(
             f"facet {field!r} is declared as {_named(types)} by the sources in this scope; "
-            "narrow the namespaces to ones whose sources declare it with one type",
+            "narrow sources, kinds or the namespaces to sources that declare it with one type",
             reason="facet_type_conflict",
             field=field,
             types=sorted(types),
@@ -121,7 +121,8 @@ def range_bound(field: str, value_type: str, raw: Scalar) -> FacetBound:
     parsed = _parsed(value_type, text)
     if parsed is None:
         raise _invalid(field, text, (value_type,))
-    if value_type == "datetime" and parsed.time is not None:
+    if value_type == "datetime":
+        assert parsed.time is not None  # a datetime parse always sets it
         return parsed.time
     return parsed.version if value_type == "version" else parsed.number
 

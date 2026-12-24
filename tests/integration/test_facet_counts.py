@@ -6,8 +6,11 @@ the query's words, the reranker or the page, with the values past `facet_values`
 `other_count` and the items without a value in `missing`, from one statement over the
 facet table whose shape the words do not change; an item written twice counts once; a
 field no source declares refuses before any search read; `search.query` answers the
-same counts at its top level and the same refusals as its own; and a reader's counts and
-refusals hold nothing of a namespace or an org it cannot read.
+same counts at its top level and the same refusals as its own; a reader's counts and
+refusals hold nothing of a namespace or an org it cannot read; an `insights.query`
+document set with facets holds exactly the items a search with the same filters lists
+and counts; and a hit carries its live facet values when `fields` names `facets`, a
+mirrored copy's read where the copy is stored.
 
 A defect these fail on: a facet term ClickHouse refuses, a range compared on the wrong
 column or type, an enum value matched in a spelling no item stores, counts read from the
@@ -15,7 +18,9 @@ ranked page instead of the count set, a count or a counts statement that moves w
 query's words, a stored revision counted twice, a window function that counts the
 listed values only, a `search.query` that leaves the counts inside its knowledge
 section or serves a refused facet as an unavailable section, and a count or a declared
-field read from a namespace or org the reader cannot read. The statement shapes and the
+field read from a namespace or org the reader cannot read, a document set that drops its
+facets, and a hit's facets read at its served address rather than where it is stored.
+The statement shapes and the
 folding are the unit tests' (`test_facet_filters.py`, `test_facet_counts_sql.py`), and
 the ledger's projection of the counted fields `test_event_args.py`'s.
 Skips without LOOM_CH_HOST."""
@@ -390,6 +395,82 @@ async def test_search_query_refuses_a_facet_as_knowledge_search_does(
     )
 
 
+async def test_a_doc_set_holds_the_items_the_same_filters_list_and_count(
+    ch_client: Any, gate_open: None
+) -> None:
+    from server.knowledge.api.models_docset import DocSetSpec
+    from server.knowledge.app import doc_set_resolve
+
+    org = unique_org("facet-doc-set")
+    facets: dict[str, Any] = {"component": ["A", "B"], "points": {"lte": 5}}
+
+    async def sets(**spec: Any) -> doc_set_resolve.Resolved:
+        checked = await doc_set_resolve.check(org, NS, {"picked": DocSetSpec.model_validate(spec)})
+        return await doc_set_resolve.resolve(
+            org,
+            NS,
+            checked,
+            cap=100,
+            byte_cap=1 << 20,
+            encode=lambda row: (1, row.source_uri),
+            timeout_s=30,
+        )
+
+    async with stores():
+        await _world(ch_client, org)
+        resolved = await _as(org, lambda: sets(facets=facets))
+        listed: list[str] = []
+        cursor = None
+        while True:
+            page = await _search(
+                org,
+                query="",
+                search_mode="lexical",
+                order="recent",
+                top_k=1,
+                facets=facets,
+                **({"cursor": cursor} if cursor else {}),
+            )
+            listed += _uris(page)
+            if not (cursor := page.get("next_cursor")):
+                break
+        counted = await _search(org, facets=facets, facet_counts=["points"])
+        with pytest.raises(ValidationError) as unknown:
+            await _as(org, lambda: sets(facets={"nope": "x"}))
+    members = sorted(uri.removeprefix(BASE) for uri in resolved.sets["picked"].rows)
+    assert members == ["1", "3"]
+    assert sorted(set(listed)) == members
+    # `points` holds one value an item: its counts and `missing` sum to the count set.
+    points = counted["facet_counts"]["points"]
+    assert sum(v["count"] for v in points["values"]) + points["missing"] == len(members)
+    assert (unknown.value.extra["reason"], unknown.value.extra["name"]) == (
+        "unknown_facet",
+        "picked",
+    )
+
+
+async def test_a_hit_carries_its_facet_values_when_fields_names_them(
+    ch_client: Any, gate_open: None
+) -> None:
+    org = unique_org("facet-hits")
+    async with stores():
+        await _world(ch_client, org)
+        asked = await _search(org, fields=["title", "facets"], top_k=10)
+        plain = await _search(org, top_k=10)
+    held = {h["source_uri"].removeprefix(BASE): h["facets"] for h in asked["results"]}
+    assert sorted(held) == ["1", "2", "3", "4"]
+    assert {item: values.get("component") for item, values in held.items()} == {
+        "1": ["A"],
+        "2": ["A", "B"],
+        "3": ["B"],
+        "4": None,
+    }
+    # The declared spelling each write stored, not the one its source sent.
+    assert held["2"]["severity"] == ["High"]
+    assert set(held["4"]) == {"opened", "points", "release"}
+    assert all("facets" not in h for h in plain["results"])
+
+
 async def _reader_search(
     org: str, subject: str, claim: tuple[str, ...] = (NS,), **kw: Any
 ) -> dict[str, Any]:
@@ -578,9 +659,14 @@ async def test_a_mirrored_copy_counts_for_a_reader_its_list_admits(
                 }
             ],
         )
-        owner = await _reader_search(org, "source-owner", facet_counts=["component"])
+        owner = await _reader_search(
+            org, "source-owner", facet_counts=["component"], fields=["facets"], top_k=10
+        )
         other = await _reader_search(org, "someone-else", facet_counts=["component"])
     counted = {v["value"]: v["count"] for v in owner["facet_counts"]["component"]["values"]}
+    # The copy's hit, served at its public address, carries the values its mirror holds.
+    (hit,) = [h for h in owner["results"] if h["source_uri"] == copy.public_uri]
+    assert hit["facets"] == {"component": ["C"]}
     assert counted == {"A": 2, "B": 2, "C": 1}
     # The copy is one more item of the count set, under its home's address.
     assert owner["facet_counts"]["component"]["missing"] == 1

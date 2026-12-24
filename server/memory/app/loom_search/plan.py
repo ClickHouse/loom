@@ -244,8 +244,9 @@ async def build_plan(
     knowledge scope and source access are prepared after the consent is narrowed,
     unless the knowledge section does not run; at a record time the knowledge section
     reads the addressed namespace's passages then, and what that read cannot honour is
-    refused here. The link filters are compiled before the knowledge scope is prepared
-    (`compile_links`), so a filter they refuse refuses the request."""
+    refused here. The link filters and facets are compiled before the knowledge scope is
+    prepared (`compile_links`, `compile_facets`), so a filter or facet they refuse refuses
+    the request."""
     from server.knowledge.app import past_time as knowledge_past
     from server.knowledge.app.knowledge_search import resolve_scope
 
@@ -528,6 +529,8 @@ def knowledge_input(
         rewrite=input.rewrite,
         known_as_of=known_as_of,
         recheck_permissions=recheck_permissions,
+        # The one hit field the search reads only when named; the transport projects the rest.
+        fields=["facets"] if "facets" in (input.fields or ()) else None,
         **{name: getattr(input, name) for name in PASSTHROUGH},
     )
 
@@ -535,14 +538,25 @@ def knowledge_input(
 async def _linked_knowledge(
     input: KnowledgeSearchInput, repo_namespace: str, scope: SearchScope | None
 ) -> tuple[repo_docs.RepoSearchRequest | Exception, ReadPlan]:
-    """`_prepare_knowledge`, with `input`'s link filters compiled onto it first, outside
-    the preparation, whose error only the knowledge section would report: a filter they
-    refuse refuses the request. The search reads the scope they were compiled over."""
-    from server.knowledge.app.knowledge_search import compile_links, link_filtered, resolve_scope
+    """`_prepare_knowledge`, with `input`'s link filters and facets compiled onto it first,
+    outside the preparation, whose error only the knowledge section would report: a
+    filter or facet they refuse refuses the request, as on knowledge.search. The search
+    reads the scope they were compiled over."""
+    from server.knowledge.app.knowledge_search import (
+        compile_facets,
+        compile_links,
+        faceted,
+        link_filtered,
+        resolve_scope,
+    )
 
-    if link_filtered(input):
+    links, facets = link_filtered(input), faceted(input)
+    if links or facets:
         scope = scope or await resolve_scope(input)
-        await compile_links(input, scope=scope)
+        if links:
+            await compile_links(input, scope=scope)
+        if facets:
+            await compile_facets(input, scope=scope)
     return await _prepare_knowledge(input, repo_namespace, scope)
 
 
@@ -551,9 +565,7 @@ async def _prepare_knowledge(
 ) -> tuple[repo_docs.RepoSearchRequest | Exception, ReadPlan]:
     """The knowledge scope (with the repository's documents), over `scope` when the plan
     resolved it, and its source access, or the error resolving it raised with an empty
-    access, which the knowledge section reports. A refusal of the request is raised
-    instead: the handler refused its other fields already, so it is a refused `facets` or
-    `facet_counts`, which answers the call as on knowledge.search."""
+    access, which the knowledge section reports."""
     try:
         request = await repo_docs.resolve_repo_search(
             input, repo_namespace=repo_namespace, scope=scope
@@ -561,7 +573,5 @@ async def _prepare_knowledge(
         return request, await prepare(
             input.org, request.namespaces, keeps_stale=True, counts_left_out=True
         )
-    except ValidationError:
-        raise
     except Exception as error:  # noqa: BLE001 — a failed knowledge scope leaves other sections available
         return error, ReadPlan(input.org)

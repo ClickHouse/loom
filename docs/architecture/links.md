@@ -1694,13 +1694,19 @@ in `degraded`. The dashboard shows them beside an item's properties.
 
 **Filters and counts.** A search's `facets`
 ([the feature](../features/knowledge.md#facets)) are resolved before it reads: each field
-against the fields the active sources of its namespaces declare
-(`source_rules.declared_facets`, one read of the profile rows), each value parsed into the
-stored texts it matches under every declared type, and each range bound into the typed
-column it compares (`facet_counts.range_column`). The resolved predicates join the
-request's document set (`DocSetFilter.facets`), so `docset_sql` adds one term to every
-leg's statement: `(namespace, source_uri) IN` the live rows of `loom.document_facets`
-that match. No leg reads facets any other way.
+against the fields the active sources of its namespaces declare, those its `sources` and
+`kinds` select when it sends them (`source_rules.declared_facets`, one read of the
+profile rows), each value parsed into the stored texts it matches under every declared
+type, and each range bound into the typed column it compares
+(`facet_counts.range_column`). The resolved predicates join the request's document set
+(`DocSetFilter.facets`), so `docset_sql` adds one term to every leg's statement:
+`(namespace, source_uri) IN` the live rows of `loom.document_facets` that match. No leg
+reads facets any other way. `search.query` resolves them while it plans, before any
+section runs, so a refusal answers the call. An `insights.query` document set resolves
+its own `facets` the same way while its fields are checked, and its reads take the
+predicates as a search ordered by date does. A hit's own values, when `fields` names
+`facets`, come from one read of `loom.document_facet_items` keyed by the page's stored
+addresses, beside the page's other reads.
 
 `facet_counts` runs one statement beside the ranked search
 (`document_facets.counts`), started before the embedding and joined after the hits
@@ -1720,8 +1726,14 @@ most `knowledge_facet_count_access_lists_max` plus one
 (`document_facets.mirror_groups`), and a group counts when it holds one list, the
 reader's plan admits that list (`ReadPlan.admits`), and, under the Postgres authority,
 the source's committed head still carries it. The admitted hashes become a term of the
-count set. A group past the bound, or one with two lists under a hash, is left out with
-the leg `facet_counts` `partial` (`access_lists`); a plan that failed or could not read
+count set. The hash covers the whole stored list, the time a worker read it upstream
+(`checked_at`) included, so copies that name the same readers but were read at different
+times are separate groups. That time is part of the admission: a worker's list admits
+only while it was read within its source's bound, so two such copies can be judged
+differently, and one group for both would either admit a stale copy or leave out a fresh
+one. The cost is more groups when lists are read again often. A group past the bound, or
+one with two lists under a hash, is left out with the leg `facet_counts` `partial`
+(`access_lists`); a plan that failed or could not read
 its sources admits none (`sources_unread`). The lists are judged 256 at a time, and those
 not yet judged when the search comes within the reserve of its cut are left out with the
 leg `partial` (`deadline`). A failed counts read answers the leg

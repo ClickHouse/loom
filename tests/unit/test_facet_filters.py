@@ -158,8 +158,8 @@ def test_a_range_refuses_a_field_of_two_types_and_a_text_field() -> None:
         range_column("mixed", KNOWN["mixed"].types)
     assert conflict.value.extra["reason"] == "facet_type_conflict"
     assert conflict.value.extra["types"] == ["keyword", "number"]
-    # The fix a request can make: no field selects the sources the declared types come from.
-    assert "narrow the namespaces" in conflict.value.message
+    # The fixes a request can make: select the sources the declared types come from.
+    assert "narrow sources, kinds or the namespaces" in conflict.value.message
     with pytest.raises(ValidationError) as text:
         range_column("component", KNOWN["component"].types)
     assert text.value.extra["reason"] == "facet_range_type"
@@ -249,6 +249,80 @@ async def test_resolve_reads_the_declared_fields_once_and_serves_values_at_the_c
     (applied,) = ask.applied
     assert (applied.field, applied.requested, applied.served) == ("facet_values", 500, 20)
     assert applied.setting == "knowledge_facet_count_max_values"
+
+
+async def test_a_source_filter_reads_the_declared_fields_of_its_sources_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`tickets` declares `points` a number and `notes` a keyword. Fails when a search
+    that selects `tickets` reads the fields of every source of its namespaces, which
+    refuses its range over `points` as a type conflict it cannot clear."""
+    reads: list[list[tuple[str, str, str]]] = []
+    points = {"tickets": "number", "notes": "keyword"}
+
+    async def live(org: str, namespaces: Any) -> dict[tuple[str, str], str]:
+        return {("eng", "tickets"): "sid-1", ("eng", "notes"): "sid-2"}
+
+    async def declared(org: str, sources: Any, **_: Any) -> tuple[dict[str, DeclaredField], bool]:
+        reads.append(sorted(sources))
+        types = frozenset(points[name] for _, name, _ in sources)
+        return {"points": DeclaredField(types)}, False
+
+    monkeypatch.setattr(coverage_sources, "live_sources", live)
+    monkeypatch.setattr(source_rules, "declared_facets", declared)
+    ranged = {"points": FacetRange(gte=3)}
+    with pytest.raises(ValidationError) as conflict:
+        await facet_reads.resolve("acme", ["eng"], ranged, None, None)
+    assert conflict.value.extra["reason"] == "facet_type_conflict"
+    ask = await facet_reads.resolve(
+        "acme", ["eng"], ranged, None, None, sources={("eng", "tickets")}
+    )
+    assert [(p.field, p.column, p.lo) for p in ask.filters] == [("points", "value_number", 3.0)]
+    assert reads == [
+        [("eng", "notes", "sid-2"), ("eng", "tickets", "sid-1")],
+        [("eng", "tickets", "sid-1")],
+    ]
+    # A filter that selects no source declares nothing, read from no rule.
+    assert await facet_reads.declared("acme", ["eng"], sources=set()) == {}
+    assert len(reads) == 2
+
+
+async def test_a_search_resolves_its_facets_once_over_the_sources_it_selects(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the facets a caller compiled before its sections read (`compile_facets`,
+    as `search.query` does) are resolved again by the search, or resolved over other
+    sources than the ones its filter selected."""
+    from server.knowledge.app import knowledge_search
+    from server.knowledge.app.knowledge_search import SearchScope
+    from server.knowledge.app.source_filter import SourceSelection
+    from server.knowledge.domain.sources import KnowledgeSource
+
+    tickets = KnowledgeSource(
+        org="acme", namespace="eng", name="tickets", kind="tracker", source_id="sid-1"
+    )
+    scope = SearchScope(("eng", "team"), (), SourceSelection.of([tickets]))
+    resolved: list[tuple[list[str], Any]] = []
+
+    async def resolve(
+        org: str, namespaces: Any, facets: Any, fields: Any, values: Any, **kw: Any
+    ) -> facet_reads.FacetAsk:
+        resolved.append((list(namespaces), kw["sources"]))
+        return facet_reads.FacetAsk(count_fields=tuple(fields))
+
+    async def resolve_scope(input: KnowledgeSearchInput, **_: Any) -> SearchScope:
+        return scope
+
+    monkeypatch.setattr(facet_reads, "resolve", resolve)
+    monkeypatch.setattr(knowledge_search, "resolve_scope", resolve_scope)
+    monkeypatch.setattr(knowledge_search, "_scoped_for_caller", lambda input: input)
+    sent = KnowledgeSearchInput(
+        org="acme", namespace="eng", query="q", sources=["tickets"], facet_counts=["component"]
+    )
+    await knowledge_search.compile_facets(sent, scope=scope)
+    request = await knowledge_search.resolve_search(sent)
+    assert resolved == [(["eng", "team"], frozenset({("eng", "tickets")}))]
+    assert request.facets.count_fields == ("component",)
 
 
 async def test_a_failed_read_of_the_declared_fields_refuses_the_search(

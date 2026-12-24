@@ -9350,6 +9350,8 @@ pub struct KnowledgeSearchHit {
     pub linked: Option<Vec<LinkedItem>>,
     #[serde(default = "default_knowledge_search_hit_linked_cut")]
     pub linked_cut: Option<NodeCut>,
+    #[serde(default = "default_knowledge_search_hit_facets")]
+    pub facets: Option<std::collections::HashMap<String, Vec<String>>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -53885,6 +53887,12 @@ pub struct DocSetSpec {
         deserialize_with = "present_nullable"
     )]
     pub date: Option<Option<DocSetSpecDate>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub facets: Option<Option<std::collections::HashMap<String, Value>>>,
 }
 impl Default for DocSetSpec {
     fn default() -> Self {
@@ -53906,6 +53914,7 @@ impl DocSetSpec {
             since: None,
             until: None,
             date: None,
+            facets: None,
         }
     }
     pub fn query(mut self, query: impl Into<String>) -> Self {
@@ -53974,6 +53983,14 @@ impl DocSetSpec {
     }
     pub fn date_null(mut self) -> Self {
         self.date = Some(None);
+        self
+    }
+    pub fn facets(mut self, facets: std::collections::HashMap<String, Value>) -> Self {
+        self.facets = Some(Some(facets));
+        self
+    }
+    pub fn facets_null(mut self) -> Self {
+        self.facets = Some(None);
         self
     }
 }
@@ -148617,6 +148634,9 @@ fn default_knowledge_search_hit_linked() -> Option<Vec<LinkedItem>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_search_hit_linked_cut() -> Option<NodeCut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_search_hit_facets() -> Option<std::collections::HashMap<String, Vec<String>>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_search_output_reranked_by() -> String {

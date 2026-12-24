@@ -307,7 +307,8 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
     # Only these hit fields, by name, in every section; each hit also keeps what
     # addresses it (a document's `source_uri`, a memory's `memory_key`), its `namespace`,
     # `ref`, `next` and `source_class`. An unknown name is refused (reason
-    # `unknown_field`). Unset = every field.
+    # `unknown_field`). Unset = every field but a knowledge hit's `facets`, which are read
+    # only when named.
     fields: list[FieldName] | None = Field(default=None, max_length=FIELDS_MAX)
     # table: each section's `results` as `columns`, `rows` (one array per hit, null where
     # a hit lacks the field) and `constants` (the columns equal on every hit). Default

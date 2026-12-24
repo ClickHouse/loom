@@ -234,7 +234,7 @@ async def test_a_cursor_from_other_facets_is_refused(monkeypatch: pytest.MonkeyP
     position read under other facets, which skips the items before it unsaid."""
     ch, _corpus = _paged(monkeypatch, [_page_row(f"doc-{n}", 9 - n) for n in range(4)])
 
-    async def declared(org: str, namespaces: Any) -> dict[str, DeclaredField]:
+    async def declared(org: str, namespaces: Any, **_: Any) -> dict[str, DeclaredField]:
         return {"component": DeclaredField(frozenset({"keyword"}))}
 
     monkeypatch.setattr(ks.facet_reads, "declared", declared)

@@ -953,12 +953,12 @@ def test_listing_budget_chars_over_four():
     # `context` and the atomic one: a bot whose run recorded no read names where its content
     # came from, or `[]` for content from outside Loom. The coding listing, at its end-state
     # ceiling, leaves it out.
-    # `loom_search`'s `facets` and `facet_counts`, with the sentence that the counts cover
-    # every readable item that passes the filters (92 tokens, 93 on the next listing), on
-    # every listing here and the atomic one: an agent asked how many items each value
-    # holds gets the counts in the search it already makes. The coding and tasks listings
-    # leave them out, and the sentence with them; the context listings list both with a
-    # sentence each (93 tokens).
+    # `loom_search`'s `facets`, with the sentence that the other sections are then
+    # skipped, and `facet_counts`, with the sentence that the counts cover every readable
+    # item that passes the filters (105 tokens), on every listing here and the atomic one:
+    # an agent asked how many items each value holds gets the counts in the search it
+    # already makes. The coding and tasks listings leave them out, and the sentence with
+    # them; the context listings list both with the same sentences (93 tokens).
     assert _tok({"tools": _listing("core", True)}) <= CORE_CODE_CEILING
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
@@ -993,7 +993,7 @@ def test_listing_budget_chars_over_four():
     # run.complete's `memories_misled`, and its text on the calls that only report (64
     # tokens): an agent says which memory sent it the wrong way, and one whose run its
     # plugin or application ends must know it reports rather than closes.
-    assert _tok({"tools": _listing("atomic", False)}) <= 6_144
+    assert _tok({"tools": _listing("atomic", False)}) <= 6_157
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.
     # The longest is the core write tool's, with the review rule's sentence.

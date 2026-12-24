@@ -8215,6 +8215,7 @@ export interface DocSetSpec {
   since?: string | null;
   until?: string | null;
   date?: "modified" | "created" | null;
+  facets?: Record<string, unknown> | null;
 }
 
 export interface InsightsQueryInput {
@@ -12100,6 +12101,7 @@ export interface SearchHit {
   hidden?: string;
   linked?: LinkedItem[] | null;
   linked_cut?: NodeCut | null;
+  facets?: Record<string, string[]> | null;
 }
 
 export interface Alternate {

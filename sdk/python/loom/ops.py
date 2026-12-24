@@ -21077,6 +21077,7 @@ class DocSetSpec(TypedDict, total=False):
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
     date: NotRequired[Optional[Literal["modified", "created"]]]
+    facets: NotRequired[Optional[dict[str, Any]]]
 
 
 class InsightsQueryBody(TypedDict, total=False):
@@ -26211,6 +26212,7 @@ class SearchHit(TypedDict, total=False):
     hidden: NotRequired[str]
     linked: NotRequired[Optional[list["LinkedItem"]]]
     linked_cut: NotRequired[Optional["NodeCut"]]
+    facets: NotRequired[Optional[dict[str, list[str]]]]
 
 
 class Alternate(TypedDict, total=False):

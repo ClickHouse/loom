@@ -5,10 +5,10 @@ A search's facet counts read the field-keyed table, with the access-list groups 
 mirrored copies its count set may hold.
 
 Every write goes to `document_facets`: a direct write to the item-keyed table would
-count its rows twice. The reads by item (a derive's owned-set diff, a fetch's facets)
-go to `document_facet_items`, one keyed read for many items; a fetch that explains its
-facets, or whose answer leaves part of the text out, also reads the item's derivation
-record.
+count its rows twice. The reads by item (a derive's owned-set diff, a fetch's facets, a
+search page's hit facets) go to `document_facet_items`, one keyed read for many items; a
+fetch that explains its facets, or whose answer leaves part of the text out, also reads
+the item's derivation record.
 """
 
 from __future__ import annotations
@@ -197,6 +197,39 @@ async def item_facets(
     ]
 
 
+_ITEMS: Final = (
+    "SELECT namespace, source_uri, field, value "
+    f"FROM {FACET_ITEMS_TABLE} FINAL "
+    "WHERE org = {org:String} AND namespace IN {nss:Array(String)} "
+    "AND (namespace, source_uri) IN {items:Array(Tuple(String, String))} AND removed = 0 "
+    "ORDER BY namespace, source_uri, field, value LIMIT {n:UInt32} BY namespace, source_uri"
+)
+
+
+async def items_facets(
+    org: str, items: Sequence[tuple[str, str]], *, limit: int, ch: _CHClient | None = None
+) -> dict[tuple[str, str], dict[str, list[str]]]:
+    """The live facet values of each of `items` (namespace, source_uri), by field, each
+    field's values sorted, at most `limit` an item: one keyed read of the item-keyed table
+    per parameter's worth of items. An item with none is absent."""
+    client = ch or _default_client()
+    out: dict[tuple[str, str], dict[str, list[str]]] = {}
+    for part in ch_params.chunks(sorted(set(items))):
+        rows = await client.query_all(
+            _ITEMS,
+            params={
+                "org": org,
+                "nss": sorted({ns for ns, _ in part}),
+                "items": part,
+                "n": limit,
+            },
+        )
+        for r in rows:  # read by item, field, then value
+            by_field = out.setdefault((str(r["namespace"]), str(r["source_uri"])), {})
+            by_field.setdefault(str(r["field"]), []).append(str(r["value"]))
+    return out
+
+
 class FacetsRecord(NamedTuple):
     """An item's derivation record as a fetch's explain reads it: the revision it was
     derived at, its state and class digests, and the count it keeps under one name."""
@@ -295,8 +328,10 @@ async def mirror_groups(
     """The access-list groups of the copies in `mirrors` that the chunk terms `where`
     (bound by `params`, `{nss}` the mirrors) keep, the largest first, at most `groups`:
     one statement over `loom.documents`, a decision read, since the list each group
-    carries is the one its admission judges. `coarse`, outside the Postgres authority,
-    keeps the copies whose stored keys may admit the reader."""
+    carries is the one its admission judges. A group is one stored list, its `checked_at`
+    included: a worker's list admits only while read within its source's bound, so lists
+    of the same readers read at other times are judged apart. `coarse`, outside the
+    Postgres authority, keeps the copies whose stored keys may admit the reader."""
     terms = [
         "org = {org:String}",
         "namespace IN {mirrors:Array(String)}",

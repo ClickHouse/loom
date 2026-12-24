@@ -14,6 +14,7 @@ import asyncio
 import copy
 import json
 import os
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -709,8 +710,13 @@ def test_the_text_carries_the_facet_counts_the_structured_result_holds() -> None
     text = str(out["content"][0]["text"]).splitlines()
     at = text.index("Facet counts (every readable item that passes the filters):")
     shown = ", ".join(f"part-{i} {20 - i}" for i in range(10))
-    # The two values past the first ten (10 and 9) join the answer's own other_count.
-    assert text[at + 1 : at + 4] == [
+    # Each field's values are fenced as data on its line (`test_untrusted_fence.py`); the
+    # two values past the first ten (10 and 9) join the answer's own other_count.
+    unfenced = [
+        re.sub(r"<<data content [0-9a-f]{8}>> (.*) <</data [0-9a-f]{8}>>", r"\1", line)
+        for line in text[at + 1 : at + 4]
+    ]
+    assert unfenced == [
         f"  - component: {shown}; other 24; no value 2",
         "  - severity: high 3",
         "  - owner: none",

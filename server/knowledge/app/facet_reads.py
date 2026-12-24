@@ -5,7 +5,8 @@ sorted, and with `explain: "facets"` where each value came from. Read beside the
 other reads, inside the get's authorized path, so a mirrored item's facets are served
 exactly when its text is, and answered once the answer's text is settled: a span
 indexes the text it serves, and an answer that leaves part of the text out serves no
-value read from that part.
+value read from that part. A search hit's, when `fields` names them, read beside the
+page's other reads of its served hits.
 
 A search's facet filters and counts (docs/features/knowledge.md#facets): the fields the
 readable sources declare, a request's conditions resolved against them, and the counts
@@ -19,7 +20,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from typing import Any, Final, NamedTuple
@@ -38,8 +39,8 @@ from server.knowledge.api.models_facets import (
     FacetRange,
     FacetValueCount,
 )
-from server.knowledge.api.models_knowledge import KnowledgeFacetExplain
-from server.knowledge.app import coverage_sources, search
+from server.knowledge.api.models_knowledge import KnowledgeFacetExplain, _SearchHit
+from server.knowledge.app import coverage_sources, hit_documents, search
 from server.knowledge.app.source_access import AccessSet, ReadPlan
 from server.knowledge.domain.access_list import from_json
 from server.knowledge.domain.docset import FacetPredicate
@@ -123,6 +124,25 @@ async def read_facets(
         record = await document_facets.facets_record(org, ns, uri, count=_UNREAD)
         found = await document_facets.item_facets(org, ns, uri, limit=limit)
     return FacetsRead(found, explain=explain, record=record)
+
+
+async def fill_hit_facets(org: str, hits: Sequence[_SearchHit]) -> None:
+    """Set each of `hits`' `facets` to its item's live facet values, by field, each
+    field's values sorted, at most `knowledge_facets_per_item_max`, as a fetch serves
+    them: one read of the stored addresses (`hit_documents.stored_at`, a mirrored hit's
+    mirror row), `{}` for an item with none. Before every replica runs the link writers
+    nothing is read and each stays None, as a fetch serves none."""
+    # Imported here: the link writer imports the modules this one's importers import.
+    from server.knowledge.app import item_links_write
+
+    if not hits or not await item_links_write.links_open():
+        return
+    stored = [hit_documents.stored_at(h) for h in hits]
+    found = await document_facets.items_facets(
+        org, stored, limit=settings.knowledge_facets_per_item_max
+    )
+    for hit, at in zip(hits, stored, strict=True):
+        hit.facets = found.get(at, {})
 
 
 def item_facets(
@@ -277,10 +297,13 @@ def _served(span: tuple[int, int], cuts: Sequence[tuple[int, int]]) -> tuple[int
 type DeclaredFields = Mapping[str, DeclaredField]
 
 
-async def declared(org: str, namespaces: Sequence[str]) -> dict[str, DeclaredField]:
+async def declared(
+    org: str, namespaces: Sequence[str], *, sources: Collection[tuple[str, str]] | None = None
+) -> dict[str, DeclaredField]:
     """{field: its declared value types and an enum's values} of the active facet rules
-    of the live sources registered in `namespaces`, the caller's readable ones: the
-    sources from the read a search's coverage makes and keeps
+    of the live sources registered in `namespaces`, the caller's readable ones, or of
+    those among them that `sources` names ((namespace, name) pairs a source filter
+    selected) when given: the sources from the read a search's coverage makes and keeps
     (`coverage_sources.live_sources`), the rules from one statement per parameter's worth
     of them. A failed read raises, so a filter is never dropped unsaid; a field past the
     statement's bound reads as undeclared, which refuses."""
@@ -291,11 +314,14 @@ async def declared(org: str, namespaces: Sequence[str]) -> dict[str, DeclaredFie
             "facets read the declared fields of too many sources; narrow the namespaces",
             field="facets",
         ) from e
-    if not live:
+    kept = [
+        (ns, name, sid)
+        for (ns, name), sid in live.items()
+        if sources is None or (ns, name) in sources
+    ]
+    if not kept:
         return {}
-    found, cut = await source_rules.declared_facets(
-        org, [(ns, name, sid) for (ns, name), sid in live.items()]
-    )
+    found, cut = await source_rules.declared_facets(org, kept)
     if cut:
         log.warning("declared facet fields of org %s reached the read's bound", log_value(org))
     return {field: decl for field, decl in found.items() if decl.types}
@@ -381,13 +407,16 @@ async def resolve(
     facets: Mapping[str, FacetCondition] | None,
     fields: Sequence[str] | None,
     values: int | None,
+    *,
+    sources: Collection[tuple[str, str]] | None = None,
 ) -> FacetAsk:
     """A request's `facets`, `facet_counts` and `facet_values` resolved against the fields
-    the sources of `namespaces` declare, read once and only when either of the first two
-    is set. Refuses (422) before any search read."""
+    the sources of `namespaces` declare, those a source filter selected (`sources`) when
+    it sent one, read once and only when either of the first two is set. Refuses (422)
+    before any search read."""
     if not facets and not fields:
         return FacetAsk()
-    known = await declared(org, namespaces)
+    known = await declared(org, namespaces, sources=sources)
     ceiling = settings.knowledge_facet_count_max_values
     applied: tuple[Applied, ...] = ()
     if fields and values is not None and values > ceiling:

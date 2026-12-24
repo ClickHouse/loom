@@ -274,8 +274,8 @@ def repo_input(input: KnowledgeSearchInput, repo_namespace: str) -> KnowledgeSea
         match=input.match,
         uri_prefix=list(input.uri_prefix),
         literal=input.literal,
-        # Nor one outside its document filters; its hits are ranked, narrowed and folded
-        # as the search's are.
+        # Nor one outside its document filters; its hits are ranked, narrowed, folded and
+        # dressed as the search's are.
         session_ids=list(input.session_ids),
         source_classes=list(input.source_classes),
         formats=list(input.formats),
@@ -295,6 +295,7 @@ def repo_input(input: KnowledgeSearchInput, repo_namespace: str) -> KnowledgeSea
         # `run_repo_search` resolves once for both searches.
         prefer=list(input.prefer),
         rewrite=input.rewrite,
+        fields=input.fields,
     )
 
 

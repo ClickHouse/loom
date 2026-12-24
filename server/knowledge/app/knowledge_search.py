@@ -531,7 +531,8 @@ async def dressed_hits(
     publication check of a page of mirrored copies, is rechecked once the reads end.
     `recheck` (`recheck_permissions`) then rechecks the caller's access to the first that
     many per-item hits of the page in served order live (`permission_recheck.recheck_page`),
-    so a render a stale proof discards asks no source."""
+    so a render a stale proof discards asks no source. With `documents` and `fields`
+    naming `facets`, each hit also gets its item's facet values (`fill_hit_facets`)."""
     found: dict[Key, PageDocument] = {}
     marked: hit_marks.ServedPage | None = None
     rules: dict[str, ReviewRules] | None = None
@@ -544,19 +545,21 @@ async def dressed_hits(
             whole=input.contains_whole,
             terms=query_words(input),
         )
-        # The reads go to the stored addresses: a hit `fill` drops is not applied.
+        # The reads go to the stored addresses: a hit `fill` drops is not applied. Facets
+        # are read only when `fields` names them.
         page = asyncio.gather(
             _documented(input, top) if filled is None else _discussed(input, top, filled),
             hit_marks.read(input.org, top, op="knowledge.search"),
             hit_marks.reader_rules(input.org, top, op="knowledge.search"),
+            facet_reads.fill_hit_facets(input.org, top if "facets" in (input.fields or ()) else []),
         )
         if read_lifecycles:
             # The page's archives, read beside its other reads.
-            (found, marked, rules), lmap = await asyncio.gather(
+            (found, marked, rules, _), lmap = await asyncio.gather(
                 page, lifecycle.read(input.org, top, reach_of(input.org))
             )
         else:
-            found, marked, rules = await page
+            found, marked, rules, _ = await page
     elif recheck:
         found = await permission_recheck.rows_to_recheck(
             input.org, top, n=recheck, auth=current_auth()
@@ -1207,10 +1210,10 @@ async def resolve_search(
     input: KnowledgeSearchInput, *, scope: SearchScope | None = None
 ) -> SearchRequest:
     """The request `input` searches with: its checks run, its namespaces resolved under
-    the caller's reach (`scope`, resolved here when not given), its facet conditions and
-    counted fields against the fields their sources declare (`facet_reads.resolve`), and
-    under `order: "recent"` the options a search by date serves otherwise
-    (`search_order.clamp_recent`)."""
+    the caller's reach (`scope`, resolved here when not given), its link filters and its
+    facet conditions and counted fields compiled over it unless a caller compiled them
+    (`compile_links`, `compile_facets`), and under `order: "recent"` the options a search
+    by date serves otherwise (`search_order.clamp_recent`)."""
     date_range(input.since, input.until)  # refuses `until` earlier than `since`
     if input.cursor is not None:
         search_cursor.check_order(input.order)
@@ -1237,9 +1240,8 @@ async def resolve_search(
         scope = await resolve_scope(input)
     if input._links is None:
         await compile_links(input, scope=scope)
-    facets = await facet_reads.resolve(
-        input.org, scope.namespaces, input.facets, input.facet_counts, input.facet_values
-    )
+    if input._facets is None:
+        await compile_facets(input, scope=scope)
     return SearchRequest(
         input,
         scope.namespaces,
@@ -1248,7 +1250,7 @@ async def resolve_search(
         sources=scope.sources,
         clamp=clamp,
         audience_cut=scope.audience_cut,
-        facets=facets,
+        facets=input._facets,
     )
 
 
@@ -1324,6 +1326,26 @@ def kind_keys_of(query: str, selection: SourceSelection | None) -> tuple[str, ..
 def link_filtered(input: KnowledgeSearchInput) -> bool:
     """Whether `input` sends a link filter."""
     return input.linked_to is not None or input.not_linked is not None
+
+
+def faceted(input: KnowledgeSearchInput) -> bool:
+    """Whether `input` sends a facet condition or a field to count."""
+    return bool(input.facets or input.facet_counts)
+
+
+async def compile_facets(input: KnowledgeSearchInput, *, scope: SearchScope) -> None:
+    """Resolve `input`'s facet conditions and counted fields against the fields the
+    sources of `scope` declare, those its source filter selected when it sent one
+    (`facet_reads.resolve`), onto it (`input._facets`), so a caller refuses them before
+    any section reads and the search resolves them no second time."""
+    input._facets = await facet_reads.resolve(
+        input.org,
+        scope.namespaces,
+        input.facets,
+        input.facet_counts,
+        input.facet_values,
+        sources=None if scope.sources is None else scope.sources.named(),
+    )
 
 
 async def compile_links(

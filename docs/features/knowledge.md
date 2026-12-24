@@ -7440,10 +7440,12 @@ opened. `knowledge.search` and `search.query` filter by them and count their val
 **Filters.** `facets` maps a field to a condition: a value, a list of values (any one
 matches) or a range `{"gte": ..., "lte": ...}` with inclusive bounds, either one alone.
 Every field it names must match. It takes at most 16 fields, and a list at most 100
-values. A value is parsed under each type the sources declare for the field and compared
-in its stored form, so a request need not know how a value was written at its source. An
-enum value matches without regard to case, in each spelling a source in scope lists it
-in, and a value no source lists refuses. A range reads a number, a duration in seconds,
+values. The sources in scope are the active sources of the namespaces searched, or those
+its `sources` and `kinds` select when it sends them. A value is parsed under each type
+the sources declare for the field and compared in its stored form, so a request need not
+know how a value was written at its source. An enum value matches without regard to
+case, in each spelling a source in scope lists it in, and a value no source lists
+refuses. A range reads a number, a duration in seconds,
 a datetime in ISO 8601 or a version in dotted digits. The filter is a term of every
 leg's statement and of the pass over [mirrored copies](#who-reads-a-sources-copies), so
 a filtered page fills from the items that match.
@@ -7487,10 +7489,24 @@ runs: `unknown_facet` for a field no active source in scope declares, with `decl
 (at most 50 names) and `declared_more`; `facet_value_invalid` for a value no declared
 type parses or an enum value no source in scope lists; `facet_range_type` for a range
 over a field of another type; `facet_type_conflict` for a range over a field the sources
-declare as two types (narrowing `namespaces` to sources that declare it with one type
-clears it); `limit_exceeded` for more counted fields than the setting, naming it; and
-`facet_past_time` for either field beside `known_as_of` or `as_of`. A `live_sources`
-search refuses `facets`, which a live source cannot apply.
+declare as two types (narrowing `sources`, `kinds` or `namespaces` to sources that
+declare it with one type clears it); `limit_exceeded` for more counted fields than the
+setting, naming it; and `facet_past_time` for either field beside `known_as_of` or
+`as_of`. A `live_sources` search refuses `facets`, which a live source cannot apply.
+`search.query` refuses them as `knowledge.search` does, before any section runs.
+
+**On hits.** A search whose `fields` names `facets` (`knowledge.search`, or
+`search.query` for its knowledge hits) serves each document hit's facet values, by field,
+each field's values sorted, as `knowledge.get` serves them: a mirrored hit's from its
+copy, and `{}` for an item with none. Without it, hits carry no `facets` key. Over MCP
+the values are fenced as data, as is the text of an item copied from outside Loom, and so
+are the values of `facet_counts`.
+
+**Document sets.** An `insights.query` [document set](../reference/sql-surface.md#document-sets)
+takes `facets` as a search does, checked against the declared fields of the namespace's
+sources, or those the set's `sources` and `kinds` select, before any document is read. It
+holds the items a search ordered by date with the same filters lists, the items the same
+filters count.
 
 `knowledge.source.list` answers `facet_fields`, each field the namespace's active
 sources declare with its declared `types` (null when they could not be read), and

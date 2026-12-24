@@ -8315,18 +8315,19 @@ type DocSetReport struct {
 
 // DocSetSpec is a model used by Loom operations.
 type DocSetSpec struct {
-	Query         Optional[string] `json:"query,omitempty"`
-	Match         *string          `json:"match,omitempty"`
-	Contains      Optional[string] `json:"contains,omitempty"`
-	ContainsWhole *bool            `json:"contains_whole,omitempty"`
-	Tags          *[]string        `json:"tags,omitempty"`
-	TagsEvery     *bool            `json:"tags_every,omitempty"`
-	URIPrefix     *[]string        `json:"uri_prefix,omitempty"`
-	Sources       *[]string        `json:"sources,omitempty"`
-	Kinds         *[]string        `json:"kinds,omitempty"`
-	Since         Optional[string] `json:"since,omitempty"`
-	Until         Optional[string] `json:"until,omitempty"`
-	Date          Optional[string] `json:"date,omitempty"`
+	Query         Optional[string]                     `json:"query,omitempty"`
+	Match         *string                              `json:"match,omitempty"`
+	Contains      Optional[string]                     `json:"contains,omitempty"`
+	ContainsWhole *bool                                `json:"contains_whole,omitempty"`
+	Tags          *[]string                            `json:"tags,omitempty"`
+	TagsEvery     *bool                                `json:"tags_every,omitempty"`
+	URIPrefix     *[]string                            `json:"uri_prefix,omitempty"`
+	Sources       *[]string                            `json:"sources,omitempty"`
+	Kinds         *[]string                            `json:"kinds,omitempty"`
+	Since         Optional[string]                     `json:"since,omitempty"`
+	Until         Optional[string]                     `json:"until,omitempty"`
+	Date          Optional[string]                     `json:"date,omitempty"`
+	Facets        Optional[map[string]json.RawMessage] `json:"facets,omitempty"`
 }
 
 // DocSetWindow is a model used by Loom operations.
@@ -25515,6 +25516,7 @@ type SearchHit struct {
 	Hidden             *string                              `json:"hidden,omitempty"`
 	Linked             Optional[[]LinkedItem]               `json:"linked,omitempty"`
 	LinkedCut          Optional[NodeCut]                    `json:"linked_cut,omitempty"`
+	Facets             Optional[map[string][]string]        `json:"facets,omitempty"`
 }
 
 // SearchInput is a model used by Loom operations.

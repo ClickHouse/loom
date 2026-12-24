@@ -477,6 +477,8 @@ class _SearchHit(Evidence):
             data.pop("linked", None)
         if self.linked_cut is None:
             data.pop("linked_cut", None)
+        if self.facets is None:  # only a hit of a search whose `fields` names them
+            data.pop("facets", None)
         return data
 
     use_guidance: UseGuidance | None = None
@@ -634,6 +636,10 @@ class _SearchHit(Evidence):
     # knowledge.get that reads them; absent when `linked` holds every link. A reply
     # budget that leaves `linked` out counts its links here too, reason `reply_budget`.
     linked_cut: NodeCut | None = None
+    # With `fields` naming `facets`: the item's facet values by field, each field's values
+    # sorted, as knowledge.get serves them; `{}` for an item with none. Absent on every hit
+    # of a search whose `fields` does not name it.
+    facets: Annotated[dict[str, list[str]] | None, CONTENT] = None
     # The chunk's context (title, description, breadcrumb), shown to a reranker; not served.
     _context: str = PrivateAttr(default="")
     # A mirrored chunk's stored document, `(mirror, source_uri)`; not served.
@@ -913,7 +919,7 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # Only these hit fields, by name, beside those every hit keeps: its `source_class`, a
     # document hit's `source_uri`, `namespace`, `ref` and `next`, a live result's `id`,
     # `url` and `source`. An unknown name is refused (reason `unknown_field`). Unset =
-    # every field.
+    # every field but a document hit's `facets`, which are read only when named.
     fields: list[FieldName] | None = Field(default=None, max_length=FIELDS_MAX)
     # table: `results` and `live.results` as `columns`, `rows` (one array per hit, null
     # where a hit lacks the field) and `constants` (the columns equal on every hit).
@@ -950,6 +956,10 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     facet_values: int | None = Field(
         default=None, ge=1, json_schema_extra=MCP_HIDDEN, description=FACET_VALUES_DESCRIPTION
     )
+    # The facet conditions and counted fields as resolved against the declared fields
+    # (`facet_reads.FacetAsk`), set in process by a caller that resolved them before any
+    # section reads, so the search resolves them no second time. Never on the wire.
+    _facets: Any = PrivateAttr(default=None)
 
     # The options `search.query` does not take, each with why; the op reference lists them
     # and `tests/unit/test_search_option_parity.py` keeps the list whole. Not a field.

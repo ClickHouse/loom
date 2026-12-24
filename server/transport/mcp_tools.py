@@ -102,6 +102,7 @@ from server.transport.mcp_descriptions import (
     CODING_TOOL_DESCRIPTIONS as _CODING_TOOL_DESCRIPTIONS,
 )
 from server.transport.mcp_descriptions import (
+    CONTEXT_FIELD_DESCRIPTIONS,
     CONTEXT_TOOL_DESCRIPTIONS,
     EMPTY_RESULT_RULE,
     FACET_COUNTS_SENTENCE,
@@ -254,16 +255,17 @@ _TAG_OPTIONS: dict[str, Any] = {
 }
 
 
-# loom_search's facet options: the filter on knowledge items' facets and the fields to count.
+# loom_search's facet options: the filter on knowledge items' facets and the fields to count,
+# described as the `context` listing describes them.
 _FACET_OPTIONS: dict[str, Any] = {
     "facets": {
         "type": "object",
-        "description": "Only items whose facet matches: a value, a list (any) or {gte, lte}.",
+        "description": CONTEXT_FIELD_DESCRIPTIONS[("loom_search", "facets")],
     },
     "facet_counts": {
         "type": "array",
         "items": {"type": "string"},
-        "description": "Facet fields to count over every readable item that passes the filters.",
+        "description": CONTEXT_FIELD_DESCRIPTIONS[("loom_search", "facet_counts")],
     },
 }
 
@@ -1779,17 +1781,17 @@ def _fence_note(
     memory: dict[str, Any],
     mem_hits: list[dict[str, Any]],
     know_hits: list[dict[str, Any]],
-    live_lines: list[str],
+    fenced_lines: list[str],
     top_k: int,
     notes: list[dict[str, Any]],
 ) -> list[str]:
     """The line that says what the fence markers mean, when the text fenced what it prints:
-    a live hit or row (`live_lines`), or a memory or knowledge hit or private note (`notes`)
-    it fences (`_copied`); none otherwise. The reader block (`memory`'s) prints every memory
-    hit, the plain lines the first `top_k`."""
+    a live hit or row or a facet count's values (`fenced_lines`), or a memory or knowledge
+    hit or private note (`notes`) it fences (`_copied`); none otherwise. The reader block
+    (`memory`'s) prints every memory hit, the plain lines the first `top_k`."""
     block = str(memory.get("reader_block") or "").strip()
     printed = [*(mem_hits if block else mem_hits[:top_k]), *know_hits[:top_k], *notes]
-    fenced = bool(live_lines) or any(_copied(h) for h in printed)
+    fenced = bool(fenced_lines) or any(_copied(h) for h in printed)
     return [prompt_fence.UNTRUSTED_NOTE] if fenced else []
 
 
@@ -1896,8 +1898,10 @@ _FACET_VALUES_SHOWN = 10
 
 def _facet_count_lines(counted: dict[str, Any] | None) -> list[str]:
     """`loom_search`'s text of the answer's `facet_counts`: per field its most frequent
-    values with their counts, then the value counts not listed and the items with no
-    value; none without counts. What the counts left out is the coverage summary's."""
+    values with their counts, fenced as data on the line (`_untrusted`), since a source's
+    rules read the values from its items' text, then the value counts not listed and the
+    items with no value; none without counts. What the counts left out is the coverage
+    summary's."""
     if not counted:
         return []
     lines = ["\nFacet counts (every readable item that passes the filters):"]
@@ -1907,7 +1911,7 @@ def _facet_count_lines(counted: dict[str, Any] | None) -> list[str]:
         other = found["other_count"] + sum(v["count"] for v in values[len(shown) :])
         missing = found["missing"]
         parts = [
-            ", ".join(f"{v['value']} {v['count']}" for v in shown),
+            _untrusted(", ".join(f"{v['value']} {v['count']}" for v in shown)),
             f"other {other}" if other else "",
             f"no value {missing}" if missing else "",
         ]
@@ -2004,7 +2008,8 @@ def search_answer(
             payload["knowledge"], know_hits[:top_k], arguments, indexed_said=indexed_said
         )
     )
-    lines.extend(_facet_count_lines(payload.get("facet_counts")))
+    facet_lines = _facet_count_lines(payload.get("facet_counts"))
+    lines.extend(facet_lines)
     lines.extend(_conversation_lines(conv, conv_hits[:top_k], arguments, namespace))
     live_lines = _live_lines(payload.get("live") or {}, top_k, arguments.get("bodies") != "none")
     lines.extend(live_lines)
@@ -2016,7 +2021,9 @@ def search_answer(
         structured = {**structured, "live": _live_without_bodies(structured["live"])}
     text = (
         ([payload["searched"]] if payload.get("searched") else [])
-        + _fence_note(payload["memory"], mem_hits, know_hits, live_lines, top_k, notes)
+        + _fence_note(
+            payload["memory"], mem_hits, know_hits, [*live_lines, *facet_lines], top_k, notes
+        )
         + _covered(payload)
         + lines
     )
