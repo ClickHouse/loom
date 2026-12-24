@@ -906,6 +906,10 @@ async def test_an_approval_requires_a_different_person_and_a_record(
             assert not rows
             store.audit_fails = False
             assert (await skill_decide.handle_skill_review(review)).admin_approved
+    other = principal("admin", subject="other@example.com", service_account=False)
+    store.aliases[other.subject] = [BOB.subject.upper()]
+    with acting_as(other), over_http():
+        assert (await skill_decide.handle_skill_review(review)).admin_approved
     assert len(rows) == 1
     assert rows[0]["actor"] == "human:bob@example.com"
     assert [r["act"] for r in store.rows] == ["save"]

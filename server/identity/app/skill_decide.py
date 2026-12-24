@@ -417,7 +417,7 @@ async def handle_skill_review(input: SkillReviewInput) -> SkillReviewOutput:
             if reviews.can_approve:
                 await _approve(input, actor, reviews.admin)
                 admin = admin or reviews.admin
-            elif not any(r.actor == actor for r in reviews.approvals):
+            elif not reviews.already_approved:
                 raise AuthInsufficientError(
                     "Only another person with write access can approve this draft."
                 )

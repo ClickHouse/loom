@@ -19,6 +19,7 @@ class Reviews:
     approvals: list[SkillApproval]
     admin: bool = False
     can_approve: bool = False
+    already_approved: bool = False
     approved_by: str = ""
 
 
@@ -59,4 +60,6 @@ async def reviews_for(org: str, namespace: str, name: str, target: Revision) -> 
     # A full page of peer reviews must still allow the approval that enables
     # publication. The reader puts administrators first.
     room = len(approvals) < 100 or (admin and not any(r.admin for r in approvals))
-    return Reviews(approvals, admin=admin, can_approve=not already and room)
+    return Reviews(
+        approvals, admin=admin, can_approve=not already and room, already_approved=already
+    )
