@@ -8,8 +8,8 @@ word in its text and title, beside a control org whose mirror holds nothing.
 that could show the copy, and checks that no answer names the word, the title, either
 address of the copy or its mirror mark outside an echo of what the call sent, and that
 every count equals the same call against an identical org that holds no copy, but the
-assistant's model input, whose gap to that call's must stay under half the probe word's
-length."""
+assistant's model input, which may differ from that call's by `_MODEL_INPUT_NOISE` bytes,
+under half the probe word's length."""
 
 from __future__ import annotations
 
@@ -232,8 +232,7 @@ def leak_probe(
         _assign_notes(base, mint, ch_client, org, WORKER, HOME, access="mirrored")
         orgs.append(org)
     org, control = orgs
-    # 36 characters: `assert_invisible` takes a model input gap under half its length as noise.
-    word = f"kelp{secrets.token_hex(16)}"
+    word = f"kelp{secrets.token_hex(5)}"
     document_id = f"probe-{word}"
     token = mint(org=org, namespaces=[HOME], roles=["writer"], subject=WORKER)
     worker = fake_worker(base, token, org)
@@ -337,6 +336,11 @@ def counts(value: Any, path: str = "") -> Iterator[tuple[str, int]]:
 
 _UNCOUNTED = ("_ms", "_s", "_at", "_seconds", "version", "seq", "epoch")
 _MODEL_INPUT = ".completion.usage.input"
+# The bytes two asks' model inputs may differ by: the offline provider counts the bytes of
+# its prompt, where each search leg's integer `ms` can gain a digit between two asks. Six
+# is three times the largest gap measured between asks of about 16,300 bytes, and under
+# half the probe word, so a leaked word still exceeds it under that noise.
+_MODEL_INPUT_NOISE = 6
 
 
 def _unsent(answer: httpx.Response, sent: Iterable[Any]) -> str:
@@ -364,13 +368,15 @@ def assert_invisible(
     """Fails when a read of any of `principals` names the probe's word, title, either of
     its addresses or the mark only a mirror copy's address ends with (`#<source id>`) in
     any value but an echo of one the call sent, or answers or counts other than the same
-    read of the control org (the model input may differ by less than half the word's
-    length). The source id alone is no leak: the source list shows every reader its
-    address prefix. Without `by_address` the reads of the copy's own address are left
-    out: a copy shared org-wide or by link is served there to every reader its list
-    admits, and hidden only from search and listing."""
+    read of the control org (the model input may differ by `_MODEL_INPUT_NOISE` bytes).
+    The source id alone is no leak: the source list shows every reader its address
+    prefix. Without `by_address` the reads of the copy's own address are left out: a copy
+    shared org-wide or by link is served there to every reader its list admits, and
+    hidden only from search and listing."""
     from server.knowledge.domain.sources import mirror_uri_suffix
 
+    # A leak of the word alone, under the noise either way, still exceeds the noise.
+    assert len(probe.word) > 2 * _MODEL_INPUT_NOISE, probe.word
     mark = mirror_uri_suffix(probe.copy_uri.rsplit("#", 1)[1])
     hidden = (probe.word, probe.title, probe.address, probe.copy_uri, mark)
     for principal in principals:
@@ -387,11 +393,8 @@ def assert_invisible(
             ours, theirs = dict(counts(seen.json())), dict(counts(held.json()))
             model_input = ours.pop(_MODEL_INPUT, 0), theirs.pop(_MODEL_INPUT, 0)
             assert ours == theirs, (principal.name, op, _differ(ours, theirs))
-            # The offline provider's model input is a byte count of its prompt, where each
-            # search leg's integer `ms` can gain digits between the two asks, more on a busy
-            # host: noise under half the word leaves a leaked word detectable.
             gap = abs(model_input[0] - model_input[1])
-            assert 2 * gap < len(probe.word), (principal.name, op, model_input)
+            assert gap <= _MODEL_INPUT_NOISE, (principal.name, op, model_input)
 
 
 def assert_unnamed(probe: Probe, principals: Iterable[Principal]) -> None:
