@@ -137,13 +137,15 @@ def _last_up(path: str | os.PathLike[str]) -> tuple[str, list[str]]:
 
 
 def no_directory(path: str | os.PathLike[str]) -> str:
-    """Why `path` can be no directory of Loom's to work in or to remove, '' when it can."""
+    """Why `path` can be no directory of Loom's to work in or to remove, '' when it can. One
+    that is not there yet can, unless the kernel cannot follow a `..` on the way, be it in
+    `path` or in the target of a link (`_walk`)."""
     if not path:
         return "it is not set"
-    way, _ = _last_up(path)
-    if way and not os.path.isdir(way):
+    real, _, astray = _walk(os.fspath(path))
+    if astray:
         return "its `..` leads nowhere"
-    return "" if os.path.realpath(path).strip(os.sep) else "it is the filesystem root"
+    return "" if real.strip(os.sep) else "it is the filesystem root"
 
 
 def keeps(path: str | os.PathLike[str], kept: Held | None = None) -> str:
@@ -171,14 +173,22 @@ def remove_dir(path: str, kept: Held | None = None) -> bool:
 
 def links_of(path: str) -> set[str]:
     """Where `path` leads, each link it goes through and each directory it goes up from by
-    `..`, with their parents resolved: it leads nowhere without one of them. As in the
-    kernel 40 links are the limit; the next one of a loop counts as a plain name."""
+    `..`, with their parents resolved: it leads nowhere without one of them."""
+    real, links, _ = _walk(path)
+    return {real, *links}
+
+
+def _walk(path: str) -> tuple[str, set[str], bool]:
+    """(where `path` leads, what `links_of` adds to it, whether it leads nowhere because a
+    `..` in it or in a link's target goes up from what is no directory). As in the kernel
+    40 links are the limit; the next one of a loop counts as a plain name."""
     parts = os.path.join(os.getcwd(), path).split(os.sep)
-    real, links, left = os.sep, set(), 40
+    real, links, left, astray = os.sep, set[str](), 40, False
     while parts:
         part = parts.pop(0)
         if part == os.pardir:
             links.add(real)
+            astray = astray or not os.path.isdir(real)
         here = os.path.normpath(os.path.join(real, part))
         if left and os.path.islink(here):
             links.add(here)
@@ -188,4 +198,4 @@ def links_of(path: str) -> set[str]:
             parts = target.split(os.sep) + parts
         else:
             real = here
-    return {real, *links}
+    return real, links, astray

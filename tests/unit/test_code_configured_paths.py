@@ -278,12 +278,27 @@ def test_an_empty_root_is_no_directory(tmp_path: Path, monkeypatch) -> None:
     assert mirrors._disk_of("").total == mirrors._disk_of(str(tmp_path)).total
 
 
-@pytest.fixture(params=["file/../d", "missing/../d", "linked/../d"])
+@pytest.fixture(
+    params=[
+        *("file/../d", "missing/../d", "linked/../d", "by-file", "by-missing"),
+        *("up-file/d", "up-missing/d", "two/d", "loop/../d"),
+    ]
+)
 def astray(request: Any, tmp_path: Path) -> SimpleNamespace:
-    """`given` goes up from a file, from nothing or from a link to nothing, which git and the
-    kernel refuse. `beside` is the directory its text folds to."""
+    """`given` goes up from a file, from nothing or from a link to nothing, in its own text or
+    in a link's target, which git and the kernel refuse. `beside` is the directory its text
+    folds to."""
     (tmp_path / "file").write_text("")
-    (tmp_path / "linked").symlink_to("gone", target_is_directory=True)
+    for name, target in {
+        "linked": "gone",
+        "by-file": "file/../d",
+        "by-missing": "missing/../d",
+        "up-file": "file/..",
+        "up-missing": "missing/..",
+        "two": "up-file",
+        "loop": "loop",
+    }.items():
+        (tmp_path / name).symlink_to(target, target_is_directory=True)
     beside = tmp_path / "d"
     beside.mkdir()
     return SimpleNamespace(given=f"{tmp_path}/{request.param}", beside=beside, tmp=tmp_path)
@@ -340,7 +355,7 @@ def test_a_tier_takes_no_checkout_its_path_does_not_lead_to(astray, monkeypatch)
         )
         _entries(monkeypatch, cfg)
         for producer in {primary, "go"}:
-            assert ".." in compiler_tier.tier_tree(cfg, producer).parts
+            assert str(compiler_tier.tier_tree(cfg, producer)).startswith(astray.given)
             assert "leads nowhere" in compiler_tier.shared_tree(cfg, producer)
             assert "leads nowhere" in (compiler_tier.resolve_checkout(cfg, producer)[2] or "")
     monkeypatch.setattr(settings, "code_scip_checkout_dir", astray.given)
@@ -481,7 +496,7 @@ CODE = (
 # is judged, removed or mounted by its answer alone.
 AS_TEXT: dict[tuple[str, str], str] = {
     ("entry_paths.py", "physical"): "the one reading; the text it folds holds no `..`",
-    ("entry_paths.py", "links_of"): "one name at a time, its parent resolved",
+    ("entry_paths.py", "_walk"): "one name at a time, its parent resolved",
     ("sandbox.py", "_spellings"): "one of three spellings, the resolved one among them",
     ("sandbox.py", "_inside"): "as `_spellings`",
     ("sandbox.py", "_readonly_paths"): "a toolchain, read-only",
@@ -560,3 +575,19 @@ def test_every_removal_of_a_tree_is_listed() -> None:
             ):
                 found.add((path.name, node.name))
     assert not found - set(REMOVES), "use entry_paths.remove_dir or list the call"
+
+
+@pytest.mark.parametrize("given", ["new", "new/deep", "named/new", "to-new", "link/../new"])
+def test_a_checkout_that_is_not_there_yet_is_made_where_its_path_leads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, given: str
+) -> None:
+    (tmp_path / "real" / "sub").mkdir(parents=True)
+    (tmp_path / "named").symlink_to("real", target_is_directory=True)
+    (tmp_path / "link").symlink_to("real/sub", target_is_directory=True)
+    (tmp_path / "to-new").symlink_to("real/later", target_is_directory=True)
+    path = f"{tmp_path}/{given}"
+    assert entry_paths.no_directory(path) == ""
+    cfg = repo_config(scip_checkout_dir=path, scip_producer="clang", git_dir=f"{path}.git")
+    _entries(monkeypatch, cfg)
+    assert compiler_tier.shared_tree(cfg, "clang") == ""
+    assert compiler_tier.shared_tree(cfg, "go") == ""
