@@ -986,11 +986,12 @@ class CodeFirstBuildOutput(AudienceEcho):
     pr_number: int = 0
     # When the PR merged, from the ledger (ISO-8601); "" when the ledger has no row.
     merged_at: str = ""
-    # The commit's time on the mirror (ISO-8601); "" when the mirror lacks the sha.
+    # The commit's time on the mirror (ISO-8601); "" when the mirror lacks the sha or
+    # cannot date the commit.
     commit_time: str = ""
     # True when the PR ledger knows the subject.
     ledger_known: bool = False
-    # True when the code mirror holds the commit.
+    # True when the code mirror holds the commit and dates it.
     mirror_known: bool = False
     # {kind named|carrier|own, check_start_time, version, docker_tag, minor_version,
     #  git_ref, pull_request_number, commit_sha, base_sha}

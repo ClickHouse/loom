@@ -38076,6 +38076,16 @@ pub enum ComplianceExportInputSectionsItem {
     ReadsSummary,
     #[serde(rename = "erasures")]
     Erasures,
+    #[serde(rename = "grants")]
+    Grants,
+    #[serde(rename = "bots")]
+    Bots,
+    #[serde(rename = "credentials")]
+    Credentials,
+    #[serde(rename = "governance")]
+    Governance,
+    #[serde(rename = "residency")]
+    Residency,
     #[serde(rename = "canaries")]
     Canaries,
 }
@@ -94795,6 +94805,8 @@ pub struct CurrentMemory {
     pub changed_by: String,
     #[serde(default = "default_current_memory_changed_at")]
     pub changed_at: Option<String>,
+    #[serde(default = "default_current_memory_source_class")]
+    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -97455,6 +97467,8 @@ pub struct DefinitionEntry {
     pub lapse_reason: Option<DefinitionEntryLapseReason>,
     #[serde(default = "default_definition_entry_lost")]
     pub lost: Vec<LostName>,
+    #[serde(default = "default_definition_entry_source_class")]
+    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -98248,6 +98262,8 @@ pub struct MemoryEvidenceItem {
     pub msg_id: String,
     #[serde(default = "default_memory_evidence_item_recorded")]
     pub recorded: Option<bool>,
+    #[serde(default = "default_memory_evidence_item_source_class")]
+    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -98268,6 +98284,8 @@ pub struct MemoryEvidenceOutput {
     pub memory_id: String,
     #[serde(default = "default_memory_evidence_output_value")]
     pub value: String,
+    #[serde(default = "default_memory_evidence_output_source_class")]
+    pub source_class: String,
     #[serde(default = "default_memory_evidence_output_items")]
     pub items: Vec<MemoryEvidenceItem>,
     #[serde(default = "default_memory_evidence_output_truncated")]
@@ -104793,6 +104811,8 @@ pub struct MemoryMoveOutput {
     pub value_preview: String,
     #[serde(default = "default_memory_move_output_sensitivity")]
     pub sensitivity: String,
+    #[serde(default = "default_memory_move_output_source_class")]
+    pub source_class: String,
     #[serde(default = "default_memory_move_output_edges_carried")]
     pub edges_carried: Vec<CarriedEdge>,
     #[serde(default = "default_memory_move_output_edges_refreshed")]
@@ -106768,6 +106788,8 @@ pub struct ReplacedMemory {
     pub by_edit: bool,
     #[serde(default = "default_replaced_memory_kept_tags")]
     pub kept_tags: Vec<String>,
+    #[serde(default = "default_replaced_memory_source_class")]
+    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -106867,6 +106889,8 @@ pub struct MemoryProposal {
     pub stage: MemoryProposalStage,
     #[serde(default = "default_memory_proposal_label")]
     pub label: String,
+    #[serde(default = "default_memory_proposal_source_class")]
+    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -112120,6 +112144,8 @@ pub struct StackEntry {
     pub namespace: String,
     #[serde(default = "default_stack_entry_event")]
     pub event: Option<EventFlag>,
+    #[serde(default = "default_stack_entry_source_class")]
+    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -167723,6 +167749,9 @@ fn default_current_memory_changed_by() -> String {
 fn default_current_memory_changed_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_current_memory_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_change_suggestion_value() -> Value {
     serde_json::from_str("null").expect("schema default")
 }
@@ -168066,6 +168095,9 @@ fn default_definition_entry_lapse_reason() -> Option<DefinitionEntryLapseReason>
 fn default_definition_entry_lost() -> Vec<LostName> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_definition_entry_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_memory_definitions_list_output_coverage() -> Option<Coverage> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -168156,6 +168188,9 @@ fn default_memory_evidence_output_memory_id() -> String {
 fn default_memory_evidence_output_value() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_memory_evidence_output_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_memory_evidence_item_role() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -168182,6 +168217,9 @@ fn default_memory_evidence_item_msg_id() -> String {
 }
 fn default_memory_evidence_item_recorded() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_evidence_item_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_evidence_output_items() -> Vec<MemoryEvidenceItem> {
     serde_json::from_str("[]").expect("schema default")
@@ -169441,6 +169479,9 @@ fn default_memory_move_output_value_preview() -> String {
 fn default_memory_move_output_sensitivity() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_memory_move_output_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_carried_edge_already_present() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -169672,6 +169713,9 @@ fn default_replaced_memory_by_edit() -> bool {
 fn default_replaced_memory_kept_tags() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_replaced_memory_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_memory_proposal_replaces() -> Vec<ReplacedMemory> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -169691,6 +169735,9 @@ fn default_memory_proposal_stage() -> MemoryProposalStage {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_proposal_label() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_proposal_source_class() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_proposals_output_proposals() -> Vec<MemoryProposal> {
@@ -170212,6 +170259,9 @@ fn default_stack_entry_namespace() -> String {
 }
 fn default_stack_entry_event() -> Option<EventFlag> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_stack_entry_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_stack_output_stale_dropped() -> Integer {
     serde_json::from_str("0").expect("schema default")

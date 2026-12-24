@@ -19064,7 +19064,55 @@ in ClickHouse as before.
      N-1 preview, which answers no `decisions_reach` or `outside_line`, promises no later
      preview. A rollback leaves the table in place for N to read again.
 
-797. **A Go module the tier moved past without building** (no migration): N's
+797. **What the memory reads fence of a copied record** (no migration, no stored form). N's
+     answers name a `source_class` on `memory.evidence` (the answer and each item), on each
+     entry of `memory.definitions.list`, on a `memory.change_requests` card's `current`, on
+     each proposal of `memory.proposals` and its `replaces[]` rows, on a `memory.move` dry
+     run and on each `memory.stack` entry; N-1's answers carry none, which a client reads
+     as `""`. N names `imported` there for a row that names no class, and still `""` on a
+     capped definition entry, a turn of `memory.evidence` and the stack's profile entry. On
+     a record whose `source_class` is `imported` or `external`, N fences the start of a
+     memory's text on `memory.brief`'s evidence anchors and `memory.inspect`'s newest rows
+     (`excerpt`), a link's `evidence` and the words for the trace (`source_label`) on
+     `memory.provenance`, a definition's term, aliases and scope on a claim of
+     `memory.definitions.disputes`, its scope and another claim's term and scope in
+     `use_guidance.definition_dispute`, a shared definition's term, aliases and lost names
+     on `memory.definitions.list`, the memory's value and a derived source's text and span
+     on `memory.evidence`, the value, preview, tags and type on the other records above,
+     and the reasons a version stores for its lock, rejection and redaction on the memory
+     reads and `run.reliance`: in an MCP answer's text block, in its `structuredContent`
+     for a client whose model reads it, and in the assistant's tool results. N-1 serves
+     those fields unfenced, so while both builds serve, the same call reads them fenced
+     from N and unfenced from N-1; over HTTP both serve them as stored. N's reply budget
+     counts the markers for a client whose model reads `structuredContent`, so a reply
+     near its budget can be cut sooner on N than on N-1. Nothing is stored, so a rollback
+     needs no step. `tests/unit/test_untrusted_fence.py` checks N's side; the
+     mixed-version gate does not check this rule.
+
+798. **A `keeper` readiness check and the bound of the `/v1/health` ping** (no migration;
+     nothing stored). N's `GET /v1/health/ready` and the `readiness` block of
+     `GET /v1/health` list a `keeper` check with `required: false`; N-1's list none, so
+     a client must not expect the entry from every replica until the rollout ends.
+     `ops.incidents` lists a `readiness`/`keeper` warn only from a replica on N, so
+     during the rollout the entry comes and goes with the build that answers. With
+     ClickHouse not answering, N's `/v1/health` answers 503 with
+     `ch_error: BACKEND_TIMEOUT` within `LOOM_READINESS_CHECK_TIMEOUT_S`, and N-1's
+     answers it at the read deadline. Both builds read the same `loom._migration_lock`,
+     and the check writes no key. On N a reported check with a TTL (`keeper`,
+     `governance_journal`, `restore_recovery_target`) holds a probe only for a web
+     process's first answer and for one more than 60 s past its TTL: a probe otherwise
+     shows that process's last answer while one read replaces it, where N-1 waits for
+     the last two checks at each lapse. N tags every check's statements
+     `readiness.<name>` in the query log, with no request's `query_id`; N-1 logs a
+     probe's as `untagged:<module>.<function>` and those `ops.incidents` evaluates under
+     that request's tag. A readiness prober whose timeout
+     is at or under `LOOM_READINESS_CHECK_TIMEOUT_S` is raised above it at any point of
+     the rollout: on either build a required check may take that long. A rollback needs
+     no step.
+     `tests/unit/test_readiness.py` and `tests/unit/test_health_error_text.py` check
+     N's side; the mixed-version gate does not check this rule.
+
+799. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`, a
      `go.work` or `go.work.sum` in its directory or above it, or, below a `go.work` the
@@ -19072,7 +19120,7 @@ in ClickHouse as before.
      value `unbuilt:` and the run's base), before it moves `scip_commit_go`, and a later
      run from that base that builds the module ends the mark, also for a file whose change
      was reverted, which no apply names, unless the file's fast-tier row holds bytes the
-     run's target lacks: the mark then becomes the target's revision mark (rule 798), one
+     run's target lacks: the mark then becomes the target's revision mark (rule 800), one
      an unbuilt mark may have replaced. N-1 reads
      the mark as in force, as it reads any non-empty one, and empties it when it applies
      the file. A base build older than rule 150 neither reads nor empties any mark, and
@@ -19103,7 +19151,7 @@ in ClickHouse as before.
      lacks or the batch's read of the builds' manifests passed 100,000 names before that
      build's. It takes and
      gives up the namespace's
-     file-rows fence (rule 798) before its first read, then inside the fence reads the rows
+     file-rows fence (rule 800) before its first read, then inside the fence reads the rows
      stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -19142,7 +19190,7 @@ in ClickHouse as before.
      module it would run from a commit, or does not run: unless a run of the pass builds
      the module in full, the pass marks each file of the module with compiler rows
      (`scip_stale:go:<path>`, value `unbuilt:` and an empty base) before its move, keeps
-     a mark that stands there other than a revision mark (rule 798), which the move can
+     a mark that stands there other than a revision mark (rule 800), which the move can
      end, ends none of the module's marks after the move, and leaves the module owed in
      full past it. N also keeps each other entry another pass wrote there after its read:
      a module it does not name stays owed from that entry's base past its move unless a
@@ -19248,7 +19296,7 @@ in ClickHouse as before.
      N-1 alone, until a window N runs that changes the file or that config, or N's next
      full run. The mixed-version gate does not check this rule.
 
-798. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+800. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta of any tier but the JVM's marks each file it applied whose fast-tier
      row, no newer than the tier's watermark, was indexed at a commit the delta's commit
      does not contain, with a blob other than the file's there, by the entry's mirror
@@ -19263,7 +19311,7 @@ in ClickHouse as before.
      commit, where N-1 reads the rows by their age. An apply that finds the row covered ends
      the mark, and so does a later N move that finds the row holding the bytes of the mark's
      commit; a Go module that does not build replaces the mark with its unbuilt one (rule
-     797), and so does an uploaded Go batch for a file of a module whose `go.mod` or
+     799), and so does an uploaded Go batch for a file of a module whose `go.mod` or
      `go.sum` changed, or in the directory of a `go.work` or `go.work.sum` that did or below
      it, or in that of any `go.work` of the batch's commit where any `go.mod` or `go.sum`
      changed, and a batch past an unbuilt window for a file it marks. N's fast tier stamps every live file row, and inserts it, inside the namespace's

@@ -615,6 +615,11 @@ fn memory_move() {
         "memory.move:sensitivity"
     );
     assert_eq!(
+        encoded["source_class"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.move:source_class"
+    );
+    assert_eq!(
         encoded["edges_carried"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.move:edges_carried"
@@ -3948,6 +3953,11 @@ fn memory_evidence() {
         encoded["value"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.evidence:value"
+    );
+    assert_eq!(
+        encoded["source_class"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.evidence:source_class"
     );
     assert_eq!(
         encoded["items"],

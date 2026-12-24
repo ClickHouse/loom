@@ -4657,7 +4657,7 @@ export interface ComplianceExportInput {
   /** Window end, exclusive; clamped to now. */
   until: string; // date-time
   /** The sections to export; default every section. */
-  sections?: Array<"audit" | "reads_summary" | "erasures" | "canaries">;
+  sections?: Array<"audit" | "reads_summary" | "erasures" | "grants" | "bots" | "credentials" | "governance" | "residency" | "canaries">;
   /** Add the read-audit rows file (reads.jsonl) after the summary; default false: the summary only. */
   read_rows?: boolean;
 }
@@ -18131,6 +18131,7 @@ export interface CurrentMemory {
   version_text: string;
   changed_by?: string;
   changed_at?: string | null;
+  source_class?: string;
 }
 
 export interface ChangeSuggestion {
@@ -18701,6 +18702,7 @@ export interface DefinitionEntry {
   verdict?: "governed" | "lapsed" | null;
   lapse_reason?: "not_namespace_wide" | "no_term" | "gone" | "superseded" | "conflicted" | "duplicate" | "not_active" | "expired" | "ended" | "changed" | "sensitive" | null;
   lost?: LostName[];
+  source_class?: string;
 }
 
 export interface LostName {
@@ -18873,6 +18875,7 @@ export interface MemoryEvidenceItem {
   thread_id?: string;
   msg_id?: string;
   recorded?: boolean | null;
+  source_class?: string;
 }
 
 export interface MemoryEvidenceOutput {
@@ -18884,6 +18887,7 @@ export interface MemoryEvidenceOutput {
   memory_key?: string;
   memory_id?: string;
   value?: string;
+  source_class?: string;
   items?: MemoryEvidenceItem[];
   truncated?: boolean;
   cited?: number;
@@ -20186,6 +20190,7 @@ export interface MemoryMoveOutput {
   memory_type?: string;
   value_preview?: string;
   sensitivity?: string;
+  source_class?: string;
   edges_carried?: CarriedEdge[];
   edges_refreshed?: CarriedEdge[];
   old_edges_kept?: boolean;
@@ -20547,6 +20552,7 @@ export interface MemoryProposal {
   said_by?: "" | "user" | "assistant" | "mixed";
   stage?: "" | "decided" | "undecided";
   label?: string;
+  source_class?: string;
 }
 
 export interface ProposalAdviceReason {
@@ -20578,6 +20584,7 @@ export interface ReplacedMemory {
   value_preview?: string;
   by_edit?: boolean;
   kept_tags?: string[];
+  source_class?: string;
 }
 
 export interface ProposalPolicy {
@@ -21451,6 +21458,7 @@ export interface StackEntry {
   actor?: string;
   namespace?: string;
   event?: EventFlag | null;
+  source_class?: string;
 }
 
 export interface MemoryStackOutput {

@@ -1780,7 +1780,7 @@ async def commit_subject(git_dir: str, sha: str) -> str:
 
 async def commit_time(git_dir: str, sha: str) -> int:
     """Committer time as unix seconds; a GitError for a commit whose time is no Unix
-    time a `datetime` holds."""
+    time a `DateTime` column holds."""
     when = unix_time(await _git(git_dir, "log", "-1", "--format=%ct", _rev(sha)))
     if when is None:
         raise GitError(f"commit {sha[:12]} has no committer time that is a Unix time")
@@ -1926,9 +1926,9 @@ def _named_commits(text: str) -> Iterator[tuple[CommitRef, list[str]]]:
 
 async def first_parent_times(git_dir: str, sha: str, limit: int) -> list[tuple[str, int]]:
     """(sha, committer unix seconds) of `sha` and its first-parent ancestors, newest
-    first, at most `limit`. An ancestor whose time is no Unix time a `datetime` holds is
-    left out, as a commit git did not list; a GitError when `sha`'s own is none, since a
-    chain starts at its head."""
+    first, at most `limit`. An ancestor whose time is no Unix time a `DateTime` column
+    holds is left out, as a commit git did not list; a GitError when `sha`'s own is none,
+    since a chain starts at its head."""
     out = await run(
         git_dir,
         "log",

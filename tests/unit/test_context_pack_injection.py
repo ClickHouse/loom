@@ -137,6 +137,7 @@ def _two_procedures(mine: str) -> Any:
             status="authored",
             fail_prone_steps=[],
             actor=actor,
+            use_guidance=None,
         )
 
     return NS(matches=[_p("teammates", "human:mallory@example.com"), _p("mine", mine)])

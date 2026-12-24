@@ -115,10 +115,13 @@ def test_a_separator_in_a_message_stays_in_it() -> None:
 def test_a_unix_time_is_one_a_datetime_column_holds() -> None:
     """Fails when a time past the last second a `DateTime` column holds is read as a
     time: the history bound would store another in its place, and a path snapshot's
-    header refuses a chain that carries it."""
+    header refuses a chain that carries it. Fails too when a zero-padded time, which git
+    prints as the commit holds it, is refused by its length or read past the bound."""
     assert unix_time("4294967295") == 4294967295
     assert unix_time("4294967296") is None
     assert unix_time("0") == 0 and unix_time(" 1700000000\n") == 1700000000
+    assert unix_time("01318447980") == 1318447980 and unix_time("0" * 5000) == 0
+    assert unix_time("0" * 5000 + "4294967296") is None
 
 
 @pytest.mark.parametrize(

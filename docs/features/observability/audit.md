@@ -672,11 +672,12 @@ closing note then covers only the newest checkpoints the journal does not hold y
 
 ### Exporting an evidence pack
 
-An org admin exports the audit rows, read receipts and erasure receipts their own reads
-return for a window as a signed zip, and anyone checks it offline with
-`loom compliance verify`: see [evidence pack](./evidence-pack.md). The pack proves its
-files unaltered since export; `verify-chain` above proves the stored rows were not edited
-before it.
+An org admin exports as a signed zip the audit trail their own reads return for a window
+(the audit rows, read receipts and erasure receipts), who holds access and credentials at
+the export, and where the deployment keeps and sends the data, and anyone checks it
+offline with `loom compliance verify`: see [evidence pack](./evidence-pack.md) for each
+file. The pack proves its files unaltered since export; `verify-chain` above proves the
+stored rows were not edited before it.
 
 ## Read receipts
 

@@ -220,7 +220,7 @@
            "nargs": null,
            "type": "loom.cli_compliance:_sections",
            "required": false,
-           "help": "the sections, of audit, reads_summary, erasures, canaries (default: every section)",
+           "help": "the sections, of audit, reads_summary, erasures, grants, bots, credentials, governance, residency, canaries (default: every section)",
            "metavar": "A,B"
           },
           {

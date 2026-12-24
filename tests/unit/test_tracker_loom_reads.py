@@ -645,7 +645,8 @@ def test_a_similar_search_reads_the_knowledge_section_alone_with_the_fixed_optio
         families=["issue", "change"],
         top_k=10,
     )
-    # the tracker section is never asked, so the search never reads the tracker back
+    # the knowledge section alone: the search never reads the tracker back, and the memory
+    # and tracker sections, which ask models, are not run
     assert request.sections == ["knowledge"]
     # addressed to a read namespace the caller reads, never to the tracker namespace: the
     # search checks each other one as a name it is sent
@@ -654,7 +655,8 @@ def test_a_similar_search_reads_the_knowledge_section_alone_with_the_fixed_optio
     assert len(request.query) == loom_reads.SIMILAR_QUERY_CHARS
     assert request.kinds == ["github"]
     assert request.until == datetime(2026, 1, 5, tzinfo=UTC) and request.date == "created"
-    # no literal pass, query rewrite, reranker or preference: the search asks no model
+    # the query rewrite off and no reranker, the knowledge section's model calls, so the
+    # search asks no model (it still embeds the query); no literal pass or preference
     assert (request.literal, request.rewrite, request.rerank, request.prefer) == (
         "off",
         "off",
