@@ -1164,3 +1164,38 @@ def test_a_store_that_could_not_answer_is_one_line_in_the_stores_words(
         assert getattr(cli, f"_cmd_{command}")(_grant_args()) == cli.FAILED
         out, err = capsys.readouterr()
         assert err.strip().splitlines() == [shown] and not out
+
+
+@pytest.mark.parametrize("command", ["grant", "revoke", "list"])
+def test_a_chdb_directory_another_process_holds_ends_the_command_on_one_line(
+    command: str, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While `loom lite` holds the data directory, the engine refuses the open at the first
+    statement whose failure is not only logged: the pairing check's read, after the
+    connect. The command exits as one whose ClickHouse did not answer does: chDB's refusal
+    on one line and exit status 1 (a SystemExit whose code is text), never a traceback."""
+    import sys
+    import types
+
+    import clickhouse_connect
+
+    from server.cli import sql_access as cli
+    from server.cli._ch import ClickHouseUnreachable
+    from server.core import ch as core_ch
+    from server.core import chdb
+    from server.settings import settings
+
+    def held(**_: object) -> Any:
+        raise RuntimeError("Code: 76. DB::Exception: Cannot lock file /x/status")
+
+    monkeypatch.setitem(sys.modules, "chdb", types.ModuleType("chdb"))
+    monkeypatch.setattr(settings, "storage", "chdb")
+    monkeypatch.setattr(settings, "chdb_path", str(tmp_path))
+    monkeypatch.setattr(clickhouse_connect, "get_client", held)
+    monkeypatch.setattr(core_ch, "get_client", core_ch.CHClient)
+    with pytest.raises(ClickHouseUnreachable) as exited:
+        getattr(cli, f"_cmd_{command}")(_grant_args())
+    assert exited.value.code == (
+        f"  ✗ could not start chDB: another process has {chdb.data_path()} open: "
+        "Loom Lite is already running there"
+    )

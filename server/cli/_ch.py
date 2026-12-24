@@ -364,8 +364,8 @@ async def check_acceptance(
 
 
 class ClickHouseUnreachable(SystemExit):
-    """An operator command found no ClickHouse at the configured address: it exits with
-    the address and the reason, not with the driver's traceback."""
+    """An operator command found no ClickHouse at the configured address, or could not
+    open chDB's data directory: it exits with the reason, not with a traceback."""
 
 
 class ModeStepsOpen(SystemExit):
@@ -418,7 +418,9 @@ async def connect_verified(ch: CHClient) -> None:
 
     Native commands enroll next, then repeat their accepting org/cell checks.
     Operator-only commands may keep using the org-free checked composition.
+    A store it cannot reach or open exits with one line (`ClickHouseUnreachable`).
     """
+    from server.core.chdb import ChdbUnavailable
     from server.core.pg_profile import check_configured
 
     if not ch.connected:
@@ -433,9 +435,13 @@ async def connect_verified(ch: CHClient) -> None:
             ) from None
     try:
         await check_configured(ch)
-    except BaseException:  # Keep the pairing failure while closing its clients.
+    except BaseException as e:  # Keep the pairing failure while closing its clients.
         with suppress(BaseException):
             await disconnect(ch)
+        if isinstance(e, ChdbUnavailable):
+            # chDB opens its directory at the first statement, this check's read: the
+            # connect's probes log their failure and go on.
+            raise ClickHouseUnreachable(f"  ✗ could not start chDB: {e.reason}") from None
         raise
     from server import boot
     from server.core.background import register_buffer_drainer
