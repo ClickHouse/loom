@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { MyNamespaceEntry, WhoAmI } from "../api";
+import type { MineRows, MyNamespaceEntry, WhoAmI } from "../api";
 import {
   canReadNamespace,
   deepLinkNamespace,
@@ -13,6 +13,7 @@ import {
   needsMemoryNamespace,
   reachableNamespaces,
   referenceNamespaces,
+  sameAnswer,
   WILDCARD_NAMESPACE,
   withReached,
 } from "./namespace";
@@ -314,6 +315,17 @@ describe("withReached: the membership rows plus the namespaces platform reach op
     // A pending request's row keeps its place: its kind is the server's.
     expect(withReached(rows, [reached, entry("asked", { role: "jwt" })])).toEqual([...rows, reached]);
     expect(withReached(rows, [])).toBe(rows);
+  });
+
+  it("keeps what list_mine put beside the rows on every copy of them (sameAnswer)", () => {
+    const rows = Object.assign([admin("team")], { token_roles_read: false });
+    const reached = withReached(rows, [entry("other", { role: "jwt" })]);
+    expect((reached as MineRows).token_roles_read).toBe(false);
+    const copy = sameAnswer(
+      rows,
+      rows.map((r) => ({ ...r, is_new: false })),
+    );
+    expect(copy.token_roles_read).toBe(false);
   });
 });
 

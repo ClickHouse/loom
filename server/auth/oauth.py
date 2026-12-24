@@ -59,7 +59,7 @@ from server.auth.oauth_store import (
     SessionRetired,
     token_id,
 )
-from server.core import admission, pg, shielded, write_deadline
+from server.core import admission, pg, shielded
 from server.core.errors import (
     BackendUnavailableError,
     GrantBusyError,
@@ -540,6 +540,7 @@ async def authorize_submit(request: Request) -> Response:
     from server.auth.login import (
         LoginThrottled,
         password_org,
+        refuse_unadmitted_org,
         resolve_user_credentials,
         sso_only_refusal,
     )
@@ -562,6 +563,10 @@ async def authorize_submit(request: Request) -> Response:
     if resolved is None:
         # Bounce back to the form with an error (don't leak which field).
         raise OAuthError("access_denied", 401)
+    try:
+        await refuse_unadmitted_org(resolved[1])
+    except (OrgSuspendedError, OrgNotFoundError) as e:
+        raise OAuthError("access_denied", 403, description=e.message) from None
     return await _redirect_with_code(
         {"client_id": client_id, "redirect_uri": redirect_uri, "code_challenge": code_challenge},
         resolved,
@@ -1076,6 +1081,22 @@ async def _finish_oidc_login(request: Request) -> Response:
     if not first:
         await oidc.revoke(upstream, provider=provider)
         return expired_sign_in()
+    return await _hand_off_vouched(pending, address, id_claims, upstream, connection)
+
+
+async def _hand_off_vouched(
+    pending: dict[str, Any],
+    address: str,
+    id_claims: dict[str, Any],
+    upstream: str,
+    connection: org_connections.Connection | None,
+) -> Response:
+    """The answer to a round trip the IdP vouched for, from the flow its `kind` started: an
+    org claim, an alias confirmation, a sign-in handed to its org's host, a platform
+    sign-in routed elsewhere, else the sign-in to the verified email's account."""
+    from server.auth import oidc, platform_signin
+
+    kind = pending["kind"]
     email = oidc.verified_email(id_claims)
     if kind == "org_claim":
         from server.auth import org_claims
@@ -1153,9 +1174,11 @@ def _note_vouched(
 
 
 class _Denied(NamedTuple):
-    """A verified email that signs in to no account, and why."""
+    """A verified email that signs in to no account: the audit reason, and the page's text
+    when it is not that reason with the usual advice."""
 
     reason: str
+    shown: str = ""
 
 
 async def no_account(
@@ -1170,15 +1193,13 @@ async def no_account(
     and a device sign-in it was for is denied."""
     from server.auth import device, oidc
 
-    if isinstance(resolved, _Denied):
-        reason = resolved.reason
-    else:
-        reason = "no loom account for this email" if email else "verified email required"
-    await signin_denied(str(id_claims.get("email") or ""), reason)
+    if resolved is None:
+        resolved = _Denied("no loom account for this email" if email else "verified email required")
+    await signin_denied(str(id_claims.get("email") or ""), resolved.reason)
     await oidc.revoke(upstream, provider=provider)
     if pending["kind"] == "device":
         await device.deny(pending.get("user_code", ""))
-    return denied_page(f"{reason}; ask your Loom operator for access")
+    return denied_page(resolved.shown or f"{resolved.reason}; ask your Loom operator for access")
 
 
 async def pending_connection(pending: dict[str, Any]) -> org_connections.Connection | None:
@@ -1241,7 +1262,8 @@ async def _account_for(
     (link a password account, or try again later), why it signs in to none,
     or None: no account. Through an org's own `connection`, only that org's accounts; on an
     org host, or under `oidc_jit_org_mode=personal`, only those of the org the sign-in names
-    (`_platform_org`)."""
+    (`_platform_org`). JIT writes nothing in an org a call is refused in, and the person is
+    told why."""
     from server.auth.jit import finish_unfinished_account, jit_provision_for_email
     from server.auth.login import SignInUnavailable, resolve_identity_for_email
 
@@ -1270,6 +1292,8 @@ async def _account_for(
         return await jit_provision_for_email(
             email, connection=connection, platform_org=within, hd=str(pending.get("hd", ""))
         )
+    except (OrgSuspendedError, OrgNotFoundError) as e:
+        return _Denied(*_org_refusal(e))
     except SignInUnavailable as e:
         log.warning("oidc callback: the account could not be read: %s", e)
         await revoke_at(pending, upstream)
@@ -1345,28 +1369,47 @@ async def _refused_sign_in(
     subject: str, pending: dict[str, Any], upstream: str, *, org: str = "", verified_email: str = ""
 ) -> Response | None:
     """A person refused by provisioning or by a login handle no token carries
-    (`login.handle_refusal`), a retryable read failure, or None to carry on."""
+    (`login.handle_refusal`), an org a call is refused in (`login.refuse_unadmitted_org`),
+    a retryable read failure, or None to carry on."""
     from server.auth import device
-    from server.auth.login import SignInUnavailable, handle_refusal
+    from server.auth.login import SignInUnavailable
 
-    if refused := handle_refusal(subject):
-        why, shown = "reserved login handle", refused
-    else:
-        try:
-            deactivated = await scim.refuses_subject(
-                subject, org=org, verified_email=verified_email
-            )
-        except SignInUnavailable:
-            await revoke_at(pending, upstream)
-            return sign_in_unavailable(restart_url(pending))
-        if not deactivated:
-            return None
-        why, shown = _SIGN_IN_REFUSED, f"{_SIGN_IN_REFUSED}; ask your Loom operator for access"
+    try:
+        why, shown = await _sign_in_refusal(subject, org, verified_email)
+    except (SignInUnavailable, BackendUnavailableError):
+        await revoke_at(pending, upstream)
+        return sign_in_unavailable(restart_url(pending))
+    if not why:
+        return None
     await signin_denied(subject, why)
     await revoke_at(pending, upstream)
     if pending["kind"] == "device":
         await device.deny(pending["user_code"])
     return denied_page(shown)
+
+
+async def _sign_in_refusal(subject: str, org: str, verified_email: str) -> tuple[str, str]:
+    """Why `subject` signs in to nothing, for the audit row and for the page; ('', '')
+    when they may sign in. An org is checked only when the sign-in names one."""
+    from server.auth.login import handle_refusal, refuse_unadmitted_org
+
+    if refused := handle_refusal(subject):
+        return "reserved login handle", refused
+    if org:
+        try:
+            await refuse_unadmitted_org(org)
+        except (OrgSuspendedError, OrgNotFoundError) as e:
+            return _org_refusal(e)
+    if await scim.refuses_subject(subject, org=org, verified_email=verified_email):
+        return _SIGN_IN_REFUSED, f"{_SIGN_IN_REFUSED}; ask your Loom operator for access"
+    return "", ""
+
+
+def _org_refusal(e: OrgSuspendedError | OrgNotFoundError) -> tuple[str, str]:
+    """The audit reason and the page's text for a sign-in to an org a call is refused in,
+    whether the org check or JIT refused it."""
+    why = "org not active" if isinstance(e, OrgSuspendedError) else "org not registered"
+    return why, e.message
 
 
 def _link_cookie(ticket: str) -> str:
@@ -1553,7 +1596,8 @@ async def _declined_password_account(
     the operator, who frees the address by releasing that account. One in
     another org shares nothing with the JIT org, and the person goes on to an
     account of their own. Through an org's own connection the JIT org is that org, and on
-    an org host or under `oidc_jit_org_mode=personal` the org the sign-in names."""
+    an org host or under `oidc_jit_org_mode=personal` the org the sign-in names. A JIT org
+    a call is refused in is denied as at the callback (`_account_for`)."""
     from server.auth import device
     from server.auth.jit import jit_provision_for_email
     from server.auth.login import SignInUnavailable
@@ -1576,14 +1620,19 @@ async def _declined_password_account(
         subject={"namespaces": [a["namespace"] for a in declined]},
     )
     if any(a["org"] == (connection_org or within or settings.oidc_jit_org) for a in declined):
-        reason, advice = "another account uses this email", "ask your Loom operator to release it"
+        reason = "another account uses this email"
+        shown = f"{reason}; ask your Loom operator to release it"
         identity = None
     else:
-        reason, advice = "no loom account for this email", "ask your Loom operator for access"
+        reason = "no loom account for this email"
+        shown = f"{reason}; ask your Loom operator for access"
         try:
             identity = await jit_provision_for_email(
                 email, connection=connection, platform_org=within, hd=str(sign_in.get("hd", ""))
             )
+        except (OrgSuspendedError, OrgNotFoundError) as e:
+            reason, shown = _org_refusal(e)
+            identity = None
         except SignInUnavailable:
             await revoke_at(sign_in, upstream)
             return sign_in_unavailable(restart_url(sign_in))
@@ -1592,7 +1641,7 @@ async def _declined_password_account(
         await revoke_at(sign_in, upstream)
         if sign_in["kind"] == "device":
             await device.deny(sign_in["user_code"])
-        return denied_page(f"{reason}; {advice}")
+        return denied_page(shown)
     return await _signed_in_as(sign_in, identity, upstream, email)
 
 
@@ -1812,14 +1861,13 @@ class OrgSuspendedGrantError(OAuthError):
         super().__init__("access_denied", 403, description=f"org {quoted_name(org)} is suspended")
 
 
-async def _refuse_unadmitted_org(org: str) -> None:
-    """Refuse a grant in an org the registry does not admit: `OrgSuspendedGrantError`, or
-    invalid_grant for one missing where it is required."""
-    from server.auth import tenancy
+async def _refuse_unadmitted_grant(org: str) -> None:
+    """Refuse a grant in an org the registry does not admit (`login.refuse_unadmitted_org`):
+    `OrgSuspendedGrantError`, or invalid_grant for one missing where it is required."""
+    from server.auth.login import refuse_unadmitted_org
 
-    write_deadline.start()  # before the check that admits the org
     try:
-        await tenancy.check_registry(org)
+        await refuse_unadmitted_org(org)
     except OrgSuspendedError:
         raise OrgSuspendedGrantError(org) from None
     except OrgNotFoundError:
@@ -1836,7 +1884,7 @@ async def issue_tokens(
     issued) gets nothing; that is read from ClickHouse, not this process's
     snapshot, and a failed read raises so the caller puts the credential back.
     `generation` is the refresh token's place in its session's rotations. An org the
-    registry does not admit gets nothing (`_refuse_unadmitted_org`): these grants mint with
+    registry does not admit gets nothing (`_refuse_unadmitted_grant`): these grants mint with
     no call the gate checks. A subject no token carries (`login.handle_refusal`) gets
     nothing either, from a grant an older build saved for it too."""
     from server.auth.device import DEVICE_CLIENT_ID
@@ -1845,7 +1893,7 @@ async def issue_tokens(
 
     if refused := handle_refusal(grant["subject"]):
         raise _invalid_grant(refused)
-    await _refuse_unadmitted_org(grant["org"])
+    await _refuse_unadmitted_grant(grant["org"])
     if await scim.refuses_subject(
         grant["subject"], org=grant["org"], verified_email=grant.get("verified_email", "")
     ):
@@ -1977,7 +2025,8 @@ async def end_session(grant: Grant | Device, reason: str) -> FamilyEnd | None:
 
     When the revocation cannot be written, a `revocation_owed` row stands in
     for it: the revocation snapshot every process loads counts the family as
-    revoked. Raises only when neither landed. Returns how the key ended: None
+    revoked. Raises only when neither is confirmed written: a write whose
+    commit answer was lost may be in force. Returns how the key ended: None
     when Keeper could not end it."""
     family = grant["family"]
     assert family, "a grant with no family (a pending device grant) names no session"
@@ -2090,7 +2139,7 @@ async def end_replayed_session(e: CodeReplayed, what: str) -> OAuthError:
         return _ended_session_error()
     try:
         end = await end_session(e.grant, f"{what} replayed")
-    except Exception:  # nothing durable landed: the presenter is told to retry
+    except Exception:  # neither row is confirmed written: the presenter is told to retry
         log.exception("oauth: ending a replayed %s's session failed", what)
         return _unavailable()
     # A logout or a replay ended it before: no new theft.
@@ -2111,13 +2160,13 @@ async def _refuse_ended_session(e: SessionEnded) -> OAuthError:
 async def _record_ended_session(e: SessionEnded, reason: str) -> bool:
     """While the ended session's tokens may verify, write its revocation row if it
     is missing and revoke the IdP token the credential holds; past that the key
-    answers alone. False when the row could not be written: the presenter retries."""
+    answers alone. False when the row is not confirmed written: the presenter retries."""
     if _outlived_its_tokens(e.ended_at):
         return True
     if not await _revocation_stored(e.grant["family"]):
         try:
             await end_session(e.grant, reason)
-        except Exception:  # nothing durable landed
+        except Exception:  # neither row is confirmed written
             log.exception("oauth: writing ended session %s's revocation failed", e.grant["family"])
             return False
     await _revoke_upstream(e.grant)
@@ -2295,11 +2344,10 @@ async def _admit_refresh(rid: str, g: Grant) -> None:
     is retired and its IdP token revoked. A grant holding an IdP token is refused unspent
     while no value can be sealed: the IdP rotates that token, and neither the next grant nor
     a put-back could keep its successor."""
-    from server.auth import tenancy
+    from server.auth.login import refuse_unadmitted_org
 
-    write_deadline.start()  # before the check that admits the org
     try:
-        await tenancy.check_registry(g["org"])
+        await refuse_unadmitted_org(g["org"])
         if g["upstream_refresh"]:
             require_sealable()
     except OrgSuspendedError as e:
@@ -2377,7 +2425,7 @@ async def _refresh_session(grant: Grant, refresh_token: str) -> dict[str, Any]:
         raise _invalid_grant("this person cannot sign in under the cell's provisioning policy")
     # Again before the IdP call: an org suspended since the spend rotates no IdP token, and
     # an org the registry lacks, which `admit` let through, is refused here.
-    await _refuse_unadmitted_org(grant["org"])
+    await _refuse_unadmitted_grant(grant["org"])
     from server.auth import oidc
 
     id_token = access_token = ""
@@ -2484,7 +2532,8 @@ async def _still_in_group(
 
 def _refused(e: machines.Refused) -> OAuthError:
     status = {"invalid_client": 401, "temporarily_unavailable": 503}.get(e.error, 400)
-    return OAuthError(e.error, status, description=e.description, extra=e.extra)
+    headers = {"Retry-After": str(e.retry_after_s)} if e.retry_after_s else None
+    return OAuthError(e.error, status, description=e.description, headers=headers, extra=e.extra)
 
 
 def _client_assertion(f: dict[str, str]) -> str:
@@ -2551,12 +2600,20 @@ async def _delegation_admitted() -> None:
         )
 
 
+def _aud_principal(f: dict[str, str]) -> str | None:
+    """The audience a delegation grant asks its token to be bound to (`aud_principal`),
+    None for none. RFC 8693's `audience` names a target service, never a principal, and
+    is not read."""
+    return f.get("aud_principal", "").strip() or None
+
+
 async def _delegation_code_grant(
     f: dict[str, str], audiences: list[str], *, jkt: str = ""
 ) -> dict[str, Any]:
     """A consented bot redeems the code a person's approval sent it, proving its key, for
-    an access token that reads as the person (bound to `jkt` when given) and a refresh
-    grant (`consent.redeem_code`)."""
+    an access token that reads as the person and a refresh grant (`consent.redeem_code`):
+    the token is bound to `jkt` when given, and to the consented audience its optional
+    `aud_principal` names."""
     from server.auth import consent
 
     assertion = _client_assertion(f)
@@ -2571,6 +2628,7 @@ async def _delegation_code_grant(
             code_verifier=f.get("code_verifier", ""),
             since=since,
             jkt=jkt,
+            audience=_aud_principal(f),
         )
     except machines.Refused as e:
         raise _refused(e) from None
@@ -2581,25 +2639,37 @@ async def _delegation_code_grant(
 async def _delegation_exchange_grant(
     f: dict[str, str], audiences: list[str], *, jkt: str = ""
 ) -> dict[str, Any]:
-    """A consented bot exchanges its refresh grant (`subject_token`), with a proof of its
-    key as `actor_token`, for an access token that reads as the person, bound to `jkt`
-    when given (`consent.exchange`). The optional `consent_code_challenge`,
-    `consent_return_url` and `consent_client_state` let a `delegation_required` refusal
-    carry a consent link."""
+    """A consented bot exchanges, with a proof of its key as `actor_token`, its refresh
+    grant (`subject_token` a refresh_token, `consent.exchange`) or a person assertion
+    naming a member of a group an org admin consented for (`subject_token` a jwt,
+    `consent.exchange_for_member`) for an access token that reads as the person, bound to
+    `jkt` when given and to the consented audience its optional `aud_principal` names (a
+    group consent binds none). The optional `consent_code_challenge`, `consent_return_url`
+    and `consent_client_state` let a `delegation_required` refusal carry a consent link."""
     from server.auth import consent
 
+    subject_type = f.get("subject_token_type")
     if (
         f.get("actor_token_type") != machines.JWT_TOKEN_TYPE
-        or f.get("subject_token_type") != machines.REFRESH_TOKEN_TYPE
+        or subject_type not in (machines.REFRESH_TOKEN_TYPE, machines.JWT_TOKEN_TYPE)
         or not f.get("subject_token")
     ):
         raise OAuthError(
             "invalid_request",
-            description="send the bot's client assertion as actor_token (a jwt) and its "
-            "refresh grant as subject_token (a refresh_token)",
+            description="send the bot's client assertion as actor_token (a jwt), and as "
+            "subject_token its refresh grant (a refresh_token) or a person assertion (a jwt)",
         )
+    member = subject_type == machines.JWT_TOKEN_TYPE
     since = int(time.time())  # before the bot or the consent is read: see _machine_tokens
     await _delegation_admitted()
+    # Before either assertion is spent, so the bot resends both while they are fresh.
+    if member and not await machines.fleet_at_cached(consent.ADMIN_CONSENT_MIGRATION):
+        raise OAuthError(
+            "temporarily_unavailable",
+            503,
+            description="group-consent tokens wait until every replica can check them",
+            headers={"Retry-After": "30"},
+        )
     m = await _verified_assertion(f["actor_token"], f.get("client_id", ""), audiences)
     try:
         params = consent.link_params(f, m)
@@ -2608,7 +2678,20 @@ async def _delegation_exchange_grant(
     # Counted against the bot's exchange limit once its key is proved, as a workload's is.
     await _admit_exchange(m["name"], "")
     try:
-        return await consent.exchange(m, f["subject_token"], since=since, params=params, jkt=jkt)
+        audience = _aud_principal(f)
+        if member:
+            return await consent.exchange_for_member(
+                m,
+                f["subject_token"],
+                audiences=audiences,
+                since=since,
+                params=params,
+                jkt=jkt,
+                audience=audience,
+            )
+        return await consent.exchange(
+            m, f["subject_token"], since=since, params=params, jkt=jkt, audience=audience
+        )
     except machines.Refused as e:
         raise _refused(e) from None
     except LoomServerError:  # any failed read, a 504 too: an OAuth client reads `error` only
@@ -2752,7 +2835,8 @@ async def _machine_tokens(
         issued_at=since,
         parent_subjects=[trust] if agent else None,
         parent_iats=[since] if agent else None,
-        # The bot's narrowing flags, on an agent's token too; none on an unflagged bot's.
+        # The bot's token flags (`BotFlags.in_token`), on an agent's token too; none on an
+        # unflagged bot's.
         bot_flags=bot_flags.to_claim(bot_flags.from_row(m)),
         cnf_jkt=jkt,
     )
@@ -2896,7 +2980,7 @@ async def _log_out_spent(grant: Grant | Device, reason: str) -> None:
 async def _end_for_logout(grant: Grant | Device, reason: str) -> FamilyEnd | None:
     try:
         return await end_session(grant, reason)
-    except Exception as e:  # nothing durable landed: the client must not think it did
+    except Exception as e:  # neither row is confirmed written: the client is told to retry
         log.exception("oauth: logout could not end session %s", grant["family"])
         raise _unavailable() from e
 

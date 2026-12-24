@@ -41,7 +41,9 @@ Search every plane of the caller's Loom content in one call.
 | `until` | `AwareDatetime \| None` | `None` | Keep only memory rows and documents dated at or before this time, by the date `since` compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). |
 | `date` | `Literal['modified', 'created'] \| None` | `None` | The date `since` and `until` compare: unset, each document's own (a recording copy's meeting start, every other document's last change); modified, the source's last change, else the write time; created, when the document was created at its… |
 | `sources` | `list[str]` | *(computed)* | Keep only documents from these sources, by name, their mirrored copies included; memory, profile, conversations and tracker are skipped (`filtered_out`). |
-| `kinds` | `list[str]` | *(computed)* | Keep only documents from sources of these kinds (a source's `kind`); with `sources`, both must hold. |
+| `kinds` | `list[str]` | *(computed)* | Keep only documents from sources of these kinds (a source's `kind`), or the chunks that hold a term of the query as a key (`<kind>:<term>`) of a key kind a source's extractor declares; with `sources`, both must hold. |
+| `linked_to` | `LinkedTo \| None` | `None` | Keep only documents with a visible link to the item at `address`, of `relations` (unset: any), `direction` read from the address's side (default both); memory, profile, conversations, tracker, the catalogue and live sources are skipped… |
+| `not_linked` | `NotLinked \| None` | `None` | Keep only documents with no visible link of `relations`, `direction` read from the document's side; the other sections are skipped as for `linked_to`. |
 | `order` | `Literal['relevance', 'recent'] \| None` | `None` | relevance: best first. recent: newest first by last change; the knowledge section reads by words in date order with no reranker and pages past `top_k` by its `cut.next`, conversations list newest first, and memory, profile and tracker are… |
 | `recipe` | `Literal['', 'fast', 'balanced', 'quality', 'verbatim', 'code', 'temporal', 'graph']` | `''` | Named `memory.search` preset for the memory leg (`fast`, `balanced`, `quality`, ...); empty = the server's defaults. |
 | `bodies` | `Literal['full', 'excerpt', 'none', 'unit'] \| None` | `None` | What each hit carries; unset serves each section's stored unit, a memory hit's write-time clip (a `kind:summary` row its head, `next` reads the rest) and a document's matched passage, whatever the namespace's retrieval defaults set. |
@@ -56,6 +58,7 @@ Search every plane of the caller's Loom content in one call.
 | `sections` | `list[Literal['memory', 'knowledge', 'profile', 'conversations', 'tracker', 'catalog']] \| None` | `None` | The corpora to search, each named once; unset searches every one. |
 | `coverage` | `Literal['summary', 'full']` | `'summary'` | How much the coverage block lists: `summary` keeps it within 1,000 characters, `full` lists every leg, source and namespace; default `summary`. |
 | `snippet_chars` | `int \| None` | `None` | Cut each knowledge hit's text to at most this many characters (40 to 4,000) around the `contains` match, else the part holding the most query words, else its head; a cut hit carries `snippet_truncated` and a `next` that reads the whole… |
+| `recheck_permissions` | `int` | `0` | How many top per-item knowledge hits to recheck live at the source (0 to 50, capped by knowledge_search_recheck_max_items); default 0. |
 | `fields` | `list[str] \| None` | `None` | Only these hit fields, by name, in every section; each hit also keeps what addresses it (a document's `source_uri`, a memory's `memory_key`), its `namespace`, `ref`, `next` and `source_class`. |
 | `format` | `Literal['objects', 'table']` | `'objects'` | table: each section's `results` as `columns`, `rows` (one array per hit, null where a hit lacks the field) and `constants` (the columns equal on every hit). |
 | `lifecycle` | `Literal['include', 'down_rank', 'exclude_archived']` | `'include'` | How knowledge hits of archived sources and namespaces rank, as on knowledge.search: `include` (the default) keeps their rank, `down_rank` multiplies their score by the namespace's factor, `exclude_archived` leaves them out and counts them… |
@@ -74,6 +77,7 @@ Search every plane of the caller's Loom content in one call.
 | `block_types` | `list[str]` | *(computed)* | Only document chunks of these block types (`heading`, `paragraph`, `code`, ...); the other sections are skipped (`filtered_out`). |
 | `brute_force` | `bool` | `False` | Rank the documents by brute force even where a namespace's index is on: slower, highest recall. |
 | `rerank` | `str` | `''` | Reranker for the knowledge section's fused head: "" = the deployment default (LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT), "none" = off, "builtin:openai[:&lt;model>]", "builtin:cohere[:&lt;model>]", "builtin:local[:&lt;alias>]" or an endpoint name in… |
+| `expand` | `ExpandRequest \| None` | `None` | What to add to each knowledge hit once the answer is ranked, which moves none: `links` adds the links of its document you may read under `linked`. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 Options this op takes and [`knowledge.search`](knowledge.md#knowledgesearch) does not:
@@ -101,6 +105,7 @@ Options both take that this op reads otherwise than [`knowledge.search`](knowled
 | `dedupe` | Copies of one passage fold by default; knowledge.search folds none by default. |
 | `fields` | Takes the hit fields of every section, such as memory_key, where knowledge.search refuses a name its document and live hits lack. |
 | `format` | A table renders the hits of every section; knowledge.search renders its document and live hits. |
+| `literal` | Defaults to auto, which also runs whole-identifier passes over the documents; knowledge.search defaults to off. |
 | `namespace_scope` | Unset reads all_mine, or this with a time field; knowledge.search defaults to all_mine. |
 | `namespaces` | A name the caller cannot read, or that does not exist, is left out and counted in namespaces_unread_count, where knowledge.search refuses the call. |
 | `order` | Unset follows the query, relevance with a word and recent without; knowledge.search defaults to relevance. |
@@ -113,6 +118,7 @@ Options both take that this op reads otherwise than [`knowledge.search`](knowled
 | `namespaces_unread_count` | `int \| None` | How many names of the request's `namespaces` were not searched because the caller cannot read them or they do not exist, counted alike and never named. |
 | `tracker` | `dict[str, Any] \| None` | Issue/PR matches, less the `duplicate_dropped` rows that a served knowledge hit names, or a scoped defect report's duplicate-check verdict even with no matches; absent for empty general search or an unavailable, failed or timed-out leg. |
 | `live` | `LiveSearchResults \| None` | Ephemeral connected-source hits and live-source rows; absent unless the optional live section answered. |
+| `searched` | `str` | When no section holds a hit, one sentence that says where the memory and knowledge sections looked: the namespaces, the caller's private notes if they can have any, and what they did not search in time; absent when neither ran. |
 | `applied` | `list[Applied]` | Request options served differently from how they were asked, such as a `live_deadline_ms` past its ceiling; absent when every option was served as sent. |
 | `abstain_code` | `str \| None` | `page_expired` when the request's `page` is unknown, expired or parked for another caller, with no hits: run the search again. |
 | `set_changed` | `bool \| None` | On a later page of a search ordered by date: true when a document it lists was written, or its scope (namespaces, sources) changed, since the first page was read, so the pages may miss or repeat a document; false when neither. |

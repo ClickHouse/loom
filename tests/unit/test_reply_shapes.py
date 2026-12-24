@@ -4,8 +4,8 @@ hook, or the replay an `offset` shape and a `ReplyResume` input make) unless its
 dropped rows (`NO_RESUME`), fits or pages itself (`FITS_ITSELF`, `PAGES_ITSELF`), is never
 replayed (`NOT_REPLAYED`: it answers anew, its call carries a credential or its call is as
 large as a page) or is never cut (`WHOLE_ONLY`), a relevance search never replays, no op that
-replays reaches a model call however many calls down, and the refusal words its next step by
-the bound that set the budget."""
+replays reaches a model call however many calls down but through a ranking its cut pinned
+(`REPLAYS_PINNED`), and the refusal words its next step by the bound that set the budget."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ from server.operations.reply_shape import (
     ReplyResume,
 )
 from server.settings import Settings
-from server.transport.reply_budget import DEFAULT_SHAPE, PARKERS, shape_of
+from server.transport.reply_budget import DEFAULT_SHAPE, PARKERS, PINNERS, shape_of
 from tests.unit._call_graph import Function, callees, calls_method, paths_to
 from tests.unit._credential_fields import credential_fields
 from tests.unit.tracked_files import tracked
@@ -42,6 +42,7 @@ from tests.unit.tracked_files import tracked
 BY_NAME = {op.name: op for op in ALL_OPERATIONS}
 # The ops whose reply is never cut, each with why.
 WHOLE_ONLY = {
+    "audit.reads": "its `next` resumes after the page's last row, past any row a cut left out",
     "erasure.speaker_preview": "a confirmation erases what the preview lists",
     "memory.chain": "its edges name its nodes, and its own boolean `cut` is the walk's",
 }
@@ -94,11 +95,6 @@ ANSWERS_ANEW = {
     "memory.ask": "synthesizes its answer with a model and credits the memories it cites",
     "memory.brief": "answers through memory.ask",
     "code.ask": "may synthesize its answer with a model, and writes a search trace",
-    "code.context_pack": (
-        "builds a task's briefing around a code.search, which may ask a model: a cut falls "
-        "in that one text or in its lessons, neither a list of the search's hits a page "
-        "could read again by key"
-    ),
     "tracker.duplicate_check": "may rerank and judge its candidates with a model",
     "namespace.tune": "drafts entity types with a model under `draft_entity_types`",
     "context.pack": "its document section may rerank with a model",
@@ -122,6 +118,23 @@ REPEATS_A_LARGE_CALL = {
 # The read ops whose call is never replayed: a cut of one falls where its reply is largest
 # and names no continuation, and its shape names the fields that narrow it.
 NOT_REPLAYED = {**ANSWERS_ANEW, **HOLDS_A_CREDENTIAL, **REPEATS_A_LARGE_CALL}
+# The read ops whose call may ask a model and that continue by replaying it, each with
+# why its replays ask none: a cut pins what the call ranked (`PINNERS`), and each replay
+# reads it by key in place of the ranking, through a call `PINNED_CALLS` names.
+REPLAYS_PINNED = {
+    "code.context_pack": (
+        "builds a task's briefing around a code.search, which may ask a model: a cut parks "
+        "the search's hits, and each replay builds the briefing again from them"
+    ),
+}
+# The calls toward a ranking that a replay of an op in `REPLAYS_PINNED` never makes, each
+# with why: the scans of what a replay reaches do not follow them.
+PINNED_CALLS = {
+    (
+        "server.code.app.context.handle_code_context_pack",
+        "server.code.app.context._task_hits",
+    ): "a replay sends the `page` its cut parked the search's hits in, read by key instead",
+}
 # The model clients: a call that reaches one asks a model. The reranker dispatcher calls
 # a reranking model, a provider's or a local one, under the fast posture too.
 MODEL_CLIENTS = (
@@ -256,9 +269,11 @@ DECLARED = {
     "decision.precedents": ("items", ("precedents",), ("top_k",)),
     "memory.demonstrate": ("items", ("demonstrations",), ("k", "max_block_chars")),
     "procedure.match": ("items", ("matches",), ("top_k",)),
+    "code.context_pack": ("items", ("lessons",), ("token_budget", "sections")),
     "code.read": ("self", (), ()),
     "code.diagram": ("self", (), ()),
     "code.rename_plan": ("self", (), ()),
+    "audit.reads": ("whole", (), ("limit",)),
     "erasure.speaker_preview": ("whole", (), ("namespaces",)),
     "memory.chain": ("whole", (), ("depth", "direction")),
 }
@@ -327,7 +342,7 @@ def test_a_cut_names_a_continuation_unless_its_op_is_listed_with_why():
     assert set(PARKS_SOME) <= set(PARKERS) and all(PARKS_SOME.values())
     # A replay of a costly read is listed with why only while the op replays, and each op
     # that replays a ranked search or an embedding call is listed.
-    costly = paths_to([BY_NAME[n].handler for n in replayed], _costly)
+    costly = paths_to([BY_NAME[n].handler for n in replayed], _costly, skip=PINNED_CALLS)
     assert {n for n in replayed if BY_NAME[n].handler in costly} <= set(REPLAYS_A_COSTLY_READ)
     # The scan sees an embedding call the handler makes itself, through a value.
     assert BY_NAME["namespace.search_categories"].handler in costly
@@ -496,10 +511,11 @@ def test_an_offset_shape_on_a_relevance_search_is_caught():
 def _model_paths() -> dict[str, tuple[str, ...]]:
     """Each op that replays, answers anew or asks and parks whose handler reaches a model
     client, however many calls down (`tests/unit/_call_graph.py`), with the shortest chain
-    of calls there, never through a call `NO_MODEL_CALL` names."""
+    of calls there, never through a call `NO_MODEL_CALL` or `PINNED_CALLS` names."""
     asks = {*ANSWERS_ANEW, *ASKS_AND_PARKS}
     ops = [op for op in ALL_OPERATIONS if _resumes_by_offset(op) or op.name in asks]
-    found = paths_to([op.handler for op in ops], MODEL_CLIENTS, skip=NO_MODEL_CALL)
+    skip = {*NO_MODEL_CALL, *PINNED_CALLS}
+    found = paths_to([op.handler for op in ops], MODEL_CLIENTS, skip=skip)
     return {op.name: found[op.handler] for op in ops if op.handler in found}
 
 
@@ -539,8 +555,24 @@ def test_an_op_that_may_ask_a_model_and_parks_never_replays():
         assert not issubclass(op.input_model, ReplyResume), name
 
 
+def test_an_op_whose_replay_is_pinned_reaches_a_model_only_through_a_call_it_skips():
+    """An op that may ask a model and replays has a pin that its cut stores (`PINNERS`) and
+    takes the `page` its replays send, and its handler reaches a model client only through
+    a call `PINNED_CALLS` names, which no replay makes."""
+    assert set(REPLAYS_PINNED) == set(PINNERS) and all(REPLAYS_PINNED.values())
+    assert all(PINNED_CALLS.values())
+    for name in REPLAYS_PINNED:
+        op = BY_NAME[name]
+        assert _resumes_by_offset(op) and issubclass(op.input_model, ReplyResume), name
+        assert "page" in op.input_model.model_fields and name not in PARKERS, name
+    handlers = [BY_NAME[name].handler for name in REPLAYS_PINNED]
+    asked = paths_to(handlers, MODEL_CLIENTS, skip=NO_MODEL_CALL)
+    assert all(handler in asked for handler in handlers)
+    assert not set(_model_paths()) & set(REPLAYS_PINNED)
+
+
 def test_each_call_the_model_scan_skips_is_one_the_caller_makes():
-    for caller, callee in NO_MODEL_CALL:
+    for caller, callee in {**NO_MODEL_CALL, **PINNED_CALLS}:
         made = callees(inspect.unwrap(pkgutil.resolve_name(caller)))
         assert inspect.unwrap(pkgutil.resolve_name(callee)) in made, caller
 
@@ -582,6 +614,7 @@ def test_the_continuation_fields_are_hidden_from_mcp_listings():
 UNCUT_LISTS = {
     "knowledge.outline": {"section_chunk_idxs", "repositories"},
     "skill.get": {"contributors"},
+    "code.context_pack": set(),
 }
 
 

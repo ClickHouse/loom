@@ -88,11 +88,15 @@ vi.mock("../../api/suggestionCount", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/suggestionCount")>()),
   countSuggestions: vi.fn(async () => 0),
 }));
-// The Suggestions tab's list, which no other tab reads: none listed.
+// The Suggestions tab's lists, which no other tab reads: none listed.
 vi.mock("../../api/suggestions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/suggestions")>()),
   listSuggestions: vi.fn(async () => ({ suggestions: [], next_cursor: "", hidden: 0, paused_reason: "" })),
   decideSuggestions: vi.fn(),
+}));
+vi.mock("../../api/changeRequests", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/changeRequests")>()),
+  listChangeRequests: vi.fn(async () => ({ cards: [], total: 0, next_cursor: "" })),
 }));
 // The Upstream changes tab's list, which no other tab reads.
 vi.mock("../../api/upstream", () => ({
@@ -1156,6 +1160,22 @@ describe("ReviewQueue", () => {
     expect(screen.queryByText("Nothing here rests on a change any more")).toBeNull();
   });
 
+  // Fails when the tab counts one of its two kinds alone, or hides while only memories that
+  // name something of a replaced decision wait.
+  it("counts the changed upstreams and the replaced decisions in one tab", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ upstream_changed: 2, names_replaced: 3 }));
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await waitFor(() => expect(tabNames()).toEqual(["Upstream changes5"]), WAIT);
+    cleanup();
+    resetReviewWork();
+    useStore.setState({ reviewWork: {} });
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ names_replaced: 3 }));
+    render(<ReviewQueue />);
+    await waitFor(() => expect(tabNames()).toEqual(["Upstream changes3"]), WAIT);
+  });
+
   // Fails if the Suggestions tab shows while none wait, hides while some do, or does not
   // count them; the page's worklist count leaves them out, so the page counts them in a
   // worklist read of their own.
@@ -1200,6 +1220,18 @@ describe("ReviewQueue", () => {
     expect(tabNames()).toEqual(["Suggestions2"]);
     expect(screen.queryByText(/Nothing waits for a decision/)).toBeNull();
     await waitFor(() => expect(listSuggestions).toHaveBeenCalled(), WAIT);
+  });
+
+  // Fails if the changes agents ask for do not count on the tab, or do not open it for the
+  // writer who decides them.
+  it("opens on Suggestions for a writer when a change an agent asks for waits", async () => {
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ change_request: 1 }, "writer"));
+    vi.mocked(countSuggestions).mockResolvedValue(2);
+    seed("ns-a", "writer");
+    render(<ReviewQueue />);
+    await waitFor(() => selected(/Suggestions/), WAIT);
+    expect(tabNames()).toEqual(["Suggestions3"]);
+    expect(screen.queryByText(/decides these/)).toBeNull();
   });
 
   // Fails if a link to Suggestions lands elsewhere while none wait.

@@ -171,6 +171,8 @@ def _synth_payload(model: type, *, seed: _Seed, namespace: str) -> dict[str, Any
         "seed_entity": seed.entity,
         "entity": seed.entity,
         "subject": seed.entity,
+        # grants.resolve: one person to look up, so its model accepts the body.
+        "subjects": ["canary@example.com"],
         "entities": [seed.entity],
         # The two ends of tenant A's canary path, which meet only at its middle entity.
         "entity_a": seed.path_ends[0],

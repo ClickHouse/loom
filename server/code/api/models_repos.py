@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, StringConstraints, field_validator
 
 from server.code.api.models_common import _CodeIdentity
 from server.code.api.models_status import CodeTierHealth
+from server.code.domain.audience import AUDIENCE_GRANTS_MAX
 from server.code.domain.index.remote import RepoReference
 from server.code.domain.index.repo_documents import (
     MAX_INDEX_NAMES,
@@ -29,6 +30,12 @@ from server.settings.catalog import GIT_PROXY_IDENTITY
 
 # An empty `git_proxy_identity` (the deployment's default) or one identity.
 _GIT_PROXY_IDENTITY_OR_EMPTY = f"^(?:{GIT_PROXY_IDENTITY.pattern})?$"
+# One audience grant as sent: `group:<id>` or `public`, checked by the handler, which
+# names the spelling it expects.
+AudienceGrant = Annotated[str, StringConstraints(min_length=1, max_length=140)]
+# Where a repository's audience grants come from: '' never set, `op` its maintainers,
+# `config` the deployment configuration.
+AudienceGrantsSource = Literal["", "op", "config"]
 
 # ============================================================
 # code.repos — readable repositories and permitted access metadata
@@ -284,6 +291,13 @@ class CodeRepoSummary(ProjectedRow):
     # False on every other row: a standard repository's branch admin turns it on from
     # `my_role`.
     may_turn_on_inheritance: bool = False
+    # The groups (`group:<id>`), or `public`, that read the repository under an audience
+    # besides every org audience of org-readable code: its trunk's on a branch that takes
+    # the trunk's readers; [] when none, and on a row the caller may not read.
+    audience_grants: list[str] = Field(default_factory=list)
+    # Who set them: `op` its maintainers, `config` the deployment configuration, '' never
+    # set (and on a row the caller may not read).
+    audience_grants_source: AudienceGrantsSource = ""
     # The namespace of the repository's trunk, whose access change also reaches every
     # branch that takes its readers: the row's own on the trunk, '' where the repository
     # has none, on a branch registered before its trunk, on another entry on `master` or
@@ -489,8 +503,11 @@ class CodeRepoAddBranchInput(BaseModel):
     # Whether the new branch takes its trunk's readers (it must also be classified as the
     # trunk is, with a join rule no stricter); false closes the new branch to the trunk's
     # readers from creation. True stores the branch undecided, decided by the rule against
-    # the trunk, on a repository with no trunk yet and from a branch registered before its
-    # trunk (`newer_trunk`), whose readers that branch never takes.
+    # the trunk, on a repository with no trunk yet, from another entry on `master` or
+    # `main` than the trunk, which is no branch of it, from a branch registered before its
+    # trunk (`newer_trunk`), whose readers that branch never takes, from a branch whose
+    # own value is not true, and where the new branch is registered classified otherwise
+    # than its trunk or under a stricter join rule.
     inherits_trunk_access: bool = True
 
 
@@ -539,8 +556,15 @@ class CodeRepoSetAccessInput(BaseModel):
     # stricter. On a restricted repository true is an org admin's with an admin grant of
     # their own on the branch, sent first as a dry run, then with its `preview_sha256`.
     inherits_trunk_access: bool | None = None
-    # With `inherits_trunk_access` true on a restricted repository: answer `preview` and
-    # change nothing.
+    # The groups (`group:<id>`), or `public`, that read the repository under an audience,
+    # in a call of its own: null keeps the stored list, [] clears it. Set on the trunk, or
+    # on a branch that keeps its own readers; adding `public` is an org admin's, sent first
+    # as a dry run, then with its `preview_sha256`.
+    audience_grants: list[AudienceGrant] | None = Field(
+        default=None, max_length=AUDIENCE_GRANTS_MAX
+    )
+    # With `inherits_trunk_access` true on a restricted repository, or with
+    # `audience_grants`: answer the preview and change nothing.
     dry_run: bool = False
     # The `preview_sha256` of the dry run this call confirms.
     preview_sha256: str = Field("", pattern=r"^([0-9a-f]{64})?$")
@@ -557,20 +581,47 @@ class InheritancePreview(BaseModel):
     preview_sha256: str
 
 
+class RepoAudienceCounts(BaseModel):
+    """What a repository's audience grants reach: its namespaces, code and shared rows."""
+
+    # The repository's namespace and the branches that take its readers which `code.repos`
+    # lists to the caller; the counts cover every branch that takes them.
+    namespaces: list[str] = Field(default_factory=list)
+    # The indexed code chunks of those namespaces.
+    chunks: int = Field(default=0, ge=0)
+    # The indexed files of those namespaces.
+    files: int = Field(default=0, ge=0)
+    # Shared memory rows, active records and current documents written for no one user.
+    rows: int = Field(default=0, ge=0)
+
+
+class RepoAudiencePreview(RepoAudienceCounts):
+    """An audience grants change's dry run: its counts, and the hash that confirms it."""
+
+    # Send this back as `preview_sha256` to confirm; it changes when the change, the
+    # grants on the repository or its stored audience grants do, never with the counts.
+    preview_sha256: str
+
+
 class CodeRepoSetAccessOutput(BaseModel):
     org: str
     namespace: str
     # The repository's GitHub owner/name.
     repo: str
-    # The classification as written (lower-cased).
+    # The entry's classification after this call (lower-cased): as written by an access
+    # change, and as it stands by its two rows (with neither row, as configured) for a
+    # call that changes no access.
     classification: str
-    # The join policy as written (lower-cased).
+    # The entry's join policy after this call (lower-cased): as written by an access
+    # change, and the directory row's (with no directory row, the registry row's; with
+    # neither row, as configured) for a call that changes no access.
     join_policy: str
-    # The entry's classification before this call: `restricted` when either the
-    # entry, as this process last read it, or its directory row said so.
+    # The entry's classification before this call: `restricted` when its directory row or
+    # its registry row said so (an operator entry with no registry row: as configured).
     previous_classification: str
-    # The directory row's join policy before this call (when it had none: `open` for a
-    # public entry, else `approval`).
+    # The join policy before this call: the directory row's, and with no directory row the
+    # registry row's, which can be `closed` (where none is stored: `open` for a public
+    # entry, else `approval`).
     previous_join_policy: str
     # True when the namespace's directory row got the new access too, a branch added
     # from the page with no row yet getting its first one; False for an operator entry
@@ -584,14 +635,29 @@ class CodeRepoSetAccessOutput(BaseModel):
     # This call's access change set the branch apart from its trunk (classified otherwise,
     # or a stricter join policy), so it no longer takes the trunk's readers.
     inheritance_turned_off: bool = False
-    # A call on a trunk: the branches that take its readers and got the same access, of
-    # those `code.repos` lists to the caller.
+    # A call on a trunk: the branches it wrote, of those `code.repos` lists to the caller:
+    # those that take its readers, with the same access, and those a restriction
+    # restricted under their own stricter join policy.
     applied_to: list[str] = Field(default_factory=list)
     # A call on a trunk: its other branches that `code.repos` lists to the caller, which
     # keep their own readers and access.
     left_unchanged: list[str] = Field(default_factory=list)
     # A dry run's answer, and a confirm's counts as it applied: who reads the branch then.
     preview: InheritancePreview | None = None
+    # A call that sends `audience_grants`: the repository's list after it, as it stays
+    # after a dry run. [] on any other call, which changes the list only when a
+    # restriction drops `public`; `code.repos` lists it.
+    audience_grants: list[str] = Field(default_factory=list)
+    # A call that sends `audience_grants`: the repository's list before it; [] on any
+    # other call.
+    previous_audience_grants: list[str] = Field(default_factory=list)
+    # A call that sends `audience_grants`: who set the list after it (`code.repos`'s
+    # `audience_grants_source`); '' on any other call.
+    audience_grants_source: AudienceGrantsSource = ""
+    # An audience grants dry run's answer; nothing was stored.
+    audience_preview: RepoAudiencePreview | None = None
+    # A confirmed `public` addition's counts, read again as it applied.
+    audience_applied: RepoAudienceCounts | None = None
 
 
 class CodeRepoSetSourceInput(BaseModel):

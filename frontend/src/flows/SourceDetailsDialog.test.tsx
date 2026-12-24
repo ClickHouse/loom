@@ -707,6 +707,30 @@ describe("SourceDetailsDialog", () => {
     expect(screen.queryByText(/read this destination/)).toBeNull();
   });
 
+  it("lists each label the source's bot mapping reads as, a target that admits nothing marked", async () => {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      access: "mirrored",
+      reads_as: {
+        desk: ["group:support", "user:ann@example.com"],
+        ops: ["user:svc@example.com", "user:desk@example.com"],
+      },
+      reads_as_person: ["user:ann@example.com"],
+      reads_as_unchecked: ["user:desk@example.com"],
+    });
+    collection();
+    await screen.findByText("Runbook");
+    expect(rowLines("Bots read as")).toEqual([
+      "desk: group:support, user:ann@example.com (a person: admits nothing)",
+      "ops: user:svc@example.com, user:desk@example.com (couldn't be checked: admits nothing for now)",
+    ]);
+    cleanup();
+    // A source that maps no label, or a reader the server answers no mapping, shows no row.
+    collection();
+    await screen.findByText("Runbook");
+    expect(screen.queryByText("Bots read as", { selector: "dt" })).toBeNull();
+  });
+
   it("names the bound each copy's list is trusted for, and the cap that cuts a longer one", async () => {
     vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
       ...DETAIL,
@@ -2367,5 +2391,20 @@ describe("the details' sections by role", () => {
     );
     expect(within(absent).queryByText(ADVICE_UNREAD)).toBeNull();
     expect(within(absent).queryByRole("region", { name: "Mode advice" })).toBeNull();
+  });
+
+  // Fails when a running backfill is not in Coverage for every reader, or its Cancel is not
+  // in the administrator's Jobs.
+  it("a running backfill shows in Coverage, and its Cancel in the administrator's Jobs", async () => {
+    const derivation = { profile_version: 3, state: "backfill", done: 1200, total: 5000, unprocessed: {} };
+    open(ADMIN, { derivation });
+    const jobs = await screen.findByRole("region", { name: "Jobs" });
+    expect(within(jobs).getByRole("button", { name: "Cancel" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Coverage" })).toHaveTextContent("Re-deriving 1,200 / 5,000");
+    cleanup();
+    open(READER, { derivation: { profile_version: 3, state: "backfill", done: 0, total: 0 } });
+    const coverage = await screen.findByRole("region", { name: "Coverage" });
+    expect(coverage).toHaveTextContent("Backfill to profile version 3 under way");
+    expect(screen.queryByRole("region", { name: "Jobs" })).toBeNull();
   });
 });

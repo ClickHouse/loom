@@ -18,6 +18,7 @@ from pydantic import BaseModel
 
 from server.memory.domain.prompt_fence import UNTRUSTED_ANY_CLASS_FIELDS, UNTRUSTED_TEXT_FIELDS
 from server.transport.arg_check import asks_namespace
+from server.transport.mcp_runs import CLAIM_RUN_OPS
 
 if TYPE_CHECKING:
     from server.operations.base import Operation
@@ -288,6 +289,9 @@ def _strip_org_from_input_schema(schema: Any, op_name: str) -> Any:
        (`arg_check.asks_namespace`: a tracker op's names a tracker index):
        the server fills it, and strict-schema LLMs otherwise refuse or guess
        nonsense values.
+    3. ``run_id`` removed from ``required`` on the ops that take the run the connection
+       claims (`mcp_runs.CLAIM_RUN_OPS`), so a client that checks a call against the
+       schema sends one without it.
 
     The wire-level fields stay accepted by the server — purely a schema
     shape change to keep the LLM's surface narrow.
@@ -300,8 +304,12 @@ def _strip_org_from_input_schema(schema: Any, op_name: str) -> Any:
         out["properties"] = {k: v for k, v in props.items() if k not in _HIDDEN_IDENTITY_PROPS}
     req = out.get("required")
     if isinstance(req, list):
-        filled = () if asks_namespace(op_name) else ("namespace",)
-        out["required"] = [r for r in req if r not in (*_HIDDEN_IDENTITY_PROPS, *filled)]
+        filled = {*_HIDDEN_IDENTITY_PROPS}
+        if not asks_namespace(op_name):
+            filled.add("namespace")
+        if op_name in CLAIM_RUN_OPS:
+            filled.add("run_id")
+        out["required"] = [r for r in req if r not in filled]
     return out
 
 
@@ -343,6 +351,34 @@ def _marked_hidden(schema: dict[str, Any]) -> frozenset[str]:
     return frozenset(k for k, v in props.items() if isinstance(v, dict) and v.get("x-mcp-hidden"))
 
 
+def _without(schema: dict[str, Any], hidden: frozenset[str]) -> dict[str, Any]:
+    """`schema` without the properties `hidden` names."""
+    out = dict(schema)
+    props = out.get("properties")
+    if isinstance(props, dict):
+        out["properties"] = {k: v for k, v in props.items() if k not in hidden}
+    req = out.get("required")
+    if isinstance(req, list):
+        out["required"] = [r for r in req if r not in hidden]
+    return out
+
+
+def _nested_unmarked(schema: dict[str, Any]) -> dict[str, Any]:
+    """`schema` with each nested model in `$defs` stripped of its fields marked
+    `MCP_HIDDEN`, as the top level is."""
+    defs = schema.get("$defs")
+    if not isinstance(defs, dict):
+        return schema
+    marked = {name: _marked_hidden(body) for name, body in defs.items() if isinstance(body, dict)}
+    if not any(marked.values()):
+        return schema
+    stripped = {
+        name: _without(body, marked[name]) if marked.get(name) else body
+        for name, body in defs.items()
+    }
+    return {**schema, "$defs": stripped}
+
+
 def _strip_blob_fields_from_knowledge(op_name: str, schema: Any) -> Any:
     """Hide the op's dashboard-only input fields (`_HIDDEN_OP_PROPS`) from
     its MCP schema.
@@ -352,22 +388,16 @@ def _strip_blob_fields_from_knowledge(op_name: str, schema: Any) -> Any:
     in its context window first); memory.list's `known_version` is the
     Memories view's change watermark. The wire-level fields stay alive for
     the UI's HTTP path; hiding them from MCP stops the footgun and the
-    listing tax.
+    listing tax. Every field marked `MCP_HIDDEN` goes too, a nested model's as well.
     """
     if not isinstance(schema, dict):
         return schema
+    schema = _nested_unmarked(schema)
     marked = _marked_hidden(schema)
     hidden = (_HIDDEN_OP_PROPS.get(op_name) or frozenset()) | marked
     if not hidden:
         return schema
-    out = dict(schema)
-    props = out.get("properties")
-    if isinstance(props, dict):
-        out["properties"] = {k: v for k, v in props.items() if k not in hidden}
-    req = out.get("required")
-    if isinstance(req, list):
-        out["required"] = [r for r in req if r not in hidden]
-    return _without_unused_defs(out)
+    return _without_unused_defs(_without(schema, hidden))
 
 
 def _refs(node: Any) -> set[str]:

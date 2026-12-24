@@ -9,7 +9,8 @@ byte for byte what it was."""
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, replace
 from typing import Any
 from unittest.mock import patch
 
@@ -148,16 +149,6 @@ def test_merge_name_table_keeps_the_indexs_id_for_a_known_name() -> None:
     assert master == {"old": [("id-old", "DB::A::old", "function")]}  # the input is not mutated
 
 
-def test_merge_edge_rows_counts_a_site_once_index_tier_first() -> None:
-    master = [{"from_qualified_name": "f", "to_qualified_name": "g", "path": "p", "tier": "scip"}]
-    overlay = [
-        {"from_qualified_name": "f", "to_qualified_name": "g", "path": "p", "tier": "overlay"},
-        {"from_qualified_name": "h", "to_qualified_name": "g", "path": "p", "tier": "overlay"},
-    ]
-    out = po.merge_edge_rows(master, overlay)
-    assert [r["tier"] for r in out] == ["scip", "overlay"] and out[1]["from_qualified_name"] == "h"
-
-
 def _overlay(**kw: Any) -> po.PrOverlay:
     ov = po.PrOverlay(pr_number=77, head_sha=HEAD, base_sha=BASE, **kw)
     return ov
@@ -178,9 +169,9 @@ def test_overlay_lookup_and_disclosure() -> None:
     assert ov.ok and ov.added == [fresh]
     assert ov.symbols_named("fresh") == [fresh] and ov.symbols_named("A::fresh") == [fresh]
     assert ov.symbols_named("DB::A::fresh") == [fresh] and ov.symbols_named("nope") == []
-    rows = ov.edge_rows(["sid-f"], direction="callers")
-    assert len(rows) == 1 and rows[0]["tier"] == "overlay" and rows[0]["from_symbol_id"] == "sid-c"
-    assert ov.edge_rows(["sid-f"], direction="callees") == []
+    [row] = po.apply_overlay([], ov, ["sid-f"], direction="callers").rows
+    assert row["tier"] == "overlay" and row["from_symbol_id"] == "sid-c"
+    assert po.apply_overlay([], ov, ["sid-f"], direction="callees").rows == []
     assert ov.disclosure() == {
         "overlay": True,
         "overlay_head_sha": HEAD,
@@ -438,6 +429,28 @@ def _patch_overlay(intel, overlay: po.PrOverlay):
         return overlay
 
     return patch.object(intel, "_pr_overlay", fake)
+
+
+async def test_impact_counts_the_declined_calls_of_a_replaced_file_in_its_sent_text(intel) -> None:
+    from server.code.api.models_symbol import CodeImpactInput
+
+    class Declines(_Repo):
+        async def call_misses_for_names(self, org, ns, names):
+            assert "old" in names
+            return {"old": {"ambiguous": 3, "unresolved": 1}}
+
+        async def call_misses_in_paths(self, org, ns, names, paths):
+            assert "old" in names and paths == {"src/A.cpp"}
+            return Counter(ambiguous=3)
+
+    path = "src/A.cpp"
+    sites = tuple(po.CallSite("DB::A::fresh", n, 55, n, "ambiguous", 2) for n in ("old", "other"))
+    ov = replace(OVERLAY, replaced=frozenset({path}), misses={path: sites})
+    with patch.object(intel, "CodeRepo", return_value=Declines()), _patch_overlay(intel, ov):
+        out = await intel.handle_code_impact(CodeImpactInput(org=ORG, namespace=NS, pr_number=77))
+    assert (out.ambiguous_calls, out.unresolved_calls) == (1, 1)
+    # the compiler tier covers the file, and never read the text the pull request sends
+    assert out.causes[:3] == ["unresolved_calls", "ambiguous_calls", "treesitter_only_files"]
 
 
 async def test_impact_with_pr_number_seeds_added_functions_and_counts_pr_call_sites(intel) -> None:

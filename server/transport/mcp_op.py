@@ -55,11 +55,13 @@ from server.operations.toolsets import (
 from server.transport.mcp_config import _TRANSPORT_ERROR_ID, _ok
 from server.transport.mcp_descriptions import EMPTY_RESULT_RULE, HELP_ONLY_ARGS, TOOL_DESCRIPTIONS
 from server.transport.mcp_ledger import emit_token_refusal
+from server.transport.mcp_runs import CLAIM_RUN_OPS
 
 LOOM_OP_TOOL_NAME = "loom_op"
 # The code for a name no op (or tool) answers to, direct or through loom_op.
 UNKNOWN_OP = "UNKNOWN_OP"
-_HELP = {"", "help", "ops", "list", "catalog", "?"}
+# The `op` values a `loom_op` call reads as a help call, which runs no op.
+LOOM_OP_HELP_NAMES: frozenset[str] = frozenset({"", "help", "ops", "list", "catalog", "?"})
 # The keys each kind of `loom_op` call reads. Any other is an argument in the wrong place:
 # dropped, the op would run on its defaults and answer for a scope nobody named.
 _HELP_KEYS = frozenset({"op", "query"})
@@ -93,21 +95,18 @@ def _purpose(op: Any) -> str:
     return textwrap.shorten(first, 140, placeholder="…", break_on_hyphens=False)
 
 
-def _required(op: Any) -> list[str]:
-    from server.transport.arg_feedback import required_args
-
-    return required_args(op)
-
-
 def _row(op: Any, purpose: str | None = None) -> dict[str, Any]:
     """One catalog row: the op, its required AND optional args, and a line of purpose.
     The row names every arg the listed schema has, then the hidden ones
-    `HELP_ONLY_ARGS` names, so the call after a help call needs no second help."""
-    from server.transport.arg_feedback import optional_args, shaped
+    `HELP_ONLY_ARGS` names, so the call after a help call needs no second help. A run id
+    the connection can claim (`CLAIM_RUN_OPS`) is optional, as in that schema."""
+    from server.transport.arg_feedback import optional_args, required_args, shaped
 
     model = op.input_model
-    row: dict[str, Any] = {"op": op.name, "required": [shaped(model, n) for n in _required(op)]}
-    named = (*optional_args(op), *HELP_ONLY_ARGS.get(op.name, ()))
+    claimed = ("run_id",) if op.name in CLAIM_RUN_OPS else ()
+    required = [shaped(model, n) for n in required_args(op) if n not in claimed]
+    row: dict[str, Any] = {"op": op.name, "required": required}
+    named = (*claimed, *optional_args(op), *HELP_ONLY_ARGS.get(op.name, ()))
     optional = [shaped(model, n) for n in named]
     if optional:
         row["optional"] = optional
@@ -386,6 +385,11 @@ def _org_admin_change(what: str) -> str:
 # One text for the reads of what an org trusts: its sign-in connections, token issuers
 # and mail domains.
 _ORG_TRUST_READ = operator_read("over HTTP or an SDK", "the CLI's `loom call` with this operation")
+# One text for the reads of what a coding session cost and was served.
+_SESSION_READ = operator_read(
+    "over HTTP or an SDK, where a person reads their own coding sessions too",
+    "the CLI's `loom call` with this operation",
+)
 # One text for both alias changes: the Users page makes them.
 _ALIAS_CHANGE = person_decision(
     "in the dashboard, where an org admin opens Users → a person → Aliases",
@@ -484,6 +488,16 @@ _INSTEAD: dict[str, str] = {
         "the CLI's `loom call` with this operation and the link's state, from the person's own "
         "sign-in",
     ),
+    # Only an org admin lets a bot read as a group's members, or ends it, on the page that
+    # names the bot and the group: an agent holding an admin's token must not do it.
+    "delegation.admin_consent.set": person_decision(
+        "on the dashboard's Users → Bots → the bot → Group consent, which an org admin uses",
+        "the CLI's `loom call` with this operation, the bot, the group and the expiry",
+    ),
+    "delegation.admin_consent.revoke": person_decision(
+        "on the dashboard's Users → Bots → the bot → Group consent, which an org admin uses",
+        "the CLI's `loom call` with this operation, the bot and the group",
+    ),
     "cost.summary": operator_read(
         "on the dashboard's Usage page", "the CLI's `loom call` with this operation"
     ),
@@ -492,6 +506,25 @@ _INSTEAD: dict[str, str] = {
     ),
     "credentials.list": operator_read(
         "on the dashboard's Users → Credentials", "the CLI's `loom call` with this operation"
+    ),
+    "audit.reads": operator_read(
+        "on the dashboard's Audit log → Reads tab", "the CLI's `loom call` with this operation"
+    ),
+    "compliance.export": operator_read(
+        "on the dashboard's Audit log → Evidence pack tab",
+        "`loom compliance export --from <date> --to <date>`",
+    ),
+    # Each erases the namespace it removes, and no call here starts an erasure wider than
+    # one session: the row names where its admin does it.
+    "collection.delete": person_decision(
+        "on the dashboard's Documents page, where an admin of the collection picks Delete "
+        "collection in its menu",
+        "the CLI's `loom call` with this operation",
+    ),
+    "code.repo.remove": person_decision(
+        "on the dashboard's Repositories page, where a maintainer picks Remove branch on a "
+        "branch or Retire… on the Access tab",
+        "the CLI's `loom call` with this operation",
     ),
     "erasure.suppressions_remove": (
         "a namespace admin removes a words-kept-out entry on the Erasures tab of Holds and "
@@ -623,6 +656,8 @@ _INSTEAD: dict[str, str] = {
     "knowledge.suites.list": "a maintainer keeps the suite from a file; nothing to call",
     "knowledge.suites.submit_results": "a runner records results; nothing to call",
     "knowledge.suites.dismiss_drafts": "a maintainer dismisses drafts in the dashboard",
+    "session.list": _SESSION_READ,
+    "session.receipt": _SESSION_READ,
     "session.brief_close": (
         f"{OPERATIONS_BY_NAME['session.brief_close'].refused_instead} Nothing to call."
     ),
@@ -679,10 +714,12 @@ _PERSON_FIELD_INSTEAD = {
     "secret_allow_patterns": _SECRET_POLICY,
     "exclude_authors": _EXCLUDE_AUTHORS,
     "reads_as": (
-        "A namespace admin maps a bot's identity labels to source principals with `loom call "
-        "knowledge.source.update org=<org> namespace=<ns> name=<source> "
-        'reads_as:=\'{"<label>": ["group:<name>"]}\'` on their own sign-in (the SDK '
-        f"CLI). Tell the user which labels and principals to map. {_NO_WORKAROUND}"
+        "A namespace admin maps a bot's identity labels to source principals on their own "
+        "sign-in with the SDK CLI: `loom call knowledge.source.update org=<org> "
+        'namespace=<ns> name=<source> reads_as:=\'{"<label>": ["group:<name>"]}\' '
+        "dry_run:=true` answers in reads_as_preview the items each target admits, then the "
+        "same call with `preview_sha256=<hash>` in place of `dry_run:=true` stores it. Tell "
+        f"the user which labels and principals to map. {_NO_WORKAROUND}"
     ),
     "attribution_opt_out_add": _ATTRIBUTION_OPT_OUT,
     "attribution_opt_out_remove": _ATTRIBUTION_OPT_OUT,
@@ -748,6 +785,18 @@ _PERSON_FIELD_INSTEAD = {
         "--name <source> --confirm <source> --delete-documents --reason privacy` (the server "
         "CLI). The same call without delete_documents is served: it retires the source and "
         f"keeps a namespace source's documents. {_NO_WORKAROUND}"
+    ),
+    "scope_type": (
+        "A person asks for an erasure wider than one session, an org admin for a user id, "
+        "several namespaces or one person's words across several namespaces, and a "
+        "namespace's admin for that namespace or one person's words in it: in the dashboard "
+        "(Holds and erasures → Erasures → Erase data, for a namespace, a user id or a "
+        "person's words) or with `loom erasure request --user-id <id>`, `loom erasure "
+        "request --namespace <ns>` (repeated for several namespaces), or `loom erasure "
+        "speaker preview --namespace <ns> --email <email> --save <file>` then `loom erasure "
+        "speaker erase --preview-file <file>` (the SDK CLI). The same call with scope_type "
+        "session is served: it erases one session's raw turns in one namespace. "
+        f"{_NO_WORKAROUND}"
     ),
 }
 
@@ -980,7 +1029,7 @@ def route(
     if assistant_connection(toolset):
         return req, None  # `_call_tool` refuses `loom_op` on the assistant toolset
     name = str(args.get("op") or "").strip()
-    if name.lower() in _HELP:
+    if name.lower() in LOOM_OP_HELP_NAMES:
         hint = 'call {"op": "help", "query": "<words>"}'
         if stray := _stray(args, _HELP_KEYS):
             body = _envelope_refusal(stray, "loom_op help reads only op and query", hint)

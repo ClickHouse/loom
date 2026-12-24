@@ -23,6 +23,7 @@ from server.assistant.domain import context, corpus_context
 from server.core import request_work, ttl_cache
 from server.llm import agent as model
 from server.llm import agent_bedrock, agent_http, traits
+from server.llm.billing import Usage
 from server.llm.customer import Customer
 from server.observability import cost_accumulator
 from server.observability.event_args import request_work_columns
@@ -612,11 +613,9 @@ def test_the_facts_sum_cache_reads_and_both_write_lifetimes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     turns = [
-        Turn(calls=[("loom_memory_get", {"memory_key": "a"})], usage=model.Usage(100, 10, 40, 7)),
-        Turn(
-            calls=[("loom_memory_get", {"memory_key": "b"})], usage=model.Usage(100, 10, 50, 0, 3)
-        ),
-        Turn(text=ABSTAIN, usage=model.Usage(100, 10, 60)),
+        Turn(calls=[("loom_memory_get", {"memory_key": "a"})], usage=Usage(100, 10, 40, 7)),
+        Turn(calls=[("loom_memory_get", {"memory_key": "b"})], usage=Usage(100, 10, 50, 0, 3)),
+        Turn(text=ABSTAIN, usage=Usage(100, 10, 60)),
     ]
     answer, _ = run_answer(monkeypatch, QUESTION, turns=turns)
     assert answer.state is not None
@@ -631,7 +630,7 @@ def test_the_chat_routes_row_carries_the_cache_counts(
     monkeypatch.setattr(settings, "assistant_provider", "fake")
     monkeypatch.setattr(settings, "assistant_model", "")
     monkeypatch.setattr(settings, "assistant_price_model", "")
-    scripted = ScriptedModel([Turn(text=ABSTAIN, usage=model.Usage(100, 10, 64, 16, 8))])
+    scripted = ScriptedModel([Turn(text=ABSTAIN, usage=Usage(100, 10, 64, 16, 8))])
     monkeypatch.setattr(model, "model_for", lambda *_: scripted)
     rows: list[tuple[dict[str, str], list[cost_accumulator.ModelCost]]] = []
 

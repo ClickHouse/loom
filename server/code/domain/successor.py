@@ -7,7 +7,8 @@ a successor is named only on corroborated evidence: one new definition in the sa
 definitions that stayed. When new definitions there may be it but none certainly is, the
 answer is uncertain, never a removal. When no declaration of them has a text close to it,
 under any name, it is not among them (`unmatched`): it may still have moved to another
-file.
+file. A definition of another kind is never it: a constant or a class added there leaves
+no doubt about a function.
 
 The definition may also have been renamed as it moved to another file or scope
 (`elsewhere`): among the definitions the changed files did not have before, the one with
@@ -54,6 +55,20 @@ _OWN_LINES = 3
 _MIN_OWN_LINE = 12
 # the kinds that make a scope a class (a namespace or module is never renamed into one)
 _CLASS_KINDS = {"class", "struct", "interface", "trait", "record", "enum"}
+# a definition may become one of another kind of its set (a helper made a fixture, an
+# interface a type alias): what is called or run by its name, and what declares a type.
+# Any other kind (`const`, `field`, `section`, …) stays itself
+_CALLABLE_KINDS = {
+    "function",
+    "method",
+    "test",
+    "fixture",
+    "macro",
+    "operator",
+    "procedure",
+    "aggregate",
+}
+TYPE_KINDS = _CLASS_KINDS | {"type", "union"}
 
 
 @dataclass(frozen=True)
@@ -98,30 +113,39 @@ def own_lines(was: Definition, before: Side) -> list[str]:
     return sorted(told, key=lambda line: (-len(line), line))[:_OWN_LINES]
 
 
+def _may_become(was: Definition, d: Definition) -> bool:
+    """`d` is of a kind `was` may have become; one not known may be any."""
+    if was.kind == d.kind or not was.kind or not d.kind:
+        return True
+    return any({was.kind, d.kind} <= kinds for kinds in (_CALLABLE_KINDS, TYPE_KINDS))
+
+
 def _scope_of(d: Definition) -> str:
     """The class or namespace a definition is declared in, without its module."""
     return local_name(d.qualified_name, d.path).rpartition(".")[0]
 
 
 def successor(was: Definition, before: Side, now: Side) -> Successor:
-    """What `was` (in `before`) is in `now`, where its qualified name is gone."""
+    """What `was` (in `before`) is in `now`, where its qualified name is gone: one of the
+    new definitions there of a kind it may have become (`_may_become`)."""
     # new since the check: by the name inside its module, so a file move renames nothing
     seen = {_unnumbered(d) for d in before.defs}
     fresh = []
-    for d in now.defs:  # the first definition of each new name
-        if (name := _unnumbered(d)) not in seen:
+    for d in now.defs:  # the first definition of each new name, of a kind it may have become
+        if _may_become(was, d) and (name := _unnumbered(d)) not in seen:
             seen.add(name)
             fresh.append(d)
     scope = _scope_of(was)
     target, scope_unsure = scope, False
     if scope and scope not in {_scope_of(d) for d in now.defs} | _names(now):
         target, scope_unsure = _renamed_scope(scope, before, now)
-    # the other definitions gone from its scope: one new definition is the successor of
-    # one of them at most, and a rename alone of another is that one's
+    # the other definitions gone from its scope that could be one of `fresh`: one new
+    # definition is the successor of one of them at most, and a rename alone of another is
+    # that one's
     rivals = [
         d
         for d in _removed(before, now)
-        if _unnumbered(d) != _unnumbered(was) and _scope_of(d) == scope
+        if _unnumbered(d) != _unnumbered(was) and _scope_of(d) == scope and _may_become(was, d)
     ]
     in_scope = [d for d in fresh if _scope_of(d) == target]
     # a method keeps what surrounds it only when the class changed nothing but its name
@@ -185,7 +209,9 @@ def elsewhere(
     their file, `was` among them: one new definition is the successor of one of them at
     most; `kept` those the changed files still define under a name they had, which never
     inherit a link whatever their text, but for the `replaced` ones: those of `retaken`
-    whose name held another text before, new definitions under an old name.
+    whose name held another text before, new definitions under an old name. Only those of
+    a kind it may have become are weighed (`_may_become`): a class of one method reads as
+    its method does.
 
     The one with its exact shape is it renamed alone: the only answer without `edited`.
     Else the one of its own name with a close text is it edited, when no definition of
@@ -202,19 +228,22 @@ def elsewhere(
         (d, side)
         for side in new
         for d in side.defs
-        if not small or _may_be(was, before, d, side, had.get(side.path), left)
+        if _may_become(was, d)
+        and (not small or _may_be(was, before, d, side, had.get(side.path), left))
     ]
-    arrived += [(d, s) for s in kept for d in s.defs if (d.path, d.qualified_name) in took]
+    remained = [(d, s) for s in kept for d in s.defs if _may_become(was, d)]
+    arrived += [(d, s) for d, s in remained if (d.path, d.qualified_name) in took]
     rivals = [
         (r, side)
         for side in gone
         for r in side.defs
-        if (side.path, r.qualified_name) != (before.path, was.qualified_name)
+        if _may_become(was, r)
+        and (side.path, r.qualified_name) != (before.path, was.qualified_name)
     ]
     found = _same_shape(was, before, arrived, [r for r, _ in rivals])
     if found is not None or not edited:
         return found or Successor(None)
-    stayed = [(d, s) for s in kept for d in s.defs if (d.path, d.qualified_name) not in took]
+    stayed = [(d, s) for d, s in remained if (d.path, d.qualified_name) not in took]
     found = _same_name(was, before, arrived, rivals, stayed)
     if found.definition is not None or found.uncertain:
         return found
@@ -411,15 +440,10 @@ def _nearly(
     its shape). Not when another removed definition is as near to that one (the nearest
     is its predecessor: a function nested in `was` is the one a new function alike
     became), nor when a definition that `stayed` is as near to `was`: its text may have
-    gone under that name, which never inherits a link. A class is weighed with classes
-    only, a function with functions: a class of one method reads as its method does. Of
-    two near ones, the one that holds the other is near by what it holds."""
-    text, classy = before.text(was), was.kind in _CLASS_KINDS
-
-    def alike(found: list[tuple[Definition, Side]]) -> list[tuple[Definition, Side]]:
-        return [(d, side) for d, side in found if (d.kind in _CLASS_KINDS) == classy]
-
-    scores = [(d, side, _similar(text, was, side.text(d), d, least)) for d, side in alike(arrived)]
+    gone under that name, which never inherits a link. Of two near ones, the one that
+    holds the other is near by what it holds."""
+    text = before.text(was)
+    scores = [(d, side, _similar(text, was, side.text(d), d, least)) for d, side in arrived]
     near = [(d, side, score) for d, side, score in scores if score is None or score >= least]
     near = [(d, side, score) for d, side, score in near if not _holds_one(d, side, near)]
     if len(near) != 1:
@@ -432,8 +456,8 @@ def _nearly(
     def as_near(other: float | None) -> bool:
         return other is None or other >= floor
 
-    if any(as_near(_similar(then.text(r), r, there, d, least)) for r, then in alike(rivals)) or any(
-        as_near(_similar(text, was, kept.text(k), k, least)) for k, kept in alike(stayed)
+    if any(as_near(_similar(then.text(r), r, there, d, least)) for r, then in rivals) or any(
+        as_near(_similar(text, was, kept.text(k), k, least)) for k, kept in stayed
     ):
         return Successor(None, uncertain=True)
     return Successor(d, carried=_left_its_class(was, before, d, side))

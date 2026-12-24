@@ -16,7 +16,7 @@ on an unreadable directory denies on it too.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Protocol
@@ -115,6 +115,13 @@ class NamespaceDirectory(Protocol):
         """Each of `trunks` whose branches take its readers, with those branches, as
         `trunk_of` would answer from the org's cached snapshot: none without one. One read
         of the repository entries for all of them, and no store read."""
+        ...
+
+    async def audience_granted(self, org: str, grants: Collection[str]) -> frozenset[str]:
+        """The repository namespaces of `org` whose own audience grants (`group:<id>`,
+        `public`) name one of `grants`, each trunk without the branches that take its
+        readers. Kept per org until a change in it; raises `ClassificationUnavailable` like
+        `is_restricted`, also when the grants cannot be read."""
         ...
 
     async def fanout_namespaces(

@@ -12,8 +12,10 @@ approves or denies.
 2. `consent_page` runs once the person is signed in (`oauth._signed_in_as`, or after the
    password post): the link again, the person not revoked and the one it was made for, the
    bot consented, and `consent.offered`, the bot's roles on what the person reads themself.
-   What it shows is saved in a single-use ticket, which the page's form posts back, with the
-   org connection the sign-in came through and its version then.
+   It says in words whom the bot reads for the person: what they read, or only what each
+   audience the link names may also read, a group by its display name. What it shows is
+   saved in a single-use ticket, which the page's form posts back, with the org connection
+   the sign-in came through and its version then.
 3. `POST /oauth/delegate/decide` approves through `consent.approve`, with the namespaces
    and roles the ticket holds less any namespace the bot no longer holds a role on, and
    sends the browser to the bot with a code and its state; or denies through
@@ -57,7 +59,7 @@ from server.observability import metrics
 from server.settings import settings
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Mapping, Sequence
 
     from server.auth.login import Identity
 
@@ -215,6 +217,22 @@ def _nothing(shown: str) -> Response:
         "This bot reads nothing you can read here, so there is nothing to approve.",
         200,
         shown=shown,
+    )
+
+
+async def _audience_lines(org: str, audiences: Sequence[str]) -> str:
+    """The page's lines on whom the bot reads for the person: with no audiences, what the
+    person reads within the bot's access; with some, only what one of them may also read,
+    each in words (`consent.audience_words`), within what the person reads.
+    ConsentUnavailable when the groups cannot be read."""
+    if not audiences:
+        return "<p>Reads what you can read, within the bot's own access</p>"
+    words = await consent.audience_words(org, audiences)
+    said = [words[a] for a in audiences]
+    who = said[0] if len(said) == 1 else f"{', '.join(said[:-1])} or {said[-1]}"
+    return (
+        f"<p>Reads for you only what {html.escape(who)} may also read</p>\n"
+        "<p>It reads for you only what you can read yourself.</p>"
     )
 
 
@@ -398,6 +416,7 @@ async def consent_page(
         person = _person(identity, now)
         set_current_auth(person)  # the page is no registry op: no transport binds the caller
         roles = await consent.offered(m, person)
+        audiences = await _audience_lines(link.org, link.audiences)
     except consent.LinkExpired:
         return _expired(shown)
     except consent.DelegationDisabled:
@@ -441,6 +460,7 @@ async def consent_page(
         f"""<h2>Let <b>{bot}</b> {verb} as you?</h2>
 <p><b>{bot}</b> of {html.escape(link.org)} asks to {verb} as you in Loom, with these roles:</p>
 <table><tr><th>Namespace</th><th>Role</th></tr>{rows}</table>
+{audiences}
 <p>Until: {until.strftime("%Y-%m-%d")}</p>
 <p>Loom sends your answer to <b>{html.escape(oauth.destination(link.return_url))}</b>.</p>
 <form method="post" action="{PATH}/decide">
@@ -456,8 +476,9 @@ async def _renewal_page(
     pending: dict[str, Any], identity: Identity, email: str, link: consent.LinkState, rid: str
 ) -> Response:
     """The page of a renewal link for the person `identity` signed in as: the consent's
-    bot, its namespaces and roles the person's view reaches, and the later expiry, and a
-    single-use ticket for Approve and Deny. Records nothing."""
+    bot, its namespaces and roles the person's view reaches, whom it reads for them (its
+    audiences, which a renewal keeps) and the later expiry, and a single-use ticket for
+    Approve and Deny. Records nothing."""
     subject, org = identity[0], identity[1]
     shown = email or subject
     now = datetime.now(UTC)
@@ -468,7 +489,8 @@ async def _renewal_page(
         )
         person = _person(identity, now)
         set_current_auth(person)  # the page is no registry op: no transport binds the caller
-        view = await org_view.org_wide_view(person, org)
+        view, cut = await org_view.org_wide_view_read(person, org)
+        audiences = await _audience_lines(org, c.audiences)
     except consent.LinkExpired:
         return _expired(shown, renewal=True)
     except consent.ConsentEnded:
@@ -484,7 +506,7 @@ async def _renewal_page(
         return _bot_gone(shown)
     except LoomServerError as e:
         return _failed(e, rid, shown, _not_now)
-    if view is None:
+    if view is None or cut:  # a namespace it leaves out may be one the person still reads
         return _not_now(rid, shown)
     ticket = secrets.token_urlsafe(32)
     try:
@@ -518,6 +540,7 @@ async def _renewal_page(
 <p><b>{bot}</b> of {html.escape(org)} {verb}s as you in Loom until
 {c.expires_at.strftime("%Y-%m-%d")}, with these roles:</p>
 <table><tr><th>Namespace</th><th>Role</th></tr>{rows}</table>
+{audiences}
 <p>Until: {until.strftime("%Y-%m-%d")}</p>
 {sent}<form method="post" action="{PATH}/decide">
 <input type="hidden" name="ticket" value="{ticket}">

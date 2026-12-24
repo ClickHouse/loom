@@ -242,6 +242,9 @@ _PREFIX_LABELS: Final = (
     ("notes:", "rule notes"),
     ("events:", "event rows"),
     ("verified_by:", "verifier attestations"),
+    ("locked_by:", "lock holders"),
+    ("actor:", "writers of others' memories"),
+    ("source_trace:", "conflict resolvers"),
 )
 
 
@@ -273,6 +276,7 @@ def codes_only(receipt: dict[str, Any]) -> dict[str, Any]:
         "census": None,
         "verified_at": None,
         "storage_clear_at": None,
+        "keys_retired": None,
     }.items():
         if name in result:
             result[name] = value

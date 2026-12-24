@@ -10,6 +10,7 @@ from uuid import UUID
 from pydantic import (
     AwareDatetime,
     BaseModel,
+    ConfigDict,
     Field,
     SerializerFunctionWrapHandler,
     field_validator,
@@ -60,6 +61,7 @@ from server.knowledge.domain.source_controls import MAX_RETENTION_DAYS
 from server.knowledge.domain.source_crawl import MAX_PEOPLE
 from server.knowledge.domain.source_exclusions import MAX_ADDRESSES
 from server.knowledge.domain.source_probe_state import ProbeStatus
+from server.knowledge.domain.source_profile import RuleChanges, SourceProfile
 from server.knowledge.domain.source_rules import MAX_RULE_CHANGES, NOTE_CHARS
 from server.knowledge.domain.sources import (
     LINEAR_DATA_SETS,
@@ -80,7 +82,7 @@ from server.knowledge.domain.sources import (
     READS_AS_MAX_PRINCIPALS,
 )
 from server.operations.arguments import PerItemInput
-from server.operations.base import CREDENTIAL
+from server.operations.base import CREDENTIAL, LEDGER_HIDDEN
 from server.operations.reply_shape import ReplyResume
 
 # A pasted link is short; anything longer is no link to a folder or a page.
@@ -237,9 +239,8 @@ class SourceRetentionInput(BaseModel):
     )
     retention_scope: Literal["discussions", "all"] | None = Field(
         None,
-        description="discussions (meeting transcripts and Slack items) or all documents; "
-        "unset: the kind's default (discussions on gdrive, all elsewhere; notion and linear "
-        "need all).",
+        description="discussions (transcripts and Slack items) or all documents; unset: the "
+        "kind's default (discussions on gdrive, else all; notion, linear and github need all).",
     )
     follow_store: bool | None = Field(
         None,
@@ -387,6 +388,201 @@ class KnowledgeSourceSetRetentionOutput(BaseModel):
         description="The source's Zoom check, answered to a call that starts one or turns "
         "follow_store on; null otherwise.",
     )
+
+
+# ---------------------------------------------------------------------------------------
+# Link profiles (`profile` on `knowledge.source.add` and `update`; docs/guides/source-profiles.md)
+# ---------------------------------------------------------------------------------------
+
+_PROFILE_IN = (
+    "Changes to the source's link profile: metadata fields that declare links, URL links "
+    "from text, person edges (off by default), reference extractors and the container "
+    "rule bare references resolve in, trusted origins, and facet rules that read typed "
+    "field values of each item. Each key sent replaces that part, a key left out keeps "
+    "it, [] clears a list and container null clears the container rule. Changing it "
+    "needs a namespace admin."
+)
+
+
+class ProfileAnswer(BaseModel):
+    """The stored link profile after a change."""
+
+    # The stored profile's version; 0 while none is stored.
+    profile_version: int
+    # The SHA-256 of the stored profile's canonical JSON.
+    digest: str
+    # False when the profile sent equals the stored one: nothing was written.
+    changed: bool
+
+
+class PreviewLink(BaseModel):
+    """One link a profile change would add, rewrite or remove."""
+
+    model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
+
+    # The registered relation.
+    relation: str
+    # The address the link is from.
+    from_: str = Field(alias="from")
+    # The address the link is to.
+    to: str
+    # declared (a metadata field) or stated (a URL in the text).
+    basis: str
+    # strong, or lead (a link worth following that no trust entry or strong relation stated).
+    authority: Literal["strong", "lead"]
+    # The trust entry id, or relation:<name>, that made the link strong; '' for a lead.
+    authority_rule: str = ""
+    # Who asserts it: field:<name>, stated:text or extractor:<source>/<id>@<version>.
+    asserter: str
+
+
+class PreviewMatch(BaseModel):
+    """One match a reference extractor makes in a previewed item."""
+
+    # The extractor: <origin>/<id>@<version>, origin default or deployment.
+    extractor: str
+    # The text the match is in.
+    field: Literal["title", "body"]
+    # Its characters in the field: start, end.
+    span: tuple[int, int]
+    # The matched text, at most 200 characters.
+    text: Annotated[str, CONTENT] = ""
+    # Up to 60 characters of the field before the match, and after it.
+    before: Annotated[str, CONTENT] = ""
+    after: Annotated[str, CONTENT] = ""
+    # The first end the match asserted: the address it names, or the entity a mention
+    # names; '' when it asserted none.
+    address: str = ""
+    # accepted, or why nothing was asserted: a validator's, an exclusion's or the cap's
+    # reason, contact_dropped or address_invalid.
+    outcome: str
+
+
+class PreviewKey(BaseModel):
+    """One exact key `<kind>:<value>` a profile change would give an item's chunks."""
+
+    # The key kind an extractor's key output declares.
+    kind: str
+    # The key's value, case-folded as the extractor's match stores it.
+    value: Annotated[str, CONTENT]
+    # The match's characters in the item's stored text: start, end.
+    span: tuple[int, int]
+
+
+class PreviewFacet(BaseModel):
+    """One facet value a profile change would give, take from or keep on an item."""
+
+    # The facet field and its value in canonical text.
+    field: str
+    value: Annotated[str, CONTENT]
+    # The value type: keyword, enum, number, version, datetime, duration, boolean, person
+    # or address.
+    type: str
+    # The facet rule that gives the value (or gave it, for a removed one).
+    rule_id: str
+    change: Literal["added", "removed", "unchanged"]
+
+
+class PreviewItem(BaseModel):
+    """One stored item a profile change would change."""
+
+    # The item's address; a mirrored copy's without its source suffix.
+    source_uri: str
+    title: Annotated[str, CONTENT] = ""
+    # The links it would gain, at most 20.
+    added: list[PreviewLink] = Field(default_factory=list)
+    # The links it keeps with a new authority, trust entry or attributes, as they would
+    # be stored, at most 20.
+    changed: list[PreviewLink] = Field(default_factory=list)
+    # The links it would lose, at most 20.
+    removed: list[PreviewLink] = Field(default_factory=list)
+    # The links it keeps as stored.
+    unchanged: int = 0
+    # Links the relation registry refuses, by reason.
+    refused: dict[str, int] = Field(default_factory=dict)
+    # Links that name no valid address, attribute or validity, by reason.
+    invalid: dict[str, int] = Field(default_factory=dict)
+    # Values no link was written for (a contact, an empty value, the cap), by reason; and
+    # facet values a facet rule dropped, as facet:<rule id>:<reason> (template_unmatched
+    # for a template no generation of which the item matched).
+    dropped: dict[str, int] = Field(default_factory=dict)
+    # The extractors' matches, at most 10, in profile order: each extractor's in the
+    # title, then in the body, in text order; null when the profile runs no extractor.
+    matches: list[PreviewMatch] | None = None
+    # Every candidate the extractors found, accepted or not; null when the profile runs
+    # none.
+    matches_total: int | None = None
+    # The exact keys a write under the change would give the item's chunks, one for each
+    # key output of a match, in text order, at most 20; null when no extractor has a key
+    # output.
+    keys: list[PreviewKey] | None = None
+    # The item's key matches that give a key, listed or not; null when no extractor has a
+    # key output.
+    keys_total: int | None = None
+    # The item's facet values under the change, added and removed ones first, at most
+    # 50; null when neither the stored profile nor the change has a facet rule.
+    facets: list[PreviewFacet] | None = None
+
+
+class PreviewBackfill(BaseModel):
+    """What an apply of the change would re-derive."""
+
+    # The source's stored items the backfill after an apply re-derives; 0 when no rule
+    # class it applies changes, and where the source's other sync counts are not shown,
+    # as for a mirrored source.
+    items: int = 0
+    # The profile classes whose rules the change alters, sorted: links, extractors, keys,
+    # facets.
+    classes: list[str] = Field(default_factory=list)
+
+
+class ProfilePreview(BaseModel):
+    """What a profile change would do to the source's stored items: a stable sample of
+    them, read as the caller may read them, and nothing written."""
+
+    # The readable items previewed, at most 200; an item the caller cannot read is
+    # neither listed nor counted.
+    sampled: int
+    # The items with a change, a match, a drop or a refusal, at most 50.
+    items: list[PreviewItem] = Field(default_factory=list)
+    # The sums over every sampled item: items_changed, added, changed, removed,
+    # unchanged, refused, invalid, dropped; with extractors, matched, read_in_part (the
+    # items an extractor read in part) and match_<reason> for each reason a match or its
+    # output was not asserted; with a key output, keys for the key matches that give a
+    # key, key_too_long and key_capped for those that give none (a value past 128
+    # characters, past the item's match limit), key_hidden for the candidates in a
+    # hidden passage, counted before the exclusions, validators and repeats are checked,
+    # and key_read_in_part for the extractors whose scan stopped short; with a facet rule,
+    # facets_added, facets_removed, facets_unchanged and facets_dropped.
+    totals: dict[str, int] = Field(default_factory=dict)
+    # The rule ids an apply would add, remove and change, by profile key; `settings`
+    # names the changed switches.
+    rules: dict[str, RuleChanges] = Field(default_factory=dict)
+    # True when an item, a link list, an item's keys or its facet values were cut at
+    # their bound.
+    truncated: bool = False
+    # The items an apply would re-derive and the classes that change; null when the source
+    # holds no copy.
+    backfill: PreviewBackfill | None = None
+
+
+class KnowledgeSourceDerivation(BaseModel):
+    """The source's re-derivation of its stored items: current, a backfill after a
+    profile apply, a catch-up after a build applies a new rule class, or cancelled. The
+    counts are the running lap's, or the last one's; `unprocessed` also counts the items
+    the hourly repair gave up on since that lap ended."""
+
+    # The profile version the lap targets.
+    profile_version: int = 0
+    state: Literal["current", "backfill", "catch_up", "cancelled"] = "current"
+    # Items the lap examined, and the live items it started with.
+    done: int = 0
+    total: int = 0
+    # Items the lap gave up on, and the repair since it ended, by reason.
+    unprocessed: dict[str, int] = Field(default_factory=dict)
+    # When the lap started and, once it ended, when it ended, ISO UTC; '' for none.
+    started_at: str = ""
+    finished_at: str = ""
 
 
 # ---------------------------------------------------------------------------------------
@@ -640,7 +836,10 @@ class KnowledgeSourceChannel(BaseModel):
     # ok, channel_private, channel_external, archived, not_in_channel or
     # channel_not_found; on a source that reads private channels, channel_public (the
     # channel turned public) or not_a_channel (a group direct message) in place of
-    # channel_private.
+    # channel_private; mining_pending_notice for a read channel of a source that mines
+    # whose members were not told that a model reads it: it is read, none of its documents
+    # is mined until an admin confirms a notice that says so (confirm_channels), and
+    # `pending_since` holds since when it waits.
     status: str = "ok"
     # When reading started (add or read_again), ISO UTC; threads whose first message is up
     # to backfill_days earlier are read too. '' in a probe's answer.
@@ -655,17 +854,46 @@ class KnowledgeSourceChannel(BaseModel):
     # the last completed walk counted them: Slack's history stops showing old messages,
     # which is no evidence that they were deleted.
     beyond_api_window: int = 0
-    # A channel the follow item found: pending_notice (nothing read until its notice is
-    # confirmed), reading, stopped (the app left it, or a pattern no longer matches; its
-    # copies retired), follow_capped (past knowledge_source_follow_max_channels: nothing new
-    # read, its copies kept) or overlap (an older source of the workspace reads it); '' for
-    # a channel item.
+    # A channel the follow or propose item found: pending_notice (nothing read until its
+    # notice is confirmed), reading, stopped (the app left it, or a pattern no longer
+    # matches; its copies retired), follow_capped (past
+    # knowledge_source_follow_max_channels: nothing new read, its copies kept), overlap
+    # (an older source of the workspace reads it), proposed (offered by the propose item:
+    # nothing joined or read until an admin confirms it) or awaiting_member (confirmed:
+    # read once a person adds the app and the follow limit leaves it a place; `hint` names
+    # the step left); '' for a channel item.
     follow: str = ""
-    # With `follow`: when the follow item first matched the channel, when it began to wait
-    # for its notice, and the confirmation it is read from, ISO UTC; '' otherwise.
+    # With `follow`: when the follow or propose item first found the channel, when it
+    # began to wait for its notice, and the confirmation it is read from, ISO UTC; ''
+    # otherwise. `pending_since` is also set with status mining_pending_notice.
     followed_since: str = ""
     pending_since: str = ""
     confirmed_at: str = ""
+    # With `follow`: which item found the channel, follow or propose; '' for a channel
+    # item.
+    origin: str = ""
+    # With origin propose: when the propose item offered the channel, ISO UTC; ''
+    # otherwise.
+    proposed_since: str = ""
+    # An awaiting_member channel's next step: adding the app, its handle named once a sync
+    # pass read it ("add the app to the channel: /invite @<name>"), or, the app in it, the
+    # next sync pass, or a place under knowledge_source_follow_max_channels once a sync
+    # pass found none; '' otherwise.
+    hint: str = ""
+    # On list, inspect and update: the channel's copies the caller may read, as the
+    # catalogue last counted them; null when not counted or shown by name alone, and in
+    # the channels of a probe, an add and a check.
+    documents: int | None = None
+    # On list, inspect and update: a member-access source's access lists, fresh, stale
+    # (its copies admit nobody) or unknown; '' for another source, and in the channels of
+    # a probe, an add and a check.
+    listing_state: str = ""
+    # On list, inspect and update, to a caller shown the channel in full: a member-access
+    # source's read of the channel's members, ok, unread (its copies admit nobody) or
+    # members_over_limit (more than knowledge_source_acl_max_entries; its copies admit
+    # nobody); '' before the first read, for another source, and in the channels of a
+    # probe, an add and a check.
+    acl_state: str = ""
 
 
 _PARTICIPANTS = Literal["", "available", "unavailable"]
@@ -750,16 +978,21 @@ class KnowledgeSourceTeam(BaseModel):
 class KnowledgeSourceRepositoryState(BaseModel):
     """One repository of a github source as its sync passes left it: ids, times and counts.
 
-    The repository may be one the source no longer names: its copies stay under it."""
+    The repository may be one the source no longer names: its copies are retired, and it is
+    listed until none is left."""
 
     # owner/name, lower-cased.
     repository: str
     # ok: the last turn that reached it read it (an issue of it may still wait);
     # no_access: it could not be read (`reason`); rate_limited: GitHub limited the
-    # requests until `reset_at`; '' before a pass read it.
-    status: Literal["ok", "no_access", "rate_limited", ""] = ""
+    # requests until `reset_at`; withdrawn_pending: the installation no longer lists it,
+    # or GitHub no longer answers for it, and its issues are retired once a second
+    # complete list of the installation lacks it; '' before a pass read it.
+    status: Literal["ok", "no_access", "rate_limited", "withdrawn_pending", ""] = ""
     # Why it is `no_access`: http_<status> for GitHub's answer, unreachable, too_large,
-    # bad_answer (an answer that could not be read) or private_unattested; '' for `ok`.
+    # bad_answer (an answer that could not be read), private_unattested, or
+    # `renamed: <owner/name>` (the item names its old name); `withdrawn` with
+    # `withdrawn_pending`; '' for `ok`.
     reason: str = ""
     # With `rate_limited`: when the budget lets its next request out, ISO UTC; else ''.
     reset_at: str = ""
@@ -843,6 +1076,37 @@ class KnowledgeSourceFollow(BaseModel):
 _FOLLOW = (
     "Slack only, to a caller shown the items: the follow item's patterns and its last "
     "resolution; null without a follow item."
+)
+
+
+class KnowledgeSourcePropose(BaseModel):
+    """A Slack source's propose item, its last public channel listing and its offers."""
+
+    # The item's channel-name patterns: a public channel is offered when an include
+    # pattern matches its name and no exclude pattern does.
+    include: list[str] = Field(default_factory=list)
+    exclude: list[str] = Field(default_factory=list)
+    # The last complete listing of the workspace's public channels, ISO UTC; '' before
+    # one. Listed at most hourly, and on a sync pass a person asked for.
+    listed_at: str = ""
+    # How the last try at that listing went, kept until the next try: ok, or failed
+    # (nothing offered or dropped); '' before one.
+    read: str = ""
+    # To an admin of the namespace: the offered channels waiting for a confirmation, those
+    # waiting for their notice again after it changed included; the confirmed ones
+    # waiting for a person to add the app; the confirmed ones the app is in that a sync
+    # pass left waiting for a place under knowledge_source_follow_max_channels; and the
+    # channels the last complete listing left out past that limit. 0 to anyone else. A
+    # confirmed one the app is in that no sync pass took yet is in no count.
+    proposed: int = 0
+    awaiting: int = 0
+    awaiting_place: int = 0
+    skipped_count: int = 0
+
+
+_PROPOSE = (
+    "Slack only, to a caller shown the items: the propose item's patterns, its last "
+    "listing and, to an admin, its offers counted; null without a propose item."
 )
 
 
@@ -1320,6 +1584,23 @@ class KnowledgeSourceSync(BaseModel):
         "relation registry refused them, by reason: relation_unknown, relation_retired, "
         "endpoint_type or self_link. Empty when none was.",
     )
+    facets_written: int = Field(
+        default=0,
+        description="The facet rows the last sync pass's writes stored: new values and "
+        "values whose type, rule or source span changed.",
+    )
+    facets_dropped: int = Field(
+        default=0,
+        description="The facet values the last sync pass's facet rules dropped: a value "
+        "that did not parse to its type, one past a rule that keeps one value, and one past "
+        "LOOM_KNOWLEDGE_FACETS_PER_ITEM_MAX.",
+    )
+    facet_rules: dict[str, dict[str, int]] = Field(
+        default_factory=dict,
+        description="Each facet rule's counts over the last sync pass, by rule id: "
+        "`written` (the values it produced), `dropped`, and `unmatched` (the items no "
+        "generation of a template rule matched). Empty when no rule ran.",
+    )
     # Files not written because a live document at their address is another writer's
     # or another source's.
     skipped: int = 0
@@ -1480,6 +1761,11 @@ class KnowledgeSourceAccessRule(BaseModel):
     # Whether the source's own bound is above that cap, so reads apply the cap; once a
     # platform admin raises the cap above it, the source's own bound applies again.
     capped: bool = False
+    # For a source that takes one (shared or connected, its copies read per item), the
+    # seconds after its listing past which a copy is rechecked live before it is served,
+    # and withheld when the source gives no answer; 0 when off. None for a source that
+    # takes none, which is offered no age.
+    recheck_after_s: int | None = None
 
 
 class KnowledgeSourceWorker(BaseModel):
@@ -1559,13 +1845,18 @@ _CONTRACT = (
     "bounds, terms and credential mode, and to a namespace admin its qualification and why a "
     "word is unproven; null when its card could not be read."
 )
-# `copies` on an answer that changes a worker source, a closed set: `kept` (the action
-# removes no stored copy and starts no expiry), `retiring` (the stored copies are being
-# removed), `expiring` (the copies stay until two times pass, which the answer carries),
-# `none` (nothing is stored for the source); '' for a source that is not a worker source.
+# `copies` on an answer that changes a source, a closed set: for a worker source `kept`
+# (the action removes no stored copy and starts no expiry), `retiring` (the stored copies
+# are being removed), `expiring` (the copies stay until two times pass, which the answer
+# carries) or `none` (nothing is stored for the source); `withheld_after_acl_bound` for
+# the pause of a mirrored source Loom syncs itself (shared, connected or crawl); '' for
+# any other call (a namespace source's pause, a resume of a native source).
 _COPIES = (
-    "What the call does to a worker source's stored copies: `kept`, `retiring`, `expiring` "
-    "or `none`; '' for any other source."
+    "What the call does to the source's stored copies: a worker source's `kept`, "
+    "`retiring`, `expiring` or `none`; `withheld_after_acl_bound` for the pause of a "
+    "mirrored source Loom syncs itself (shared, connected or crawl), whose copies are "
+    "withheld once its last listing is older than knowledge_source_acl_stale_seconds; '' "
+    "for any other call."
 )
 
 
@@ -1693,6 +1984,40 @@ _AUTHOR_TAG_TYPES = (
 )
 
 
+class SourceExtractor(BaseModel):
+    """One reference extractor a source's profile runs."""
+
+    id: str
+    version: int
+    # default: a rule Loom ships; deployment: one the profile holds inline.
+    origin: Literal["default", "deployment"]
+    # The matches it accepted since this version first ran.
+    matched: int = 0
+    # The link and mention outputs it asserted since then.
+    linked: int = 0
+    # What it did not assert since then, by reason, exclusions included.
+    dropped: dict[str, int] = Field(default_factory=dict)
+    # The items its scan stopped short in since then, at the item's scan budget or reads,
+    # so the rest of each went unread.
+    read_in_part: int = 0
+
+
+class ExtractorDefault(BaseModel):
+    """A reference extractor Loom ships, which a profile names as {default: id}."""
+
+    id: str
+    version: int
+
+
+_DERIVATION = (
+    "The re-derivation of the source's stored items after a profile change: its state "
+    "and profile version, and where the source's other sync counts are shown its done, "
+    "total and unprocessed counts; null for a worker source, before every live replica "
+    "runs the link writers, for a mirrored source whose namespace has no live mirror, and "
+    "when it could not be read."
+)
+
+
 class KnowledgeSourceEntry(BaseModel):
     # The source's name, unique in the namespace.
     name: str
@@ -1713,9 +2038,11 @@ class KnowledgeSourceEntry(BaseModel):
     # assigned to a worker subject. Its private details may still be withheld (no items,
     # empty sync).
     owned_by_caller: bool = False
-    # Whether a worker source is paused: a registration takes no sync pass and serves no
-    # copy, an assigned source is not claimed by its worker subject. False for any other
-    # source.
+    # Whether an admin paused the source: a native source starts no sync turn, probe or
+    # live read (the exceptions: docs/architecture/document-sources.md, "A paused
+    # source"), its copies served as their permission and deletion clocks allow; a worker
+    # registration takes no sync pass and serves no copy; an assigned source is not
+    # claimed by its worker subject.
     paused: bool = False
     # Namespace-wide or checked mirrored document access.
     access: str = "namespace"
@@ -1782,10 +2109,12 @@ class KnowledgeSourceEntry(BaseModel):
     # (`knowledge.source.exclude`); 0 for a list that cannot be read, and for a mirrored
     # source, whose list is not shown.
     excluded: int = 0
-    # Slack only, to a caller shown the items: each channel with its name, status, when
-    # reading started, its read floor, the oldest day Slack returned and the copies kept
-    # that Slack no longer returns, then each followed one read; [] otherwise. `follow`
-    # counts the other followed channels, and inspect names them.
+    # Slack only, to a caller shown the items: each channel the caller may see
+    # (docs/features/knowledge.md#channels-per-viewer), with `documents`,
+    # `listing_state` and, to a caller shown the channel in full, `acl_state`, then each
+    # followed one read; [] otherwise. Each has its name, status, when reading started,
+    # its read floor, the oldest day Slack returned and the copies kept that Slack no
+    # longer returns. `follow` counts the other followed channels, and inspect names them.
     channels: list[KnowledgeSourceChannel] = Field(default_factory=list)
     # A tracker source of team or workspace items only, to a caller shown the items: each
     # team, in name order, as far as the caller is shown it (a private team in full to a
@@ -1805,6 +2134,7 @@ class KnowledgeSourceEntry(BaseModel):
     # reads for the source now; '' otherwise, and when it could not be built.
     notice: str = ""
     follow: KnowledgeSourceFollow | None = Field(default=None, description=_FOLLOW)
+    propose: KnowledgeSourcePropose | None = Field(default=None, description=_PROPOSE)
     # Legal holds, answered to a namespace admin only: whether a hold names the source
     # (its documents can't be deleted or moved), the holds that name it ("H-7"), how
     # many of its documents any hold preserves (by the source or by address), and per
@@ -1880,6 +2210,13 @@ class KnowledgeSourceEntry(BaseModel):
     access_missing: int | None = Field(default=None, description=_ACCESS_MISSING)
     access_stale: int | None = Field(default=None, description=_ACCESS_STALE)
     withheld_n1: int | None = Field(default=None, description=_WITHHELD_N1)
+    extractors: list[SourceExtractor] = Field(
+        default_factory=list,
+        description="Every reference extractor the source's profile runs, with its origin, "
+        "version and counters since that version first ran; the counters read zero where "
+        "the source's other sync counts are not shown, as for a mirrored source.",
+    )
+    derivation: KnowledgeSourceDerivation | None = Field(default=None, description=_DERIVATION)
 
     @model_serializer(mode="wrap")
     def _omit_admin_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -1942,6 +2279,11 @@ class KnowledgeSourceListOutput(AudienceEcho):
         "the namespace, any other's to a namespace admin. A purge that finished leaves "
         "the list; its receipt is in the namespace's audit log.",
     )
+    extractor_defaults: list[ExtractorDefault] | None = Field(
+        None,
+        description="The reference extractors Loom ships, by id and version, sorted by id: "
+        "a profile names one as {default: id}.",
+    )
 
 
 _ITEMS_DESCRIPTION = (
@@ -1973,7 +2315,11 @@ _ITEMS_DESCRIPTION = (
     f"a-z, 0-9, -, _, * and ? up to {MAX_GLOB_CHARS} characters, which reads every joined "
     f"public channel whose name an include pattern matches (every one without include) "
     f"and no exclude pattern does, each once a person confirms its notice "
-    f"(knowledge.source.update confirm_channels); it counts as one item."
+    f"(knowledge.source.update confirm_channels); it counts as one item; and at most one "
+    f"{{type: propose, include, exclude}} with the same patterns, at least one include, "
+    f"which offers every public channel of the workspace whose name they match for an "
+    f"admin to confirm: nothing is joined or read before a person confirms it and adds the "
+    f"app; it counts as one item."
 )
 _LINKS_DESCRIPTION = (
     "Links to folders, files, documents, slides, pages, databases, projects or Slack "
@@ -2093,7 +2439,10 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
             "Use shared credentials, your connected account, or approved Workspace delegation."
         ),
     )
-    crawl_options: KnowledgeSourceCrawlOptions | None = Field(
+    # The crawl proof and the audit row keep its people only as keyed hashes, and the
+    # ledger row nothing of it: a namespace admin reads that row through erasure.export
+    # but not the selectors.
+    crawl_options: Annotated[KnowledgeSourceCrawlOptions | None, LEDGER_HIDDEN] = Field(
         None,
         description="Crawl only: delegation identity and explicit people or groups; default none.",
     )
@@ -2183,6 +2532,11 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
     discover_org_wide: bool | None = Field(
         None, description=_DISCOVER_ORG_WIDE + "; default false."
     )
+    profile: SourceProfile | None = Field(
+        None,
+        description=_PROFILE_IN + " Checked before the source is stored: a refused profile "
+        "stores no source. With dry_run it is checked and nothing is stored.",
+    )
     dry_run: bool = Field(False, description="Probe and write nothing.")
 
 
@@ -2228,6 +2582,13 @@ class KnowledgeSourceAddOutput(AudienceEcho):
     )
     recording_links: bool = Field(default=False, description=_RECORDING_LINKS)
     card: SourceCardSummary | None = Field(default=None, description=_CARD_ADDED)
+    profile: ProfileAnswer | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="The link profile stored with the source; left out when none was sent, "
+        "when the call only probed, and when the source was stored but its profile could "
+        "not be (`degraded` names profile_not_stored; knowledge.source.update applies it).",
+    )
 
 
 class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
@@ -2248,25 +2609,48 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     refused: remove the source instead. A crawl update requires org and namespace
     administration and reapproves its exact selectors, items and credential for a fresh
     generation; it probes the delegation, not the items, which each sync pass checks as
-    each selected person. `paused` pauses or resumes a worker source, which takes no
-    other change but its card and, assigned to a worker subject, `rate_budget`: a source
-    worker's registration for its owner, with writer, or a namespace admin, and a source
-    assigned to a worker subject for the subject that assigned it
-    (SOURCE_MANAGED_BY_REGISTRANT for anyone else), whose resume also needs admin. The
-    card fields (`description`, `tags`, `item_descriptions`, `item_tags`, `authority`,
-    `examples`) set the source's card, of any kind, for a namespace admin, sent with no
-    other change; a text that instructs agents or links to another origin, or a tag Loom
-    sets itself, is refused and nothing is written. Changed `examples` are run at once,
-    as a plain reader of the namespace, and the catalogue card shows the outcome. `modes`,
-    `lag_bounds` and `terms` set the source's contract the same way, as card fields: a
-    rung whose words the source has not proven, or above what its terms allow, is refused
-    naming why (BAD_CONFIG `rung_unproven`, `terms_ceiling`), `delegated` is refused as not
-    built (`mode_not_built`), and a bound or terms looser than the spec's are refused.
+    each selected person. `paused` pauses or resumes a source. A native source takes it
+    alone, from a namespace admin (and for a crawl source its current operator): a
+    paused one starts no sync turn, probe, backfill or live read, a live search or fresh
+    read of it answering `unavailable`. A turn already running ends, a pass that read
+    the registry before the pause may still ask, and an act that names the source (an
+    item update's probe, `check`, `push_configure`, a rotation's probe) and a speaker
+    erasure's preview still call its upstream. Its copies are served as their clocks
+    allow: a mirrored source's are withheld once its last listing is older than
+    `knowledge_source_acl_stale_seconds` (`copies` `withheld_after_acl_bound`), and a
+    namespace source's follow its card's `deletion_lag_action`. A request or change
+    notification meanwhile waits for the source's first sync after the resume, which
+    goes on from its stored cursor. A worker source takes no other change but its card
+    and, assigned to a worker subject, `rate_budget`: a source worker's registration for
+    its owner, with writer, or a namespace admin, and a source assigned to a worker
+    subject for the subject that assigned it (SOURCE_MANAGED_BY_REGISTRANT for anyone
+    else), whose resume also needs admin. The card fields (`description`, `tags`,
+    `item_descriptions`, `item_tags`, `authority`, `examples`) set the source's card, of
+    any kind, for a namespace admin, sent with no other change; a text that instructs
+    agents or links to another origin, or a tag Loom sets itself, is refused and nothing
+    is written. Changed `examples` are run at once, as a plain reader of the namespace,
+    and the catalogue card shows the outcome. `modes`, `lag_bounds` and `terms` set the
+    source's contract the same way, as card fields: a rung whose words the source has
+    not proven, or above what its terms allow, is refused naming why (BAD_CONFIG
+    `rung_unproven`, `terms_ceiling`), `delegated` is refused as not built
+    (`mode_not_built`), and a bound or terms looser than the spec's are refused.
     `rate_budget` sets the source's declared upstream rate, for a namespace admin, and
     for a connected source its owner, sent with no other change but `paused` on a source
-    assigned to a worker subject. `reads_as` maps bot identity labels to the principals a
-    mirrored source's lists name, for a namespace admin, sent with no other change; the
-    answer names each label no active bot of the org declares (`labels_without_bot`)."""
+    assigned to a worker subject. `reads_as` maps bot identity labels to the principals
+    a mirrored source's lists name, for a namespace admin, sent with no other change but
+    `dry_run` or `preview_sha256`; the answer names each label no active bot of the org
+    declares (`labels_without_bot`). A mapping names a service identity, a shared
+    identity or a group, never a person: a `user:` target it adds that Loom knows as a
+    person (a verified email or alias of an account) answers 422 VALIDATION_FAILED
+    `reads_as_person`, since a bot reads as a person only through that person's
+    consented delegation. A mapping that adds a target widens who reads the copies:
+    `dry_run` answers, per label and target, the copies whose list names it
+    (`reads_as_preview`) and the `preview_sha256` that confirms it; the change without
+    that hash answers 409 PRECONDITION_FAILED `preview_required`, and with one that no
+    longer matches it `preview_changed`. A change that only removes targets needs none.
+    `recheck_after_s` sets, for a namespace admin and sent with no other change, the age
+    of a per-item copy's access list past which a read asks the source live before
+    serving the copy, and withholds it when the source gives no answer."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -2305,7 +2689,10 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
             "the same id the source holds."
         ),
     )
-    crawl_options: KnowledgeSourceCrawlOptions | None = Field(
+    # The crawl proof and the audit row keep its people only as keyed hashes, and the
+    # ledger row nothing of it: a namespace admin reads that row through erasure.export
+    # but not the selectors.
+    crawl_options: Annotated[KnowledgeSourceCrawlOptions | None, LEDGER_HIDDEN] = Field(
         None,
         description="Crawl only: replace the explicit delegation selectors; default unchanged.",
     )
@@ -2330,8 +2717,10 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     )
     paused: bool | None = Field(
         None,
-        description="Worker source only: true pauses it and false resumes it; default "
-        "unchanged. Sent with no other change; refused (BAD_CONFIG) for any other source.",
+        description="true pauses the source's sync and false resumes it; default unchanged. "
+        "Sent with no other change, beside `rate_budget` only for a source assigned to a "
+        "worker subject: beside another change of a native source it is BAD_CONFIG "
+        "`paused_alone`, or the other change's own reason when that change is one set alone.",
     )
     repo: OptionalRepoReference = Field(
         None,
@@ -2455,15 +2844,79 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     discover_org_wide: bool | None = Field(
         None, description=_DISCOVER_ORG_WIDE + "; null leaves it as stored."
     )
+    profile: SourceProfile | None = Field(
+        None, description=_PROFILE_IN + " Sent with no other change."
+    )
     reads_as: dict[str, Annotated[list[str], Field(max_length=READS_AS_MAX_PRINCIPALS)]] | None = (
         Field(
             None,
             max_length=READS_AS_MAX_LABELS,
             fail_fast=True,
-            description=_READS_AS + ", sent with no other change; {} clears it and null leaves it "
-            "as stored.",
+            description=_READS_AS + ", sent with no other change but dry_run or preview_sha256; "
+            "{} clears it and null leaves it as stored.",
         )
     )
+    dry_run: bool = Field(
+        False,
+        description="With reads_as: answer reads_as_preview and the preview_sha256 that "
+        "confirms the mapping; with profile: preview the change over up to 200 stored "
+        "items. Either writes nothing.",
+    )
+    preview_sha256: str = Field(
+        "",
+        pattern=r"^([0-9a-f]{64})?$",
+        description="With reads_as: the preview_sha256 of the dry run of this mapping, "
+        "required when it adds a target; it holds while the source and the mapping sent are "
+        "unchanged.",
+    )
+    recheck_after_s: int | None = Field(
+        None,
+        ge=0,
+        description="Namespace admins only, sent with no other change, on a shared or "
+        "connected source whose copies are read per item: seconds after a copy's access "
+        "list was read past which it is rechecked live before it is served, and withheld "
+        "when the source gives no answer; at most LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS. "
+        "0 turns it off; null leaves it as stored.",
+    )
+    derivation: Literal["cancel", "resume"] | None = Field(
+        None,
+        description="Cancel the re-derivation of the source's stored items that a profile "
+        "apply started, or resume a cancelled one; a namespace admin's, sent with no other "
+        "change.",
+    )
+
+
+# Why a user target the source already maps admits nothing: Loom knows it as a person
+# (`reads_as_person`), or its lookup failed (`unchecked`) and it admits nothing until a
+# lookup answers.
+ReadsAsRefusal = Literal["reads_as_person", "unchecked"]
+
+
+class ReadsAsTarget(BaseModel):
+    # A principal the label maps to: user:<email> or group:<name>.
+    target: str
+    # The source's copies whose access list names the target, as of the dry run; a bot
+    # declaring the label reads those whose list is current, and through a group only
+    # while the source's members row of that group is current and not deleted, which the
+    # dry run does not read: the source's next read of the group can change it. 0 for a
+    # refused target; None when the copies were not counted, since the source's mirror
+    # holds more of them than one dry run reads.
+    items: int | None
+    # Why a user the source already maps admits nothing: `reads_as_person` for one Loom now
+    # knows as a person, `unchecked` for one whose lookup failed. Left out for a group, and
+    # for a user that admits the copies counted.
+    refused: ReadsAsRefusal | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_unrefused(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        return omit_none(handler(self), ("refused",))
+
+
+class ReadsAsLabel(BaseModel):
+    # A bot identity label of the mapping.
+    label: str
+    # Each principal it maps to, with the copies whose list names it.
+    targets: list[ReadsAsTarget]
 
 
 class KnowledgeSourceUpdateOutput(AudienceEcho):
@@ -2471,18 +2924,24 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
     crawl_proof: KnowledgeSourceCrawlProof | None = None
     # The source updated.
     name: str
-    # The source's items as now stored.
+    # The source's items as now stored; a Slack source's channel items as its channels are
+    # shown.
     items: list[dict[str, Any]] = Field(default_factory=list)
     # The file kinds a gdrive source reads; [] for another kind.
     include: list[str] = Field(default_factory=list)
     # The config in the form that names ids per kind, or {} when an item has no place in it.
     config: dict[str, Any] = Field(default_factory=dict)
-    # The items this call added.
+    # The items this call added, a Slack source's channel items as its channels are shown.
     added: list[dict[str, Any]] = Field(default_factory=list)
-    # The items this call removed, as the source held them.
+    # The items this call removed, as the source held them, a Slack source's channel items
+    # as its channels are shown.
     removed: list[dict[str, Any]] = Field(default_factory=list)
-    # Slack only: the channels confirm_channels started reading; [] otherwise.
+    # Slack only: the channels confirm_channels confirmed, each waiting for its notice read
+    # from the next sync pass, and each the propose item offered once a person adds the
+    # app; [] otherwise.
     confirmed: list[str] = Field(default_factory=list)
+    # Slack only: the channels of `confirmed` the propose item offered; [] otherwise.
+    proposed_channels: list[str] = Field(default_factory=list)
     # The repository id the source's documents are tagged `repo:<id>` with; '' none.
     repo: str = ""
     kind_options: KnowledgeSourceKindOptions | None = Field(default=None, description=_KIND_OPTIONS)
@@ -2502,9 +2961,11 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
         description="With `copies` `expiring`: when the paused source's copies are deleted "
         "unless it is resumed and verified first, ISO UTC; '' otherwise.",
     )
-    # Slack only: each channel as now stored, with its name, status, when reading
-    # started, its read floor, the oldest day Slack returned and the copies kept that
-    # Slack no longer returns; [] for other kinds.
+    # Slack only: each channel as now stored, as the caller may see it
+    # (docs/features/knowledge.md#channels-per-viewer), with `documents`,
+    # `listing_state` and, to a caller shown the channel in full, `acl_state`; [] for
+    # other kinds. Each has its name, status, when reading started, its read floor, the
+    # oldest day Slack returned and the copies kept that Slack no longer returns.
     channels: list[KnowledgeSourceChannel] = Field(default_factory=list)
     # Slack only: how many days before each channel was added its threads are read, as in
     # force after the call; None for other kinds.
@@ -2517,6 +2978,11 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
     # one a slack source posts in each channel, or the one a recording source's widened
     # scope needs, as add answers it; '' otherwise, and when it could not be built.
     notice: str = ""
+    # Slack only: the step left after a call that turned decision mining on while read
+    # channels wait for a notice that names it (status `mining_pending_notice` in
+    # `channels`): post `notice` in each, then confirm them with confirm_channels; ''
+    # otherwise.
+    hint: str = ""
     optout_reaction: str | None = Field(
         default=None,
         description="Slack only: the opt-out reaction this call stored, '' when it cleared "
@@ -2536,13 +3002,44 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
     )
     reads_as: dict[str, list[str]] | None = Field(
         default=None,
-        description="The source's reads_as mapping as stored after a call that sent it; null "
-        "for any other call.",
+        description="The source's reads_as mapping as stored after a call that sent it, or "
+        "as a dry run would store it; null for any other call.",
     )
     labels_without_bot: list[str] | None = Field(
         default=None,
         description="The labels of the reads_as mapping a call sent that no active bot of the "
         "org declares, sorted; null when the bots could not be read, and for any other call.",
+    )
+    reads_as_preview: list[ReadsAsLabel] | None = Field(
+        default=None,
+        description="A reads_as dry run: each label's targets with the source's copies whose "
+        "access list names each (null when its mirror is too large to count); a user target "
+        "that admits nothing has items 0 and refused reads_as_person (Loom knows it as a "
+        "person) or unchecked (its lookup failed). A group target's copies admit a bot only "
+        "while the source's last read of the group is recent and found it, which the dry run "
+        "does not check. Null for any other call.",
+    )
+    preview_sha256: str = Field(
+        default="",
+        description="A reads_as dry run: send it with the same mapping to confirm it; '' "
+        "otherwise. It covers the source and the mapping, never the counts.",
+    )
+    profile: ProfileAnswer | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="The link profile after an applied profile change; left out otherwise.",
+    )
+    preview: ProfilePreview | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="With profile and dry_run: what the change would do to the source's "
+        "stored items; left out otherwise.",
+    )
+    derivation: KnowledgeSourceDerivation | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="The re-derivation after a call that sent derivation, or after an "
+        "applied profile change that started one; left out otherwise.",
     )
 
 
@@ -2689,9 +3186,11 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     # assigned to a worker subject. Its private details may still be withheld (no items,
     # empty sync).
     owned_by_caller: bool = False
-    # Whether a worker source is paused: a registration takes no sync pass and serves no
-    # copy, an assigned source is not claimed by its worker subject. False for any other
-    # source.
+    # Whether an admin paused the source: a native source starts no sync turn, probe or
+    # live read (the exceptions: docs/architecture/document-sources.md, "A paused
+    # source"), its copies served as their permission and deletion clocks allow; a worker
+    # registration takes no sync pass and serves no copy; an assigned source is not
+    # claimed by its worker subject.
     paused: bool = False
     # Namespace-wide or checked mirrored document access.
     access: str = "namespace"
@@ -2760,6 +3259,14 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     # answered to a namespace administrator alone; None for a source that maps none, and
     # to anyone else.
     reads_as: dict[str, list[str]] | None = None
+    # The `user:` targets of `reads_as` Loom now knows as a person, which admit no bot:
+    # a person is read as only through their own consented delegation. Answered with
+    # `reads_as`; None where it is.
+    reads_as_person: list[str] | None = None
+    # The `user:` targets of `reads_as` whose lookup failed, which admit no bot until a
+    # lookup answers; none of them is known as a person. Answered with `reads_as`; None
+    # where it is.
+    reads_as_unchecked: list[str] | None = None
     # The repository id the source's documents are tagged `repo:<id>` with; '' none.
     repo: str = ""
     kind_options: KnowledgeSourceKindOptions | None = Field(default=None, description=_KIND_OPTIONS)
@@ -2775,10 +3282,12 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     # source, whose list is withheld. Its entries name copies only the readers each copy's
     # access admits may know of.
     exclusions: list[KnowledgeSourceExclusion] = Field(default_factory=list)
-    # Slack only, to a caller shown the items: each channel with its name, status, when
-    # reading started, its read floor, the oldest day Slack returned and the copies kept
-    # that Slack no longer returns, then each followed one; [] otherwise. A followed
-    # channel's `follow` names its state.
+    # Slack only, to a caller shown the items: each channel the caller may see
+    # (docs/features/knowledge.md#channels-per-viewer), with `documents`,
+    # `listing_state` and, to a caller shown the channel in full, `acl_state`, then each
+    # followed one; [] otherwise. Each has its name, status, when reading started, its
+    # read floor, the oldest day Slack returned and the copies kept that Slack no longer
+    # returns; a followed channel's `follow` names its state.
     channels: list[KnowledgeSourceChannel] = Field(default_factory=list)
     # A tracker source of team or workspace items only, to a caller shown the items: each
     # team, in name order, as far as the caller is shown it (a private team in full to a
@@ -2798,6 +3307,7 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     # reads for the source now; '' otherwise, and when it could not be built.
     notice: str = ""
     follow: KnowledgeSourceFollow | None = Field(default=None, description=_FOLLOW)
+    propose: KnowledgeSourcePropose | None = Field(default=None, description=_PROPOSE)
     # Legal holds, answered to a namespace admin only: whether a hold names the source
     # (its documents can't be deleted or moved), the holds that name it ("H-7"), how
     # many of its documents any hold preserves (by the source or by address), and per
@@ -2897,6 +3407,21 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     access_missing: int | None = Field(default=None, description=_ACCESS_MISSING)
     access_stale: int | None = Field(default=None, description=_ACCESS_STALE)
     withheld_n1: int | None = Field(default=None, description=_WITHHELD_N1)
+    profile: SourceProfile | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="The source's stored link profile, every key of this server's profile "
+        "with its defaults, in the form `profile` on knowledge.source.update takes; absent "
+        "for a worker source, and when a stored profile could not be read (`degraded` names "
+        "profile_unread).",
+    )
+    profile_version: int | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="The stored link profile's version, 0 while none is stored; absent "
+        "with `profile`.",
+    )
+    derivation: KnowledgeSourceDerivation | None = Field(default=None, description=_DERIVATION)
 
     @model_serializer(mode="wrap")
     def _omit_admin_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -3118,7 +3643,7 @@ class KnowledgeSourceSyncNowInput(BaseModel):
     keeps copies takes it from its owner, with writer, or a namespace admin, one waiting
     at a time: its next sync pass in the sync worker's round reads every selected
     resource once, `full` is ignored, and a `live` one stores nothing to refresh
-    (BAD_CONFIG). A paused worker source of either kind answers SOURCE_PAUSED.
+    (BAD_CONFIG). A paused source of any kind answers SOURCE_PAUSED.
     `accept_absent` accepts the retirement an assigned source's sync pass held
     (`sync.absent_held`): it always records a
     request of its own, in place of one that waits, and only the subject that assigned

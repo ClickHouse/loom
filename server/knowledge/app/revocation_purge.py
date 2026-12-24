@@ -30,21 +30,22 @@ it, which it makes over the stored entry read again, so a revocation queued mean
 kept.
 
 The records of what the pass purged are written once every entry it reached is walked
-(`document_removals.record_org`): under the Postgres authority after one rewrite of each
-org's content key partition, as the document purge worker writes its runs'. Then each entry
-whose walk ended is finished until the share is spent. When no record of the source is left
-`removed`, it deletes the read receipts of the copies its records name, whatever source a
-receipt names (a recalled document's names none), and those that name the source, keeping
-its position between passes. It pulls each home's vector purge window in to the entry's
-bound, as the document purge worker can have purged its records first. Then it files one
-`knowledge.source.copies_purged` audit row, the receipt, naming the source, its counts and
-the holds that keep the rest, and the entry is `done`, unless a home was added since its
-walk. A hold's release removes what it kept (`revoked_verdicts`); each pass then reads the
-done entries a hold defers copies of, and for each one some of whose records changed state
-since it last looked, deletes the read receipts filed for the copies a release removed
-while the hold kept them (`_clean_released`). A finish a later pass resumes deletes those
-of a copy released meanwhile, and a new entry over a done one whose copies a hold defers
-takes over following their release (`queue`).
+(`document_removals.record_org`). Then each entry whose walk ended is finished until the
+share is spent. When no record of the source is left `removed`, it deletes the read receipts
+of the copies its records name, whatever source a receipt names (a recalled document's names
+none), and those that name the source, keeping its position between passes; each delete
+first writes the audit chain's `revoked` markers of the receipts it takes
+(`receipt_markers.revoked`), so a sealed window's recount reads the removal as lawful. It
+pulls each home's vector purge window in to the entry's bound, as the document purge worker
+can have purged its records first. Then it files one `knowledge.source.copies_purged` audit
+row, the receipt, naming the source, its counts and the holds that keep the rest, and the
+entry is `done`, unless a home was added since its walk. A hold's release removes what it
+kept (`revoked_verdicts`); each pass then reads the done entries a hold defers copies of,
+and for each one some of whose records changed state since it last looked, deletes the read
+receipts filed for the copies a release removed while the hold kept them
+(`_clean_released`). A finish a later pass resumes deletes those of a copy released
+meanwhile, and a new entry over a done one whose copies a hold defers takes over following
+their release (`queue`).
 
 Every write is idempotent: `privacy_remove` writes its records before its tombstones, the
 next pass reads the records it wrote and purges again those still `removed`, and a receipt
@@ -67,6 +68,7 @@ from server.core import governance_journal
 from server.core.ch import decision_reads, sequential_reads, set_query_tag
 from server.core.datetimes import UNIX_EPOCH, as_aware_utc, utc_now
 from server.core.logging_config import log_value
+from server.erasure.app import receipt_markers
 from server.knowledge.app import document_removals, document_state, hold_release, legal_holds
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.removal_audit import address_sha256
@@ -305,9 +307,8 @@ class _PassPurges:
 
     async def record(self, tally: Tally) -> set[str]:
         """Write the records of every purged batch, an org's together
-        (`document_removals.record_org`: under the Postgres authority after one rewrite
-        of the org's content key partition). Answers the orgs some of whose records were
-        not written: they stay `removed` for the next pass."""
+        (`document_removals.record_org`). Answers the orgs some of whose records were not
+        written: they stay `removed` for the next pass."""
         by_org: dict[str, list[document_removals.Purged]] = {}
         for b in self.batches:
             by_org.setdefault(b.org, []).append(b)
@@ -802,7 +803,7 @@ async def _delete_released(entry: Revocation, since: datetime) -> None:
             limit=limit,
             states=("removed", "purged"),
         ):
-            await _delete_at(entry.org, home, entry.namespace, page, source)
+            await _delete_at(entry, home, page, source)
             if len(page) < limit:
                 break
             after = page[-1][0]
@@ -830,7 +831,7 @@ async def _delete_receipts(entry: Revocation, stop_at: float) -> Revocation | No
             after=entry.receipts_after,
             limit=limit,
         ):
-            await _delete_at(entry.org, home, entry.namespace, page, source)
+            await _delete_at(entry, home, page, source)
             entry = dataclasses.replace(entry, receipts_after=page[-1][0])
             if time.monotonic() >= stop_at:
                 await _write_entry(entry)
@@ -838,7 +839,12 @@ async def _delete_receipts(entry: Revocation, stop_at: float) -> Revocation | No
             if len(page) < limit:
                 break
         async with _receipts_path(entry.org, home, source):
-            await receipts.delete_for_source(entry.org, home, entry.source_id)
+            await receipts.delete_for_source(
+                entry.org,
+                home,
+                entry.source_id,
+                mark=receipt_markers.revoked(entry.source_id, entry.learned_at),
+            )
         entry = dataclasses.replace(
             entry, receipts_walked=entry.receipts_walked + 1, receipts_after=""
         )
@@ -848,28 +854,32 @@ async def _delete_receipts(entry: Revocation, stop_at: float) -> Revocation | No
 
 
 async def _delete_at(
-    org: str,
+    entry: Revocation,
     home: str,
-    registry: str,
     page: Sequence[tuple[str, str]],
     source: Mapping[str, str],
 ) -> None:
     """The read receipts of the copies at `page` (address hash, address) of `home`, in both
     receipt stores, whatever source they name: a recalled document's receipt (a search hit,
     a passage an ask gave the model) names its address and no source. A mirror's copy is
-    also answered under `registry`, the source's namespace, at its address without the
+    also answered under the registry, the source's namespace, at its address without the
     mirror's `#<source id>`, so the recalled documents' receipts there go too, but at an
-    address where `registry` holds a document of its own (`_answered_alone`): such a
+    address where the registry holds a document of its own (`_answered_alone`): such a
     receipt cannot say which of the two it read. `source` names the source on each
-    governance record."""
+    governance record; each delete first writes the audit chain's `revoked` markers, under
+    the source's id and the time the revocation was learned, which its audit row names."""
+    org, registry = entry.org, entry.namespace
+    mark = receipt_markers.revoked(entry.source_id, entry.learned_at)
     async with _receipts_path(org, home, source, [h for h, _ in page]):
-        await receipts.delete_for_addresses(org, home, [u for _, u in page])
+        await receipts.delete_for_addresses(org, home, [u for _, u in page], mark=mark)
     if home == registry:
         return
     if answered := await _answered_alone(org, registry, [u for _, u in page]):
         hashes = [address_sha256(u) for u in answered]
         async with _receipts_path(org, registry, source, hashes, recalled_only=True):
-            await receipts.delete_for_addresses(org, registry, answered, recalled_only=True)
+            await receipts.delete_for_addresses(
+                org, registry, answered, mark=mark, recalled_only=True
+            )
 
 
 async def _answered_alone(org: str, registry: str, uris: Sequence[str]) -> list[str]:

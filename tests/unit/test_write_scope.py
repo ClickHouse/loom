@@ -100,6 +100,8 @@ def store(monkeypatch):
         calls["writes"].extend(rows)
 
     monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
+    # The store holds no label column: a write's read of the key is the same read.
+    monkeypatch.setattr(memory_repo, "get_by_key_for_write", get_by_key)
     monkeypatch.setattr(memory_repo, "get_by_id", get_by_id)
     monkeypatch.setattr(memory_repo, "get_many_by_keys", get_many_by_keys)
     monkeypatch.setattr(memory_repo, "record_usage_event", record_usage_event)
@@ -188,7 +190,7 @@ def test_absence_precondition_refuses_a_live_row_without_probing_another_user(
     monkeypatch.setattr(conflicts, "start_write_config", lambda *args: None)
 
     async def checked(input):
-        _, head = await write._set_fetch_existing(input)
+        _, head, _ = await write._set_fetch_existing(input, None)
         await write._set_check_if_match(SimpleNamespace(input=input, existing=head))
 
     monkeypatch.setattr(write, "_memory_set_phases", checked)
@@ -262,7 +264,7 @@ def test_outcome_by_id_in_scope_is_recorded(store, monkeypatch) -> None:
 
 def test_run_credit_lookup_carries_the_scope() -> None:
     from server.identity.domain.read_scope import ReadFilters
-    from server.tasks.store.runs import live_memories_by_key
+    from server.memory.store.usage import live_memories_by_key
 
     seen: dict[str, Any] = {}
 
@@ -541,28 +543,36 @@ def test_writes_to_tables_keyed_without_a_user_are_refused_when_narrowed(op: str
     assert not honours_read_scope(op)
 
 
-def _no_live_state(monkeypatch: pytest.MonkeyPatch) -> None:
+def _run_row_only(monkeypatch: pytest.MonkeyPatch) -> None:
     """The run row is what these tests check; the run's live state, which the fake
-    ledgers do not hold, is test_run_begin_state.py's."""
+    ledgers do not hold, is test_run_begin_state.py's, and its record of what it read,
+    which waits for every replica to run its migration, test_run_begin_parent.py's."""
+    from server.memory.app import run_reads
     from server.tasks.app import run_progress
 
     async def none(*args: Any, **kwargs: Any) -> None:
         return None
 
+    async def closed() -> str:
+        return "closed"
+
     monkeypatch.setattr(run_progress, "write_begin_state", none)
+    monkeypatch.setattr(run_reads, "gate", closed)
 
 
 @pytest.fixture
 def runs(monkeypatch):
-    """A run ledger holding V's run `r-v`."""
+    """A run ledger holding V's run `r-v`, at version 1."""
     from server.tasks.app import run as run_app
 
     v_run = {"run_id": "r-v", "user_id": "V", "session_id": "-", "agent": "bot"}
     v_run["started_at"] = run_app._now()
     inserted: list[dict[str, Any]] = []
 
-    async def fetch_run(ch, org, ns, run_id):
-        return dict(v_run) if run_id == "r-v" else None
+    async def fetch_run(ch, org, ns, run_id, *, version=None, versioned=False):
+        if run_id != "r-v" or version not in (None, 1):
+            return None
+        return {**v_run, "version": 1} if versioned else dict(v_run)
 
     async def insert_runs(ch, rows):
         inserted.extend(rows)
@@ -570,7 +580,7 @@ def runs(monkeypatch):
     monkeypatch.setattr(run_app, "get_client", lambda: None)
     monkeypatch.setattr(run_app.runs_store, "fetch_run", fetch_run)
     monkeypatch.setattr(run_app.runs_store, "insert_runs", insert_runs)
-    _no_live_state(monkeypatch)
+    _run_row_only(monkeypatch)
     return inserted
 
 
@@ -618,7 +628,7 @@ def keeper_runs(monkeypatch):
     ch = _KeeperRunsCH()
     final: dict[str, dict[str, Any]] = {}
 
-    async def fetch_run(ch, org, ns, run_id):
+    async def fetch_run(ch, org, ns, run_id, *, version=None, versioned=False):
         row = final.get(run_id)
         await asyncio.sleep(0)
         return row
@@ -630,7 +640,7 @@ def keeper_runs(monkeypatch):
     monkeypatch.setattr(run_app.runs_store, "_claims_atomic", None, raising=False)
     monkeypatch.setattr(run_app.runs_store, "fetch_run", fetch_run)
     monkeypatch.setattr(run_app.runs_store, "insert_runs", insert_runs)
-    _no_live_state(monkeypatch)
+    _run_row_only(monkeypatch)
     return final
 
 
@@ -750,6 +760,7 @@ _V_PINNED_ROW = {
     "memory_key": "v-fact",
     "value": "V lives in Oslo",
     "pinned": 1,
+    "namespace": "n",
     "agent": "bot",
     "user_id": "V",
     "session_id": "-",
@@ -765,7 +776,7 @@ def _type(r: dict[str, Any]) -> str:
 
 
 def _ident_only(r: dict[str, Any]) -> dict[str, Any]:
-    return {k: r[k] for k in ("agent", "user_id", "session_id", "memory_key", "dist")}
+    return {k: r[k] for k in ("namespace", "agent", "user_id", "session_id", "memory_key", "dist")}
 
 
 def _vector_type(r: dict[str, Any]) -> str:
@@ -794,7 +805,7 @@ class _NamespaceCH(_SqlCH):
             return [
                 r
                 for r in self.rows
-                if tuple(_ident_only(r).values())[:4] in ids and _type(r) == p.get("mt")
+                if tuple(_ident_only(r).values())[:5] in ids and _type(r) == p.get("mt")
             ]
         if "LIMIT {k:UInt32}" in sql:  # stage A ranks every vector, any type
             if "memory_type = {mt:String}" in sql:  # a vector-side type filter
@@ -1066,6 +1077,7 @@ def test_a_fact_whose_peers_are_passed_in_runs_no_pinned_statement(monkeypatch) 
             new_embedding=[0.1, 0.2],
             candidate_rows=[dict(_V_PINNED_ROW)],
             resolved_threshold=0.85,
+            resolved_duplicate_threshold=0.9,
             resolved_policy="auto_reinforce",
             allowlisted_keys={},
         )
@@ -1253,12 +1265,15 @@ def test_a_postgres_sets_verdict_reads_its_peers_rows_from_the_heads(
     clickhouse = _set_verdict(monkeypatch, ch, auth, memory_type, user)
     reread = [tuple(i) for s, p in ch.sql if "IN {ids:" in s for i in p["ids"]]
 
-    heads = {(r["agent"], r["user_id"], r["session_id"], r["memory_key"]): r for r in rows}
+    heads = {
+        (r["namespace"], r["agent"], r["user_id"], r["session_id"], r["memory_key"]): r
+        for r in rows
+    }
     asked: list[tuple[str, ...]] = []
 
     async def heads_by_keys(keys: list[tuple[str, ...]], **_kw: Any) -> dict[Any, Any]:
-        asked.extend(k[2:] for k in keys)
-        return {k: _head(heads[k[2:]]) for k in keys if k[2:] in heads}
+        asked.extend(k[1:] for k in keys)
+        return {k: _head(heads[k[1:]]) for k in keys if k[1:] in heads}
 
     async def erased_ids(*_a: Any) -> set[str]:
         return set()
@@ -1281,7 +1296,8 @@ class _NoLivePeers(_SqlCH):
         await super().query_all(sql, params)
         if "LIMIT {k:UInt32}" not in sql:
             return []
-        vector = {"agent": "bot", "user_id": "-", "session_id": "-", "dist": 0.01}
+        vector = {"namespace": "n", "agent": "bot", "user_id": "-", "session_id": "-"}
+        vector["dist"] = 0.01
         return [{**vector, "memory_key": f"x{j}"} for j in range((params or {})["k"])]
 
 
@@ -1321,7 +1337,7 @@ def test_a_re_sent_begin_without_a_keeper_lands_on_the_same_run(monkeypatch) -> 
 
     final: dict[str, dict[str, Any]] = {}
 
-    async def fetch_run(ch, org, ns, run_id):
+    async def fetch_run(ch, org, ns, run_id, *, version=None, versioned=False):
         return final.get(run_id)
 
     async def insert_runs(ch, rows):
@@ -1334,7 +1350,7 @@ def test_a_re_sent_begin_without_a_keeper_lands_on_the_same_run(monkeypatch) -> 
     monkeypatch.setattr(run_app.runs_store, "fetch_run", fetch_run)
     monkeypatch.setattr(run_app.runs_store, "insert_runs", insert_runs)
     monkeypatch.setattr(run_app.runs_store, "claim_run", no_claim)
-    _no_live_state(monkeypatch)
+    _run_row_only(monkeypatch)
 
     first = asyncio.run(_begin_as(_pinned("U"), "U", "g"))
     again = asyncio.run(_begin_as(_pinned("U"), "U", "g"))
@@ -1358,7 +1374,7 @@ def test_a_begin_re_sent_after_the_keeper_returns_re_opens_its_own_run(monkeypat
         ]
     )
 
-    async def fetch_run(ch, org, ns, run_id):
+    async def fetch_run(ch, org, ns, run_id, *, version=None, versioned=False):
         return final.get(run_id)
 
     async def insert_runs(ch, rows):
@@ -1375,7 +1391,7 @@ def test_a_begin_re_sent_after_the_keeper_returns_re_opens_its_own_run(monkeypat
     monkeypatch.setattr(run_app.runs_store, "insert_runs", insert_runs)
     monkeypatch.setattr(run_app.runs_store, "claim_run", claim)
     monkeypatch.setattr(run_app.runs_store, "delete_claim", delete_claim)
-    _no_live_state(monkeypatch)
+    _run_row_only(monkeypatch)
 
     first = asyncio.run(_begin_as(_pinned("U"), "U", "g"))
     started = final[first]["started_at"]

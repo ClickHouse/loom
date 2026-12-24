@@ -11,8 +11,10 @@ only when it is public. `issues[full_name]` are a repository's issues, pull requ
 them as the API lists them, sorted by `updated_at` when asked and paged `page_size` (or the
 request's smaller `per_page`) at a time, with next links that carry an offset into that
 order, as GitHub's do. `comments[(full_name, number)]` are an issue's comments, oldest
-first, read newest first a page at a time by the GraphQL query. `queue(path,
-response)` answers the next request to `path` with `response` instead.
+first, read newest first a page at a time by the GraphQL query. The existence query answers
+each issue of `issues` that is no pull request and `NOT_FOUND` for any other number, and an
+issue's own lookup answers its body or 404. `queue(path, response)` answers the next
+request to `path` with `response` instead.
 """
 
 from __future__ import annotations
@@ -35,6 +37,16 @@ READ_ONLY = {"issues": "read", "metadata": "read"}
 APP_ID = "Iv23liUnitTest"
 INSTALLATION = 7
 EPOCH = datetime(2026, 1, 1, tzinfo=UTC)
+# Levels an answer may state in another shape than a level's, by test id. Each holds
+# `marker`, the word a test looks for in what a probe or a turn keeps of the refusal.
+MARKED_LEVELS: dict[str, Any] = {
+    "upper_case_and_space": "Write marker",
+    "markup": "<b>marker</b>",
+    "line_break": "marker\nwrite",
+    "eighteen_letters": "marker" * 3,
+    "list": ["marker"],
+    "object": {"marker": 7},
+}
 
 
 def pem() -> tuple[str, Any]:
@@ -68,7 +80,8 @@ class Repo:
 @dataclass
 class FakeGitHub:
     public_key: Any
-    permissions: dict[str, str] = field(default_factory=lambda: dict(READ_ONLY))
+    # A level is any JSON value: an answer may state one that is no string.
+    permissions: dict[str, Any] = field(default_factory=lambda: dict(READ_ONLY))
     repos: dict[str, Repo] = field(default_factory=dict)
     issues: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     comments: dict[tuple[str, int], list[dict[str, Any]]] = field(default_factory=dict)
@@ -168,11 +181,21 @@ class FakeGitHub:
 
     def graphql_numbers(self) -> list[int]:
         """The issue number of each comment query, in order."""
-        return [
-            json.loads(r.content)["variables"]["number"]
-            for r in self.requests
-            if r.url.path == "/graphql"
+        asked = [
+            json.loads(r.content)["variables"] for r in self.requests if r.url.path == "/graphql"
         ]
+        return [v["number"] for v in asked if "number" in v]
+
+    def exist_batches(self) -> list[list[int]]:
+        """The issue numbers of each existence query, in order."""
+        asked = [
+            json.loads(r.content)["variables"] for r in self.requests if r.url.path == "/graphql"
+        ]
+        return [[v[f"n{k}"] for k in range(len(v) - 2)] for v in asked if "number" not in v]
+
+    def lookups(self) -> list[str]:
+        """The path of each issue's own lookup, in order."""
+        return [p for p in self.paths() if p.count("/") == 5 and "/issues/" in p]
 
     # -- the API ---------------------------------------------------------------------------
 
@@ -196,6 +219,8 @@ class FakeGitHub:
             return self._lookup(f"{parts[1]}/{parts[2]}")
         if parts[0] == "repos" and len(parts) == 4 and parts[3] == "issues":
             return self._issues(f"{parts[1]}/{parts[2]}", request.url.params)
+        if parts[0] == "repos" and len(parts) == 5 and parts[3] == "issues":
+            return self._one_issue(f"{parts[1]}/{parts[2]}", int(parts[4]))
         if parts[0] == "repositories" and len(parts) == 3 and parts[2] == "issues":
             name = next((n for n, r in self.repos.items() if str(r.repo_id) == parts[1]), "")
             return self._issues(name, request.url.params)
@@ -268,8 +293,46 @@ class FakeGitHub:
             headers["link"] = f'<{url}>; rel="next"'
         return httpx.Response(200, json=page, headers=headers)
 
+    def _listed(self, name: str, number: int) -> dict[str, Any] | None:
+        """The issue `number` of the repository, None for none or a pull request."""
+        return next(
+            (
+                i
+                for i in self.issues.get(name, [])
+                if i["number"] == number and "pull_request" not in i
+            ),
+            None,
+        )
+
+    def _one_issue(self, name: str, number: int) -> httpx.Response:
+        found = self._listed(name, number) if name in self.repos else None
+        if found is None:
+            return httpx.Response(404, json={"message": "Not Found"})
+        return httpx.Response(200, json=found)
+
+    def _exist(self, v: dict[str, Any]) -> httpx.Response:
+        name = f"{v['owner']}/{v['name']}"
+        if name not in self.repos:
+            error = {"type": "NOT_FOUND", "path": ["repository"]}
+            return httpx.Response(200, json={"data": {"repository": None}, "errors": [error]})
+        aliases: dict[str, Any] = {}
+        errors = []
+        for k in range(len(v) - 2):
+            number = v[f"n{k}"]
+            if self._listed(name, number) is None:
+                aliases[f"i{k}"] = None
+                errors.append({"type": "NOT_FOUND", "path": ["repository", f"i{k}"]})
+            else:
+                aliases[f"i{k}"] = {"number": number}
+        answer: dict[str, Any] = {"data": {"repository": aliases}}
+        if errors:
+            answer["errors"] = errors
+        return httpx.Response(200, json=answer)
+
     def _graphql(self, body: dict[str, Any]) -> httpx.Response:
         v = body["variables"]
+        if "number" not in v:
+            return self._exist(v)
         name = f"{v['owner']}/{v['name']}"
         said = self.comments.get((name, v["number"]))
         listed = any(i["number"] == v["number"] for i in self.issues.get(name, []))

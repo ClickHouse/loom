@@ -137,11 +137,18 @@ DELETE_SITES: dict[str, str] = {
     "server.knowledge.store.pg_uploads:expire": "pg.retention_sweep",
     "server.knowledge.store.restore:delete_row": "knowledge.restore_undo",
     "server.knowledge.store.retired_purge:delete_chunks": "knowledge.retired_purge",
+    "server.knowledge.store.retired_purge:delete_copies": "knowledge.retired_purge",
     "server.knowledge.store.source_controls:delete_namespaces": "erasure.request",
     "server.knowledge.store.source_rules:delete_namespaces": "erasure.request",
     "server.knowledge.store.sources:erase_connected_owner": "connected_account.remove",
     "server.knowledge.store.sources:erase_worker_accounts": "connected_account.remove",
     "server.knowledge.store.sources:erase_worker_owner": "source_worker.owner_delete",
+    "server.knowledge.store.vector_centroids:delete_generation": "knowledge.vector_upkeep",
+    "server.knowledge.store.vector_centroids:delete_generations_below": "vector_index.ivf_build",
+    "server.knowledge.store.vector_centroids:delete_other_generations": "knowledge.vector_upkeep",
+    "server.knowledge.store.vector_copy:delete_copies": "knowledge.vector_upkeep",
+    "server.knowledge.store.vector_copy:delete_moved": "knowledge.vector_upkeep",
+    "server.knowledge.store.vector_copy:delete_rewritten": "vector_index.ivf_build",
     "server.memory.app.code_links:sweep_unlinkable": "store.derived",
     "server.memory.app.entity_communities:retire_passes": "store.derived",
     "server.memory.app.extraction_queue:clear_queue": "store.settled",
@@ -207,6 +214,8 @@ DELETE_SITES: dict[str, str] = {
     "server.memory.store.redaction:scrub_shared_copies": "memory.redact",
     "server.memory.store.refusals:_delete_old_shared": "memory.demote",
     "server.memory.store.refusals:_delete_old_vector": "erasure.fence",
+    "server.memory.store.run_reads_pg:insert": "pg.retention_sweep",
+    "server.memory.store.run_reads_pg:sweep_expired": "pg.retention_sweep",
     "server.memory.store.term_freq:_rebuild_spellings": "store.derived",
     "server.memory.store.term_freq:rebuild": "store.derived",
     "server.memory.store.webhooks:clear_outbox": "store.settled",
@@ -935,4 +944,4 @@ def test_the_outbox_reasons_bound_how_long_ids_stay_plain():
         census.NO_MEMORY_CONTENT["loom.governance_outbox"],
         PG_NO_MEMORY_CONTENT["loom.governance_outbox"],
     ):
-        assert "keep period (the longest backup interval plus 7 days)" in reason
+        assert "ended 8 days ago and the journal holds each of its rows" in reason

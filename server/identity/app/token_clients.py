@@ -174,9 +174,9 @@ def mcp_entry(client: str, url: str, minted: str) -> dict[str, object]:
 
 def client_config(client: str, mcp_url: str, minted: str) -> dict[str, object]:
     """One MCP client's setup for a token: the config-file key and entry (coding agents
-    on the `coding` toolset), the file's own text when it is not JSON, the one-line
-    registration command, the variables to export before the client starts, and the
-    file's path per platform."""
+    on the `coding` toolset, or on the toolset `mcp_url` names), the file's own text when
+    it is not JSON, the one-line registration command, the variables to export before the
+    client starts, and the file's path per platform."""
     url = _coding_url(mcp_url) if client in CODING_CLIENTS else mcp_url
     toml, command, env = "", "", {}
     if client == "codex":

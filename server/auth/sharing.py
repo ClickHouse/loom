@@ -28,9 +28,11 @@ from typing import TYPE_CHECKING, Any
 from server.core import grant_cache, pg, pg_groups
 from server.core.errors import BACKEND_NOT_NOW
 from server.core.listed_names import quoted_name, quoted_scope
+from server.core.logging_config import log_value
 from server.core.principals import (
     COLLECTION_PREFIX,
     EVERYONE,
+    GROUP,
     PERSONAL_PREFIX,
     PUBLIC,
     USER,
@@ -41,7 +43,7 @@ from server.core.principals import (
 from server.operations.base import Role, grant_rank, rank_role
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Collection, Sequence
 
     from server.auth.jwt import AuthorizationClaims
 
@@ -166,6 +168,36 @@ async def groups_of(org: str, principal: str) -> list[str]:
     return members.get(principal, [])
 
 
+async def listed_in(org: str, group: str, spellings: Collection[str]) -> frozenset[str]:
+    """Those of `spellings` (principals) the live group `group` (`group:<id>`) lists. Under
+    Postgres one read of the group's member rows for them all; else from the org's
+    memberships, read once for every principal and cached as `groups_of` reads them."""
+    if pg.enabled():
+        listed = await pg_groups.listed(org, principal_id(group, GROUP), list(spellings))
+        return frozenset(listed)
+    members = await grant_cache.org_value(grant_cache.GROUPS, org, _load_groups)
+    return frozenset(p for p in spellings if group in members.get(p, ()))
+
+
+async def holds_own_grant(org: str, subject: str, ceiling: Sequence[str]) -> bool:
+    """Whether `subject`, under any of its verified spellings, holds a live grant of its own
+    of at least viewer on a namespace of `ceiling` (`*` for any of the org's), or on a
+    collection above one. A grant through a group, everyone or the public principal is not
+    the subject's own and counts for nothing. A failed read raises."""
+    viewer = grant_rank("viewer")
+    held = {
+        ns
+        for ns, rank in (await grant_cache.grant_map(org, subject)).ranks.items()
+        if ns and rank >= viewer
+    }
+    if not held or "*" in ceiling:
+        return bool(held)
+    if held.intersection(ceiling):
+        return True
+    collections = await tree(org)
+    return any(held.intersection(collections.lineage(ns)) for ns in ceiling if is_collection(ns))
+
+
 async def groups_with_members(org: str) -> frozenset[str]:
     """The `group:<id>` principals of the org that are live and have a member: a deleted
     or empty group is not one. Under ClickHouse-only from the value `groups_of` reads."""
@@ -173,6 +205,27 @@ async def groups_with_members(org: str) -> frozenset[str]:
         return await grant_cache.org_value(grant_cache.GROUPS, org, _live_groups)
     members = await grant_cache.org_value(grant_cache.GROUPS, org, _load_groups)
     return frozenset(group for groups in members.values() for group in groups)
+
+
+async def group_names(org: str, group_ids: Sequence[str]) -> dict[str, str]:
+    """The display name of each live group of `group_ids` in `org`, '' for one with none;
+    a deleted or unknown group is left out. A read that fails raises."""
+    if pg.enabled():
+        rows = await pg_groups.display_names(org, group_ids)
+    else:
+        from server.core.ch import get_client, own_write_reads
+
+        with own_write_reads():
+            rows = await get_client().query_all(
+                """
+                SELECT group_id, display_name
+                FROM loom.principal_groups FINAL
+                WHERE org = {org:String} AND group_id IN {ids:Array(String)} AND NOT deleted
+                LIMIT {n:UInt32}
+                """,
+                params={"org": org, "ids": list(group_ids), "n": len(group_ids)},
+            )
+    return {str(r["group_id"]): str(r["display_name"] or "") for r in rows}
 
 
 async def _member_groups(org: str, principal: str) -> list[str]:
@@ -413,7 +466,12 @@ async def readable(auth: AuthorizationClaims | None, org: str) -> list[str]:
     except BACKEND_NOT_NOW:
         raise  # an outage answers 503, as for any namespace: never "every share is gone"
     except Exception as e:  # noqa: BLE001 — what cannot be read is not readable
-        log.warning("readable collections of %s in %s not resolved: %s", auth.subject, org, e)
+        log.warning(
+            "readable collections of %s in %s not resolved: %s",
+            log_value(auth.subject),
+            log_value(org),
+            log_value(e),
+        )
         note_unreadable()
         return [] if reach.narrowed() else sorted(found)
     return sorted(await _for_audience(org, found | shared))

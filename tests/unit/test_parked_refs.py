@@ -1549,7 +1549,9 @@ async def test_the_mirror_reads_of_a_page_leave_its_tag_to_the_reads_after(
     class _Plan:
         marked = False
 
-        async def check(self, candidates: list[Any], *, chunks: bool) -> list[Any]:
+        async def check(
+            self, candidates: list[Any], *, chunks: bool, live: bool = True
+        ) -> list[Any]:
             set_query_tag("knowledge.mirror.check")
             return []
 
@@ -1737,7 +1739,7 @@ async def test_a_chunk_served_inside_the_first_calls_time_window_is_served_after
 
     async def where(q: Any, ch: Any) -> Any:
         scopes.append(q)
-        return search._common_where(q)
+        return await search._common_where(q)
 
     async def chunks_at(keys: Any, fields: Any, where: Any, params: Any, *, ch: Any) -> Any:
         if params.get("since") is not None and written < params["since"]:
@@ -2041,7 +2043,9 @@ async def test_a_page_leaves_out_a_mirrored_alternate_whose_access_was_revoked(
     class _Plan:
         marked = False
 
-        async def check(self, candidates: list[Any], *, chunks: bool) -> list[Any]:
+        async def check(
+            self, candidates: list[Any], *, chunks: bool, live: bool = True
+        ) -> list[Any]:
             checked.extend(c["namespace"] for c in candidates)
             return [
                 SimpleNamespace(namespace=NS, candidate=c)
@@ -2214,7 +2218,7 @@ async def test_a_page_of_a_search_with_include_hidden_is_read_by_a_person_over_h
     call = (
         invocation.http_call({}, "knowledge.search")
         if transport == "http"
-        else invocation.mcp_call({}, {}, "knowledge.search")
+        else invocation.mcp_call({}, {}, "knowledge.search", toolset="core")
     )
     with call, degradations.scoped() as noted:
         answer = await parked.serve_page(op="knowledge.search", found=("page/k", 0, blob))

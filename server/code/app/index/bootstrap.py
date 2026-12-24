@@ -42,6 +42,7 @@ from server.code.app.index.repo_modes import PRIVATE_DIR_MODE, repo_dir_mode, se
 from server.code.domain.index.repos import INDEXED_ELSEWHERE, externally_indexed, token_refusal
 from server.code.domain.index.state import (
     CLONE_TIMED_OUT,
+    REMOTE_KEY,
     SANDBOX_REQUIRED_REFUSAL,
     STAGE_KEY,
     stage_stamp_key,
@@ -305,18 +306,35 @@ async def staged_clone(cfg: Any, repo: Any) -> str:
     """The leader's clone: `clone_and_pin`, '' on success, else why not. An entry not
     indexed yet shows `cloning` then `error` on its card; an indexed one keeps its
     stage (the mirror is a cache: a new host clones it again), and the path is logged
-    so a mistyped operator git_dir is not a silent multi-GB clone."""
+    so a mistyped operator git_dir is not a silent multi-GB clone. A remote no job
+    starts for (`sandbox.unread_remote_refusal`) is answered with that fixed reason
+    first: nothing is logged or staged with the remote, and nothing starts."""
+    from server.code.app.index.gitrepo import (
+        is_local_remote,
+        job_remote,
+        remote_access,
+        shown_remote,
+    )
+    from server.code.app.index.sandbox import unread_remote_refusal
+
     indexed = bool(str(await repo.get_state(cfg.org, cfg.namespace, "git_head") or ""))
+    remote = job_remote(cfg.git_remote)
+    # A path on this host names no network remote, and its access looks at the disk
+    # (`gitrepo.job_access`): the check is asked of a network remote alone, which is
+    # the remote of no entry added by path.
+    if not is_local_remote(remote) and (
+        refused := unread_remote_refusal(remote_access(remote, by_path=False))
+    ):
+        if not indexed:
+            await set_stage(repo, cfg.org, cfg.namespace, "error", reason=refused)
+        return refused  # logged by the mirror job
     if indexed or cfg.source != "registry":
         logger.warning(
-            "bootstrap: %s has no mirror at %s (cwd %s); cloning %s there",
+            "bootstrap: %s has no mirror at %s (cwd %s); cloning there",
             cfg.label,
             cfg.git_dir,
             Path.cwd(),
-            cfg.git_remote,
         )
-    from server.code.app.index.gitrepo import shown_remote
-
     if not indexed:
         await set_stage(repo, cfg.org, cfg.namespace, "cloning", remote=shown_remote(cfg))
     reason = await clone_and_pin(cfg)
@@ -324,7 +342,7 @@ async def staged_clone(cfg: Any, repo: Any) -> str:
         if not indexed:
             await set_stage(repo, cfg.org, cfg.namespace, "error", reason=reason)
         return reason  # logged by the mirror job
-    await repo.set_state(cfg.org, cfg.namespace, "repo_remote", shown_remote(cfg))
+    await repo.set_state(cfg.org, cfg.namespace, REMOTE_KEY, shown_remote(cfg))
     await repo.set_state(cfg.org, cfg.namespace, "repo_branch", cfg.git_branch)
     logger.info("bootstrap: cloned %s -> %s", cfg.git_remote, cfg.git_dir)
     return ""
@@ -423,7 +441,7 @@ async def clone_mirror(cfg: Any, *, pin: bool = False) -> str:
     except SandboxRequiredError:
         return SANDBOX_REQUIRED_REFUSAL
     except EgressRefused as e:
-        return e.message  # a fixed sentence: the host is Health's to name, to an admin
+        return e.message  # a fixed sentence: it names no host and no part of the remote
     except GitProxyRefused as e:
         return e.reason  # a fixed sentence: it names settings, no path and no remote
     except PathNotMounted:

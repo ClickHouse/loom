@@ -833,6 +833,36 @@ async def test_a_carried_column_rewrites_a_vector_whose_status_already_matches()
 
 
 @pytest.mark.asyncio
+async def test_a_carried_verified_is_whether_the_attestation_binds_the_rows_text() -> None:
+    """A search reads `verified` from the vector row, and loom.memory stores an attestation
+    in its place. Fails when the mirror writes anything but 1 for a row whose attestation
+    binds its stored content hash and 0 for any other, or writes a vector that holds the
+    flag already."""
+    ch = _RMTCH()
+    ch.emb.append({**_LIVE, "verified": 0})
+    attested = {**_LIVE, "verified_by": "human:reviewer", "verified_sha256": sha256_value("text")}
+    attested.pop("version")
+    unbound = [
+        attested | {"verified_by": "", "verified_sha256": ""},
+        attested | {"verified_sha256": sha256_value("an earlier text")},
+        # A row stored with no content hash proves no text the attestation could bind.
+        attested | {"content_sha256": "0"},
+    ]
+    for head in unbound:
+        assert await M.mirror_status_to_embeddings([head], ch=ch, carry=("verified",)) == 0
+        assert await M.mirror_status_to_embeddings([attested], ch=ch, carry=("verified",)) == 1
+        assert [r["verified"] for r in ch.live_emb()] == [1]
+        assert await M.mirror_status_to_embeddings([attested], ch=ch, carry=("verified",)) == 0
+        assert await M.mirror_status_to_embeddings([head], ch=ch, carry=("verified",)) == 1
+        assert [r["verified"] for r in ch.live_emb()] == [0]
+    # A row without an attestation column is refused: read with a default it would
+    # clear the flag of a row a person attested.
+    partial = {k: v for k, v in attested.items() if k != "verified_by"}
+    with pytest.raises(KeyError):
+        await M.mirror_status_to_embeddings([partial], ch=ch, carry=("verified",))
+
+
+@pytest.mark.asyncio
 async def test_an_explicit_version_override_is_kept() -> None:
     ch = _CH([dict(_LIVE)])
     await M.reemit_embedding_rows_for_key(*_KEY, ch=ch, tombstoned_at=datetime.now(), version=99)
@@ -893,7 +923,7 @@ def _patch_memory_io(mp: pytest.MonkeyPatch, ch: Any, row: Any) -> None:
             on_inserted()
         return None
 
-    mp.setattr("server.memory.store.lifecycle.heads_by_ids", heads_from(get_by_id))
+    mp.setattr("server.memory.store.lifecycle.heads_by_ids_for_write", heads_from(get_by_id))
     mp.setattr("server.memory.store.lifecycle.insert_memory_versions", no_insert)
     mp.setattr("server.memory.store.insert_memory_versions", no_insert)
     mp.setattr("server.memory.store.insert_versions_over_heads", no_insert)
@@ -945,9 +975,11 @@ async def _site_orphan_reconcile(ch, mp):
 
 async def _site_sensitivity_high(ch, mp):
     from server.memory.app import sensitivity_sweep as sweep
+    from server.memory.domain import protection
     from server.memory.store.sensitivity_sweep_sql import SORT_KEY
 
     async def relabelled(*_a, **_k):
+        assert protection.exempt_now()  # a person's pin keeps no secret in search
         return 1
 
     async def scanned_head(keys, **_k):

@@ -14,6 +14,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from server.auth import reach
 from server.auth.authz import row_in_scope, row_reach
 from server.code.app.common import resolve_code_identity
 from server.code.domain.index import repo_documents
@@ -27,6 +28,7 @@ from server.code.domain.index.repos import (
     repo_members,
 )
 from server.code.domain.scope import current_code_scope
+from server.core import request_work
 from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
@@ -128,14 +130,35 @@ def repo_names(org: str) -> dict[str, tuple[str, str]]:
     return names
 
 
+def _scoped_code_namespace(org: str) -> str:
+    """The code namespace the request's code scope names, when the scope is in `org`;
+    "" otherwise."""
+    scope = current_code_scope()
+    return scope[1] if scope and scope[0] == org else ""
+
+
 async def repo_namespace_in_scope(org: str) -> str:
     """The trunk code namespace of the repository the request's code scope
     names, when it is in `org` and the caller may read it; "" otherwise. The
     one gate for `loom_search`'s repository legs (documents and decisions)."""
-    scope = current_code_scope()
-    if not scope or scope[0] != org:
-        return ""
-    return await readable_repo_namespace(org, scope[1])
+    code_namespace = _scoped_code_namespace(org)
+    return await readable_repo_namespace(org, code_namespace) if code_namespace else ""
+
+
+def repo_cut_in_scope(org: str) -> bool:
+    """Whether the request's audience cut the trunk code namespace of the repository its
+    code scope names in `org`: the gate noted it among the namespaces the caller reads and
+    the audience does not (`reach.withheld_namespaces`) when `repo_namespace_in_scope`
+    asked. A repository refused for any other reason, or one the registry read cannot
+    name, is not."""
+    code_namespace = _scoped_code_namespace(org)
+    if not code_namespace:
+        return False
+    try:
+        trunk = trunk_namespace_of(org, code_namespace)
+    except RegistryUnread:
+        return False
+    return bool(trunk) and trunk in reach.withheld_namespaces()
 
 
 @dataclass(frozen=True)
@@ -260,7 +283,9 @@ async def readable_repository(
     None for an unknown name, an unread registry (noted) or a refusal, verified or not:
     a caller answers each alike, so the answer never tells an unreadable repository from
     an unknown one. `files_row`: the namespace read is the one the call's ledger row is
-    filed in once the caller is admitted on it (`authz.row_in_scope`)."""
+    filed in once the caller is admitted on it (`authz.row_in_scope`). The namespace read
+    counts as one the reply serves from (`request_work.note_served`): whatever the op finds
+    there, its answer says what the repository holds."""
     named = namespace_repo_tag(org, namespace).removeprefix("repo:")
     try:
         found = resolve_repository(org, repo) if repo else repositories_by_id(org).get(named)
@@ -273,6 +298,7 @@ async def readable_repository(
         return None
     if cfg is None or not await row_in_scope(org, read, Role.VIEWER, files_row=files_row):
         return None
+    request_work.note_served(read)
     return ReadableRepository(found, read, cfg)
 
 

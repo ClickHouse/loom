@@ -879,3 +879,56 @@ def test_a_mining_note_names_the_kind_of_most_failed_documents() -> None:
         pass_context.clear()
 
     assert ctx.failures == _noted("mining", "not_run")
+
+
+@pytest.mark.parametrize("how", ["answered", "report", "raise"])
+def test_none_applied_while_a_document_is_mined_spends_no_try(
+    monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """LOOM_LLM_PROVIDER=none applied while the leg mines a source's first document: the
+    document finishes with the model it had, or, refused as a report or by its client's
+    raise, waits with no try spent; no later document is mined, and the leg stops with
+    `no_model`, as at its start, so no later source is mined either."""
+    import time
+    from types import SimpleNamespace
+
+    from server.core.errors import LLMDisabledError
+    from server.memory.app.decision_extract import ExtractReport
+    from server.settings import settings
+
+    mined_uris: list[str] = []
+
+    async def mine(src: Any, uri: str, deadline: float, may_write: Any) -> ExtractReport:
+        mined_uris.append(uri)
+        monkeypatch.setattr(settings, "llm_provider", "none")
+        if how == "raise":
+            raise LLMDisabledError("LOOM_LLM_PROVIDER=none")
+        error = "LOOM_LLM_PROVIDER=none: no model" if how == "report" else ""
+        return ExtractReport(uri, False, error=error)
+
+    async def current(src: Any) -> Any:
+        return src
+
+    async def under(src: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(source_sync, "_mine", mine)
+    monkeypatch.setattr(source_sync, "require_current", current)
+    monkeypatch.setattr(source_sync, "mines", lambda src: True)
+    monkeypatch.setattr(source_sync, "_over_cap", under)
+    monkeypatch.setattr(source_sync, "_time_for_one", lambda run: True)
+    run = SimpleNamespace(left=10, budget=SimpleNamespace(started=time.monotonic()))
+    todo = [
+        {"source_uri": f"https://docs.example.com/a/{i}", "source_revision": "r1"} for i in range(3)
+    ]
+    mined = source_sync._Mined(waits={})
+
+    asyncio.run(
+        source_sync._extract_all(
+            _source("a"), todo, run, source_sync.PassResult(), mined, lambda: True
+        )
+    )
+
+    assert mined_uris == [todo[0]["source_uri"]]
+    assert (mined.deferred, mined.stop, mined.waits) == ("no_model", "no_model", {})
+    assert (mined.tries, mined.extracted) == ((1, 1) if how == "answered" else (0, 0))

@@ -16,7 +16,7 @@ from typing import Any
 
 import httpx
 import pytest
-from loom import Agent, cli, cli_memory, cli_output, credentials, ops
+from loom import Agent, cli, cli_fields, cli_memory, cli_output, credentials, ops
 from loom._address import SERVER_PLACEHOLDER
 from loom.cli_fields import ANY_OP_KEYS, FieldError, FieldForm, build_body, forms, with_flags
 from loom.errors import AuthInsufficient
@@ -41,6 +41,27 @@ def test_fields_are_text_unless_typed() -> None:
     for bad in ("no-equals", "top_k:=five", ":=1"):
         with pytest.raises(argparse.ArgumentTypeError):
             cli._field(bad)
+
+
+@pytest.mark.parametrize(
+    ("value", "printed"),
+    [
+        ("deploy window", "query=deploy window"),
+        ("café", "query=café"),
+        (5, "query:=5"),
+        (True, "query:=true"),
+        (["a", "é"], 'query:=["a", "é"]'),
+        # `name=@file` reads a file, and a terminal shows a tab or a DEL escaped.
+        ("@x", 'query:="@x"'),
+        ("a\tb", 'query:="a\\tb"'),
+        ("a\x7fé", 'query:="a\\u007f\\u00e9"'),
+    ],
+)
+def test_a_value_is_printed_as_the_token_that_sends_it(value: Any, printed: str) -> None:
+    """Fails when a printed token, run as printed, sends other text than the value."""
+    assert cli_fields.token("query", value) == printed
+    assert printed.isprintable()
+    assert cli._field(printed) == ("query", value)
 
 
 def test_data_must_be_an_object(capsys) -> None:
@@ -249,15 +270,14 @@ def test_a_code_or_tracker_call_gets_no_default_namespace(wire, capsys, monkeypa
 
 def test_the_cli_defaults_the_namespace_of_the_ops_mcp_fills() -> None:
     """Fails when `loom call` fills the namespace of an op MCP leaves to the caller (a
-    tracker op, `arg_check.asks_namespace`, or a code op) or leaves one MCP fills."""
+    tracker or code op, `arg_check.fills_namespace`) or leaves one MCP fills."""
     import typing
 
-    from server.transport.arg_check import asks_namespace
+    from server.transport.arg_check import fills_namespace
 
     for op, spec in ops.OPS.items():
         takes = "namespace" in typing.get_type_hints(getattr(ops, spec.input))
-        mcp_fills = takes and not (asks_namespace(op) or op.startswith("code."))
-        assert cli._takes_default_namespace(op) == mcp_fills, op
+        assert cli._takes_default_namespace(op) == (takes and fills_namespace(op)), op
 
 
 @pytest.mark.parametrize("org", ["*", None], ids=["star-org", "no-org"])
@@ -393,7 +413,9 @@ def test_run_id_labels_an_op_call_with_the_header_and_changes_no_body_field(wire
 def test_call_prints_the_request_id_on_stderr_when_asked(wire, capsys) -> None:
     """Fails when the option changes standard output, when the id is printed without
     the option, when the printed id is not the response's, when a /path whose response
-    carries none prints one, or when a failed call or `--list` prints one."""
+    carries none prints one, when a refused call does not end with its id, when a
+    failure that carries no id prints one, when an id reaches the terminal with a control
+    character, or when `--list` prints one."""
     wire.request_id = "srv-7f3a"
     search = ["call", "memory.search", "query=deploy window", "--org", "acme"]
     path = ["call", "/v1/me/service_accounts"]
@@ -414,14 +436,30 @@ def test_call_prints_the_request_id_on_stderr_when_asked(wire, capsys) -> None:
     assert capsys.readouterr().err == ""
     assert cli.main([*search, "--show-request-id"]) == 0
     assert capsys.readouterr().err == f"request-id: {wire.headers[-1]['x-request-id']}\n"
-    # A refused call prints what it prints without the option.
+    # A refused call prints what it prints without the option, then the id of the
+    # refusal: the call a report of the failure names.
     wire.request_id = "srv-7f3a"
     wire.status, wire.body = 403, {"detail": {"code": "AUTH_INSUFFICIENT", "message": "nope"}}
     for call in (search, path):
         assert cli.main(call) == 1
         plain = capsys.readouterr()
         assert cli.main([*call, "--show-request-id"]) == 1
-        assert capsys.readouterr() == plain and "request-id:" not in plain.err
+        shown = capsys.readouterr()
+        assert "request-id:" not in plain.err and plain.err.startswith("loom call: ")
+        assert (shown.out, shown.err) == (plain.out, plain.err + "request-id: srv-7f3a\n")
+    # An id reaches the terminal with its control characters escaped.
+    wire.request_id = "srv\x1b[2J"
+    assert cli.main([*search, "--show-request-id"]) == 1
+    assert capsys.readouterr().err.endswith("request-id: srv\\x1b[2J\n")
+    # A refusal whose response carries no id ends with the id the call was sent with.
+    wire.request_id = None
+    for call in (search, path):
+        assert cli.main([*call, "--show-request-id"]) == 1
+        assert capsys.readouterr().err.endswith(f"request-id: {wire.headers[-1]['x-request-id']}\n")
+    # A failure before any request carries no id and prints none.
+    asked = len(wire.seen)
+    assert cli.main(["call", "//x", "--show-request-id"]) == 1
+    assert "request-id:" not in capsys.readouterr().err and len(wire.seen) == asked
     # `--list` reads the server's operations, here refused, and prints no request id.
     sent = len(wire.seen)
     assert cli.main(["call", "--list", "--show-request-id"]) == 0
@@ -785,6 +823,123 @@ def test_token_takes_its_options_after_the_action(wire) -> None:
     argv = ["token", "create", "--name", "ci", "--namespace", "docs"]
     assert cli.main([*argv, "--server", "http://loom.test"]) == 0
     assert wire.seen[0][1] == "/v1/me/service_accounts.create"
+
+
+def test_token_create_sends_the_toolset_and_prints_the_setups_that_mount_it(wire, capsys) -> None:
+    """Fails when `--toolset` is not sent as typed, or a mint whose answer echoes it as the
+    listing names it is not printed whole with exit 0."""
+    wire.body = {
+        "token": "jwt",
+        "toolset": "coding+context",
+        "mcp_url": "http://x/mcp?toolset=coding+context",
+    }
+    assert cli.main(["token", "create", "--toolset", "Coding context", "--namespace", "docs"]) == 0
+    assert wire.seen[0][1:] == (
+        "/v1/me/service_accounts.create",
+        {"namespaces": ["docs"], "ttl_days": None, "toolset": "Coding context"},
+    )
+    assert json.loads(capsys.readouterr().out) == wire.body
+
+
+def test_token_create_personal_posts_to_the_personal_route(wire) -> None:
+    argv = ["token", "create", "--personal", "--namespace", "app", "--namespace", "app-notes"]
+    assert cli.main(argv) == 0
+    assert wire.seen[0][1:] == (
+        "/v1/me/personal_tokens.create",
+        {"namespaces": ["app", "app-notes"], "ttl_days": None},
+    )
+
+
+def test_a_mint_that_drops_the_toolset_prints_the_token_then_says_so(wire, capsys) -> None:
+    """Fails when the token a server a release behind minted without `toolset` is not
+    printed, when the line that says so comes first or tells the person to try again, or
+    when the command exits 0."""
+    wire.body = {"token": "jwt", "name": "reader", "mcp_url": "http://x/mcp"}
+    assert cli.main(["token", "create", "--toolset", "context"]) == 1
+    out, err = capsys.readouterr()
+    assert json.loads(out) == wire.body
+    assert err == (
+        "not applied by this server: toolset; the token was made without it; "
+        "add ?toolset=<name> to the MCP URL above\n"
+    )
+    assert "try again" not in err
+
+
+@pytest.mark.parametrize("body", [{"token": "jwt", "toolset": None}, {"token": "jwt"}])
+def test_create_token_raises_not_applied_with_the_minted_answer(wire, body: dict[str, Any]) -> None:
+    """Fails when an answer whose toolset echo is null or absent returns as if applied, or
+    when the error loses the token, which no later call shows again."""
+    from loom.errors import NotAppliedError
+
+    wire.body = body
+
+    async def go() -> NotAppliedError:
+        agent = Agent("acme", "support", "t", base_url="http://loom.test", api_key="k")
+        try:
+            with pytest.raises(NotAppliedError) as e:
+                await agent.account.create_token(["docs"], toolset="context", personal=True)
+            return e.value
+        finally:
+            await agent.close()
+
+    err = asyncio.run(go())
+    # The literal sdk/typescript/src/account.test.ts asserts too.
+    assert str(err) == (
+        "token create: this server does not support toolset; it stored the write without it"
+    )
+    assert (err.fields, err.stored, err.answer) == (("toolset",), True, body)
+    assert not err.retryable
+    assert wire.seen[0][1] == "/v1/me/personal_tokens.create"
+
+
+def test_create_token_takes_any_toolset_the_answer_names(wire) -> None:
+    """Fails when an answer that names the listing in a spelling of its own raises: the
+    server judges the name, and an echo shows that it applied it."""
+    wire.body = {"token": "jwt", "toolset": "context+coding"}
+
+    async def go() -> dict[str, Any]:
+        agent = Agent("acme", "support", "t", base_url="http://loom.test", api_key="k")
+        try:
+            return await agent.account.create_token(["docs"], toolset="coding+context")
+        finally:
+            await agent.close()
+
+    assert asyncio.run(go()) == wire.body
+
+
+def test_token_create_personal_refused_for_its_sign_in_names_loom_login(wire, capsys) -> None:
+    refused = {
+        "code": "AUTH_INSUFFICIENT",
+        "reason": "sign_in_required",
+        "message": "sign in with your password or SSO to connect your own agent",
+    }
+    wire.status, wire.body = 403, {"detail": refused}
+    assert cli.main(["token", "create", "--personal"]) == 1
+    err = capsys.readouterr().err.splitlines()
+    assert err[0].startswith("loom token: ") and "sign in with your password" in err[0]
+    assert err[-1] == (
+        "loom token create: --personal needs a signed-in session, not a token from "
+        "LOOM_API_KEY or a file; run `loom login`"
+    )
+    # The sign-in it names is at the run's server and profile, where the mint reads.
+    session = ["--server", "https://loom.example", "--profile", "work"]
+    assert cli.main(["token", "create", "--personal", *session]) == 1
+    last = capsys.readouterr().err.splitlines()[-1]
+    assert last.endswith("; run `loom login --server https://loom.example --profile work`")
+    # Any other refusal is the command's one line, with no word of `loom login`.
+    wire.body = {"detail": {"code": "AUTH_INSUFFICIENT", "message": "no grant on docs"}}
+    assert cli.main(["token", "create", "--personal", "--namespace", "docs"]) == 1
+    assert "--personal needs" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("toolset", ["", " ", "c" * 65])
+def test_a_toolset_flag_blank_or_too_long_exits_2_and_sends_nothing(
+    wire, capsys, toolset: str
+) -> None:
+    with pytest.raises(SystemExit) as e:
+        cli.main(["token", "create", "--toolset", toolset])
+    assert e.value.code == 2 and wire.seen == []
+    assert "toolset name of 1 to 64 characters" in capsys.readouterr().err
 
 
 def _sent(wire: _Wire, *argv: str) -> Any:
@@ -1533,6 +1688,25 @@ def test_list_prints_the_servers_operations_and_marks_what_this_sdk_lacks(wire, 
     assert capsys.readouterr() == ("memory.get\n", "")
 
 
+def test_under_an_audience_no_line_names_the_route_of_an_op_this_sdk_lacks(
+    wire, capsys, monkeypatch
+) -> None:
+    """Fails when the refusal of an unknown name, or the `--list` row of an op this SDK
+    lacks, names `loom call /v1/<name>` while the run carries an audience, under which
+    that route is refused."""
+    monkeypatch.setenv("LOOM_AUDIENCE", "group:g")
+    lacks = "cannot be called by its route under an audience until the SDK knows it"
+    assert cli.main(["call", "memory.nosuch"]) == 2
+    assert capsys.readouterr() == (
+        "",
+        "loom call: unknown operation 'memory.nosuch': `loom call --list` lists the "
+        f"server's operations; one this SDK lacks {lacks}\n",
+    )
+    wire.body = [{"name": "zeta.newer", "required_role": "ADMIN"}]
+    assert cli.main(["call", "--list"]) == 0
+    assert capsys.readouterr().out == f"{'zeta.newer':<40} admin  not in this SDK: {lacks}\n"
+
+
 def test_list_filters_by_prefix(wire, capsys) -> None:
     """Fails when a word beside `--list` is ignored, when its place on the line matters,
     when a prefix that matches nothing prints a table or fails, or when a field or
@@ -1974,10 +2148,13 @@ def test_no_sdk_command_shadows_a_server_command(
     added: tuple[str, ...], shadowed: set[str]
 ) -> None:
     """The server's `loom` hands a command named in SDK_COMMANDS to the SDK before it
-    builds its own parser: a server command of the same name would never run. The second
-    case adds a server command's name, which the check must find."""
-    from server.cli.login import SDK_COMMANDS
+    builds its own parser: a server command of the same name would never run. A family
+    both packages hold (`SHARED_FAMILIES`) is routed by its subcommand instead
+    (`runs_sdk_command`). The second case adds a server command's name, which the check
+    must find."""
+    from server.cli.login import SDK_COMMANDS, SHARED_FAMILIES
 
     server_commands = _server_commands()
-    assert server_commands and server_commands & {*SDK_COMMANDS, *added} == shadowed
+    sdk_only = {*SDK_COMMANDS, *added} - SHARED_FAMILIES
+    assert server_commands and server_commands & sdk_only == shadowed
     assert {name for name, _ in cli.FAMILIES} <= set(SDK_COMMANDS)

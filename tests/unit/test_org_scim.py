@@ -25,6 +25,7 @@ from server.core import ch, pg
 from server.core.errors import OrgRegistryUnavailableError, PreconditionFailedError
 from server.identity.api.models_org_scim import OrgScimIssueInput, OrgScimRevokeInput
 from server.identity.app import invites, org_scim, scim_groups
+from server.observability.metrics import auth_refusal_reason
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from tests.unit.principals import acting_as, principal
@@ -304,6 +305,34 @@ async def test_an_org_tokens_requests_read_and_write_the_orgs_users_alone(
     assert call("GET", "/Users", "acme.loom.example") == 401
 
 
+async def test_an_org_token_the_store_cannot_check_counts_once_as_unavailable(
+    tokens: _Tokens, client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the 503 a request gets while the store cannot say whether its org token
+    is live is left out of `loom.auth.refusals`, counted twice, or counted as a bad token."""
+    c, asked = client
+    token, _ = await org_scim_tokens.issue("acme")
+    counted: list[tuple[str, str]] = []
+    for module in (scim_routes, scim_groups):
+        monkeypatch.setattr(
+            module,
+            "record_auth_refusal",
+            lambda e, **kw: counted.append((auth_refusal_reason(e), kw["transport"])),
+        )
+
+    async def down(sql: str, *args: Any) -> bool:
+        raise pg.PostgresUnavailableError("Postgres did not answer")
+
+    monkeypatch.setattr(pg, "fetchval", down)
+    headers = {"Authorization": f"Bearer {token}", "Host": "acme.loom.example"}
+    for path in ("/Users", "/Groups"):
+        counted.clear()
+        r = c.get(f"/scim/v2{path}", headers=headers)
+        assert r.status_code == 503 and r.headers["Retry-After"] == "5", path
+        assert counted == [("unavailable", "scim")], path
+    assert asked == []
+
+
 def test_an_orgs_users_have_ids_of_their_own() -> None:
     cell = scim.user_id("Ana@Example.com")
     assert cell == scim.user_id("ana@example.com")
@@ -349,10 +378,10 @@ def test_a_deactivation_by_an_org_token_refuses_the_subjects_tokens_in_that_org_
 async def test_a_store_read_of_a_subjects_revocations_takes_the_orgs_own(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    asked: list[list[str]] = []
+    asked: list[tuple[list[str], Any]] = []
 
-    async def stored(keys: list[str]) -> list[dict[str, Any]]:
-        asked.append(keys)
+    async def stored(keys: list[str], anywhere: Any = ()) -> list[dict[str, Any]]:
+        asked.append((keys, list(anywhere)))
         key = revocation.org_scim_key("acme", "ana")
         return [{"jti": key, "issued_before": None}] if key in keys else []
 
@@ -362,8 +391,17 @@ async def test_a_store_read_of_a_subjects_revocations_takes_the_orgs_own(
     assert await revocation.subjects_revoked(["ana"], issued_at=1, org="acme")
     assert await revocation.cutoffs(["ana"], org="beta") == {}
     assert await revocation.cutoffs(["ana"], org="") == {}
-    # One statement each: an org's key is read beside the subject's own.
-    assert [len(keys) for keys in asked] == [4, 4, 4, 3]
+    assert await revocation.cutoffs(["ana"], org="*") == {}
+    # One statement each: an org's keys (its SCIM token's, and the subject's revocation
+    # there and its cutoff) are read beside the subject's own; a token of no one org takes
+    # the subject's revocations in every org.
+    assert [(len(keys), anywhere) for keys, anywhere in asked] == [
+        (6, []),
+        (6, []),
+        (6, []),
+        (3, []),
+        (3, ["ana"]),
+    ]
 
 
 async def test_clickhouse_alone_answers_503_and_reads_no_token(
@@ -390,7 +428,7 @@ async def test_clickhouse_alone_answers_503_and_reads_no_token(
     monkeypatch.setattr(revocation, "_revoked_folded", frozenset({key}))
     assert not revocation.is_revoked("ana@example.com", issued_at=1, org="acme")
     assert not revocation.revoked_outright_any_case("ana@example.com", "acme")
-    assert revocation._keys_of(["ana"], "acme") == revocation._keys_of(["ana"])
+    assert key not in revocation._keys_of(["ana@example.com"], "acme")
     jwt._check_org_scim({"sub": "ana@example.com", "iat": 1}, "acme")
     # With no cell token the routes are not mounted: no org token can reach them.
     monkeypatch.setattr(settings, "scim_token", "")
@@ -436,4 +474,12 @@ async def test_clickhouse_alone_sends_the_person_checks_statements_it_sent_befor
         assert not await revocation.subjects_revoked(["ana"], issued_at=1, org=org)
         return list(sent)
 
-    assert await checks("acme") == await checks("")
+    # The same statements, and the revocation reads take the subject's keys in the org.
+    in_acme, anywhere = await checks("acme"), await checks("")
+    assert [sql for sql, _ in in_acme] == [sql for sql, _ in anywhere]
+    for (sql, params), (_, before) in zip(in_acme, anywhere, strict=True):
+        if "loom.revoked_tokens" in sql:
+            assert params == {"keys": revocation._keys_of(["ana"], "acme")}
+            assert before == {"keys": revocation._keys_of(["ana"])}
+        else:
+            assert params == before

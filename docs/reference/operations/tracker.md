@@ -447,7 +447,7 @@ Retire a registered tracker source and its namespaces.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `name` | `str` | The source retired. |
-| `deactivated` | `bool` | True when the source's registry row was marked inactive; False when unknown. |
+| `deactivated` | `bool` | Always true: the source's registry row was retired; a name that is not a registered source is refused `NOT_A_SOURCE`. |
 | `namespaces_retired` | `list[str]` | The source's tracker namespaces that were deleted; one that failed is left out. |
 | `namespaces_under_legal_hold` | `list[str]` | The source's tracker namespaces kept because a legal hold is active on them; release the holds, then delete each with `namespace.delete`. |
 

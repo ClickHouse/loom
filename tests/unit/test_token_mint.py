@@ -7,6 +7,7 @@ client's setup."""
 from __future__ import annotations
 
 import dataclasses
+import json
 import time
 from datetime import timedelta
 from types import SimpleNamespace
@@ -190,6 +191,64 @@ async def test_the_default_token_follows_live_grants_and_drops_org_wide_roles(
         "opencode",
     }
     assert out["token"] in str(out["clients"]["cursor"]["config"])
+
+
+@pytest.mark.asyncio
+async def test_a_toolset_is_echoed_as_the_listing_names_it_and_rides_every_setup(
+    monkeypatch: pytest.MonkeyPatch, grants: dict
+) -> None:
+    """Fails when the toolset asked for is not echoed in its canonical spelling, when the
+    MCP URL or a client's setup leaves it out or names another beside it, or when a mint
+    that asks for none changes its answer."""
+    out = await _setup(monkeypatch, _caller(), {"toolset": "Context"})
+    assert out["toolset"] == "context"
+    assert out["mcp_url"] == "https://loom.example/mcp?toolset=context"
+    for client, setup in out["clients"].items():
+        text = json.dumps(setup)
+        assert text.count("toolset=") == text.count("/mcp?toolset=context") > 0, client
+    out = await _setup(monkeypatch, _caller(), {"toolset": "coding context"})
+    assert out["toolset"] == "coding+context"
+    assert out["mcp_url"] == "https://loom.example/mcp?toolset=coding+context"
+    # At the length bound, padding counts and the name is still read.
+    out = await _setup(monkeypatch, _caller(), {"toolset": "context" + " " * 57})
+    assert out["toolset"] == "context"
+    out = await _setup(monkeypatch, _caller(), {"toolset": None})
+    assert out["toolset"] is None and out["mcp_url"] == "https://loom.example/mcp"
+    assert "toolset=context" not in json.dumps(out["clients"])
+    # The toolset is a setup, not a grant: no row records it.
+    assert len(saved) == 4 and not any("toolset" in json.dumps(row, default=str) for row in saved)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "toolset",
+    ["nope", "", " ", "context" + " " * 58, 7, ["context"], "context+all"],
+    ids=["unknown", "empty", "blank", "too_long", "number", "list", "whole_surface_union"],
+)
+async def test_a_toolset_that_names_no_listing_is_a_422_and_mints_nothing(
+    monkeypatch: pytest.MonkeyPatch, grants: dict, toolset: object
+) -> None:
+    with pytest.raises(HTTPException) as err:
+        await _setup(monkeypatch, _caller(), {"toolset": toolset})
+    assert err.value.status_code == 422 and not saved
+    assert "toolset must name an MCP listing" in err.value.detail["message"]
+
+
+@pytest.mark.asyncio
+async def test_the_personal_route_takes_and_echoes_a_toolset(
+    monkeypatch: pytest.MonkeyPatch, grants: dict
+) -> None:
+    parent = _caller(session_id="sid", first_party=True)
+    monkeypatch.setattr("server.auth.bearer.verify_bearer", AsyncMock(return_value=parent))
+    request: Any = SimpleNamespace(headers={"Authorization": "Bearer t"}, state=SimpleNamespace())
+    body = {"namespaces": ["a"], "toolset": "coding+context"}
+    out = await me.me_personal_tokens_create(request, body)
+    assert out["toolset"] == "coding+context" and saved[0]["kind"] == "personal_agent"
+    command = out["clients"]["claude-code"]["command"]
+    assert '"https://loom.example/mcp?toolset=coding+context"' in command
+    with pytest.raises(HTTPException) as err:
+        await me.me_personal_tokens_create(request, {"namespaces": ["a"], "toolset": "nope"})
+    assert err.value.status_code == 422 and len(saved) == 1
 
 
 @pytest.mark.asyncio
@@ -602,6 +661,7 @@ def listed(monkeypatch: pytest.MonkeyPatch, grants: dict) -> dict[str, Any]:
     """alice writes `a`, `b` and the collection `COL`, reads `v`, and `code-x` is a
     repository she writes. The owner's saved pick in the namespace picker is
     `state["saved"]`; the kinds read fresh each time."""
+    from server.auth import sharing
     from server.identity.app import caller_defaults, namespace_kinds
 
     grants.update(
@@ -625,8 +685,12 @@ def listed(monkeypatch: pytest.MonkeyPatch, grants: dict) -> dict[str, Any]:
             raise BackendUnavailableError("kinds could not be read")
         return dict(state["kinds"])
 
+    async def _tree(org: str) -> sharing.Tree:
+        return sharing.Tree(parent={COL: ""})  # the mint reads a collection's grants under it
+
     monkeypatch.setattr(caller_defaults, "saved_default", _saved)
     monkeypatch.setattr(namespace_kinds, "kind_map", _kinds)
+    monkeypatch.setattr(sharing, "tree", _tree)
     return state
 
 

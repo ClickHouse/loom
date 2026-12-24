@@ -1,8 +1,8 @@
-"""Whether the chdb-core release Loom Lite pins (lite/pyproject.toml) is on PyPI. Lite
-installs from PyPI alone, so until that release is published no install of Lite can
+"""Whether the chdb-core and Pillow releases Loom Lite pins are on PyPI. Lite
+installs from PyPI alone, so until both releases are published no install of Lite can
 resolve, and this says so once instead of each install failing on its own.
 
-    python3 scripts/gates/lite_engine.py            # exit 1 when it is not published
+    python3 scripts/gates/lite_engine.py            # source integration requires only chdb-core
     python3 scripts/gates/lite_engine.py --report   # a warning, exit 0, a PyPI outage too
     python3 scripts/gates/lite_engine.py --release  # a warning, exit 0; a PyPI outage exits 1
 
@@ -22,21 +22,24 @@ import urllib.request
 from pathlib import Path
 
 LITE_PYPROJECT = Path(__file__).resolve().parents[2] / "lite" / "pyproject.toml"
-_PREFIX = "chdb-core=="
 
 
-def pinned(pyproject: Path = LITE_PYPROJECT) -> str:
-    """The chdb-core version Lite requires."""
+def pinned(pyproject: Path = LITE_PYPROJECT) -> dict[str, str]:
+    """The PyPI releases Lite pins outside the server lockfile."""
     config = tomllib.loads(pyproject.read_text())["tool"]["hatch"]["metadata"]["hooks"]
-    pins: list[str] = [r for r in config["custom"]["requires"] if r.startswith(_PREFIX)]
-    if len(pins) != 1:
-        raise SystemExit(f"{pyproject}: expected one {_PREFIX}<version> requirement")
-    return pins[0].removeprefix(_PREFIX)
+    pins = {}
+    for name in ("chdb-core", "pillow"):
+        prefix = f"{name}=="
+        matches = [r for r in config["custom"]["requires"] if r.startswith(prefix)]
+        if len(matches) != 1:
+            raise SystemExit(f"{pyproject}: expected one {prefix}<version> requirement")
+        pins[name] = matches[0].removeprefix(prefix)
+    return pins
 
 
-def published(version: str) -> bool:
-    """Whether PyPI has chdb-core `version`; an answer other than 200 or 404 raises."""
-    url = f"https://pypi.org/pypi/chdb-core/{version}/json"
+def published(package: str, version: str) -> bool:
+    """Whether PyPI has the release. An answer other than 200 or 404 raises."""
+    url = f"https://pypi.org/pypi/{package}/{version}/json"
     try:
         with urllib.request.urlopen(url, timeout=30):
             return True
@@ -57,30 +60,30 @@ def _output(state: str) -> None:
 def main(argv: list[str]) -> int:
     release = "--release" in argv
     report = release or "--report" in argv
-    version = pinned()
-    try:
-        found = published(version)
-    except OSError as e:  # an outage, or an answer other than 200 or 404 (HTTPError)
-        if not report:
-            raise
-        _output("unknown")
-        level = "error" if release else "warning"
-        print(
-            f"::{level} title=PyPI did not answer::whether chdb-core {version} is on PyPI "
-            f"is not known: {e}"
-        )
-        return 1 if release else 0
-    _output(str(found).lower())
-    if found:
-        print(f"chdb-core {version} is on PyPI")
-        return 0
-    level = "warning" if report else "error"
-    print(
-        f"::{level} title=chdb-core {version} is not on PyPI::Loom Lite pins chdb-core "
-        f"{version} (lite/pyproject.toml), which PyPI does not have yet, so no install of "
-        "Lite can resolve: its smoke test and publication wait for that release"
-    )
-    return 0 if level == "warning" else 1
+    for name, version in pinned().items():
+        # Manual integration runs from source with the engine and no local embedder.
+        required_for_source = not report and name == "chdb-core"
+        try:
+            found = published(name, version)
+        except OSError as e:
+            if required_for_source:
+                raise
+            _output("unknown")
+            level = "error" if release else "warning"
+            print(f"::{level} title=PyPI did not answer::Could not check {name} {version}: {e}")
+            return 1 if release else 0
+        if not found:
+            _output("false")
+            level = "error" if required_for_source else "warning"
+            print(
+                f"::{level} title={name} {version} is not on PyPI::Loom Lite pins {name} "
+                f"{version} (lite/pyproject.toml). Its smoke test and publication wait "
+                "for that release."
+            )
+            return 1 if required_for_source else 0
+    _output("true")
+    print("The chdb-core and Pillow releases Lite pins are on PyPI")
+    return 0
 
 
 if __name__ == "__main__":

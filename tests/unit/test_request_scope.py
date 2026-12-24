@@ -1,0 +1,344 @@
+"""The loader of the label scope (`namespace_labels.request_scope`): which lapsed entries a
+caller holds, the fail-closed summary, and the per-request memo."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Iterator
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from server.auth import authz, namespace_labels, sharing
+from server.auth.context import current_auth_var, set_current_auth
+from server.auth.jwt import AuthInfo
+from server.core import grant_cache, label_scope
+from server.core.label_scope import LabelScope, Removal
+from server.operations.base import Role
+from server.settings import settings
+from tests.unit.ch_fake import RecordingCH
+
+ORG = "acme"
+ERASED = Removal("t", "r", 3, "default_label")  # `r` was erased since: incarnation 5
+LAPSED = Removal("t", "s", 0, "default_label")  # `t`'s default label left `s`
+STANDING = Removal("t", "q", 0, "default_label")  # `t`'s default label still holds `q`
+
+
+def _caller() -> AuthInfo:
+    return AuthInfo(
+        subject="ana",
+        org=ORG,
+        namespaces=("t", "r", "s", "q"),
+        roles=(Role.VIEWER,),
+        is_service_account=False,
+    )
+
+
+@pytest.fixture(autouse=True)
+def _fresh(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Every target's default label holds `q`, `r` was erased into incarnation 5, and no
+    removed namespace is granted to everyone."""
+    set_current_auth(_caller())
+    grant_cache.clear()
+
+    async def label_facts(org: str, names: Any) -> dict[str, Any]:
+        return {
+            n: SimpleNamespace(default_label=("q",), incarnation=5 if n == "r" else 0)
+            for n in names
+        }
+
+    async def not_code(org: str, namespace: str) -> bool:
+        return False
+
+    monkeypatch.setattr(namespace_labels, "facts", label_facts)
+    monkeypatch.setattr(authz, "is_org_readable_code_namespace", not_code)
+    yield
+    set_current_auth(None)
+    grant_cache.clear()
+
+
+def _removals(monkeypatch: pytest.MonkeyPatch, *entries: Removal) -> list[str]:
+    loads: list[str] = []
+
+    async def load(org: str) -> tuple[Removal, ...]:
+        loads.append(org)
+        return entries
+
+    monkeypatch.setattr(namespace_labels, "_load_removals", load)
+    return loads
+
+
+def _reach(monkeypatch: pytest.MonkeyPatch, answers: dict[str, bool | None]) -> None:
+    async def row_reach(org: str, namespace: str) -> bool | None:
+        return answers.get(namespace, False)
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+
+
+async def test_an_entry_of_an_erased_incarnation_is_unheld_by_a_caller_who_holds_the_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a caller the gate admits to `r` holds an entry written under an
+    incarnation of `r` erased since: the rows it names were not written for the
+    namespace the caller reads now."""
+    _removals(monkeypatch, ERASED, STANDING)
+    _reach(monkeypatch, {"r": True})
+    scope = await namespace_labels.request_scope(ORG, ("t",))
+    assert scope == LabelScope(targets=("t",), unheld={"t": (ERASED.entry,)})
+
+
+async def test_a_lapsed_entry_is_held_only_where_the_gate_says_yes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a lapsed entry is held by a caller the gate refuses, or could not
+    verify (`row_reach` None), or is left out for a caller the gate admits."""
+    _removals(monkeypatch, LAPSED)
+    _reach(monkeypatch, {"s": None})
+    assert (await namespace_labels.request_scope(ORG, ("t",))).unheld == {"t": (LAPSED.entry,)}
+    set_current_auth(_caller())  # a new request
+    _reach(monkeypatch, {"s": True})
+    assert (await namespace_labels.request_scope(ORG, ("t",))).unheld == {}
+
+
+async def test_a_failed_summary_read_hides_every_row_that_carries_an_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a request whose read of the removals failed reads anything but the
+    fail-closed scope."""
+
+    async def down(org: str) -> tuple[Removal, ...]:
+        raise ConnectionError("the read failed")
+
+    monkeypatch.setattr(namespace_labels, "_load_removals", down)
+    scope = await namespace_labels.request_scope(ORG, ("t",))
+    assert scope == LabelScope(targets=("t",), summary_unread=True)
+    assert "empty(reach_removed)" in label_scope.namespaces_sql(scope, {})
+
+
+async def test_a_failing_summary_read_warns_once_and_is_tried_again_a_poll_later(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a read of the removals that keeps failing warns, or reads again, on every
+    request, or when the read that succeeds once a poll interval passed leaves the scope
+    failed closed."""
+    loads: list[str] = []
+    entries: tuple[Removal, ...] | None = None  # None: the read fails
+
+    async def load(org: str) -> tuple[Removal, ...]:
+        loads.append(org)
+        if entries is None:
+            raise ConnectionError("the read failed")
+        return entries
+
+    async def ask() -> LabelScope:
+        set_current_auth(_caller())  # a new request
+        return await namespace_labels.request_scope(ORG, ("t",))
+
+    def poll_passes() -> None:
+        namespace_labels._unread_at[ORG] -= settings.acl_watermark_poll_seconds
+
+    monkeypatch.setattr(namespace_labels, "_load_removals", load)
+    caplog.set_level(logging.INFO, logger=namespace_labels.__name__)
+    for _ in range(3):
+        assert (await ask()).summary_unread
+    assert loads == [ORG]
+    poll_passes()
+    assert (await ask()).summary_unread
+    assert loads == [ORG, ORG]
+    entries = ()
+    poll_passes()
+    assert await ask() == LabelScope(targets=("t",))
+    assert loads == [ORG, ORG, ORG] and ORG not in namespace_labels._unread_at
+    logged = [r.levelno for r in caplog.records if r.name == namespace_labels.__name__]
+    assert logged == [logging.WARNING, logging.INFO]
+
+
+@pytest.mark.label_state
+async def test_an_org_past_the_bound_hides_every_row_that_carries_an_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an org holding more removal entries than `label_removals_max` is read
+    as if the ones past the bound did not exist, or the read is not one bounded,
+    decision-consistent statement."""
+    monkeypatch.setattr(settings, "label_removals_max", 100)
+    row = {
+        "namespace": "t",
+        "removed_namespace": "r",
+        "incarnation": 0,
+        "rule": "public",
+        "est_rows": 1,
+        "cleared": 0,
+    }
+    ch = RecordingCH().on("FROM loom.label_removals", [row] * 101)
+    ch.install(monkeypatch)
+    scope = await namespace_labels.request_scope(ORG, ("t",))
+    assert scope.summary_unread
+    (read,) = ch.statements(kind="query_all")
+    assert "FINAL" in read.sql and read.params == {"org": ORG, "cap": 101}
+
+
+@pytest.mark.label_state
+async def test_the_postgres_authority_reads_the_removals_from_postgres(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the removals are read anywhere but Postgres under its authority, with
+    anything but the org and the bound past `label_removals_max`, when a row is not mapped
+    to its `Removal`, or when a read that fills the bound is taken as the whole set."""
+    from server.core import pg
+
+    monkeypatch.setattr(settings, "label_removals_max", 100)
+    row = {
+        "namespace": "t",
+        "removed_namespace": "r",
+        "incarnation": 2,
+        "rule": "everyone",
+        "est_rows": 7,
+        "cleared": True,
+    }
+    answers = [[row], [row] * 101]
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch_rows(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append((sql, args))
+        return answers.pop(0)
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch_rows", fetch_rows)
+    RecordingCH().install(monkeypatch)  # strict: a ClickHouse read fails the test
+    removal = Removal("t", "r", 2, "everyone", est_rows=7, cleared=True)
+    assert await namespace_labels._load_removals(ORG) == (removal,)
+    assert await namespace_labels._load_removals(ORG) is None
+    assert sent == [(namespace_labels._REMOVALS_PG, (ORG, 101))] * 2
+
+
+async def test_one_request_reads_one_scope_per_set_of_targets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the memo is keyed by anything but (org, targets), when two orgs share
+    an entry, or when binding a principal, through `set_current_auth` or not, keeps the
+    last principal's scopes."""
+    loads = _removals(monkeypatch, LAPSED)
+    calls: list[str] = []
+
+    async def row_reach(org: str, namespace: str) -> bool:
+        calls.append(f"{org}/{namespace}")
+        return False
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    first = await namespace_labels.request_scope(ORG, ("t",))
+    assert await namespace_labels.request_scope(ORG, ("t",)) is first
+    assert await namespace_labels.request_scope(ORG, ("t", "u")) is not first
+    other = await namespace_labels.request_scope("globex", ("t",))
+    assert other is not first
+    assert calls == ["acme/s", "acme/s", "globex/s"]
+    assert loads == ["acme", "globex"]  # the summary is cached per org
+    set_current_auth(_caller())
+    again = await namespace_labels.request_scope(ORG, ("t",))
+    assert again is not first
+    current_auth_var.set(_caller())
+    assert await namespace_labels.request_scope(ORG, ("t",)) is not again
+
+
+async def test_grant_facts_name_org_readable_code_apart_from_a_grant_to_everyone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when org-readable code is not among the names granted to everyone, or is not
+    told apart from a collection the tree grants to everyone: an `org_readable` removal
+    and an `everyone` one are recorded under different rules."""
+
+    async def label_facts(org: str, names: Any) -> dict[str, Any]:
+        return {n: SimpleNamespace(default_label=(), incarnation=0) for n in names}
+
+    async def everyone(org: str, principals: Any) -> set[str]:
+        return {"col-handbook"}
+
+    async def code(org: str, namespace: str) -> bool:
+        return namespace == "code-open"
+
+    monkeypatch.setattr(namespace_labels, "facts", label_facts)
+    monkeypatch.setattr(sharing, "audience_collections", everyone)
+    monkeypatch.setattr(authz, "is_org_readable_code_namespace", code)
+    got = await namespace_labels.grant_facts(
+        ORG, "t", ["col-handbook", "code-open", "col-team", "notes"]
+    )
+    assert got.granted_everyone == {"col-handbook", "code-open"}
+    assert got.org_readable == {"code-open"}
+
+
+async def test_a_scope_over_several_targets_reads_their_grant_facts_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the label state or the grants to everyone are read once per target: an
+    org-wide scope would send one keyed incarnation read after another, one per target
+    with a removal."""
+    erased_from_u = Removal("u", "r", 3, "default_label")
+    lapsed_from_v = Removal("v", "s", 0, "default_label")
+    _removals(monkeypatch, LAPSED, erased_from_u, lapsed_from_v)
+    _reach(monkeypatch, {})
+    label_facts = namespace_labels.facts
+    asked: list[list[str]] = []
+    granted: list[list[str]] = []
+
+    async def facts(org: str, names: Any) -> Any:
+        asked.append(list(names))
+        return await label_facts(org, names)
+
+    async def everyone(org: str, names: Any) -> tuple[frozenset[str], frozenset[str]]:
+        granted.append(list(names))
+        return frozenset(), frozenset()
+
+    monkeypatch.setattr(namespace_labels, "facts", facts)
+    monkeypatch.setattr(namespace_labels, "_everyone_granted", everyone)
+    scope = await namespace_labels.request_scope(ORG, ("t", "u", "v"))
+    assert scope.unheld == {
+        "t": (LAPSED.entry,),
+        "u": (erased_from_u.entry,),
+        "v": (lapsed_from_v.entry,),
+    }
+    assert asked == [["t", "u", "v", "r", "s"]]
+    assert granted == [["r", "s"]]
+
+
+async def test_a_scope_a_spawned_task_computed_serves_the_whole_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a scope first computed inside a task the request spawned stays in that
+    task's context: the request and the tasks beside it would read the removals' grants
+    again."""
+    _removals(monkeypatch, LAPSED)
+    calls: list[str] = []
+
+    async def row_reach(org: str, namespace: str) -> bool:
+        calls.append(namespace)
+        return False
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    (first,) = await asyncio.gather(namespace_labels.request_scope(ORG, ("t",)))
+    assert await namespace_labels.request_scope(ORG, ("t",)) is first
+    (beside,) = await asyncio.gather(namespace_labels.request_scope(ORG, ("t",)))
+    assert beside is first and calls == ["s"]
+
+
+async def test_a_request_with_no_caller_reads_the_plain_filter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a worker or an auth-off request reads the removals: it has no reader
+    to hide a row from."""
+    loads = _removals(monkeypatch, LAPSED)
+    set_current_auth(None)
+    assert await namespace_labels.request_scope(ORG, ("t",)) == LabelScope(targets=("t",))
+    assert loads == []
+
+
+async def test_boot_installs_the_loader(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the installed loader is not `request_scope`, so a served read would
+    take the plain filter."""
+    _removals(monkeypatch, LAPSED)
+    _reach(monkeypatch, {})
+    namespace_labels.install()
+    assert label_scope.installed() and label_scope.readiness_check().ok
+    params: dict[str, Any] = {}
+    sql = await label_scope.where(params, org=ORG, targets=["t"])
+    assert "hasAny(reach_removed" in sql and params["ls_u0"] == [LAPSED.entry]

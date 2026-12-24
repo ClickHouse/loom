@@ -1389,8 +1389,8 @@ every key and lookup uses, and the identity tuple's `user_id` is `-`. An approva
 collection's and names no subject; the approving administrator is its `actor`. Erasure
 follows that ownership:
 
-- A namespace erasure (`pg_knowledge.delete`) removes every row of the namespace. The
-  step before it, `worker_credentials.revoke`, has each account's worker delete the
+- A namespace erasure (`pg_knowledge.delete`) removes every row of the namespace. An
+  earlier step, `worker_credentials.revoke`, has each account's worker delete the
   account's token first.
 - An owner's deletion, the canonical-owner lifecycle SCIM deprovisioning runs
   (`connected_accounts.stop_subjects` with `erase_owner`), removes the accounts,

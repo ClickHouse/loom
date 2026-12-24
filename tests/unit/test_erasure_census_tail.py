@@ -85,7 +85,7 @@ async def _run(
         if audits is not None:
             audits.append(kw)
 
-    async def fake_census(org, st, sv, *, ch=None, spellings=()):
+    async def fake_census(org, st, sv, *, ch=None, spellings=(), named=None):
         calls.append(f"census:{st}")
         if census is not None:
             return census(org, st, sv)
@@ -266,7 +266,7 @@ async def test_a_user_scope_tail_counts_by_user(monkeypatch) -> None:
         await h._do_step(step_name="memory.tombstone", step_fn=_boom, completed=completed, row=row)
         return []
 
-    async def fake_census(org, st, sv, *, ch=None, spellings=()):
+    async def fake_census(org, st, sv, *, ch=None, spellings=(), named=None):
         calls.append(f"{st}:{sv}")
         counted_to.append(erasure_mutations.recorded_at())
         return {"loom.memory": 0}
@@ -305,6 +305,11 @@ async def test_a_user_scope_tail_counts_by_user(monkeypatch) -> None:
 # ---------------------------------------------------------------------------
 
 
+# A completed namespace saga's scope as the census and the later steps read it: each named
+# namespace and its derived shadow (`saga_steps.erased_scope`).
+LME_1 = ["lme-1", "lme-1~derived"]
+LME_2 = ["lme-2", "lme-2~derived"]
+LME_9 = ["lme-9", "lme-9~derived"]
 _DRIVER_TEXT = "Code: 210. Connection refused (ch-internal-7:9440) ALTER TABLE loom.memory"
 
 
@@ -935,7 +940,7 @@ async def test_re_verify_run_lists_censuses_and_resumes_from_the_checkpoint(monk
         calls.append(("list", org))
         return [row]
 
-    async def fake_census(org, st, sv, *, ch=None, spellings=()):
+    async def fake_census(org, st, sv, *, ch=None, spellings=(), named=None):
         calls.append(("census", st, sv, erasure_mutations.recorded_at()))
         return {"loom.entity_edges": 3, "loom.memory": 0}
 
@@ -985,7 +990,7 @@ async def test_re_verify_run_lists_censuses_and_resumes_from_the_checkpoint(monk
     )
     assert await hygiene._re_verify_run(object(), args) == 1  # residue found, nothing resumed
     # as the saga counted: up to when the erasure was recorded
-    assert calls == [("list", "o"), ("census", "namespace", ["lme-1"], recorded)]
+    assert calls == [("list", "o"), ("census", "namespace", ["lme-1", "lme-1~derived"], recorded)]
 
     calls.clear()
     args.resume = True
@@ -1008,7 +1013,7 @@ async def test_re_verify_run_fails_when_a_store_cannot_be_read(monkeypatch, caps
     async def fake_list(*, org=None, ch=None):
         return [_ledger_row(attempts=5)]
 
-    async def no_tables(org, st, sv, *, ch=None, spellings=()):
+    async def no_tables(org, st, sv, *, ch=None, spellings=(), named=None):
         return {"loom.memory": 0}
 
     async def pg_down(*args: Any, **kw: Any) -> dict[str, int]:
@@ -1155,21 +1160,28 @@ def _no_living_documents(monkeypatch) -> None:
 
 
 def _no_lineage_edges(monkeypatch) -> None:
-    """The scope holds no lineage edge written before the census."""
+    """The scope holds no lineage edge written before the census, and no clustered copy
+    whose centroids were named before it."""
+    from server.knowledge.app import vector_ivf_maintenance
 
     async def none_counted(org, st, sv, *, verified_at, ch=None):
         return 0
 
+    async def none_named(org, namespaces, *, before, left, **_):
+        return 0
+
     monkeypatch.setattr(lineage_steps, "count_before", none_counted)
+    monkeypatch.setattr(vector_ivf_maintenance, "count_stale", none_named)
+    monkeypatch.setattr(vector_ivf_maintenance, "reverify", none_named)
 
 
-def _no_verifiers(monkeypatch) -> None:
-    """No memory names the user as its verifier in an attestation made before the census."""
+def _no_principals(monkeypatch) -> None:
+    """No memory names the user as a principal of an act made before the census."""
 
     async def none_naming(org, spellings, *, before=None, ch=None):
-        return dict.fromkeys(memory_steps.VERIFIER_TABLES, 0)
+        return dict.fromkeys(erasure_census.PRINCIPAL_RESIDUE, 0)
 
-    monkeypatch.setattr(memory_steps, "count_verifier", none_naming)
+    monkeypatch.setattr(memory_steps, "count_principals", none_naming)
 
 
 async def _zero_gauges(*, ch=None):
@@ -1212,18 +1224,18 @@ async def test_completed_since_deletes_only_what_the_saga_left_before_its_census
     async def fake_history(org, st, sv, *, verified_at, ch=None):
         assert (st, verified_at) == ("namespace", since)
         history_counts.append((org, sv))
-        return 4 if sv == ["lme-1"] and not history_steps else 0
+        return 4 if sv == LME_1 and not history_steps else 0
 
     async def fake_history_step(org, namespace, *, before=None, ch=None):
         # The saga's own step, named after it, and bounded by its census time.
         history_steps.append((org, namespace, before, erasure_mutations.current_saga()))
-        return 4 if namespace == ["lme-1"] else 0
+        return 4 if namespace == LME_1 else 0
 
     async def no_user_history_step(*a, **k):
         raise AssertionError("neither saga is a user's")
 
     async def fake_orphans(org, st, sv, *, verified_at, ch=None):
-        n = 2 if sv == ["lme-1"] and not deleted else 0
+        n = 2 if sv == LME_1 and not deleted else 0
         return {"loom.entity_triple_rows": n, "loom.entity_edge_rows": 0}
 
     async def fake_delete(org, st, sv, *, verified_at, ch=None):
@@ -1234,12 +1246,12 @@ async def test_completed_since_deletes_only_what_the_saga_left_before_its_census
     async def fake_late(org, st, sv, *, spellings, verified_at, ch=None):
         assert (st, list(spellings), verified_at) == ("namespace", [], since)
         receipt_counts.append((org, sv))
-        return 3 if sv == ["lme-1"] and not receipt_steps else 0
+        return 3 if sv == LME_1 and not receipt_steps else 0
 
     async def fake_ns_step(org, namespace, *, before=None, ch=None):
         # The saga's own step, named after it, and bounded by its census time.
         receipt_steps.append((org, namespace, before, erasure_mutations.current_saga()))
-        return 3 if namespace == ["lme-1"] else 0
+        return 3 if namespace == LME_1 else 0
 
     async def no_user_step(*a, **k):
         raise AssertionError("neither saga is a user's")
@@ -1260,7 +1272,7 @@ async def test_completed_since_deletes_only_what_the_saga_left_before_its_census
     monkeypatch.setattr(memory_steps, "count_shared_versions_before", fake_history)
     _no_living_documents(monkeypatch)
     _no_lineage_edges(monkeypatch)
-    _no_verifiers(monkeypatch)
+    _no_principals(monkeypatch)
     monkeypatch.setattr(memory_steps, "delete_shared_versions_by_namespace", fake_history_step)
     monkeypatch.setattr(memory_steps, "delete_shared_versions_by_user", no_user_history_step)
     monkeypatch.setattr(erasure_census, "residue_census", no_census)
@@ -1270,26 +1282,26 @@ async def test_completed_since_deletes_only_what_the_saga_left_before_its_census
     args = _completed_args(since)
     assert await hygiene._re_verify_run(object(), args) == 1  # found, read-only
     assert asked == [(since, "o")] and deleted == [] and receipt_steps == []
-    assert receipt_counts == [("o", ["lme-1"]), ("o", ["lme-2"])]
-    assert history_counts == [("o", ["lme-1"]), ("o", ["lme-2"])] and history_steps == []
+    assert receipt_counts == [("o", LME_1), ("o", LME_2)]
+    assert history_counts == [("o", LME_1), ("o", LME_2)] and history_steps == []
 
     receipt_counts.clear()
     history_counts.clear()
     args.resume = True
     assert await hygiene._re_verify_run(object(), args) == 0
     # Only the saga with orphans deletes, and only in its own scope.
-    assert deleted == [("o", "namespace", ["lme-1"])]
+    assert deleted == [("o", "namespace", LME_1)]
     assert receipt_steps == [
-        ("o", ["lme-1"], since, ("c1", "read_receipts.delete")),
-        ("o", ["lme-2"], since, ("c2", "read_receipts.delete")),
+        ("o", LME_1, since, ("c1", "read_receipts.delete")),
+        ("o", LME_2, since, ("c2", "read_receipts.delete")),
     ]
     # One recount, for the saga whose step deleted.
-    assert receipt_counts == [("o", ["lme-1"])]
+    assert receipt_counts == [("o", LME_1)]
     assert history_steps == [
-        ("o", ["lme-1"], since, ("c1", "shared_versions.delete")),
-        ("o", ["lme-2"], since, ("c2", "shared_versions.delete")),
+        ("o", LME_1, since, ("c1", "shared_versions.delete")),
+        ("o", LME_2, since, ("c2", "shared_versions.delete")),
     ]
-    assert history_counts == [("o", ["lme-1"])]
+    assert history_counts == [("o", LME_1)]
     assert erasure_mutations.current_saga() == ("", "")
 
 
@@ -1347,7 +1359,7 @@ async def test_completed_since_bounds_a_users_late_receipts_by_the_recorded_seco
     monkeypatch.setattr(memory_steps, "count_shared_versions_before", fake_history)
     _no_living_documents(monkeypatch)
     _no_lineage_edges(monkeypatch)
-    _no_verifiers(monkeypatch)
+    _no_principals(monkeypatch)
     monkeypatch.setattr(memory_steps, "delete_shared_versions_by_user", fake_history_step)
     monkeypatch.setattr(memory_steps, "delete_shared_versions_by_namespace", no_ns_step)
     monkeypatch.setattr(erasure_ledger, "list_completed_requests", fake_completed)
@@ -1399,7 +1411,7 @@ async def test_completed_since_exits_1_while_late_receipts_are_left(monkeypatch)
     _no_shared_history(monkeypatch)
     _no_living_documents(monkeypatch)
     _no_lineage_edges(monkeypatch)
-    _no_verifiers(monkeypatch)
+    _no_principals(monkeypatch)
     monkeypatch.setattr(erasure_ledger, "list_completed_requests", fake_completed)
     monkeypatch.setattr(graph_steps, "count_orphan_row_links", _no_orphan_links)
     monkeypatch.setattr(ledger_steps, "count_late_read_receipts", fake_late)
@@ -1456,7 +1468,7 @@ async def test_completed_since_reports_an_unread_directory_and_deletes_nothing(
     _no_shared_history(monkeypatch)
     _no_living_documents(monkeypatch)
     _no_lineage_edges(monkeypatch)
-    _no_verifiers(monkeypatch)
+    _no_principals(monkeypatch)
     monkeypatch.setattr(erasure_ledger, "list_completed_requests", fake_completed)
     monkeypatch.setattr("server.erasure.app.saga_steps.folded_spellings", directory_down)
     monkeypatch.setattr(graph_steps, "count_orphan_row_links", fake_orphans)
@@ -1470,7 +1482,7 @@ async def test_completed_since_reports_an_unread_directory_and_deletes_nothing(
     assert "u1 o/user_id: directory unreadable (ConnectionError" in out
     assert "u1 o/user_id completed" not in out and "c2 o/namespace_list completed" in out
     # Nothing was read or deleted in the user's scope.
-    assert scopes == [("orphans", "namespace", ["lme-1"]), ("step", "namespace", ["lme-1"])]
+    assert scopes == [("orphans", "namespace", LME_1), ("step", "namespace", LME_1)]
 
 
 async def test_completed_since_refuses_a_row_with_no_census_time(monkeypatch) -> None:
@@ -1500,9 +1512,9 @@ async def test_completed_since_refuses_a_row_with_no_census_time(monkeypatch) ->
     monkeypatch.setattr(living_steps, "delete_drafts_by_user", no_store_call)
     monkeypatch.setattr(living_steps, "count_document_people_before", no_store_call)
     monkeypatch.setattr(living_steps, "scrub_document_people", no_store_call)
-    monkeypatch.setattr(memory_steps, "count_verifier", no_store_call)
-    monkeypatch.setattr(memory_steps, "scrub_verifier_by_user", no_store_call)
-    monkeypatch.setattr(steps_pg, "scrub_pg_verifier", no_store_call)
+    monkeypatch.setattr(memory_steps, "count_principals", no_store_call)
+    monkeypatch.setattr(memory_steps, "scrub_principals_by_user", no_store_call)
+    monkeypatch.setattr(steps_pg, "scrub_pg_principals", no_store_call)
     monkeypatch.setattr("server.erasure.app.saga_steps.folded_spellings", no_store_call)
     for row in (
         _ledger_row(verified_at=None),
@@ -2420,7 +2432,7 @@ async def test_completed_since_takes_only_completed_sagas(monkeypatch, capsys) -
     _no_shared_history(monkeypatch)
     _no_living_documents(monkeypatch)
     _no_lineage_edges(monkeypatch)
-    _no_verifiers(monkeypatch)
+    _no_principals(monkeypatch)
     monkeypatch.setattr(erasure_ledger, "list_failed_requests", fake_failed)
     monkeypatch.setattr(erasure_ledger, "list_completed_requests", fake_completed)
     monkeypatch.setattr(graph_steps, "count_orphan_row_links", fake_orphans)
@@ -2821,7 +2833,7 @@ async def test_re_verify_run_reports_an_unread_directory_and_goes_on(monkeypatch
         user = _ledger_row(id="e1", scope_type="user_id", scope_value="alice")
         return [user, _ledger_row(id="e2", attempts=5)]
 
-    async def no_tables(org, st, sv, *, ch=None, spellings=()):
+    async def no_tables(org, st, sv, *, ch=None, spellings=(), named=None):
         return {"loom.memory": 0}
 
     async def no_pg(*args: Any, **kw: Any) -> dict[str, int]:
@@ -2870,7 +2882,7 @@ async def test_re_verify_counts_session_tables(monkeypatch) -> None:
     async def fake_list(*, org=None, ch=None):
         return [row]
 
-    async def fake_census(org, st, sv, *, ch=None, spellings=()):
+    async def fake_census(org, st, sv, *, ch=None, spellings=(), named=None):
         counted.append((st, sv, list(spellings)))
         return {"loom.memory_evidence": 2}
 
@@ -2939,7 +2951,7 @@ async def test_re_verify_completed_reads_and_resumes_inside_the_erasure_request_
         "_shared_versions_left",
         "_living_documents_left",
         "_document_drafts_left",
-        "_verifiers_left",
+        "_principals_left",
         "_document_people_left",
         "_decision_sources_left",
         "_discussion_turns_left",
@@ -3031,7 +3043,7 @@ def _purge_world(monkeypatch, *, stamped: dict[str, int]) -> tuple[list[Any], li
 
     async def count(org, scope_type, scope_value, *, before, ch=None):
         counted.append((scope_type, scope_value, before))
-        return dict(left["t1" if scope_value == ["lme-1"] else "n1"])
+        return dict(left["t1" if scope_value == LME_1 else "n1"])
 
     async def delete(org, scope_type, scope_value, *, before, ch=None):
         saga = erasure_mutations.current_saga()
@@ -3059,7 +3071,7 @@ async def test_purge_deletes_what_the_sagas_an_older_build_tombstoned_stamped(
     assert await hygiene._re_verify_run(object(), _purge_args(resume=False)) == 1
     assert deletes == [] and asked[0].year == 1970  # every completed saga the ledger holds
     # the two an older build may have tombstoned, each by its own census time
-    assert counted == [("namespace", ["lme-1"], cut), ("namespace", "lme-9", cut)]
+    assert counted == [("namespace", LME_1, cut), ("namespace", LME_9, cut)]
     out = capsys.readouterr().out
     assert "2 completed saga(s) an older build may have tombstoned" in out
     line = 'completed: 8 stamped by 2026-01-02 03:04:05 {"memory": 4, "memory_embeddings": 4}'
@@ -3068,8 +3080,8 @@ async def test_purge_deletes_what_the_sagas_an_older_build_tombstoned_stamped(
     # resumed: each saga's own id names its deletes, bounded by its census time
     assert await hygiene._re_verify_run(object(), _purge_args(resume=True)) == 0
     assert deletes == [
-        (("t1", "stamped.delete"), "namespace", ["lme-1"], cut),
-        (("n1", "stamped.delete"), "namespace", "lme-9", cut),
+        (("t1", "stamped.delete"), "namespace", LME_1, cut),
+        (("n1", "stamped.delete"), "namespace", LME_9, cut),
     ]
     assert "deleted 8; left 0" in capsys.readouterr().out
 

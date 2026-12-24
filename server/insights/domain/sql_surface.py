@@ -40,7 +40,7 @@ ALL = "*"
 # (server/insights/app/sql_surface_pg.py), a deployment's id after it.
 PROBE_PREFIX = "loom_sql_surface_probe_"
 # Names go into the SQL between backticks.
-_USER_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
+_USER_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
 
 
 @dataclass(frozen=True)
@@ -59,7 +59,7 @@ class Scope:
 
 def user_name_problem(name: str, reserved: set[str]) -> str:
     """Why `name` cannot be a SQL user of the surface, or ''."""
-    if not _USER_NAME.match(name):
+    if not _USER_NAME.fullmatch(name):
         return "a user name is a letter followed by up to 63 letters, digits or underscores"
     if name in reserved or name.startswith(PROBE_PREFIX):
         return f"{name} is one of Loom's own ClickHouse users"

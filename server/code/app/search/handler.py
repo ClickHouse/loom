@@ -43,8 +43,9 @@ from server.code.domain import deadline as code_deadline
 from server.code.domain.search_scope import SearchScope
 from server.code.domain.units import remaining_token_budget
 from server.code.store.index import CodeRepo
+from server.core import label_scope
 from server.core.ch import caller_shaped
-from server.core.llm_free import reads_llm_free
+from server.core.llm_free import no_llm_call
 from server.core.ttl_cache import TtlCache
 from server.identity.domain.read_scope import ReadFilters
 from server.llm import customer, endpoint_posture
@@ -69,47 +70,29 @@ async def handle_code_search(input: CodeSearchInput) -> CodeSearchOutput:
 
 async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
     require_code_intel()
-    # A repository group: its members, every one readable, searched as `namespaces` is; a
-    # group with one indexed member left is the single-namespace search on it.
-    if group := input.repo_group.strip():
-        from server.code.app import groups
-        from server.code.app import search_fanout as fanout
-
-        org, members = await groups.scope_of(input, op="code.search")
-        input = input.model_copy(update={"org": org, "repo_group": ""})
-        if len(members) >= 2:
-            return await fanout.fan_out(
-                input.model_copy(update={"namespaces": members}), handle_code_search, group=group
-            )
-        input = input.model_copy(update={"namespace": members[0]})
-    # Several namespaces: each authorized, the single-namespace search run per namespace, the
-    # ranks interleaved under one budget and one deadline. Unset: the single-namespace search.
-    if input.namespaces:
-        from server.code.app import search_fanout as fanout
-
-        if len(input.namespaces) >= 2:
-            return await fanout.fan_out(input, handle_code_search)
-        input = await fanout.normalize(input)
+    fanned, input = await _fan_out_or_single(input)
+    if fanned is not None:
+        return fanned
     started = time.monotonic()
     start_stage_wall()  # every code_span below reports into it
     org, ns = resolve_code_identity(input.org, input.namespace)
+    out = await _single_search(input, org, ns, started)
+    # The namespace the answer was read from, which the caller's input does not name for a
+    # repository group left with one member: its read receipts are that one's.
+    out._served_namespace = ns
+    return out
+
+
+async def _single_search(
+    input: CodeSearchInput, org: str, ns: str, started: float
+) -> CodeSearchOutput:
+    """The single-namespace search of `ns`, which `input` names or a repository group
+    narrowed it to."""
     repo = CodeRepo()
     budget = code_deadline.start(resolve_deadline_ms(input.deadline_ms), started=started)
 
-    # A path outside the indexed prefixes is "not covered", not "no match":
-    # the agent should go read the file, not conclude the code doesn't exist.
-    not_covered = _not_covered_output(org, ns, input.path_prefix, CodeSearchOutput)
+    not_covered = await _not_covered_answer(input, org, ns, repo)
     if not_covered is not None:
-        not_covered.as_of = await index_as_of(repo, org, ns)
-        set_code_span_attributes(
-            route="not_covered",
-            results=0,
-            abstain=True,
-            abstain_code="not_covered",
-            retrieval_risk="abstain",
-            not_covered=True,
-            consumer=input.consumer,
-        )
         return not_covered
 
     across = await as_of_watch(repo, org, ns)  # before the first index read
@@ -136,22 +119,7 @@ async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
     if input.user_id and input.user_id != "-":
         recent_dirs = await _user_recent_dirs(org, input.user_id)
 
-    extra_terms: list[str] | None = None
-    expand_calls = 0
-    if (
-        input.expand
-        and not reads_llm_free()  # an LLM-free read expands no query
-        and _budget_allows(budget, "query expansion", MODEL_LEG_MIN_MS)
-    ):
-        from server.code.app.answers import _propose_identifiers
-        from server.observability.budget import namespace_over_cap
-
-        if not await namespace_over_cap(org, ns, user_id=input.user_id or ""):
-            from server.llm.client import get_llm_client
-
-            with code_span("search.query_expand"):
-                extra_terms = await _propose_identifiers(get_llm_client(), input.query)
-            expand_calls = 1
+    extra_terms, expand_calls = await _expand_query(input, org, ns, budget)
 
     # Risk annotations are paid for INSIDE the request budget: reserve their
     # headroom before body-fill so the budget ceiling holds either way, then
@@ -264,6 +232,81 @@ async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
         pool_noted=pool_noted,
         across=across,
     )
+
+
+async def _fan_out_or_single(
+    input: CodeSearchInput,
+) -> tuple[CodeSearchOutput | None, CodeSearchInput]:
+    """(the merged answer, input) for a search over several namespaces, fanned out under one
+    budget and one deadline; (None, the input narrowed to its one namespace) for the
+    single-namespace search."""
+    # A repository group: its members, every one readable, searched as `namespaces` is; a
+    # group with one indexed member left is the single-namespace search on it.
+    if group := input.repo_group.strip():
+        from server.code.app import search_fanout as fanout
+
+        org, members = await fanout.group_scope(input)
+        input = input.model_copy(update={"org": org, "repo_group": ""})
+        if len(members) >= 2:
+            fanned = await fanout.fan_out(
+                input.model_copy(update={"namespaces": members}), handle_code_search, group=group
+            )
+            return fanned, input
+        input = input.model_copy(update={"namespace": members[0]})
+    # Several namespaces: each authorized, the single-namespace search run per namespace, the
+    # ranks interleaved under one budget and one deadline. Unset: the single-namespace search.
+    if input.namespaces:
+        from server.code.app import search_fanout as fanout
+
+        if len(input.namespaces) >= 2:
+            return await fanout.fan_out(input, handle_code_search), input
+        input = await fanout.normalize(input)
+    return None, input
+
+
+async def _not_covered_answer(
+    input: CodeSearchInput, org: str, ns: str, repo: CodeRepo
+) -> CodeSearchOutput | None:
+    """The "not covered" answer, with the index's freshness block and its span stamped, for a
+    `path_prefix` outside the indexed prefixes; None for a covered one."""
+    # A path outside the indexed prefixes is "not covered", not "no match":
+    # the agent should go read the file, not conclude the code doesn't exist.
+    not_covered = _not_covered_output(org, ns, input.path_prefix, CodeSearchOutput)
+    if not_covered is not None:
+        not_covered.as_of = await index_as_of(repo, org, ns)
+        set_code_span_attributes(
+            route="not_covered",
+            results=0,
+            abstain=True,
+            abstain_code="not_covered",
+            retrieval_risk="abstain",
+            not_covered=True,
+            consumer=input.consumer,
+        )
+    return not_covered
+
+
+async def _expand_query(
+    input: CodeSearchInput, org: str, ns: str, budget: code_deadline.Budget | None
+) -> tuple[list[str] | None, int]:
+    """(the identifiers the LLM proposes beside the query, the model calls spent: 1), or
+    (None, 0) when `expand` is unset, the read is LLM-free, LOOM_LLM_PROVIDER=none, the
+    budget has no room for the call or the namespace is over its LLM cap."""
+    if (
+        input.expand
+        and not no_llm_call()  # an LLM-free read, or LOOM_LLM_PROVIDER=none, expands no query
+        and _budget_allows(budget, "query expansion", MODEL_LEG_MIN_MS)
+    ):
+        from server.code.app.answers import _propose_identifiers
+        from server.observability.budget import namespace_over_cap
+
+        if not await namespace_over_cap(org, ns, user_id=input.user_id or ""):
+            from server.llm.client import get_llm_client
+
+            with code_span("search.query_expand"):
+                extra_terms = await _propose_identifiers(get_llm_client(), input.query)
+            return extra_terms, 1
+    return None, 0
 
 
 async def _request_rerank(input: CodeSearchInput, org: str, ns: str) -> str:
@@ -713,7 +756,6 @@ async def _serve_search_page(
     when the row could not be read — the caller re-searches and discloses
     the reason. A cursor this server did not issue for this request shape
     is a 400."""
-    from server.code.app import risk as code_risk
     from server.code.app import search_cursor as paging
     from server.code.domain.units import budget_units
     from server.core.errors import ValidationError
@@ -744,15 +786,7 @@ async def _serve_search_page(
     entries, next_offset, has_more = paging.take_page(
         pool, offset=offset, size=input.top_k, exclude=set(input.exclude_unit_ids)
     )
-    rows: list[dict[str, Any]] = []
-    if entries:
-        with code_span("search.page_bodies", results=len(entries)):
-            rows = await repo.chunks_by_keys(
-                org,
-                ns,
-                str(payload.get("model") or model),
-                [(str(e["path"]), str(e["id"])) for e in entries],
-            )
+    rows = await _page_bodies(repo, org, ns, str(payload.get("model") or model), entries)
     units = paging.rebuild_units(entries, rows)
 
     # the plan page 1 resolved
@@ -761,14 +795,7 @@ async def _serve_search_page(
         units, remaining_token_budget(plan.token_budget, plan.reserve), bodies=plan.bodies
     )
     if plan.annotate and units:
-        try:
-            with code_span("search.risk_annotate", results=len(units)):
-                tokens += await code_risk.annotate_units(
-                    repo, org, ns, units, reserve_tokens=plan.reserve
-                )
-        except Exception as e:  # the page is served without its risk block
-            logger.warning("code.search page: risk annotation failed", exc_info=True)
-            degradations.partial("code_index", "risk_unannotated", e)
+        tokens += await _annotate_page(repo, org, ns, units, reserve=plan.reserve)
 
     calib = dict(payload.get("calib") or {})
     route = f"{payload.get('route') or 'hybrid'}+page"
@@ -851,20 +878,77 @@ async def _serve_search_page(
         trace_run_id=trace_run_id,
         top_similarity=float(calib.get("top_similarity") or 0.0),
     )
-    # Where each served unit stands in the pool, which a cut of this page continues in.
-    at = {str(entry.get("id") or ""): i for i, entry in enumerate(pool[offset:next_offset], offset)}
-    if all(u.unit_id in at for u in units):
-        page._pool = ServedPool(
-            org=org,
-            ns=ns,
-            pool_id=pool_id,
-            params=ph,
-            indexed_commit=str(row["indexed_commit"] or ""),
-            issued=int(fields["t"]),
-            at=[at[u.unit_id] for u in units],
-            route=str(payload.get("route") or ""),
-        )
+    page._pool = _page_pool(
+        org,
+        ns,
+        pool_id,
+        units,
+        pool[offset:next_offset],
+        first=offset,
+        params=ph,
+        row=row,
+        issued=int(fields["t"]),
+    )
     return page, "", offset
+
+
+async def _page_bodies(
+    repo: CodeRepo, org: str, ns: str, model: str, entries: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The chunk rows holding the bodies of a page's pool entries, read under the model the
+    pool was ranked with; none for an empty page."""
+    if not entries:
+        return []
+    with code_span("search.page_bodies", results=len(entries)):
+        return await repo.chunks_by_keys(
+            org, ns, model, [(str(e["path"]), str(e["id"])) for e in entries]
+        )
+
+
+async def _annotate_page(
+    repo: CodeRepo, org: str, ns: str, units: list[Any], *, reserve: int
+) -> int:
+    """The tokens the risk block on a page's units spent; 0 when the annotation failed and
+    the page is served without it."""
+    from server.code.app import risk as code_risk
+
+    try:
+        with code_span("search.risk_annotate", results=len(units)):
+            return await code_risk.annotate_units(repo, org, ns, units, reserve_tokens=reserve)
+    except Exception as e:  # the page is served without its risk block
+        logger.warning("code.search page: risk annotation failed", exc_info=True)
+        degradations.partial("code_index", "risk_unannotated", e)
+        return 0
+
+
+def _page_pool(
+    org: str,
+    ns: str,
+    pool_id: str,
+    units: list[Any],
+    entries: list[dict[str, Any]],
+    *,
+    first: int,
+    params: str,
+    row: dict[str, Any],
+    issued: int,
+) -> ServedPool | None:
+    """The pool a page's units were served from, with where each stands in it, which a cut
+    of the page continues in; None when a served unit is not among the page's `entries`
+    (the pool's slice from position `first`). `row`: the pool's stored row."""
+    at = {str(entry.get("id") or ""): i for i, entry in enumerate(entries, first)}
+    if not all(u.unit_id in at for u in units):
+        return None
+    return ServedPool(
+        org=org,
+        ns=ns,
+        pool_id=pool_id,
+        params=params,
+        indexed_commit=str(row["indexed_commit"] or ""),
+        issued=issued,
+        at=[at[u.unit_id] for u in units],
+        route=str(row["payload"].get("route") or ""),
+    )
 
 
 async def _page_by_research(
@@ -1046,13 +1130,15 @@ async def _user_recent_dirs(org: str, user_id: str) -> list[str]:
         # A scope that does not resolve personalizes nothing (fail closed).
         scope = request_read_filters(auth)
         namespaces = tuple(await resolve_my_namespaces(org)) if auth is not None else None
+        # Two callers of the same namespaces whose label scopes differ read different rows.
+        label = await label_scope.scope(org, namespaces)
     except (AuthInsufficientError, IdentityIncompleteError):
         return []
     except Exception as e:  # noqa: BLE001 — personalization is best-effort
         degradations.partial("code_index", "personalization_dropped", e)
         logger.debug("code.search: caller namespaces unavailable: %s", e)
         return []
-    key = (org, user_id, namespaces, scope)
+    key = (org, user_id, namespaces, scope, label.cache_key)
     cached = _RECENT_DIR_CACHE.get(key)
     if cached is None:
         started = time.monotonic()
@@ -1072,7 +1158,8 @@ async def _user_recent_dirs(org: str, user_id: str) -> list[str]:
     return cached[0]
 
 
-# key -> (dirs, failed read's text or ""), kept five minutes from the read's start
+# (org, user, namespaces, read scope, label scope's `cache_key`) -> (dirs, failed read's
+# text or ""), kept five minutes from the read's start
 _RECENT_DIR_CACHE: TtlCache[
-    tuple[str, str, tuple[str, ...] | None, ReadFilters], tuple[list[str], str]
+    tuple[str, str, tuple[str, ...] | None, ReadFilters, tuple[Any, ...]], tuple[list[str], str]
 ] = TtlCache(300.0, name="code.recent_dirs", maxsize=2000)

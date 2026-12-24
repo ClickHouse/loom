@@ -96,6 +96,10 @@ describe("Recently deleted status", () => {
     await waitFor(() => expect(item("deleted")).not.toBeNull());
     await userEvent.click(item("deleted") as HTMLElement);
     expect(await screen.findByText("No recently deleted memories")).toBeInTheDocument();
+    // Fails when the empty state promises a restore of every deleted memory.
+    expect(
+      screen.getByText("A deleted memory can be restored from here for 14 days, unless its text is refused."),
+    ).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Show live memories" }));
     expect(await screen.findByText("live/key")).toBeInTheDocument();
   });
@@ -121,7 +125,8 @@ describe("Recently deleted status", () => {
     expect(await screen.findByText(/No memories match/)).toHaveTextContent("No memories match the filters in force");
   });
 
-  // The UTC rule itself is daysLeftToRestore's (lib/format.test.ts).
+  // The UTC rule itself is daysLeftToRestore's (lib/format.test.ts). The row's trace does
+  // not say what deleted it, so the days come with what stops a restore.
   it("a deleted row says how many days are left to restore it", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-10-18T12:00:00Z"));
@@ -141,7 +146,7 @@ describe("Recently deleted status", () => {
       await userEvent.click(screen.getAllByRole("button", { name: "Status" })[0]);
       await waitFor(() => expect(item("deleted")).not.toBeNull());
       await userEvent.click(item("deleted") as HTMLElement);
-      expect(await screen.findByText(/13 days left to restore/)).toBeInTheDocument();
+      expect(await screen.findByText(/13 days left to restore, unless its text is refused$/)).toBeInTheDocument();
     } finally {
       vi.useRealTimers();
     }

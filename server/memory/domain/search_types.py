@@ -7,10 +7,12 @@ cycle.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol
+
+from server.core.label_scope import LabelScope
 
 if TYPE_CHECKING:
     from clickhouse_connect.driver.external import ExternalData
@@ -98,6 +100,13 @@ class SearchQuery:
     tags_every: bool = False
     # Rows carrying any of these tags are not eligible, whatever `tags_soft` says.
     exclude_tags: list[str] = field(default_factory=list)
+    # Internal, never on the wire: the `repo:` tags of the request's checkout, or of the
+    # capture that looks for what is stored. Rows tagged only with other repositories are
+    # not eligible. Empty = every repository's rows.
+    repo_tags: tuple[str, ...] = ()
+    # Internal, never on the wire: which private notes are eligible
+    # (`record_kinds.private_where`). None = every row.
+    private_tag: str | None = None
     # Soft-metadata ranking. When *_soft is set, the corresponding filter
     # (tags / category) is dropped from WHERE and instead contributes an
     # additive rank boost (scaled by *_boost), so relevant rows keep surfacing
@@ -150,7 +159,7 @@ class SearchQuery:
     lexical_compounds: tuple[str, ...] = ()
     # Decayed-reinforcement boost: weight * log1p(reinforcement_count-1) *
     # exp(-days_since_last_reinforced / half_life), capped. 0 disables. Makes
-    # recall + positive-outcome signals feed ranking, and fade over time.
+    # reported use and evidence feed ranking, and fade over time.
     reinforcement_weight: float = 0.0
     # Rank-relative recency over the fused pool on a
     # recency-intent query; 0.0 = off.
@@ -238,6 +247,11 @@ class SearchQuery:
     # Under the Postgres authority, the namespace's revisions ClickHouse may not hold yet,
     # scored beside the fact leg (`Overlay`). None = the fact leg reads ClickHouse alone.
     overlay: Overlay | None = None
+    # What the request may read of the namespace (`label_scope.scope`), loaded once where the
+    # search starts (`retrieval.label.labelled`); every leg renders its namespace condition
+    # from it. None = not loaded yet: `labelled` fills it, and a leg refuses it while a
+    # loader is installed (unit tests and the CLI read the plain filter).
+    label: LabelScope | None = None
     # Recency-intent boost. When the query is asking about
     # CURRENT state ("what is my latest X", "where do I work now",
     # "what is my most recent Y"), bias the rank_score toward rows
@@ -393,6 +407,34 @@ class PageFilters(NamedTuple):
     reviewed_only: bool
     date_window: list[str | None] | None
     tag_filter: list[Any] | None
+
+
+# What became of the read of the caller's private notes: '' when the read looks for none,
+# `cut` when the section that reads them gave no answer.
+NotesRead = Literal["", "read", "failed", "cut"]
+
+
+@dataclass(slots=True)
+class Looked:
+    """What of its scope a search did not read, and how its read of the caller's private
+    notes ended: what an answer that found nothing says (`server.memory.app.searched`)."""
+
+    # The namespaces it ended before, on a close hit of those it reads first.
+    unreached: tuple[str, ...] = ()
+    # The namespaces whose read failed or ran out of time.
+    failed: list[str] = field(default_factory=list)
+    notes: NotesRead = ""
+    # Whether the read of a code scope's repository, which joins the search, was dropped.
+    # Apart from `failed`: the search may read the repository's namespace itself.
+    repo_dropped: bool = False
+
+    def read(self, scope: Iterable[str]) -> list[str]:
+        """The namespaces of `scope` it read to the end."""
+        return [ns for ns in self.whole(scope) if ns not in self.unreached]
+
+    def whole(self, scope: Iterable[str]) -> list[str]:
+        """The namespaces of `scope` it read to the end or ended before."""
+        return [ns for ns in scope if ns not in self.failed]
 
 
 class RowKey(NamedTuple):

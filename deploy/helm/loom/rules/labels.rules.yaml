@@ -1,0 +1,20 @@
+# A run's record of the namespaces it read: a bot that can write is served only reads whose
+# record was stored. Each is a deployment total with no tenant label; `loom doctor` names
+# how the record is stored.
+groups:
+  - name: loom-labels
+    rules:
+      # Each web process counts the content calls and run.begin calls it refused because
+      # their run's record could not be stored, a bot's or a person's; the sum is the
+      # deployment's. An answer too large to record is the request's, not the store's:
+      # its client is told to narrow it, and it pages nobody.
+      - alert: LoomRunLabelUnavailable
+        expr: sum(rate(loom_run_label_refusals_total{job="__JOB__",reason!="answer_too_large"}[5m])) > 0
+        for: 10m
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "Content calls are refused: their run record cannot be stored"
+          description: "For 10 minutes Loom refused content calls or run.begin calls (run_label_unavailable): a bot's before it runs or once it read, a person's whose run could not be read or marked. loom doctor's run_reads_durability line names the store shape; the reason attribute says store_unavailable, label_state, served_unknown, fleet_unread or store."
+          runbook_url: __RUNBOOK_URL__#loomrunlabelunavailable

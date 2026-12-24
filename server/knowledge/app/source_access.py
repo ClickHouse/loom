@@ -1,9 +1,14 @@
-"""Explicit checked mirror legs; ordinary stores do not widen their reads."""
+"""Explicit checked mirror legs; ordinary stores do not widen their reads.
+
+A copy past its source's recheck age is asked of its source before any read serves it
+(`ReadPlan.confirm`), and an item another source holds is then served from that copy, so
+search, fetch and listing agree."""
 
 from __future__ import annotations
 
 import asyncio
 import copy
+import time
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -20,15 +25,17 @@ from server.auth.reader_identity import (
     BotReader,
     ReaderIdentity,
     bot_reader,
+    persons_among,
     reader_subject,
     resolve_reader,
 )
 from server.core import per_item_scope, pg, request_work
-from server.core.ch import decision_reads, sequential_reads, set_query_tag
+from server.core.ch import decision_reads, query_tag, sequential_reads
 from server.core.diagnostics import private_work
+from server.core.fresh import RecheckOutcome
 from server.core.naming import is_mirror_name, is_reserved_name
 from server.core.principals import SERVICE_ACCOUNT
-from server.knowledge.app import coverage_tally
+from server.knowledge.app import coverage_tally, permission_recheck
 from server.knowledge.domain import access_list
 from server.knowledge.domain.access_list import (
     UNREAD,
@@ -45,8 +52,11 @@ from server.knowledge.domain.sources import (
     KnowledgeSource,
     is_worker_source,
     json_object,
+    mapped_groups,
+    mapped_users,
     stored_reads_as,
 )
+from server.knowledge.store import documents
 from server.knowledge.store import mirrors as mirrors_repo
 from server.knowledge.store import source_access as store
 from server.observability import degradations
@@ -63,12 +73,26 @@ AccessSet = tuple[str, str, str]
 
 
 @dataclass(frozen=True)
+class RecheckAge:
+    """A source's recheck age, with the kind and connected owner that decide whether a
+    live recheck can answer."""
+
+    seconds: int
+    kind: str
+    owner: str | None = None  # None for a shared source, which answers every reader
+
+
+@dataclass(frozen=True)
 class Mapped:
     """Who a bot reads a source's copies as: the principals the source's `reads_as` maps
     the bot's labels to, its users by email and its groups by name."""
 
     emails: frozenset[str] = frozenset()
     groups: frozenset[str] = frozenset()
+
+    def without(self, persons: frozenset[str]) -> Mapped:
+        """These principals but the users whose email is one of `persons`."""
+        return replace(self, emails=self.emails - persons) if self.emails & persons else self
 
 
 NO_MAPPING: Final = Mapped()
@@ -77,11 +101,8 @@ NO_MAPPING: Final = Mapped()
 def principals_mapped(mapping: Mapping[str, Sequence[str]], labels: Sequence[str]) -> Mapped:
     """What a source's `reads_as` `mapping` maps `labels` to, the union over the labels;
     NO_MAPPING when it maps none of them."""
-    named = {p for label in labels for p in mapping.get(label, ())}
-    return Mapped(
-        frozenset(p.removeprefix("user:") for p in named if p.startswith("user:")),
-        frozenset(p.removeprefix("group:") for p in named if p.startswith("group:")),
-    )
+    picked = {label: mapping.get(label, ()) for label in labels}
+    return Mapped(mapped_users(picked), mapped_groups(picked))
 
 
 def row_principals(row: dict[str, Any], labels: Sequence[str]) -> Mapped:
@@ -167,6 +188,8 @@ class ReadPlan:
     # The (mirror, source id) of each bound source whose writer classes its lists, a
     # worker's: an `anyone` entry stored with no class is read as shared by link.
     classified: frozenset[tuple[str, str]] = frozenset()
+    # The recheck age of each bound source that sets one, by (mirror, source id) (`confirm`).
+    recheck_ages: dict[tuple[str, str], RecheckAge] = field(default_factory=dict)
     marked: bool = False
     unread: bool = False
     failed: bool = False
@@ -190,6 +213,14 @@ class ReadPlan:
     # directory's answer, and `_refresh_scope` keeps it, so every `check` reads as it.
     # None for every plan `prepare` builds.
     _fixed_reader: ReaderIdentity | None = field(default=None, repr=False)
+    # What each copy's source answered `confirm`, by the copy's address: a later check of
+    # the same request reads no row and asks no source for it again.
+    _rechecks: dict[coverage_tally.Address, RecheckOutcome] = field(
+        default_factory=dict, repr=False
+    )
+    # How long the plan's asks have waited so far: together they wait at most
+    # `knowledge_live_search_timeout_s` (`confirm`).
+    _asked_s: float = field(default=0.0, repr=False)
 
     @property
     def discovery_sources(self) -> dict[tuple[str, str], str]:
@@ -319,21 +350,29 @@ class ReadPlan:
         )
 
     async def check(
-        self, candidates: list[dict[str, Any]], *, chunks: bool = False
+        self, candidates: list[dict[str, Any]], *, chunks: bool = False, live: bool = True
     ) -> list[Admitted]:
-        """Check a bounded batch; any candidate read failure invalidates the whole plan."""
+        """Check a bounded batch; any candidate read failure invalidates the whole plan.
+        `live` confirms the admitted copies once the lock is released; a read that holds a
+        stream or filters what it shows passes False and confirms the copies it keeps."""
         async with self._checking:
             # Serialize shared evidence so an older refresh cannot overwrite a newer check.
             if self.failed or self.unread or not self.sources or not candidates:
                 return []
-            set_query_tag("knowledge.mirror.check")
             try:
-                # Decision statements: a wrong read admits a row to a reader.
-                with sequential_reads(), private_work(), decision_reads():
-                    return await self._check(candidates, chunks=chunks)
+                # Decision statements: a wrong read admits a row to a reader. The tag is
+                # the check's alone: the caller's later statements keep their own.
+                with (
+                    query_tag("knowledge.mirror.check"),
+                    sequential_reads(),
+                    private_work(),
+                    decision_reads(),
+                ):
+                    admitted = await self._check(candidates, chunks=chunks)
             except Exception:  # noqa: BLE001 — a failed candidate read must disclose no partial leg
                 self.failed = True
                 return []
+        return await self.confirm(admitted) if live else admitted
 
     async def admits(self, sets: Sequence[AccessSet]) -> frozenset[AccessSet]:
         """The access sets whose list admits the plan's reader now: a set of a source the
@@ -346,10 +385,14 @@ class ReadPlan:
         async with self._checking:
             if self.failed or self.unread or not self.sources or not sets:
                 return frozenset()
-            set_query_tag("knowledge.mirror.check")
             try:
                 # Decision statements: a wrong read admits a count to a reader.
-                with sequential_reads(), private_work(), decision_reads():
+                with (
+                    query_tag("knowledge.mirror.check"),
+                    sequential_reads(),
+                    private_work(),
+                    decision_reads(),
+                ):
                     await self._refresh_scope()
                     return await self._admitted_sets(sets)
             except Exception:  # noqa: BLE001 — a failed evidence read must disclose no partial answer
@@ -430,10 +473,9 @@ class ReadPlan:
         async with self._checking:
             if self.failed or self.unread or not getattr(self, held) or not candidates:
                 return []
-            set_query_tag(tag)
             try:
                 # Decision statements: a wrong read discloses a copy in a count.
-                with sequential_reads(), private_work(), decision_reads():
+                with query_tag(tag), sequential_reads(), private_work(), decision_reads():
                     await self._refresh_scope()
                     # Read by name: the refresh replaces the mapping.
                     return await self._items(candidates, getattr(self, held), chunks=chunks)
@@ -489,6 +531,9 @@ class ReadPlan:
             if self.stale_sources.get(key) == original
         }
         self.opted_in, self.classified = snapshot.opted_in, snapshot.classified
+        self.recheck_ages = {
+            key: age for key, age in snapshot.recheck_ages.items() if key in self.sources
+        }
         self.reader, self.mappings = snapshot.reader, snapshot.mappings
 
     async def _check(self, candidates: list[dict[str, Any]], *, chunks: bool) -> list[Admitted]:
@@ -501,6 +546,105 @@ class ReadPlan:
                 # Refused only for a group read's age, its listing's or its own list's.
                 coverage_tally.add_withheld("acl_stale", [_address(item)])
         return out
+
+    async def _past_age(
+        self, items: list[Admitted]
+    ) -> tuple[dict[coverage_tally.Address, Admitted], set[coverage_tally.Address]]:
+        """Of `items`, the copies past their source's recheck age: those its source can be
+        asked about, by address, and the addresses of the rest. A synced copy's list
+        carries no time of its own, so its age is its source's last listing start."""
+        at, asks = now(), permission_recheck.asks(self._auth)
+        askable: dict[coverage_tally.Address, Admitted] = {}
+        unaskable: set[coverage_tally.Address] = set()
+        for item in items:
+            evidence = AccessEvidence.from_admitted(item)
+            key = (evidence.namespace, evidence.source_id)
+            age = self.recheck_ages.get(key)
+            if age is None or fresh(self.listing_starts.get(key), at, age.seconds):
+                continue
+            if asks and await self._answers(age, _address(item)[1]):
+                askable[_address(item)] = item
+            else:
+                unaskable.add(_address(item))
+        return askable, unaskable
+
+    async def _answers(self, age: RecheckAge, uri: str) -> bool:
+        """Whether `fresh.verify` can answer for the copy at `uri` for the plan's caller:
+        its kind's reader re-reads the address, a shared source's reader reads the item's
+        access list, and a connected account's copy is asked by its owner alone."""
+        from server.knowledge.app import read_item
+
+        entry = read_item.reader_for(age.kind)
+        if entry is None or not entry.binds(uri):
+            return False
+        if age.owner is None:
+            return entry.reads_access
+        own = await _reader_own_subject(self, self._auth) if self._auth is not None else ""
+        return bool(own) and own == age.owner
+
+    async def settle(self, items: list[Admitted]) -> list[Admitted]:
+        """`items` less the copies past their age that `confirm` leaves out with no ask:
+        those no source can answer for now, withheld and counted `recheck_unavailable` with
+        no row read, and those whose source already dropped them for this plan."""
+        if not self.recheck_ages:
+            return items
+        askable, unaskable = await self._past_age(items)
+        if unaskable:
+            coverage_tally.add_withheld("recheck_unavailable", unaskable)
+        dropped = unaskable | {
+            a for a in askable if self._rechecks.get(a) in ("denies", "unavailable")
+        }
+        return [item for item in items if _address(item) not in dropped]
+
+    async def confirm(self, admitted: list[Admitted]) -> list[Admitted]:
+        """`admitted` less the copies past their age the source does not admit now: a
+        denied one is left out uncounted, one with no answer withheld as
+        `recheck_unavailable`. Each address is asked once per plan, the addresses due in
+        one call, and the plan's asks wait at most `knowledge_live_search_timeout_s`
+        together."""
+        if self.failed or self.unread:
+            return []
+        if not self.recheck_ages:
+            return admitted
+        askable, unaskable = await self._past_age(admitted)
+        if ask := [address for address in askable if address not in self._rechecks]:
+            try:
+                # Decision statements, as `check`'s: a wrong read serves a copy.
+                with sequential_reads(), private_work(), decision_reads():
+                    rows = {
+                        (row["namespace"], row["source_uri"]): row
+                        for row in await documents.page_documents(self.org, ask)
+                    }
+            except Exception:  # noqa: BLE001 — a failed row read must serve no copy past its age
+                self.failed = True
+                return []
+            found = [address for address in ask if address in rows]
+            # A copy whose row is gone since it was admitted has no answer.
+            gone: RecheckOutcome = "unavailable"
+            self._rechecks |= dict.fromkeys(set(ask) - rows.keys(), gone)
+            if found:
+                # Private work: no metric counts a copy's recheck. The request's budget
+                # does not bound it: the upstream's wait is a provider wait.
+                by = permission_recheck.deadline(waited=self._asked_s)
+                started = time.monotonic()
+                with private_work():
+                    answers = await permission_recheck.recheck(
+                        self.org,
+                        [(askable[address].namespace, rows[address]) for address in found],
+                        auth=self._auth,
+                        deadline=by,
+                    )
+                self._asked_s += time.monotonic() - started
+                self._rechecks.update(zip(found, answers, strict=True))
+        held = unaskable | {a for a in askable if self._rechecks[a] == "unavailable"}
+        if held:
+            coverage_tally.add_withheld("recheck_unavailable", held)
+        return [
+            item
+            for item in admitted
+            if (address := _address(item)) not in unaskable
+            and (address not in askable or self._rechecks[address] == "admits")
+        ]
 
     async def _items(
         self, candidates: list[dict[str, Any]], sources: dict[tuple[str, str], str], *, chunks: bool
@@ -612,7 +756,7 @@ class ReadPlan:
         return found
 
 
-def _address(item: Admitted) -> tuple[str, str]:
+def _address(item: Admitted) -> coverage_tally.Address:
     """The copy's own address: its mirror and its source URI."""
     return item.candidate["namespace"], item.candidate["source_uri"]
 
@@ -658,17 +802,17 @@ async def current_access_admits(
     reader: str,
     bot: str = "",
     reads_as: Mapping[str, Sequence[str]] | None = None,
-) -> bool:
+) -> bool | None:
     """Whether `reader` passes `access`, an item's list as its upstream reads it now, as a
     mirror read admits a copy: by the reader's verified identity, the list's canonical
     owner and the source's group evidence read within `knowledge_source_acl_stale_seconds`.
     With no reader, `bot`, the name of a bot reading on its own token
     (`reader_identity.bot_name`), passes as the principals the source's `reads_as` maps
     the labels its row declares to, as a read plan admits it (`_bot_admits`). Anyone else
-    passes only a list open to anyone. An unread list or any failure to read the
-    evidence answers False."""
+    passes only a list open to anyone. An unread list, or any failure to read the
+    evidence, answers None: the reader is neither admitted nor shown to be left out."""
     if access.unread:
-        return False
+        return None
     try:
         # Decision statements: a wrong read admits an item to a reader.
         with sequential_reads(), private_work(), decision_reads():
@@ -688,7 +832,7 @@ async def current_access_admits(
                     if member_evidence(row, wanted, identity.emails, at)
                 )
     except Exception:  # noqa: BLE001 — unreadable access evidence admits nobody
-        return False
+        return None
     return allows(
         access,
         subject=identity.subject,
@@ -708,12 +852,15 @@ async def _bot_admits(
     reads_as: Mapping[str, Sequence[str]],
 ) -> bool:
     """Whether bot `bot` passes `access` through the source's `reads_as` mapping of the
-    labels its row declares: by a mapped email, or a mapped group the list names whose
-    members row of the source is current and not deleted, whoever its members; never as
-    the list's owner or through a domain."""
+    labels its row declares: by a mapped email the list names that names no person, or a
+    mapped group the list names whose members row of the source is current and not
+    deleted, whoever its members; never as the list's owner or through a domain."""
     from server.auth import bot_flags
 
     mapped = principals_mapped(reads_as, (await bot_flags.for_subject(org, bot)).reads_as)
+    # Only a mapped email the list names can admit: the others are never looked up.
+    named = mapped.emails.intersection(access.emails)
+    emails = named - await persons_among(org, named)
     wanted = {(copy_namespace, source_id, g) for g in access.groups if g in mapped.groups}
     at = now()
     groups = frozenset(
@@ -721,7 +868,7 @@ async def _bot_admits(
         for row in (await store.group_members(org, sorted(wanted)) if wanted else [])
         if group_current(row, wanted, at)
     )
-    return allows(access, subject=SERVICE_ACCOUNT + bot, emails=mapped.emails, groups=groups)
+    return allows(access, subject=SERVICE_ACCOUNT + bot, emails=emails, groups=groups)
 
 
 def _head_serves(head: store.ReadHead, candidate: dict[str, Any], chunks: bool) -> bool:
@@ -745,6 +892,18 @@ def opts_in(row: dict[str, Any]) -> bool:
     return bool(row.get("discover_org_wide"))
 
 
+def recheck_age(row: dict[str, Any]) -> RecheckAge | None:
+    """An `active_sources` row's recheck age; None when off and for a worker's row,
+    whatever its options hold. Its kind is `source_kind`, else the legacy `kind`."""
+    mode = row.get("credential_mode")
+    seconds = int(row.get("recheck_after_s") or 0)
+    if mode == "worker" or seconds <= 0:
+        return None
+    kind = str(row.get("source_kind") or row.get("kind") or "")
+    owner = str(row.get("owner_subject") or "") if mode == "connected" else None
+    return RecheckAge(seconds, kind, owner)
+
+
 def classifies(row: dict[str, Any]) -> bool:
     """Whether an `active_sources` row's writer classes its lists, a source worker's: an
     `anyone` entry it stored with no class was shared by link."""
@@ -765,9 +924,57 @@ def admin_reads_listing(auth: AuthInfo | None, src: KnowledgeSource) -> bool:
     return settings.auth_actually_required() and auth is not None and not is_worker_source(src)
 
 
+def listing_state(plan: ReadPlan | None, src: KnowledgeSource) -> str:
+    """A source's listing state, from the plan the request prepared: `unknown` when the
+    plan was not read, failed or bound no mirror; `fresh` when it holds a current listing
+    for the source; else `stale`, one code for any cause, since a plan that dropped the
+    source admits nobody to its copies."""
+    if plan is None or not plan.marked or plan.unread or plan.failed:
+        return "unknown"
+    return "fresh" if plan.serves(src.namespace, src.source_id) else "stale"
+
+
 async def has_active_mirrored_sources(org: str, namespace: str) -> bool:
     """Read public registration presence after the caller authorizes the namespace."""
     return bool(await store.active_sources(org, [namespace], workers=_worker_copies()))
+
+
+def _reads_mirrors(auth: AuthInfo | None, namespaces: Sequence[str]) -> bool:
+    """Whether a read of `namespaces` by `auth` may read mirrored copies, an audience and
+    the per-item scope aside: only a signed-in caller's, of no reserved namespace, and an
+    answer token's only when it answers from mirrors under session protection."""
+    return not (
+        auth is None
+        or not settings.auth_actually_required()
+        or any(is_reserved_name(ns) for ns in namespaces)
+        or (is_answer_token(auth) and not (auth.session_protection and auth.answer_mirrors))
+    )
+
+
+def audience_mirrors_unasked(namespaces: Sequence[str]) -> list[str]:
+    """Of `namespaces`, those a read under the request's audience asks about
+    (`note_audience_mirrors`), each once under the open tally (`mirrors_unasked`): none
+    without an audience or an open tally, or for a caller whose own read of `namespaces`
+    would serve no mirrored copy (`_reads_mirrors`, or a per-item scope that serves none)."""
+    if not (
+        reach.narrowed()
+        and coverage_tally.counting()
+        and per_item_scope.current().items is per_item_scope.Items.ADMITTED
+        and _reads_mirrors(current_auth(), namespaces)
+    ):
+        return []
+    return coverage_tally.mirrors_unasked(namespaces)
+
+
+async def note_audience_mirrors(org: str, namespaces: Sequence[str]) -> None:
+    """Mark the open tally when `namespaces` hold an active mirrored source the caller's
+    own read would search: `prepare` reads no mirrored copy for an audience, so a read of
+    them lost those copies, which no count covers. The namespaces are the caller's, those
+    the audience cut included, and the read answers only whether such a source exists. A
+    read that fails raises: its caller notes it and marks the tally
+    (`coverage_tally.count_beside`)."""
+    if await store.holds_active_sources(org, list(namespaces), workers=_worker_copies()):
+        coverage_tally.note_audience_uncounted()
 
 
 async def prepare(
@@ -784,7 +991,7 @@ async def prepare(
     without marking the request, which it serves nothing from. A failed read then binds
     none, and the answer names no count. A request cut to an audience gets the plain
     plan: a mirrored copy is checked for one reader, never for an audience, so none is
-    read, and the per-item scope leaves none out."""
+    read (`note_audience_mirrors`), and the per-item scope leaves none out."""
     scope = per_item_scope.current()
     serves = scope.items is per_item_scope.Items.ADMITTED
     plan = ReadPlan(org, keeps_stale=keeps_stale and serves, counts_left_out=counts_left_out)
@@ -794,9 +1001,7 @@ async def prepare(
         not (serves or (counts_left_out and scope.counts))
         or auth is None
         or reach.narrowed()
-        or not settings.auth_actually_required()
-        or any(is_reserved_name(ns) for ns in namespaces)
-        or (is_answer_token(auth) and not (auth.session_protection and auth.answer_mirrors))
+        or not _reads_mirrors(auth, namespaces)
     ):
         return plan
     # The request's query tag stays: a tag set here would outlive this step and take the
@@ -1078,9 +1283,14 @@ async def _prepare(plan: ReadPlan, sources: list[dict[str, Any]], subject: str) 
     pairs = {pair: s["namespace"] for pair, s in rows_of.items()}
     if plan.bot is not None:
         principals = {pair: row_principals(s, plan.bot.labels) for pair, s in rows_of.items()}
-        plan.mappings = {pair: m for pair, m in principals.items() if m != NO_MAPPING}
+        # A mapping reads as no person, whom their own delegation reads as: a stored user
+        # Loom now knows as a person admits nothing.
+        persons = await persons_among(plan.org, (e for m in principals.values() for e in m.emails))
+        kept = {pair: m.without(persons) for pair, m in principals.items()}
+        plan.mappings = {pair: m for pair, m in kept.items() if m != NO_MAPPING}
     plan.opted_in = frozenset(pair for pair, s in rows_of.items() if opts_in(s))
     plan.classified = frozenset(pair for pair, s in rows_of.items() if classifies(s))
+    plan.recheck_ages = {pair: age for pair, s in rows_of.items() if (age := recheck_age(s))}
     # An assigned source's copies carry their own list's time: no listing is read.
     assigned = {pair for pair, original in pairs.items() if (original, pair[1]) in bounds}
     rows = await store.listings(plan.org, [pair for pair in pairs if pair not in assigned])

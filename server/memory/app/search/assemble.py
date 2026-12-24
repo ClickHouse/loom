@@ -9,7 +9,7 @@ from typing import Any
 
 from server.memory.api.models_search import _MemorySearchHit
 from server.memory.app.instruction_hide import count_stated, drop_stated
-from server.memory.app.search import date_window
+from server.memory.app.search import date_window, private
 from server.memory.app.search.anchor_pool import _enforce_agent_scope
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.digest_descent import (
@@ -87,7 +87,9 @@ async def _drop_excluded_and_duplicates(ctx: SearchContext) -> None:
     if getattr(ctx.input, "quality_filter", False):
         from server.memory.domain.fact_quality import drop_junk_and_restatements
 
-        ctx.all_hits, _dropped = drop_junk_and_restatements(ctx.all_hits)
+        ctx.all_hits, _dropped = drop_junk_and_restatements(
+            ctx.all_hits, settled_only=ctx.input._serve_line is not None
+        )
         if _dropped:
             ctx.actual_work["quality_dropped"] = _dropped
     await hide_pool_duplicates(ctx)
@@ -246,6 +248,7 @@ async def _assemble_final_hits(
         summary_cap=summary_cap,
         bound_component_lifts=ctx.input.search_mode != "rrf",  # bounded lifts; not under rrf
         summary_chars=_summary_chars(input, int(_asm_settings.memory_search_excerpt_chars)),
+        settled_only=input._serve_line is not None,
     )
     # Fact rows first: verbatim chunks hold at most the request's share of the block; surplus
     # chunks give their slots to the best stored fact rows the window did not reach. 0 = off.
@@ -284,6 +287,7 @@ async def _assemble_final_hits(
     from server.memory.app.search_pages import split_tail as _split_tail
 
     ctx.candidates_total, ctx.page_tail = _split_tail(ctx.all_hits, final_hits)
+    ctx.candidate_notes = private.notes_among(ctx.all_hits, input.namespace)
     record_page(ctx)
 
 

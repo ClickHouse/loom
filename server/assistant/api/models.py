@@ -74,6 +74,10 @@ class AssistantHistoryUsed(BaseModel):
     cut: int = Field(default=0, ge=0, description="Messages read only up to a cut mark.")
 
 
+# A reasoning effort; '' takes the deployment's default.
+Effort = Literal["", "low", "medium", "high"]
+
+
 class AskOptions(BaseModel):
     """What one answer may be asked for beyond its question.
 
@@ -111,6 +115,13 @@ class AskOptions(BaseModel):
         description=(
             "Most UTF-8 bytes (not characters) of earlier messages the answer keeps; it can "
             "only lower the deployment's history share; none by default."
+        ),
+    )
+    effort: Effort = Field(
+        default="",
+        description=(
+            "How hard the model reasons: low, medium or high, sent where the provider takes "
+            "one; '' (the default) takes the deployment's assistant_reasoning_effort."
         ),
     )
 
@@ -340,6 +351,10 @@ class AssistantCompletion(BaseModel):
             "anyway; null when the request sent no key."
         ),
     )
+    effort_applied: bool = Field(
+        default=False,
+        description="Whether a model turn was sent with a reasoning effort; false where none was.",
+    )
     outcome: AnswerOutcome = Field(
         description=(
             "What a client does with the answer: ok, ok_partial, ok_unsupported, no_answer or "
@@ -355,7 +370,7 @@ class AssistantCompletion(BaseModel):
 
 
 # The most calls an answer lists as not checked.
-NOT_CHECKED_MAX: Final = 64
+NOT_CHECKED_MAX: Final = 64  # not a setting: the wire bound of an answer's `not_checked`
 
 
 class AssistantNotChecked(BaseModel):

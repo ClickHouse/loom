@@ -32,7 +32,7 @@ from server.memory.domain.curator import Mode as CuratorMode
 from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.domain.rerank_names import RerankName
 from server.operations.arguments import PerItemInput
-from server.operations.base import MCP_HIDDEN, GrantRoleStr
+from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN, GrantRoleStr
 from server.operations.reply_shape import ReplyResume
 
 VisibilityStr = Literal["private", "public"]
@@ -151,16 +151,17 @@ class NamespaceRegisterInput(BaseModel):
     # not EmailStr — local-only dev may use non-email strings
     owner_email: str = Field(
         description=(
-            "The namespace's owner; an account with a login (an email, or an agent's claim "
-            "code) keeps its stored owner exactly, so send that value back to update settings."
+            'Your own subject, "" for none, or a person of the org (a verified email becomes '
+            "their handle); send a login account's stored owner back to update its settings."
         )
     )
     # Every setting left None (or omitted) keeps the stored value, and a fresh row takes the
     # default named here, so a re-register that sends only what it changes resets nothing.
     description: str | None = None  # A fresh row takes ''.
-    # None = keep the existing row's kind (a fresh row is classified by name:
-    # `bench` under a bench prefix, else `memory`), so a settings-only
-    # re-register never demotes a code namespace to memory.
+    # None keeps a registered namespace's kind, and a new name takes `bench` for a bench
+    # `traffic_class` or prefix, else `memory`; `bench` is given to a new name only, and a
+    # registered namespace of another kind refuses it with 422. A call that sends
+    # settings alone never changes what a namespace is.
     kind: NamespaceKindStr | None = None
     # Labels on the namespace: omitted or null keeps the stored ones, a list sent replaces
     # them whole and `[]` clears them. The `auto-registered` marker stays the row's.
@@ -173,7 +174,8 @@ class NamespaceRegisterInput(BaseModel):
     # The class requests into this namespace run as when the
     # token carries no `traffic_class` claim. Stored on the row as the tag
     # `traffic_class:<value>` (the onboarding kit's spelling); a bench class
-    # with no explicit `kind` registers the namespace as `kind = bench`.
+    # with no explicit `kind` registers a new namespace as `kind = bench` and
+    # leaves a registered namespace's kind.
     traffic_class: TrafficClassStr | None = None
     active: bool | None = None  # fresh: True; True reactivates a soft-deleted row
     # None = preserve the current value (a privacy toggle must not be silently
@@ -341,6 +343,20 @@ class NamespaceRegisterInput(BaseModel):
             "None keeps the stored rule."
         ),
     )
+    memory_protection: Literal["off", "people"] | None = Field(
+        default=None,
+        description=(
+            "Who may change a memory a person pinned or verified: `off` (the default), any "
+            "writer, or `people`, only a person on their own call. Under `people` an agent, "
+            "a service account or a background worker that would delete, reword, retire, "
+            "unpin or weaken one is refused with 423 `LOCKED`, reason `memory_protected`, "
+            "and a bulk operation leaves it and counts it in `skipped_protected`. Only a "
+            "signed-in person who administers the namespace changes it, and it turns on "
+            "only on a server that requires sign-in, once every replica runs a build that "
+            "keeps it (503 `OVERLOADED`, reason `rollout_incomplete`, until then). "
+            "None keeps the stored rule."
+        ),
+    )
     # The namespace's archive; each written once every replica runs its migration (503
     # `OVERLOADED` until then).
     archived_on: ArchivedOnField = None
@@ -370,6 +386,8 @@ class NamespaceRegisterOutput(BaseModel):
     retention_applies_by: datetime | None = None
     # The review rule stored by this write: `off`, or the stored word.
     review_policy: str = "off"
+    # The memory protection stored by this write: `off`, or the stored word.
+    memory_protection: str = "off"
     # The namespace's document rules as stored, when the call named `document_repo`,
     # `document_auto_anchors`, `protected_prefixes` or `document_review`; None otherwise.
     document_rules: DocumentRulesOut | None = None
@@ -410,6 +428,9 @@ class _NamespaceEntry(BaseModel):
     # Whether new shared memory from a writer who is not a person is refused: `off` for
     # a row that never set the rule, else the stored word (`independent`).
     review_policy: str = "off"
+    # Whether only a person may change a memory a person pinned or verified: `off` for a
+    # row that never set the rule, else the stored word (`people`).
+    memory_protection: str = "off"
     # False when user-correction counting is off here; None when never set.
     user_corrections: bool | None = None
     # False when link and kind suggestions are off here; None when never set.
@@ -434,6 +455,18 @@ class NamespaceListOutput(AudienceEcho):
 class NamespaceGetInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
+    # True asks for `protected_counts`, which only an administrator of the namespace is
+    # answered.
+    protected_counts: bool = False
+
+
+class ProtectedCounts(BaseModel):
+    """How many memories `memory_protection` keeps from agents, each counted once."""
+
+    # Pinned by a person.
+    pinned: int
+    # Not pinned by a person, and verified by one with its current text.
+    verified: int
 
 
 class NamespaceGetOutput(AudienceEcho):
@@ -539,6 +572,15 @@ class NamespaceGetOutput(AudienceEcho):
     # Whether new shared memory from a writer who is not a person is refused: `off` for
     # a row that never set the rule, else the stored word (`independent`).
     review_policy: str | None = None
+    # Whether only a person may change a memory a person pinned or verified: `off` for a
+    # row that never set the rule, else the stored word (`people`).
+    memory_protection: str | None = None
+    # Whether every replica runs a build that keeps the protection, which `people` waits
+    # for.
+    memory_protection_ready: bool = False
+    # Only when the input asks and the caller administers the namespace; None too when they
+    # could not be counted in time or are too many to count.
+    protected_counts: ProtectedCounts | None = None
     # Per-tag configuration rows (retention, dedup threshold, hot quota, conflict policy);
     # empty when none are registered.
     tag_registry: list[dict[str, Any]] | None = None
@@ -839,6 +881,7 @@ class _SnapshotMemoryRow(BaseModel):
     confidence: float
     source_trace: str
     pinned: bool
+    pinned_by: str = ""
     expires_at: datetime | None = None
     entities: Annotated[list[str], CONTENT] = Field(default_factory=list, fail_fast=True)
     # Kept so a restore is faithful. `version` and
@@ -852,6 +895,8 @@ class _SnapshotMemoryRow(BaseModel):
     verified_by: str = ""
     verified_at: datetime | None = None
     verified_sha256: str = ""
+    verified_via: str = ""
+    confirmed_at: datetime | None = None
     grounding: str = ""
     evidence: Annotated[str, CONTENT] = ""
     tags: Annotated[list[str], CONTENT] = Field(default_factory=list, fail_fast=True)
@@ -1001,12 +1046,14 @@ class NamespaceRestoreInput(BaseModel):
     """
 
     org: str
-    # Where the payload is written, never a collection (`col-…`, `@me`) or a mirror's or code
-    # store's name (`acl-` or `crs-` and 24 hex digits); created (with the caller as admin)
-    # when absent, and reactivated when soft-deleted.
+    # Where the payload is written, never a collection (`col-…`, `@me`) or a mirror's, code
+    # store's or derived shadow's name (`acl-` or `crs-` and 24 hex digits, or a name ending
+    # in `~derived`); created (with the caller as admin) when absent, and reactivated when
+    # soft-deleted.
     target_namespace: str
-    # A `namespace.snapshot` output, unchanged.
-    payload: NamespaceSnapshotOutput
+    # A `namespace.snapshot` output, unchanged. It holds `high` rows' values, which a
+    # snapshot reads with an audit row each, so the ledger row keeps only its length.
+    payload: Annotated[NamespaceSnapshotOutput, LEDGER_WITHHELD]
     # Rebind every memory row's `agent` to this when set; default preserves source.
     rebind_agent: str | None = None
 
@@ -1023,9 +1070,10 @@ class NamespaceRestoreOutput(BaseModel):
     snapshot_id: str
     # `memories`, `types` and `grants` as the payload counted them, and `erased_skipped`,
     # how many of its memories an erasure had removed from the target (always 0 under
-    # ClickHouse), and `grants_public_reserved`, its grants to the reserved subject
-    # `public` left out, when there were any; on a replay, the counts its first restore
-    # recorded.
+    # ClickHouse), and when there were any, `skipped_protected`, its memories left out
+    # because only a person may change the one the target holds (`memory_protection`), and
+    # `grants_public_reserved`, its grants to the reserved subject `public` left out; on a
+    # replay, the counts its first restore recorded.
     counts: dict[str, int]
 
 
@@ -1068,7 +1116,10 @@ class NamespaceRollbackOutput(BaseModel):
     skipped_no_head: int = 0
     # Keys created after as_of that are already tombstoned.
     skipped_already_gone: int = 0
-    # More keys differ than max_keys; call again (or narrow memory_keys).
+    # Keys left as they are: a person pinned or verified the memory, and the namespace's
+    # `memory_protection` lets only a person's own call change one.
+    skipped_protected: int = 0
+    # More keys that can change differ than max_keys; call again (or narrow memory_keys).
     truncated: bool = False
     # Up to 20 planned moves (`memory_key`, `agent`, `action`, `version_from`, `version_to`).
     sample: list[dict[str, Any]] = Field(default_factory=list)

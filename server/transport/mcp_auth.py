@@ -15,6 +15,7 @@ from server.auth import authz, bot_flags
 from server.auth.authz import ActedForRefused, may_act_in_org
 from server.auth.context import caller_org
 from server.auth.fanout import knowledge_search_reads_collections
+from server.code.app.source import resolve_code_source, unbound_connection
 from server.code.domain.scope import set_code_scope
 from server.core.errors import (
     ORG_REFUSED,
@@ -27,16 +28,19 @@ from server.core.errors import (
 from server.core.listed_names import NAME_NOT_SHOWN, quoted_name, shown_name
 from server.core.naming import RESERVED_REFUSED, is_reserved_name, present
 from server.core.nesting import MAX_NESTING, nests_past
+from server.identity.app.namespace_membership import kept_from
 from server.memory.domain.request_repo import (
     set_request_branch,
     set_request_client,
     set_request_lineage,
     set_request_repo,
+    set_request_repos,
 )
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.operations.base import Role
 from server.operations.toolsets import namespace_from_connection
 from server.transport.arg_check import SEARCH_NAMESPACE_DROPPED
+from server.transport.code_answers import unknown_namespace
 from server.transport.mcp_config import (
     _TRANSPORT_ERROR_ID,
     INVALID_REQUEST,
@@ -46,6 +50,7 @@ from server.transport.mcp_config import (
 )
 from server.transport.mcp_op import invalid_request_id
 from server.transport.mcp_schemas import set_tool_loading
+from server.transport.namespace_resolve import UNKNOWN_NAMESPACE
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo, TokenError
@@ -220,13 +225,13 @@ async def _plane_namespace(
 ) -> tuple[str | dict[str, Any] | None, bool]:
     """For a code/tracker tool's inaccessible `namespace`: the namespace it
     resolves to (and the resolution noted for the result),
-    the UNKNOWN_NAMESPACE result when it names nothing, or None when it
+    the unknown name's answer when it names nothing, or None when it
     exists (the caller refuses as before). A repository's name the caller
     cannot read is refused on the real namespace; a commit-hash near miss
     resolves only to a namespace the caller reads. A restricted or closed namespace the
-    listings keep from the caller (`nr.kept_from`) counts as no name: given or
-    matched, the call is answered as if it were not configured, but only on reads that
-    all ran: where the gate's check or `kept_from`'s read on such a name failed, no other
+    listings keep from the caller (`namespace_membership.kept_from`) counts as no name:
+    given or matched, the call is answered as if it were not configured, but only on reads
+    that all ran: where the gate's check or `kept_from`'s read on such a name failed, no other
     name is tried and the call gets the unknown name's answer as the server's. Beside
     it, whether that refusal was made because a read it needed failed. `org`: the org
     the call acts in, where the name resolves; one the token may not act in, or none
@@ -236,6 +241,7 @@ async def _plane_namespace(
     from server.code.domain.index.repos import registry_unread
     from server.transport import access_refusal as ar
     from server.transport import namespace_resolve as nr
+    from server.transport.mcp_op import TOOLS_BY_NAME
 
     if not ar.is_plane_tool(str(tool_name or "")):
         return None, False
@@ -246,6 +252,9 @@ async def _plane_namespace(
     if registry_unread() and str(tool_name or "").startswith("loom_code_"):
         return None, False  # which code names exist is not known yet: refuse as before
     known = nr.known_namespaces(org)
+    # A write that did nothing stays an error; a read of no index is a plain answer.
+    op = TOOLS_BY_NAME.get(str(tool_name or ""))
+    code_read = op is not None and op.name.startswith("code.") and op.read_only
     # Each configured name the gate refuses is checked against the listings before it
     # answers, and one they keep from the caller leaves `known`, so the next match is
     # the one an unconfigured name would get. Only refused names are read for.
@@ -257,25 +266,39 @@ async def _plane_namespace(
     async def told_of(name: str) -> tuple[bool, bool]:
         """Whether the caller is told of `name`, and whether a read that decided it
         failed. A name it is kept from leaves `known`."""
-        hidden, failed = await nr.kept_from(auth, org, name)
+        hidden, failed = await kept_from(auth, org, name)
         if hidden:
             kept.add(name)
             del known[name]
         return not hidden, failed
 
-    def unknown(unverified: bool, unchecked: set[str]) -> tuple[dict[str, Any] | None, bool]:
+    async def unknown(unverified: bool, unchecked: set[str]) -> tuple[dict[str, Any] | None, bool]:
         if registry_unread():
             return None, False  # a code name not listed yet is no unknown name: refuse as before
         named = functools.partial(authz.names_namespace, auth)
-        names = [s for s in nr.suggestable(org, named) if s not in unchecked and s not in kept]
-        return nr.unknown_result(ns, nr.suggest(ns, names)), unverified
+        names = [
+            s
+            for s in nr.suggestable(org, named, trackers=not code_read)
+            if s not in unchecked and s not in kept
+        ]
+        # A code read of a repository no index holds must not be sent to another one: it
+        # is offered the names near its own, else the connection's own repository, which
+        # `names` leaves out where it is restricted or closed, for its members too.
+        near = nr.suggest(ns, names, fill=not code_read)
+        if code_read and not near and not unbound_connection():
+            source = await resolve_code_source(org, "", auth)
+            if source.basis == "scope" and source.namespace not in unchecked | kept:
+                near = [source.namespace]
+        if code_read:
+            return unknown_namespace(ns, near), unverified
+        return nr.unknown_result(ns, near, org), unverified
 
     if ns in known:
         told, failed = await told_of(ns)
         if told:
             return None, False
         if failed or given_unverified:
-            return unknown(True, set())  # a read failed: no other name is tried
+            return await unknown(True, set())  # a read failed: no other name is tried
     branches = nr.default_branches(org)
     while to := nr.match(ns, known, default_branch=branches):
         allowed, unverified = await _may_read(auth, org, to)
@@ -289,7 +312,7 @@ async def _plane_namespace(
             )
             return refused, unverified
         if failed or unverified:
-            return unknown(True, set())  # a read failed: no other name is tried
+            return await unknown(True, set())  # a read failed: no other name is tried
     # The same name with a longer or shorter commit hash. Only what the caller reads
     # counts, so a namespace it cannot read neither resolves nor changes the answer.
     checks = {c: await _may_read(auth, org, c) for c in nr.revision_matches(ns, known)}
@@ -300,7 +323,7 @@ async def _plane_namespace(
     if len(near) == 1 and not unchecked:
         nr.RESOLVED.set({"from": ns, "to": near[0]})
         return near[0], False
-    return unknown(bool(unchecked), unchecked)
+    return await unknown(bool(unchecked), unchecked)
 
 
 async def _verify_bearer(request: Request) -> AuthInfo | None:
@@ -326,6 +349,8 @@ async def _verify_bearer(request: Request) -> AuthInfo | None:
     # And its line of work, which serves a session- or branch-scoped memory on it.
     set_request_lineage(request.headers.get("x-loom-lineage"))
     set_request_branch(request.headers.get("x-loom-branch"))
+    # Every repository the checkout answers to: another's memories are not served there.
+    set_request_repos(request.headers.get("x-loom-repo-ids"))
     # Whether the client asks for no tool schema loaded upfront (a plugin connection).
     set_tool_loading(request.headers.get("x-loom-tool-loading"))
     from server.auth.bearer import bearer_token
@@ -698,7 +723,7 @@ async def _branch_namespace(
         return await _may_read(auth, org, ns)
 
     async def hidden(ns: str) -> tuple[bool, bool]:
-        return await nr.kept_from(auth, org, ns)
+        return await kept_from(auth, org, ns)
 
     try:
         to = await nr.resolve_branch(org, req_ns.strip(), readable, hidden)
@@ -787,8 +812,9 @@ async def _screen_namespace(
                 role=role,
             )
             unverified = given_unverified
+        # A code read of an unknown name is answered with no `code` (`code_answers`).
+        code = str(refusal["structuredContent"].get("code") or UNKNOWN_NAMESPACE)
         # The org the token may act in, as HTTP records the same refusal.
-        code = str(refusal["structuredContent"]["code"])
         _ledger_refusal(
             tool_name,
             auth,

@@ -7,32 +7,38 @@
 3. Embeddings close, normalized forms differ → real conflict. Caller
    inserts and flags both rows status='conflicted' + conflict_with. A peer
    that reads undecided (`memory_stage`) is in no conflict and owes the
-   conflict resolver no judgement; merge, duplicate and a substitution's
-   refinement still read it.
+   conflict resolver no judgement; merge, a substitution's refinement and an
+   undecided write's duplicate still read it.
 4. Pinned short-circuit: a non-pinned write conflicting with a pinned
    peer is rejected with 409 PINNED_CONFLICT — pinned is a write-time
    invariant, not a UI badge.
 
+A write merges into, or is a duplicate of, only a peer served in every repository the
+write would be (`fact_scope.covers_repositories`); a peer that says the same and is not
+disputes nothing either, and refuses nothing when it is pinned. A decided write is no
+duplicate of an undecided peer, which automatic recall leaves out.
+
 A key-identified row (KEY_IDENTIFIED_TYPES) skips the merge, duplicate and
 refines steps and the pinned short-circuit: a row under another key is
-another row, so every close peer is only a conflict. A row judged alone
-(JUDGED_ALONE_TYPES: a definition, requirement, hypothesis or experiment) returns
-before any of this: it reads no peers and is always clear. Two of them conflict only
-through a `memory.link contradicts`.
+another row, so a close peer is only ever a conflict, or nothing when it says the same
+in another repository. A row judged alone (JUDGED_ALONE_TYPES: a definition,
+requirement, hypothesis or experiment) returns before any of this: it reads no peers and
+is always clear. Two of them conflict only through a `memory.link contradicts`.
 """
 
 from __future__ import annotations
 
 import asyncio
 import dataclasses
+import functools
 import logging
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from server.core import pg
+from server.core import label_scope, pg
 from server.core.ch import get_client
 from server.core.errors import AuthInsufficientError, IdentityIncompleteError
 from server.core.hashing import sha256_value_json
@@ -322,45 +328,59 @@ async def nearest_peer_rows(
     first, stage A ranks by the quantized codes, so where two candidates' distances tie
     within the codes' error the last peer can differ from an exact read's. Ties sort by
     memory_key.
-    Both stages stay inside `scope`, so other users' rows never take the places, and
-    stage B keeps the write's scope key before it counts them."""
+    Both stages stay inside `scope` and the namespace's label scope, so other users'
+    rows and rows the request may not read never take the places, and stage B keeps the
+    write's scope key before it counts them."""
     params = {**params, **fact_scope.peer_params(write_scope)}
     in_scope = scope_and(scope, params) + not_renamed_key(params)
     method = await _serving_method(params["org"], params["ns"])
+    label = await label_scope.scope(params["org"], [params["ns"]])
     k = settings.memory_conflict_candidates_max
-    cand = await peer_candidates(ch, params, in_scope, k, method=method)
+    cand = await peer_candidates(ch, params, in_scope, k, label=label, method=method)
     inside = [c for c in cand if float(c["dist"]) <= float(params["max_dist"])]
     rows: list[dict[str, Any]] = []
     if inside and from_heads:
-        rows = await _peer_heads(params, inside)
+        rows = await _peer_heads(params, inside, label)
     elif inside:
-        rows = await ch.query_all(
-            _PEER_ROWS_SQL, params={**params, "ids": [_ident(c) for c in inside]}
-        )
+        sql = label_scope.fill(_PEER_ROWS_SQL, label, params)
+        rows = await ch.query_all(sql, params={**params, "ids": [_ident(c) for c in inside]})
     live = {_ident(r): r for r in rows}
     out = [{**live[_ident(c)], "dist": float(c["dist"])} for c in inside if _ident(c) in live]
     out = fact_scope.peers_for(out, write_scope)
     if pinned and len(out) < limit and len(inside) == k:
-        out += await _pinned_past(ch, params, scope, {_ident(c) for c in inside})
+        out += await _pinned_past(ch, params, scope, {_ident(c) for c in inside}, label)
     out.sort(key=lambda r: (r["dist"], str(r.get("memory_key") or "")))
     return out[:limit]
 
 
+# A peer row's identity, its namespace first: the label condition can admit a readable
+# shadow beside the target, which holds the same agent, user, session and key.
+_Ident = tuple[str, str, str, str, str]
+
+
 async def _pinned_past(
-    ch: Any, params: dict[str, Any], scope: ReadFilters, seen: set[tuple[str, str, str, str]]
+    ch: Any,
+    params: dict[str, Any],
+    scope: ReadFilters,
+    seen: set[_Ident],
+    label: label_scope.LabelScope,
 ) -> list[dict[str, Any]]:
     """The scope's pinned peers inside `max_dist` past the candidates (`seen`), for a read
     whose candidates were all inside `max_dist` and left places empty: a live peer may sit
     past them, and a pinned one must still refuse the write (pinned is a write-time
     invariant). `pinned_peers_sql` bounded to the scope, so its rows are disjoint from the
-    foreign pinned arm's (`_foreign_pinned_rows`)."""
+    foreign pinned arm's (`_foreign_pinned_rows`), and under `label`, the label scope the
+    candidates were read under."""
     bound = scope_and(scope, params, "m") + not_renamed_key(params, "m")
-    rows = await ch.query_all(pinned_peers_sql(bound), params=params)
+    rows = await ch.query_all(
+        label_scope.fill(pinned_peers_sql(bound), label, params), params=params
+    )
     return [dict(r) for r in rows if _ident(r) not in seen]
 
 
-def _ident(r: dict[str, Any]) -> tuple[str, str, str, str]:
+def _ident(r: Mapping[str, Any]) -> _Ident:
     return (
+        str(r.get("namespace") or ""),
         str(r.get("agent") or ""),
         str(r.get("user_id") or ""),
         str(r.get("session_id") or ""),
@@ -369,19 +389,18 @@ def _ident(r: dict[str, Any]) -> tuple[str, str, str, str]:
 
 
 async def _peer_heads(
-    params: Mapping[str, Any], candidates: list[dict[str, Any]]
+    params: Mapping[str, Any], candidates: list[dict[str, Any]], label: label_scope.LabelScope
 ) -> list[dict[str, Any]]:
     """Stage B from the Postgres heads: each candidate's head of the write's type that is
-    live as a peer (`_live_peer`: what `_PEER_ROWS_SQL` keeps, with a search document), as
-    `peer_row` shapes it."""
+    live as a peer (`_live_peer`: what `_PEER_ROWS_SQL` keeps, with a search document) and
+    that `label` admits, as `peer_row` shapes it."""
     from server.memory.store import pg_memory
 
-    org, ns = params["org"], params["ns"]
-    heads = await pg_memory.heads_by_keys([(org, ns, *_ident(c)) for c in candidates])
+    heads = await pg_memory.heads_by_keys([(params["org"], *_ident(c)) for c in candidates])
     return [
         peer_row(h)
         for h in heads.values()
-        if h.get("memory_type") == params["mt"] and _live_peer(h)
+        if h.get("memory_type") == params["mt"] and _live_peer(h) and label_scope.admits(h, label)
     ]
 
 
@@ -395,6 +414,7 @@ def peer_row(r: Mapping[str, Any]) -> dict[str, Any]:
         "memory_key": r["memory_key"],
         "value": r["value"],
         "pinned": int(bool(r.get("pinned"))),
+        "namespace": r["namespace"],
         "agent": r["agent"],
         "user_id": r["user_id"],
         "session_id": r["session_id"],
@@ -440,7 +460,9 @@ async def _foreign_pinned_rows(
     if scope is not None and not scope.narrowed:
         return []
     params = {**params, **fact_scope.peer_params(write_scope)}
-    pinned = await ch.query_all(pinned_peers_sql(not_renamed_key(params, "m")), params=params)
+    label = await label_scope.scope(params["org"], [params["ns"]])
+    sql = label_scope.fill(pinned_peers_sql(not_renamed_key(params, "m")), label, params)
+    pinned = await ch.query_all(sql, params=params)
     return [dict(r) for r in pinned if _foreign_pinned(r, scope)]
 
 
@@ -501,6 +523,7 @@ def _peer_of(r: dict[str, Any]) -> ConflictPeer:
         run_id=str(r.get("run_id") or "-"),
         valid_at=_as_datetime(r.get("valid_at")),
         undecided=bool(r.get("undecided")),
+        scope_tags=tuple(r.get("scope_tags") or ()),
     )
 
 
@@ -606,6 +629,8 @@ async def check_on_commit(
     resolved_policy: str | None = None,
     allowlisted_keys: dict[str, tuple[str, str]] | None = None,
     write_scope: tuple[str, ...],
+    write_tags: Sequence[str] = (),
+    undecided: bool = False,
 ) -> ConflictResult:
     """Run the 4-step algorithm. Caller raises 409 on verdict=='rejected'
     and applies merge/conflict flags on insert.
@@ -614,6 +639,9 @@ async def check_on_commit(
     an everywhere fact is never absorbed by a session row, and a one-time override never
     disputes, replaces or is refused by the standing rule (a close pinned everywhere row
     does not refuse a scoped write, which cannot change it).
+
+    `write_tags`, `undecided`: the new row's tags and whether it reads undecided
+    (`memory_stage`): which peers may stand for it.
 
     `resolved_duplicate_threshold` / `resolved_policy` / `allowlisted_keys`: the
     namespace reads a caller already made (a point write's `prefetch_write_config`, a
@@ -628,8 +656,8 @@ async def check_on_commit(
     `new_user_id`: a write that names its user is judged against that user's
     rows only, so a restatement never folds into a row the writer's
     `user_id`-scoped reads cannot see. Another user's close pinned row still
-    blocks it, and so does a shared one (`user_id` '-'), unless the write restates
-    its value under a namespace-wide token.
+    blocks it, and so does a shared one (`user_id` '-'), unless, under a namespace-wide
+    token, the write restates its value or says the same fact as one in another repository.
 
     `new_valid_at`: the new row's date (`conflict_date`: its `valid_at`, else a second
     before the `valid_to` of a fact with a `valid_to` and no start); it decides which
@@ -688,6 +716,8 @@ async def check_on_commit(
         resolved_policy=resolved_policy,
         resolved_duplicate_threshold=resolved_duplicate_threshold,
         allowlisted_keys=allowlisted_keys,
+        write_tags=write_tags,
+        undecided=undecided,
     )
     return dataclasses.replace(result, read_ids=frozenset(str(r["memory_id"]) for r in rows))
 
@@ -707,6 +737,8 @@ async def _verdict_on(
     resolved_policy: str | None,
     resolved_duplicate_threshold: float | None,
     allowlisted_keys: dict[str, tuple[str, str]] | None,
+    write_tags: Sequence[str],
+    undecided: bool,
 ) -> ConflictResult:
     """`check_on_commit`'s verdict on the peers it read (`rows`, of the write's scope)."""
     if not rows:
@@ -726,39 +758,66 @@ async def _verdict_on(
 
     all_peers, foreign = _split_by_writer_scope([_peer_of(r) for r in rows], scope)
     peers = [p for p in all_peers if p.similarity >= threshold]
-    # Merge, the pinned fence, substitution and duplicate read `peers`; a conflict and the
-    # resolver's mark read only the peers a write can dispute.
-    disputed = [p for p in all_peers if not p.undecided]
-    if memory_type in KEY_IDENTIFIED_TYPES:
-        return _disputed_verdict(disputed, threshold)
     new_canonical = canonical(new_value)
-    # A pinned row outside the writer's scope still blocks it. A restatement of it
-    # contradicts nothing and is written, except under a token bounded to one user,
-    # whose answer must not tell which value another user pinned.
-    restates_ok = not request_narrowed()
-    foreign_blocker = next(
-        (
-            p
-            for p in foreign
-            if p.pinned
-            and p.similarity >= threshold
-            and not (restates_ok and p.canonical == new_canonical)
-        ),
-        None,
-    )
-    if not peers and foreign_blocker is None:
+
+    def covers(p: ConflictPeer) -> bool:
+        return fact_scope.covers_repositories(p.scope_tags, write_tags)
+
+    # Merge, the pinned fence, substitution and duplicate read `peers`; a conflict and the
+    # resolver's mark read only the peers a write can dispute: no idea, nor the same words
+    # in another repository.
+    disputed = [
+        p for p in all_peers if not p.undecided and (p.canonical != new_canonical or covers(p))
+    ]
+    foreign_pins = [p for p in foreign if p.pinned and p.similarity >= threshold]
+    if not peers and not foreign_pins:
         # Peers below the threshold only ask the conflict resolver to look.
         return ConflictResult(verdict="clear", peers=[], review=bool(disputed))
 
     # Step 2 — canonical-form match → merge (return existing id, skip insert), unless
     # the write is run-scoped and the peer is not this run's: then the row is inserted
-    # as the run's duplicate of the peer.
+    # as the run's duplicate of the peer. A write folded into a peer its own repository is
+    # not served would be served in no session there.
+    key_identified = memory_type in KEY_IDENTIFIED_TYPES
     for p in peers:
-        if p.canonical == new_canonical:
+        if not key_identified and p.canonical == new_canonical and covers(p):
             return merge_or_run_duplicate(p, peers, new_run_id=new_run_id)
 
-    # Step 4 (checked before 3 — pinned short-circuit takes priority).
-    pinned_blocker = next((p for p in peers if p.pinned), None) or foreign_blocker
+    # "Same fact" has to mean the same content words: "works in the field of
+    # politician" and "works in the field of soldier" sit above the duplicate
+    # gate (one token apart in a templated sentence); filing the second as a
+    # duplicate of the first would lose the update. A pair whose content words differ
+    # falls through to the conflict flag.
+    dup_threshold = (
+        float(resolved_duplicate_threshold)
+        if resolved_duplicate_threshold is not None
+        else await _resolve_duplicate_threshold(org, namespace)
+    )
+
+    def same_fact(p: ConflictPeer) -> bool:
+        return p.similarity >= dup_threshold and same_content_words(new_value, p.value)
+
+    def said_elsewhere(p: ConflictPeer) -> bool:
+        """The same fact in another repository, which the write does not contradict."""
+        return not covers(p) and (p.canonical == new_canonical or same_fact(p))
+
+    disputed = [p for p in disputed if not said_elsewhere(p)]
+    if key_identified:
+        return _disputed_verdict(disputed, threshold)
+
+    # Step 4 (checked before 3 — pinned short-circuit takes priority). A pinned row outside
+    # the writer's scope blocks it too. A restatement of that one contradicts nothing and is
+    # written, except under a token bounded to one user, whose answer must not tell which
+    # value another user pinned.
+    restates_ok = not request_narrowed()
+    pinned_blocker = next((p for p in peers if p.pinned and not said_elsewhere(p)), None) or next(
+        (
+            p
+            for p in foreign_pins
+            if not (restates_ok and (p.canonical == new_canonical or said_elsewhere(p)))
+        ),
+        None,
+    )
     if pinned_blocker is not None:
         return ConflictResult(
             verdict="rejected",
@@ -783,23 +842,8 @@ async def _verdict_on(
 
     # Step 3a — similarity ≥ duplicate_threshold, canonical differs: same
     # fact, different words. No contradiction, so 'duplicate' not 'conflict'.
-    # "Same fact" has to mean the same content words: "works in the field of
-    # politician" and "works in the field of soldier" sit above the duplicate
-    # gate (one token apart in a templated sentence); filing the second as a
-    # duplicate of the first would lose the update. A pair whose content words differ
-    # falls through to the conflict flag.
-    dup_threshold = (
-        float(resolved_duplicate_threshold)
-        if resolved_duplicate_threshold is not None
-        else await _resolve_duplicate_threshold(org, namespace)
-    )
     dup_peer = next(
-        (
-            p
-            for p in peers
-            if p.similarity >= dup_threshold and same_content_words(new_value, p.value)
-        ),
-        None,
+        (p for p in peers if covers(p) and (undecided or not p.undecided) and same_fact(p)), None
     )
     if dup_peer is not None:
         return ConflictResult(
@@ -1033,19 +1077,11 @@ async def apply_refines(
                 org=org, namespace=namespace, victims=planned, reason=reason, agent=agent
             )
         try:
-            # Read-your-writes: a lagging replica's row would be rebuilt over a revision.
-            n = await supersede_duplicates(
-                org,
-                victims,
-                namespace=namespace,
-                ch=ch or get_client(),
-                skip=tracker.skip,
-                strong=True,
-                on_written=tracker.written,
-                on_unconfirmed=tracker.unconfirmed,
-                # A later verdict lands at the read + 1, below a write that started meanwhile.
-                judged=bool(expected_sha256),
+            # A later verdict lands at the read + 1, below a write that started meanwhile.
+            supersede = functools.partial(
+                supersede_duplicates, org, victims, judged=bool(expected_sha256)
             )
+            n = await tracker.retire(supersede, org=org, namespace=namespace, ch=ch or get_client())
         except Exception as e:  # noqa: BLE001 — the row is in; retirement is best effort
             logging.getLogger(__name__).warning("refines: supersede failed (non-fatal): %s", e)
         # What reached loom.memory, even when the embeddings mirror then failed.
@@ -1102,6 +1138,18 @@ async def check_against_shared(
     dim = len(embedding)  # equal-length filter; see check_on_commit
 
     ch = get_client()
+    params: dict[str, Any] = {
+        "org": org,
+        "mt": memory_type,
+        "self_key": target_key,
+        "dim": dim,
+        "emb": embedding,
+        "max_dist": max_distance,
+    }
+    # `loom.shared` holds no label column: its rows are pruned by the namespace names, and
+    # the whole condition goes on the joined vector rows.
+    label = await label_scope.scope(org, [namespace])
+    in_label = label_scope.namespaces_sql(label, params, alias="e")
     rows = await ch.query_all(
         """
         SELECT
@@ -1116,7 +1164,12 @@ async def check_against_shared(
           AND e.memory_key = s.memory_key
           AND e.scope = 'shared'
         WHERE s.org = {org:String}
-          AND s.namespace = {ns:String}
+          AND """
+        + label_scope.key_sql(label, params, alias="s")
+        + """
+          AND """
+        + in_label
+        + """
           AND s.memory_type = {mt:String}
           AND s.memory_key != {self_key:String}
           AND s.tombstoned_at IS NULL
@@ -1127,15 +1180,7 @@ async def check_against_shared(
         ORDER BY dist ASC
         LIMIT 5
         """,
-        params={
-            "org": org,
-            "ns": namespace,
-            "mt": memory_type,
-            "self_key": target_key,
-            "dim": dim,
-            "emb": embedding,
-            "max_dist": max_distance,
-        },
+        params=params,
     )
     return rows
 

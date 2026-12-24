@@ -196,7 +196,12 @@ async def peer_heads(
     `follow`, of the rows a retired one's `superseded_by` chain leads to, by memory id:
     what `split_peers` and `live_peers` read. One read of the named rows, then one more
     per link only while a row read is retired, at most `HOPS`. No row naming a peer
-    issues no statement."""
+    issues no statement.
+
+    None is left out by the request's label scope (`heads_by_ids_for_write`): an accept
+    supersedes and flags the peers it holds by id and lands `conflicted` beside a live one
+    whoever decides, and the listing counts each of them, naming only those its caller
+    may read."""
     import server.memory.store as memory_repo
 
     want = {str(p) for r in rows for p in (row_field(r, "conflict_with") or []) if p}
@@ -205,7 +210,9 @@ async def peer_heads(
         if not want:
             break
         heads.update(
-            await memory_repo.heads_by_ids(org, namespace, sorted(want), ch=ch, strong=strong)
+            await memory_repo.heads_by_ids_for_write(
+                org, namespace, sorted(want), ch=ch, strong=strong
+            )
         )
         want = {
             str(h.superseded_by)

@@ -24,6 +24,7 @@ import loom
 import pytest
 from loom import cli, cli_fields, cli_memory, cli_worklist
 
+from server.cli.login import runs_sdk_command
 from server.memory.domain.worklist import KINDS
 from server.operations.dashboard import NOT_IN_DASHBOARD
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -154,10 +155,15 @@ _NO_VIEW = {
     "git-hook": "installs a hook in a checkout; it calls no operation",
     "rename-plan": "its operation has no dashboard control",
     "pr": "its operation has no dashboard control",
+    "session": "its operation has no dashboard control",
     "parity": "replays recorded reads against a server and checks thresholds; no page shows a replay",
 }
 # The operation of each family whose reason is that it has no dashboard control.
-_NO_VIEW_OPS = {"rename-plan": "code.rename_plan", "pr": "decision.pr_block"}
+_NO_VIEW_OPS = {
+    "rename-plan": "code.rename_plan",
+    "pr": "decision.pr_block",
+    "session": "session.receipt",
+}
 
 
 def _text(page: Path) -> str:
@@ -237,10 +243,13 @@ def _options(node: Any) -> set[str]:
 def _walk(words: list[str]) -> tuple[list[Any], list[str], str | None]:
     """The parsers `words` end at, the words after them, and the name that is no
     subcommand, if one is. An SDK command is read in the SDK's parser, any other in the
-    command tree. An `a|b` word ends the walk at the parser of each of its parts.
-    `loom memory get|set|search` is walked as the `loom call` it runs."""
+    command tree; `runs_sdk_command` tells them apart as `loom` does, so the server's
+    subcommand of a family both packages name is read in the tree. An `a|b` word ends
+    the walk at the parser of each of its parts, all in one package: a word that mixes the
+    two packages' subcommands of such a family is read in the SDK's parser. `loom memory get|set|search` is walked
+    as the `loom call` it runs."""
     words = cli_memory.as_call(words) or words
-    nodes: list[Any] = [_sdk_parser() if words[:1] and words[0] in cli.COMMANDS else TREE]
+    nodes: list[Any] = [_sdk_parser() if runs_sdk_command(words) else TREE]
     rest = list(words)
     while rest and len(nodes) == 1 and (children := _subcommands(nodes[0])):
         parts = rest[0].split("|") if _NAMES.fullmatch(rest[0]) else [rest[0]]
@@ -388,7 +397,7 @@ def console_faults(page: Path) -> list[str]:
             if not line.startswith(("loom ", "$ loom ")):
                 continue
             words = _words(line.split("loom ", 1)[1])
-            if not words or words[0] not in cli.COMMANDS or words[0] == "call":
+            if not runs_sdk_command(words) or words[0] == "call":
                 continue
             try:
                 parsed(shlex.join(["loom", *words]))
@@ -534,6 +543,13 @@ def test_a_console_line_that_asks_for_help_is_no_fault(tmp_path: Path) -> None:
     assert not console_faults(page)
 
 
+def test_a_console_line_of_a_shared_family_s_server_command_is_no_fault(tmp_path: Path) -> None:
+    # `loom` runs it in the server package: the SDK's parser never reads the line.
+    page = tmp_path / "page.md"
+    page.write_text("```console\n$ loom compliance verify-chain --all\n```\n", encoding="utf-8")
+    assert not console_faults(page)
+
+
 def _table(rows: list[tuple[str, str, str]]) -> str:
     """A page that holds the table of views with `rows`."""
     lines = [COLUMNS, ["---"] * 3, *rows]
@@ -602,6 +618,9 @@ def test_a_kind_with_no_header_is_read_as_none_waiting(tmp_path: Path) -> None:
         (command_faults, "`loom copy-rule pause\\|resum <rule_id>`"),
         (flag_faults, "`loom history versions <key> --dif`"),
         (flag_faults, "`loom proposals accept\\|reject <key> --namespace <ns> --reason x`"),
+        (command_faults, "`loom compliance verify-chan`"),
+        (flag_faults, "`loom compliance verify-chain --al`"),
+        (flag_faults, "`loom compliance verify <file> --journal`"),
         (flag_faults, _table([("Memories", "`--apply` writes it", "")])),
         (flag_faults, _table([("Memories", "`loom history versions <key>`, `--diff --dif`", "")])),
         (operation_faults, "`loom call memory.serch query=x`"),
@@ -613,6 +632,7 @@ def test_a_kind_with_no_header_is_read_as_none_waiting(tmp_path: Path) -> None:
         (sdk_faults, _table([("Tracker sources", "", "`agent.tracker.source_add(...)`")])),
         (console_faults, "```console\n$ loom reports list\n```\n"),
         (console_faults, '```console\n$ loom memory search "deploy" topk:=5\n```\n'),
+        (console_faults, "```console\n$ loom compliance verify --journal pack.zip\n```\n"),
         (flag_faults, _table([("Memories", '`loom memory search "<q>"`, `--namespac <ns>`', "")])),
         (navigation_faults, _all_labels_but_one),
         (family_faults, _all_families_but_one),

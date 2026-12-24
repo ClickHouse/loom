@@ -385,6 +385,7 @@ def test_an_auto_holder_runs_its_workers_in_a_child(monkeypatch) -> None:
 
 def test_the_child_runs_its_own_entry_point_not_the_serving_app() -> None:
     assert child.child_argv(5, 6)[1:] == [
+        "-P",
         "-m",
         "server.worker_main",
         "--lease-fd",

@@ -5,16 +5,19 @@ namespace whose view reaches every one of them; a view that cannot be told refus
 
 from __future__ import annotations
 
+import json
+from contextvars import ContextVar
 from typing import Any
 
 import pytest
 
 from server.auth import context as auth_context
-from server.auth import org_view, sharing
+from server.auth import fail_closed, org_view, sharing
 from server.auth.jwt import AuthInfo
 from server.auth.org_view import OrgWideView, admits_org_wide
 from server.core.principals import COLLECTION_PREFIX
 from server.erasure.app import speaker_authz
+from server.erasure.app.speaker_authz import SagaScope
 from server.operations.base import Role
 
 COLLECTION = f"{COLLECTION_PREFIX}team"
@@ -214,21 +217,147 @@ async def test_a_page_of_scopes_reads_the_view_once_and_each_namespace_once(
     `saga_visible` applies to one."""
     grants.admin_of = {"eng"}
     grants.hidden = ["r"]
-    scopes = [("eng",), ("eng", "ops"), ("eng", "r"), ("ops", "web")]
+    scopes = [SagaScope(s) for s in (("eng",), ("eng", "ops"), ("eng", "r"), ("ops", "web"))]
     visible = await speaker_authz.visible_scopes(_scoped_admin("eng"), "acme", scopes)
-    assert visible == {("eng",), ("eng", "ops")}
+    assert visible == {SagaScope(("eng",)), SagaScope(("eng", "ops"))}
     assert sorted(grants.row_reads) == ["eng", "ops", "web"]
     assert grants.view_reads == 1
 
 
 async def test_a_page_no_scope_of_which_is_administered_reads_no_view(grants: Grants) -> None:
-    visible = await speaker_authz.visible_scopes(_scoped_admin("ops"), "acme", [("eng",)])
+    visible = await speaker_authz.visible_scopes(
+        _scoped_admin("ops"), "acme", [SagaScope(("eng",)), SagaScope(("eng",), refused=True)]
+    )
     assert visible == set()
     assert grants.view_reads == 0
 
 
-async def test_an_unparsable_scope_is_read_by_an_org_admin_only(grants: Grants) -> None:
+@pytest.fixture
+def cut(grants: Grants, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The sharing read fails with no outage: `sharing.readable` notes it and keeps only
+    the caller's own collection. Returns the marks each module made, by name."""
+    marks: list[str] = []
+
+    async def own_only(auth: AuthInfo, org: str) -> list[str]:
+        fail_closed.note_unreadable()
+        return []
+
+    from server.erasure.app import speaker_saga
+
+    monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
+    monkeypatch.setattr(sharing, "readable", own_only)
+    for module in (speaker_authz, speaker_saga):
+        name = module.__name__.rsplit(".", 1)[-1]
+        monkeypatch.setattr(
+            module, "note_answered_unverified", lambda name=name: marks.append(name)
+        )
+    return marks
+
+
+async def test_a_view_a_failed_read_cut_shows_no_saga_and_says_so(
+    grants: Grants, cut: list[str]
+) -> None:
+    """Fails when a view a failed sharing read cut is taken as whole: erasure.status would
+    serve the sagas it still reaches and refuse, unmarked, one naming a collection the
+    caller may read, and `erasure.list` (which lists a saga exactly where this serves it)
+    would drop that one alone. As for a view that cannot be told, no saga is shown, and
+    the answer is the server's."""
     grants.admin_of = {"eng"}
-    assert await speaker_authz.saga_visible(_auth(Role.ORG_ADMIN), "acme", None)
-    assert not await speaker_authz.saga_visible(_scoped_admin("eng"), "acme", None)
-    assert grants.row_reads == [] and grants.view_reads == 0
+    org_admin = _auth(Role.ORG_ADMIN)
+    assert not await speaker_authz.saga_visible(org_admin, "acme", ["eng", "ops"])
+    assert not await speaker_authz.saga_visible(org_admin, "acme", ["eng", COLLECTION])
+    page = await speaker_authz.visible_scopes(_scoped_admin("eng"), "acme", [SagaScope(("eng",))])
+    assert page == set() and cut == ["speaker_authz"] * 3
+
+
+async def test_the_erasures_own_check_marks_a_refusal_a_cut_view_made(
+    grants: Grants, cut: list[str]
+) -> None:
+    """Fails when the speaker erasure's own check refuses a collection a view a failed
+    sharing read cut leaves out with no mark: the collection may be one the caller reads.
+    Namespaces the cut view reaches are still admitted, unmarked."""
+    from server.core.errors import AuthInsufficientError
+    from server.erasure.api.erasure import ErasureRequestInput
+    from server.erasure.app import speaker_saga
+    from tests.unit import speaker_world as sw
+
+    def asked(*namespaces: str) -> ErasureRequestInput:
+        scope = json.dumps(sw.request(namespaces=list(namespaces)))
+        return ErasureRequestInput(
+            org="acme",
+            scope_type="speaker",
+            scope_value=scope,
+            requester="alice",
+            preview_sha256="0" * 64,
+        )
+
+    org_admin = _auth(Role.ORG_ADMIN)
+    assert await speaker_saga.authorize(asked("eng", "ops"), org_admin) == "org"
+    assert cut == []
+    with pytest.raises(AuthInsufficientError, match=f"needs admin on '{COLLECTION}'"):
+        await speaker_saga.authorize(asked("eng", COLLECTION), org_admin)
+    assert cut == ["speaker_saga"]
+
+
+async def test_a_refused_scope_is_read_by_an_org_admin_whose_view_reaches_what_it_holds(
+    grants: Grants,
+) -> None:
+    """Fails when a scope the parser refuses is served by role alone: an org admin without
+    a restricted namespace's grant would read a saga naming that namespace. One whose
+    namespaces cannot be read is checked against no view, so only a view that hides
+    nothing serves it; no namespace admin reads a refused scope."""
+    grants.admin_of = {"eng"}
+    grants.hidden = ["r"]
+    grants.readable = [COLLECTION]
+    org_admin = _auth(Role.ORG_ADMIN)
+    for namespaces, served in (
+        (["eng"], True),
+        (["eng", COLLECTION], True),
+        (["eng", "r"], False),
+        (["eng", OTHER_COLLECTION], False),
+        ([], False),
+    ):
+        assert (
+            await speaker_authz.saga_visible(org_admin, "acme", namespaces, refused=True) is served
+        ), namespaces
+        assert not await speaker_authz.saga_visible(
+            _scoped_admin("eng"), "acme", namespaces, refused=True
+        ), namespaces
+    assert grants.row_reads == []
+
+
+async def test_a_refused_scope_whose_namespaces_cannot_be_read_needs_a_view_hiding_nothing(
+    grants: Grants,
+) -> None:
+    """Fails when a whole view that hides a namespace, or a collection, serves a refused
+    scope whose namespaces cannot be read: they may name the hidden one."""
+    platform = _auth(Role.PLATFORM_ADMIN)
+    org_admin = _auth(Role.ORG_ADMIN)
+    assert await speaker_authz.saga_visible(platform, "acme", [], refused=True)
+    assert not await speaker_authz.saga_visible(org_admin, "acme", [], refused=True)
+    grants.hidden = ["r"]
+    assert not await speaker_authz.saga_visible(platform, "acme", [], refused=True)
+
+
+async def test_a_view_that_cannot_be_told_serves_no_refused_scope(grants: Grants) -> None:
+    grants.hidden = ["*"]
+    platform = _auth(Role.PLATFORM_ADMIN)
+    assert not await speaker_authz.saga_visible(platform, "acme", ["eng"], refused=True)
+    assert not await speaker_authz.saga_visible(platform, "acme", [], refused=True)
+
+
+async def test_a_cut_view_serves_no_refused_scope_and_says_so(
+    grants: Grants, cut: list[str]
+) -> None:
+    """Fails when a cut view serves a refused scope, even one naming only namespaces the cut
+    view reaches: a cut view serves no speaker saga, as it serves no parsable one, and the
+    answer is marked."""
+    org_admin = _auth(Role.ORG_ADMIN)
+    page = [
+        SagaScope(("eng",), refused=True),
+        SagaScope(("eng", COLLECTION), refused=True),
+        SagaScope((), refused=True),
+        SagaScope(("eng",)),
+    ]
+    assert await speaker_authz.visible_scopes(org_admin, "acme", page) == set()
+    assert cut == ["speaker_authz"]

@@ -6,7 +6,7 @@ import asyncio
 import itertools
 import json
 import time
-from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
+from collections.abc import Coroutine, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import KW_ONLY, dataclass, field
 from typing import Any, Final, Literal, NamedTuple
@@ -162,15 +162,14 @@ class Widest(NamedTuple):
 class Prepared:
     """A call that passed every check and is ready to send: its record (outcome and
     result filled when it ran), the tool name, its repeat key, the key of the search it
-    runs or continues, the search without its width and the width (`repeat.widen_key`),
-    and, for a search wider than every earlier one, the widest of those (`Tools.widths`)."""
+    runs or continues, and whether its send ended, answered or refused as the model can
+    correct (`Tools.dispatch`)."""
 
     record: CallRecord
     tool: str
     key: str
     search: str
-    width_key: tuple[str, int] | None
-    narrower: Widest | None
+    ended: bool = False
 
 
 @dataclass(frozen=True)
@@ -187,8 +186,13 @@ Reply = dict[str, Any] | Refusal
 
 
 class Tools:
-    def __init__(self, org: str, namespace: str, token: str, run_id: str) -> None:
+    def __init__(
+        self, org: str, namespace: str, token: str, run_id: str, *, repeat_results: bool = False
+    ) -> None:
         self.org, self.namespace, self.token, self.run_id = org, namespace, token, run_id
+        # Whether a repeat carries the result it repeats: where the provider may clear old
+        # tool results from its context, the model may no longer see it.
+        self.repeat_results = repeat_results
         # Without a ClickHouse user per statement there is no analyst user to run SQL
         # as, so the model is not handed a tool that always refuses.
         sql = settings.ch_users_per_statement()
@@ -207,7 +211,7 @@ class Tools:
         # Each page handle a reply's `cut.next` named, mapped to the key of the search it
         # continues: a page call carries no filters to key that search by.
         self.pages: dict[str, str] = {}
-        # The signature of each call a reply's `cut.next` named.
+        # The signature of each call a reply's `cut.next` named (`_next_calls`).
         self.handed: set[str] = set()
         # Each widenable search without its width, mapped to the widest call of it.
         self.widths: dict[str, Widest] = {}
@@ -230,6 +234,8 @@ class Tools:
             schema["required"] = [
                 k for k in schema.get("required", []) if k in schema["properties"]
             ]
+            if "$defs" in schema:
+                schema["$defs"] = _unmarked(schema["$defs"])
             tools.append(
                 {
                     "type": "function",
@@ -255,24 +261,6 @@ class Tools:
         except (RegistryUnread, ValidationError):
             return self.org, UNNAMED
 
-    async def call(
-        self,
-        name: str,
-        raw: dict[str, Any],
-        *,
-        origin: str,
-        call_id: str,
-        send: Callable[[Prepared], Awaitable[CallRecord]],
-        wrapped: bool = False,
-    ) -> CallRecord:
-        """One call in turn: checked (`prepare`), sent through `send` when it passes (the
-        answer's loop wraps `dispatch` in its spend checks), then committed, whether it was
-        sent or not."""
-        prepared = self.prepare(call_id, name, raw, origin=origin, wrapped=wrapped)
-        record = prepared if isinstance(prepared, CallRecord) else await send(prepared)
-        self.commit([record])
-        return record
-
     def prepare(
         self, call_id: str, name: str, raw: dict[str, Any], *, origin: str, wrapped: bool
     ) -> Prepared | CallRecord:
@@ -280,21 +268,21 @@ class Tools:
         plan ends it: an unknown tool, a change of the answer's scope, an input outside the
         tool's schema and a list over its cap. Once the answer is `wrapped` up any other
         call is refused, uncounted; a repeat of a call already sent is answered with that
-        call's id, uncounted; past the tool budget the answer ends. A call that passes holds
-        its repeat key and is counted. Returns the call to send, or the record of one that
-        is not sent."""
+        call's id (`_repeat_of`), uncounted; past the tool budget the answer ends. A call
+        that passes holds its repeat key and is counted. Returns the call to send, or the
+        record of one that is not sent."""
         op = self.operations.get(name)
         if op is None:
             raise AssistantUpstreamError(
                 "this answer cannot call that tool", reason="tool_outside_plan"
             )
         code = op.name.startswith("code.")
-        # A call a reply's `cut.next` named is sent with every argument it carries, which the
-        # server built from a call this answer made (what the input's validators set
-        # included), and a code read without what the host and the connection set on the
-        # call it continues, which they set again. Any other call is checked as sent: an
-        # argument outside the tool's schema is refused, and another namespace changes the
-        # scope.
+        # A call a reply's `cut.next` named (`_next_calls`) is sent with every argument it
+        # carries, which the server built from a call this answer made (what the input's
+        # validators set included), and a code read without what the host and the
+        # connection set on the call it continues, which they set again. Any other call is
+        # checked as sent: an argument outside the tool's schema is refused, and another
+        # namespace changes the scope.
         handed = _signature(name, raw) in self.handed
         reset = _CODE_SET if code and handed else frozenset()
         dropped = ASSISTANT_DROPPED_ARGS | reset
@@ -348,10 +336,8 @@ class Tools:
         # A search sends one request whether it names its op's default width or none.
         key = repeat_key(op.name, {**args, WIDEN_FIELD: width_key[1]} if width_key else args)
         if (first := self.seen.get(key) or self.seen.get(sent_key(op.name, args))) is not None:
-            record.outcome, record.result = "repeat", {"repeat_of": first.call_id}
+            record.outcome, record.result = "repeat", self._repeat_of(first.call_id)
             return record
-        widest = self.widths.get(width_key[0]) if width_key else None
-        narrower = widest if width_key and widest and widest.width < width_key[1] else None
         # A repeat costs nothing, so the budget is checked only for a call that is sent.
         if self.calls_used >= settings.assistant_max_tool_calls:
             raise AssistantUpstreamError(
@@ -361,12 +347,22 @@ class Tools:
         search = self.pages.get(handle, key) if handle else key
         self.seen[key] = Sent(call_id, search)
         self.calls_used += 1
-        return Prepared(record, name, key, search, width_key, narrower)
+        return Prepared(record, name, key, search)
+
+    def _repeat_of(self, call_id: str) -> dict[str, Any]:
+        """What a repeat of call `call_id` answers: its id, and with `repeat_results` the
+        result that call gave once it is kept (a call of the same turn is not yet, and its
+        result is sent in the same turn as the repeat)."""
+        if self.repeat_results:
+            for earlier in self.calls:
+                if earlier.call_id == call_id:
+                    return {"repeat_of": call_id, "result": earlier.result}
+        return {"repeat_of": call_id}
 
     async def dispatch(self, p: Prepared) -> CallRecord:
-        """Send a prepared call and fill its record: a receipt of what it answered (with
-        the hits an earlier, narrower search returned left out of a wider one), or a
-        recoverable refusal. Any other refusal ends the answer (`_ending`)."""
+        """Send a prepared call and fill its record: a receipt of what it answered, or a
+        recoverable refusal, either of which ends its send (`Prepared.ended`). Any other
+        refusal ends the answer (`_ending`)."""
         record, started = p.record, time.monotonic()
 
         # The tool's cost and its waits on model providers are the answer's too.
@@ -402,21 +398,12 @@ class Tools:
                 # is repeated only by an identical resend, and its correction is sent.
                 self.seen.pop(p.key, None)
                 self.seen[sent_key(record.op, record.arguments)] = Sent(record.call_id, p.search)
+            p.ended = True
             return _refused(record, "recoverable", refusal)
         result = reply
-        if p.narrower is not None:
-            shown, removed = unseen(result, p.narrower.hits)
-            result = {**shown, "widens": p.narrower.call_id, "already_returned": removed}
-        if handed := _next_call(result):
-            self.handed.add(handed)
+        self.handed.update(_next_calls(result))
         if parked := _next_page(result):
             self.pages[parked] = p.search
-        if p.width_key is not None:
-            base, width = p.width_key
-            widest = self.widths.get(base, Widest(0, "", frozenset()))
-            if width > widest.width:
-                widest = widest._replace(width=width, call_id=record.call_id)
-            self.widths[base] = widest._replace(hits=widest.hits | hit_ids(result))
         record.outcome, record.result = "ok", result
         record.receipt = Receipt(
             record.op,
@@ -428,14 +415,36 @@ class Tools:
             quoted=frozenset(quoted.scopes),
             quoted_records=frozenset(quoted.records),
         )
+        p.ended = True
         return record
 
     def commit(self, records: Sequence[CallRecord]) -> None:
-        """Keep `records` and the receipts of those that answered, in call order."""
+        """Keep `records` and the receipts of those that answered, in call order, a wider
+        search's result first cut to the hits no earlier call of its search returned, in
+        an earlier turn or the same one (`_widened`)."""
         for record in records:
             self.calls.append(record)
             if record.receipt is not None:
+                self._widened(record, record.receipt)
                 self.receipts.append(record.receipt)
+
+    def _widened(self, record: CallRecord, receipt: Receipt) -> None:
+        """Leave out of a search's result the hits the earlier calls of its search returned
+        when it is wider than all of them, with `widens`, the widest earlier call, and
+        `already_returned`, how many it left out, then add its hits to its search's.
+        Commits run in call order, so calls sent together widen as calls sent one by one."""
+        op = self.operations[self.name_of(record.op)]
+        if (width_key := widen_key(op.name, record.arguments, _default_width(op))) is None:
+            return
+        base, width = width_key
+        if (earlier := self.widths.get(base)) is not None and earlier.width < width:
+            shown, removed = unseen(record.result, earlier.hits)
+            record.result = {**shown, "widens": earlier.call_id, "already_returned": removed}
+            receipt.result = record.result
+        widest = earlier or Widest(0, "", frozenset())
+        if width > widest.width:
+            widest = widest._replace(width=width, call_id=record.call_id)
+        self.widths[base] = widest._replace(hits=widest.hits | hit_ids(record.result))
 
     async def read_op(
         self, op: str, body: dict[str, Any], *, max_bytes: int
@@ -567,13 +576,17 @@ def _cut_next(result: dict[str, Any]) -> dict[str, Any]:
     return then if isinstance(then, dict) else {}
 
 
-def _next_call(result: dict[str, Any]) -> str:
-    """The signature of the call `result`'s `cut.next` names, '' for none."""
-    then = _cut_next(result)
-    tool, arguments = then.get("tool"), then.get("arguments")
-    if not isinstance(tool, str) or not isinstance(arguments, dict):
-        return ""
-    return _signature(tool, arguments)
+def _next_calls(result: dict[str, Any]) -> Iterator[str]:
+    """The signature of each call `result` names to read on: its `cut.next`, and a links
+    read's `cut.next` of its graph and of each node of it, which may ask for the graph
+    alone (`fields`)."""
+    graph = result.get("graph")
+    nodes = graph.get("nodes") if isinstance(graph, dict) else None
+    for part in (result, graph, *(nodes if isinstance(nodes, list) else ())):
+        then = _cut_next(part) if isinstance(part, dict) else {}
+        tool, arguments = then.get("tool"), then.get("arguments")
+        if isinstance(tool, str) and isinstance(arguments, dict):
+            yield _signature(tool, arguments)
 
 
 def _default_width(op: Operation) -> Any:
@@ -619,6 +632,23 @@ def _offered(op: Operation, schema: dict[str, Any]) -> dict[str, Any]:
             if k not in hidden and k in inputs and (listed is not None or not v.get("x-mcp-hidden"))
         },
     )
+
+
+def _unmarked(defs: dict[str, Any]) -> dict[str, Any]:
+    """The nested models of an input schema without the fields the MCP listing hides
+    (`MCP_HIDDEN`), such as `links`' `authority` and `as_of`, which a call may still
+    name."""
+    return {
+        name: {
+            **body,
+            "properties": {
+                k: v for k, v in body["properties"].items() if not v.get("x-mcp-hidden")
+            },
+        }
+        if "properties" in body
+        else body
+        for name, body in defs.items()
+    }
 
 
 def _text_of(result: Mapping[str, Any]) -> str:

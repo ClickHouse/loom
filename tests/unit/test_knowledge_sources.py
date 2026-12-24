@@ -162,10 +162,8 @@ class _Store:
         details = {
             n: json.loads(s["detail"]) for n, s in (await self.read_states(org, ns, names)).items()
         }
-        return {
-            n: {m: d.get(m) or {} for m in ("slack_channels", "follow_confirmed", "slack_config")}
-            for n, d in details.items()
-        }
+        # The members the store answers, as its Postgres path takes them from `detail`.
+        return {n: store._follow_members(d) for n, d in details.items()}
 
     async def write_state(
         self, org: str, ns: str, name: str, *, source_id: str, state_value: str, detail: Any
@@ -718,6 +716,7 @@ def test_every_source_answer_states_its_access_rule(
             "limits": [],
             "permission_lag_bound_s": None,  # only a mirrored source has a bound
             "capped": False,
+            "recheck_after_s": None,  # only a source read per item takes one
         }
     # A worker row states no rule, and nothing that follows from its items.
     key = (ORG, NS, "design-decks")
@@ -1201,6 +1200,97 @@ def test_list_and_inspect_answer_a_mirrored_source_without_its_config(fake: _Sto
     assert listed.sources[0].config == {} and seen.config == {}
     # A mirror's turn maps are counted for nobody: its documents are the checked sample.
     assert seen.time_precision_counts == {} and fake.turn_reads == []
+
+
+def test_list_names_each_source_s_extractors_with_counts_only_where_served(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The extractors of each listed source come from its stored profile, with the counts
+    its sync state holds for a source it serves and zero for a mirror; every answer names
+    the shipped defaults, that of a namespace with no source too."""
+    from server.knowledge.app import source_profile
+    from server.knowledge.domain import reference_rules
+    from server.knowledge.domain import source_profile as profiles
+    from server.knowledge.store import source_rules as rules_store
+
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    rule = {
+        "id": "deck_refs",
+        "pattern": r"\bDECK-(?P<number>[0-9]{1,6})\b",
+        "address": {"template": "https://decks.example.com/{number}", "context": "none"},
+        "output": [{"type": "link", "relation": "references"}],
+    }
+    profile = profiles.SourceProfile.model_validate(
+        {"extractors": [rule, {"default": "url_references"}]}
+    )
+
+    at = datetime(2026, 1, 1, tzinfo=UTC)
+
+    async def rows(org: str, namespace: str, names: list[str]) -> dict[str, list[Any]]:
+        src = fake.rows[key]
+        return {
+            "design-decks": [
+                rules_store.profile_row(
+                    src, kind, rule_id, value, created_by="ops@acme.com", created_at=at, version=1
+                )
+                for kind, rule_id, value in profiles.encode(profile, 1, extra={})
+            ]
+        }
+
+    monkeypatch.setattr(source_profile, "read_profile_rows", rows)
+    counts = {
+        "deployment/deck_refs@1": {
+            "matched": 5,
+            "linked": 4,
+            "dropped": {"x": 1},
+            "read_in_part": 2,
+        }
+    }
+    fake.states["design-decks"] = {
+        "state_value": "",
+        "detail": json.dumps({"status": "ok", "extractor_counts": counts}),
+    }
+    shipped = sorted(reference_rules.default_rules(), key=lambda r: r.id)
+    defaults = [{"id": r.id, "version": r.version} for r in shipped]
+    url = reference_rules.default_rule("url_references")
+
+    def listed(namespace: str = NS) -> Any:
+        body = KnowledgeSourceListInput(org=ORG, namespace=namespace)
+        return asyncio.run(app.handle_knowledge_source_list(body))
+
+    served = listed()
+    assert [d.model_dump() for d in served.extractor_defaults or []] == defaults
+    assert [e.model_dump() for e in served.sources[0].extractors] == [
+        {
+            "id": "deck_refs",
+            "version": 1,
+            "origin": "deployment",
+            "matched": 5,
+            "linked": 4,
+            "dropped": {"x": 1},
+            "read_in_part": 2,
+        },
+        {
+            "id": "url_references",
+            "version": url.version,
+            "origin": "default",
+            "matched": 0,
+            "linked": 0,
+            "dropped": {},
+            "read_in_part": 0,
+        },
+    ]
+    fake.rows[key] = dataclasses.replace(fake.rows[key], access=domain.MIRRORED_ACCESS)
+    mirrored = listed().sources[0].extractors
+    assert [(e.id, e.origin) for e in mirrored] == [
+        ("deck_refs", "deployment"),
+        ("url_references", "default"),
+    ]
+    assert [(e.matched, e.linked, e.dropped) for e in mirrored] == [(0, 0, {}), (0, 0, {})]
+    empty = listed("other")
+    assert empty.sources == []
+    assert [d.model_dump() for d in empty.extractor_defaults or []] == defaults
 
 
 def test_list_and_inspect_show_a_mirrored_source_s_sync_without_its_counts(

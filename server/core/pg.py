@@ -11,7 +11,8 @@ standbys' flush or at the client's command timeout, a cancel that leaves the com
 the primary alone and raises. `transaction` reports it `outcome_unknown`; a single
 statement outside one reports it as not committed, which suits what a failover may
 lose: a lease, a claim, a counter. A setting, a credential, a grant or a record belongs
-in a `transaction`, one statement alone through `execute_in_transaction`.
+in a `transaction`, one statement alone through `execute_in_transaction`, or through
+`fetchrow_in_transaction` or `fetchval_in_transaction` when it returns its row.
 
 A failure to reach Postgres answers 503 POSTGRES_UNAVAILABLE: with the authority
 down, writes and authoritative reads fail closed, never fall back to ClickHouse.
@@ -32,7 +33,7 @@ import weakref
 from asyncio import sleep
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager, suppress
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Protocol
 from uuid import UUID
 
@@ -1920,6 +1921,19 @@ async def execute_in_transaction(sql: str, *args: Any) -> str:
         return str(await conn.execute(sql, *args))
 
 
+async def fetchrow_in_transaction(sql: str, *args: Any) -> Any:
+    """`execute_in_transaction` for a statement that returns the row it wrote, or None
+    when it wrote none: the transaction commits either way."""
+    async with transaction() as conn:
+        return await conn.fetchrow(sql, *args)
+
+
+async def fetchval_in_transaction(sql: str, *args: Any) -> Any:
+    """`fetchrow_in_transaction`, answering the row's first column."""
+    async with transaction() as conn:
+        return await conn.fetchval(sql, *args)
+
+
 # Seconds a holder of a delivery `d` may still send: its lease, or the last moment one
 # that no longer holds it may (`fenced_until`); negative once both have passed. A parked
 # delivery has no lease of its own, and always a `fenced_until`.
@@ -1934,6 +1948,16 @@ def insert_bound_s() -> float:
     from server.core import rmt_carry
 
     return rmt_carry.send_bound_s()
+
+
+def write_margin() -> timedelta:
+    """How far before a point a write may have drawn its time and still committed or landed
+    after it: the longest lease a sender holds (a publication lane's or a writer's that
+    sends rows of its own, both `pg_publish_lease_seconds`, or the delivery worker's) plus
+    the bound on an insert sent under it. A restore's reconcile reads that far back, and the
+    governance journal's drainer holds back that far behind its watermark."""
+    lease = max(settings.pg_publish_lease_seconds, settings.pg_delivery_lease_seconds)
+    return timedelta(seconds=lease + insert_bound_s())
 
 
 async def wait_out(leases_left_s: list[float]) -> None:

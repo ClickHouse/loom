@@ -377,7 +377,7 @@ const ROLLOUT_REFUSAL = "not every replica enforces the review policy; retry aft
 const openAs = (info: Partial<NamespaceInfo> = {}, whoami = PERSON, role: MyNamespaceEntry["role"] = "admin") =>
   open(info, role, undefined, whoami);
 const review = () => screen.getByLabelText(REVIEW);
-const note = () => screen.getByTestId("review-policy-on");
+const note = () => screen.getByTestId("ns-review-policy-on");
 const refusalShown = () => within(screen.getByRole("group", { name: "Proposals" })).queryByRole("alert");
 const reads = () => fetchMock.mock.calls.filter(([path]) => path === "/v1/namespace.get").length;
 
@@ -408,7 +408,7 @@ describe("NamespaceSettingsDialog independent review", () => {
     for (const line of CHANGES) expect(within(note()).getByText(line)).toBeInTheDocument();
     // Cancel returns the Select to the stored value.
     await userEvent.click(within(note()).getByRole("button", { name: "Cancel" }));
-    expect(screen.queryByTestId("review-policy-on")).toBeNull();
+    expect(screen.queryByTestId("ns-review-policy-on")).toBeNull();
     expect(review()).toHaveTextContent("Off");
     expect(registered()).toEqual([]);
 
@@ -425,7 +425,7 @@ describe("NamespaceSettingsDialog independent review", () => {
     });
     expect(toast).toHaveBeenCalledWith("Settings saved", "ok");
     expect(review()).toHaveTextContent("On");
-    expect(screen.queryByTestId("review-policy-on")).toBeNull();
+    expect(screen.queryByTestId("ns-review-policy-on")).toBeNull();
     expect(refusalShown()).toBeNull();
   });
 
@@ -509,7 +509,7 @@ describe("NamespaceSettingsDialog independent review", () => {
     // The row is read again after the refusal, and the Select shows the rule it holds.
     expect(reads()).toBe(before + 1);
     expect(review()).toHaveTextContent("Off");
-    expect(screen.queryByTestId("review-policy-on")).toBeNull();
+    expect(screen.queryByTestId("ns-review-policy-on")).toBeNull();
     expect(refusalShown()).toHaveTextContent(refusal);
   });
 
@@ -535,7 +535,7 @@ describe("NamespaceSettingsDialog independent review", () => {
     expect(review()).toHaveTextContent("On");
     await pick(REVIEW, "Off");
     expect(registered().map((body) => body.review_policy)).toEqual(["off"]);
-    expect(screen.queryByTestId("review-policy-on")).toBeNull();
+    expect(screen.queryByTestId("ns-review-policy-on")).toBeNull();
     expect(review()).toHaveTextContent("Off");
     // A pick of the stored value sends nothing.
     await pick(REVIEW, "Off");
@@ -562,6 +562,6 @@ describe("NamespaceSettingsDialog independent review", () => {
     expect(registered()).toHaveLength(1);
     expect(review()).toHaveTextContent("Off");
     expect(review()).toBeEnabled();
-    expect(screen.queryByTestId("review-policy-on")).toBeNull();
+    expect(screen.queryByTestId("ns-review-policy-on")).toBeNull();
   });
 });

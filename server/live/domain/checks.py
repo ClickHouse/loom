@@ -6,7 +6,9 @@ A ClickHouse registration's items are numbered 1 to 12 in the order they run: th
 its objects next (4 to 10), the operator's live settings profile when one is named (11),
 and the approved operations' golden parameters (12) last. A Postgres registration's are
 numbered 1 to 14: the same host, TLS and login items, the role's posture and its tables
-(4 to 13), and the golden check (14). A code names one item in every engine, with the
+(4 to 13), and the golden check (14). A PromQL registration's are numbered 1 to 8: the
+same host and TLS items, the credential, a query, the tenant header, the enforced
+matchers, the caps and the golden check. A code names one item in every engine, with the
 same words; only its number is the engine's. A refusal names each failing item in a
 fixed sentence, never the target's own text, and gives the statement the owner runs to
 fix it.
@@ -51,6 +53,11 @@ CheckCode = Literal[
     "pg_statement_timeout",
     "pg_connection_limit",
     "pg_objects",
+    "promql_login",
+    "promql_query_api",
+    "promql_tenant_header",
+    "promql_matchers",
+    "promql_caps",
 ]
 
 # The login's three refusals, by what the connection answered.
@@ -63,6 +70,11 @@ CERTIFICATE_INVALID: Final = "The server's certificate is not valid for the host
 # The login's result when no new login ran: the run borrowed a connection that another
 # login opened. It fails, so a path that kept it would refuse; `judged` takes it out.
 LOGIN_UNJUDGED: Final = "No new login was tried."
+# A metrics API's credential item's refusals: the API answered and refused the
+# credential, it answered no build information, or basic auth was set with no login.
+PROMQL_REFUSED: Final = "The metrics API refused the credential."
+PROMQL_NO_BUILD: Final = "The metrics API did not answer its build information."
+PROMQL_NO_LOGIN: Final = "Basic auth needs a login."
 
 # A fix statement's placeholders, filled from the login and the item's subject.
 _LOGIN = "<login>"
@@ -100,7 +112,7 @@ CHECK_ITEMS: Final[Mapping[str, CheckItem]] = {
         CheckItem(
             "tls",
             2,
-            "The connection uses TLS",
+            "The connection uses TLS, or is a plain connection to a loopback address",
             "The connection must use TLS (secure: true); a plain connection is allowed only to "
             "a loopback address.",
         ),
@@ -244,16 +256,59 @@ PG_CHECK_ITEMS: Final[Mapping[str, CheckItem]] = {
         replace(CHECK_ITEMS["golden"], number=14),
     )
 }
+# A PromQL registration's items. The host and TLS items keep ClickHouse's words, and the
+# golden check its title and refusal with a fix of its own.
+PROMQL_CHECK_ITEMS: Final[Mapping[str, CheckItem]] = {
+    i.code: i
+    for i in (
+        CHECK_ITEMS["host"],
+        CHECK_ITEMS["tls"],
+        CheckItem("promql_login", 3, "The metrics API accepts the credential", _DETAIL),
+        CheckItem(
+            "promql_query_api",
+            4,
+            "The metrics API answers a query",
+            "The metrics API did not answer a query.",
+        ),
+        CheckItem(
+            "promql_tenant_header",
+            5,
+            "The tenant header, when set, has a value",
+            "The tenant header has no value.",
+        ),
+        CheckItem(
+            "promql_matchers",
+            6,
+            "Every enforced matcher is valid",
+            "An enforced matcher is not valid.",
+        ),
+        CheckItem(
+            "promql_caps",
+            7,
+            "The range, step, point and series caps are in range",
+            "A cap is out of range.",
+        ),
+        replace(
+            CHECK_ITEMS["golden"],
+            number=8,
+            fix="Run the operation's query with its golden parameters with the registered "
+            "credential, and declare the columns of its result type.",
+        ),
+    )
+}
 # Each engine's items by code, which number its stored results.
 ENGINE_ITEMS: Final[Mapping[str, Mapping[str, CheckItem]]] = {
     "clickhouse": CHECK_ITEMS,
     "postgres": PG_CHECK_ITEMS,
+    "promql": PROMQL_CHECK_ITEMS,
 }
+# Every code's words: a code two engines share has ClickHouse's.
+_WORDS: Final[Mapping[str, CheckItem]] = {**PROMQL_CHECK_ITEMS, **PG_CHECK_ITEMS, **CHECK_ITEMS}
 
 
 def _item(code: str) -> CheckItem:
     """The words of `code`, the same in every engine."""
-    return CHECK_ITEMS.get(code) or PG_CHECK_ITEMS[code]
+    return _WORDS[code]
 
 
 @dataclass(frozen=True, slots=True)
@@ -290,6 +345,13 @@ def _stored(d: Mapping[str, Any], engine: str) -> CheckResult:
         subject=str(d.get("subject", "")),
         item=known.number if known else int(d.get("item", 0)),
     )
+
+
+def credential_unopened(engine: str) -> CheckResult:
+    """The credential item of `engine`'s list, failed with no connection tried: no root
+    opens the stored credential."""
+    code: CheckCode = "promql_login" if engine == "promql" else "login"
+    return result(code, False, engine=engine, detail=CREDENTIAL_UNOPENED)
 
 
 def results_of(check_items: str, *, engine: str) -> list[CheckResult]:
@@ -389,7 +451,7 @@ def items_of(results: Sequence[CheckResult], *, login: str = "") -> list[dict[st
     ]
 
 
-# ---- the golden item (12)
+# ---- the golden item
 
 # A column name or type as a failing golden item names it, cut to this length.
 _COLUMN_CHARS: Final = 128

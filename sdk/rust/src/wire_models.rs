@@ -143,12 +143,20 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["namespace", "org"],
         &[],
     ),
+    ("memory.clean_up", true, true, &["namespace", "org"], &[]),
     (
         "memory.move",
         false,
         false,
         &["namespace", "org"],
         &["agent", "run_id", "session_id", "user_id"],
+    ),
+    (
+        "memory.move_to_team",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
     ),
     ("memory.clear", true, false, &["namespace", "org"], &[]),
     ("memory.keys", true, true, &["namespace", "org"], &[]),
@@ -478,6 +486,27 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     (
+        "memory.suggest_change",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
+        "memory.change_requests",
+        true,
+        true,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
+        "memory.change_request_decide",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
         "memory.consolidate",
         false,
         false,
@@ -496,7 +525,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         true,
         true,
         &["namespace", "org"],
-        &["agent", "run_id", "session_id", "user_id"],
+        &[],
     ),
     (
         "memory.agents_list",
@@ -1493,6 +1522,8 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     ("cost.agent_summary", true, true, &["org"], &[]),
+    ("session.receipt", true, true, &["org"], &[]),
+    ("session.list", true, true, &["namespace", "org"], &[]),
     ("usage.month", true, false, &[], &[]),
     ("insights.query", true, true, &["namespace", "org"], &[]),
     ("insights.catalog", true, true, &["namespace", "org"], &[]),
@@ -1554,6 +1585,8 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("memory.chain", true, true, &["namespace", "org"], &[]),
     ("memory.demonstrate", true, true, &["namespace", "org"], &[]),
     ("audit.list", true, true, &["org"], &[]),
+    ("audit.reads", true, true, &["org"], &[]),
+    ("compliance.export", true, false, &["org"], &[]),
     ("namespace.register", true, false, &["org"], &["namespace"]),
     ("namespace.list", true, false, &["org"], &[]),
     ("namespace.get", true, true, &["org"], &["namespace"]),
@@ -1676,6 +1709,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("ops.projection_failures.retry", true, false, &["org"], &[]),
     ("grants.create", true, false, &["namespace", "org"], &[]),
     ("grants.list", true, true, &["namespace", "org"], &[]),
+    ("grants.resolve", true, false, &["namespace", "org"], &[]),
     ("grants.pending_for_me", true, true, &["org"], &[]),
     ("grants.revoke", true, false, &["namespace", "org"], &[]),
     ("grants.approve", true, false, &["namespace", "org"], &[]),
@@ -1774,6 +1808,16 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("delegation.grant", false, false, &[], &[]),
     ("delegation.list", true, true, &["org"], &[]),
     ("delegation.revoke", true, false, &["org"], &[]),
+    ("delegation.admin_consent.set", true, false, &["org"], &[]),
+    (
+        "delegation.admin_consent.revoke",
+        true,
+        false,
+        &["org"],
+        &[],
+    ),
+    ("delegation.admin_consent.list", true, false, &["org"], &[]),
+    ("identity.members_in", true, true, &["org"], &[]),
     ("facts.list", true, true, &["namespace", "org"], &[]),
     ("facts.related", true, true, &["namespace", "org"], &[]),
     ("facts.traverse", true, true, &["namespace", "org"], &[]),
@@ -2919,12 +2963,19 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("document", ""),
             ("document_day", ""),
             ("document_source", ""),
+            ("mirror_purges", ""),
+            ("term_kind", ""),
+            ("term_name", ""),
             ("reply_offset", ""),
         ],
     ),
     (
         "code.bisect_candidates",
         &[("page", ""), ("audience", "audience")],
+    ),
+    (
+        "code.context_pack",
+        &[("page", ""), ("reply_offset", ""), ("audience", "audience")],
     ),
     (
         "code.review_brief",
@@ -2972,6 +3023,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("audience", "audience"),
         ],
     ),
+    ("delegation.consent_link", &[("audiences", "audiences")]),
     (
         "erasure.list",
         &[("person_email", ""), ("reply_offset", "")],
@@ -3001,6 +3053,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("document_review", "document_rules"),
             ("dry_run", ""),
             ("link_suggestions", ""),
+            ("memory_protection", "memory_protection"),
             ("preferred_namespaces", ""),
             ("protected_prefixes", "document_rules"),
         ],
@@ -3017,6 +3070,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         "namespace.register_ontology",
         &[
             ("code_refs", ""),
+            ("if_match_sha256", ""),
             ("transitive", ""),
             ("usage_notes", ""),
             ("audience", "audience"),
@@ -3055,6 +3109,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("preferred_sources", ""),
             ("tags", "card"),
             ("discover_org_wide", ""),
+            ("profile", ""),
             ("audience", "audience"),
         ],
     ),
@@ -3088,6 +3143,8 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("terms", "contract"),
             ("deletion_lag_action", "contract"),
             ("reads_as", "reads_as"),
+            ("profile", ""),
+            ("dry_run", ""),
             ("audience", "audience"),
         ],
     ),
@@ -3126,11 +3183,13 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("chars", ""),
             ("draft", ""),
             ("draft_id", ""),
+            ("explain", ""),
             ("fresh", ""),
             ("include_hidden", ""),
             ("include_turns", ""),
             ("items", "items"),
             ("lines", ""),
+            ("links", ""),
             ("machine_authored", ""),
             ("reply_unit", ""),
             ("turns_cursor", ""),
@@ -3211,12 +3270,16 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("date", ""),
             ("exclude", ""),
             ("exclude_tags", ""),
+            ("expand", ""),
             ("include_hidden", ""),
             ("include_turns", ""),
             ("kinds", ""),
             ("lifecycle", ""),
+            ("linked_to", ""),
             ("machine_authored", ""),
+            ("not_linked", ""),
             ("page", ""),
+            ("recheck_permissions", ""),
             ("reply_chars", ""),
             ("sources", ""),
             ("audience", "audience"),
@@ -3281,6 +3344,14 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "knowledge.vector_search_set",
+        &[("scope", ""), ("vector_class", "")],
+    ),
+    (
+        "knowledge.vector_search_status",
+        &[("vector_class", ""), ("reply_offset", "")],
+    ),
+    (
         "memory.export_evidence",
         &[
             ("own", "own"),
@@ -3299,6 +3370,18 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("reply_offset", ""),
             ("audience", "audience"),
         ],
+    ),
+    (
+        "memory.get",
+        &[
+            ("include_embedding_models", ""),
+            ("reply_offset", ""),
+            ("audience", "audience"),
+        ],
+    ),
+    (
+        "memory.import",
+        &[("entries[].valid_to", "valid_to_written")],
     ),
     (
         "memory.search",
@@ -3320,6 +3403,14 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     ("memory.link", &[("reaffirm", ""), ("successor_key", "")]),
+    (
+        "memory.pin",
+        &[("only_for", ""), ("stage", ""), ("audience", "audience")],
+    ),
+    (
+        "memory.set",
+        &[("only_for", ""), ("stage", ""), ("audience", "audience")],
+    ),
     (
         "memory.set_from_messages",
         &[("source_class", ""), ("audience", "audience")],
@@ -3343,6 +3434,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("audience", "audience"),
         ],
     ),
+    ("run.begin", &[("parent_run", "parent_run")]),
     (
         "search.query",
         &[
@@ -3353,14 +3445,18 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("date", ""),
             ("exclude", ""),
             ("exclude_tags", ""),
+            ("expand", ""),
             ("formats", ""),
             ("include_turns", ""),
             ("kinds", ""),
             ("lifecycle", ""),
+            ("linked_to", ""),
             ("live_deadline_ms", ""),
             ("match", ""),
             ("namespaces", ""),
+            ("not_linked", ""),
             ("order", ""),
+            ("recheck_permissions", ""),
             ("reply_chars", ""),
             ("session_ids", ""),
             ("since", ""),
@@ -3391,6 +3487,14 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     (
         "task.counts",
         &[("question_namespaces", ""), ("reply_offset", "")],
+    ),
+    (
+        "task.history",
+        &[
+            ("since_seq", ""),
+            ("reply_offset", ""),
+            ("audience", "audience"),
+        ],
     ),
     (
         "task.list",
@@ -3445,7 +3549,6 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         "code.changed_paths",
         &[("reply_offset", ""), ("audience", "audience")],
     ),
-    ("code.context_pack", &[("audience", "audience")]),
     (
         "code.context_packs",
         &[("reply_offset", ""), ("audience", "audience")],
@@ -3666,6 +3769,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("help.get", &[("reply_offset", "")]),
     ("help.search", &[("reply_offset", "")]),
     ("hypothesis.record", &[("audience", "audience")]),
+    ("identity.members_in", &[("reply_offset", "")]),
     (
         "inbox.list",
         &[("reply_offset", ""), ("audience", "audience")],
@@ -3749,7 +3853,6 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         &[("audience", "audience")],
     ),
     ("knowledge.suites.get", &[("audience", "audience")]),
-    ("knowledge.vector_search_status", &[("reply_offset", "")]),
     (
         "learnings.list",
         &[("reply_offset", ""), ("audience", "audience")],
@@ -3786,6 +3889,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ),
     ("memory.bulk_set", &[("audience", "audience")]),
     ("memory.chain", &[("audience", "audience")]),
+    ("memory.change_requests", &[("audience", "audience")]),
     ("memory.changes", &[("reply_offset", "")]),
     ("memory.consolidate", &[("audience", "audience")]),
     ("memory.copy_rule.list", &[("reply_offset", "")]),
@@ -3804,10 +3908,6 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ),
     ("memory.extraction_status", &[("reply_offset", "")]),
     ("memory.extraction_status_mine", &[("reply_offset", "")]),
-    (
-        "memory.get",
-        &[("reply_offset", ""), ("audience", "audience")],
-    ),
     (
         "memory.get_by_id",
         &[("reply_offset", ""), ("audience", "audience")],
@@ -3841,7 +3941,6 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         &[("reply_offset", ""), ("audience", "audience")],
     ),
     ("memory.owner_report", &[("reply_offset", "")]),
-    ("memory.pin", &[("audience", "audience")]),
     (
         "memory.proposals",
         &[("reply_offset", ""), ("audience", "audience")],
@@ -3875,7 +3974,6 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         "memory.search_trace_log",
         &[("reply_offset", ""), ("audience", "audience")],
     ),
-    ("memory.set", &[("audience", "audience")]),
     ("memory.set_aside", &[("audience", "audience")]),
     ("memory.stack", &[("audience", "audience")]),
     ("memory.statuses", &[("reply_offset", "")]),
@@ -3999,6 +4097,11 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         &[("reply_offset", ""), ("audience", "audience")],
     ),
     ("session.brief_save", &[("audience", "audience")]),
+    ("session.list", &[("reply_offset", "")]),
+    (
+        "session.receipt",
+        &[("reply_offset", ""), ("audience", "audience")],
+    ),
     ("skill.check", &[("audience", "audience")]),
     ("skill.fork", &[("audience", "audience")]),
     (
@@ -4034,10 +4137,6 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         &[("reply_offset", ""), ("audience", "audience")],
     ),
     ("task.heartbeat", &[("audience", "audience")]),
-    (
-        "task.history",
-        &[("reply_offset", ""), ("audience", "audience")],
-    ),
     ("task.progress", &[("audience", "audience")]),
     ("task.pull", &[("audience", "audience")]),
     ("task.reassign", &[("audience", "audience")]),
@@ -4154,11 +4253,13 @@ pub(crate) const SESSION_CONTENT_OPS: &[&str] = &[
 pub(crate) const NO_REPLAY_OPS: &[&str] = &[
     "admin.users",
     "assistant.ask",
+    "compliance.export",
     "delegation.consent_link",
     "delegation.grant",
     "erasure.speaker_preview",
     "grants.accept_invite",
     "grants.invite",
+    "grants.resolve",
     "instance.bundle.get_part",
     "instance.bundle.put_part",
     "instance.export",
@@ -4207,6 +4308,7 @@ pub(crate) const NAMESPACE_HINT_EXCLUSIONS: &[&str] = &[
     "grants.accept_invite",
     "memory.apply_everywhere",
     "memory.verify",
+    "session.list",
     "tracker.source.set_audience",
 ];
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -5508,6 +5610,8 @@ pub enum ContextPackInputOnlySectionsItem {
     Skills,
     #[serde(rename = "vocabulary")]
     Vocabulary,
+    #[serde(rename = "private_notes")]
+    PrivateNotes,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -7387,27 +7491,6 @@ pub enum DraftOutState {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
-pub enum KnowledgeGetOutputMarkRefCause {
-    #[serde(rename = "code")]
-    Code,
-    #[serde(rename = "source")]
-    Source,
-    #[serde(rename = "decision")]
-    Decision,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct KnowledgeGetOutputMarkRef {
-    pub mark_id: String,
-    pub section: String,
-    pub cause: KnowledgeGetOutputMarkRefCause,
-    #[serde(default)]
-    pub parts: Option<Vec<String>>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub enum OpenDraftOutAuthorKind {
     #[serde(rename = "person")]
     Person,
@@ -7431,8 +7514,8 @@ pub struct OpenDraftOut {
     pub author: String,
     pub author_kind: OpenDraftOutAuthorKind,
     pub age_s: Integer,
-    #[serde(default)]
-    pub clears_marks: Option<Vec<String>>,
+    #[serde(default = "default_open_draft_out_clears_marks")]
+    pub clears_marks: Vec<String>,
     #[serde(default = "default_open_draft_out_change_note")]
     pub change_note: String,
     #[serde(default = "default_open_draft_out_base_revision")]
@@ -7459,20 +7542,20 @@ pub enum DraftReviewOutPublishedAuthorKind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct DraftReviewOut {
-    #[serde(default)]
-    pub clears_marks: Option<Vec<KnowledgeGetOutputMarkRef>>,
-    #[serde(default)]
-    pub after_draft_marks: Option<Vec<KnowledgeGetOutputMarkRef>>,
-    #[serde(default)]
-    pub replaces: Option<Vec<ReplacedByOut>>,
-    #[serde(default)]
-    pub derived_from: Option<Vec<DerivedFromOut>>,
-    #[serde(default)]
-    pub ends_replaces: Option<Vec<ReplacesOut>>,
-    #[serde(default)]
-    pub ends_derived_from: Option<Vec<DerivedFromOut>>,
-    #[serde(default)]
-    pub outdates: Option<Vec<OpenDraftOut>>,
+    #[serde(default = "default_draft_review_out_clears_marks")]
+    pub clears_marks: Vec<MarkRef>,
+    #[serde(default = "default_draft_review_out_after_draft_marks")]
+    pub after_draft_marks: Vec<MarkRef>,
+    #[serde(default = "default_draft_review_out_replaces")]
+    pub replaces: Vec<ReplacedByOut>,
+    #[serde(default = "default_draft_review_out_derived_from")]
+    pub derived_from: Vec<DerivedFromOut>,
+    #[serde(default = "default_draft_review_out_ends_replaces")]
+    pub ends_replaces: Vec<ReplacesOut>,
+    #[serde(default = "default_draft_review_out_ends_derived_from")]
+    pub ends_derived_from: Vec<DerivedFromOut>,
+    #[serde(default = "default_draft_review_out_outdates")]
+    pub outdates: Vec<OpenDraftOut>,
     #[serde(default = "default_draft_review_out_writes_revision")]
     pub writes_revision: bool,
     #[serde(default = "default_draft_review_out_synced_from")]
@@ -7687,6 +7770,27 @@ pub struct Cut {
     pub next_live: Option<NextCall>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeFacetExplain {
+    pub field: String,
+    pub value: String,
+    #[serde(rename = "type")]
+    pub r#type: String,
+    pub rule_id: String,
+    pub input: String,
+    #[serde(default = "default_knowledge_facet_explain_span")]
+    pub span: Option<(Integer, Integer)>,
+    #[serde(default = "default_knowledge_facet_explain_excerpt")]
+    pub excerpt: Option<String>,
+    #[serde(default = "default_knowledge_facet_explain_entry")]
+    pub entry: Option<Integer>,
+    #[serde(default = "default_knowledge_facet_explain_generation")]
+    pub generation: Option<String>,
+    #[serde(default = "default_knowledge_facet_explain_inputs")]
+    pub inputs: Option<Vec<String>>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum FetchItemOutEvidence {
@@ -7886,8 +7990,158 @@ pub struct FetchItemOut {
     pub on_hold: Option<bool>,
     #[serde(default = "default_fetch_item_out_hold_ids")]
     pub hold_ids: Option<Vec<String>>,
+    #[serde(default = "default_fetch_item_out_facets")]
+    pub facets: Option<std::collections::HashMap<String, Vec<String>>>,
+    #[serde(default = "default_fetch_item_out_facet_explain")]
+    pub facet_explain: Option<Vec<KnowledgeFacetExplain>>,
     #[serde(default = "default_fetch_item_out_deferred")]
     pub deferred: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum GraphNodeState {
+    #[serde(rename = "live")]
+    Live,
+    #[serde(rename = "revised")]
+    Revised,
+    #[serde(rename = "gone")]
+    Gone,
+    #[serde(rename = "unresolved")]
+    Unresolved,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NodeCutReason {
+    #[serde(rename = "limit")]
+    Limit,
+    #[serde(rename = "hub")]
+    Hub,
+    #[serde(rename = "reply_budget")]
+    ReplyBudget,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NodeCut {
+    pub reason: NodeCutReason,
+    #[serde(default = "default_node_cut_remaining")]
+    pub remaining: Option<Integer>,
+    pub next: NextCall,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct GraphNode {
+    pub address: String,
+    #[serde(default = "default_graph_node_title")]
+    pub title: String,
+    pub kind: String,
+    #[serde(default = "default_graph_node_namespace")]
+    pub namespace: String,
+    #[serde(default = "default_graph_node_source_class")]
+    pub source_class: Option<String>,
+    pub state: GraphNodeState,
+    pub hop: Integer,
+    #[serde(default = "default_graph_node_moved_from")]
+    pub moved_from: Option<String>,
+    #[serde(default = "default_graph_node_hub")]
+    pub hub: Option<bool>,
+    #[serde(default = "default_graph_node_degree")]
+    pub degree: Option<Integer>,
+    #[serde(default = "default_graph_node_degree_bounded")]
+    pub degree_bounded: Option<bool>,
+    #[serde(default = "default_graph_node_truncated")]
+    pub truncated: Option<bool>,
+    #[serde(default = "default_graph_node_cut")]
+    pub cut: Option<NodeCut>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum GraphEdgeDirection {
+    #[serde(rename = "out")]
+    Out,
+    #[serde(rename = "in")]
+    In,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum GraphEdgeAuthority {
+    #[serde(rename = "strong")]
+    Strong,
+    #[serde(rename = "lead")]
+    Lead,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum GraphEdgeBasis {
+    #[serde(rename = "declared")]
+    Declared,
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "inferred")]
+    Inferred,
+    #[serde(rename = "decided")]
+    Decided,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Validity {
+    #[serde(default = "default_validity_from")]
+    pub from: Option<String>,
+    #[serde(default = "default_validity_to")]
+    pub to: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct GraphEdge {
+    pub from: String,
+    pub to: String,
+    pub relation: String,
+    pub direction: GraphEdgeDirection,
+    pub authority: GraphEdgeAuthority,
+    pub basis: GraphEdgeBasis,
+    pub asserters: Vec<String>,
+    #[serde(default = "default_graph_edge_attributes")]
+    pub attributes: std::collections::HashMap<String, String>,
+    #[serde(default = "default_graph_edge_validity")]
+    pub validity: Validity,
+    pub hop: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum GraphCutReason {
+    #[serde(rename = "nodes")]
+    Nodes,
+    #[serde(rename = "reply_budget")]
+    ReplyBudget,
+    #[serde(rename = "transport_ceiling")]
+    TransportCeiling,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct GraphCut {
+    pub reason: GraphCutReason,
+    pub next: NextCall,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Graph {
+    pub nodes: Vec<GraphNode>,
+    pub edges: Vec<GraphEdge>,
+    #[serde(default = "default_graph_truncated")]
+    pub truncated: bool,
+    #[serde(default = "default_graph_cut")]
+    pub cut: Option<GraphCut>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -8029,8 +8283,20 @@ pub struct KnowledgeGetOutput {
     pub on_hold: Option<bool>,
     #[serde(default = "default_knowledge_get_output_hold_ids")]
     pub hold_ids: Option<Vec<String>>,
+    #[serde(default = "default_knowledge_get_output_facets")]
+    pub facets: Option<std::collections::HashMap<String, Vec<String>>>,
+    #[serde(default = "default_knowledge_get_output_facet_explain")]
+    pub facet_explain: Option<Vec<KnowledgeFacetExplain>>,
     #[serde(default = "default_knowledge_get_output_items")]
     pub items: Option<Vec<FetchItemOut>>,
+    #[serde(default = "default_knowledge_get_output_graph")]
+    pub graph: Option<Graph>,
+    #[serde(default = "default_knowledge_get_output_applied")]
+    pub applied: Vec<Applied>,
+    #[serde(default = "default_knowledge_get_output_ignored_args")]
+    pub ignored_args: Option<Vec<String>>,
+    #[serde(default = "default_knowledge_get_output_namespaces_unread_count")]
+    pub namespaces_unread_count: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -8159,6 +8425,153 @@ pub enum KnowledgeGetInputMachineAuthored {
 pub enum KnowledgeGetInputDraft {
     #[serde(rename = "mine")]
     Mine,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LinksRequestDirection {
+    #[serde(rename = "out")]
+    Out,
+    #[serde(rename = "in")]
+    In,
+    #[serde(rename = "both")]
+    Both,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LinksRequestAuthority {
+    #[serde(rename = "strong")]
+    Strong,
+    #[serde(rename = "all")]
+    All,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LinksRequest {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub relations: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub direction: Option<LinksRequestDirection>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub authority: Option<LinksRequestAuthority>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub depth: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub limit: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub as_of: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub derived: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub cursor: Option<Option<String>>,
+}
+impl Default for LinksRequest {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl LinksRequest {
+    pub fn new() -> Self {
+        Self {
+            relations: None,
+            direction: None,
+            authority: None,
+            depth: None,
+            limit: None,
+            as_of: None,
+            derived: None,
+            cursor: None,
+        }
+    }
+    pub fn relations(mut self, relations: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.relations = Some(Some(relations.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn relations_null(mut self) -> Self {
+        self.relations = Some(None);
+        self
+    }
+    pub fn direction(mut self, direction: LinksRequestDirection) -> Self {
+        self.direction = Some(direction);
+        self
+    }
+    pub fn authority(mut self, authority: LinksRequestAuthority) -> Self {
+        self.authority = Some(authority);
+        self
+    }
+    pub fn depth(mut self, depth: impl Into<Integer>) -> Self {
+        self.depth = Some(depth.into());
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(Some(limit.into()));
+        self
+    }
+    pub fn limit_null(mut self) -> Self {
+        self.limit = Some(None);
+        self
+    }
+    pub fn as_of(mut self, as_of: impl Into<String>) -> Self {
+        self.as_of = Some(Some(as_of.into()));
+        self
+    }
+    pub fn as_of_null(mut self) -> Self {
+        self.as_of = Some(None);
+        self
+    }
+    pub fn derived(mut self, derived: bool) -> Self {
+        self.derived = Some(derived);
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(Some(cursor.into()));
+        self
+    }
+    pub fn cursor_null(mut self) -> Self {
+        self.cursor = Some(None);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeGetInputExplain {
+    #[serde(rename = "facets")]
+    Facets,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -8307,6 +8720,18 @@ pub struct KnowledgeGetInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub links: Option<Option<LinksRequest>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub explain: Option<Option<KnowledgeGetInputExplain>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for KnowledgeGetInput {
@@ -8340,6 +8765,8 @@ impl KnowledgeGetInput {
             machine_authored: None,
             draft: None,
             draft_id: None,
+            links: None,
+            explain: None,
             include_per_item: None,
         }
     }
@@ -8495,6 +8922,22 @@ impl KnowledgeGetInput {
         self.draft_id = Some(None);
         self
     }
+    pub fn links(mut self, links: LinksRequest) -> Self {
+        self.links = Some(Some(links));
+        self
+    }
+    pub fn links_null(mut self) -> Self {
+        self.links = Some(None);
+        self
+    }
+    pub fn explain(mut self, explain: KnowledgeGetInputExplain) -> Self {
+        self.explain = Some(Some(explain));
+        self
+    }
+    pub fn explain_null(mut self) -> Self {
+        self.explain = Some(None);
+        self
+    }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
         self.include_per_item = Some(Some(include_per_item));
         self
@@ -8639,6 +9082,8 @@ pub struct CodeLink {
     pub was_path: String,
     #[serde(default = "default_code_link_was_symbol")]
     pub was_symbol: String,
+    #[serde(default = "default_code_link_confirmed")]
+    pub confirmed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -8703,6 +9148,13 @@ pub enum KnowledgeSearchHitSince {
     Current,
     #[serde(rename = "changed")]
     Changed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LinkedItem {
+    pub edge: GraphEdge,
+    pub node: GraphNode,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -8828,6 +9280,10 @@ pub struct KnowledgeSearchHit {
     pub restored_since: Option<bool>,
     #[serde(default = "default_knowledge_search_hit_hidden")]
     pub hidden: String,
+    #[serde(default = "default_knowledge_search_hit_linked")]
+    pub linked: Option<Vec<LinkedItem>>,
+    #[serde(default = "default_knowledge_search_hit_linked_cut")]
+    pub linked_cut: Option<NodeCut>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -9045,6 +9501,140 @@ pub enum KnowledgeSearchInputDate {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum LinkedToDirection {
+    #[serde(rename = "out")]
+    Out,
+    #[serde(rename = "in")]
+    In,
+    #[serde(rename = "both")]
+    Both,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LinkedToAuthority {
+    #[serde(rename = "strong")]
+    Strong,
+    #[serde(rename = "all")]
+    All,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LinkedTo {
+    pub address: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub namespace: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub relations: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub direction: Option<LinkedToDirection>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub authority: Option<LinkedToAuthority>,
+}
+impl LinkedTo {
+    pub fn new(address: impl Into<String>) -> Self {
+        Self {
+            address: address.into(),
+            namespace: None,
+            relations: None,
+            direction: None,
+            authority: None,
+        }
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(Some(namespace.into()));
+        self
+    }
+    pub fn namespace_null(mut self) -> Self {
+        self.namespace = Some(None);
+        self
+    }
+    pub fn relations(mut self, relations: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.relations = Some(Some(relations.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn relations_null(mut self) -> Self {
+        self.relations = Some(None);
+        self
+    }
+    pub fn direction(mut self, direction: LinkedToDirection) -> Self {
+        self.direction = Some(direction);
+        self
+    }
+    pub fn authority(mut self, authority: LinkedToAuthority) -> Self {
+        self.authority = Some(authority);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NotLinkedDirection {
+    #[serde(rename = "out")]
+    Out,
+    #[serde(rename = "in")]
+    In,
+    #[serde(rename = "both")]
+    Both,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NotLinkedAuthority {
+    #[serde(rename = "strong")]
+    Strong,
+    #[serde(rename = "all")]
+    All,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NotLinked {
+    pub relations: Vec<String>,
+    pub direction: NotLinkedDirection,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub authority: Option<NotLinkedAuthority>,
+}
+impl NotLinked {
+    pub fn new(
+        relations: impl IntoIterator<Item = impl Into<String>>,
+        direction: NotLinkedDirection,
+    ) -> Self {
+        Self {
+            relations: relations.into_iter().map(Into::into).collect(),
+            direction,
+            authority: None,
+        }
+    }
+    pub fn authority(mut self, authority: NotLinkedAuthority) -> Self {
+        self.authority = Some(authority);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum KnowledgeSearchInputNamespaceScope {
     #[serde(rename = "this")]
     This,
@@ -9165,6 +9755,101 @@ pub enum KnowledgeSearchInputMachineAuthored {
     Exclude,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ExpandLinksAuthority {
+    #[serde(rename = "strong")]
+    Strong,
+    #[serde(rename = "all")]
+    All,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ExpandLinks {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub relations: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub authority: Option<ExpandLinksAuthority>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub limit: Option<Option<Integer>>,
+}
+impl Default for ExpandLinks {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl ExpandLinks {
+    pub fn new() -> Self {
+        Self {
+            relations: None,
+            authority: None,
+            limit: None,
+        }
+    }
+    pub fn relations(mut self, relations: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.relations = Some(Some(relations.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn relations_null(mut self) -> Self {
+        self.relations = Some(None);
+        self
+    }
+    pub fn authority(mut self, authority: ExpandLinksAuthority) -> Self {
+        self.authority = Some(authority);
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(Some(limit.into()));
+        self
+    }
+    pub fn limit_null(mut self) -> Self {
+        self.limit = Some(None);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ExpandRequest {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub links: Option<Option<ExpandLinks>>,
+}
+impl Default for ExpandRequest {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl ExpandRequest {
+    pub fn new() -> Self {
+        Self { links: None }
+    }
+    pub fn links(mut self, links: ExpandLinks) -> Self {
+        self.links = Some(Some(links));
+        self
+    }
+    pub fn links_null(mut self) -> Self {
+        self.links = Some(None);
+        self
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSearchInput {
@@ -9247,6 +9932,18 @@ pub struct KnowledgeSearchInput {
         deserialize_with = "present_value"
     )]
     pub kinds: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub linked_to: Option<Option<LinkedTo>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub not_linked: Option<Option<NotLinked>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -9449,6 +10146,12 @@ pub struct KnowledgeSearchInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub recheck_permissions: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub fields: Option<Option<Vec<String>>>,
@@ -9481,6 +10184,12 @@ pub struct KnowledgeSearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub expand: Option<Option<ExpandRequest>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeSearchInput {
@@ -9500,6 +10209,8 @@ impl KnowledgeSearchInput {
             date: None,
             sources: None,
             kinds: None,
+            linked_to: None,
+            not_linked: None,
             top_k: None,
             namespace_scope: None,
             namespaces: None,
@@ -9533,11 +10244,13 @@ impl KnowledgeSearchInput {
             live_sources: None,
             coverage: None,
             snippet_chars: None,
+            recheck_permissions: None,
             fields: None,
             format: None,
             lifecycle: None,
             machine_authored: None,
             include_hidden: None,
+            expand: None,
             include_per_item: None,
         }
     }
@@ -9618,6 +10331,22 @@ impl KnowledgeSearchInput {
     }
     pub fn kinds(mut self, kinds: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.kinds = Some(kinds.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn linked_to(mut self, linked_to: LinkedTo) -> Self {
+        self.linked_to = Some(Some(linked_to));
+        self
+    }
+    pub fn linked_to_null(mut self) -> Self {
+        self.linked_to = Some(None);
+        self
+    }
+    pub fn not_linked(mut self, not_linked: NotLinked) -> Self {
+        self.not_linked = Some(Some(not_linked));
+        self
+    }
+    pub fn not_linked_null(mut self) -> Self {
+        self.not_linked = Some(None);
         self
     }
     pub fn top_k(mut self, top_k: impl Into<Integer>) -> Self {
@@ -9774,6 +10503,10 @@ impl KnowledgeSearchInput {
         self.snippet_chars = Some(None);
         self
     }
+    pub fn recheck_permissions(mut self, recheck_permissions: impl Into<Integer>) -> Self {
+        self.recheck_permissions = Some(recheck_permissions.into());
+        self
+    }
     pub fn fields(mut self, fields: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.fields = Some(Some(fields.into_iter().map(Into::into).collect()));
         self
@@ -9799,6 +10532,14 @@ impl KnowledgeSearchInput {
     }
     pub fn include_hidden(mut self, include_hidden: bool) -> Self {
         self.include_hidden = Some(include_hidden);
+        self
+    }
+    pub fn expand(mut self, expand: ExpandRequest) -> Self {
+        self.expand = Some(Some(expand));
+        self
+    }
+    pub fn expand_null(mut self) -> Self {
+        self.expand = Some(None);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -9930,6 +10671,57 @@ pub enum MemoryGetOutputOrigin {
     Document,
     #[serde(rename = "recorded")]
     Recorded,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DependencyChange {
+    pub path: String,
+    pub symbol: String,
+    pub changed_since: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryGetOutputCodeState0 {
+    #[serde(rename = "fresh")]
+    Fresh,
+    #[serde(rename = "moved")]
+    Moved,
+    #[serde(rename = "changed")]
+    Changed,
+    #[serde(rename = "unresolved")]
+    Unresolved,
+    #[serde(rename = "missing")]
+    Missing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryGetOutputCodeState1 {
+    #[serde(rename = "")]
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum MemoryGetOutputCodeState {
+    Variant0(MemoryGetOutputCodeState0),
+    Variant1(MemoryGetOutputCodeState1),
+}
+impl<'de> Deserialize<'de> for MemoryGetOutputCodeState {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<MemoryGetOutputCodeState0>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<MemoryGetOutputCodeState1>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for MemoryGetOutputCodeState",
+        ))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -10222,6 +11014,22 @@ pub struct UpstreamChange {
     pub keep_call: Option<KeepCall>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NamesReplaced {
+    pub name: String,
+    pub about: String,
+    pub change: String,
+    pub changed_at: String,
+    pub namespace: String,
+    pub memory_key: String,
+    pub memory_id: String,
+    pub agent: String,
+    pub user_id: String,
+    pub session_id: String,
+    pub text: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum QuoteOutLinkKind {
@@ -10372,6 +11180,18 @@ pub struct MemoryGetOutput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub private: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub private_to: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub kind_state: Option<Option<KindState>>,
@@ -10393,6 +11213,36 @@ pub struct MemoryGetOutput {
         deserialize_with = "present_nullable"
     )]
     pub check_flags: Option<Option<Vec<CheckFlagOut>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dependencies_changed: Option<Vec<DependencyChange>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dependencies_changed_more: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dependencies_note: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub code_state: Option<MemoryGetOutputCodeState>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub changed_since: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -10465,6 +11315,18 @@ pub struct MemoryGetOutput {
         deserialize_with = "present_value"
     )]
     pub next: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub searched: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -10660,6 +11522,18 @@ pub struct MemoryGetOutput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub names_replaced: Option<Vec<NamesReplaced>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub names_replaced_more: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub quote: Option<Option<QuoteOut>>,
@@ -10758,6 +11632,12 @@ pub struct MemoryGetOutput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub files: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub content_sha256: Option<String>,
     #[serde(
         default,
@@ -10807,6 +11687,12 @@ pub struct MemoryGetOutput {
         deserialize_with = "present_value"
     )]
     pub verification: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub protected: Option<bool>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -10885,6 +11771,12 @@ pub struct MemoryGetOutput {
         deserialize_with = "present_nullable"
     )]
     pub shared: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub embedding_models: Option<Option<Vec<String>>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -11041,6 +11933,12 @@ pub struct MemoryGetInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub include_embedding_models: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -11070,6 +11968,7 @@ impl MemoryGetInput {
             follow: None,
             include_reviews: None,
             include_shared: None,
+            include_embedding_models: None,
             include_per_item: None,
         }
     }
@@ -11191,6 +12090,10 @@ impl MemoryGetInput {
     }
     pub fn include_shared(mut self, include_shared: bool) -> Self {
         self.include_shared = Some(include_shared);
+        self
+    }
+    pub fn include_embedding_models(mut self, include_embedding_models: bool) -> Self {
+        self.include_embedding_models = Some(include_embedding_models);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -11332,6 +12235,14 @@ pub enum MemorySearchHitFactScope {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemorySearchHit {
+    #[serde(default = "default_memory_search_hit_names_replaced")]
+    pub names_replaced: Vec<NamesReplaced>,
+    #[serde(default = "default_memory_search_hit_names_replaced_more")]
+    pub names_replaced_more: Integer,
+    #[serde(default = "default_memory_search_hit_private")]
+    pub private: bool,
+    #[serde(default = "default_memory_search_hit_private_to")]
+    pub private_to: String,
     #[serde(default = "default_memory_search_hit_kind_state")]
     pub kind_state: Option<KindState>,
     #[serde(default = "default_memory_search_hit_origin")]
@@ -11445,6 +12356,8 @@ pub struct MemorySearchHit {
     pub upstream_changed: Option<bool>,
     #[serde(default = "default_memory_search_hit_upstream_change")]
     pub upstream_change: Option<UpstreamFlag>,
+    #[serde(default = "default_memory_search_hit_protected")]
+    pub protected: bool,
     #[serde(default = "default_memory_search_hit_explanation")]
     pub explanation: String,
     #[serde(default = "default_memory_search_hit_session_id")]
@@ -11520,6 +12433,10 @@ pub struct MemorySearchOutput {
     pub results: Vec<MemorySearchHit>,
     #[serde(default = "default_memory_search_output_taken_up_results")]
     pub taken_up_results: Vec<MemorySearchHit>,
+    #[serde(default = "default_memory_search_output_private_results")]
+    pub private_results: Vec<MemorySearchHit>,
+    #[serde(default = "default_memory_search_output_searched")]
+    pub searched: String,
     #[serde(default = "default_memory_search_output_coverage")]
     pub coverage: Option<Coverage>,
     #[serde(default = "default_memory_search_output_code_note")]
@@ -12914,6 +13831,51 @@ pub struct MemorySetPeer {
     pub similarity: f64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OntologyNoteKind {
+    #[serde(rename = "relation_verb")]
+    RelationVerb,
+    #[serde(rename = "entity_type")]
+    EntityType,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OntologyNoteReason {
+    #[serde(rename = "alias")]
+    Alias,
+    #[serde(rename = "unregistered")]
+    Unregistered,
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "retired")]
+    Retired,
+    #[serde(rename = "type_unregistered")]
+    TypeUnregistered,
+    #[serde(rename = "type_pending")]
+    TypePending,
+    #[serde(rename = "type_ambiguous")]
+    TypeAmbiguous,
+    #[serde(rename = "entity_not_named")]
+    EntityNotNamed,
+    #[serde(rename = "endpoint_type")]
+    EndpointType,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OntologyNote {
+    pub kind: OntologyNoteKind,
+    pub name: String,
+    pub reason: OntologyNoteReason,
+    #[serde(default = "default_ontology_note_stored_as")]
+    pub stored_as: String,
+    pub text: String,
+    #[serde(default = "default_ontology_note_suggest")]
+    pub suggest: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemorySetOutput {
@@ -12954,6 +13916,36 @@ pub struct MemorySetOutput {
     pub advisories: Vec<String>,
     #[serde(default = "default_memory_set_output_chunks_written")]
     pub chunks_written: Integer,
+    #[serde(default = "default_memory_set_output_ontology_notes")]
+    pub ontology_notes: Vec<OntologyNote>,
+    #[serde(default = "default_memory_set_output_private")]
+    pub private: bool,
+    #[serde(default = "default_memory_set_output_private_to")]
+    pub private_to: String,
+    #[serde(default = "default_memory_set_output_recorded_conversation_note")]
+    pub recorded_conversation_note: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemorySetInputStage {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "decided")]
+    Decided,
+    #[serde(rename = "undecided")]
+    Undecided,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemorySetInputOnlyFor {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "session")]
+    Session,
+    #[serde(rename = "branch")]
+    Branch,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -13152,6 +14144,24 @@ pub struct MemorySetInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub stage: Option<MemorySetInputStage>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub only_for: Option<MemorySetInputOnlyFor>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub private: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub entities: Option<Vec<String>>,
     #[serde(
         default,
@@ -13300,6 +14310,9 @@ impl MemorySetInput {
             memory_type: None,
             value: value.into(),
             tags: None,
+            stage: None,
+            only_for: None,
+            private: None,
             entities: None,
             relations: None,
             files: None,
@@ -13363,6 +14376,18 @@ impl MemorySetInput {
     }
     pub fn tags(mut self, tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.tags = Some(tags.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn stage(mut self, stage: MemorySetInputStage) -> Self {
+        self.stage = Some(stage);
+        self
+    }
+    pub fn only_for(mut self, only_for: MemorySetInputOnlyFor) -> Self {
+        self.only_for = Some(only_for);
+        self
+    }
+    pub fn private(mut self, private: bool) -> Self {
+        self.private = Some(private);
         self
     }
     pub fn entities(mut self, entities: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -13593,6 +14618,26 @@ pub enum OpsCapabilitiesOutputAssistantAudience {
     Enforced,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OpsCapabilitiesOutputWriteLabels {
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "enforced")]
+    Enforced,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OpsCapabilitiesOutputAuditReadsRequired {
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "bots")]
+    Bots,
+    #[serde(rename = "all")]
+    All,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct OpsCapabilitiesOutput {
@@ -13620,6 +14665,10 @@ pub struct OpsCapabilitiesOutput {
     pub audience: OpsCapabilitiesOutputAudience,
     #[serde(default = "default_ops_capabilities_output_assistant_audience")]
     pub assistant_audience: OpsCapabilitiesOutputAssistantAudience,
+    #[serde(default = "default_ops_capabilities_output_write_labels")]
+    pub write_labels: OpsCapabilitiesOutputWriteLabels,
+    #[serde(default = "default_ops_capabilities_output_audit_reads_required")]
+    pub audit_reads_required: Option<OpsCapabilitiesOutputAuditReadsRequired>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -14318,6 +15367,8 @@ pub struct AssistantCompletion {
     pub request_id: String,
     #[serde(default = "default_assistant_completion_turn_key_checked")]
     pub turn_key_checked: Option<bool>,
+    #[serde(default = "default_assistant_completion_effort_applied")]
+    pub effort_applied: bool,
     pub outcome: AssistantCompletionOutcome,
 }
 
@@ -14417,6 +15468,19 @@ impl AssistantMessage {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AssistantAskInputEffort {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "low")]
+    Low,
+    #[serde(rename = "medium")]
+    Medium,
+    #[serde(rename = "high")]
+    High,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct AssistantAskInput {
@@ -14466,6 +15530,12 @@ pub struct AssistantAskInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub effort: Option<AssistantAskInputEffort>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -14481,6 +15551,7 @@ impl AssistantAskInput {
             answer_chars: None,
             turn_key: None,
             history_budget_chars: None,
+            effort: None,
             include_per_item: None,
         }
     }
@@ -14526,6 +15597,10 @@ impl AssistantAskInput {
     }
     pub fn history_budget_chars_null(mut self) -> Self {
         self.history_budget_chars = Some(None);
+        self
+    }
+    pub fn effort(mut self, effort: AssistantAskInputEffort) -> Self {
+        self.effort = Some(effort);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -14596,6 +15671,12 @@ pub struct AuditListRow {
         deserialize_with = "present_value"
     )]
     pub row_hash: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub mirror: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -14606,6 +15687,17 @@ pub struct AuditListOutput {
     pub next_cursor: Option<String>,
     #[serde(default = "default_audit_list_output_document_sha256s")]
     pub document_sha256s: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AuditListInputTermKind {
+    #[serde(rename = "entity_type")]
+    EntityType,
+    #[serde(rename = "relation_verb")]
+    RelationVerb,
+    #[serde(rename = "attribute")]
+    Attribute,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -14668,6 +15760,12 @@ pub struct AuditListInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub until: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
@@ -14701,6 +15799,24 @@ pub struct AuditListInput {
         deserialize_with = "present_nullable"
     )]
     pub document_day: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub term_kind: Option<Option<AuditListInputTermKind>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub term_name: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub mirror_purges: Option<bool>,
 }
 impl Default for AuditListInput {
     fn default() -> Self {
@@ -14719,12 +15835,16 @@ impl AuditListInput {
             event_type: None,
             actor: None,
             since: None,
+            until: None,
             limit: None,
             cursor: None,
             fields: None,
             document: None,
             document_source: None,
             document_day: None,
+            term_kind: None,
+            term_name: None,
+            mirror_purges: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -14795,6 +15915,14 @@ impl AuditListInput {
         self.since = Some(None);
         self
     }
+    pub fn until(mut self, until: impl Into<String>) -> Self {
+        self.until = Some(Some(until.into()));
+        self
+    }
+    pub fn until_null(mut self) -> Self {
+        self.until = Some(None);
+        self
+    }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
         self
@@ -14839,12 +15967,343 @@ impl AuditListInput {
         self.document_day = Some(None);
         self
     }
+    pub fn term_kind(mut self, term_kind: AuditListInputTermKind) -> Self {
+        self.term_kind = Some(Some(term_kind));
+        self
+    }
+    pub fn term_kind_null(mut self) -> Self {
+        self.term_kind = Some(None);
+        self
+    }
+    pub fn term_name(mut self, term_name: impl Into<String>) -> Self {
+        self.term_name = Some(Some(term_name.into()));
+        self
+    }
+    pub fn term_name_null(mut self) -> Self {
+        self.term_name = Some(None);
+        self
+    }
+    pub fn mirror_purges(mut self, mirror_purges: bool) -> Self {
+        self.mirror_purges = Some(mirror_purges);
+        self
+    }
     pub async fn send(
         self,
         client: &crate::Client,
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<AuditListOutput>, crate::CallFailure> {
         client.call("audit.list", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ReceiptRowStore {
+    #[serde(rename = "ordinary")]
+    Ordinary,
+    #[serde(rename = "private")]
+    Private,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ReceiptRow {
+    pub ts: String,
+    pub receipt_id: String,
+    pub store: ReceiptRowStore,
+    pub request_id: String,
+    pub operation: String,
+    pub namespace: String,
+    pub kind: String,
+    pub item_key: String,
+    #[serde(default = "default_receipt_row_version")]
+    pub version: Option<Integer>,
+    #[serde(default = "default_receipt_row_content_sha256")]
+    pub content_sha256: Option<String>,
+    #[serde(default = "default_receipt_row_chunk_idx")]
+    pub chunk_idx: Integer,
+    #[serde(default = "default_receipt_row_source_id")]
+    pub source_id: String,
+    #[serde(default = "default_receipt_row_leg")]
+    pub leg: String,
+    #[serde(default = "default_receipt_row_credential_mode")]
+    pub credential_mode: String,
+    #[serde(default = "default_receipt_row_op_digest")]
+    pub op_digest: String,
+    #[serde(default = "default_receipt_row_rows")]
+    pub rows: Integer,
+    #[serde(default = "default_receipt_row_bytes")]
+    pub bytes: Integer,
+    #[serde(default = "default_receipt_row_actor")]
+    pub actor: String,
+    #[serde(default = "default_receipt_row_bot")]
+    pub bot: String,
+    #[serde(default = "default_receipt_row_person")]
+    pub person: String,
+    #[serde(default = "default_receipt_row_audience")]
+    pub audience: Vec<String>,
+    #[serde(default = "default_receipt_row_agent")]
+    pub agent: String,
+    #[serde(default = "default_receipt_row_user_id")]
+    pub user_id: String,
+    #[serde(default = "default_receipt_row_session_id")]
+    pub session_id: String,
+    #[serde(default = "default_receipt_row_run_id")]
+    pub run_id: String,
+    #[serde(default = "default_receipt_row_token_id")]
+    pub token_id: String,
+    #[serde(default = "default_receipt_row_consumer")]
+    pub consumer: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AuditReadsOutput {
+    #[serde(default = "default_audit_reads_output_coverage")]
+    pub coverage: Option<Coverage>,
+    #[serde(default = "default_audit_reads_output_applied")]
+    pub applied: Vec<Applied>,
+    #[serde(default = "default_audit_reads_output_truncated")]
+    pub truncated: bool,
+    #[serde(default = "default_audit_reads_output_cut")]
+    pub cut: Option<Cut>,
+    #[serde(default = "default_audit_reads_output_ignored_args")]
+    pub ignored_args: Option<Vec<String>>,
+    #[serde(default = "default_audit_reads_output_namespaces_unread_count")]
+    pub namespaces_unread_count: Option<Integer>,
+    #[serde(default = "default_audit_reads_output_set_changed")]
+    pub set_changed: Option<bool>,
+    pub rows: Vec<ReceiptRow>,
+    pub since: String,
+    pub until: String,
+    #[serde(default = "default_audit_reads_output_private_read")]
+    pub private_read: bool,
+    #[serde(default = "default_audit_reads_output_next")]
+    pub next: Option<NextCall>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ItemFilter {
+    pub kind: String,
+    pub key: String,
+}
+impl ItemFilter {
+    pub fn new(kind: impl Into<String>, key: impl Into<String>) -> Self {
+        Self {
+            kind: kind.into(),
+            key: key.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AuditReadsInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_chars: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub namespace: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub actor: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub bot: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub person: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub source_id: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub item: Option<Option<ItemFilter>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub request_id: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub since: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub until: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub cursor: Option<Option<String>>,
+}
+impl Default for AuditReadsInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl AuditReadsInput {
+    pub fn new() -> Self {
+        Self {
+            reply_chars: None,
+            org: None,
+            namespace: None,
+            actor: None,
+            bot: None,
+            person: None,
+            source_id: None,
+            item: None,
+            request_id: None,
+            since: None,
+            until: None,
+            limit: None,
+            cursor: None,
+        }
+    }
+    pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
+        self.reply_chars = Some(Some(reply_chars.into()));
+        self
+    }
+    pub fn reply_chars_null(mut self) -> Self {
+        self.reply_chars = Some(None);
+        self
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(Some(namespace.into()));
+        self
+    }
+    pub fn namespace_null(mut self) -> Self {
+        self.namespace = Some(None);
+        self
+    }
+    pub fn actor(mut self, actor: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.actor = Some(Some(actor.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn actor_null(mut self) -> Self {
+        self.actor = Some(None);
+        self
+    }
+    pub fn bot(mut self, bot: impl Into<String>) -> Self {
+        self.bot = Some(Some(bot.into()));
+        self
+    }
+    pub fn bot_null(mut self) -> Self {
+        self.bot = Some(None);
+        self
+    }
+    pub fn person(mut self, person: impl Into<String>) -> Self {
+        self.person = Some(Some(person.into()));
+        self
+    }
+    pub fn person_null(mut self) -> Self {
+        self.person = Some(None);
+        self
+    }
+    pub fn source_id(mut self, source_id: impl Into<String>) -> Self {
+        self.source_id = Some(Some(source_id.into()));
+        self
+    }
+    pub fn source_id_null(mut self) -> Self {
+        self.source_id = Some(None);
+        self
+    }
+    pub fn item(mut self, item: ItemFilter) -> Self {
+        self.item = Some(Some(item));
+        self
+    }
+    pub fn item_null(mut self) -> Self {
+        self.item = Some(None);
+        self
+    }
+    pub fn request_id(mut self, request_id: impl Into<String>) -> Self {
+        self.request_id = Some(Some(request_id.into()));
+        self
+    }
+    pub fn request_id_null(mut self) -> Self {
+        self.request_id = Some(None);
+        self
+    }
+    pub fn since(mut self, since: impl Into<String>) -> Self {
+        self.since = Some(Some(since.into()));
+        self
+    }
+    pub fn since_null(mut self) -> Self {
+        self.since = Some(None);
+        self
+    }
+    pub fn until(mut self, until: impl Into<String>) -> Self {
+        self.until = Some(Some(until.into()));
+        self
+    }
+    pub fn until_null(mut self) -> Self {
+        self.until = Some(None);
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(Some(cursor.into()));
+        self
+    }
+    pub fn cursor_null(mut self) -> Self {
+        self.cursor = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<AuditReadsOutput>, crate::CallFailure> {
+        client.call("audit.reads", &self, options).await
     }
 }
 
@@ -14859,6 +16318,8 @@ pub struct BlacklistAddOutput {
     pub swept_truncated: bool,
     #[serde(default = "default_blacklist_add_output_sweep_error")]
     pub sweep_error: String,
+    #[serde(default = "default_blacklist_add_output_skipped_protected")]
+    pub skipped_protected: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -15265,6 +16726,8 @@ pub struct BlacklistSweepOutput {
     pub truncated: bool,
     #[serde(default = "default_blacklist_sweep_output_error")]
     pub error: String,
+    #[serde(default = "default_blacklist_sweep_output_skipped_protected")]
+    pub skipped_protected: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -17873,6 +19336,27 @@ impl CodeCalibrateInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct OverlayUnused {
+    pub path: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OverlayChangeWire {
+    pub change: String,
+    pub path: String,
+    pub line: Integer,
+    #[serde(default = "default_overlay_change_wire_was_line")]
+    pub was_line: Integer,
+    #[serde(default = "default_overlay_change_wire_caller")]
+    pub caller: String,
+    #[serde(default = "default_overlay_change_wire_callee")]
+    pub callee: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CodeEdgeWire {
     pub edge_kind: String,
     pub from_symbol: String,
@@ -17887,6 +19371,8 @@ pub struct CodeEdgeWire {
     pub via_override: String,
     #[serde(default = "default_code_edge_wire_via")]
     pub via: String,
+    #[serde(default = "default_code_edge_wire_resolved")]
+    pub resolved: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -17934,6 +19420,18 @@ pub struct CodeCandidateSitesWire {
     pub groups: Vec<CodeCandidateGroupWire>,
     #[serde(default = "default_code_candidate_sites_wire_note")]
     pub note: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RegistrationWire {
+    pub text: String,
+    pub role: String,
+    pub key: String,
+    #[serde(default = "default_registration_wire_container")]
+    pub container: String,
+    pub path: String,
+    pub line: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -17987,6 +19485,14 @@ pub struct CrossRepoBlock {
 pub struct CodeCallersOutput {
     #[serde(default = "default_code_callers_output_audience")]
     pub audience: Option<String>,
+    #[serde(default = "default_code_callers_output_overlay_unused")]
+    pub overlay_unused: Vec<OverlayUnused>,
+    #[serde(default = "default_code_callers_output_overlay_changes")]
+    pub overlay_changes: Vec<OverlayChangeWire>,
+    #[serde(default = "default_code_callers_output_overlay_changes_more")]
+    pub overlay_changes_more: Integer,
+    #[serde(default = "default_code_callers_output_overlay_changes_known")]
+    pub overlay_changes_known: bool,
     #[serde(default = "default_code_callers_output_lessons")]
     pub lessons: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_code_callers_output_lessons_left_out")]
@@ -18027,6 +19533,10 @@ pub struct CodeCallersOutput {
     pub by_hop_counts: std::collections::HashMap<String, Integer>,
     #[serde(default = "default_code_callers_output_candidate_sites")]
     pub candidate_sites: Option<CodeCandidateSitesWire>,
+    #[serde(default = "default_code_callers_output_registrations")]
+    pub registrations: Vec<RegistrationWire>,
+    #[serde(default = "default_code_callers_output_registrations_more")]
+    pub registrations_more: Integer,
     #[serde(default = "default_code_callers_output_cross_repo")]
     pub cross_repo: Option<CrossRepoBlock>,
     #[serde(default = "default_code_callers_output_trace_run_id")]
@@ -18078,6 +19588,24 @@ pub struct CodeCalleesInput {
         deserialize_with = "present_value"
     )]
     pub lesson_namespaces: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub working_files: Option<std::collections::HashMap<String, String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub working_deleted: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub working_diff: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -18214,6 +19742,9 @@ impl CodeCalleesInput {
             reply_set: None,
             include_lessons: None,
             lesson_namespaces: None,
+            working_files: None,
+            working_deleted: None,
+            working_diff: None,
             pr_files: None,
             pr_diff: None,
             pr_head_sha: None,
@@ -18285,6 +19816,24 @@ impl CodeCalleesInput {
         lesson_namespaces: impl IntoIterator<Item = impl Into<String>>,
     ) -> Self {
         self.lesson_namespaces = Some(lesson_namespaces.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn working_files(
+        mut self,
+        working_files: std::collections::HashMap<String, String>,
+    ) -> Self {
+        self.working_files = Some(working_files);
+        self
+    }
+    pub fn working_deleted(
+        mut self,
+        working_deleted: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.working_deleted = Some(working_deleted.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn working_diff(mut self, working_diff: impl Into<String>) -> Self {
+        self.working_diff = Some(working_diff.into());
         self
     }
     pub fn pr_files(mut self, pr_files: std::collections::HashMap<String, String>) -> Self {
@@ -18438,6 +19987,24 @@ pub struct CodeCallersInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub working_files: Option<std::collections::HashMap<String, String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub working_deleted: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub working_diff: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub pr_files: Option<std::collections::HashMap<String, String>>,
     #[serde(
         default,
@@ -18569,6 +20136,9 @@ impl CodeCallersInput {
             reply_set: None,
             include_lessons: None,
             lesson_namespaces: None,
+            working_files: None,
+            working_deleted: None,
+            working_diff: None,
             pr_files: None,
             pr_diff: None,
             pr_head_sha: None,
@@ -18640,6 +20210,24 @@ impl CodeCallersInput {
         lesson_namespaces: impl IntoIterator<Item = impl Into<String>>,
     ) -> Self {
         self.lesson_namespaces = Some(lesson_namespaces.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn working_files(
+        mut self,
+        working_files: std::collections::HashMap<String, String>,
+    ) -> Self {
+        self.working_files = Some(working_files);
+        self
+    }
+    pub fn working_deleted(
+        mut self,
+        working_deleted: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.working_deleted = Some(working_deleted.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn working_diff(mut self, working_diff: impl Into<String>) -> Self {
+        self.working_diff = Some(working_diff.into());
         self
     }
     pub fn pr_files(mut self, pr_files: std::collections::HashMap<String, String>) -> Self {
@@ -19605,6 +21193,24 @@ pub struct CodeContextPackInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_offset: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_item_offset: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_set: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub include_lessons: Option<bool>,
@@ -19671,6 +21277,12 @@ pub struct CodeContextPackInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub page: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -19685,6 +21297,9 @@ impl CodeContextPackInput {
         Self {
             audience: None,
             reply_chars: None,
+            reply_offset: None,
+            reply_item_offset: None,
+            reply_set: None,
             include_lessons: None,
             lesson_namespaces: None,
             org: None,
@@ -19696,6 +21311,7 @@ impl CodeContextPackInput {
             task: None,
             token_budget: None,
             sections: None,
+            page: None,
             include_per_item: None,
         }
     }
@@ -19713,6 +21329,30 @@ impl CodeContextPackInput {
     }
     pub fn reply_chars_null(mut self) -> Self {
         self.reply_chars = Some(None);
+        self
+    }
+    pub fn reply_offset(mut self, reply_offset: impl Into<Integer>) -> Self {
+        self.reply_offset = Some(Some(reply_offset.into()));
+        self
+    }
+    pub fn reply_offset_null(mut self) -> Self {
+        self.reply_offset = Some(None);
+        self
+    }
+    pub fn reply_item_offset(mut self, reply_item_offset: impl Into<Integer>) -> Self {
+        self.reply_item_offset = Some(Some(reply_item_offset.into()));
+        self
+    }
+    pub fn reply_item_offset_null(mut self) -> Self {
+        self.reply_item_offset = Some(None);
+        self
+    }
+    pub fn reply_set(mut self, reply_set: impl Into<String>) -> Self {
+        self.reply_set = Some(Some(reply_set.into()));
+        self
+    }
+    pub fn reply_set_null(mut self) -> Self {
+        self.reply_set = Some(None);
         self
     }
     pub fn include_lessons(mut self, include_lessons: bool) -> Self {
@@ -19760,6 +21400,10 @@ impl CodeContextPackInput {
     }
     pub fn sections(mut self, sections: Vec<CodeContextPackInputSectionsItem>) -> Self {
         self.sections = Some(sections);
+        self
+    }
+    pub fn page(mut self, page: impl Into<String>) -> Self {
+        self.page = Some(page.into());
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -21916,6 +23560,14 @@ pub struct CodeEditReadSource {
 pub struct CodeSymbolOutput {
     #[serde(default = "default_code_symbol_output_audience")]
     pub audience: Option<String>,
+    #[serde(default = "default_code_symbol_output_overlay_unused")]
+    pub overlay_unused: Vec<OverlayUnused>,
+    #[serde(default = "default_code_symbol_output_overlay_changes")]
+    pub overlay_changes: Vec<OverlayChangeWire>,
+    #[serde(default = "default_code_symbol_output_overlay_changes_more")]
+    pub overlay_changes_more: Integer,
+    #[serde(default = "default_code_symbol_output_overlay_changes_known")]
+    pub overlay_changes_known: bool,
     #[serde(default = "default_code_symbol_output_lead")]
     pub lead: Vec<std::collections::HashMap<String, Value>>,
     pub definitions: Vec<CodeUnit>,
@@ -21925,6 +23577,10 @@ pub struct CodeSymbolOutput {
     pub ambiguous: bool,
     #[serde(default = "default_code_symbol_output_hierarchy")]
     pub hierarchy: std::collections::HashMap<String, Vec<std::collections::HashMap<String, Value>>>,
+    #[serde(default = "default_code_symbol_output_registrations")]
+    pub registrations: Vec<RegistrationWire>,
+    #[serde(default = "default_code_symbol_output_registrations_more")]
+    pub registrations_more: Integer,
     #[serde(default = "default_code_symbol_output_candidates")]
     pub candidates: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_code_symbol_output_tokens_returned")]
@@ -21965,6 +23621,10 @@ pub struct CodeSymbolOutput {
     pub names_not_listed: Integer,
     #[serde(default = "default_code_symbol_output_read_sources")]
     pub read_sources: Option<Vec<CodeEditReadSource>>,
+    #[serde(default = "default_code_symbol_output_overlay")]
+    pub overlay: bool,
+    #[serde(default = "default_code_symbol_output_overlay_head_sha")]
+    pub overlay_head_sha: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -24187,6 +25847,14 @@ impl CodeHookEventsInput {
 pub struct CodeImpactOutput {
     #[serde(default = "default_code_impact_output_audience")]
     pub audience: Option<String>,
+    #[serde(default = "default_code_impact_output_overlay_unused")]
+    pub overlay_unused: Vec<OverlayUnused>,
+    #[serde(default = "default_code_impact_output_overlay_changes")]
+    pub overlay_changes: Vec<OverlayChangeWire>,
+    #[serde(default = "default_code_impact_output_overlay_changes_more")]
+    pub overlay_changes_more: Integer,
+    #[serde(default = "default_code_impact_output_overlay_changes_known")]
+    pub overlay_changes_known: bool,
     #[serde(default = "default_code_impact_output_lessons")]
     pub lessons: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_code_impact_output_lessons_left_out")]
@@ -24285,6 +25953,24 @@ pub struct CodeImpactInput {
         deserialize_with = "present_value"
     )]
     pub lesson_namespaces: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub working_files: Option<std::collections::HashMap<String, String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub working_deleted: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub working_diff: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -24439,6 +26125,9 @@ impl CodeImpactInput {
             reply_set: None,
             include_lessons: None,
             lesson_namespaces: None,
+            working_files: None,
+            working_deleted: None,
+            working_diff: None,
             pr_files: None,
             pr_diff: None,
             pr_head_sha: None,
@@ -24513,6 +26202,24 @@ impl CodeImpactInput {
         lesson_namespaces: impl IntoIterator<Item = impl Into<String>>,
     ) -> Self {
         self.lesson_namespaces = Some(lesson_namespaces.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn working_files(
+        mut self,
+        working_files: std::collections::HashMap<String, String>,
+    ) -> Self {
+        self.working_files = Some(working_files);
+        self
+    }
+    pub fn working_deleted(
+        mut self,
+        working_deleted: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.working_deleted = Some(working_deleted.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn working_diff(mut self, working_diff: impl Into<String>) -> Self {
+        self.working_diff = Some(working_diff.into());
         self
     }
     pub fn pr_files(mut self, pr_files: std::collections::HashMap<String, String>) -> Self {
@@ -25562,6 +27269,14 @@ impl CodeOutcomeInput {
 pub struct CodeOutlineOutput {
     #[serde(default = "default_code_outline_output_audience")]
     pub audience: Option<String>,
+    #[serde(default = "default_code_outline_output_overlay_unused")]
+    pub overlay_unused: Vec<OverlayUnused>,
+    #[serde(default = "default_code_outline_output_overlay_changes")]
+    pub overlay_changes: Vec<OverlayChangeWire>,
+    #[serde(default = "default_code_outline_output_overlay_changes_more")]
+    pub overlay_changes_more: Integer,
+    #[serde(default = "default_code_outline_output_overlay_changes_known")]
+    pub overlay_changes_known: bool,
     #[serde(default = "default_code_outline_output_lessons")]
     pub lessons: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_code_outline_output_lessons_left_out")]
@@ -25589,6 +27304,12 @@ pub struct CodeOutlineOutput {
     pub as_of: std::collections::HashMap<String, Value>,
     #[serde(default = "default_code_outline_output_trace_run_id")]
     pub trace_run_id: String,
+    #[serde(default = "default_code_outline_output_overlay")]
+    pub overlay: bool,
+    #[serde(default = "default_code_outline_output_overlay_head_sha")]
+    pub overlay_head_sha: String,
+    #[serde(default = "default_code_outline_output_overlay_note")]
+    pub overlay_note: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -25636,6 +27357,24 @@ pub struct CodeOutlineInput {
         deserialize_with = "present_value"
     )]
     pub lesson_namespaces: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub working_files: Option<std::collections::HashMap<String, String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub working_deleted: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub working_diff: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -25696,6 +27435,9 @@ impl CodeOutlineInput {
             reply_set: None,
             include_lessons: None,
             lesson_namespaces: None,
+            working_files: None,
+            working_deleted: None,
+            working_diff: None,
             org: None,
             namespace: None,
             agent: None,
@@ -25756,6 +27498,24 @@ impl CodeOutlineInput {
         lesson_namespaces: impl IntoIterator<Item = impl Into<String>>,
     ) -> Self {
         self.lesson_namespaces = Some(lesson_namespaces.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn working_files(
+        mut self,
+        working_files: std::collections::HashMap<String, String>,
+    ) -> Self {
+        self.working_files = Some(working_files);
+        self
+    }
+    pub fn working_deleted(
+        mut self,
+        working_deleted: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.working_deleted = Some(working_deleted.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn working_diff(mut self, working_diff: impl Into<String>) -> Self {
+        self.working_diff = Some(working_diff.into());
         self
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -28550,6 +30310,44 @@ pub struct InheritancePreview {
     pub preview_sha256: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CodeRepoSetAccessOutputAudienceGrantsSource {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "op")]
+    Op,
+    #[serde(rename = "config")]
+    Config,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RepoAudiencePreview {
+    #[serde(default = "default_repo_audience_preview_namespaces")]
+    pub namespaces: Vec<String>,
+    #[serde(default = "default_repo_audience_preview_chunks")]
+    pub chunks: Integer,
+    #[serde(default = "default_repo_audience_preview_files")]
+    pub files: Integer,
+    #[serde(default = "default_repo_audience_preview_rows")]
+    pub rows: Integer,
+    pub preview_sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RepoAudienceCounts {
+    #[serde(default = "default_repo_audience_counts_namespaces")]
+    pub namespaces: Vec<String>,
+    #[serde(default = "default_repo_audience_counts_chunks")]
+    pub chunks: Integer,
+    #[serde(default = "default_repo_audience_counts_files")]
+    pub files: Integer,
+    #[serde(default = "default_repo_audience_counts_rows")]
+    pub rows: Integer,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CodeRepoSetAccessOutput {
@@ -28572,6 +30370,16 @@ pub struct CodeRepoSetAccessOutput {
     pub left_unchanged: Vec<String>,
     #[serde(default = "default_code_repo_set_access_output_preview")]
     pub preview: Option<InheritancePreview>,
+    #[serde(default = "default_code_repo_set_access_output_audience_grants")]
+    pub audience_grants: Vec<String>,
+    #[serde(default = "default_code_repo_set_access_output_previous_audience_grants")]
+    pub previous_audience_grants: Vec<String>,
+    #[serde(default = "default_code_repo_set_access_output_audience_grants_source")]
+    pub audience_grants_source: CodeRepoSetAccessOutputAudienceGrantsSource,
+    #[serde(default = "default_code_repo_set_access_output_audience_preview")]
+    pub audience_preview: Option<RepoAudiencePreview>,
+    #[serde(default = "default_code_repo_set_access_output_audience_applied")]
+    pub audience_applied: Option<RepoAudienceCounts>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -28616,6 +30424,12 @@ pub struct CodeRepoSetAccessInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub audience_grants: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub dry_run: Option<bool>,
@@ -28640,6 +30454,7 @@ impl CodeRepoSetAccessInput {
             join_policy: None,
             confirm: None,
             inherits_trunk_access: None,
+            audience_grants: None,
             dry_run: None,
             preview_sha256: None,
         }
@@ -28678,6 +30493,17 @@ impl CodeRepoSetAccessInput {
     }
     pub fn inherits_trunk_access_null(mut self) -> Self {
         self.inherits_trunk_access = Some(None);
+        self
+    }
+    pub fn audience_grants(
+        mut self,
+        audience_grants: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.audience_grants = Some(Some(audience_grants.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn audience_grants_null(mut self) -> Self {
+        self.audience_grants = Some(None);
         self
     }
     pub fn dry_run(mut self, dry_run: bool) -> Self {
@@ -29690,6 +31516,17 @@ pub enum CodeRepoSummaryInheritanceBlockedBy {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum CodeRepoSummaryAudienceGrantsSource {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "op")]
+    Op,
+    #[serde(rename = "config")]
+    Config,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum CodeRepoDocumentsBodyMarks {
     #[serde(rename = "demote")]
     Demote,
@@ -30015,6 +31852,18 @@ pub struct CodeRepoSummary {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub audience_grants: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub audience_grants_source: Option<CodeRepoSummaryAudienceGrantsSource>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub trunk_namespace: Option<String>,
     #[serde(
         default,
@@ -30330,6 +32179,14 @@ pub enum CodeReviewBriefOutputOrder {
 pub struct CodeReviewBriefOutput {
     #[serde(default = "default_code_review_brief_output_audience")]
     pub audience: Option<String>,
+    #[serde(default = "default_code_review_brief_output_overlay_unused")]
+    pub overlay_unused: Vec<OverlayUnused>,
+    #[serde(default = "default_code_review_brief_output_overlay_changes")]
+    pub overlay_changes: Vec<OverlayChangeWire>,
+    #[serde(default = "default_code_review_brief_output_overlay_changes_more")]
+    pub overlay_changes_more: Integer,
+    #[serde(default = "default_code_review_brief_output_overlay_changes_known")]
+    pub overlay_changes_known: bool,
     #[serde(default = "default_code_review_brief_output_verdict")]
     pub verdict: CodeReviewBriefOutputVerdict,
     #[serde(default = "default_code_review_brief_output_verdict_causes")]
@@ -30463,6 +32320,24 @@ pub struct CodeReviewBriefInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub working_files: Option<std::collections::HashMap<String, String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub working_deleted: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub working_diff: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub pr_files: Option<std::collections::HashMap<String, String>>,
     #[serde(
         default,
@@ -30586,6 +32461,9 @@ impl CodeReviewBriefInput {
             reply_offset: None,
             reply_item_offset: None,
             reply_set: None,
+            working_files: None,
+            working_deleted: None,
+            working_diff: None,
             pr_files: None,
             pr_diff: None,
             pr_head_sha: None,
@@ -30645,6 +32523,24 @@ impl CodeReviewBriefInput {
     }
     pub fn reply_set_null(mut self) -> Self {
         self.reply_set = Some(None);
+        self
+    }
+    pub fn working_files(
+        mut self,
+        working_files: std::collections::HashMap<String, String>,
+    ) -> Self {
+        self.working_files = Some(working_files);
+        self
+    }
+    pub fn working_deleted(
+        mut self,
+        working_deleted: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.working_deleted = Some(working_deleted.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn working_diff(mut self, working_diff: impl Into<String>) -> Self {
+        self.working_diff = Some(working_diff.into());
         self
     }
     pub fn pr_files(mut self, pr_files: std::collections::HashMap<String, String>) -> Self {
@@ -31157,6 +33053,8 @@ pub struct CodeSearchOutput {
     pub tracked: std::collections::HashMap<String, Value>,
     #[serde(default = "default_code_search_output_fanout")]
     pub fanout: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_code_search_output_coverage")]
+    pub coverage: Option<Coverage>,
     #[serde(default = "default_code_search_output_note")]
     pub note: String,
     #[serde(default = "default_code_search_output_legs_timed_out")]
@@ -32290,6 +34188,24 @@ pub struct CodeSymbolInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub working_files: Option<std::collections::HashMap<String, String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub working_deleted: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub working_diff: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub org: Option<String>,
     #[serde(
         default,
@@ -32479,6 +34395,9 @@ impl CodeSymbolInput {
             reply_offset: None,
             reply_item_offset: None,
             reply_set: None,
+            working_files: None,
+            working_deleted: None,
+            working_diff: None,
             org: None,
             namespace: None,
             agent: None,
@@ -32549,6 +34468,24 @@ impl CodeSymbolInput {
     }
     pub fn reply_set_null(mut self) -> Self {
         self.reply_set = Some(None);
+        self
+    }
+    pub fn working_files(
+        mut self,
+        working_files: std::collections::HashMap<String, String>,
+    ) -> Self {
+        self.working_files = Some(working_files);
+        self
+    }
+    pub fn working_deleted(
+        mut self,
+        working_deleted: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.working_deleted = Some(working_deleted.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn working_diff(mut self, working_diff: impl Into<String>) -> Self {
+        self.working_diff = Some(working_diff.into());
         self
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -34128,6 +36065,14 @@ impl CodeVerifyInput {
 pub struct CodeVerifyCitationsOutput {
     #[serde(default = "default_code_verify_citations_output_audience")]
     pub audience: Option<String>,
+    #[serde(default = "default_code_verify_citations_output_overlay_unused")]
+    pub overlay_unused: Vec<OverlayUnused>,
+    #[serde(default = "default_code_verify_citations_output_overlay_changes")]
+    pub overlay_changes: Vec<OverlayChangeWire>,
+    #[serde(default = "default_code_verify_citations_output_overlay_changes_more")]
+    pub overlay_changes_more: Integer,
+    #[serde(default = "default_code_verify_citations_output_overlay_changes_known")]
+    pub overlay_changes_known: bool,
     pub verdict: String,
     #[serde(default = "default_code_verify_citations_output_counts")]
     pub counts: std::collections::HashMap<String, Integer>,
@@ -34143,6 +36088,10 @@ pub struct CodeVerifyCitationsOutput {
     pub at_commit: std::collections::HashMap<String, Value>,
     #[serde(default = "default_code_verify_citations_output_pr_diff")]
     pub pr_diff: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_code_verify_citations_output_overlay")]
+    pub overlay: bool,
+    #[serde(default = "default_code_verify_citations_output_overlay_head_sha")]
+    pub overlay_head_sha: String,
     #[serde(default = "default_code_verify_citations_output_namespaces")]
     pub namespaces: Vec<String>,
     #[serde(default = "default_code_verify_citations_output_took_ms")]
@@ -34188,6 +36137,24 @@ pub struct CodeVerifyCitationsInput {
         deserialize_with = "present_nullable"
     )]
     pub reply_set: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub working_files: Option<std::collections::HashMap<String, String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub working_deleted: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub working_diff: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -34282,6 +36249,9 @@ impl CodeVerifyCitationsInput {
             reply_offset: None,
             reply_item_offset: None,
             reply_set: None,
+            working_files: None,
+            working_deleted: None,
+            working_diff: None,
             pr_files: None,
             pr_diff: None,
             pr_head_sha: None,
@@ -34337,6 +36307,24 @@ impl CodeVerifyCitationsInput {
     }
     pub fn reply_set_null(mut self) -> Self {
         self.reply_set = Some(None);
+        self
+    }
+    pub fn working_files(
+        mut self,
+        working_files: std::collections::HashMap<String, String>,
+    ) -> Self {
+        self.working_files = Some(working_files);
+        self
+    }
+    pub fn working_deleted(
+        mut self,
+        working_deleted: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.working_deleted = Some(working_deleted.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn working_diff(mut self, working_diff: impl Into<String>) -> Self {
+        self.working_diff = Some(working_diff.into());
         self
     }
     pub fn pr_files(mut self, pr_files: std::collections::HashMap<String, String>) -> Self {
@@ -35562,6 +37550,106 @@ impl CollectionSettingsSetInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct SectionEstimate {
+    pub section: String,
+    pub bytes: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct StreamPlan {
+    #[serde(default = "default_stream_plan_path")]
+    pub path: String,
+    pub body: std::collections::HashMap<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ComplianceExportOutput {
+    pub org: String,
+    pub since: String,
+    pub until: String,
+    pub role: String,
+    #[serde(default = "default_compliance_export_output_scope")]
+    pub scope: String,
+    pub scope_statement: String,
+    pub sections: Vec<SectionEstimate>,
+    pub estimated_bytes: Integer,
+    pub max_bytes: Integer,
+    pub key_id: String,
+    pub stream: StreamPlan,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ComplianceExportInputSectionsItem {
+    #[serde(rename = "audit")]
+    Audit,
+    #[serde(rename = "reads_summary")]
+    ReadsSummary,
+    #[serde(rename = "erasures")]
+    Erasures,
+    #[serde(rename = "canaries")]
+    Canaries,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ComplianceExportInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub since: String,
+    pub until: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub sections: Option<Vec<ComplianceExportInputSectionsItem>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub read_rows: Option<bool>,
+}
+impl ComplianceExportInput {
+    pub fn new(since: impl Into<String>, until: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            since: since.into(),
+            until: until.into(),
+            sections: None,
+            read_rows: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn sections(mut self, sections: Vec<ComplianceExportInputSectionsItem>) -> Self {
+        self.sections = Some(sections);
+        self
+    }
+    pub fn read_rows(mut self, read_rows: bool) -> Self {
+        self.read_rows = Some(read_rows);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<ComplianceExportOutput>, crate::CallFailure> {
+        client.call("compliance.export", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct AllowlistRow {
     pub memory_key_a: String,
     pub memory_key_b: String,
@@ -35831,6 +37919,8 @@ pub struct ConflictsBulkAcceptOutput {
     pub resolved: Integer,
     pub stale: Integer,
     pub failed: Integer,
+    #[serde(default = "default_conflicts_bulk_accept_output_skipped_protected")]
+    pub skipped_protected: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -40786,6 +42876,24 @@ pub struct CostRecordTurnsInput {
     )]
     pub consumer: Option<String>,
     pub turns: Vec<TurnUsage>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub plugin_version: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub recall_mode: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub recall_arm: Option<String>,
 }
 impl CostRecordTurnsInput {
     pub fn new(session_id: impl Into<String>, turns: Vec<TurnUsage>) -> Self {
@@ -40797,6 +42905,9 @@ impl CostRecordTurnsInput {
             session_id: session_id.into(),
             consumer: None,
             turns,
+            plugin_version: None,
+            recall_mode: None,
+            recall_arm: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -40817,6 +42928,18 @@ impl CostRecordTurnsInput {
     }
     pub fn consumer(mut self, consumer: impl Into<String>) -> Self {
         self.consumer = Some(consumer.into());
+        self
+    }
+    pub fn plugin_version(mut self, plugin_version: impl Into<String>) -> Self {
+        self.plugin_version = Some(plugin_version.into());
+        self
+    }
+    pub fn recall_mode(mut self, recall_mode: impl Into<String>) -> Self {
+        self.recall_mode = Some(recall_mode.into());
+        self
+    }
+    pub fn recall_arm(mut self, recall_arm: impl Into<String>) -> Self {
+        self.recall_arm = Some(recall_arm.into());
         self
     }
     pub async fn send(
@@ -44076,9 +46199,194 @@ impl DecisionReviewQueueInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct AdminConsent {
+    pub consent_id: String,
+    pub bot: String,
+    pub group: String,
+    pub namespaces: Vec<String>,
+    pub granted_by: String,
+    pub granted_at: String,
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AdminConsentListOutput {
+    pub org: String,
+    pub consents: Vec<AdminConsent>,
+    #[serde(default = "default_admin_consent_list_output_next_cursor")]
+    pub next_cursor: String,
+    pub max_days: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AdminConsentListInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub bot: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub cursor: Option<String>,
+}
+impl Default for AdminConsentListInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl AdminConsentListInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            bot: None,
+            limit: None,
+            cursor: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn bot(mut self, bot: impl Into<String>) -> Self {
+        self.bot = Some(bot.into());
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(cursor.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<AdminConsentListOutput>, crate::CallFailure> {
+        client
+            .call("delegation.admin_consent.list", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AdminConsentRevokeOutput {
+    pub bot: String,
+    pub group: String,
+    pub revoked: bool,
+    pub effective_within_s: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AdminConsentRevokeInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub bot: String,
+    pub group: String,
+}
+impl AdminConsentRevokeInput {
+    pub fn new(bot: impl Into<String>, group: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            bot: bot.into(),
+            group: group.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<AdminConsentRevokeOutput>, crate::CallFailure> {
+        client
+            .call("delegation.admin_consent.revoke", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AdminConsentSetOutput {
+    pub consent: AdminConsent,
+    pub created: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AdminConsentSetInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub bot: String,
+    pub group: String,
+    pub expires_at: String,
+}
+impl AdminConsentSetInput {
+    pub fn new(
+        bot: impl Into<String>,
+        group: impl Into<String>,
+        expires_at: impl Into<String>,
+    ) -> Self {
+        Self {
+            org: None,
+            bot: bot.into(),
+            group: group.into(),
+            expires_at: expires_at.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<AdminConsentSetOutput>, crate::CallFailure> {
+        client
+            .call("delegation.admin_consent.set", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct DelegationConsentLinkOutput {
     pub url: String,
     pub expires_at: String,
+    #[serde(default = "default_delegation_consent_link_output_audiences")]
+    pub audiences: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -44099,6 +46407,12 @@ pub struct DelegationConsentLinkInput {
     )]
     pub client_state: Option<String>,
     pub code_challenge: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub audiences: Option<Vec<String>>,
 }
 impl DelegationConsentLinkInput {
     pub fn new(
@@ -44112,6 +46426,7 @@ impl DelegationConsentLinkInput {
             return_url: return_url.into(),
             client_state: None,
             code_challenge: code_challenge.into(),
+            audiences: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -44124,6 +46439,10 @@ impl DelegationConsentLinkInput {
     }
     pub fn client_state(mut self, client_state: impl Into<String>) -> Self {
         self.client_state = Some(client_state.into());
+        self
+    }
+    pub fn audiences(mut self, audiences: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.audiences = Some(audiences.into_iter().map(Into::into).collect());
         self
     }
     pub async fn send(
@@ -44173,13 +46492,32 @@ pub enum DelegationListOutputScope {
     Org,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DelegationRowKind {
+    #[serde(rename = "person")]
+    Person,
+    #[serde(rename = "admin_group")]
+    AdminGroup,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct DelegationRow {
     pub consent_id: String,
     pub bot: String,
     pub person: String,
+    #[serde(default = "default_delegation_row_kind")]
+    pub kind: DelegationRowKind,
+    #[serde(default = "default_delegation_row_group")]
+    pub group: String,
+    #[serde(default = "default_delegation_row_opted_out")]
+    pub opted_out: bool,
     pub namespaces: Vec<String>,
+    #[serde(default = "default_delegation_row_audiences")]
+    pub audiences: Vec<String>,
+    #[serde(default = "default_delegation_row_audience_names")]
+    pub audience_names: Vec<String>,
     pub granted_at: String,
     pub expires_at: String,
     #[serde(deserialize_with = "required_nullable")]
@@ -44363,6 +46701,8 @@ pub struct DelegationRevokeOutput {
     pub consent_id: String,
     pub revoked: bool,
     pub effective_within_s: Integer,
+    #[serde(default = "default_delegation_revoke_output_opted_out")]
+    pub opted_out: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -46318,6 +48658,8 @@ pub struct ErasureStatusOutput {
     pub copies_reached: Option<Vec<CopyReachedOut>>,
     #[serde(default = "default_erasure_status_output_storage_clear_at")]
     pub storage_clear_at: Option<String>,
+    #[serde(default = "default_erasure_status_output_keys_retired")]
+    pub keys_retired: Option<bool>,
     #[serde(default = "default_erasure_status_output_purge")]
     pub purge: bool,
     #[serde(default = "default_erasure_status_output_sources_without_reader")]
@@ -47292,6 +49634,12 @@ pub struct FactRow {
     pub current: bool,
     #[serde(default = "default_fact_row_not_current_reason")]
     pub not_current_reason: Option<String>,
+    #[serde(default = "default_fact_row_via_inverse")]
+    pub via_inverse: bool,
+    #[serde(default = "default_fact_row_read_from")]
+    pub read_from: Option<String>,
+    #[serde(default = "default_fact_row_relation_stored")]
+    pub relation_stored: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -47622,6 +49970,12 @@ pub struct PathEdge {
     pub valid_from: Option<String>,
     #[serde(default = "default_path_edge_valid_to")]
     pub valid_to: Option<String>,
+    #[serde(default = "default_path_edge_via_inverse")]
+    pub via_inverse: bool,
+    #[serde(default = "default_path_edge_read_from")]
+    pub read_from: Option<String>,
+    #[serde(default = "default_path_edge_relation_stored")]
+    pub relation_stored: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -48055,6 +50409,12 @@ pub struct TraversalNode {
     pub via_relation: String,
     #[serde(default = "default_traversal_node_via_direction")]
     pub via_direction: String,
+    #[serde(default = "default_traversal_node_via_inverse")]
+    pub via_inverse: bool,
+    #[serde(default = "default_traversal_node_read_from")]
+    pub read_from: Option<String>,
+    #[serde(default = "default_traversal_node_relation_stored")]
+    pub relation_stored: Option<String>,
     #[serde(default = "default_traversal_node_via_provenance")]
     pub via_provenance: String,
     #[serde(default = "default_traversal_node_valid_from")]
@@ -49314,6 +51674,90 @@ impl GrantsPendingForMeInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ResolvedGrantRole {
+    #[serde(rename = "viewer")]
+    Viewer,
+    #[serde(rename = "writer")]
+    Writer,
+    #[serde(rename = "admin")]
+    Admin,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ResolvedGrantStatus {
+    #[serde(rename = "active")]
+    Active,
+    #[serde(rename = "pending")]
+    Pending,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ResolvedGrant {
+    pub asked: String,
+    #[serde(default = "default_resolved_grant_subject")]
+    pub subject: Option<String>,
+    #[serde(default = "default_resolved_grant_role")]
+    pub role: Option<ResolvedGrantRole>,
+    #[serde(default = "default_resolved_grant_status")]
+    pub status: Option<ResolvedGrantStatus>,
+    #[serde(default = "default_resolved_grant_granted_at")]
+    pub granted_at: Option<String>,
+    #[serde(default = "default_resolved_grant_granted_by")]
+    pub granted_by: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct GrantsResolveOutput {
+    pub rows: Vec<ResolvedGrant>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct GrantsResolveInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub subjects: Vec<String>,
+}
+impl GrantsResolveInput {
+    pub fn new(subjects: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            subjects: subjects.into_iter().map(Into::into).collect(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<GrantsResolveOutput>, crate::CallFailure> {
+        client.call("grants.resolve", &self, options).await
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct GrantsRevokeOutput {
@@ -50040,6 +52484,109 @@ impl HypothesisRecordInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<HypothesisRecordOutput>, crate::CallFailure> {
         client.call("hypothesis.record", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct IdentityMembersInOutput {
+    pub all_members: bool,
+    pub unresolved: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct IdentityMembersInInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_chars: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_offset: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_item_offset: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_set: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub group: String,
+    pub persons: Vec<String>,
+}
+impl IdentityMembersInInput {
+    pub fn new(
+        group: impl Into<String>,
+        persons: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        Self {
+            reply_chars: None,
+            reply_offset: None,
+            reply_item_offset: None,
+            reply_set: None,
+            org: None,
+            group: group.into(),
+            persons: persons.into_iter().map(Into::into).collect(),
+        }
+    }
+    pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
+        self.reply_chars = Some(Some(reply_chars.into()));
+        self
+    }
+    pub fn reply_chars_null(mut self) -> Self {
+        self.reply_chars = Some(None);
+        self
+    }
+    pub fn reply_offset(mut self, reply_offset: impl Into<Integer>) -> Self {
+        self.reply_offset = Some(Some(reply_offset.into()));
+        self
+    }
+    pub fn reply_offset_null(mut self) -> Self {
+        self.reply_offset = Some(None);
+        self
+    }
+    pub fn reply_item_offset(mut self, reply_item_offset: impl Into<Integer>) -> Self {
+        self.reply_item_offset = Some(Some(reply_item_offset.into()));
+        self
+    }
+    pub fn reply_item_offset_null(mut self) -> Self {
+        self.reply_item_offset = Some(None);
+        self
+    }
+    pub fn reply_set(mut self, reply_set: impl Into<String>) -> Self {
+        self.reply_set = Some(Some(reply_set.into()));
+        self
+    }
+    pub fn reply_set_null(mut self) -> Self {
+        self.reply_set = Some(None);
+        self
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<IdentityMembersInOutput>, crate::CallFailure> {
+        client.call("identity.members_in", &self, options).await
     }
 }
 
@@ -57880,8 +60427,8 @@ pub struct ExtractionCoverage {
     pub total: Integer,
     pub extracted: Integer,
     pub failed: Integer,
-    #[serde(default)]
-    pub lost: Option<Vec<String>>,
+    #[serde(default = "default_extraction_coverage_lost")]
+    pub lost: Vec<String>,
     pub complete: bool,
 }
 
@@ -59689,43 +62236,6 @@ impl KnowledgeLegalHoldUpdateInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
-pub enum KnowledgeListOutputOpenDraftOutAuthorKind {
-    #[serde(rename = "person")]
-    Person,
-    #[serde(rename = "agent")]
-    Agent,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum KnowledgeListOutputOpenDraftOutDraftedFrom {
-    #[serde(rename = "")]
-    Empty,
-    #[serde(rename = "code")]
-    Code,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct KnowledgeListOutputOpenDraftOut {
-    pub draft_id: String,
-    pub author: String,
-    pub author_kind: KnowledgeListOutputOpenDraftOutAuthorKind,
-    pub age_s: Integer,
-    #[serde(default = "default_knowledge_list_output_open_draft_out_clears_marks")]
-    pub clears_marks: Vec<String>,
-    #[serde(default = "default_knowledge_list_output_open_draft_out_change_note")]
-    pub change_note: String,
-    #[serde(default = "default_knowledge_list_output_open_draft_out_base_revision")]
-    pub base_revision: Integer,
-    #[serde(default = "default_knowledge_list_output_open_draft_out_bytes_delta")]
-    pub bytes_delta: Integer,
-    #[serde(default = "default_knowledge_list_output_open_draft_out_drafted_from")]
-    pub drafted_from: KnowledgeListOutputOpenDraftOutDraftedFrom,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub enum KnowledgeListEntryDeletedReason {
     #[serde(rename = "")]
     Empty,
@@ -59925,7 +62435,7 @@ pub struct KnowledgeListEntry {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
-    pub open_drafts: Option<Option<Vec<KnowledgeListOutputOpenDraftOut>>>,
+    pub open_drafts: Option<Option<Vec<OpenDraftOut>>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -64513,6 +67023,18 @@ pub struct KnowledgeSourceChannel {
     pub pending_since: String,
     #[serde(default = "default_knowledge_source_channel_confirmed_at")]
     pub confirmed_at: String,
+    #[serde(default = "default_knowledge_source_channel_origin")]
+    pub origin: String,
+    #[serde(default = "default_knowledge_source_channel_proposed_since")]
+    pub proposed_since: String,
+    #[serde(default = "default_knowledge_source_channel_hint")]
+    pub hint: String,
+    #[serde(default = "default_knowledge_source_channel_documents")]
+    pub documents: Option<Integer>,
+    #[serde(default = "default_knowledge_source_channel_listing_state")]
+    pub listing_state: String,
+    #[serde(default = "default_knowledge_source_channel_acl_state")]
+    pub acl_state: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -64579,6 +67101,8 @@ pub struct KnowledgeSourceAccessRule {
     pub permission_lag_bound_s: Option<Integer>,
     #[serde(default = "default_knowledge_source_access_rule_capped")]
     pub capped: bool,
+    #[serde(default = "default_knowledge_source_access_rule_recheck_after_s")]
+    pub recheck_after_s: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -64613,6 +67137,14 @@ pub struct KnowledgeSourceKindOptions {
     pub audience_attested: Option<bool>,
     #[serde(default = "default_knowledge_source_kind_options_private_repositories_attested")]
     pub private_repositories_attested: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ProfileAnswer {
+    pub profile_version: Integer,
+    pub digest: String,
+    pub changed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -64653,6 +67185,8 @@ pub struct KnowledgeSourceAddOutput {
     pub recording_links: bool,
     #[serde(default = "default_knowledge_source_add_output_card")]
     pub card: Option<SourceCardSummary>,
+    #[serde(default = "default_knowledge_source_add_output_profile")]
+    pub profile: Option<ProfileAnswer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -65115,6 +67649,1400 @@ impl KnowledgeSourceRateBudget {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LinkFieldRuleTo {
+    #[serde(rename = "address")]
+    Address,
+    #[serde(rename = "entity")]
+    Entity,
+    #[serde(rename = "person")]
+    Person,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LinkFieldRule {
+    pub id: String,
+    pub field: String,
+    pub relation: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub to: Option<LinkFieldRuleTo>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub template: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub entity_kind: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub reverse: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub attributes: Option<std::collections::HashMap<String, String>>,
+}
+impl LinkFieldRule {
+    pub fn new(
+        id: impl Into<String>,
+        field: impl Into<String>,
+        relation: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            field: field.into(),
+            relation: relation.into(),
+            to: None,
+            template: None,
+            entity_kind: None,
+            reverse: None,
+            attributes: None,
+        }
+    }
+    pub fn to(mut self, to: LinkFieldRuleTo) -> Self {
+        self.to = Some(to);
+        self
+    }
+    pub fn template(mut self, template: impl Into<String>) -> Self {
+        self.template = Some(template.into());
+        self
+    }
+    pub fn entity_kind(mut self, entity_kind: impl Into<String>) -> Self {
+        self.entity_kind = Some(Some(entity_kind.into()));
+        self
+    }
+    pub fn entity_kind_null(mut self) -> Self {
+        self.entity_kind = Some(None);
+        self
+    }
+    pub fn reverse(mut self, reverse: bool) -> Self {
+        self.reverse = Some(reverse);
+        self
+    }
+    pub fn attributes(mut self, attributes: std::collections::HashMap<String, String>) -> Self {
+        self.attributes = Some(attributes);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TrustEntry {
+    pub id: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub rule: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub field: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub container: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub author: Option<Option<String>>,
+}
+impl TrustEntry {
+    pub fn new(id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            rule: None,
+            field: None,
+            container: None,
+            author: None,
+        }
+    }
+    pub fn rule(mut self, rule: impl Into<String>) -> Self {
+        self.rule = Some(Some(rule.into()));
+        self
+    }
+    pub fn rule_null(mut self) -> Self {
+        self.rule = Some(None);
+        self
+    }
+    pub fn field(mut self, field: impl Into<String>) -> Self {
+        self.field = Some(Some(field.into()));
+        self
+    }
+    pub fn field_null(mut self) -> Self {
+        self.field = Some(None);
+        self
+    }
+    pub fn container(mut self, container: impl Into<String>) -> Self {
+        self.container = Some(Some(container.into()));
+        self
+    }
+    pub fn container_null(mut self) -> Self {
+        self.container = Some(None);
+        self
+    }
+    pub fn author(mut self, author: impl Into<String>) -> Self {
+        self.author = Some(Some(author.into()));
+        self
+    }
+    pub fn author_null(mut self) -> Self {
+        self.author = Some(None);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DefaultExtractor {
+    pub default: String,
+}
+impl DefaultExtractor {
+    pub fn new(default: impl Into<String>) -> Self {
+        Self {
+            default: default.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AppliesToFieldsItem {
+    #[serde(rename = "title")]
+    Title,
+    #[serde(rename = "body")]
+    Body,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AppliesTo {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub kinds: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub fields: Option<Vec<AppliesToFieldsItem>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub sections: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub authors: Option<Vec<String>>,
+}
+impl Default for AppliesTo {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl AppliesTo {
+    pub fn new() -> Self {
+        Self {
+            kinds: None,
+            fields: None,
+            sections: None,
+            authors: None,
+        }
+    }
+    pub fn kinds(mut self, kinds: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.kinds = Some(kinds.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn fields(mut self, fields: Vec<AppliesToFieldsItem>) -> Self {
+        self.fields = Some(fields);
+        self
+    }
+    pub fn sections(mut self, sections: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.sections = Some(sections.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn authors(mut self, authors: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.authors = Some(authors.into_iter().map(Into::into).collect());
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AddressSpecContext {
+    #[serde(rename = "container")]
+    Container,
+    #[serde(rename = "none")]
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AddressSpec {
+    pub template: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub context: Option<AddressSpecContext>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub lower: Option<Vec<String>>,
+}
+impl AddressSpec {
+    pub fn new(template: impl Into<String>) -> Self {
+        Self {
+            template: template.into(),
+            context: None,
+            lower: None,
+        }
+    }
+    pub fn context(mut self, context: AddressSpecContext) -> Self {
+        self.context = Some(context);
+        self
+    }
+    pub fn lower(mut self, lower: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.lower = Some(lower.into_iter().map(Into::into).collect());
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnownSetType {
+    #[serde(rename = "known_set")]
+    KnownSet,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnownSet {
+    #[serde(rename = "type")]
+    pub r#type: KnownSetType,
+    pub capture: String,
+    pub values: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub case_sensitive: Option<bool>,
+}
+impl KnownSet {
+    pub fn new(
+        r#type: KnownSetType,
+        capture: impl Into<String>,
+        values: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        Self {
+            r#type,
+            capture: capture.into(),
+            values: values.into_iter().map(Into::into).collect(),
+            case_sensitive: None,
+        }
+    }
+    pub fn case_sensitive(mut self, case_sensitive: bool) -> Self {
+        self.case_sensitive = Some(case_sensitive);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum RangeType {
+    #[serde(rename = "range")]
+    Range,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Range {
+    #[serde(rename = "type")]
+    pub r#type: RangeType,
+    pub capture: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub margin: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub min: Option<Integer>,
+}
+impl Range {
+    pub fn new(r#type: RangeType, capture: impl Into<String>) -> Self {
+        Self {
+            r#type,
+            capture: capture.into(),
+            margin: None,
+            min: None,
+        }
+    }
+    pub fn margin(mut self, margin: impl Into<Integer>) -> Self {
+        self.margin = Some(margin.into());
+        self
+    }
+    pub fn min(mut self, min: impl Into<Integer>) -> Self {
+        self.min = Some(min.into());
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ChecksumType {
+    #[serde(rename = "checksum")]
+    Checksum,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ChecksumAlgorithm {
+    #[serde(rename = "luhn")]
+    Luhn,
+    #[serde(rename = "mod97")]
+    Mod97,
+    #[serde(rename = "mod11")]
+    Mod11,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Checksum {
+    #[serde(rename = "type")]
+    pub r#type: ChecksumType,
+    pub capture: String,
+    pub algorithm: ChecksumAlgorithm,
+}
+impl Checksum {
+    pub fn new(
+        r#type: ChecksumType,
+        capture: impl Into<String>,
+        algorithm: ChecksumAlgorithm,
+    ) -> Self {
+        Self {
+            r#type,
+            capture: capture.into(),
+            algorithm,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum ReferenceRuleValidatorsItem {
+    Variant0(KnownSet),
+    Variant1(Range),
+    Variant2(Checksum),
+}
+impl<'de> Deserialize<'de> for ReferenceRuleValidatorsItem {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<KnownSet>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<Range>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        if let Ok(value) = serde_json::from_value::<Checksum>(value.clone()) {
+            return Ok(Self::Variant2(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for ReferenceRuleValidatorsItem",
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NegationWindow {
+    pub terms: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub window_chars: Option<Integer>,
+}
+impl NegationWindow {
+    pub fn new(terms: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self {
+            terms: terms.into_iter().map(Into::into).collect(),
+            window_chars: None,
+        }
+    }
+    pub fn window_chars(mut self, window_chars: impl Into<Integer>) -> Self {
+        self.window_chars = Some(window_chars.into());
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Exclusions {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub fenced_code: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub html_comments: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub quotes: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub negation_window: Option<Option<NegationWindow>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub negative_patterns: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub line_start: Option<bool>,
+}
+impl Default for Exclusions {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl Exclusions {
+    pub fn new() -> Self {
+        Self {
+            fenced_code: None,
+            html_comments: None,
+            quotes: None,
+            negation_window: None,
+            negative_patterns: None,
+            line_start: None,
+        }
+    }
+    pub fn fenced_code(mut self, fenced_code: bool) -> Self {
+        self.fenced_code = Some(fenced_code);
+        self
+    }
+    pub fn html_comments(mut self, html_comments: bool) -> Self {
+        self.html_comments = Some(html_comments);
+        self
+    }
+    pub fn quotes(mut self, quotes: bool) -> Self {
+        self.quotes = Some(quotes);
+        self
+    }
+    pub fn negation_window(mut self, negation_window: NegationWindow) -> Self {
+        self.negation_window = Some(Some(negation_window));
+        self
+    }
+    pub fn negation_window_null(mut self) -> Self {
+        self.negation_window = Some(None);
+        self
+    }
+    pub fn negative_patterns(
+        mut self,
+        negative_patterns: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.negative_patterns = Some(negative_patterns.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn line_start(mut self, line_start: bool) -> Self {
+        self.line_start = Some(line_start);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LinkOutputType {
+    #[serde(rename = "link")]
+    Link,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LinkOutput {
+    #[serde(rename = "type")]
+    pub r#type: LinkOutputType,
+    pub relation: String,
+}
+impl LinkOutput {
+    pub fn new(r#type: LinkOutputType, relation: impl Into<String>) -> Self {
+        Self {
+            r#type,
+            relation: relation.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MentionOutputType {
+    #[serde(rename = "mention")]
+    Mention,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MentionOutput {
+    #[serde(rename = "type")]
+    pub r#type: MentionOutputType,
+    pub entity_kind: String,
+    pub capture: String,
+}
+impl MentionOutput {
+    pub fn new(
+        r#type: MentionOutputType,
+        entity_kind: impl Into<String>,
+        capture: impl Into<String>,
+    ) -> Self {
+        Self {
+            r#type,
+            entity_kind: entity_kind.into(),
+            capture: capture.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KeyOutputType {
+    #[serde(rename = "key")]
+    Key,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KeyOutput {
+    #[serde(rename = "type")]
+    pub r#type: KeyOutputType,
+    pub kind: String,
+    pub capture: String,
+}
+impl KeyOutput {
+    pub fn new(r#type: KeyOutputType, kind: impl Into<String>, capture: impl Into<String>) -> Self {
+        Self {
+            r#type,
+            kind: kind.into(),
+            capture: capture.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum ReferenceRuleOutputItem {
+    Variant0(LinkOutput),
+    Variant1(MentionOutput),
+    Variant2(KeyOutput),
+}
+impl<'de> Deserialize<'de> for ReferenceRuleOutputItem {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<LinkOutput>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<MentionOutput>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        if let Ok(value) = serde_json::from_value::<KeyOutput>(value.clone()) {
+            return Ok(Self::Variant2(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for ReferenceRuleOutputItem",
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ReferenceRule {
+    pub id: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub version: Option<Integer>,
+    pub pattern: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub case_sensitive: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub applies_to: Option<AppliesTo>,
+    pub address: AddressSpec,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub validators: Option<Vec<ReferenceRuleValidatorsItem>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub exclusions: Option<Exclusions>,
+    pub output: Vec<ReferenceRuleOutputItem>,
+}
+impl ReferenceRule {
+    pub fn new(
+        id: impl Into<String>,
+        pattern: impl Into<String>,
+        address: AddressSpec,
+        output: Vec<ReferenceRuleOutputItem>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            version: None,
+            pattern: pattern.into(),
+            case_sensitive: None,
+            applies_to: None,
+            address,
+            validators: None,
+            exclusions: None,
+            output,
+        }
+    }
+    pub fn version(mut self, version: impl Into<Integer>) -> Self {
+        self.version = Some(version.into());
+        self
+    }
+    pub fn case_sensitive(mut self, case_sensitive: bool) -> Self {
+        self.case_sensitive = Some(case_sensitive);
+        self
+    }
+    pub fn applies_to(mut self, applies_to: AppliesTo) -> Self {
+        self.applies_to = Some(applies_to);
+        self
+    }
+    pub fn validators(mut self, validators: Vec<ReferenceRuleValidatorsItem>) -> Self {
+        self.validators = Some(validators);
+        self
+    }
+    pub fn exclusions(mut self, exclusions: Exclusions) -> Self {
+        self.exclusions = Some(exclusions);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum SourceProfileExtractorsItem {
+    Variant0(DefaultExtractor),
+    Variant1(ReferenceRule),
+}
+impl<'de> Deserialize<'de> for SourceProfileExtractorsItem {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<DefaultExtractor>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<ReferenceRule>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for SourceProfileExtractorsItem",
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ContainerRule {
+    pub pattern: String,
+    pub prefix: String,
+}
+impl ContainerRule {
+    pub fn new(pattern: impl Into<String>, prefix: impl Into<String>) -> Self {
+        Self {
+            pattern: pattern.into(),
+            prefix: prefix.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum FacetRuleType {
+    #[serde(rename = "keyword")]
+    Keyword,
+    #[serde(rename = "enum")]
+    Enum,
+    #[serde(rename = "number")]
+    Number,
+    #[serde(rename = "version")]
+    Version,
+    #[serde(rename = "datetime")]
+    Datetime,
+    #[serde(rename = "duration")]
+    Duration,
+    #[serde(rename = "boolean")]
+    Boolean,
+    #[serde(rename = "person")]
+    Person,
+    #[serde(rename = "address")]
+    Address,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum FieldRuleKind {
+    #[serde(rename = "field")]
+    Field,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct FieldRule {
+    pub kind: FieldRuleKind,
+    pub path: String,
+}
+impl FieldRule {
+    pub fn new(kind: FieldRuleKind, path: impl Into<String>) -> Self {
+        Self {
+            kind,
+            path: path.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LabelMapRuleKind {
+    #[serde(rename = "label_map")]
+    LabelMap,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MapEntry {
+    #[serde(rename = "match")]
+    pub r#match: Vec<String>,
+    pub value: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub prefix: Option<bool>,
+}
+impl MapEntry {
+    pub fn new(
+        r#match: impl IntoIterator<Item = impl Into<String>>,
+        value: impl Into<String>,
+    ) -> Self {
+        Self {
+            r#match: r#match.into_iter().map(Into::into).collect(),
+            value: value.into(),
+            prefix: None,
+        }
+    }
+    pub fn prefix(mut self, prefix: bool) -> Self {
+        self.prefix = Some(prefix);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LabelMapRule {
+    pub kind: LabelMapRuleKind,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub path: Option<String>,
+    pub entries: Vec<MapEntry>,
+}
+impl LabelMapRule {
+    pub fn new(kind: LabelMapRuleKind, entries: Vec<MapEntry>) -> Self {
+        Self {
+            kind,
+            path: None,
+            entries,
+        }
+    }
+    pub fn path(mut self, path: impl Into<String>) -> Self {
+        self.path = Some(path.into());
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum PathMapRuleKind {
+    #[serde(rename = "path_map")]
+    PathMap,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum PathInputSource {
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "section")]
+    Section,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PathInput {
+    pub source: PathInputSource,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub path: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub heading: Option<Option<String>>,
+}
+impl PathInput {
+    pub fn new(source: PathInputSource) -> Self {
+        Self {
+            source,
+            path: None,
+            heading: None,
+        }
+    }
+    pub fn path(mut self, path: impl Into<String>) -> Self {
+        self.path = Some(Some(path.into()));
+        self
+    }
+    pub fn path_null(mut self) -> Self {
+        self.path = Some(None);
+        self
+    }
+    pub fn heading(mut self, heading: impl Into<String>) -> Self {
+        self.heading = Some(Some(heading.into()));
+        self
+    }
+    pub fn heading_null(mut self) -> Self {
+        self.heading = Some(None);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PathEntry {
+    #[serde(rename = "match")]
+    pub r#match: Vec<String>,
+    pub value: String,
+}
+impl PathEntry {
+    pub fn new(
+        r#match: impl IntoIterator<Item = impl Into<String>>,
+        value: impl Into<String>,
+    ) -> Self {
+        Self {
+            r#match: r#match.into_iter().map(Into::into).collect(),
+            value: value.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PathMapRule {
+    pub kind: PathMapRuleKind,
+    pub input: PathInput,
+    pub entries: Vec<PathEntry>,
+}
+impl PathMapRule {
+    pub fn new(kind: PathMapRuleKind, input: PathInput, entries: Vec<PathEntry>) -> Self {
+        Self {
+            kind,
+            input,
+            entries,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TemplateRuleKind {
+    #[serde(rename = "template")]
+    Template,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TemplateGeneration {
+    pub id: String,
+    pub detect: Vec<String>,
+    pub heading: String,
+}
+impl TemplateGeneration {
+    pub fn new(
+        id: impl Into<String>,
+        detect: impl IntoIterator<Item = impl Into<String>>,
+        heading: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            detect: detect.into_iter().map(Into::into).collect(),
+            heading: heading.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TemplateRule {
+    pub kind: TemplateRuleKind,
+    pub generations: Vec<TemplateGeneration>,
+}
+impl TemplateRule {
+    pub fn new(kind: TemplateRuleKind, generations: Vec<TemplateGeneration>) -> Self {
+        Self { kind, generations }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TitleTagRuleKind {
+    #[serde(rename = "title_tag")]
+    TitleTag,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TitleTagRule {
+    pub kind: TitleTagRuleKind,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub entries: Option<Option<Vec<MapEntry>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub keep_unmapped: Option<bool>,
+}
+impl TitleTagRule {
+    pub fn new(kind: TitleTagRuleKind) -> Self {
+        Self {
+            kind,
+            entries: None,
+            keep_unmapped: None,
+        }
+    }
+    pub fn entries(mut self, entries: Vec<MapEntry>) -> Self {
+        self.entries = Some(Some(entries));
+        self
+    }
+    pub fn entries_null(mut self) -> Self {
+        self.entries = Some(None);
+        self
+    }
+    pub fn keep_unmapped(mut self, keep_unmapped: bool) -> Self {
+        self.keep_unmapped = Some(keep_unmapped);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SectionRuleKind {
+    #[serde(rename = "section")]
+    Section,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SectionRuleTake {
+    #[serde(rename = "heading")]
+    Heading,
+    #[serde(rename = "lines")]
+    Lines,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SectionRule {
+    pub kind: SectionRuleKind,
+    pub take: SectionRuleTake,
+    pub headings: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub pattern: Option<Option<String>>,
+}
+impl SectionRule {
+    pub fn new(
+        kind: SectionRuleKind,
+        take: SectionRuleTake,
+        headings: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        Self {
+            kind,
+            take,
+            headings: headings.into_iter().map(Into::into).collect(),
+            pattern: None,
+        }
+    }
+    pub fn pattern(mut self, pattern: impl Into<String>) -> Self {
+        self.pattern = Some(Some(pattern.into()));
+        self
+    }
+    pub fn pattern_null(mut self) -> Self {
+        self.pattern = Some(None);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DerivedRuleKind {
+    #[serde(rename = "derived")]
+    Derived,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DerivedRuleOp {
+    #[serde(rename = "duration")]
+    Duration,
+    #[serde(rename = "first_of")]
+    FirstOf,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DerivedRule {
+    pub kind: DerivedRuleKind,
+    pub op: DerivedRuleOp,
+    pub inputs: Vec<String>,
+}
+impl DerivedRule {
+    pub fn new(
+        kind: DerivedRuleKind,
+        op: DerivedRuleOp,
+        inputs: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        Self {
+            kind,
+            op,
+            inputs: inputs.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CaptureRuleKind {
+    #[serde(rename = "capture")]
+    Capture,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CaptureRuleInput {
+    #[serde(rename = "text")]
+    Text,
+    #[serde(rename = "title")]
+    Title,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CaptureRule {
+    pub kind: CaptureRuleKind,
+    pub pattern: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub input: Option<CaptureRuleInput>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub first: Option<bool>,
+}
+impl CaptureRule {
+    pub fn new(kind: CaptureRuleKind, pattern: impl Into<String>) -> Self {
+        Self {
+            kind,
+            pattern: pattern.into(),
+            input: None,
+            first: None,
+        }
+    }
+    pub fn input(mut self, input: CaptureRuleInput) -> Self {
+        self.input = Some(input);
+        self
+    }
+    pub fn first(mut self, first: bool) -> Self {
+        self.first = Some(first);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum FacetRuleRule {
+    Variant0(FieldRule),
+    Variant1(LabelMapRule),
+    Variant2(PathMapRule),
+    Variant3(TemplateRule),
+    Variant4(TitleTagRule),
+    Variant5(SectionRule),
+    Variant6(DerivedRule),
+    Variant7(CaptureRule),
+}
+impl<'de> Deserialize<'de> for FacetRuleRule {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<FieldRule>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<LabelMapRule>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        if let Ok(value) = serde_json::from_value::<PathMapRule>(value.clone()) {
+            return Ok(Self::Variant2(value));
+        }
+        if let Ok(value) = serde_json::from_value::<TemplateRule>(value.clone()) {
+            return Ok(Self::Variant3(value));
+        }
+        if let Ok(value) = serde_json::from_value::<TitleTagRule>(value.clone()) {
+            return Ok(Self::Variant4(value));
+        }
+        if let Ok(value) = serde_json::from_value::<SectionRule>(value.clone()) {
+            return Ok(Self::Variant5(value));
+        }
+        if let Ok(value) = serde_json::from_value::<DerivedRule>(value.clone()) {
+            return Ok(Self::Variant6(value));
+        }
+        if let Ok(value) = serde_json::from_value::<CaptureRule>(value.clone()) {
+            return Ok(Self::Variant7(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for FacetRuleRule",
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct FacetRule {
+    pub id: String,
+    pub field: String,
+    #[serde(rename = "type")]
+    pub r#type: FacetRuleType,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub values: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub multi: Option<bool>,
+    pub rule: FacetRuleRule,
+}
+impl FacetRule {
+    pub fn new(
+        id: impl Into<String>,
+        field: impl Into<String>,
+        r#type: FacetRuleType,
+        rule: FacetRuleRule,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            field: field.into(),
+            r#type,
+            values: None,
+            multi: None,
+            rule,
+        }
+    }
+    pub fn values(mut self, values: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.values = Some(Some(values.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn values_null(mut self) -> Self {
+        self.values = Some(None);
+        self
+    }
+    pub fn multi(mut self, multi: bool) -> Self {
+        self.multi = Some(multi);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SourceProfile {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub link_edges: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub person_edges: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub links: Option<Vec<LinkFieldRule>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub trust: Option<Vec<TrustEntry>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub extractors: Option<Vec<SourceProfileExtractorsItem>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub container: Option<Option<ContainerRule>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub facets: Option<Vec<FacetRule>>,
+}
+impl Default for SourceProfile {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl SourceProfile {
+    pub fn new() -> Self {
+        Self {
+            link_edges: None,
+            person_edges: None,
+            links: None,
+            trust: None,
+            extractors: None,
+            container: None,
+            facets: None,
+        }
+    }
+    pub fn link_edges(mut self, link_edges: bool) -> Self {
+        self.link_edges = Some(link_edges);
+        self
+    }
+    pub fn person_edges(mut self, person_edges: bool) -> Self {
+        self.person_edges = Some(person_edges);
+        self
+    }
+    pub fn links(mut self, links: Vec<LinkFieldRule>) -> Self {
+        self.links = Some(links);
+        self
+    }
+    pub fn trust(mut self, trust: Vec<TrustEntry>) -> Self {
+        self.trust = Some(trust);
+        self
+    }
+    pub fn extractors(mut self, extractors: Vec<SourceProfileExtractorsItem>) -> Self {
+        self.extractors = Some(extractors);
+        self
+    }
+    pub fn container(mut self, container: ContainerRule) -> Self {
+        self.container = Some(Some(container));
+        self
+    }
+    pub fn container_null(mut self) -> Self {
+        self.container = Some(None);
+        self
+    }
+    pub fn facets(mut self, facets: Vec<FacetRule>) -> Self {
+        self.facets = Some(facets);
+        self
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceAddInput {
@@ -65285,6 +69213,12 @@ pub struct KnowledgeSourceAddInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub profile: Option<Option<SourceProfile>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub dry_run: Option<bool>,
@@ -65327,6 +69261,7 @@ impl KnowledgeSourceAddInput {
             preferred_sources: None,
             rate_budget: None,
             discover_org_wide: None,
+            profile: None,
             dry_run: None,
             include_per_item: None,
         }
@@ -65527,6 +69462,14 @@ impl KnowledgeSourceAddInput {
     }
     pub fn discover_org_wide_null(mut self) -> Self {
         self.discover_org_wide = Some(None);
+        self
+    }
+    pub fn profile(mut self, profile: SourceProfile) -> Self {
+        self.profile = Some(Some(profile));
+        self
+    }
+    pub fn profile_null(mut self) -> Self {
+        self.profile = Some(None);
         self
     }
     pub fn dry_run(mut self, dry_run: bool) -> Self {
@@ -66247,8 +70190,12 @@ pub enum KnowledgeSourceRepositoryStateStatus {
     NoAccess,
     #[serde(rename = "rate_limited")]
     RateLimited,
+    #[serde(rename = "withdrawn_pending")]
+    WithdrawnPending,
     #[serde(rename = "")]
     Empty,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -66457,6 +70404,12 @@ pub struct KnowledgeSourceSync {
     pub links_capped: Integer,
     #[serde(default = "default_knowledge_source_sync_links_refused")]
     pub links_refused: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_knowledge_source_sync_facets_written")]
+    pub facets_written: Integer,
+    #[serde(default = "default_knowledge_source_sync_facets_dropped")]
+    pub facets_dropped: Integer,
+    #[serde(default = "default_knowledge_source_sync_facet_rules")]
+    pub facet_rules: std::collections::HashMap<String, std::collections::HashMap<String, Integer>>,
     #[serde(default = "default_knowledge_source_sync_skipped")]
     pub skipped: Integer,
     #[serde(default = "default_knowledge_source_sync_error")]
@@ -66624,6 +70577,27 @@ pub struct KnowledgeSourceFollow {
     pub skipped: Vec<String>,
     #[serde(default = "default_knowledge_source_follow_overlap")]
     pub overlap: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourcePropose {
+    #[serde(default = "default_knowledge_source_propose_include")]
+    pub include: Vec<String>,
+    #[serde(default = "default_knowledge_source_propose_exclude")]
+    pub exclude: Vec<String>,
+    #[serde(default = "default_knowledge_source_propose_listed_at")]
+    pub listed_at: String,
+    #[serde(default = "default_knowledge_source_propose_read")]
+    pub read: String,
+    #[serde(default = "default_knowledge_source_propose_proposed")]
+    pub proposed: Integer,
+    #[serde(default = "default_knowledge_source_propose_awaiting")]
+    pub awaiting: Integer,
+    #[serde(default = "default_knowledge_source_propose_awaiting_place")]
+    pub awaiting_place: Integer,
+    #[serde(default = "default_knowledge_source_propose_skipped_count")]
+    pub skipped_count: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -66809,6 +70783,692 @@ pub struct KnowledgeSourceInspectOutputKnowledgeSourceRateBudget {
     pub classes: std::collections::HashMap<String, f64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceInspectOutputLinkFieldRuleTo {
+    #[serde(rename = "address")]
+    Address,
+    #[serde(rename = "entity")]
+    Entity,
+    #[serde(rename = "person")]
+    Person,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceInspectOutputLinkFieldRule {
+    pub id: String,
+    pub field: String,
+    pub relation: String,
+    #[serde(default = "default_knowledge_source_inspect_output_link_field_rule_to")]
+    pub to: KnowledgeSourceInspectOutputLinkFieldRuleTo,
+    #[serde(default = "default_knowledge_source_inspect_output_link_field_rule_template")]
+    pub template: String,
+    #[serde(default = "default_knowledge_source_inspect_output_link_field_rule_entity_kind")]
+    pub entity_kind: Option<String>,
+    #[serde(default = "default_knowledge_source_inspect_output_link_field_rule_reverse")]
+    pub reverse: bool,
+    #[serde(default = "default_knowledge_source_inspect_output_link_field_rule_attributes")]
+    pub attributes: std::collections::HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceInspectOutputTrustEntry {
+    pub id: String,
+    #[serde(default = "default_knowledge_source_inspect_output_trust_entry_rule")]
+    pub rule: Option<String>,
+    #[serde(default = "default_knowledge_source_inspect_output_trust_entry_field")]
+    pub field: Option<String>,
+    #[serde(default = "default_knowledge_source_inspect_output_trust_entry_container")]
+    pub container: Option<String>,
+    #[serde(default = "default_knowledge_source_inspect_output_trust_entry_author")]
+    pub author: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceInspectOutputDefaultExtractor {
+    pub default: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceInspectOutputAppliesToFieldsItem {
+    #[serde(rename = "title")]
+    Title,
+    #[serde(rename = "body")]
+    Body,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceInspectOutputAppliesTo {
+    #[serde(default = "default_knowledge_source_inspect_output_applies_to_kinds")]
+    pub kinds: Vec<String>,
+    #[serde(default = "default_knowledge_source_inspect_output_applies_to_fields")]
+    pub fields: Vec<KnowledgeSourceInspectOutputAppliesToFieldsItem>,
+    #[serde(default = "default_knowledge_source_inspect_output_applies_to_sections")]
+    pub sections: Vec<String>,
+    #[serde(default = "default_knowledge_source_inspect_output_applies_to_authors")]
+    pub authors: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceInspectOutputAddressSpecContext {
+    #[serde(rename = "container")]
+    Container,
+    #[serde(rename = "none")]
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceInspectOutputAddressSpec {
+    pub template: String,
+    #[serde(default = "default_knowledge_source_inspect_output_address_spec_context")]
+    pub context: KnowledgeSourceInspectOutputAddressSpecContext,
+    #[serde(default = "default_knowledge_source_inspect_output_address_spec_lower")]
+    pub lower: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceInspectOutputKnownSetType {
+    #[serde(rename = "known_set")]
+    KnownSet,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceInspectOutputKnownSet {
+    #[serde(rename = "type")]
+    pub r#type: KnowledgeSourceInspectOutputKnownSetType,
+    pub capture: String,
+    pub values: Vec<String>,
+    #[serde(default = "default_knowledge_source_inspect_output_known_set_case_sensitive")]
+    pub case_sensitive: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceInspectOutputRangeType {
+    #[serde(rename = "range")]
+    Range,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceInspectOutputRange {
+    #[serde(rename = "type")]
+    pub r#type: KnowledgeSourceInspectOutputRangeType,
+    pub capture: String,
+    #[serde(default = "default_knowledge_source_inspect_output_range_margin")]
+    pub margin: Integer,
+    #[serde(default = "default_knowledge_source_inspect_output_range_min")]
+    pub min: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceInspectOutputChecksumType {
+    #[serde(rename = "checksum")]
+    Checksum,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceInspectOutputChecksumAlgorithm {
+    #[serde(rename = "luhn")]
+    Luhn,
+    #[serde(rename = "mod97")]
+    Mod97,
+    #[serde(rename = "mod11")]
+    Mod11,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceInspectOutputChecksum {
+    #[serde(rename = "type")]
+    pub r#type: KnowledgeSourceInspectOutputChecksumType,
+    pub capture: String,
+    pub algorithm: KnowledgeSourceInspectOutputChecksumAlgorithm,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum KnowledgeSourceInspectOutputReferenceRuleValidatorsItem {
+    Variant0(KnowledgeSourceInspectOutputKnownSet),
+    Variant1(KnowledgeSourceInspectOutputRange),
+    Variant2(KnowledgeSourceInspectOutputChecksum),
+}
+impl<'de> Deserialize<'de> for KnowledgeSourceInspectOutputReferenceRuleValidatorsItem {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) =
+            serde_json::from_value::<KnowledgeSourceInspectOutputKnownSet>(value.clone())
+        {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) =
+            serde_json::from_value::<KnowledgeSourceInspectOutputRange>(value.clone())
+        {
+            return Ok(Self::Variant1(value));
+        }
+        if let Ok(value) =
+            serde_json::from_value::<KnowledgeSourceInspectOutputChecksum>(value.clone())
+        {
+            return Ok(Self::Variant2(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for KnowledgeSourceInspectOutputReferenceRuleValidatorsItem",
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceInspectOutputNegationWindow {
+    pub terms: Vec<String>,
+    #[serde(default = "default_knowledge_source_inspect_output_negation_window_window_chars")]
+    pub window_chars: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceInspectOutputExclusions {
+    #[serde(default = "default_knowledge_source_inspect_output_exclusions_fenced_code")]
+    pub fenced_code: bool,
+    #[serde(default = "default_knowledge_source_inspect_output_exclusions_html_comments")]
+    pub html_comments: bool,
+    #[serde(default = "default_knowledge_source_inspect_output_exclusions_quotes")]
+    pub quotes: bool,
+    #[serde(default = "default_knowledge_source_inspect_output_exclusions_negation_window")]
+    pub negation_window: Option<KnowledgeSourceInspectOutputNegationWindow>,
+    #[serde(default = "default_knowledge_source_inspect_output_exclusions_negative_patterns")]
+    pub negative_patterns: Vec<String>,
+    #[serde(default = "default_knowledge_source_inspect_output_exclusions_line_start")]
+    pub line_start: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceInspectOutputLinkOutputType {
+    #[serde(rename = "link")]
+    Link,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceInspectOutputLinkOutput {
+    #[serde(rename = "type")]
+    pub r#type: KnowledgeSourceInspectOutputLinkOutputType,
+    pub relation: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceInspectOutputMentionOutputType {
+    #[serde(rename = "mention")]
+    Mention,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceInspectOutputMentionOutput {
+    #[serde(rename = "type")]
+    pub r#type: KnowledgeSourceInspectOutputMentionOutputType,
+    pub entity_kind: String,
+    pub capture: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceInspectOutputKeyOutputType {
+    #[serde(rename = "key")]
+    Key,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceInspectOutputKeyOutput {
+    #[serde(rename = "type")]
+    pub r#type: KnowledgeSourceInspectOutputKeyOutputType,
+    pub kind: String,
+    pub capture: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum KnowledgeSourceInspectOutputReferenceRuleOutputItem {
+    Variant0(KnowledgeSourceInspectOutputLinkOutput),
+    Variant1(KnowledgeSourceInspectOutputMentionOutput),
+    Variant2(KnowledgeSourceInspectOutputKeyOutput),
+}
+impl<'de> Deserialize<'de> for KnowledgeSourceInspectOutputReferenceRuleOutputItem {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) =
+            serde_json::from_value::<KnowledgeSourceInspectOutputLinkOutput>(value.clone())
+        {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) =
+            serde_json::from_value::<KnowledgeSourceInspectOutputMentionOutput>(value.clone())
+        {
+            return Ok(Self::Variant1(value));
+        }
+        if let Ok(value) =
+            serde_json::from_value::<KnowledgeSourceInspectOutputKeyOutput>(value.clone())
+        {
+            return Ok(Self::Variant2(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for KnowledgeSourceInspectOutputReferenceRuleOutputItem",
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceInspectOutputReferenceRule {
+    pub id: String,
+    #[serde(default = "default_knowledge_source_inspect_output_reference_rule_version")]
+    pub version: Integer,
+    pub pattern: String,
+    #[serde(default = "default_knowledge_source_inspect_output_reference_rule_case_sensitive")]
+    pub case_sensitive: bool,
+    #[serde(default = "default_knowledge_source_inspect_output_reference_rule_applies_to")]
+    pub applies_to: KnowledgeSourceInspectOutputAppliesTo,
+    pub address: KnowledgeSourceInspectOutputAddressSpec,
+    #[serde(default = "default_knowledge_source_inspect_output_reference_rule_validators")]
+    pub validators: Vec<KnowledgeSourceInspectOutputReferenceRuleValidatorsItem>,
+    #[serde(default = "default_knowledge_source_inspect_output_reference_rule_exclusions")]
+    pub exclusions: KnowledgeSourceInspectOutputExclusions,
+    pub output: Vec<KnowledgeSourceInspectOutputReferenceRuleOutputItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum KnowledgeSourceInspectOutputSourceProfileExtractorsItem {
+    Variant0(KnowledgeSourceInspectOutputDefaultExtractor),
+    Variant1(KnowledgeSourceInspectOutputReferenceRule),
+}
+impl<'de> Deserialize<'de> for KnowledgeSourceInspectOutputSourceProfileExtractorsItem {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) =
+            serde_json::from_value::<KnowledgeSourceInspectOutputDefaultExtractor>(value.clone())
+        {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) =
+            serde_json::from_value::<KnowledgeSourceInspectOutputReferenceRule>(value.clone())
+        {
+            return Ok(Self::Variant1(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for KnowledgeSourceInspectOutputSourceProfileExtractorsItem",
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceInspectOutputContainerRule {
+    pub pattern: String,
+    pub prefix: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceInspectOutputFacetRuleType {
+    #[serde(rename = "keyword")]
+    Keyword,
+    #[serde(rename = "enum")]
+    Enum,
+    #[serde(rename = "number")]
+    Number,
+    #[serde(rename = "version")]
+    Version,
+    #[serde(rename = "datetime")]
+    Datetime,
+    #[serde(rename = "duration")]
+    Duration,
+    #[serde(rename = "boolean")]
+    Boolean,
+    #[serde(rename = "person")]
+    Person,
+    #[serde(rename = "address")]
+    Address,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceInspectOutputFieldRuleKind {
+    #[serde(rename = "field")]
+    Field,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceInspectOutputFieldRule {
+    pub kind: KnowledgeSourceInspectOutputFieldRuleKind,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceInspectOutputLabelMapRuleKind {
+    #[serde(rename = "label_map")]
+    LabelMap,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceInspectOutputMapEntry {
+    #[serde(rename = "match")]
+    pub r#match: Vec<String>,
+    pub value: String,
+    #[serde(default = "default_knowledge_source_inspect_output_map_entry_prefix")]
+    pub prefix: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceInspectOutputLabelMapRule {
+    pub kind: KnowledgeSourceInspectOutputLabelMapRuleKind,
+    #[serde(default = "default_knowledge_source_inspect_output_label_map_rule_path")]
+    pub path: String,
+    pub entries: Vec<KnowledgeSourceInspectOutputMapEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceInspectOutputPathMapRuleKind {
+    #[serde(rename = "path_map")]
+    PathMap,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceInspectOutputPathInputSource {
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "section")]
+    Section,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceInspectOutputPathInput {
+    pub source: KnowledgeSourceInspectOutputPathInputSource,
+    #[serde(default = "default_knowledge_source_inspect_output_path_input_path")]
+    pub path: Option<String>,
+    #[serde(default = "default_knowledge_source_inspect_output_path_input_heading")]
+    pub heading: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceInspectOutputPathEntry {
+    #[serde(rename = "match")]
+    pub r#match: Vec<String>,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceInspectOutputPathMapRule {
+    pub kind: KnowledgeSourceInspectOutputPathMapRuleKind,
+    pub input: KnowledgeSourceInspectOutputPathInput,
+    pub entries: Vec<KnowledgeSourceInspectOutputPathEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceInspectOutputTemplateRuleKind {
+    #[serde(rename = "template")]
+    Template,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceInspectOutputTemplateGeneration {
+    pub id: String,
+    pub detect: Vec<String>,
+    pub heading: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceInspectOutputTemplateRule {
+    pub kind: KnowledgeSourceInspectOutputTemplateRuleKind,
+    pub generations: Vec<KnowledgeSourceInspectOutputTemplateGeneration>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceInspectOutputTitleTagRuleKind {
+    #[serde(rename = "title_tag")]
+    TitleTag,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceInspectOutputTitleTagRule {
+    pub kind: KnowledgeSourceInspectOutputTitleTagRuleKind,
+    #[serde(default = "default_knowledge_source_inspect_output_title_tag_rule_entries")]
+    pub entries: Option<Vec<KnowledgeSourceInspectOutputMapEntry>>,
+    #[serde(default = "default_knowledge_source_inspect_output_title_tag_rule_keep_unmapped")]
+    pub keep_unmapped: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceInspectOutputSectionRuleKind {
+    #[serde(rename = "section")]
+    Section,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceInspectOutputSectionRuleTake {
+    #[serde(rename = "heading")]
+    Heading,
+    #[serde(rename = "lines")]
+    Lines,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceInspectOutputSectionRule {
+    pub kind: KnowledgeSourceInspectOutputSectionRuleKind,
+    pub take: KnowledgeSourceInspectOutputSectionRuleTake,
+    pub headings: Vec<String>,
+    #[serde(default = "default_knowledge_source_inspect_output_section_rule_pattern")]
+    pub pattern: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceInspectOutputDerivedRuleKind {
+    #[serde(rename = "derived")]
+    Derived,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceInspectOutputDerivedRuleOp {
+    #[serde(rename = "duration")]
+    Duration,
+    #[serde(rename = "first_of")]
+    FirstOf,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceInspectOutputDerivedRule {
+    pub kind: KnowledgeSourceInspectOutputDerivedRuleKind,
+    pub op: KnowledgeSourceInspectOutputDerivedRuleOp,
+    pub inputs: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceInspectOutputCaptureRuleKind {
+    #[serde(rename = "capture")]
+    Capture,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceInspectOutputCaptureRuleInput {
+    #[serde(rename = "text")]
+    Text,
+    #[serde(rename = "title")]
+    Title,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceInspectOutputCaptureRule {
+    pub kind: KnowledgeSourceInspectOutputCaptureRuleKind,
+    pub pattern: String,
+    #[serde(default = "default_knowledge_source_inspect_output_capture_rule_input")]
+    pub input: KnowledgeSourceInspectOutputCaptureRuleInput,
+    #[serde(default = "default_knowledge_source_inspect_output_capture_rule_first")]
+    pub first: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum KnowledgeSourceInspectOutputFacetRuleRule {
+    Variant0(KnowledgeSourceInspectOutputFieldRule),
+    Variant1(KnowledgeSourceInspectOutputLabelMapRule),
+    Variant2(KnowledgeSourceInspectOutputPathMapRule),
+    Variant3(KnowledgeSourceInspectOutputTemplateRule),
+    Variant4(KnowledgeSourceInspectOutputTitleTagRule),
+    Variant5(KnowledgeSourceInspectOutputSectionRule),
+    Variant6(KnowledgeSourceInspectOutputDerivedRule),
+    Variant7(KnowledgeSourceInspectOutputCaptureRule),
+}
+impl<'de> Deserialize<'de> for KnowledgeSourceInspectOutputFacetRuleRule {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) =
+            serde_json::from_value::<KnowledgeSourceInspectOutputFieldRule>(value.clone())
+        {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) =
+            serde_json::from_value::<KnowledgeSourceInspectOutputLabelMapRule>(value.clone())
+        {
+            return Ok(Self::Variant1(value));
+        }
+        if let Ok(value) =
+            serde_json::from_value::<KnowledgeSourceInspectOutputPathMapRule>(value.clone())
+        {
+            return Ok(Self::Variant2(value));
+        }
+        if let Ok(value) =
+            serde_json::from_value::<KnowledgeSourceInspectOutputTemplateRule>(value.clone())
+        {
+            return Ok(Self::Variant3(value));
+        }
+        if let Ok(value) =
+            serde_json::from_value::<KnowledgeSourceInspectOutputTitleTagRule>(value.clone())
+        {
+            return Ok(Self::Variant4(value));
+        }
+        if let Ok(value) =
+            serde_json::from_value::<KnowledgeSourceInspectOutputSectionRule>(value.clone())
+        {
+            return Ok(Self::Variant5(value));
+        }
+        if let Ok(value) =
+            serde_json::from_value::<KnowledgeSourceInspectOutputDerivedRule>(value.clone())
+        {
+            return Ok(Self::Variant6(value));
+        }
+        if let Ok(value) =
+            serde_json::from_value::<KnowledgeSourceInspectOutputCaptureRule>(value.clone())
+        {
+            return Ok(Self::Variant7(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for KnowledgeSourceInspectOutputFacetRuleRule",
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceInspectOutputFacetRule {
+    pub id: String,
+    pub field: String,
+    #[serde(rename = "type")]
+    pub r#type: KnowledgeSourceInspectOutputFacetRuleType,
+    #[serde(default = "default_knowledge_source_inspect_output_facet_rule_values")]
+    pub values: Option<Vec<String>>,
+    #[serde(default = "default_knowledge_source_inspect_output_facet_rule_multi")]
+    pub multi: bool,
+    pub rule: KnowledgeSourceInspectOutputFacetRuleRule,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceInspectOutputSourceProfile {
+    #[serde(default = "default_knowledge_source_inspect_output_source_profile_link_edges")]
+    pub link_edges: bool,
+    #[serde(default = "default_knowledge_source_inspect_output_source_profile_person_edges")]
+    pub person_edges: bool,
+    #[serde(default = "default_knowledge_source_inspect_output_source_profile_links")]
+    pub links: Vec<KnowledgeSourceInspectOutputLinkFieldRule>,
+    #[serde(default = "default_knowledge_source_inspect_output_source_profile_trust")]
+    pub trust: Vec<KnowledgeSourceInspectOutputTrustEntry>,
+    #[serde(default = "default_knowledge_source_inspect_output_source_profile_extractors")]
+    pub extractors: Vec<KnowledgeSourceInspectOutputSourceProfileExtractorsItem>,
+    #[serde(default = "default_knowledge_source_inspect_output_source_profile_container")]
+    pub container: Option<KnowledgeSourceInspectOutputContainerRule>,
+    #[serde(default = "default_knowledge_source_inspect_output_source_profile_facets")]
+    pub facets: Vec<KnowledgeSourceInspectOutputFacetRule>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceDerivationState {
+    #[serde(rename = "current")]
+    Current,
+    #[serde(rename = "backfill")]
+    Backfill,
+    #[serde(rename = "catch_up")]
+    CatchUp,
+    #[serde(rename = "cancelled")]
+    Cancelled,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceDerivation {
+    #[serde(default = "default_knowledge_source_derivation_profile_version")]
+    pub profile_version: Integer,
+    #[serde(default = "default_knowledge_source_derivation_state")]
+    pub state: KnowledgeSourceDerivationState,
+    #[serde(default = "default_knowledge_source_derivation_done")]
+    pub done: Integer,
+    #[serde(default = "default_knowledge_source_derivation_total")]
+    pub total: Integer,
+    #[serde(default = "default_knowledge_source_derivation_unprocessed")]
+    pub unprocessed: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_knowledge_source_derivation_started_at")]
+    pub started_at: String,
+    #[serde(default = "default_knowledge_source_derivation_finished_at")]
+    pub finished_at: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceInspectOutput {
@@ -66864,6 +71524,10 @@ pub struct KnowledgeSourceInspectOutput {
     pub discover_org_wide: bool,
     #[serde(default = "default_knowledge_source_inspect_output_reads_as")]
     pub reads_as: Option<std::collections::HashMap<String, Vec<String>>>,
+    #[serde(default = "default_knowledge_source_inspect_output_reads_as_person")]
+    pub reads_as_person: Option<Vec<String>>,
+    #[serde(default = "default_knowledge_source_inspect_output_reads_as_unchecked")]
+    pub reads_as_unchecked: Option<Vec<String>>,
     #[serde(default = "default_knowledge_source_inspect_output_repo")]
     pub repo: String,
     #[serde(default = "default_knowledge_source_inspect_output_kind_options")]
@@ -66890,6 +71554,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub notice: String,
     #[serde(default = "default_knowledge_source_inspect_output_follow")]
     pub follow: Option<KnowledgeSourceFollow>,
+    #[serde(default = "default_knowledge_source_inspect_output_propose")]
+    pub propose: Option<KnowledgeSourcePropose>,
     #[serde(default = "default_knowledge_source_inspect_output_on_hold")]
     pub on_hold: Option<bool>,
     #[serde(default = "default_knowledge_source_inspect_output_hold_ids")]
@@ -66960,6 +71626,12 @@ pub struct KnowledgeSourceInspectOutput {
     pub access_stale: Option<Integer>,
     #[serde(default = "default_knowledge_source_inspect_output_withheld_n1")]
     pub withheld_n1: Option<Integer>,
+    #[serde(default = "default_knowledge_source_inspect_output_profile")]
+    pub profile: Option<KnowledgeSourceInspectOutputSourceProfile>,
+    #[serde(default = "default_knowledge_source_inspect_output_profile_version")]
+    pub profile_version: Option<Integer>,
+    #[serde(default = "default_knowledge_source_inspect_output_derivation")]
+    pub derivation: Option<KnowledgeSourceDerivation>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -67107,6 +71779,31 @@ pub enum KnowledgeSourceEntryParticipants {
     Unavailable,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SourceExtractorOrigin {
+    #[serde(rename = "default")]
+    Default,
+    #[serde(rename = "deployment")]
+    Deployment,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SourceExtractor {
+    pub id: String,
+    pub version: Integer,
+    pub origin: SourceExtractorOrigin,
+    #[serde(default = "default_source_extractor_matched")]
+    pub matched: Integer,
+    #[serde(default = "default_source_extractor_linked")]
+    pub linked: Integer,
+    #[serde(default = "default_source_extractor_dropped")]
+    pub dropped: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_source_extractor_read_in_part")]
+    pub read_in_part: Integer,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceEntry {
@@ -67178,6 +71875,8 @@ pub struct KnowledgeSourceEntry {
     pub notice: String,
     #[serde(default = "default_knowledge_source_entry_follow")]
     pub follow: Option<KnowledgeSourceFollow>,
+    #[serde(default = "default_knowledge_source_entry_propose")]
+    pub propose: Option<KnowledgeSourcePropose>,
     #[serde(default = "default_knowledge_source_entry_on_hold")]
     pub on_hold: Option<bool>,
     #[serde(default = "default_knowledge_source_entry_hold_ids")]
@@ -67238,6 +71937,10 @@ pub struct KnowledgeSourceEntry {
     pub access_stale: Option<Integer>,
     #[serde(default = "default_knowledge_source_entry_withheld_n1")]
     pub withheld_n1: Option<Integer>,
+    #[serde(default = "default_knowledge_source_entry_extractors")]
+    pub extractors: Vec<SourceExtractor>,
+    #[serde(default = "default_knowledge_source_entry_derivation")]
+    pub derivation: Option<KnowledgeSourceDerivation>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -67260,6 +71963,13 @@ pub struct KnowledgeSourceRevoked {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct ExtractorDefault {
+    pub id: String,
+    pub version: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct KnowledgeSourceListOutput {
     #[serde(default = "default_knowledge_source_list_output_audience")]
     pub audience: Option<String>,
@@ -67277,6 +71987,8 @@ pub struct KnowledgeSourceListOutput {
     pub slack_private_channels: bool,
     #[serde(default = "default_knowledge_source_list_output_revoked_sources")]
     pub revoked_sources: Vec<KnowledgeSourceRevoked>,
+    #[serde(default = "default_knowledge_source_list_output_extractor_defaults")]
+    pub extractor_defaults: Option<Vec<ExtractorDefault>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -69024,6 +73736,178 @@ impl KnowledgeSourceSyncNowInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ReadsAsTargetRefused {
+    #[serde(rename = "reads_as_person")]
+    ReadsAsPerson,
+    #[serde(rename = "unchecked")]
+    Unchecked,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ReadsAsTarget {
+    pub target: String,
+    #[serde(deserialize_with = "required_nullable")]
+    pub items: Option<Integer>,
+    #[serde(default = "default_reads_as_target_refused")]
+    pub refused: Option<ReadsAsTargetRefused>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ReadsAsLabel {
+    pub label: String,
+    pub targets: Vec<ReadsAsTarget>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum PreviewLinkAuthority {
+    #[serde(rename = "strong")]
+    Strong,
+    #[serde(rename = "lead")]
+    Lead,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PreviewLink {
+    pub relation: String,
+    pub from: String,
+    pub to: String,
+    pub basis: String,
+    pub authority: PreviewLinkAuthority,
+    #[serde(default = "default_preview_link_authority_rule")]
+    pub authority_rule: String,
+    pub asserter: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum PreviewMatchField {
+    #[serde(rename = "title")]
+    Title,
+    #[serde(rename = "body")]
+    Body,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PreviewMatch {
+    pub extractor: String,
+    pub field: PreviewMatchField,
+    pub span: (Integer, Integer),
+    #[serde(default = "default_preview_match_text")]
+    pub text: String,
+    #[serde(default = "default_preview_match_before")]
+    pub before: String,
+    #[serde(default = "default_preview_match_after")]
+    pub after: String,
+    #[serde(default = "default_preview_match_address")]
+    pub address: String,
+    pub outcome: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PreviewKey {
+    pub kind: String,
+    pub value: String,
+    pub span: (Integer, Integer),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum PreviewFacetChange {
+    #[serde(rename = "added")]
+    Added,
+    #[serde(rename = "removed")]
+    Removed,
+    #[serde(rename = "unchanged")]
+    Unchanged,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PreviewFacet {
+    pub field: String,
+    pub value: String,
+    #[serde(rename = "type")]
+    pub r#type: String,
+    pub rule_id: String,
+    pub change: PreviewFacetChange,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PreviewItem {
+    pub source_uri: String,
+    #[serde(default = "default_preview_item_title")]
+    pub title: String,
+    #[serde(default = "default_preview_item_added")]
+    pub added: Vec<PreviewLink>,
+    #[serde(default = "default_preview_item_changed")]
+    pub changed: Vec<PreviewLink>,
+    #[serde(default = "default_preview_item_removed")]
+    pub removed: Vec<PreviewLink>,
+    #[serde(default = "default_preview_item_unchanged")]
+    pub unchanged: Integer,
+    #[serde(default = "default_preview_item_refused")]
+    pub refused: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_preview_item_invalid")]
+    pub invalid: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_preview_item_dropped")]
+    pub dropped: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_preview_item_matches")]
+    pub matches: Option<Vec<PreviewMatch>>,
+    #[serde(default = "default_preview_item_matches_total")]
+    pub matches_total: Option<Integer>,
+    #[serde(default = "default_preview_item_keys")]
+    pub keys: Option<Vec<PreviewKey>>,
+    #[serde(default = "default_preview_item_keys_total")]
+    pub keys_total: Option<Integer>,
+    #[serde(default = "default_preview_item_facets")]
+    pub facets: Option<Vec<PreviewFacet>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RuleChanges {
+    #[serde(default = "default_rule_changes_added")]
+    pub added: Vec<String>,
+    #[serde(default = "default_rule_changes_removed")]
+    pub removed: Vec<String>,
+    #[serde(default = "default_rule_changes_changed")]
+    pub changed: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PreviewBackfill {
+    #[serde(default = "default_preview_backfill_items")]
+    pub items: Integer,
+    #[serde(default = "default_preview_backfill_classes")]
+    pub classes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ProfilePreview {
+    pub sampled: Integer,
+    #[serde(default = "default_profile_preview_items")]
+    pub items: Vec<PreviewItem>,
+    #[serde(default = "default_profile_preview_totals")]
+    pub totals: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_profile_preview_rules")]
+    pub rules: std::collections::HashMap<String, RuleChanges>,
+    #[serde(default = "default_profile_preview_truncated")]
+    pub truncated: bool,
+    #[serde(default = "default_profile_preview_backfill")]
+    pub backfill: Option<PreviewBackfill>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceUpdateOutput {
@@ -69044,6 +73928,8 @@ pub struct KnowledgeSourceUpdateOutput {
     pub removed: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_knowledge_source_update_output_confirmed")]
     pub confirmed: Vec<String>,
+    #[serde(default = "default_knowledge_source_update_output_proposed_channels")]
+    pub proposed_channels: Vec<String>,
     #[serde(default = "default_knowledge_source_update_output_repo")]
     pub repo: String,
     #[serde(default = "default_knowledge_source_update_output_kind_options")]
@@ -69066,6 +73952,8 @@ pub struct KnowledgeSourceUpdateOutput {
     pub read_floor_days: Option<Integer>,
     #[serde(default = "default_knowledge_source_update_output_notice")]
     pub notice: String,
+    #[serde(default = "default_knowledge_source_update_output_hint")]
+    pub hint: String,
     #[serde(default = "default_knowledge_source_update_output_optout_reaction")]
     pub optout_reaction: Option<String>,
     #[serde(default = "default_knowledge_source_update_output_recording_links")]
@@ -69078,6 +73966,16 @@ pub struct KnowledgeSourceUpdateOutput {
     pub reads_as: Option<std::collections::HashMap<String, Vec<String>>>,
     #[serde(default = "default_knowledge_source_update_output_labels_without_bot")]
     pub labels_without_bot: Option<Vec<String>>,
+    #[serde(default = "default_knowledge_source_update_output_reads_as_preview")]
+    pub reads_as_preview: Option<Vec<ReadsAsLabel>>,
+    #[serde(default = "default_knowledge_source_update_output_preview_sha256")]
+    pub preview_sha256: String,
+    #[serde(default = "default_knowledge_source_update_output_profile")]
+    pub profile: Option<ProfileAnswer>,
+    #[serde(default = "default_knowledge_source_update_output_preview")]
+    pub preview: Option<ProfilePreview>,
+    #[serde(default = "default_knowledge_source_update_output_derivation")]
+    pub derivation: Option<KnowledgeSourceDerivation>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -69633,6 +74531,15 @@ pub enum KnowledgeSourceUpdateInputSecretPolicy {
     Refuse,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceUpdateInputDerivation {
+    #[serde(rename = "cancel")]
+    Cancel,
+    #[serde(rename = "resume")]
+    Resume,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceUpdateInput {
@@ -69876,7 +74783,37 @@ pub struct KnowledgeSourceUpdateInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub profile: Option<Option<SourceProfile>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub reads_as: Option<Option<std::collections::HashMap<String, Vec<String>>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dry_run: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub preview_sha256: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub recheck_after_s: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub derivation: Option<Option<KnowledgeSourceUpdateInputDerivation>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -69927,7 +74864,12 @@ impl KnowledgeSourceUpdateInput {
             secret_allow_patterns: None,
             exclude_authors: None,
             discover_org_wide: None,
+            profile: None,
             reads_as: None,
+            dry_run: None,
+            preview_sha256: None,
+            recheck_after_s: None,
+            derivation: None,
             include_per_item: None,
         }
     }
@@ -70234,12 +75176,44 @@ impl KnowledgeSourceUpdateInput {
         self.discover_org_wide = Some(None);
         self
     }
+    pub fn profile(mut self, profile: SourceProfile) -> Self {
+        self.profile = Some(Some(profile));
+        self
+    }
+    pub fn profile_null(mut self) -> Self {
+        self.profile = Some(None);
+        self
+    }
     pub fn reads_as(mut self, reads_as: std::collections::HashMap<String, Vec<String>>) -> Self {
         self.reads_as = Some(Some(reads_as));
         self
     }
     pub fn reads_as_null(mut self) -> Self {
         self.reads_as = Some(None);
+        self
+    }
+    pub fn dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = Some(dry_run);
+        self
+    }
+    pub fn preview_sha256(mut self, preview_sha256: impl Into<String>) -> Self {
+        self.preview_sha256 = Some(preview_sha256.into());
+        self
+    }
+    pub fn recheck_after_s(mut self, recheck_after_s: impl Into<Integer>) -> Self {
+        self.recheck_after_s = Some(Some(recheck_after_s.into()));
+        self
+    }
+    pub fn recheck_after_s_null(mut self) -> Self {
+        self.recheck_after_s = Some(None);
+        self
+    }
+    pub fn derivation(mut self, derivation: KnowledgeSourceUpdateInputDerivation) -> Self {
+        self.derivation = Some(Some(derivation));
+        self
+    }
+    pub fn derivation_null(mut self) -> Self {
+        self.derivation = Some(None);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -76226,86 +81200,7 @@ impl KnowledgeUpsertInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
-pub enum VectorSearchSetOutputMethod {
-    #[serde(rename = "brute_force")]
-    BruteForce,
-    #[serde(rename = "hnsw")]
-    Hnsw,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum VectorSearchSetOutputState {
-    #[serde(rename = "off")]
-    Off,
-    #[serde(rename = "building")]
-    Building,
-    #[serde(rename = "ready")]
-    Ready,
-    #[serde(rename = "failed")]
-    Failed,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum VectorSearchSetOutputReason {
-    #[serde(rename = "")]
-    Empty,
-    #[serde(rename = "building")]
-    Building,
-    #[serde(rename = "merging")]
-    Merging,
-    #[serde(rename = "page_size")]
-    PageSize,
-    #[serde(rename = "filtered")]
-    Filtered,
-    #[serde(rename = "unverified")]
-    Unverified,
-    #[serde(rename = "erasure")]
-    Erasure,
-    #[serde(rename = "fleet_upgrading")]
-    FleetUpgrading,
-    #[serde(rename = "recall_check_failed")]
-    RecallCheckFailed,
-    #[serde(rename = "queued")]
-    Queued,
-    #[serde(rename = "held")]
-    Held,
-    #[serde(rename = "disabled")]
-    Disabled,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum VectorSearchSetOutputMemoryCountedBy {
-    #[serde(rename = "observed")]
-    Observed,
-    #[serde(rename = "block_capacity")]
-    BlockCapacity,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct VectorSearchEstimate {
-    pub storage_bytes: Integer,
-    pub memory_bytes: Integer,
-    pub build_seconds: Integer,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct VectorSearchReference {
-    pub chunks: Integer,
-    pub dims: Integer,
-    pub recall_hnsw: f64,
-    pub recall_brute_force: f64,
-    pub p95_hnsw_ms: f64,
-    pub p95_brute_force_ms: f64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum VectorClassDefaultVectorClass {
+pub enum ClassStatusVectorClass {
     #[serde(rename = "documents")]
     Documents,
     #[serde(rename = "memory")]
@@ -76324,7 +81219,7 @@ pub enum VectorClassDefaultVectorClass {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
-pub enum VectorClassDefaultMethod {
+pub enum ClassStatusDefault {
     #[serde(rename = "exact")]
     Exact,
     #[serde(rename = "codes_first")]
@@ -76335,67 +81230,363 @@ pub enum VectorClassDefaultMethod {
     Ivf,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum VectorCopyStatusState {
+    #[serde(rename = "waiting")]
+    Waiting,
+    #[serde(rename = "queued")]
+    Queued,
+    #[serde(rename = "backfilling")]
+    Backfilling,
+    #[serde(rename = "ready")]
+    Ready,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
-pub struct VectorClassDefault {
-    pub vector_class: VectorClassDefaultVectorClass,
-    pub method: VectorClassDefaultMethod,
-    #[serde(default = "default_vector_class_default_exact_tables")]
+pub struct VectorCopyStatus {
+    pub state: VectorCopyStatusState,
+    #[serde(default = "default_vector_copy_status_copied")]
+    pub copied: Integer,
+    #[serde(default = "default_vector_copy_status_total")]
+    pub total: Integer,
+    #[serde(default = "default_vector_copy_status_progress")]
+    pub progress: Integer,
+    #[serde(default = "default_vector_copy_status_started_at")]
+    pub started_at: Option<String>,
+    #[serde(default = "default_vector_copy_status_ready_at")]
+    pub ready_at: Option<String>,
+    #[serde(default = "default_vector_copy_status_reason")]
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ScopeStatusConfigured {
+    #[serde(rename = "exact")]
+    Exact,
+    #[serde(rename = "codes_first")]
+    CodesFirst,
+    #[serde(rename = "hnsw")]
+    Hnsw,
+    #[serde(rename = "ivf")]
+    Ivf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ScopeStatusServing {
+    #[serde(rename = "exact")]
+    Exact,
+    #[serde(rename = "codes_first")]
+    CodesFirst,
+    #[serde(rename = "hnsw")]
+    Hnsw,
+    #[serde(rename = "ivf")]
+    Ivf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ScopeStatusPhase {
+    #[serde(rename = "ready")]
+    Ready,
+    #[serde(rename = "queued")]
+    Queued,
+    #[serde(rename = "building")]
+    Building,
+    #[serde(rename = "verifying")]
+    Verifying,
+    #[serde(rename = "held")]
+    Held,
+    #[serde(rename = "failed")]
+    Failed,
+    #[serde(rename = "backfilling")]
+    Backfilling,
+    #[serde(rename = "clustering")]
+    Clustering,
+    #[serde(rename = "warming")]
+    Warming,
+    #[serde(rename = "below_minimum")]
+    BelowMinimum,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ScopeStatusSource {
+    #[serde(rename = "default")]
+    Default,
+    #[serde(rename = "override")]
+    Override,
+    #[serde(rename = "upgrade")]
+    Upgrade,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ScopeStatusMemoryCountedBy {
+    #[serde(rename = "observed")]
+    Observed,
+    #[serde(rename = "block_capacity")]
+    BlockCapacity,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct VectorIvfStatus {
+    #[serde(default = "default_vector_ivf_status_clusters_capped_by")]
+    pub clusters_capped_by: String,
+    #[serde(default = "default_vector_ivf_status_probes")]
+    pub probes: Integer,
+    #[serde(default = "default_vector_ivf_status_codes_multiplier")]
+    pub codes_multiplier: Integer,
+    #[serde(default = "default_vector_ivf_status_checked_recall_strict")]
+    pub checked_recall_strict: Option<f64>,
+    #[serde(default = "default_vector_ivf_status_band")]
+    pub band: Integer,
+    #[serde(default = "default_vector_ivf_status_band_held_by")]
+    pub band_held_by: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ScopeWarningCode {
+    #[serde(rename = "below_min_size")]
+    BelowMinSize,
+    #[serde(rename = "budget_share")]
+    BudgetShare,
+    #[serde(rename = "org_share")]
+    OrgShare,
+    #[serde(rename = "part_budget")]
+    PartBudget,
+    #[serde(rename = "scoped_graph")]
+    ScopedGraph,
+    #[serde(rename = "cold_load")]
+    ColdLoad,
+    #[serde(rename = "no_reference")]
+    NoReference,
+    #[serde(rename = "one_cluster")]
+    OneCluster,
+    #[serde(rename = "default_not_built")]
+    DefaultNotBuilt,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ScopeWarning {
+    pub code: ScopeWarningCode,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ScopeStatus {
+    pub scope: String,
+    #[serde(default = "default_scope_status_label")]
+    pub label: String,
+    pub configured: ScopeStatusConfigured,
+    pub serving: ScopeStatusServing,
+    pub phase: ScopeStatusPhase,
+    pub source: ScopeStatusSource,
+    #[serde(default = "default_scope_status_reason")]
+    pub reason: String,
+    #[serde(default = "default_scope_status_detail")]
+    pub detail: String,
+    #[serde(default = "default_scope_status_progress")]
+    pub progress: Option<Integer>,
+    #[serde(default = "default_scope_status_recall")]
+    pub recall: Option<f64>,
+    #[serde(default = "default_scope_status_clusters")]
+    pub clusters: Option<Integer>,
+    #[serde(default = "default_scope_status_generation")]
+    pub generation: Option<Integer>,
+    #[serde(default = "default_scope_status_fresh_rows")]
+    pub fresh_rows: Option<Integer>,
+    #[serde(default = "default_scope_status_recentre_due")]
+    pub recentre_due: bool,
+    #[serde(default = "default_scope_status_rows")]
+    pub rows: Option<Integer>,
+    #[serde(default = "default_scope_status_indexed_rows")]
+    pub indexed_rows: Option<Integer>,
+    #[serde(default = "default_scope_status_dead_share")]
+    pub dead_share: Option<f64>,
+    #[serde(default = "default_scope_status_parts")]
+    pub parts: Option<Integer>,
+    #[serde(default = "default_scope_status_partitions")]
+    pub partitions: Option<Integer>,
+    #[serde(default = "default_scope_status_memory_bytes")]
+    pub memory_bytes: Option<Integer>,
+    #[serde(default = "default_scope_status_memory_counted_by")]
+    pub memory_counted_by: Option<ScopeStatusMemoryCountedBy>,
+    #[serde(default = "default_scope_status_storage_bytes")]
+    pub storage_bytes: Option<Integer>,
+    #[serde(default = "default_scope_status_budget_limit")]
+    pub budget_limit: String,
+    #[serde(default = "default_scope_status_built_at")]
+    pub built_at: Option<String>,
+    #[serde(default = "default_scope_status_verified_at")]
+    pub verified_at: Option<String>,
+    #[serde(default = "default_scope_status_ivf")]
+    pub ivf: Option<VectorIvfStatus>,
+    #[serde(default = "default_scope_status_refused")]
+    pub refused: std::collections::HashMap<String, String>,
+    #[serde(default = "default_scope_status_warnings")]
+    pub warnings: Vec<ScopeWarning>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ClassStatus {
+    pub vector_class: ClassStatusVectorClass,
+    pub default: ClassStatusDefault,
+    #[serde(default = "default_class_status_exact_tables")]
     pub exact_tables: Vec<String>,
+    pub embedding_model: String,
+    pub embedding_dim: Integer,
+    #[serde(default = "default_class_status_vector_copy")]
+    pub vector_copy: Option<VectorCopyStatus>,
+    #[serde(default = "default_class_status_scopes")]
+    pub scopes: Vec<ScopeStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgBudget {
+    #[serde(default = "default_org_budget_memory_share")]
+    pub memory_share: Option<f64>,
+    #[serde(default = "default_org_budget_parts_share")]
+    pub parts_share: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DryRunMethod {
+    #[serde(rename = "exact")]
+    Exact,
+    #[serde(rename = "codes_first")]
+    CodesFirst,
+    #[serde(rename = "hnsw")]
+    Hnsw,
+    #[serde(rename = "ivf")]
+    Ivf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DryRunWarningCode {
+    #[serde(rename = "below_min_size")]
+    BelowMinSize,
+    #[serde(rename = "budget_share")]
+    BudgetShare,
+    #[serde(rename = "org_share")]
+    OrgShare,
+    #[serde(rename = "part_budget")]
+    PartBudget,
+    #[serde(rename = "scoped_graph")]
+    ScopedGraph,
+    #[serde(rename = "cold_load")]
+    ColdLoad,
+    #[serde(rename = "no_reference")]
+    NoReference,
+    #[serde(rename = "one_cluster")]
+    OneCluster,
+    #[serde(rename = "default_not_built")]
+    DefaultNotBuilt,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DryRunWarning {
+    pub code: DryRunWarningCode,
+    #[serde(default = "default_dry_run_warning_setting")]
+    pub setting: Option<String>,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DryRun {
+    pub method: DryRunMethod,
+    pub partitions: Integer,
+    pub parts: Integer,
+    pub table_parts: Integer,
+    pub part_budget: Integer,
+    pub memory_bytes: Integer,
+    pub storage_bytes: Integer,
+    pub build_seconds: Integer,
+    pub rebuild_seconds: Integer,
+    pub cold_load_seconds: Integer,
+    #[serde(default = "default_dry_run_dead_row_rebuild_seconds")]
+    pub dead_row_rebuild_seconds: Option<Integer>,
+    #[serde(default = "default_dry_run_p95_ms")]
+    pub p95_ms: Option<f64>,
+    #[serde(default = "default_dry_run_cpu_ms_per_search")]
+    pub cpu_ms_per_search: Option<f64>,
+    #[serde(default = "default_dry_run_org_share")]
+    pub org_share: Option<f64>,
+    #[serde(default = "default_dry_run_deployment_share")]
+    pub deployment_share: Option<f64>,
+    #[serde(default = "default_dry_run_clusters")]
+    pub clusters: Option<Integer>,
+    #[serde(default = "default_dry_run_warnings")]
+    pub warnings: Vec<DryRunWarning>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct VectorSearchSetOutput {
-    pub method: VectorSearchSetOutputMethod,
-    pub state: VectorSearchSetOutputState,
-    pub serving: bool,
-    #[serde(default = "default_vector_search_set_output_reason")]
-    pub reason: VectorSearchSetOutputReason,
-    #[serde(default = "default_vector_search_set_output_detail")]
-    pub detail: String,
-    pub embedding_model: String,
-    pub embedding_dim: Integer,
-    pub chunks_live: Integer,
-    #[serde(default = "default_vector_search_set_output_chunks_indexed")]
-    pub chunks_indexed: Integer,
-    #[serde(default = "default_vector_search_set_output_dead_share")]
-    pub dead_share: f64,
-    #[serde(default = "default_vector_search_set_output_parts")]
-    pub parts: Integer,
-    #[serde(default = "default_vector_search_set_output_checked_recall")]
-    pub checked_recall: Option<f64>,
-    #[serde(default = "default_vector_search_set_output_built_at")]
-    pub built_at: Option<String>,
-    #[serde(default = "default_vector_search_set_output_verified_at")]
-    pub verified_at: Option<String>,
-    #[serde(default = "default_vector_search_set_output_index_bytes")]
-    pub index_bytes: Integer,
-    #[serde(default = "default_vector_search_set_output_memory_bytes")]
-    pub memory_bytes: Integer,
-    #[serde(default = "default_vector_search_set_output_memory_counted_by")]
-    pub memory_counted_by: VectorSearchSetOutputMemoryCountedBy,
-    #[serde(default = "default_vector_search_set_output_budget_limit")]
-    pub budget_limit: String,
-    pub estimate: VectorSearchEstimate,
-    #[serde(default = "default_vector_search_set_output_reference")]
-    pub reference: Option<VectorSearchReference>,
-    pub eligible: bool,
-    #[serde(default = "default_vector_search_set_output_refusal")]
-    pub refusal: String,
-    #[serde(default = "default_vector_search_set_output_class_defaults")]
-    pub class_defaults: Vec<VectorClassDefault>,
+    #[serde(default = "default_vector_search_set_output_classes")]
+    pub classes: Vec<ClassStatus>,
+    #[serde(default = "default_vector_search_set_output_can_change_defaults")]
+    pub can_change_defaults: bool,
+    #[serde(default = "default_vector_search_set_output_org_budget")]
+    pub org_budget: Option<OrgBudget>,
+    pub dry_run: DryRun,
     #[serde(default = "default_vector_search_set_output_changed")]
     pub changed: bool,
+    #[serde(default = "default_vector_search_set_output_applied")]
+    pub applied: Vec<Applied>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum VectorSearchSetInputVectorClass {
+    #[serde(rename = "documents")]
+    Documents,
+    #[serde(rename = "memory")]
+    Memory,
+    #[serde(rename = "code")]
+    Code,
+    #[serde(rename = "conversations")]
+    Conversations,
+    #[serde(rename = "entities")]
+    Entities,
+    #[serde(rename = "tracker")]
+    Tracker,
+    #[serde(rename = "other")]
+    Other,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum VectorSearchSetInputMethod {
-    #[serde(rename = "brute_force")]
-    BruteForce,
+    #[serde(rename = "exact")]
+    Exact,
+    #[serde(rename = "codes_first")]
+    CodesFirst,
     #[serde(rename = "hnsw")]
     Hnsw,
+    #[serde(rename = "ivf")]
+    Ivf,
+    #[serde(rename = "brute_force")]
+    BruteForce,
+    #[serde(rename = "default")]
+    Default,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -76413,6 +81604,18 @@ pub struct VectorSearchSetInput {
         deserialize_with = "present_value"
     )]
     pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub vector_class: Option<VectorSearchSetInputVectorClass>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub scope: Option<String>,
     pub method: VectorSearchSetInputMethod,
     #[serde(
         default,
@@ -76426,6 +81629,8 @@ impl VectorSearchSetInput {
         Self {
             org: None,
             namespace: None,
+            vector_class: None,
+            scope: None,
             method,
             dry_run: None,
         }
@@ -76436,6 +81641,14 @@ impl VectorSearchSetInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn vector_class(mut self, vector_class: VectorSearchSetInputVectorClass) -> Self {
+        self.vector_class = Some(vector_class);
+        self
+    }
+    pub fn scope(mut self, scope: impl Into<String>) -> Self {
+        self.scope = Some(scope.into());
         self
     }
     pub fn dry_run(mut self, dry_run: bool) -> Self {
@@ -76453,107 +81666,34 @@ impl VectorSearchSetInput {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum VectorSearchStatusOutputMethod {
-    #[serde(rename = "brute_force")]
-    BruteForce,
-    #[serde(rename = "hnsw")]
-    Hnsw,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum VectorSearchStatusOutputState {
-    #[serde(rename = "off")]
-    Off,
-    #[serde(rename = "building")]
-    Building,
-    #[serde(rename = "ready")]
-    Ready,
-    #[serde(rename = "failed")]
-    Failed,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum VectorSearchStatusOutputReason {
-    #[serde(rename = "")]
-    Empty,
-    #[serde(rename = "building")]
-    Building,
-    #[serde(rename = "merging")]
-    Merging,
-    #[serde(rename = "page_size")]
-    PageSize,
-    #[serde(rename = "filtered")]
-    Filtered,
-    #[serde(rename = "unverified")]
-    Unverified,
-    #[serde(rename = "erasure")]
-    Erasure,
-    #[serde(rename = "fleet_upgrading")]
-    FleetUpgrading,
-    #[serde(rename = "recall_check_failed")]
-    RecallCheckFailed,
-    #[serde(rename = "queued")]
-    Queued,
-    #[serde(rename = "held")]
-    Held,
-    #[serde(rename = "disabled")]
-    Disabled,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum VectorSearchStatusOutputMemoryCountedBy {
-    #[serde(rename = "observed")]
-    Observed,
-    #[serde(rename = "block_capacity")]
-    BlockCapacity,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct VectorSearchStatusOutput {
-    pub method: VectorSearchStatusOutputMethod,
-    pub state: VectorSearchStatusOutputState,
-    pub serving: bool,
-    #[serde(default = "default_vector_search_status_output_reason")]
-    pub reason: VectorSearchStatusOutputReason,
-    #[serde(default = "default_vector_search_status_output_detail")]
-    pub detail: String,
-    pub embedding_model: String,
-    pub embedding_dim: Integer,
-    pub chunks_live: Integer,
-    #[serde(default = "default_vector_search_status_output_chunks_indexed")]
-    pub chunks_indexed: Integer,
-    #[serde(default = "default_vector_search_status_output_dead_share")]
-    pub dead_share: f64,
-    #[serde(default = "default_vector_search_status_output_parts")]
-    pub parts: Integer,
-    #[serde(default = "default_vector_search_status_output_checked_recall")]
-    pub checked_recall: Option<f64>,
-    #[serde(default = "default_vector_search_status_output_built_at")]
-    pub built_at: Option<String>,
-    #[serde(default = "default_vector_search_status_output_verified_at")]
-    pub verified_at: Option<String>,
-    #[serde(default = "default_vector_search_status_output_index_bytes")]
-    pub index_bytes: Integer,
-    #[serde(default = "default_vector_search_status_output_memory_bytes")]
-    pub memory_bytes: Integer,
-    #[serde(default = "default_vector_search_status_output_memory_counted_by")]
-    pub memory_counted_by: VectorSearchStatusOutputMemoryCountedBy,
-    #[serde(default = "default_vector_search_status_output_budget_limit")]
-    pub budget_limit: String,
-    pub estimate: VectorSearchEstimate,
-    #[serde(default = "default_vector_search_status_output_reference")]
-    pub reference: Option<VectorSearchReference>,
-    pub eligible: bool,
-    #[serde(default = "default_vector_search_status_output_refusal")]
-    pub refusal: String,
-    #[serde(default = "default_vector_search_status_output_class_defaults")]
-    pub class_defaults: Vec<VectorClassDefault>,
+    #[serde(default = "default_vector_search_status_output_classes")]
+    pub classes: Vec<ClassStatus>,
+    #[serde(default = "default_vector_search_status_output_can_change_defaults")]
+    pub can_change_defaults: bool,
+    #[serde(default = "default_vector_search_status_output_org_budget")]
+    pub org_budget: Option<OrgBudget>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum VectorSearchStatusInputVectorClass {
+    #[serde(rename = "documents")]
+    Documents,
+    #[serde(rename = "memory")]
+    Memory,
+    #[serde(rename = "code")]
+    Code,
+    #[serde(rename = "conversations")]
+    Conversations,
+    #[serde(rename = "entities")]
+    Entities,
+    #[serde(rename = "tracker")]
+    Tracker,
+    #[serde(rename = "other")]
+    Other,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -76595,6 +81735,12 @@ pub struct VectorSearchStatusInput {
         deserialize_with = "present_value"
     )]
     pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub vector_class: Option<Option<VectorSearchStatusInputVectorClass>>,
 }
 impl Default for VectorSearchStatusInput {
     fn default() -> Self {
@@ -76610,6 +81756,7 @@ impl VectorSearchStatusInput {
             reply_set: None,
             org: None,
             namespace: None,
+            vector_class: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -76650,6 +81797,14 @@ impl VectorSearchStatusInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn vector_class(mut self, vector_class: VectorSearchStatusInputVectorClass) -> Self {
+        self.vector_class = Some(Some(vector_class));
+        self
+    }
+    pub fn vector_class_null(mut self) -> Self {
+        self.vector_class = Some(None);
         self
     }
     pub async fn send(
@@ -77328,6 +82483,8 @@ pub struct LiveCallEstimate {
     pub estimable: bool,
     #[serde(default = "default_live_call_estimate_counts_withheld")]
     pub counts_withheld: bool,
+    #[serde(default = "default_live_call_estimate_points")]
+    pub points: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -77649,6 +82806,12 @@ pub struct LiveCallIn {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub promql: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub params: Option<std::collections::HashMap<String, Option<LiveCallInParamsValue>>>,
@@ -77695,6 +82858,7 @@ impl LiveCallIn {
             op: None,
             source: None,
             sql: None,
+            promql: None,
             params: None,
             fields: None,
             estimate_only: None,
@@ -77733,6 +82897,14 @@ impl LiveCallIn {
     }
     pub fn sql_null(mut self) -> Self {
         self.sql = Some(None);
+        self
+    }
+    pub fn promql(mut self, promql: impl Into<String>) -> Self {
+        self.promql = Some(Some(promql.into()));
+        self
+    }
+    pub fn promql_null(mut self) -> Self {
+        self.promql = Some(None);
         self
     }
     pub fn params(
@@ -78156,6 +83328,54 @@ pub struct LiveLimits {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum PromqlOptionsAuth {
+    #[serde(rename = "bearer")]
+    Bearer,
+    #[serde(rename = "basic")]
+    Basic,
+    #[serde(rename = "none")]
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MatcherOp {
+    #[serde(rename = "=")]
+    EqualsSign,
+    #[serde(rename = "!=")]
+    ExclamationMarkEqualsSign,
+    #[serde(rename = "=~")]
+    EqualsSignTilde,
+    #[serde(rename = "!~")]
+    ExclamationMarkTilde,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Matcher {
+    pub label: String,
+    #[serde(default = "default_matcher_op")]
+    pub op: MatcherOp,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PromqlOptions {
+    #[serde(default = "default_promql_options_path_prefix")]
+    pub path_prefix: String,
+    #[serde(default = "default_promql_options_auth")]
+    pub auth: PromqlOptionsAuth,
+    #[serde(default = "default_promql_options_tenant_header")]
+    pub tenant_header: String,
+    #[serde(default = "default_promql_options_tenant_value")]
+    pub tenant_value: String,
+    #[serde(default = "default_promql_options_enforced_matchers")]
+    pub enforced_matchers: Vec<Matcher>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum LiveSourceRowAdHocSqlOff {
     #[serde(rename = "deployment")]
     Deployment,
@@ -78415,6 +83635,24 @@ pub struct LiveSourceRow {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub hop_grant_public_key: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub hop_grant_issuer: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub promql: Option<Option<PromqlOptions>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub ad_hoc_sql_stored: Option<Option<bool>>,
     #[serde(
         default,
@@ -78467,6 +83705,8 @@ pub enum LiveSourceAddInputEngine {
     Clickhouse,
     #[serde(rename = "postgres")]
     Postgres,
+    #[serde(rename = "promql")]
+    Promql,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -78582,6 +83822,127 @@ impl LiveSourceAddInputLiveLimits {
     }
     pub fn permission_lag_s(mut self, permission_lag_s: f64) -> Self {
         self.permission_lag_s = Some(permission_lag_s);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LiveSourceAddInputPromqlOptionsAuth {
+    #[serde(rename = "bearer")]
+    Bearer,
+    #[serde(rename = "basic")]
+    Basic,
+    #[serde(rename = "none")]
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LiveSourceAddInputMatcherOp {
+    #[serde(rename = "=")]
+    EqualsSign,
+    #[serde(rename = "!=")]
+    ExclamationMarkEqualsSign,
+    #[serde(rename = "=~")]
+    EqualsSignTilde,
+    #[serde(rename = "!~")]
+    ExclamationMarkTilde,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveSourceAddInputMatcher {
+    pub label: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub op: Option<LiveSourceAddInputMatcherOp>,
+    pub value: String,
+}
+impl LiveSourceAddInputMatcher {
+    pub fn new(label: impl Into<String>, value: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            op: None,
+            value: value.into(),
+        }
+    }
+    pub fn op(mut self, op: LiveSourceAddInputMatcherOp) -> Self {
+        self.op = Some(op);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveSourceAddInputPromqlOptions {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub path_prefix: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub auth: Option<LiveSourceAddInputPromqlOptionsAuth>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub tenant_header: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub tenant_value: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub enforced_matchers: Option<Vec<LiveSourceAddInputMatcher>>,
+}
+impl Default for LiveSourceAddInputPromqlOptions {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl LiveSourceAddInputPromqlOptions {
+    pub fn new() -> Self {
+        Self {
+            path_prefix: None,
+            auth: None,
+            tenant_header: None,
+            tenant_value: None,
+            enforced_matchers: None,
+        }
+    }
+    pub fn path_prefix(mut self, path_prefix: impl Into<String>) -> Self {
+        self.path_prefix = Some(path_prefix.into());
+        self
+    }
+    pub fn auth(mut self, auth: LiveSourceAddInputPromqlOptionsAuth) -> Self {
+        self.auth = Some(auth);
+        self
+    }
+    pub fn tenant_header(mut self, tenant_header: impl Into<String>) -> Self {
+        self.tenant_header = Some(tenant_header.into());
+        self
+    }
+    pub fn tenant_value(mut self, tenant_value: impl Into<String>) -> Self {
+        self.tenant_value = Some(tenant_value.into());
+        self
+    }
+    pub fn enforced_matchers(mut self, enforced_matchers: Vec<LiveSourceAddInputMatcher>) -> Self {
+        self.enforced_matchers = Some(enforced_matchers);
         self
     }
 }
@@ -78709,6 +84070,12 @@ pub struct LiveSourceAddInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub promql: Option<Option<LiveSourceAddInputPromqlOptions>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl std::fmt::Debug for LiveSourceAddInput {
@@ -78733,6 +84100,7 @@ impl std::fmt::Debug for LiveSourceAddInput {
             .field("value_columns", &self.value_columns)
             .field("required_filters", &self.required_filters)
             .field("ad_hoc_sql", &self.ad_hoc_sql)
+            .field("promql", &self.promql)
             .field("include_per_item", &self.include_per_item)
             .finish_non_exhaustive()
     }
@@ -78760,6 +84128,7 @@ impl LiveSourceAddInput {
             value_columns: None,
             required_filters: None,
             ad_hoc_sql: None,
+            promql: None,
             include_per_item: None,
         }
     }
@@ -78889,6 +84258,14 @@ impl LiveSourceAddInput {
     }
     pub fn ad_hoc_sql_null(mut self) -> Self {
         self.ad_hoc_sql = Some(None);
+        self
+    }
+    pub fn promql(mut self, promql: LiveSourceAddInputPromqlOptions) -> Self {
+        self.promql = Some(Some(promql));
+        self
+    }
+    pub fn promql_null(mut self) -> Self {
+        self.promql = Some(None);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -79269,6 +84646,24 @@ pub struct LiveSourceListOutputLiveSourceRow {
         deserialize_with = "present_nullable"
     )]
     pub required_filters: Option<Option<std::collections::HashMap<String, String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub hop_grant_public_key: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub hop_grant_issuer: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub promql: Option<Option<PromqlOptions>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -80312,6 +85707,8 @@ pub struct BulkSetResult {
     pub next: String,
     #[serde(default = "default_bulk_set_result_pinned_blocker_id")]
     pub pinned_blocker_id: String,
+    #[serde(default = "default_bulk_set_result_ontology_notes")]
+    pub ontology_notes: Vec<OntologyNote>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -80342,6 +85739,8 @@ pub struct MemoryBulkSetOutput {
     pub written: Vec<BulkSetResult>,
     #[serde(default = "default_memory_bulk_set_output_skipped_pinned")]
     pub skipped_pinned: Vec<String>,
+    #[serde(default = "default_memory_bulk_set_output_skipped_protected")]
+    pub skipped_protected: Vec<String>,
     #[serde(default = "default_memory_bulk_set_output_skipped_locked")]
     pub skipped_locked: Vec<String>,
     #[serde(default = "default_memory_bulk_set_output_skipped_blacklisted")]
@@ -80600,6 +85999,8 @@ pub struct MemoryApplyOutput {
     pub would_apply: Integer,
     #[serde(default = "default_memory_apply_output_refused")]
     pub refused: Integer,
+    #[serde(default = "default_memory_apply_output_skipped_protected")]
+    pub skipped_protected: Integer,
     #[serde(default = "default_memory_apply_output_noop")]
     pub noop: Integer,
     #[serde(default = "default_memory_apply_output_failed")]
@@ -83470,6 +88871,53 @@ pub enum MemoryBulkGetOutputMemoryGetOutputOrigin {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum MemoryBulkGetOutputMemoryGetOutputCodeState0 {
+    #[serde(rename = "fresh")]
+    Fresh,
+    #[serde(rename = "moved")]
+    Moved,
+    #[serde(rename = "changed")]
+    Changed,
+    #[serde(rename = "unresolved")]
+    Unresolved,
+    #[serde(rename = "missing")]
+    Missing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryBulkGetOutputMemoryGetOutputCodeState1 {
+    #[serde(rename = "")]
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum MemoryBulkGetOutputMemoryGetOutputCodeState {
+    Variant0(MemoryBulkGetOutputMemoryGetOutputCodeState0),
+    Variant1(MemoryBulkGetOutputMemoryGetOutputCodeState1),
+}
+impl<'de> Deserialize<'de> for MemoryBulkGetOutputMemoryGetOutputCodeState {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) =
+            serde_json::from_value::<MemoryBulkGetOutputMemoryGetOutputCodeState0>(value.clone())
+        {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) =
+            serde_json::from_value::<MemoryBulkGetOutputMemoryGetOutputCodeState1>(value.clone())
+        {
+            return Ok(Self::Variant1(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for MemoryBulkGetOutputMemoryGetOutputCodeState",
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum MemoryBulkGetOutputMemoryGetOutputVerdict {
     #[serde(rename = "value")]
     Value,
@@ -83578,6 +89026,18 @@ pub struct MemoryBulkGetOutputMemoryGetOutput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub private: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub private_to: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub kind_state: Option<Option<KindState>>,
@@ -83599,6 +89059,36 @@ pub struct MemoryBulkGetOutputMemoryGetOutput {
         deserialize_with = "present_nullable"
     )]
     pub check_flags: Option<Option<Vec<CheckFlagOut>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dependencies_changed: Option<Vec<DependencyChange>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dependencies_changed_more: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dependencies_note: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub code_state: Option<MemoryBulkGetOutputMemoryGetOutputCodeState>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub changed_since: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -83671,6 +89161,18 @@ pub struct MemoryBulkGetOutputMemoryGetOutput {
         deserialize_with = "present_value"
     )]
     pub next: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub searched: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -83866,6 +89368,18 @@ pub struct MemoryBulkGetOutputMemoryGetOutput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub names_replaced: Option<Vec<NamesReplaced>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub names_replaced_more: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub quote: Option<Option<QuoteOut>>,
@@ -83964,6 +89478,12 @@ pub struct MemoryBulkGetOutputMemoryGetOutput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub files: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub content_sha256: Option<String>,
     #[serde(
         default,
@@ -84013,6 +89533,12 @@ pub struct MemoryBulkGetOutputMemoryGetOutput {
         deserialize_with = "present_value"
     )]
     pub verification: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub protected: Option<bool>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -84091,6 +89617,12 @@ pub struct MemoryBulkGetOutputMemoryGetOutput {
         deserialize_with = "present_nullable"
     )]
     pub shared: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub embedding_models: Option<Option<Vec<String>>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -84349,6 +89881,28 @@ pub enum BulkSetEntryEvidenceClass {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum BulkSetEntryStage {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "decided")]
+    Decided,
+    #[serde(rename = "undecided")]
+    Undecided,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum BulkSetEntryOnlyFor {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "session")]
+    Session,
+    #[serde(rename = "branch")]
+    Branch,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum BulkSetEntrySensitivity {
     #[serde(rename = "")]
     Empty,
@@ -84407,6 +89961,18 @@ pub struct BulkSetEntry {
         deserialize_with = "present_value"
     )]
     pub tags: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub stage: Option<BulkSetEntryStage>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub only_for: Option<BulkSetEntryOnlyFor>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -84516,6 +90082,8 @@ impl BulkSetEntry {
             evidence_class: None,
             ttl_seconds: None,
             tags: None,
+            stage: None,
+            only_for: None,
             entities: None,
             relations: None,
             derived: None,
@@ -84568,6 +90136,14 @@ impl BulkSetEntry {
     }
     pub fn tags(mut self, tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.tags = Some(tags.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn stage(mut self, stage: BulkSetEntryStage) -> Self {
+        self.stage = Some(stage);
+        self
+    }
+    pub fn only_for(mut self, only_for: BulkSetEntryOnlyFor) -> Self {
+        self.only_for = Some(only_for);
         self
     }
     pub fn entities(mut self, entities: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -85059,6 +90635,268 @@ impl MemoryChainInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ChangeRequestDecideOutput {
+    pub decided: bool,
+    #[serde(default = "default_change_request_decide_output_state")]
+    pub state: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ChangeRequestDecideInputDecision {
+    #[serde(rename = "accept")]
+    Accept,
+    #[serde(rename = "reject")]
+    Reject,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum ChangeRequestDecideInputIfVersion {
+    Variant0(Integer),
+    Variant1(String),
+}
+impl<'de> Deserialize<'de> for ChangeRequestDecideInputIfVersion {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<Integer>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<String>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for ChangeRequestDecideInputIfVersion",
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ChangeRequestDecideInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub memory_id: String,
+    pub fingerprint: String,
+    pub decision: ChangeRequestDecideInputDecision,
+    pub if_version: ChangeRequestDecideInputIfVersion,
+}
+impl ChangeRequestDecideInput {
+    pub fn new(
+        memory_id: impl Into<String>,
+        fingerprint: impl Into<String>,
+        decision: ChangeRequestDecideInputDecision,
+        if_version: ChangeRequestDecideInputIfVersion,
+    ) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            memory_id: memory_id.into(),
+            fingerprint: fingerprint.into(),
+            decision,
+            if_version,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<ChangeRequestDecideOutput>, crate::CallFailure> {
+        client
+            .call("memory.change_request_decide", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CurrentMemory {
+    #[serde(default = "default_current_memory_value")]
+    pub value: Value,
+    #[serde(default = "default_current_memory_withheld")]
+    pub withheld: bool,
+    pub version: Integer,
+    pub version_text: String,
+    #[serde(default = "default_current_memory_changed_by")]
+    pub changed_by: String,
+    #[serde(default = "default_current_memory_changed_at")]
+    pub changed_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ChangeSuggestion {
+    pub fingerprint: String,
+    pub action: String,
+    #[serde(default = "default_change_suggestion_value")]
+    pub value: Value,
+    #[serde(default = "default_change_suggestion_reason")]
+    pub reason: String,
+    pub asked: Integer,
+    pub agents: Integer,
+    #[serde(default = "default_change_suggestion_asked_agent")]
+    pub asked_agent: String,
+    pub asked_at: String,
+    #[serde(default = "default_change_suggestion_changed_by")]
+    pub changed_by: String,
+    #[serde(default = "default_change_suggestion_changed_at")]
+    pub changed_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ChangeRequestCard {
+    pub memory_id: String,
+    pub memory_key: String,
+    pub current: CurrentMemory,
+    pub suggestions: Vec<ChangeSuggestion>,
+    #[serde(default = "default_change_request_card_more_suggestions")]
+    pub more_suggestions: Integer,
+    #[serde(default = "default_change_request_card_may_decide")]
+    pub may_decide: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ChangeRequestsOutput {
+    #[serde(default = "default_change_requests_output_audience")]
+    pub audience: Option<String>,
+    #[serde(default = "default_change_requests_output_cards")]
+    pub cards: Vec<ChangeRequestCard>,
+    #[serde(default = "default_change_requests_output_total")]
+    pub total: Integer,
+    #[serde(default = "default_change_requests_output_next_cursor")]
+    pub next_cursor: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ChangeRequestsInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub audience: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub fresh: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub cursor: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
+}
+impl Default for ChangeRequestsInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl ChangeRequestsInput {
+    pub fn new() -> Self {
+        Self {
+            audience: None,
+            org: None,
+            namespace: None,
+            fresh: None,
+            limit: None,
+            cursor: None,
+            include_per_item: None,
+        }
+    }
+    pub fn audience(mut self, audience: impl Into<String>) -> Self {
+        self.audience = Some(Some(audience.into()));
+        self
+    }
+    pub fn audience_null(mut self) -> Self {
+        self.audience = Some(None);
+        self
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn fresh(mut self, fresh: bool) -> Self {
+        self.fresh = Some(fresh);
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(cursor.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<ChangeRequestsOutput>, crate::CallFailure> {
+        client.call("memory.change_requests", &self, options).await
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum MemoryChangeKind {
@@ -85346,6 +91184,162 @@ impl MemoryChangesInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CleanUpGroupGroup {
+    #[serde(rename = "misleading")]
+    Misleading,
+    #[serde(rename = "unused")]
+    Unused,
+    #[serde(rename = "not_served")]
+    NotServed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CleanUpGroup {
+    pub group: CleanUpGroupGroup,
+    pub total: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CleanUpRow {
+    pub memory_key: String,
+    pub memory_id: String,
+    pub version_text: String,
+    pub agent: String,
+    pub user_id: String,
+    pub session_id: String,
+    pub reason: String,
+    #[serde(default = "default_clean_up_row_misled")]
+    pub misled: Integer,
+    #[serde(default = "default_clean_up_row_used")]
+    pub used: Integer,
+    #[serde(default = "default_clean_up_row_served_days")]
+    pub served_days: Integer,
+    #[serde(default = "default_clean_up_row_last_served_on")]
+    pub last_served_on: String,
+    #[serde(default = "default_clean_up_row_source_ref")]
+    pub source_ref: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemoryCleanUpOutput {
+    #[serde(default = "default_memory_clean_up_output_groups")]
+    pub groups: Vec<CleanUpGroup>,
+    #[serde(default = "default_memory_clean_up_output_rows")]
+    pub rows: Vec<CleanUpRow>,
+    #[serde(default = "default_memory_clean_up_output_next_cursor")]
+    pub next_cursor: Option<String>,
+    #[serde(default = "default_memory_clean_up_output_may_expire")]
+    pub may_expire: bool,
+    #[serde(default = "default_memory_clean_up_output_why_not")]
+    pub why_not: String,
+    #[serde(default = "default_memory_clean_up_output_receipts_since")]
+    pub receipts_since: Option<String>,
+    #[serde(default = "default_memory_clean_up_output_degraded")]
+    pub degraded: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryCleanUpInputGroup {
+    #[serde(rename = "misleading")]
+    Misleading,
+    #[serde(rename = "unused")]
+    Unused,
+    #[serde(rename = "not_served")]
+    NotServed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemoryCleanUpInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub group: Option<Option<MemoryCleanUpInputGroup>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub cursor: Option<Option<String>>,
+}
+impl Default for MemoryCleanUpInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl MemoryCleanUpInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            group: None,
+            limit: None,
+            cursor: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn group(mut self, group: MemoryCleanUpInputGroup) -> Self {
+        self.group = Some(Some(group));
+        self
+    }
+    pub fn group_null(mut self) -> Self {
+        self.group = Some(None);
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(Some(cursor.into()));
+        self
+    }
+    pub fn cursor_null(mut self) -> Self {
+        self.cursor = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<MemoryCleanUpOutput>, crate::CallFailure> {
+        client.call("memory.clean_up", &self, options).await
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryClearOutput {
@@ -85354,6 +91348,8 @@ pub struct MemoryClearOutput {
     pub total: Integer,
     #[serde(default = "default_memory_clear_output_locked_skipped")]
     pub locked_skipped: Integer,
+    #[serde(default = "default_memory_clear_output_skipped_protected")]
+    pub skipped_protected: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -85461,6 +91457,8 @@ pub struct MemoryConsolidateOutput {
     pub consolidated: Vec<MemoryConsolidateResult>,
     #[serde(default = "default_memory_consolidate_output_examined")]
     pub examined: Integer,
+    #[serde(default = "default_memory_consolidate_output_skipped_protected")]
+    pub skipped_protected: Integer,
     #[serde(default = "default_memory_consolidate_output_clusters_found")]
     pub clusters_found: Integer,
     #[serde(default = "default_memory_consolidate_output_clusters_failed")]
@@ -85658,6 +91656,8 @@ pub struct ConsolidateApplyResult {
 pub struct MemoryConsolidateApplyOutput {
     #[serde(default = "default_memory_consolidate_apply_output_clusters")]
     pub clusters: Vec<ConsolidateApplyResult>,
+    #[serde(default = "default_memory_consolidate_apply_output_skipped_protected")]
+    pub skipped_protected: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -87459,6 +93459,12 @@ pub struct MemoryDeleteVersionInput {
     pub run_id: Option<String>,
     pub memory_key: String,
     pub version: MemoryDeleteVersionInputVersion,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub withdraw_version: Option<bool>,
 }
 impl MemoryDeleteVersionInput {
     pub fn new(memory_key: impl Into<String>, version: MemoryDeleteVersionInputVersion) -> Self {
@@ -87471,6 +93477,7 @@ impl MemoryDeleteVersionInput {
             run_id: None,
             memory_key: memory_key.into(),
             version,
+            withdraw_version: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -87495,6 +93502,10 @@ impl MemoryDeleteVersionInput {
     }
     pub fn run_id(mut self, run_id: impl Into<String>) -> Self {
         self.run_id = Some(run_id.into());
+        self
+    }
+    pub fn withdraw_version(mut self, withdraw_version: bool) -> Self {
+        self.withdraw_version = Some(withdraw_version);
         self
     }
     pub async fn send(
@@ -89150,6 +95161,14 @@ pub enum MemoryForFileHitFactScope {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryForFileHit {
+    #[serde(default = "default_memory_for_file_hit_names_replaced")]
+    pub names_replaced: Vec<NamesReplaced>,
+    #[serde(default = "default_memory_for_file_hit_names_replaced_more")]
+    pub names_replaced_more: Integer,
+    #[serde(default = "default_memory_for_file_hit_private")]
+    pub private: bool,
+    #[serde(default = "default_memory_for_file_hit_private_to")]
+    pub private_to: String,
     #[serde(default = "default_memory_for_file_hit_kind_state")]
     pub kind_state: Option<KindState>,
     #[serde(default = "default_memory_for_file_hit_origin")]
@@ -89700,6 +95719,49 @@ pub enum MemoryGetByIdOutputOrigin {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum MemoryGetByIdOutputCodeState0 {
+    #[serde(rename = "fresh")]
+    Fresh,
+    #[serde(rename = "moved")]
+    Moved,
+    #[serde(rename = "changed")]
+    Changed,
+    #[serde(rename = "unresolved")]
+    Unresolved,
+    #[serde(rename = "missing")]
+    Missing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryGetByIdOutputCodeState1 {
+    #[serde(rename = "")]
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum MemoryGetByIdOutputCodeState {
+    Variant0(MemoryGetByIdOutputCodeState0),
+    Variant1(MemoryGetByIdOutputCodeState1),
+}
+impl<'de> Deserialize<'de> for MemoryGetByIdOutputCodeState {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<MemoryGetByIdOutputCodeState0>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<MemoryGetByIdOutputCodeState1>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for MemoryGetByIdOutputCodeState",
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum MemoryGetByIdOutputVerdict {
     #[serde(rename = "value")]
     Value,
@@ -89772,6 +95834,10 @@ pub struct MemoryGetByIdOutput {
     pub confirmation: Option<Confirmation>,
     #[serde(default = "default_memory_get_by_id_output_check_flags")]
     pub check_flags: Option<Vec<CheckFlagOut>>,
+    #[serde(default = "default_memory_get_by_id_output_code_state")]
+    pub code_state: MemoryGetByIdOutputCodeState,
+    #[serde(default = "default_memory_get_by_id_output_changed_since")]
+    pub changed_since: String,
     #[serde(default = "default_memory_get_by_id_output_verdict")]
     pub verdict: Option<MemoryGetByIdOutputVerdict>,
     #[serde(default = "default_memory_get_by_id_output_recorded_at")]
@@ -89859,6 +95925,10 @@ pub struct MemoryGetByIdOutput {
     pub upstream_changes: Vec<UpstreamChange>,
     #[serde(default = "default_memory_get_by_id_output_upstream_changes_more")]
     pub upstream_changes_more: Integer,
+    #[serde(default = "default_memory_get_by_id_output_names_replaced")]
+    pub names_replaced: Vec<NamesReplaced>,
+    #[serde(default = "default_memory_get_by_id_output_names_replaced_more")]
+    pub names_replaced_more: Integer,
     #[serde(default = "default_memory_get_by_id_output_quote")]
     pub quote: Option<QuoteOut>,
     #[serde(default = "default_memory_get_by_id_output_source_gone")]
@@ -90840,6 +96910,8 @@ pub enum MemoryImportResultReason {
     Blacklist,
     #[serde(rename = "blacklist_unchecked")]
     BlacklistUnchecked,
+    #[serde(rename = "memory_protected")]
+    MemoryProtected,
     #[serde(rename = "pinned")]
     Pinned,
     #[serde(rename = "locked")]
@@ -90868,6 +96940,8 @@ pub enum MemoryImportResultReason {
     Revised,
     #[serde(rename = "sensitivity_kept")]
     SensitivityKept,
+    #[serde(rename = "valid_to_kept")]
+    ValidToKept,
     #[serde(rename = "repeated")]
     Repeated,
     #[serde(rename = "unknown")]
@@ -90918,6 +96992,10 @@ pub struct MemoryImportOutput {
     pub results: Vec<MemoryImportResult>,
     #[serde(default = "default_memory_import_output_dry_run")]
     pub dry_run: bool,
+    #[serde(default = "default_memory_import_output_valid_to_written")]
+    pub valid_to_written: Option<Integer>,
+    #[serde(default = "default_memory_import_output_skipped_protected")]
+    pub skipped_protected: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -90952,6 +97030,12 @@ pub struct MemoryImportEntry {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub valid_to: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub source_trace: Option<String>,
@@ -90974,6 +97058,7 @@ impl MemoryImportEntry {
             value: value.into(),
             tags: None,
             valid_at: None,
+            valid_to: None,
             source_trace: None,
             category: None,
             sensitivity: None,
@@ -90989,6 +97074,14 @@ impl MemoryImportEntry {
     }
     pub fn valid_at_null(mut self) -> Self {
         self.valid_at = Some(None);
+        self
+    }
+    pub fn valid_to(mut self, valid_to: impl Into<String>) -> Self {
+        self.valid_to = Some(Some(valid_to.into()));
+        self
+    }
+    pub fn valid_to_null(mut self) -> Self {
+        self.valid_to = Some(None);
         self
     }
     pub fn source_trace(mut self, source_trace: impl Into<String>) -> Self {
@@ -91125,6 +97218,8 @@ pub struct MemoryImportCuratedOutput {
     pub merged: Integer,
     pub rejected: Integer,
     pub skipped: Integer,
+    #[serde(default = "default_memory_import_curated_output_skipped_protected")]
+    pub skipped_protected: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -91251,6 +97346,10 @@ pub struct MemoryImportEvidenceOutput {
     pub skipped: Integer,
     #[serde(default = "default_memory_import_evidence_output_unchecked")]
     pub unchecked: Integer,
+    #[serde(default = "default_memory_import_evidence_output_forgotten_chunks")]
+    pub forgotten_chunks: Vec<String>,
+    #[serde(default = "default_memory_import_evidence_output_forgotten_digests")]
+    pub forgotten_digests: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -93178,6 +99277,49 @@ pub enum MemoryListEntryOrigin {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum MemoryListEntryCodeState0 {
+    #[serde(rename = "fresh")]
+    Fresh,
+    #[serde(rename = "moved")]
+    Moved,
+    #[serde(rename = "changed")]
+    Changed,
+    #[serde(rename = "unresolved")]
+    Unresolved,
+    #[serde(rename = "missing")]
+    Missing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryListEntryCodeState1 {
+    #[serde(rename = "")]
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum MemoryListEntryCodeState {
+    Variant0(MemoryListEntryCodeState0),
+    Variant1(MemoryListEntryCodeState1),
+}
+impl<'de> Deserialize<'de> for MemoryListEntryCodeState {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<MemoryListEntryCodeState0>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<MemoryListEntryCodeState1>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for MemoryListEntryCodeState",
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum MemoryListEntryVerdict {
     #[serde(rename = "value")]
     Value,
@@ -93267,6 +99409,18 @@ pub struct MemoryListEntry {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub private: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub private_to: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub kind_state: Option<Option<KindState>>,
@@ -93288,6 +99442,18 @@ pub struct MemoryListEntry {
         deserialize_with = "present_nullable"
     )]
     pub check_flags: Option<Option<Vec<CheckFlagOut>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub code_state: Option<MemoryListEntryCodeState>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub changed_since: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -93444,6 +99610,12 @@ pub struct MemoryListEntry {
         deserialize_with = "present_value"
     )]
     pub verification: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub protected: Option<bool>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -93609,6 +99781,14 @@ pub struct MemoryListOutput {
     pub coverage: Option<Coverage>,
     #[serde(default = "default_memory_list_output_next_cursor")]
     pub next_cursor: Option<String>,
+    #[serde(default = "default_memory_list_output_degraded")]
+    pub degraded: Vec<String>,
+    #[serde(default = "default_memory_list_output_private_entries")]
+    pub private_entries: Vec<MemoryListEntry>,
+    #[serde(default = "default_memory_list_output_private_total")]
+    pub private_total: Integer,
+    #[serde(default = "default_memory_list_output_private_namespace")]
+    pub private_namespace: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -93853,6 +100033,12 @@ pub struct MemoryListInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub private_to: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub contains: Option<Option<String>>,
@@ -93949,6 +100135,7 @@ impl MemoryListInput {
             cursor: None,
             tags: None,
             tags_every: None,
+            private_to: None,
             contains: None,
             marker: None,
             instruction_state: None,
@@ -94127,6 +100314,10 @@ impl MemoryListInput {
     }
     pub fn tags_every(mut self, tags_every: bool) -> Self {
         self.tags_every = Some(tags_every);
+        self
+    }
+    pub fn private_to(mut self, private_to: impl Into<String>) -> Self {
+        self.private_to = Some(private_to.into());
         self
     }
     pub fn contains(mut self, contains: impl Into<String>) -> Self {
@@ -94642,6 +100833,69 @@ impl MemoryMoveInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<MemoryMoveOutput>, crate::CallFailure> {
         client.call("memory.move", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemoryMoveToTeamOutput {
+    pub moved: bool,
+    #[serde(default = "default_memory_move_to_team_output_already_there")]
+    pub already_there: bool,
+    pub version: Integer,
+    pub memory_key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemoryMoveToTeamInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub memory_key: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub new_key: Option<String>,
+}
+impl MemoryMoveToTeamInput {
+    pub fn new(memory_key: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            memory_key: memory_key.into(),
+            new_key: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn new_key(mut self, new_key: impl Into<String>) -> Self {
+        self.new_key = Some(new_key.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<MemoryMoveToTeamOutput>, crate::CallFailure> {
+        client.call("memory.move_to_team", &self, options).await
     }
 }
 
@@ -95343,6 +101597,28 @@ impl MemoryOwnerReportInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum MemoryPinInputStage {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "decided")]
+    Decided,
+    #[serde(rename = "undecided")]
+    Undecided,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryPinInputOnlyFor {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "session")]
+    Session,
+    #[serde(rename = "branch")]
+    Branch,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum MemoryPinInputEvidenceClass {
     #[serde(rename = "")]
     Empty,
@@ -95439,6 +101715,24 @@ pub struct MemoryPinInput {
         deserialize_with = "present_value"
     )]
     pub tags: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub stage: Option<MemoryPinInputStage>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub only_for: Option<MemoryPinInputOnlyFor>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub private: Option<bool>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -95592,6 +101886,9 @@ impl MemoryPinInput {
             memory_type: None,
             value: value.into(),
             tags: None,
+            stage: None,
+            only_for: None,
+            private: None,
             entities: None,
             relations: None,
             files: None,
@@ -95655,6 +101952,18 @@ impl MemoryPinInput {
     }
     pub fn tags(mut self, tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.tags = Some(tags.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn stage(mut self, stage: MemoryPinInputStage) -> Self {
+        self.stage = Some(stage);
+        self
+    }
+    pub fn only_for(mut self, only_for: MemoryPinInputOnlyFor) -> Self {
+        self.only_for = Some(only_for);
+        self
+    }
+    pub fn private(mut self, private: bool) -> Self {
+        self.private = Some(private);
         self
     }
     pub fn entities(mut self, entities: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -100878,6 +107187,8 @@ pub struct MemorySetFromMessagesOutput {
     pub forgotten: Integer,
     #[serde(default = "default_memory_set_from_messages_output_forgotten_keys")]
     pub forgotten_keys: Vec<String>,
+    #[serde(default = "default_memory_set_from_messages_output_skipped_protected")]
+    pub skipped_protected: Vec<String>,
     #[serde(default = "default_memory_set_from_messages_output_forget_requests")]
     pub forget_requests: Integer,
     #[serde(default = "default_memory_set_from_messages_output_about_other")]
@@ -100894,6 +107205,8 @@ pub struct MemorySetFromMessagesOutput {
     pub segmenter: String,
     #[serde(default = "default_memory_set_from_messages_output_cached_tokens_in")]
     pub cached_tokens_in: Integer,
+    #[serde(default = "default_memory_set_from_messages_output_ontology_notes")]
+    pub ontology_notes: Vec<OntologyNote>,
     #[serde(default = "default_memory_set_from_messages_output_ontology_warnings")]
     pub ontology_warnings: Vec<String>,
     #[serde(default = "default_memory_set_from_messages_output_evidence_ids")]
@@ -101869,6 +108182,210 @@ impl MemoryStatusesInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct SuggestChangeOutput {
+    pub recorded: bool,
+    #[serde(default = "default_suggest_change_output_asked")]
+    pub asked: Integer,
+    #[serde(default = "default_suggest_change_output_agents")]
+    pub agents: Integer,
+    #[serde(default = "default_suggest_change_output_rejected_on")]
+    pub rejected_on: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SuggestChangeInputAction {
+    #[serde(rename = "text")]
+    Text,
+    #[serde(rename = "delete")]
+    Delete,
+    #[serde(rename = "retire")]
+    Retire,
+    #[serde(rename = "move")]
+    Move,
+    #[serde(rename = "unpin")]
+    Unpin,
+    #[serde(rename = "unverify")]
+    Unverify,
+    #[serde(rename = "lower")]
+    Lower,
+    #[serde(rename = "reject")]
+    Reject,
+    #[serde(rename = "expire")]
+    Expire,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum SuggestChangeInputIfVersion {
+    Variant0(Integer),
+    Variant1(String),
+}
+impl<'de> Deserialize<'de> for SuggestChangeInputIfVersion {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<Integer>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<String>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for SuggestChangeInputIfVersion",
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SuggestChangeInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub memory_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub memory_key: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub action: Option<SuggestChangeInputAction>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub value: Option<Value>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub reason: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub if_version: Option<Option<SuggestChangeInputIfVersion>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub agent: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub session_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub run_id: Option<String>,
+}
+impl Default for SuggestChangeInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl SuggestChangeInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            memory_id: None,
+            memory_key: None,
+            action: None,
+            value: None,
+            reason: None,
+            if_version: None,
+            agent: None,
+            session_id: None,
+            run_id: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn memory_id(mut self, memory_id: impl Into<String>) -> Self {
+        self.memory_id = Some(memory_id.into());
+        self
+    }
+    pub fn memory_key(mut self, memory_key: impl Into<String>) -> Self {
+        self.memory_key = Some(memory_key.into());
+        self
+    }
+    pub fn action(mut self, action: SuggestChangeInputAction) -> Self {
+        self.action = Some(action);
+        self
+    }
+    pub fn value(mut self, value: impl Into<Value>) -> Self {
+        self.value = Some(value.into());
+        self
+    }
+    pub fn reason(mut self, reason: impl Into<String>) -> Self {
+        self.reason = Some(reason.into());
+        self
+    }
+    pub fn if_version(mut self, if_version: SuggestChangeInputIfVersion) -> Self {
+        self.if_version = Some(Some(if_version));
+        self
+    }
+    pub fn if_version_null(mut self) -> Self {
+        self.if_version = Some(None);
+        self
+    }
+    pub fn agent(mut self, agent: impl Into<String>) -> Self {
+        self.agent = Some(agent.into());
+        self
+    }
+    pub fn session_id(mut self, session_id: impl Into<String>) -> Self {
+        self.session_id = Some(session_id.into());
+        self
+    }
+    pub fn run_id(mut self, run_id: impl Into<String>) -> Self {
+        self.run_id = Some(run_id.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<SuggestChangeOutput>, crate::CallFailure> {
+        client.call("memory.suggest_change", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct SuggestionEdge {
     pub from_key: String,
     pub to_key: String,
@@ -102745,6 +109262,8 @@ pub struct MemoryTouchOutput {
     pub results: Vec<MemoryTouchResult>,
     #[serde(default = "default_memory_touch_output_touched_count")]
     pub touched_count: Integer,
+    #[serde(default = "default_memory_touch_output_skipped_protected")]
+    pub skipped_protected: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -103170,6 +109689,8 @@ pub struct MemoryUpdateOutput {
     pub duplicate_of: String,
     #[serde(default = "default_memory_update_output_idempotent_replay")]
     pub idempotent_replay: String,
+    #[serde(default = "default_memory_update_output_ontology_notes")]
+    pub ontology_notes: Vec<OntologyNote>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -103404,6 +109925,8 @@ pub struct MemoryUpdateByIdOutput {
     pub duplicate_of: String,
     #[serde(default = "default_memory_update_by_id_output_idempotent_replay")]
     pub idempotent_replay: String,
+    #[serde(default = "default_memory_update_by_id_output_ontology_notes")]
+    pub ontology_notes: Vec<OntologyNote>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -104181,6 +110704,10 @@ pub struct MemoryVerifyOutput {
     pub version: Integer,
     #[serde(default = "default_memory_verify_output_content_sha256")]
     pub content_sha256: String,
+    #[serde(default = "default_memory_verify_output_marks_cleared")]
+    pub marks_cleared: bool,
+    #[serde(default = "default_memory_verify_output_attestation_kept")]
+    pub attestation_kept: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -106219,6 +112746,13 @@ pub enum NamespaceGetOutputCodeChangePolicy {
     Revise,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ProtectedCounts {
+    pub pinned: Integer,
+    pub verified: Integer,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum NamespaceGetOutputClassification {
@@ -106311,6 +112845,12 @@ pub struct NamespaceGetOutput {
     pub curator_mode: Option<String>,
     #[serde(default = "default_namespace_get_output_review_policy")]
     pub review_policy: Option<String>,
+    #[serde(default = "default_namespace_get_output_memory_protection")]
+    pub memory_protection: Option<String>,
+    #[serde(default = "default_namespace_get_output_memory_protection_ready")]
+    pub memory_protection_ready: bool,
+    #[serde(default = "default_namespace_get_output_protected_counts")]
+    pub protected_counts: Option<ProtectedCounts>,
     #[serde(default = "default_namespace_get_output_tag_registry")]
     pub tag_registry: Option<Vec<std::collections::HashMap<String, Value>>>,
     #[serde(default = "default_namespace_get_output_classification")]
@@ -106385,6 +112925,12 @@ pub struct NamespaceGetInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub protected_counts: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -106404,6 +112950,7 @@ impl NamespaceGetInput {
             reply_set: None,
             org: None,
             namespace: None,
+            protected_counts: None,
             include_per_item: None,
         }
     }
@@ -106453,6 +113000,10 @@ impl NamespaceGetInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn protected_counts(mut self, protected_counts: bool) -> Self {
+        self.protected_counts = Some(protected_counts);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -107680,6 +114231,8 @@ pub struct NamespaceEntry {
     pub curator_mode: String,
     #[serde(default = "default_namespace_entry_review_policy")]
     pub review_policy: String,
+    #[serde(default = "default_namespace_entry_memory_protection")]
+    pub memory_protection: String,
     #[serde(default = "default_namespace_entry_user_corrections")]
     pub user_corrections: Option<bool>,
     #[serde(default = "default_namespace_entry_link_suggestions")]
@@ -108439,6 +114992,8 @@ pub struct OntologyEntry {
     pub delivered: bool,
     #[serde(default = "default_ontology_entry_entity")]
     pub entity: Option<EntitySpec>,
+    #[serde(default = "default_ontology_entry_sha256")]
+    pub sha256: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -108782,6 +115337,8 @@ pub struct NamespaceRegisterOutput {
     pub retention_applies_by: Option<String>,
     #[serde(default = "default_namespace_register_output_review_policy")]
     pub review_policy: String,
+    #[serde(default = "default_namespace_register_output_memory_protection")]
+    pub memory_protection: String,
     #[serde(default = "default_namespace_register_output_document_rules")]
     pub document_rules: Option<DocumentRulesOut>,
     #[serde(default = "default_namespace_register_output_attribution_preview")]
@@ -109261,6 +115818,15 @@ pub enum NamespaceRegisterInputReviewPolicy {
     Independent,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NamespaceRegisterInputMemoryProtection {
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "people")]
+    People,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct NamespaceRegisterInput {
@@ -109516,6 +116082,12 @@ pub struct NamespaceRegisterInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub memory_protection: Option<Option<NamespaceRegisterInputMemoryProtection>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub archived_on: Option<Option<String>>,
     #[serde(
         default,
@@ -109599,6 +116171,7 @@ impl NamespaceRegisterInput {
             code_change_policy: None,
             curator_mode: None,
             review_policy: None,
+            memory_protection: None,
             archived_on: None,
             preferred_namespaces: None,
             archived_down_rank_factor: None,
@@ -109936,6 +116509,17 @@ impl NamespaceRegisterInput {
         self.review_policy = Some(None);
         self
     }
+    pub fn memory_protection(
+        mut self,
+        memory_protection: NamespaceRegisterInputMemoryProtection,
+    ) -> Self {
+        self.memory_protection = Some(Some(memory_protection));
+        self
+    }
+    pub fn memory_protection_null(mut self) -> Self {
+        self.memory_protection = Some(None);
+        self
+    }
     pub fn archived_on(mut self, archived_on: impl Into<String>) -> Self {
         self.archived_on = Some(Some(archived_on.into()));
         self
@@ -110119,6 +116703,10 @@ pub struct NamespaceRegisterOntologyOutput {
     pub previous: Option<OntologyEntry>,
     #[serde(default = "default_namespace_register_ontology_output_entry")]
     pub entry: Option<OntologyEntry>,
+    #[serde(default = "default_namespace_register_ontology_output_sha256")]
+    pub sha256: String,
+    #[serde(default = "default_namespace_register_ontology_output_written")]
+    pub written: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -110495,6 +117083,12 @@ pub struct NamespaceRegisterOntologyInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub if_match_sha256: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl NamespaceRegisterOntologyInput {
@@ -110519,6 +117113,7 @@ impl NamespaceRegisterOntologyInput {
             attributes: None,
             aliases: None,
             entity: None,
+            if_match_sha256: None,
             include_per_item: None,
         }
     }
@@ -110641,6 +117236,14 @@ impl NamespaceRegisterOntologyInput {
         self.entity = Some(None);
         self
     }
+    pub fn if_match_sha256(mut self, if_match_sha256: impl Into<String>) -> Self {
+        self.if_match_sha256 = Some(Some(if_match_sha256.into()));
+        self
+    }
+    pub fn if_match_sha256_null(mut self) -> Self {
+        self.if_match_sha256 = Some(None);
+        self
+    }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
         self.include_per_item = Some(Some(include_per_item));
         self
@@ -110723,6 +117326,12 @@ pub struct SnapshotMemoryRow {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub pinned_by: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub expires_at: Option<Option<String>>,
@@ -110786,6 +117395,18 @@ pub struct SnapshotMemoryRow {
         deserialize_with = "present_value"
     )]
     pub verified_sha256: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub verified_via: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub confirmed_at: Option<Option<String>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -111029,6 +117650,7 @@ impl SnapshotMemoryRow {
             confidence: required.confidence,
             source_trace: required.source_trace,
             pinned: required.pinned,
+            pinned_by: None,
             expires_at: None,
             entities: None,
             version: None,
@@ -111040,6 +117662,8 @@ impl SnapshotMemoryRow {
             verified_by: None,
             verified_at: None,
             verified_sha256: None,
+            verified_via: None,
+            confirmed_at: None,
             grounding: None,
             evidence: None,
             tags: None,
@@ -111079,6 +117703,10 @@ impl SnapshotMemoryRow {
             files: None,
             concepts: None,
         }
+    }
+    pub fn pinned_by(mut self, pinned_by: impl Into<String>) -> Self {
+        self.pinned_by = Some(pinned_by.into());
+        self
     }
     pub fn expires_at(mut self, expires_at: impl Into<String>) -> Self {
         self.expires_at = Some(Some(expires_at.into()));
@@ -111130,6 +117758,18 @@ impl SnapshotMemoryRow {
     }
     pub fn verified_sha256(mut self, verified_sha256: impl Into<String>) -> Self {
         self.verified_sha256 = Some(verified_sha256.into());
+        self
+    }
+    pub fn verified_via(mut self, verified_via: impl Into<String>) -> Self {
+        self.verified_via = Some(verified_via.into());
+        self
+    }
+    pub fn confirmed_at(mut self, confirmed_at: impl Into<String>) -> Self {
+        self.confirmed_at = Some(Some(confirmed_at.into()));
+        self
+    }
+    pub fn confirmed_at_null(mut self) -> Self {
+        self.confirmed_at = Some(None);
         self
     }
     pub fn grounding(mut self, grounding: impl Into<String>) -> Self {
@@ -111581,6 +118221,8 @@ pub struct NamespaceRollbackOutput {
     pub skipped_no_head: Integer,
     #[serde(default = "default_namespace_rollback_output_skipped_already_gone")]
     pub skipped_already_gone: Integer,
+    #[serde(default = "default_namespace_rollback_output_skipped_protected")]
+    pub skipped_protected: Integer,
     #[serde(default = "default_namespace_rollback_output_truncated")]
     pub truncated: bool,
     #[serde(default = "default_namespace_rollback_output_sample")]
@@ -111860,6 +118502,8 @@ pub struct NamespaceSnapshotOutputSnapshotMemoryRow {
     pub confidence: f64,
     pub source_trace: String,
     pub pinned: bool,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_pinned_by")]
+    pub pinned_by: String,
     #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_expires_at")]
     pub expires_at: Option<String>,
     #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_entities")]
@@ -111882,6 +118526,10 @@ pub struct NamespaceSnapshotOutputSnapshotMemoryRow {
     pub verified_at: Option<String>,
     #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_verified_sha256")]
     pub verified_sha256: String,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_verified_via")]
+    pub verified_via: String,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_confirmed_at")]
+    pub confirmed_at: Option<String>,
     #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_grounding")]
     pub grounding: String,
     #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_evidence")]
@@ -113964,43 +120612,6 @@ pub enum WorklistEntryDependentState {
     Unknown,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum NamespaceWorklistOutputOpenDraftOutAuthorKind {
-    #[serde(rename = "person")]
-    Person,
-    #[serde(rename = "agent")]
-    Agent,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum NamespaceWorklistOutputOpenDraftOutDraftedFrom {
-    #[serde(rename = "")]
-    Empty,
-    #[serde(rename = "code")]
-    Code,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct NamespaceWorklistOutputOpenDraftOut {
-    pub draft_id: String,
-    pub author: String,
-    pub author_kind: NamespaceWorklistOutputOpenDraftOutAuthorKind,
-    pub age_s: Integer,
-    #[serde(default = "default_namespace_worklist_output_open_draft_out_clears_marks")]
-    pub clears_marks: Vec<String>,
-    #[serde(default = "default_namespace_worklist_output_open_draft_out_change_note")]
-    pub change_note: String,
-    #[serde(default = "default_namespace_worklist_output_open_draft_out_base_revision")]
-    pub base_revision: Integer,
-    #[serde(default = "default_namespace_worklist_output_open_draft_out_bytes_delta")]
-    pub bytes_delta: Integer,
-    #[serde(default = "default_namespace_worklist_output_open_draft_out_drafted_from")]
-    pub drafted_from: NamespaceWorklistOutputOpenDraftOutDraftedFrom,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct WorklistEntry {
@@ -114035,8 +120646,10 @@ pub struct WorklistEntry {
     pub dependent_kind: Option<WorklistEntryDependentKind>,
     #[serde(default = "default_worklist_entry_dependent_state")]
     pub dependent_state: Option<WorklistEntryDependentState>,
+    #[serde(default = "default_worklist_entry_replaced")]
+    pub replaced: Option<NamesReplaced>,
     #[serde(default = "default_worklist_entry_open_drafts")]
-    pub open_drafts: Option<Vec<NamespaceWorklistOutputOpenDraftOut>>,
+    pub open_drafts: Option<Vec<OpenDraftOut>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -114709,6 +121322,8 @@ pub struct OpsFailingSource {
     pub namespace: String,
     pub name: String,
     pub status: String,
+    #[serde(default = "default_ops_failing_source_no_access")]
+    pub no_access: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -115204,6 +121819,8 @@ pub struct OrgAdminChangeOutput {
     pub org: String,
     pub subject: String,
     pub is_org_admin: bool,
+    #[serde(default = "default_org_admin_change_output_changed")]
+    pub changed: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -116004,6 +122621,8 @@ pub struct OrgRetentionOutput {
     pub retention_changed_at: Option<String>,
     #[serde(default = "default_org_retention_output_retention_applies_by")]
     pub retention_applies_by: Option<String>,
+    #[serde(default = "default_org_retention_output_changed")]
+    pub changed: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -121778,6 +128397,8 @@ pub struct RunBeginOutput {
     pub started_at: String,
     #[serde(default = "default_run_begin_output_next")]
     pub next: String,
+    #[serde(default = "default_run_begin_output_parent_run")]
+    pub parent_run: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -121949,6 +128570,12 @@ pub struct RunBeginInput {
         deserialize_with = "present_nullable"
     )]
     pub presence: Option<Option<RunBeginInputPresence>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub parent_run: Option<String>,
 }
 impl RunBeginInput {
     pub fn new(goal: impl Into<String>) -> Self {
@@ -121976,6 +128603,7 @@ impl RunBeginInput {
             base_commit: None,
             task_id: None,
             presence: None,
+            parent_run: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -122068,6 +128696,10 @@ impl RunBeginInput {
     }
     pub fn presence_null(mut self) -> Self {
         self.presence = Some(None);
+        self
+    }
+    pub fn parent_run(mut self, parent_run: impl Into<String>) -> Self {
+        self.parent_run = Some(parent_run.into());
         self
     }
     pub async fn send(
@@ -122482,12 +129114,18 @@ pub struct RunCompleteOutput {
     pub already_closed: bool,
     #[serde(default = "default_run_complete_output_used_applied")]
     pub used_applied: Integer,
+    #[serde(default = "default_run_complete_output_private_used")]
+    pub private_used: Integer,
     #[serde(default = "default_run_complete_output_undelivered")]
     pub undelivered: Integer,
     #[serde(default = "default_run_complete_output_evidence_applied")]
     pub evidence_applied: Integer,
     #[serde(default = "default_run_complete_output_harm_applied")]
     pub harm_applied: Integer,
+    #[serde(default = "default_run_complete_output_misled_applied")]
+    pub misled_applied: Integer,
+    #[serde(default = "default_run_complete_output_likely_used_applied")]
+    pub likely_used_applied: Integer,
     #[serde(default = "default_run_complete_output_memories_written")]
     pub memories_written: Vec<String>,
     #[serde(default = "default_run_complete_output_recalled")]
@@ -122948,6 +129586,18 @@ pub struct RunCompleteInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub memories_misled: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub memories_likely_used: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub used_versions: Option<Vec<RunCompleteInputUsedVersionsItem>>,
     #[serde(
         default,
@@ -123034,6 +129684,8 @@ impl RunCompleteInput {
             final_response: None,
             confidence: None,
             memories_used: None,
+            memories_misled: None,
+            memories_likely_used: None,
             used_versions: None,
             memories_delivered: None,
             recalled_keys: None,
@@ -123078,6 +129730,21 @@ impl RunCompleteInput {
         memories_used: impl IntoIterator<Item = impl Into<String>>,
     ) -> Self {
         self.memories_used = Some(memories_used.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn memories_misled(
+        mut self,
+        memories_misled: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.memories_misled = Some(memories_misled.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn memories_likely_used(
+        mut self,
+        memories_likely_used: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.memories_likely_used =
+            Some(memories_likely_used.into_iter().map(Into::into).collect());
         self
     }
     pub fn used_versions(mut self, used_versions: Vec<RunCompleteInputUsedVersionsItem>) -> Self {
@@ -123176,6 +129843,25 @@ pub enum RunRowStatus {
     Failed,
     #[serde(rename = "cancelled")]
     Cancelled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum PrivateSignalSignal {
+    #[serde(rename = "used")]
+    Used,
+    #[serde(rename = "misled")]
+    Misled,
+    #[serde(rename = "likely_used")]
+    LikelyUsed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PrivateSignal {
+    pub memory_key: String,
+    pub signal: PrivateSignalSignal,
+    pub at: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -123319,6 +130005,24 @@ pub struct RunRow {
         deserialize_with = "present_value"
     )]
     pub used_versions: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub misled: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub likely_used: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub private_signals: Option<Vec<PrivateSignal>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -124939,6 +131643,10 @@ pub struct RunRelianceItem {
     pub last_served_at: String,
     #[serde(default = "default_run_reliance_item_reported_version")]
     pub reported_version: String,
+    #[serde(default = "default_run_reliance_item_misled")]
+    pub misled: bool,
+    #[serde(default = "default_run_reliance_item_likely_used")]
+    pub likely_used: bool,
     #[serde(default = "default_run_reliance_item_now")]
     pub now: Option<RunRelianceNow>,
 }
@@ -125158,6 +131866,12 @@ pub struct RunRetractCreditOutput {
     pub evidence_retracted: Integer,
     #[serde(default = "default_run_retract_credit_output_harm_retracted")]
     pub harm_retracted: Integer,
+    #[serde(default = "default_run_retract_credit_output_misled_retracted")]
+    pub misled_retracted: Integer,
+    #[serde(default = "default_run_retract_credit_output_likely_used_retracted")]
+    pub likely_used_retracted: Integer,
+    #[serde(default = "default_run_retract_credit_output_private_retracted")]
+    pub private_retracted: Integer,
     #[serde(default = "default_run_retract_credit_output_events_written")]
     pub events_written: Integer,
     #[serde(default = "default_run_retract_credit_output_more")]
@@ -125840,6 +132554,8 @@ pub struct SearchOutput {
     pub tracker: Option<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_search_output_live")]
     pub live: Option<LiveSearchResults>,
+    #[serde(default = "default_search_output_searched")]
+    pub searched: String,
     #[serde(default = "default_search_output_applied")]
     pub applied: Vec<Applied>,
     #[serde(default = "default_search_output_abstain_code")]
@@ -126174,6 +132890,18 @@ pub struct SearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub linked_to: Option<Option<LinkedTo>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub not_linked: Option<Option<NotLinked>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub order: Option<Option<SearchInputOrder>>,
     #[serde(
         default,
@@ -126253,6 +132981,12 @@ pub struct SearchInput {
         deserialize_with = "present_nullable"
     )]
     pub snippet_chars: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub recheck_permissions: Option<Integer>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -126366,6 +133100,12 @@ pub struct SearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub expand: Option<Option<ExpandRequest>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl SearchInput {
@@ -126397,6 +133137,8 @@ impl SearchInput {
             date: None,
             sources: None,
             kinds: None,
+            linked_to: None,
+            not_linked: None,
             order: None,
             recipe: None,
             bodies: None,
@@ -126411,6 +133153,7 @@ impl SearchInput {
             sections: None,
             coverage: None,
             snippet_chars: None,
+            recheck_permissions: None,
             fields: None,
             format: None,
             lifecycle: None,
@@ -126429,6 +133172,7 @@ impl SearchInput {
             block_types: None,
             brute_force: None,
             rerank: None,
+            expand: None,
             include_per_item: None,
         }
     }
@@ -126575,6 +133319,22 @@ impl SearchInput {
         self.kinds = Some(kinds.into_iter().map(Into::into).collect());
         self
     }
+    pub fn linked_to(mut self, linked_to: LinkedTo) -> Self {
+        self.linked_to = Some(Some(linked_to));
+        self
+    }
+    pub fn linked_to_null(mut self) -> Self {
+        self.linked_to = Some(None);
+        self
+    }
+    pub fn not_linked(mut self, not_linked: NotLinked) -> Self {
+        self.not_linked = Some(Some(not_linked));
+        self
+    }
+    pub fn not_linked_null(mut self) -> Self {
+        self.not_linked = Some(None);
+        self
+    }
     pub fn order(mut self, order: SearchInputOrder) -> Self {
         self.order = Some(Some(order));
         self
@@ -126655,6 +133415,10 @@ impl SearchInput {
         self.snippet_chars = Some(None);
         self
     }
+    pub fn recheck_permissions(mut self, recheck_permissions: impl Into<Integer>) -> Self {
+        self.recheck_permissions = Some(recheck_permissions.into());
+        self
+    }
     pub fn fields(mut self, fields: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.fields = Some(Some(fields.into_iter().map(Into::into).collect()));
         self
@@ -126732,6 +133496,14 @@ impl SearchInput {
     }
     pub fn rerank(mut self, rerank: impl Into<String>) -> Self {
         self.rerank = Some(rerank.into());
+        self
+    }
+    pub fn expand(mut self, expand: ExpandRequest) -> Self {
+        self.expand = Some(Some(expand));
+        self
+    }
+    pub fn expand_null(mut self) -> Self {
+        self.expand = Some(None);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -128455,6 +135227,482 @@ impl SessionBriefSaveInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<SessionBriefSaveOutput>, crate::CallFailure> {
         client.call("session.brief_save", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SessionListRow {
+    pub session_id: String,
+    pub client: String,
+    pub own: bool,
+    pub first_ts: String,
+    pub last_ts: String,
+    pub repo: String,
+    pub branch: String,
+    pub memories_served: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SessionListOutput {
+    pub sessions: Vec<SessionListRow>,
+    #[serde(default = "default_session_list_output_next_cursor")]
+    pub next_cursor: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SessionListInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_chars: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_offset: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_item_offset: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_set: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub repo: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub branch: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub cursor: Option<String>,
+}
+impl Default for SessionListInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl SessionListInput {
+    pub fn new() -> Self {
+        Self {
+            reply_chars: None,
+            reply_offset: None,
+            reply_item_offset: None,
+            reply_set: None,
+            org: None,
+            namespace: None,
+            repo: None,
+            branch: None,
+            limit: None,
+            cursor: None,
+        }
+    }
+    pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
+        self.reply_chars = Some(Some(reply_chars.into()));
+        self
+    }
+    pub fn reply_chars_null(mut self) -> Self {
+        self.reply_chars = Some(None);
+        self
+    }
+    pub fn reply_offset(mut self, reply_offset: impl Into<Integer>) -> Self {
+        self.reply_offset = Some(Some(reply_offset.into()));
+        self
+    }
+    pub fn reply_offset_null(mut self) -> Self {
+        self.reply_offset = Some(None);
+        self
+    }
+    pub fn reply_item_offset(mut self, reply_item_offset: impl Into<Integer>) -> Self {
+        self.reply_item_offset = Some(Some(reply_item_offset.into()));
+        self
+    }
+    pub fn reply_item_offset_null(mut self) -> Self {
+        self.reply_item_offset = Some(None);
+        self
+    }
+    pub fn reply_set(mut self, reply_set: impl Into<String>) -> Self {
+        self.reply_set = Some(Some(reply_set.into()));
+        self
+    }
+    pub fn reply_set_null(mut self) -> Self {
+        self.reply_set = Some(None);
+        self
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn repo(mut self, repo: impl Into<String>) -> Self {
+        self.repo = Some(repo.into());
+        self
+    }
+    pub fn branch(mut self, branch: impl Into<String>) -> Self {
+        self.branch = Some(branch.into());
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(cursor.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<SessionListOutput>, crate::CallFailure> {
+        client.call("session.list", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CostLine {
+    pub usd: f64,
+    pub input_tokens: Integer,
+    pub output_tokens: Integer,
+    pub embedding_tokens: Integer,
+    pub estimated: bool,
+    pub unpriced_calls: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SessionCost {
+    #[serde(deserialize_with = "required_nullable")]
+    pub agent_model: Option<CostLine>,
+    pub loom_requests: CostLine,
+    pub loom_background: CostLine,
+    #[serde(deserialize_with = "required_nullable")]
+    pub total: Option<CostLine>,
+    pub partial: Vec<String>,
+    pub shared_work_note: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ServedMemory {
+    pub namespace: String,
+    pub memory_key: String,
+    pub version: String,
+    pub since: String,
+    pub pinned: bool,
+    pub verified: bool,
+    pub used: bool,
+    pub likely_used: bool,
+    pub misled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemoryRead {
+    pub ts: String,
+    pub request_id: String,
+    pub trigger: String,
+    pub cause: String,
+    pub operation: String,
+    pub items: Vec<ServedMemory>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ReadTotals {
+    pub reads: Integer,
+    pub memories: Integer,
+    pub used: Integer,
+    pub likely_used: Integer,
+    pub misled: Integer,
+    pub no_signal: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Silent {
+    pub total: Integer,
+    pub by_reason: std::collections::HashMap<String, Integer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ReceiptCoverage {
+    pub receipts_on: bool,
+    #[serde(deserialize_with = "required_nullable")]
+    pub kept_since: Option<String>,
+    pub truncated: bool,
+    pub starts_before: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SessionReceiptOutput {
+    #[serde(default = "default_session_receipt_output_audience")]
+    pub audience: Option<String>,
+    pub session_id: String,
+    pub client: String,
+    pub repo: String,
+    pub branch: String,
+    #[serde(deserialize_with = "required_nullable")]
+    pub first_ts: Option<String>,
+    #[serde(deserialize_with = "required_nullable")]
+    pub last_ts: Option<String>,
+    pub own: bool,
+    pub running: bool,
+    pub empty_reason: String,
+    #[serde(deserialize_with = "required_nullable")]
+    pub cost: Option<SessionCost>,
+    #[serde(deserialize_with = "required_nullable")]
+    pub reads: Option<Vec<MemoryRead>>,
+    #[serde(deserialize_with = "required_nullable")]
+    pub totals: Option<ReadTotals>,
+    pub silent: Silent,
+    pub silent_known: bool,
+    #[serde(deserialize_with = "required_nullable")]
+    pub coverage: Option<ReceiptCoverage>,
+    #[serde(default = "default_session_receipt_output_next_cursor")]
+    pub next_cursor: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SessionReceiptInputIncludeItem {
+    #[serde(rename = "cost")]
+    Cost,
+    #[serde(rename = "reads")]
+    Reads,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SessionReceiptInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub audience: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_chars: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_offset: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_item_offset: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_set: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub session_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub run_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub since_hours: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub include: Option<Vec<SessionReceiptInputIncludeItem>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub cursor: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
+}
+impl Default for SessionReceiptInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl SessionReceiptInput {
+    pub fn new() -> Self {
+        Self {
+            audience: None,
+            reply_chars: None,
+            reply_offset: None,
+            reply_item_offset: None,
+            reply_set: None,
+            org: None,
+            session_id: None,
+            run_id: None,
+            since_hours: None,
+            include: None,
+            limit: None,
+            cursor: None,
+            include_per_item: None,
+        }
+    }
+    pub fn audience(mut self, audience: impl Into<String>) -> Self {
+        self.audience = Some(Some(audience.into()));
+        self
+    }
+    pub fn audience_null(mut self) -> Self {
+        self.audience = Some(None);
+        self
+    }
+    pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
+        self.reply_chars = Some(Some(reply_chars.into()));
+        self
+    }
+    pub fn reply_chars_null(mut self) -> Self {
+        self.reply_chars = Some(None);
+        self
+    }
+    pub fn reply_offset(mut self, reply_offset: impl Into<Integer>) -> Self {
+        self.reply_offset = Some(Some(reply_offset.into()));
+        self
+    }
+    pub fn reply_offset_null(mut self) -> Self {
+        self.reply_offset = Some(None);
+        self
+    }
+    pub fn reply_item_offset(mut self, reply_item_offset: impl Into<Integer>) -> Self {
+        self.reply_item_offset = Some(Some(reply_item_offset.into()));
+        self
+    }
+    pub fn reply_item_offset_null(mut self) -> Self {
+        self.reply_item_offset = Some(None);
+        self
+    }
+    pub fn reply_set(mut self, reply_set: impl Into<String>) -> Self {
+        self.reply_set = Some(Some(reply_set.into()));
+        self
+    }
+    pub fn reply_set_null(mut self) -> Self {
+        self.reply_set = Some(None);
+        self
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn session_id(mut self, session_id: impl Into<String>) -> Self {
+        self.session_id = Some(session_id.into());
+        self
+    }
+    pub fn run_id(mut self, run_id: impl Into<String>) -> Self {
+        self.run_id = Some(run_id.into());
+        self
+    }
+    pub fn since_hours(mut self, since_hours: impl Into<Integer>) -> Self {
+        self.since_hours = Some(since_hours.into());
+        self
+    }
+    pub fn include(mut self, include: Vec<SessionReceiptInputIncludeItem>) -> Self {
+        self.include = Some(include);
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(cursor.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<SessionReceiptOutput>, crate::CallFailure> {
+        client.call("session.receipt", &self, options).await
     }
 }
 
@@ -132778,6 +140026,8 @@ pub struct TaskHistoryOutput {
     pub audience: Option<String>,
     pub found: bool,
     pub events: Vec<TaskEventPayload>,
+    #[serde(default = "default_task_history_output_truncated")]
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -132837,6 +140087,12 @@ pub struct TaskHistoryInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub since_seq: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub limit: Option<Integer>,
     #[serde(
         default,
@@ -132857,6 +140113,7 @@ impl TaskHistoryInput {
             namespace: None,
             agent: None,
             task_id: task_id.into(),
+            since_seq: None,
             limit: None,
             include_per_item: None,
         }
@@ -132911,6 +140168,10 @@ impl TaskHistoryInput {
     }
     pub fn agent(mut self, agent: impl Into<String>) -> Self {
         self.agent = Some(agent.into());
+        self
+    }
+    pub fn since_seq(mut self, since_seq: impl Into<Integer>) -> Self {
+        self.since_seq = Some(since_seq.into());
         self
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
@@ -140060,6 +147321,27 @@ fn default_draft_out_bytes() -> Integer {
 fn default_draft_out_content() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_draft_review_out_clears_marks() -> Vec<MarkRef> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_draft_review_out_after_draft_marks() -> Vec<MarkRef> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_draft_review_out_replaces() -> Vec<ReplacedByOut> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_draft_review_out_derived_from() -> Vec<DerivedFromOut> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_draft_review_out_ends_replaces() -> Vec<ReplacesOut> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_draft_review_out_ends_derived_from() -> Vec<DerivedFromOut> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_open_draft_out_clears_marks() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_open_draft_out_change_note() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -140071,6 +147353,9 @@ fn default_open_draft_out_bytes_delta() -> Integer {
 }
 fn default_open_draft_out_drafted_from() -> OpenDraftOutDraftedFrom {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_draft_review_out_outdates() -> Vec<OpenDraftOut> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_draft_review_out_writes_revision() -> bool {
     serde_json::from_str("true").expect("schema default")
@@ -140226,6 +147511,27 @@ fn default_knowledge_get_output_on_hold() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_get_output_hold_ids() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_get_output_facets() -> Option<std::collections::HashMap<String, Vec<String>>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_facet_explain_span() -> Option<(Integer, Integer)> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_facet_explain_excerpt() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_facet_explain_entry() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_facet_explain_generation() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_facet_explain_inputs() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_get_output_facet_explain() -> Option<Vec<KnowledgeFacetExplain>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_fetch_item_out_namespace() -> Option<String> {
@@ -140429,10 +147735,76 @@ fn default_fetch_item_out_on_hold() -> Option<bool> {
 fn default_fetch_item_out_hold_ids() -> Option<Vec<String>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_fetch_item_out_facets() -> Option<std::collections::HashMap<String, Vec<String>>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_facet_explain() -> Option<Vec<KnowledgeFacetExplain>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_fetch_item_out_deferred() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_knowledge_get_output_items() -> Option<Vec<FetchItemOut>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_graph_node_title() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_graph_node_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_graph_node_source_class() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_graph_node_moved_from() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_graph_node_hub() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_graph_node_degree() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_graph_node_degree_bounded() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_graph_node_truncated() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_node_cut_remaining() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_graph_node_cut() -> Option<NodeCut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_graph_edge_attributes() -> std::collections::HashMap<String, String> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_validity_from() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_validity_to() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_graph_edge_validity() -> Validity {
+    serde_json::from_str("{\"from\":null,\"to\":null}").expect("schema default")
+}
+fn default_graph_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_graph_cut() -> Option<GraphCut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_get_output_graph() -> Option<Graph> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_get_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_get_output_ignored_args() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_get_output_namespaces_unread_count() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_search_output_audience() -> Option<String> {
@@ -140600,6 +147972,9 @@ fn default_code_link_was_path() -> String {
 fn default_code_link_was_symbol() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_code_link_confirmed() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_knowledge_search_hit_code_moved() -> Vec<CodeLink> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -140647,6 +148022,12 @@ fn default_knowledge_search_hit_restored_since() -> Option<bool> {
 }
 fn default_knowledge_search_hit_hidden() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_search_hit_linked() -> Option<Vec<LinkedItem>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_search_hit_linked_cut() -> Option<NodeCut> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_search_output_reranked_by() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -140883,6 +148264,18 @@ fn default_recall_by_agent_last_at() -> Option<String> {
 fn default_memory_search_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_search_hit_names_replaced() -> Vec<NamesReplaced> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_search_hit_names_replaced_more() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_search_hit_private() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_memory_search_hit_private_to() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_memory_search_hit_kind_state() -> Option<KindState> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -141045,6 +148438,9 @@ fn default_upstream_flag_more() -> Integer {
 fn default_memory_search_hit_upstream_change() -> Option<UpstreamFlag> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_search_hit_protected() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_memory_search_hit_explanation() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -141092,6 +148488,12 @@ fn default_memory_search_hit_entity_via() -> Option<String> {
 }
 fn default_memory_search_output_taken_up_results() -> Vec<MemorySearchHit> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_search_output_private_results() -> Vec<MemorySearchHit> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_search_output_searched() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_search_output_coverage() -> Option<Coverage> {
     serde_json::from_str("null").expect("schema default")
@@ -141311,6 +148713,24 @@ fn default_memory_set_output_advisories() -> Vec<String> {
 fn default_memory_set_output_chunks_written() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_ontology_note_stored_as() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_ontology_note_suggest() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_set_output_ontology_notes() -> Vec<OntologyNote> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_set_output_private() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_memory_set_output_private_to() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_set_output_recorded_conversation_note() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_ops_capabilities_output_build_commit() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -141373,6 +148793,13 @@ fn default_ops_capabilities_output_audience() -> OpsCapabilitiesOutputAudience {
 }
 fn default_ops_capabilities_output_assistant_audience() -> OpsCapabilitiesOutputAssistantAudience {
     serde_json::from_str("\"unsupported\"").expect("schema default")
+}
+fn default_ops_capabilities_output_write_labels() -> OpsCapabilitiesOutputWriteLabels {
+    serde_json::from_str("\"pending\"").expect("schema default")
+}
+fn default_ops_capabilities_output_audit_reads_required(
+) -> Option<OpsCapabilitiesOutputAuditReadsRequired> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_ops_health_check_detail() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -141600,6 +149027,9 @@ fn default_assistant_usage_reasoning() -> Option<Integer> {
 fn default_assistant_completion_turn_key_checked() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_assistant_completion_effort_applied() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_assistant_ask_output_completion() -> Option<AssistantCompletion> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -141607,6 +149037,90 @@ fn default_audit_list_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_audit_list_output_document_sha256s() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_audit_reads_output_coverage() -> Option<Coverage> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_audit_reads_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_audit_reads_output_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_audit_reads_output_cut() -> Option<Cut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_audit_reads_output_ignored_args() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_audit_reads_output_namespaces_unread_count() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_audit_reads_output_set_changed() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_receipt_row_version() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_receipt_row_content_sha256() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_receipt_row_chunk_idx() -> Integer {
+    serde_json::from_str("-1").expect("schema default")
+}
+fn default_receipt_row_source_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_receipt_row_leg() -> String {
+    serde_json::from_str("\"indexed\"").expect("schema default")
+}
+fn default_receipt_row_credential_mode() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_receipt_row_op_digest() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_receipt_row_rows() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_receipt_row_bytes() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_receipt_row_actor() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_receipt_row_bot() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_receipt_row_person() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_receipt_row_audience() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_receipt_row_agent() -> String {
+    serde_json::from_str("\"-\"").expect("schema default")
+}
+fn default_receipt_row_user_id() -> String {
+    serde_json::from_str("\"-\"").expect("schema default")
+}
+fn default_receipt_row_session_id() -> String {
+    serde_json::from_str("\"-\"").expect("schema default")
+}
+fn default_receipt_row_run_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_receipt_row_token_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_receipt_row_consumer() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_audit_reads_output_private_read() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_audit_reads_output_next() -> Option<NextCall> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_blacklist_add_output_swept() -> Integer {
@@ -141617,6 +149131,9 @@ fn default_blacklist_add_output_swept_truncated() -> bool {
 }
 fn default_blacklist_add_output_sweep_error() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_blacklist_add_output_skipped_protected() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_blacklist_list_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
@@ -141629,6 +149146,9 @@ fn default_blacklist_remove_output_removed_at() -> Option<String> {
 }
 fn default_blacklist_sweep_output_error() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_blacklist_sweep_output_skipped_protected() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_calibration_get_output_embedder_model() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -142168,6 +149688,27 @@ fn default_code_calibrate_output_strata() -> Option<Integer> {
 fn default_code_callers_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_code_callers_output_overlay_unused() -> Vec<OverlayUnused> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_overlay_change_wire_was_line() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_overlay_change_wire_caller() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_overlay_change_wire_callee() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_callers_output_overlay_changes() -> Vec<OverlayChangeWire> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_callers_output_overlay_changes_more() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_code_callers_output_overlay_changes_known() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_code_callers_output_lessons() -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -142179,6 +149720,9 @@ fn default_code_edge_wire_via_override() -> String {
 }
 fn default_code_edge_wire_via() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_edge_wire_resolved() -> bool {
+    serde_json::from_str("true").expect("schema default")
 }
 fn default_code_callers_output_overlay() -> bool {
     serde_json::from_str("false").expect("schema default")
@@ -142263,6 +149807,15 @@ fn default_code_candidate_sites_wire_note() -> String {
 }
 fn default_code_callers_output_candidate_sites() -> Option<CodeCandidateSitesWire> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_registration_wire_container() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_callers_output_registrations() -> Vec<RegistrationWire> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_callers_output_registrations_more() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_cross_repo_block_epistemic() -> CrossRepoBlockEpistemic {
     serde_json::from_str("\"lower_bound\"").expect("schema default")
@@ -142969,6 +150522,18 @@ fn default_code_draft_targets_output_degraded() -> Vec<String> {
 fn default_code_symbol_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_code_symbol_output_overlay_unused() -> Vec<OverlayUnused> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_symbol_output_overlay_changes() -> Vec<OverlayChangeWire> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_symbol_output_overlay_changes_more() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_code_symbol_output_overlay_changes_known() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_code_symbol_output_lead() -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -143078,6 +150643,12 @@ fn default_code_symbol_output_hierarchy(
 ) -> std::collections::HashMap<String, Vec<std::collections::HashMap<String, Value>>> {
     serde_json::from_str("{}").expect("schema default")
 }
+fn default_code_symbol_output_registrations() -> Vec<RegistrationWire> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_symbol_output_registrations_more() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_code_symbol_output_candidates() -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -143163,6 +150734,12 @@ fn default_code_symbol_output_names_not_listed() -> Integer {
 }
 fn default_code_symbol_output_read_sources() -> Option<Vec<CodeEditReadSource>> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_code_symbol_output_overlay() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_code_symbol_output_overlay_head_sha() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_code_enclosing_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
@@ -143433,6 +151010,18 @@ fn default_code_hook_events_output_dropped_reasons() -> std::collections::HashMa
 }
 fn default_code_impact_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_code_impact_output_overlay_unused() -> Vec<OverlayUnused> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_impact_output_overlay_changes() -> Vec<OverlayChangeWire> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_impact_output_overlay_changes_more() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_code_impact_output_overlay_changes_known() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_code_impact_output_lessons() -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")
@@ -143735,6 +151324,18 @@ fn default_code_map_output_trace_run_id() -> String {
 fn default_code_outline_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_code_outline_output_overlay_unused() -> Vec<OverlayUnused> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_outline_output_overlay_changes() -> Vec<OverlayChangeWire> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_outline_output_overlay_changes_more() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_code_outline_output_overlay_changes_known() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_code_outline_output_lessons() -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -143766,6 +151367,15 @@ fn default_code_outline_output_as_of() -> std::collections::HashMap<String, Valu
     serde_json::from_str("{}").expect("schema default")
 }
 fn default_code_outline_output_trace_run_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_outline_output_overlay() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_code_outline_output_overlay_head_sha() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_outline_output_overlay_note() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_code_path_guards_output_audience() -> Option<String> {
@@ -144129,6 +151739,46 @@ fn default_code_repo_set_access_output_left_unchanged() -> Vec<String> {
 fn default_code_repo_set_access_output_preview() -> Option<InheritancePreview> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_code_repo_set_access_output_audience_grants() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_repo_set_access_output_previous_audience_grants() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_repo_set_access_output_audience_grants_source(
+) -> CodeRepoSetAccessOutputAudienceGrantsSource {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_repo_audience_preview_namespaces() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_repo_audience_preview_chunks() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_repo_audience_preview_files() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_repo_audience_preview_rows() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_code_repo_set_access_output_audience_preview() -> Option<RepoAudiencePreview> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_repo_audience_counts_namespaces() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_repo_audience_counts_chunks() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_repo_audience_counts_files() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_repo_audience_counts_rows() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_code_repo_set_access_output_audience_applied() -> Option<RepoAudienceCounts> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_code_repo_set_documents_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -144422,6 +152072,18 @@ fn default_code_repos_output_self_service() -> bool {
 fn default_code_review_brief_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_code_review_brief_output_overlay_unused() -> Vec<OverlayUnused> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_review_brief_output_overlay_changes() -> Vec<OverlayChangeWire> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_review_brief_output_overlay_changes_more() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_code_review_brief_output_overlay_changes_known() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_code_review_brief_output_verdict() -> CodeReviewBriefOutputVerdict {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -144579,6 +152241,9 @@ fn default_code_search_output_tracked() -> std::collections::HashMap<String, Val
 }
 fn default_code_search_output_fanout() -> std::collections::HashMap<String, Value> {
     serde_json::from_str("{}").expect("schema default")
+}
+fn default_code_search_output_coverage() -> Option<Coverage> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_code_search_output_note() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -144924,6 +152589,18 @@ fn default_code_verify_output_trace_run_id() -> String {
 fn default_code_verify_citations_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_code_verify_citations_output_overlay_unused() -> Vec<OverlayUnused> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_verify_citations_output_overlay_changes() -> Vec<OverlayChangeWire> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_verify_citations_output_overlay_changes_more() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_code_verify_citations_output_overlay_changes_known() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_code_verify_citations_output_counts() -> std::collections::HashMap<String, Integer> {
     serde_json::from_str("{}").expect("schema default")
 }
@@ -144945,6 +152622,12 @@ fn default_code_verify_citations_output_at_commit() -> std::collections::HashMap
 }
 fn default_code_verify_citations_output_pr_diff() -> std::collections::HashMap<String, Value> {
     serde_json::from_str("{}").expect("schema default")
+}
+fn default_code_verify_citations_output_overlay() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_code_verify_citations_output_overlay_head_sha() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_code_verify_citations_output_namespaces() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
@@ -145123,6 +152806,12 @@ fn default_attribution_preview_preview_sha256() -> String {
 fn default_collection_settings_set_output_attribution_preview() -> Option<AttributionPreview> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_compliance_export_output_scope() -> String {
+    serde_json::from_str("\"caller_reach\"").expect("schema default")
+}
+fn default_stream_plan_path() -> String {
+    serde_json::from_str("\"/v1/compliance/pack\"").expect("schema default")
+}
 fn default_conflicts_allowlist_list_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -145131,6 +152820,9 @@ fn default_allowlist_row_bound() -> bool {
 }
 fn default_conflict_bulk_result_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_conflicts_bulk_accept_output_skipped_protected() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_conflicts_list_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
@@ -146344,10 +154036,34 @@ fn default_decision_review_queue_output_next_cursor() -> String {
 fn default_decision_review_queue_output_degraded() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_admin_consent_list_output_next_cursor() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_delegation_consent_link_output_audiences() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_delegation_row_kind() -> DelegationRowKind {
+    serde_json::from_str("\"person\"").expect("schema default")
+}
+fn default_delegation_row_group() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_delegation_row_opted_out() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_delegation_row_audiences() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_delegation_row_audience_names() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_delegation_list_output_next_cursor() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_delegation_list_output_last_use_unread() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_delegation_revoke_output_opted_out() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_entity_decide_output_audience() -> Option<String> {
@@ -146768,6 +154484,9 @@ fn default_erasure_status_output_copies_reached() -> Option<Vec<CopyReachedOut>>
 fn default_erasure_status_output_storage_clear_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_erasure_status_output_keys_retired() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_erasure_status_output_purge() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -146966,6 +154685,15 @@ fn default_fact_row_current() -> bool {
 fn default_fact_row_not_current_reason() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_fact_row_via_inverse() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_fact_row_read_from() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fact_row_relation_stored() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_facts_list_output_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -146988,6 +154716,15 @@ fn default_path_edge_valid_from() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_path_edge_valid_to() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_path_edge_via_inverse() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_path_edge_read_from() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_path_edge_relation_stored() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_facts_path_output_identity() -> Option<Vec<IdentityEntry>> {
@@ -147028,6 +154765,15 @@ fn default_traversal_node_via_relation() -> String {
 }
 fn default_traversal_node_via_direction() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_traversal_node_via_inverse() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_traversal_node_read_from() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_traversal_node_relation_stored() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_traversal_node_via_provenance() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -147103,6 +154849,21 @@ fn default_pending_for_me_entry_pending_since() -> Option<String> {
 }
 fn default_pending_for_me_entry_has_admin() -> bool {
     serde_json::from_str("true").expect("schema default")
+}
+fn default_resolved_grant_subject() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_resolved_grant_role() -> Option<ResolvedGrantRole> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_resolved_grant_status() -> Option<ResolvedGrantStatus> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_resolved_grant_granted_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_resolved_grant_granted_by() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_grants_revoke_output_revoked_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
@@ -148473,6 +156234,9 @@ fn default_inspect_document_chunks() -> Option<DocumentChunks> {
 fn default_inspect_document_decisions() -> Option<DocumentDecisions> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_extraction_coverage_lost() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_inspect_document_extraction() -> Option<ExtractionCoverage> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -148956,22 +156720,6 @@ fn default_knowledge_legal_hold_update_output_warnings() -> Vec<String> {
 fn default_knowledge_list_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_knowledge_list_output_open_draft_out_clears_marks() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_knowledge_list_output_open_draft_out_change_note() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_knowledge_list_output_open_draft_out_base_revision() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_knowledge_list_output_open_draft_out_bytes_delta() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_knowledge_list_output_open_draft_out_drafted_from(
-) -> KnowledgeListOutputOpenDraftOutDraftedFrom {
-    serde_json::from_str("\"\"").expect("schema default")
-}
 fn default_knowledge_list_output_prefixes() -> Vec<DirectoryPrefix> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -149413,6 +157161,24 @@ fn default_knowledge_source_channel_pending_since() -> String {
 fn default_knowledge_source_channel_confirmed_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_source_channel_origin() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_channel_proposed_since() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_channel_hint() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_channel_documents() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_channel_listing_state() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_channel_acl_state() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_source_probe_channels() -> Vec<KnowledgeSourceChannel> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -149461,6 +157227,9 @@ fn default_knowledge_source_access_rule_permission_lag_bound_s() -> Option<Integ
 fn default_knowledge_source_access_rule_capped() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_knowledge_source_access_rule_recheck_after_s() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_add_output_access_rule() -> Option<KnowledgeSourceAccessRule> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -149508,6 +157277,9 @@ fn default_knowledge_source_add_output_recording_links() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_knowledge_source_add_output_card() -> Option<SourceCardSummary> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_add_output_profile() -> Option<ProfileAnswer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_check_output_audience() -> Option<String> {
@@ -149915,6 +157687,16 @@ fn default_knowledge_source_sync_links_capped() -> Integer {
 fn default_knowledge_source_sync_links_refused() -> std::collections::HashMap<String, Integer> {
     serde_json::from_str("{}").expect("schema default")
 }
+fn default_knowledge_source_sync_facets_written() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_sync_facets_dropped() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_sync_facet_rules(
+) -> std::collections::HashMap<String, std::collections::HashMap<String, Integer>> {
+    serde_json::from_str("{}").expect("schema default")
+}
 fn default_knowledge_source_sync_skipped() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -150021,7 +157803,7 @@ fn default_knowledge_source_sync_extract_error() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"profile_changed\":false,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"rolling_since\":\"\",\"rederived_total\":0,\"max_derived_age_s\":0,\"purged_unrederived\":0,\"window_phase\":null,\"days_listed\":null,\"days_total\":null,\"users_walked\":null,\"users_total\":null,\"window_end\":null,\"window_advanced_at\":null,\"page_token_expired\":null,\"users_not_found\":null,\"revocation\":null,\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"links_written\":0,\"links_retracted\":0,\"links_invalid\":0,\"links_capped\":0,\"links_refused\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"repositories\":[],\"held_now\":null,\"dependency_hold\":null,\"disabled\":null,\"probe\":null,\"failed_counts\":null,\"health\":null,\"last_success_age_s\":null,\"lag_bound_s\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"profile_changed\":false,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"rolling_since\":\"\",\"rederived_total\":0,\"max_derived_age_s\":0,\"purged_unrederived\":0,\"window_phase\":null,\"days_listed\":null,\"days_total\":null,\"users_walked\":null,\"users_total\":null,\"window_end\":null,\"window_advanced_at\":null,\"page_token_expired\":null,\"users_not_found\":null,\"revocation\":null,\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"links_written\":0,\"links_retracted\":0,\"links_invalid\":0,\"links_capped\":0,\"links_refused\":{},\"facets_written\":0,\"facets_dropped\":0,\"facet_rules\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"repositories\":[],\"held_now\":null,\"dependency_hold\":null,\"disabled\":null,\"probe\":null,\"failed_counts\":null,\"health\":null,\"last_success_age_s\":null,\"lag_bound_s\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_knowledge_source_document_title() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -150083,6 +157865,12 @@ fn default_knowledge_source_inspect_output_discover_org_wide() -> bool {
 }
 fn default_knowledge_source_inspect_output_reads_as(
 ) -> Option<std::collections::HashMap<String, Vec<String>>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_reads_as_person() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_reads_as_unchecked() -> Option<Vec<String>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_repo() -> String {
@@ -150212,6 +158000,33 @@ fn default_knowledge_source_follow_overlap() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_follow() -> Option<KnowledgeSourceFollow> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_propose_include() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_propose_exclude() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_propose_listed_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_propose_read() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_propose_proposed() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_propose_awaiting() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_propose_awaiting_place() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_propose_skipped_count() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_propose() -> Option<KnowledgeSourcePropose> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_on_hold() -> Option<bool> {
@@ -150414,6 +158229,199 @@ fn default_knowledge_source_inspect_output_access_stale() -> Option<Integer> {
 fn default_knowledge_source_inspect_output_withheld_n1() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_inspect_output_source_profile_link_edges() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_source_profile_person_edges() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_link_field_rule_to(
+) -> KnowledgeSourceInspectOutputLinkFieldRuleTo {
+    serde_json::from_str("\"address\"").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_link_field_rule_template() -> String {
+    serde_json::from_str("\"{value}\"").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_link_field_rule_entity_kind() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_link_field_rule_reverse() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_link_field_rule_attributes(
+) -> std::collections::HashMap<String, String> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_source_profile_links(
+) -> Vec<KnowledgeSourceInspectOutputLinkFieldRule> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_trust_entry_rule() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_trust_entry_field() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_trust_entry_container() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_trust_entry_author() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_source_profile_trust(
+) -> Vec<KnowledgeSourceInspectOutputTrustEntry> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_reference_rule_version() -> Integer {
+    serde_json::from_str("1").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_reference_rule_case_sensitive() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_applies_to_kinds() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_applies_to_fields(
+) -> Vec<KnowledgeSourceInspectOutputAppliesToFieldsItem> {
+    serde_json::from_str("[\"title\",\"body\"]").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_applies_to_sections() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_applies_to_authors() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_reference_rule_applies_to(
+) -> KnowledgeSourceInspectOutputAppliesTo {
+    serde_json::from_str(
+        "{\"kinds\":[],\"fields\":[\"title\",\"body\"],\"sections\":[],\"authors\":[]}",
+    )
+    .expect("schema default")
+}
+fn default_knowledge_source_inspect_output_address_spec_context(
+) -> KnowledgeSourceInspectOutputAddressSpecContext {
+    serde_json::from_str("\"container\"").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_address_spec_lower() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_known_set_case_sensitive() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_range_margin() -> Integer {
+    serde_json::from_str("500").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_range_min() -> Integer {
+    serde_json::from_str("1").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_reference_rule_validators(
+) -> Vec<KnowledgeSourceInspectOutputReferenceRuleValidatorsItem> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_exclusions_fenced_code() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_exclusions_html_comments() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_exclusions_quotes() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_negation_window_window_chars() -> Integer {
+    serde_json::from_str("24").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_exclusions_negation_window(
+) -> Option<KnowledgeSourceInspectOutputNegationWindow> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_exclusions_negative_patterns() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_exclusions_line_start() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_reference_rule_exclusions(
+) -> KnowledgeSourceInspectOutputExclusions {
+    serde_json::from_str("{\"fenced_code\":true,\"html_comments\":true,\"quotes\":true,\"negation_window\":null,\"negative_patterns\":[],\"line_start\":false}").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_source_profile_extractors(
+) -> Vec<KnowledgeSourceInspectOutputSourceProfileExtractorsItem> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_source_profile_container(
+) -> Option<KnowledgeSourceInspectOutputContainerRule> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_facet_rule_values() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_facet_rule_multi() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_label_map_rule_path() -> String {
+    serde_json::from_str("\"labels\"").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_map_entry_prefix() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_path_input_path() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_path_input_heading() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_title_tag_rule_entries(
+) -> Option<Vec<KnowledgeSourceInspectOutputMapEntry>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_title_tag_rule_keep_unmapped() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_section_rule_pattern() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_capture_rule_input(
+) -> KnowledgeSourceInspectOutputCaptureRuleInput {
+    serde_json::from_str("\"text\"").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_capture_rule_first() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_source_profile_facets(
+) -> Vec<KnowledgeSourceInspectOutputFacetRule> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_profile(
+) -> Option<KnowledgeSourceInspectOutputSourceProfile> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_profile_version() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_derivation_profile_version() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_derivation_state() -> KnowledgeSourceDerivationState {
+    serde_json::from_str("\"current\"").expect("schema default")
+}
+fn default_knowledge_source_derivation_done() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_derivation_total() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_derivation_unprocessed() -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_knowledge_source_derivation_started_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_derivation_finished_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_derivation() -> Option<KnowledgeSourceDerivation> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_list_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -150451,7 +158459,7 @@ fn default_knowledge_source_entry_created_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_entry_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"profile_changed\":false,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"rolling_since\":\"\",\"rederived_total\":0,\"max_derived_age_s\":0,\"purged_unrederived\":0,\"window_phase\":null,\"days_listed\":null,\"days_total\":null,\"users_walked\":null,\"users_total\":null,\"window_end\":null,\"window_advanced_at\":null,\"page_token_expired\":null,\"users_not_found\":null,\"revocation\":null,\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"links_written\":0,\"links_retracted\":0,\"links_invalid\":0,\"links_capped\":0,\"links_refused\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"repositories\":[],\"held_now\":null,\"dependency_hold\":null,\"disabled\":null,\"probe\":null,\"failed_counts\":null,\"health\":null,\"last_success_age_s\":null,\"lag_bound_s\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"profile_changed\":false,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"rolling_since\":\"\",\"rederived_total\":0,\"max_derived_age_s\":0,\"purged_unrederived\":0,\"window_phase\":null,\"days_listed\":null,\"days_total\":null,\"users_walked\":null,\"users_total\":null,\"window_end\":null,\"window_advanced_at\":null,\"page_token_expired\":null,\"users_not_found\":null,\"revocation\":null,\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"links_written\":0,\"links_retracted\":0,\"links_invalid\":0,\"links_capped\":0,\"links_refused\":{},\"facets_written\":0,\"facets_dropped\":0,\"facet_rules\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"repositories\":[],\"held_now\":null,\"dependency_hold\":null,\"disabled\":null,\"probe\":null,\"failed_counts\":null,\"health\":null,\"last_success_age_s\":null,\"lag_bound_s\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_knowledge_source_entry_access_rule() -> Option<KnowledgeSourceAccessRule> {
     serde_json::from_str("null").expect("schema default")
@@ -150515,6 +158523,9 @@ fn default_knowledge_source_entry_notice() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_entry_follow() -> Option<KnowledgeSourceFollow> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_entry_propose() -> Option<KnowledgeSourcePropose> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_entry_on_hold() -> Option<bool> {
@@ -150608,6 +158619,24 @@ fn default_knowledge_source_entry_access_stale() -> Option<Integer> {
 fn default_knowledge_source_entry_withheld_n1() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_source_extractor_matched() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_source_extractor_linked() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_source_extractor_dropped() -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_source_extractor_read_in_part() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_entry_extractors() -> Vec<SourceExtractor> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_entry_derivation() -> Option<KnowledgeSourceDerivation> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_list_output_sources() -> Vec<KnowledgeSourceEntry> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -150638,6 +158667,9 @@ fn default_knowledge_source_list_output_slack_private_channels() -> bool {
 }
 fn default_knowledge_source_list_output_revoked_sources() -> Vec<KnowledgeSourceRevoked> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_list_output_extractor_defaults() -> Option<Vec<ExtractorDefault>> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_source_list_org_output_coverage() -> Option<Coverage> {
     serde_json::from_str("null").expect("schema default")
@@ -150951,6 +158983,9 @@ fn default_knowledge_source_update_output_removed() -> Vec<std::collections::Has
 fn default_knowledge_source_update_output_confirmed() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_knowledge_source_update_output_proposed_channels() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_knowledge_source_update_output_repo() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -150984,6 +159019,9 @@ fn default_knowledge_source_update_output_read_floor_days() -> Option<Integer> {
 fn default_knowledge_source_update_output_notice() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_source_update_output_hint() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_source_update_output_optout_reaction() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -151001,6 +159039,108 @@ fn default_knowledge_source_update_output_reads_as(
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_update_output_labels_without_bot() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_reads_as_target_refused() -> Option<ReadsAsTargetRefused> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_update_output_reads_as_preview() -> Option<Vec<ReadsAsLabel>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_update_output_preview_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_update_output_profile() -> Option<ProfileAnswer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_preview_item_title() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_preview_link_authority_rule() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_preview_item_added() -> Vec<PreviewLink> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_preview_item_changed() -> Vec<PreviewLink> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_preview_item_removed() -> Vec<PreviewLink> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_preview_item_unchanged() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_preview_item_refused() -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_preview_item_invalid() -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_preview_item_dropped() -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_preview_match_text() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_preview_match_before() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_preview_match_after() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_preview_match_address() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_preview_item_matches() -> Option<Vec<PreviewMatch>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_preview_item_matches_total() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_preview_item_keys() -> Option<Vec<PreviewKey>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_preview_item_keys_total() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_preview_item_facets() -> Option<Vec<PreviewFacet>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_profile_preview_items() -> Vec<PreviewItem> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_profile_preview_totals() -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_rule_changes_added() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_rule_changes_removed() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_rule_changes_changed() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_profile_preview_rules() -> std::collections::HashMap<String, RuleChanges> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_profile_preview_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_preview_backfill_items() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_preview_backfill_classes() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_profile_preview_backfill() -> Option<PreviewBackfill> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_update_output_preview() -> Option<ProfilePreview> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_update_output_derivation() -> Option<KnowledgeSourceDerivation> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_worker_claim_output_retry_after_s() -> Integer {
@@ -151613,102 +159753,173 @@ fn default_knowledge_upsert_output_link_warnings() -> Vec<LinkWarningOut> {
 fn default_knowledge_upsert_output_decision_warnings() -> Vec<DecisionWarningOut> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_vector_search_set_output_reason() -> VectorSearchSetOutputReason {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_vector_search_set_output_detail() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_vector_search_set_output_chunks_indexed() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_vector_search_set_output_dead_share() -> f64 {
-    serde_json::from_str("0.0").expect("schema default")
-}
-fn default_vector_search_set_output_parts() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_vector_search_set_output_checked_recall() -> Option<f64> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_vector_search_set_output_built_at() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_vector_search_set_output_verified_at() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_vector_search_set_output_index_bytes() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_vector_search_set_output_memory_bytes() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_vector_search_set_output_memory_counted_by() -> VectorSearchSetOutputMemoryCountedBy {
-    serde_json::from_str("\"block_capacity\"").expect("schema default")
-}
-fn default_vector_search_set_output_budget_limit() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_vector_search_set_output_reference() -> Option<VectorSearchReference> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_vector_search_set_output_refusal() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_vector_class_default_exact_tables() -> Vec<String> {
+fn default_class_status_exact_tables() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_vector_search_set_output_class_defaults() -> Vec<VectorClassDefault> {
+fn default_vector_copy_status_copied() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_vector_copy_status_total() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_vector_copy_status_progress() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_vector_copy_status_started_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_copy_status_ready_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_copy_status_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_class_status_vector_copy() -> Option<VectorCopyStatus> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_scope_status_label() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_scope_status_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_scope_status_detail() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_scope_status_progress() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_scope_status_recall() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_scope_status_clusters() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_scope_status_generation() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_scope_status_fresh_rows() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_scope_status_recentre_due() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_scope_status_rows() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_scope_status_indexed_rows() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_scope_status_dead_share() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_scope_status_parts() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_scope_status_partitions() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_scope_status_memory_bytes() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_scope_status_memory_counted_by() -> Option<ScopeStatusMemoryCountedBy> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_scope_status_storage_bytes() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_scope_status_budget_limit() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_scope_status_built_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_scope_status_verified_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_ivf_status_clusters_capped_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_vector_ivf_status_probes() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_vector_ivf_status_codes_multiplier() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_vector_ivf_status_checked_recall_strict() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_ivf_status_band() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_vector_ivf_status_band_held_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_scope_status_ivf() -> Option<VectorIvfStatus> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_scope_status_refused() -> std::collections::HashMap<String, String> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_scope_status_warnings() -> Vec<ScopeWarning> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_class_status_scopes() -> Vec<ScopeStatus> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_vector_search_set_output_classes() -> Vec<ClassStatus> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_vector_search_set_output_can_change_defaults() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_org_budget_memory_share() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_budget_parts_share() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_set_output_org_budget() -> Option<OrgBudget> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_dry_run_dead_row_rebuild_seconds() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_dry_run_p95_ms() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_dry_run_cpu_ms_per_search() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_dry_run_org_share() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_dry_run_deployment_share() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_dry_run_clusters() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_dry_run_warning_setting() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_dry_run_warnings() -> Vec<DryRunWarning> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_vector_search_set_output_changed() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_vector_search_status_output_reason() -> VectorSearchStatusOutputReason {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_vector_search_status_output_detail() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_vector_search_status_output_chunks_indexed() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_vector_search_status_output_dead_share() -> f64 {
-    serde_json::from_str("0.0").expect("schema default")
-}
-fn default_vector_search_status_output_parts() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_vector_search_status_output_checked_recall() -> Option<f64> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_vector_search_status_output_built_at() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_vector_search_status_output_verified_at() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_vector_search_status_output_index_bytes() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_vector_search_status_output_memory_bytes() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_vector_search_status_output_memory_counted_by() -> VectorSearchStatusOutputMemoryCountedBy
-{
-    serde_json::from_str("\"block_capacity\"").expect("schema default")
-}
-fn default_vector_search_status_output_budget_limit() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_vector_search_status_output_reference() -> Option<VectorSearchReference> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_vector_search_status_output_refusal() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_vector_search_status_output_class_defaults() -> Vec<VectorClassDefault> {
+fn default_vector_search_set_output_applied() -> Vec<Applied> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_vector_search_status_output_classes() -> Vec<ClassStatus> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_vector_search_status_output_can_change_defaults() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_vector_search_status_output_org_budget() -> Option<OrgBudget> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_learnings_list_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
@@ -151869,6 +160080,9 @@ fn default_live_call_estimate_parts() -> Option<Integer> {
 fn default_live_call_estimate_counts_withheld() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_live_call_estimate_points() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_live_call_result_estimate() -> Option<LiveCallEstimate> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -151970,6 +160184,24 @@ fn default_live_limits_max_in_flight() -> Integer {
 }
 fn default_live_limits_permission_lag_s() -> f64 {
     serde_json::from_str("60.0").expect("schema default")
+}
+fn default_promql_options_path_prefix() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_promql_options_auth() -> PromqlOptionsAuth {
+    serde_json::from_str("\"bearer\"").expect("schema default")
+}
+fn default_promql_options_tenant_header() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_promql_options_tenant_value() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_matcher_op() -> MatcherOp {
+    serde_json::from_str("\"=\"").expect("schema default")
+}
+fn default_promql_options_enforced_matchers() -> Vec<Matcher> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_live_spec_diff_added() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
@@ -152100,7 +160332,13 @@ fn default_bulk_set_result_next() -> String {
 fn default_bulk_set_result_pinned_blocker_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_bulk_set_result_ontology_notes() -> Vec<OntologyNote> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_memory_bulk_set_output_skipped_pinned() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_bulk_set_output_skipped_protected() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_bulk_set_output_skipped_locked() -> Vec<String> {
@@ -152174,6 +160412,9 @@ fn default_memory_apply_output_would_apply() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_apply_output_refused() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_apply_output_skipped_protected() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_apply_output_noop() -> Integer {
@@ -152702,6 +160943,54 @@ fn default_memory_chain_output_not_shown() -> Integer {
 fn default_memory_chain_output_cut() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_change_request_decide_output_state() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_change_requests_output_audience() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_current_memory_value() -> Value {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_current_memory_withheld() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_current_memory_changed_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_current_memory_changed_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_change_suggestion_value() -> Value {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_change_suggestion_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_change_suggestion_asked_agent() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_change_suggestion_changed_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_change_suggestion_changed_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_change_request_card_more_suggestions() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_change_request_card_may_decide() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_change_requests_output_cards() -> Vec<ChangeRequestCard> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_change_requests_output_total() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_change_requests_output_next_cursor() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_memory_change_version_before() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -152729,7 +161018,46 @@ fn default_memory_changes_output_truncated() -> bool {
 fn default_memory_changes_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_clean_up_output_groups() -> Vec<CleanUpGroup> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_clean_up_row_misled() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_clean_up_row_used() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_clean_up_row_served_days() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_clean_up_row_last_served_on() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_clean_up_row_source_ref() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_clean_up_output_rows() -> Vec<CleanUpRow> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_clean_up_output_next_cursor() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_clean_up_output_may_expire() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_memory_clean_up_output_why_not() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_clean_up_output_receipts_since() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_clean_up_output_degraded() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_memory_clear_output_locked_skipped() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_clear_output_skipped_protected() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_consolidate_output_audience() -> Option<String> {
@@ -152748,6 +161076,9 @@ fn default_memory_consolidate_output_consolidated() -> Vec<MemoryConsolidateResu
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_consolidate_output_examined() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_consolidate_output_skipped_protected() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_consolidate_output_clusters_found() -> Integer {
@@ -152782,6 +161113,9 @@ fn default_consolidate_apply_result_retired_keys() -> Vec<String> {
 }
 fn default_memory_consolidate_apply_output_clusters() -> Vec<ConsolidateApplyResult> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_consolidate_apply_output_skipped_protected() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_copy_rule_readable() -> bool {
     serde_json::from_str("true").expect("schema default")
@@ -153225,6 +161559,18 @@ fn default_memory_extraction_status_mine_output_failed() -> Integer {
 fn default_memory_for_file_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_for_file_hit_names_replaced() -> Vec<NamesReplaced> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_for_file_hit_names_replaced_more() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_for_file_hit_private() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_memory_for_file_hit_private_to() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_memory_for_file_hit_kind_state() -> Option<KindState> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -153432,6 +161778,12 @@ fn default_memory_get_by_id_output_confirmation() -> Option<Confirmation> {
 fn default_memory_get_by_id_output_check_flags() -> Option<Vec<CheckFlagOut>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_get_by_id_output_code_state() -> MemoryGetByIdOutputCodeState {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_get_by_id_output_changed_since() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_memory_get_by_id_output_verdict() -> Option<MemoryGetByIdOutputVerdict> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -153559,6 +161911,12 @@ fn default_memory_get_by_id_output_upstream_changes() -> Vec<UpstreamChange> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_get_by_id_output_upstream_changes_more() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_get_by_id_output_names_replaced() -> Vec<NamesReplaced> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_get_by_id_output_names_replaced_more() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_get_by_id_output_quote() -> Option<QuoteOut> {
@@ -153852,6 +162210,12 @@ fn default_memory_import_result_note() -> MemoryImportResultNote {
 fn default_memory_import_output_dry_run() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_memory_import_output_valid_to_written() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_import_output_skipped_protected() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_memory_import_curated_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -153860,6 +162224,9 @@ fn default_memory_import_curated_row_rejection_reason() -> String {
 }
 fn default_memory_import_curated_row_pinned_blocker_id() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_import_curated_output_skipped_protected() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_import_evidence_output_chunks_written() -> Integer {
     serde_json::from_str("0").expect("schema default")
@@ -153884,6 +162251,12 @@ fn default_memory_import_evidence_output_skipped() -> Integer {
 }
 fn default_memory_import_evidence_output_unchecked() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_import_evidence_output_forgotten_chunks() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_import_evidence_output_forgotten_digests() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_inspect_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
@@ -154240,6 +162613,18 @@ fn default_memory_list_output_coverage() -> Option<Coverage> {
 fn default_memory_list_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_list_output_degraded() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_list_output_private_entries() -> Vec<MemoryListEntry> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_list_output_private_total() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_list_output_private_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_memory_lock_output_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -154302,6 +162687,9 @@ fn default_memory_move_output_old_edges_kept() -> bool {
 }
 fn default_memory_move_output_rows_sharing_edges() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_move_to_team_output_already_there() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_memory_outcome_output_quarantined() -> bool {
     serde_json::from_str("false").expect("schema default")
@@ -154928,6 +163316,9 @@ fn default_memory_set_from_messages_output_forgotten() -> Integer {
 fn default_memory_set_from_messages_output_forgotten_keys() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_memory_set_from_messages_output_skipped_protected() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_memory_set_from_messages_output_forget_requests() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -154951,6 +163342,9 @@ fn default_memory_set_from_messages_output_segmenter() -> String {
 }
 fn default_memory_set_from_messages_output_cached_tokens_in() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_set_from_messages_output_ontology_notes() -> Vec<OntologyNote> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_set_from_messages_output_ontology_warnings() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
@@ -155053,6 +163447,15 @@ fn default_memory_status_superseded_by() -> String {
 }
 fn default_memory_statuses_output_rows() -> Vec<MemoryStatus> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_suggest_change_output_asked() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_suggest_change_output_agents() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_suggest_change_output_rejected_on() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_suggestion_decided_state() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -155201,6 +163604,9 @@ fn default_memory_touch_output_results() -> Vec<MemoryTouchResult> {
 fn default_memory_touch_output_touched_count() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_memory_touch_output_skipped_protected() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_memory_unlock_output_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -155270,6 +163676,9 @@ fn default_memory_update_output_duplicate_of() -> String {
 fn default_memory_update_output_idempotent_replay() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_memory_update_output_ontology_notes() -> Vec<OntologyNote> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_memory_update_by_id_output_new_version() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -155287,6 +163696,9 @@ fn default_memory_update_by_id_output_duplicate_of() -> String {
 }
 fn default_memory_update_by_id_output_idempotent_replay() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_update_by_id_output_ontology_notes() -> Vec<OntologyNote> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_user_corrections_accept_output_memory_key() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -155374,6 +163786,12 @@ fn default_memory_verify_output_version() -> Integer {
 }
 fn default_memory_verify_output_content_sha256() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_verify_output_marks_cleared() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_memory_verify_output_attestation_kept() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_memory_schema_list_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
@@ -155738,6 +164156,15 @@ fn default_namespace_get_output_curator_mode() -> Option<String> {
 fn default_namespace_get_output_review_policy() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_namespace_get_output_memory_protection() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_get_output_memory_protection_ready() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_namespace_get_output_protected_counts() -> Option<ProtectedCounts> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_namespace_get_output_tag_registry(
 ) -> Option<Vec<std::collections::HashMap<String, Value>>> {
     serde_json::from_str("null").expect("schema default")
@@ -155914,6 +164341,9 @@ fn default_namespace_entry_curator_mode() -> String {
     serde_json::from_str("\"off\"").expect("schema default")
 }
 fn default_namespace_entry_review_policy() -> String {
+    serde_json::from_str("\"off\"").expect("schema default")
+}
+fn default_namespace_entry_memory_protection() -> String {
     serde_json::from_str("\"off\"").expect("schema default")
 }
 fn default_namespace_entry_user_corrections() -> Option<bool> {
@@ -156103,6 +164533,9 @@ fn default_entity_spec_person() -> bool {
 fn default_ontology_entry_entity() -> Option<EntitySpec> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_ontology_entry_sha256() -> String {
+    serde_json::from_str("\"absent\"").expect("schema default")
+}
 fn default_namespace_list_ontology_output_delivery() -> Option<VocabularyDelivery> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -156116,6 +164549,9 @@ fn default_namespace_register_output_retention_applies_by() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_register_output_review_policy() -> String {
+    serde_json::from_str("\"off\"").expect("schema default")
+}
+fn default_namespace_register_output_memory_protection() -> String {
     serde_json::from_str("\"off\"").expect("schema default")
 }
 fn default_namespace_register_output_document_rules() -> Option<DocumentRulesOut> {
@@ -156136,6 +164572,12 @@ fn default_namespace_register_ontology_output_previous() -> Option<OntologyEntry
 fn default_namespace_register_ontology_output_entry() -> Option<OntologyEntry> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_namespace_register_ontology_output_sha256() -> String {
+    serde_json::from_str("\"absent\"").expect("schema default")
+}
+fn default_namespace_register_ontology_output_written() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
 fn default_namespace_restore_output_publication_pending() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -156143,6 +164585,9 @@ fn default_namespace_rollback_output_skipped_no_head() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_namespace_rollback_output_skipped_already_gone() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_namespace_rollback_output_skipped_protected() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_namespace_rollback_output_truncated() -> bool {
@@ -156165,6 +164610,9 @@ fn default_namespace_search_categories_output_audience() -> Option<String> {
 }
 fn default_namespace_snapshot_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_memory_row_pinned_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_namespace_snapshot_output_snapshot_memory_row_expires_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
@@ -156198,6 +164646,12 @@ fn default_namespace_snapshot_output_snapshot_memory_row_verified_at() -> Option
 }
 fn default_namespace_snapshot_output_snapshot_memory_row_verified_sha256() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_memory_row_verified_via() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_memory_row_confirmed_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_snapshot_output_snapshot_memory_row_grounding() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -156641,23 +165095,10 @@ fn default_worklist_entry_dependent_kind() -> Option<WorklistEntryDependentKind>
 fn default_worklist_entry_dependent_state() -> Option<WorklistEntryDependentState> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_namespace_worklist_output_open_draft_out_clears_marks() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
+fn default_worklist_entry_replaced() -> Option<NamesReplaced> {
+    serde_json::from_str("null").expect("schema default")
 }
-fn default_namespace_worklist_output_open_draft_out_change_note() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_namespace_worklist_output_open_draft_out_base_revision() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_namespace_worklist_output_open_draft_out_bytes_delta() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_namespace_worklist_output_open_draft_out_drafted_from(
-) -> NamespaceWorklistOutputOpenDraftOutDraftedFrom {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_worklist_entry_open_drafts() -> Option<Vec<NamespaceWorklistOutputOpenDraftOut>> {
+fn default_worklist_entry_open_drafts() -> Option<Vec<OpenDraftOut>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_worklist_output_entries() -> Vec<WorklistEntry> {
@@ -156730,6 +165171,9 @@ fn default_ops_incidents_output_incidents() -> Vec<OpsIncident> {
 fn default_ops_incident_sources_failing() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_ops_failing_source_no_access() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_ops_incident_sources_sample() -> Vec<OpsFailingSource> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -156799,6 +165243,9 @@ fn default_projection_failure_retry_output_results() -> Vec<ProjectionFailureRet
 fn default_projection_failure_retry_output_abandoned() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_org_admin_change_output_changed() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_org_claimed_suspended_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -156860,6 +165307,9 @@ fn default_org_retention_output_retention_changed_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_org_retention_output_retention_applies_by() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_retention_output_changed() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_policy_check_output_judged() -> bool {
@@ -157404,6 +165854,9 @@ fn default_run_begin_output_status() -> RunBeginOutputStatus {
 fn default_run_begin_output_next() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_run_begin_output_parent_run() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_run_compare_revisions_side_pass_share() -> Option<f64> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -157500,6 +165953,9 @@ fn default_run_complete_output_already_closed() -> bool {
 fn default_run_complete_output_used_applied() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_run_complete_output_private_used() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_run_complete_output_undelivered() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -157507,6 +165963,12 @@ fn default_run_complete_output_evidence_applied() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_run_complete_output_harm_applied() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_run_complete_output_misled_applied() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_run_complete_output_likely_used_applied() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_run_complete_output_memories_written() -> Vec<String> {
@@ -157890,6 +166352,12 @@ fn default_run_reliance_item_last_served_at() -> String {
 fn default_run_reliance_item_reported_version() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_run_reliance_item_misled() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_run_reliance_item_likely_used() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_run_reliance_now_found() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -157927,6 +166395,15 @@ fn default_run_retract_credit_output_evidence_retracted() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_run_retract_credit_output_harm_retracted() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_run_retract_credit_output_misled_retracted() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_run_retract_credit_output_likely_used_retracted() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_run_retract_credit_output_private_retracted() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_run_retract_credit_output_events_written() -> Integer {
@@ -158063,6 +166540,9 @@ fn default_live_search_results_constants() -> Option<std::collections::HashMap<S
 }
 fn default_search_output_live() -> Option<LiveSearchResults> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_search_output_searched() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_search_output_applied() -> Vec<Applied> {
     serde_json::from_str("[]").expect("schema default")
@@ -158360,6 +166840,15 @@ fn default_session_brief_stats_llm_model() -> String {
 }
 fn default_session_brief_save_output_stats() -> SessionBriefStats {
     serde_json::from_str("{\"events_in\":0,\"windows\":0,\"events_total\":0,\"source_chars\":0,\"brief_chars\":0,\"compression_ratio\":0.0,\"dropped_ungrounded\":0,\"tokens_in\":0,\"tokens_out\":0,\"llm_model\":\"\"}").expect("schema default")
+}
+fn default_session_list_output_next_cursor() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_session_receipt_output_audience() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_session_receipt_output_next_cursor() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_skill_check_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
@@ -158931,6 +167420,9 @@ fn default_task_event_payload_patch() -> std::collections::HashMap<String, Value
 fn default_task_event_payload_note() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_task_history_output_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_task_list_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -159330,7 +167822,7 @@ fn default_tracker_source_list_output_self_service() -> bool {
     serde_json::from_str("true").expect("schema default")
 }
 fn default_tracker_source_remove_output_deactivated() -> bool {
-    serde_json::from_str("false").expect("schema default")
+    serde_json::from_str("true").expect("schema default")
 }
 fn default_tracker_source_remove_output_namespaces_retired() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")

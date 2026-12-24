@@ -11,6 +11,7 @@ import contextlib
 import dataclasses
 import functools
 import json
+import logging
 import re
 import time
 from collections import Counter
@@ -482,9 +483,11 @@ def _mock_mining(monkeypatch: pytest.MonkeyPatch, w: _World) -> None:
         read_deadline: float,
         may_write: Any,
         writes: Any,
+        notice_checked: bool,
     ) -> Any:
         assert (org, ns, dry_run) == (ORG, NS, False) and read_deadline > 0
-        assert may_write()
+        # The leg left out the Slack documents a channel's notice holds back.
+        assert may_write() and notice_checked
         w.mined.append((uri, pipeline_actor_var.get(), customer.attribution()))
         cost_accumulator.report_llm("m", 10, 5)
         answer = w.mine_answer
@@ -3113,6 +3116,31 @@ def test_a_deferred_source_shows_why_it_waits(
 
 
 @pytest.mark.usefixtures("mined")
+@pytest.mark.parametrize("provider", ["none", "openai"])
+def test_mining_with_no_model_warns_only_on_a_fault(
+    world: _World,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    provider: str,
+) -> None:
+    # Under LOOM_LLM_PROVIDER=none the queue never empties by the operator's choice: the
+    # line is info, not a warning on every pass. A keyed provider with no key warns.
+    from server.memory.app import decision_extract
+
+    monkeypatch.setattr(source_sync.settings, "llm_provider", provider)
+    monkeypatch.setattr(source_sync.settings, "llm_model", "")
+    # What `no_model_error` answers for each (the world fixture stubs it to "").
+    why = "LOOM_LLM_PROVIDER=none" if provider == "none" else "no key"
+    monkeypatch.setattr(decision_extract, "no_model_error", lambda: why)
+    world.files = [_file("doc1", DOCS, REV1)]
+    with caplog.at_level(logging.INFO, logger="loom.knowledge.source_sync"):
+        asyncio.run(source_sync.run_sync())
+    assert _detail(world)["extract_error"] == "no_model"
+    [line] = [r for r in caplog.records if "no decisions mined" in r.getMessage()]
+    assert line.levelno == (logging.INFO if provider == "none" else logging.WARNING)
+
+
+@pytest.mark.usefixtures("mined")
 def test_the_pass_bound_inside_a_turn_is_why_the_rest_wait(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -5060,6 +5088,9 @@ def test_a_slack_document_is_mined_once_its_last_message_is_six_hours_old() -> N
     ripe = source_sync._ripe_of(slack_src, now)
     assert [d["source_uri"] for d in source_sync._unmined([young, old], {}, ripe=ripe)] == ["u2"]
     assert len(source_sync._unmined([young, old], {})) == 2
+    # A document its channel's notice holds back is not mined, however quiet.
+    held = source_sync._ripe_of(slack_src, now, {"u2"})
+    assert source_sync._unmined([young, old], {}, ripe=held) == []
     gdrive = KnowledgeSource(ORG, NS, "docs", "gdrive", "id-docs")
     assert source_sync._ripe_of(gdrive, now) is None
 
@@ -5158,7 +5189,7 @@ def test_a_slack_source_s_documents_are_mined_once_quiet_and_another_kind_s_at_o
     now = datetime.now(UTC)
 
     def _thread(ts: str, last: datetime) -> str:
-        uri = f"slack://T1/C1/{ts}"
+        uri = f"slack://T0ACME01/C1/{ts}"
         world.docs[uri] = {
             "actor": SYNC_WORKER_ACTOR,
             "tags": [source_tag("chat")],
@@ -5172,6 +5203,10 @@ def test_a_slack_source_s_documents_are_mined_once_quiet_and_another_kind_s_at_o
 
     settled = _thread("1765700000.000100", now - timedelta(hours=7))
     going = _thread("1765710000.000100", now - timedelta(hours=1))
+    # Its channel's members were told that a model reads it.
+    entry = {"read_from": "2026-12-01T00:00:00+00:00", "status": "ok", "mining_notice": "named"}
+    detail = {"slack_channels": {"C1": entry}}
+    world.states["chat"] = {"state_value": "", "detail": json.dumps(detail)}
     asyncio.run(source_sync.run_sync())
     mined = [uri for uri, _, _ in world.mined]
     assert settled in mined and DOC1 in mined and going not in mined
@@ -6116,3 +6151,51 @@ def test_versions_another_writer_left_below_are_not_purged(
     asyncio.run(source_sync.run_sync(full=True))
     assert r.revisions == {DOC1: 2} and r.purges == []
     assert _detail(world)["rolling_purge_below"] == {}
+
+
+def test_a_hold_placed_during_a_rolling_turn_keeps_the_versions_below_and_leaves_the_queue(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rolling turn reads the holds by address before its purge of replaced versions: an
+    address a hold covers at that read is not purged and leaves the queue, as one the
+    turn's own set covers does."""
+    r = _Rolling(world, monkeypatch)
+    world.files = [_file("doc1", DOCS, REV1)]
+    asyncio.run(source_sync.run_sync())
+    turn_holds = source_sync.turn_holds
+
+    async def _then_held(src: KnowledgeSource, turn: Any) -> HeldSet | None:
+        held = await turn_holds(src, turn)
+        r.held = {DOC1}  # placed once the turn has its own set
+        return held
+
+    monkeypatch.setattr(source_sync, "turn_holds", _then_held)
+    r.at(26)
+    asyncio.run(source_sync.run_sync(full=True))
+    assert r.held == {DOC1} and r.revisions == {DOC1: 2}
+    assert r.purges == [] and _detail(world)["rolling_purge_below"] == {}
+
+
+def test_holds_unread_beside_a_rolling_purge_keep_the_queue(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Holds that cannot be read beside a rolling turn's purge purge nothing: the queue
+    keeps the head's revision for the next turn."""
+    r = _Rolling(world, monkeypatch)
+    world.files = [_file("doc1", DOCS, REV1)]
+    asyncio.run(source_sync.run_sync())
+    turn_holds = source_sync.turn_holds
+
+    async def _unread(org: str, ns: str) -> HeldSet:
+        raise HoldsUnreadable("the holds table did not answer")
+
+    async def _then_unread(src: KnowledgeSource, turn: Any) -> HeldSet | None:
+        held = await turn_holds(src, turn)
+        monkeypatch.setattr(legal_holds, "held_set", _unread)
+        return held
+
+    monkeypatch.setattr(source_sync, "turn_holds", _then_unread)
+    r.at(26)
+    asyncio.run(source_sync.run_sync(full=True))
+    assert r.revisions == {DOC1: 2} and r.purges == []
+    assert _detail(world)["rolling_purge_below"][DOC1] == [2, r.now.isoformat()]

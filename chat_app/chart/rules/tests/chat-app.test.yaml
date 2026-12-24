@@ -1,0 +1,94 @@
+# promtool tests for rules/chat-app.rules.yaml, run against the rendered rules by
+# chat_app/tools/rules_promtool.py. Every series carries the job a release named
+# loom-chat-app exports under.
+rule_files:
+  - alerts.rules.yaml
+evaluation_interval: 1m
+tests:
+  - name: a dead turn fires at the next evaluation
+    interval: 1m
+    input_series:
+      - series: loom_chat_app_dead_turns{job="loom/loom-chat-app",instance="chat-app-1:7"}
+        values: 0 0 1 1 1
+      - series: loom_chat_app_ready{job="loom/loom-chat-app",instance="chat-app-1:7"}
+        values: 1x4
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: LoomChatAppDeadLetters
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: LoomChatAppDeadLetters
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom-chat-app
+            exp_annotations:
+              summary: "The chat app holds dead turns"
+              description: "Turns that failed their maximum attempts: 1. chat-app replay <turn> re-queues one."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomchatappdeadletters
+  - name: no dead turn stays quiet
+    interval: 1m
+    input_series:
+      - series: loom_chat_app_dead_turns{job="loom/loom-chat-app",instance="chat-app-1:7"}
+        values: 0x10
+      - series: loom_chat_app_ready{job="loom/loom-chat-app",instance="chat-app-1:7"}
+        values: 1x10
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoomChatAppDeadLetters
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: LoomChatAppNotReady
+        exp_alerts: []
+  - name: a check failing for six minutes fires with its name
+    interval: 1m
+    input_series:
+      - series: loom_chat_app_not_ready{job="loom/loom-chat-app",instance="chat-app-1:7",check="token_invalid"}
+        values: 1x6
+      - series: loom_chat_app_not_ready{job="loom/loom-chat-app",instance="chat-app-1:7",check="store_unreachable"}
+        values: 0x6
+      - series: loom_chat_app_ready{job="loom/loom-chat-app",instance="chat-app-1:7"}
+        values: 0x6
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: LoomChatAppNotReady
+        exp_alerts:
+          - exp_labels:
+              severity: high
+              job: loom/loom-chat-app
+              check: token_invalid
+            exp_annotations:
+              summary: "The chat app is not ready: token_invalid"
+              description: "Questions get the unavailable sentence while the check fails."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomchatappnotready
+  - name: a check that clears within four minutes stays quiet
+    interval: 1m
+    input_series:
+      - series: loom_chat_app_not_ready{job="loom/loom-chat-app",instance="chat-app-1:7",check="token_invalid"}
+        values: 1x3 0x6
+      - series: loom_chat_app_ready{job="loom/loom-chat-app",instance="chat-app-1:7"}
+        values: 0x3 1x6
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: LoomChatAppNotReady
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: LoomChatAppNotReady
+        exp_alerts: []
+  - name: a deployment that exports nothing fires as no_telemetry
+    interval: 1m
+    input_series:
+      - series: loom_chat_app_ready{job="loom/other",instance="chat-app-9:7"}
+        values: 1x20
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoomChatAppNotReady
+        exp_alerts:
+          - exp_labels:
+              severity: high
+              job: loom/loom-chat-app
+              check: no_telemetry
+            exp_annotations:
+              summary: "The chat app is not ready: no_telemetry"
+              description: "Questions get the unavailable sentence while the check fails."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomchatappnotready

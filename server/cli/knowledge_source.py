@@ -14,15 +14,17 @@ update that adds channels, reads one again (`--read-again`), confirms the notice
 channel the follow item waits on (`--confirm-channel`) or widens the backfill window
 (`--backfill-days`, 0 to 3,650) needs `--members-notified`: without it the command prints
 the notice to post in each channel and the command that confirms it, and writes nothing.
-An add of a follow item alone needs none, since nothing of a followed channel is read
-before its notice is confirmed. `add --private-channels members|namespace` reads private
-channels on a restricted namespace, and `namespace` access needs `--audience-attested`;
-both are set when the source is added. A field an older server did not apply ends the command
-with 1. `add --retention-days` and `--retention-scope` set the retention a source starts
-with, `add --rule-json` the exclusion rules, and `--follow-store` makes a recording
-source delete what Zoom deleted, read back with `knowledge.source.inspect` after the add;
-the SDK CLI's `loom sources retention` and `loom sources rules` change them later.
-`update --pause` and `--resume` pause and resume a worker source, and `update
+An add of follow and propose items alone needs none, since nothing of a followed or
+offered channel is read before its notice is confirmed, and an offered one is read once
+a person adds the app; Loom never joins a channel. `add --private-channels
+members|namespace` reads private channels on a restricted namespace, and `namespace`
+access needs `--audience-attested`; both are set when the source is added. A field an
+older server did not apply ends the command with 1. `add --retention-days` and
+`--retention-scope` set the retention a source starts with, `add --rule-json` the
+exclusion rules, and `--follow-store` makes a recording source delete what Zoom deleted,
+read back with `knowledge.source.inspect` after the add; the SDK CLI's `loom sources
+retention` and `loom sources rules` change them later.
+`update --pause` and `--resume` pause and resume a source, and `update
 --description`, `--tag`, `--item-description`, `--item-tag`, `--authority`,
 `--example-json`, `--archived-on` and `--preferred` set a source's card, alone in their
 call. `sync-now` records a sync request and prints when its sync pass starts; `list` names
@@ -39,20 +41,20 @@ previews the assignment in words and writes nothing. A switch of its `--access` 
 the command prints the preview and the command that confirms it, and exits 2. `exclude`
 keeps documents out of a source by their addresses, and with `--remove` lets them back
 in. `remove` retires a source of any kind and sends nothing unless the name is typed
-again. A pause, a resume, a refresh and a removal of a
-worker source say what becomes of its stored copies (`_copies_sentence`). The `worker-*`
-commands call the source worker setup ops: a selection is given as `--resource` flags or
-a JSON file, and `worker-preview --save` writes the answer `worker-register
---preview-file` reads. `worker-resources` prints one page of the ids and titles of the
-caller's own worker account, which `--resource` takes, and `worker-capabilities` what
-the server behind that account supports. `worker-connect` prints where a person connects
-their own account and starts nothing: the browser that finishes a connection holds its
-cookie. `live` reads one resource of a
-worker source and stores nothing. Those ops answer only a call that declares session
-protection (`server.cli._client.declares`). `search` names up to three connected sources
-in one `knowledge.search` and prints each source's hits and outcome, never the stored
-passages. A command that words its answer ends with, on standard error, the fields the
-server did not apply and what the answer is missing (`_call`)."""
+again. A pause, a resume, a refresh and a removal of a worker source, and the pause of a
+mirrored source, say what becomes of its stored copies (`_copies_sentence`). The
+`worker-*` commands call the source worker setup ops: a selection is given as
+`--resource` flags or a JSON file, and `worker-preview --save` writes the answer
+`worker-register --preview-file` reads. `worker-resources` prints one page of the ids
+and titles of the caller's own worker account, which `--resource` takes, and
+`worker-capabilities` what the server behind that account supports. `worker-connect`
+prints where a person connects their own account and starts nothing: the browser that
+finishes a connection holds its cookie. `live` reads one resource of a worker source and
+stores nothing. Those ops answer only a call that declares session protection
+(`server.cli._client.declares`). `search` names up to three connected sources in one
+`knowledge.search` and prints each source's hits and outcome, never the stored passages.
+A command that words its answer ends with, on standard error, the fields the server did
+not apply and what the answer is missing (`_call`)."""
 
 from __future__ import annotations
 
@@ -362,7 +364,7 @@ def _register_add(ssub: Any) -> None:
         "--retention-scope",
         choices=("discussions", "all"),
         help="What retention reaches: meeting transcripts and Slack items, or every document "
-        "(notion and linear need all); default the kind's",
+        "(notion, linear and github need all); default the kind's",
     )
     p_add.add_argument(
         "--rule-json",
@@ -379,6 +381,7 @@ def _register_add(ssub: Any) -> None:
         "sync pass; default off",
     )
     p_add.add_argument("--dry-run", action="store_true", help="Probe and store nothing")
+    p_add.add_argument("--profile-file", metavar="FILE", help=_PROFILE_FILE_ADD)
     p_add.add_argument("--no-mining", action="store_true", help=_NO_MINING)
     p_add.add_argument(
         "--backfill-days",
@@ -504,14 +507,22 @@ def _register_rotate(ssub: Any) -> None:
     p_rotate.set_defaults(func=_cmd_rotate)
 
 
+_UPDATE_HELP = (
+    "Add and remove a source's items, read a Slack channel again, confirm the notice of its "
+    "followed channels or change its backfill window, change its file kinds or turn its "
+    "decision mining on or off, the added items probed with the stored credential; pause or "
+    "resume a source's sync; set a source's card; declare its upstream rate; set the age past "
+    "which its copies are rechecked live; preview and apply a change of its link profile; or "
+    "cancel and resume the backfill an apply starts "
+    "(knowledge.source.update)."
+)
+
+
 def _register_update(ssub: Any) -> None:
     p_update = ssub.add_parser(
         "update",
-        help="Add and remove a source's items, read a Slack channel again, confirm the notice "
-        "of its followed channels or change its backfill window, change its file kinds or "
-        "turn its decision mining on or off, the added items probed with the stored "
-        "credential; pause or resume a worker source; set a source's card; or declare its "
-        "upstream rate (knowledge.source.update).",
+        help=_UPDATE_HELP,
+        description=_UPDATE_HELP,
         # A flag is spelled out: `--confirm` is no `--confirm-channel`, which starts reading.
         allow_abbrev=False,
     )
@@ -570,7 +581,66 @@ def _register_update(ssub: Any) -> None:
         "is N days old (kind_options.rolling_days)",
     )
     _rating(p_update, clears=True)
+    p_update.add_argument(
+        "--recheck-after-s",
+        type=_recheck_seconds,
+        default=None,
+        metavar="SECONDS",
+        help="A shared or connected source whose copies are read per item: once a copy's "
+        "access list is older than this, a read asks the source before serving it and "
+        "withholds it when the source gives no answer; 0 turns it off. Given alone.",
+    )
+    _profiling(p_update)
+    p_update.add_argument(
+        "--derivation",
+        choices=("cancel", "resume"),
+        default=None,
+        help="cancel stops the profile backfill; resume restarts it after a cancel (not "
+        "--resume, which resumes a paused source). A namespace admin's, given alone.",
+    )
     p_update.set_defaults(func=_cmd_update)
+
+
+def _recheck_seconds(value: str) -> int:
+    """`--recheck-after-s`: a whole number of seconds; the server holds it to its bound."""
+    if not value.isdecimal():
+        raise argparse.ArgumentTypeError("the recheck age is a whole number of seconds")
+    return int(value)
+
+
+_PROFILE_FILE = "A JSON file of source-profile keys to change (not the loom login profile)"
+_PROFILE_FILE_ADD = (
+    _PROFILE_FILE + ", stored with the source by a namespace admin; a refused profile stores "
+    "no source; - reads it from stdin"
+)
+PROFILE_APPLY_HINT = "dry run: nothing was written; a namespace admin re-runs with --apply to write"
+
+
+def _profiling(p: argparse.ArgumentParser) -> None:
+    """`update`'s link profile flags: the file, previewed unless `--apply`, sent alone."""
+    p.add_argument(
+        "--profile-file",
+        metavar="FILE",
+        help=_PROFILE_FILE + "; previews the change over the source's stored items unless "
+        "--apply, and goes with no other change; - reads it from stdin",
+    )
+    # No parser default: an update without --profile-file prints no profile hint.
+    applying = p.add_mutually_exclusive_group()
+    applying.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="With --profile-file: preview the change and write nothing (the default)",
+    )
+    applying.add_argument(
+        "--apply",
+        action="store_true",
+        help="With --profile-file: write the change; a namespace admin's",
+    )
+    p.add_argument(
+        "--json",
+        action="store_true",
+        help="With --profile-file: print the answer as JSON",
+    )
 
 
 def _backfill_days(value: str) -> int:
@@ -1025,14 +1095,14 @@ def _pausing(p: argparse.ArgumentParser) -> None:
         dest="paused",
         action="store_true",
         default=None,
-        help="Pause a worker source: it is not synced until it is resumed. Given alone.",
+        help="Pause a source: it is not synced until it is resumed. Given alone.",
     )
     group.add_argument(
         "--resume",
         dest="paused",
         action="store_false",
         default=None,
-        help="Resume a paused worker source. Given alone.",
+        help="Resume a paused source. Given alone.",
     )
 
 
@@ -1596,6 +1666,25 @@ def _waiting_line(args: argparse.Namespace, name: str, source: dict[str, Any]) -
     return [f"{_one_line(name)}: {said}; see: {inspect}"]
 
 
+def _proposed_line(args: argparse.Namespace, name: str, source: dict[str, Any]) -> list[str]:
+    """One line for a source whose propose item has offers: how many wait for a
+    confirmation, how many for the app and, the app in them, how many for a place under
+    the follow limit, and the `inspect` command that lists them and prints the command
+    that confirms them. A caller below admin is answered no count."""
+    propose = source.get("propose")
+    if not isinstance(propose, dict):
+        return []
+    counts = [propose.get(key) for key in ("proposed", "awaiting", "awaiting_place")]
+    proposed, awaiting, for_place = (n if isinstance(n, int) and n > 0 else 0 for n in counts)
+    if not proposed and not awaiting and not for_place:
+        return []
+    inspect = _again(args, "inspect", ["--name", name], notified=False)
+    said = f"{proposed} channel{'' if proposed == 1 else 's'} proposed, {awaiting} awaiting the app"
+    if for_place:
+        said += f", {for_place} awaiting a place under the follow limit"
+    return [f"{_one_line(name)}: {said}; see: {inspect}"]
+
+
 def _source_lines(
     out: dict[str, Any], lines_of: Callable[[dict[str, Any], dict[str, Any]], list[str]]
 ) -> list[str]:
@@ -1621,7 +1710,12 @@ def _slack_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
         name = str(source.get("name") or "")
         follow = _follow_line(_one_line(name), sync, now)
         lines = [follow] if follow else []
-        return lines + _channel_lines(args, name, source) + _waiting_line(args, name, source)
+        return (
+            lines
+            + _channel_lines(args, name, source)
+            + _waiting_line(args, name, source)
+            + _proposed_line(args, name, source)
+        )
 
     return _source_lines(out, lines_of)
 
@@ -1715,6 +1809,82 @@ def _link_lines(out: dict[str, Any]) -> list[str]:
             f"{sum(refused.values())} refused{f' ({reasons})' if reasons else ''}, "
             f"{invalid} invalid, {capped} capped"
         ]
+
+    return _source_lines(out, lines_of)
+
+
+def _extractor_lines(out: dict[str, Any]) -> list[str]:
+    """For each listed source, a line per reference extractor its profile runs: what it
+    matched, linked and dropped since its version first ran, and the items its scan read
+    in part where there are any. An answer without the field, an older server's, names
+    none."""
+
+    def count(value: Any) -> int:
+        return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+    def lines_of(source: dict[str, Any], sync: dict[str, Any]) -> list[str]:
+        name = _one_line(str(source.get("name") or ""))
+        lines = []
+        for e in source.get("extractors") or ():
+            if not isinstance(e, dict):
+                continue
+            dropped = e.get("dropped")
+            n = sum(count(v) for v in dropped.values()) if isinstance(dropped, dict) else 0
+            cut = count(e.get("read_in_part"))
+            label = _one_line(f"{e.get('origin')}/{e.get('id')}@{e.get('version')}")
+            part = f", {cut} item{'' if cut == 1 else 's'} read in part" if cut else ""
+            lines.append(
+                f"{name}: extractor {label}: {count(e.get('matched'))} matched, "
+                f"{count(e.get('linked'))} linked, {n} dropped{part} since this version first ran"
+            )
+        return lines
+
+    return _source_lines(out, lines_of)
+
+
+# What a cancelled re-derivation stops, and what goes on.
+_DERIVATION_CANCELLED = "the backfill stops; items the sync reads again still re-derive"
+
+
+def _derivation_line(name: str, derivation: Mapping[str, Any]) -> str:
+    """A source's re-derivation in words, '' while it is current: its state and profile
+    version, its counts when the answer holds them, and what a cancel stops."""
+
+    def count(value: Any) -> int:
+        return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+    state = str(derivation.get("state") or "current")
+    if state == "current":
+        return ""
+    done, total = count(derivation.get("done")), count(derivation.get("total"))
+    progress = f"{done:,} / {total:,}" if total else ""
+    if state == "cancelled":
+        at = f" at {progress}" if progress else ""
+        return _one_line(f"{name}: derivation cancelled{at}: {_DERIVATION_CANCELLED}")
+    found = derivation.get("unprocessed")
+    unprocessed = {
+        str(k): n
+        for k, v in (found if isinstance(found, dict) else {}).items()
+        if (n := count(v)) > 0
+    }
+    parts = [f"{state} v{count(derivation.get('profile_version'))}"]
+    if progress:
+        parts.append(progress)
+    if unprocessed:
+        parts.append(f"unprocessed: {_counted(unprocessed)}")
+    return _one_line(f"{name}: derivation {', '.join(parts)}")
+
+
+def _derivation_lines(out: dict[str, Any]) -> list[str]:
+    """For each listed source whose re-derivation is not current: its line
+    (`_derivation_line`). An answer without the field, an older server's, names none."""
+
+    def lines_of(source: dict[str, Any], sync: dict[str, Any]) -> list[str]:
+        found = source.get("derivation")
+        if not isinstance(found, dict):
+            return []
+        line = _derivation_line(str(source.get("name") or ""), found)
+        return [line] if line else []
 
     return _source_lines(out, lines_of)
 
@@ -1914,6 +2084,8 @@ def _cmd_list(args: argparse.Namespace) -> int:
             + _governance_lines(args, out)
             + _access_lines(out.get("sources") or [])
             + _link_lines(out)
+            + _extractor_lines(out)
+            + _derivation_lines(out)
         )
 
     return _call(args, "knowledge.source.list", {}, notes=notes)
@@ -1949,6 +2121,11 @@ _ACCESS_NOT_STORED = (
 )
 # A widening refused for a `preview_sha256` its preview no longer matches.
 _PREVIEW_CHANGED = "what the change does has changed since its preview; run it again with --dry-run"
+_PROFILE_NOT_ADDED = "Set the profile after the upgrade with:"
+# An add the server stored whose profile then failed: `degraded` in the answer says why.
+_PROFILE_NOT_STORED = (
+    "The source was added without its profile; the answer's degraded says why. Set it with:"
+)
 _FOLLOW_NOT_ADDED = (
     "This server can't apply follow-the-store yet. Turn it on in Privacy and retention… "
     "after the upgrade."
@@ -1997,6 +2174,13 @@ def _retention_command(args: argparse.Namespace) -> str:
     words = ["loom", "sources", "retention", *option("--namespace", args.namespace)]
     words += [*option("--name", args.name), *_retention_flags(args)]
     return printed_command(words, sdk_words(args))
+
+
+def _profile_command(args: argparse.Namespace) -> str:
+    """The update that sets the profile an add sent, from the same file, in the run's
+    namespace, org and server (`_again`)."""
+    flags = ["--name", args.name, "--profile-file", args.profile_file, "--apply"]
+    return _again(args, "update", flags, notified=False)
 
 
 def _add_items(args: argparse.Namespace) -> dict[str, Any] | None:
@@ -2101,6 +2285,11 @@ def _add_body(args: argparse.Namespace) -> dict[str, Any] | None:
         return None
     if budget is not None:
         body["rate_budget"] = budget
+    if args.profile_file is not None:
+        profile = _profile_object(args.profile_file)
+        if profile is None:
+            return None
+        body["profile"] = profile
     return body
 
 
@@ -2127,11 +2316,7 @@ def _cmd_add(args: argparse.Namespace) -> int:
     elif kind == "recording" and _reads_people(body):
         if args.dry_run or body["config"].get("participants_notified") is not True:
             return _notice_dry_run(args, body, confirm=_PARTICIPANTS)
-    after = {"retention": f"  {_retention_command(args)}"} if "retention" in body else {}
-    # A dry run stores nothing, so its line asks for the add again after the upgrade.
-    check = _AppliedCheck(body, after, stored=not args.dry_run)
-    code = _call(args, "knowledge.source.add", body, show=check, refused=_add_refusal, whole=True)
-    code = check.exit_code(code)
+    code = _added(args, body)
     if code == 0 and notice_free:
         inspect = _again(args, "inspect", ["--name", args.name], notified=False)
         print(
@@ -2143,11 +2328,30 @@ def _cmd_add(args: argparse.Namespace) -> int:
     return _follow_store_read(args)
 
 
+def _added(args: argparse.Namespace, body: dict[str, Any]) -> int:
+    """The add call: its answer, then on stderr the not-applied line for the fields it
+    ignored, each with the command that sets it, and the update that sets a profile the
+    server stored the source without. 1 for either, else the call's code."""
+    after = {"retention": f"  {_retention_command(args)}"} if "retention" in body else {}
+    if args.profile_file is not None:
+        after["profile"] = f"  {_profile_command(args)}"
+    # A dry run stores nothing, so its line asks for the add again after the upgrade.
+    check = _AppliedCheck(body, after, stored=not args.dry_run)
+    code = check.exit_code(
+        _call(args, "knowledge.source.add", body, show=check, refused=_add_refusal, whole=True)
+    )
+    if code == 0 and check.stored and "profile" in after and check.answer.get("profile") is None:
+        # A server that runs profiles answers one with every add it stored with one.
+        print(_PROFILE_NOT_STORED, after["profile"], sep="\n", file=sys.stderr)
+        return 1
+    return code
+
+
 def _add_refusal(args: argparse.Namespace, line: str, detail: dict[str, Any]) -> list[str]:
     """A refused add: a config that reads named people sent without the statement prints
     the notice and the add command with `--participants-notified`; a recording add refused
     for a config key an older build does not read is followed by `_OLDER_BUILD`. Any other
-    refusal as it is."""
+    refusal as `_profile_unserved` reads it."""
     from server.knowledge.domain.recording_scope import KEYS
 
     if detail.get("reason") == "notice_required":
@@ -2157,12 +2361,12 @@ def _add_refusal(args: argparse.Namespace, line: str, detail: dict[str, Any]) ->
     newer = KEYS - {"provider", "ids"}
     if args.kind.strip().lower() == "recording" and any(f"'{k}'" in line for k in newer):
         return [line, _OLDER_BUILD]
-    return [line]
+    return _profile_unserved(args, line, detail)
 
 
 # Slack items that read nothing until each channel's notice is confirmed, so an add that
 # holds only these asks for no attestation.
-_NOTICE_FREE_ITEMS = frozenset({"follow"})
+_NOTICE_FREE_ITEMS = frozenset({"follow", "propose"})
 _WAITS_FOR_NOTICE = "Nothing is read until each channel's notice is confirmed."
 
 
@@ -2207,6 +2411,14 @@ _TELL_MEMBERS = (
     "Tell each channel's members that Loom reads it (notice below), then run again with "
     "--members-notified."
 )
+# What an update that turned mining on prints before the notice, with channels waiting.
+_TELL_MINING = (
+    "Tell each channel's members that a model reads it to find decisions (notice below), "
+    "then run the command after it."
+)
+# The status of a read channel waiting for a notice that names mining
+# (`slack.MINING_PENDING_NOTICE`); not imported, so `loom` starts without the domain.
+MINING_PENDING_NOTICE = "mining_pending_notice"
 # What a recording add or update whose config reads named people prints before the notice
 # without `--participants-notified`.
 _TELL_PARTICIPANTS = (
@@ -2230,6 +2442,7 @@ _REMEDY: Mapping[str, str] = {
     "recording_links": _LINKS_NOT_ADDED,
     "retention": _RETENTION_NOT_ADDED,
     "rules": _RULES_NOT_ADDED,
+    "profile": _PROFILE_NOT_ADDED,
 }
 
 
@@ -2319,8 +2532,8 @@ def _replayed_flags(
 ) -> tuple[list[str], list[str]]:
     """The flags of the add command a dry run prints, every one the body carries, so the
     source it adds is the one the dry run checked; and the window its answer names, as the
-    answer's words. A config read from standard input is printed as `--config <file>`: a
-    replayed `-` would wait for input that is gone."""
+    answer's words. A config or profile read from standard input is printed as `<file>`:
+    a replayed `-` would wait for input that is gone."""
     flags = ["--name", args.name, "--kind", args.kind, *_item_flags(args)]
     for meeting in args.meeting_id:
         flags += ["--meeting-id", meeting]
@@ -2338,6 +2551,10 @@ def _replayed_flags(
     for rule in args.rule_json:
         flags += option("--rule-json", rule)
     flags += _rate_flags(args)
+    if args.profile_file is not None:
+        flags += option(
+            "--profile-file", "<file>" if args.profile_file == "-" else args.profile_file
+        )
     days = out.get("backfill_days")
     return flags, [] if days is None else option("--backfill-days", str(days))
 
@@ -2369,7 +2586,7 @@ class _AppliedCheck:
     fields the run asked (`_asked`) that the answer's `ignored_args` names (an older server
     answers without applying them). `stored`: the request was an add that made the source,
     which now stands without them, so the line says so, never asks for the add again, and
-    each field's `_REMEDY` and line of `after` follow it."""
+    each field's `_REMEDY` and line of `after` follow it. `answer` keeps the answer."""
 
     def __init__(
         self, body: dict[str, Any], after: Mapping[str, str] | None = None, *, stored: bool = False
@@ -2378,8 +2595,10 @@ class _AppliedCheck:
         self.after = after or {}
         self.stored = stored
         self.missed: list[str] = []
+        self.answer: dict[str, Any] = {}
 
     def __call__(self, out: dict[str, Any]) -> None:
+        self.answer = out
         # Flushed: a script reads standard output whole before the line on standard error.
         print(json.dumps(out, indent=2, sort_keys=True), flush=True)
         self.missed = unapplied(out, _asked(self.body))
@@ -2399,12 +2618,17 @@ class _AppliedCheck:
         return 1 if code == 0 and self.missed else code
 
 
-# What an answer's `copies` word says of a worker source's stored copies; `expiring`
-# is worded with the answer's two times.
+# What an answer's `copies` word says of a source's stored copies: a worker source's
+# `kept`, `retiring`, `expiring` (worded with the answer's two times) or `none`, and
+# `withheld_after_acl_bound` after the pause of a mirrored source Loom syncs itself
+# (shared, connected or crawl).
 _COPIES = {
     "kept": "Stored copies are kept.",
     "retiring": "Its stored copies will be removed.",
     "none": "Nothing is stored for this source.",
+    "withheld_after_acl_bound": (
+        "Its copies are withheld once its last listing is older than the permission bound."
+    ),
 }
 _NOT_CHANGED = (
     "Not changed: the server that answered does not pause or refresh worker sources yet. Try again."
@@ -2749,6 +2973,7 @@ _UPDATE_CHANGES = (
     "rolling_days",
     "config",
     "participants_notified",
+    "recheck_after_s",
     *_RATE_OPTIONS,
 )
 # The dests of the card options of `update`, each None, [] or False when not given.
@@ -2994,9 +3219,26 @@ def _rate_update(args: argparse.Namespace) -> int:
     return check.exit_code(_call(args, "knowledge.source.update", body, show=check, whole=True))
 
 
+def _recheck_update(args: argparse.Namespace) -> int:
+    """`update --recheck-after-s`: the flag alone, as the server takes it."""
+    others = [d for d in _UPDATE_CHANGES if d != "recheck_after_s"]
+    if args.paused is not None or any(getattr(args, d) not in (None, []) for d in others):
+        print("--recheck-after-s is given alone, with no other change", file=sys.stderr)
+        return 2
+    body: dict[str, Any] = {"name": args.name, "recheck_after_s": args.recheck_after_s}
+    check = _AppliedCheck(body)
+    return check.exit_code(_call(args, "knowledge.source.update", body, show=check, whole=True))
+
+
 def _cmd_update(args: argparse.Namespace) -> int:
+    if args.derivation is not None:
+        return _derivation_update(args)
+    if args.profile_file is not None or args.dry_run or args.apply or args.json:
+        return _profile_update(args)
     if _card_asked(args):
         return _card_update(args)
+    if args.recheck_after_s is not None:
+        return _recheck_update(args)
     if any(getattr(args, d) not in (None, []) for d in _RATE_OPTIONS):
         return _rate_update(args)
     if args.paused is not None:
@@ -3056,10 +3298,42 @@ def _cmd_update(args: argparse.Namespace) -> int:
             "private_repositories_attested": True,
         }
     check = _AppliedCheck(body)
+
+    def show(out: dict[str, Any]) -> None:
+        check(out)
+        for line in _mining_lines(args, out):
+            print(line, file=sys.stderr)
+
     code = _call(
-        args, "knowledge.source.update", body, show=check, refused=_update_refusal, whole=True
+        args, "knowledge.source.update", body, show=show, refused=_update_refusal, whole=True
     )
     return check.exit_code(code)
+
+
+def _channel_label(channel: Mapping[str, Any]) -> str:
+    """`#name (id)` of an answer's channel, each on one line."""
+    name, cid = (_one_line(str(channel.get(k) or "")) for k in ("name", "id"))
+    return f"#{name} ({cid})"
+
+
+def _mining_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
+    """After an update that turned a Slack source's mining on while read channels wait for
+    a notice that names it (the answer's `hint`): the hint, the first CONFIRM_CHANNELS of
+    those channels and how many more, the notice and the command that confirms them,
+    pinned to that notice; `inspect` prints the command for the rest. Nothing otherwise."""
+    hint = str(out.get("hint") or "")
+    channels = [c for c in out.get("channels") or () if isinstance(c, dict)]
+    waiting = [c for c in channels if c.get("status") == MINING_PENDING_NOTICE]
+    if not hint or not waiting:
+        return []
+    shown = waiting[:CONFIRM_CHANNELS]
+    lines = [hint, *(_channel_label(c) for c in shown)]
+    if len(waiting) > CONFIRM_CHANNELS:
+        lines.append(f"and {len(waiting) - CONFIRM_CHANNELS} more: inspect prints their command")
+    notice = str(out.get("notice") or "")
+    ids = [str(c.get("id") or "") for c in shown]
+    flags = ["--name", args.name, *_confirm_flags(args, ids, sha256_text(notice) if notice else "")]
+    return lines + _notice_lines(notice, _TELL_MINING, _again(args, "update", flags))
 
 
 def _update_config(args: argparse.Namespace) -> dict[str, Any] | None:
@@ -3130,6 +3404,233 @@ def _confirm_flags(args: argparse.Namespace, channels: list[str], digest: str = 
     flags = [word for c in channels for word in ("--confirm-channel", c)]
     pinned = args.notice_sha256 or digest
     return flags + (option("--notice-sha256", pinned) if pinned else [])
+
+
+_PROFILE_KEYS = ("profile", "dry_run")
+
+
+def _profile_object(path: str) -> dict[str, Any] | None:
+    """`--profile-file`'s JSON object, or None with the reason printed."""
+    found = _json_file(path, "--profile-file", dict, "expected a JSON object of profile keys")
+    return dict(found) if found is not None else None
+
+
+def _other_changes(args: argparse.Namespace) -> list[str]:
+    """The update flags given that change a source's settings, card or pause: none goes
+    with a profile change or a cancel or resume of its backfill."""
+    other = [d for d in _UPDATE_CHANGES if getattr(args, d) not in (None, [])]
+    other += [d for d in _CARD_OPTIONS if getattr(args, d) not in (None, [], False)]
+    if args.paused is not None:
+        other.append("pause" if args.paused else "resume")
+    return other
+
+
+def _profile_update(args: argparse.Namespace) -> int:
+    """`update --profile-file`: a body of the name, the profile and, unless `--apply`,
+    `dry_run`, so a writer previews what a namespace admin applies. Refused before any
+    call (exit 2): `--dry-run`, `--apply` or `--json` without the file, and the file
+    beside a flag that changes something else."""
+    if args.profile_file is None:
+        flag = "--dry-run" if args.dry_run else "--apply" if args.apply else "--json"
+        print(f"{flag} goes with --profile-file", file=sys.stderr)
+        return 2
+    if other := _other_changes(args):
+        print(
+            "--profile-file is changed on its own: run it without "
+            + ", ".join("--" + d.replace("_", "-") for d in other),
+            file=sys.stderr,
+        )
+        return 2
+    profile = _profile_object(args.profile_file)
+    if profile is None:
+        return 2
+    body: dict[str, Any] = {"name": args.name, "profile": profile}
+    if not args.apply:
+        body["dry_run"] = True
+    shown = _ProfileShown(body, as_json=args.json)
+    code = _call(
+        args, "knowledge.source.update", body, show=shown, refused=_profile_unserved, whole=True
+    )
+    return 1 if code == 0 and shown.missed else code
+
+
+def _derivation_update(args: argparse.Namespace) -> int:
+    """`update --derivation cancel|resume`: a body of the name and the action alone, and
+    one line for the answer. Refused before any call (exit 2) beside any flag that
+    changes something else; a server that does not read `derivation` names it in
+    `ignored_args`, which prints the not-applied line (exit 1)."""
+    other = _other_changes(args)
+    if args.profile_file is not None:
+        other.append("profile_file")
+    other += [d for d in ("dry_run", "apply", "json") if getattr(args, d)]
+    if other:
+        print(
+            "--derivation is given alone: run it without "
+            + ", ".join("--" + d.replace("_", "-") for d in other),
+            file=sys.stderr,
+        )
+        return 2
+    body = {"name": args.name, "derivation": args.derivation}
+    missed: list[str] = []
+
+    def show(out: dict[str, Any]) -> None:
+        missed.extend(unapplied(out, ["derivation"]))
+        if missed:
+            print(not_applied_line(missed, THEN_RETRY), file=sys.stderr)
+            return
+        found = out.get("derivation")
+        name = _one_line(str(out.get("name") or args.name))
+        line = _derivation_line(name, found) if isinstance(found, dict) else ""
+        print(line or f"{name}: derivation current", flush=True)
+
+    code = _call(args, "knowledge.source.update", body, show=show, whole=True)
+    return 1 if code == 0 and missed else code
+
+
+def _profile_unserved(args: argparse.Namespace, line: str, detail: dict[str, Any]) -> list[str]:
+    """A 422 that refuses a profile key as unknown comes from a server that predates the
+    key: said so, by the key's name. Any other refusal as it is."""
+    for error in detail.get("errors") or ():
+        loc = error.get("loc")
+        if error.get("type") == "extra_forbidden" and isinstance(loc, list) and len(loc) == 2:
+            if loc[0] == "profile":
+                return [
+                    f"this server does not run profile.{loc[1]} yet; try again after the upgrade"
+                ]
+    return [line]
+
+
+def _link_line(sign: str, link: Mapping[str, Any]) -> str:
+    return (
+        f"    {sign} {link.get('relation')} {link.get('from')} -> {link.get('to')} "
+        f"({link.get('authority')}, {link.get('asserter')})"
+    )
+
+
+def _counted(counts: Mapping[str, Any]) -> str:
+    return ", ".join(f"{reason} {n}" for reason, n in sorted(counts.items()))
+
+
+def _span(entry: Mapping[str, Any]) -> str:
+    """A preview entry's characters in the stored text as `start-end`; `?-?` without."""
+    span = entry.get("span")
+    start, end = span if isinstance(span, list) and len(span) == 2 else ("?", "?")
+    return f"{start}-{end}"
+
+
+def _match_line(match: Mapping[str, Any]) -> str:
+    """A reference extractor's match in a preview: the extractor, the span, the matched
+    text on one line, the address it resolved to and its outcome."""
+    text = json.dumps(str(match.get("text") or ""), ensure_ascii=False)
+    return _one_line(
+        f"    * {match.get('extractor')} {_span(match)} {text} -> "
+        f"{match.get('address') or '-'} {match.get('outcome')}"
+    )
+
+
+def _key_line(key: Mapping[str, Any]) -> str:
+    """One exact key a write under the previewed profile gives an item's chunks, and the
+    characters of the stored text it was matched at."""
+    return _one_line(f"    key {key.get('kind')}:{key.get('value')} {_span(key)}")
+
+
+def _facet_line(facet: Mapping[str, Any]) -> str:
+    sign = {"added": "+", "removed": "-"}.get(str(facet.get("change")), " ")
+    return _one_line(
+        f"    {sign} facet {facet.get('field')}={facet.get('value')}  ({facet.get('rule_id')})"
+    )
+
+
+def _dropped_lines(dropped: Mapping[str, Any]) -> list[str]:
+    """An item's drops in a preview: the link and extractor reasons on one line, then a
+    line per facet rule and reason (`facet:<rule_id>:<reason>`)."""
+    from server.knowledge.domain.facets import COUNT_PREFIX
+
+    plain = {k: n for k, n in dropped.items() if not k.startswith(COUNT_PREFIX)}
+    lines = [f"    dropped: {_counted(plain)}"] if plain else []
+    for key, n in sorted(dropped.items()):
+        if key.startswith(COUNT_PREFIX):
+            rule, _, reason = key.removeprefix(COUNT_PREFIX).partition(":")
+            lines.append(_one_line(f"    dropped {rule}: {reason} {n}"))
+    return lines
+
+
+def _preview_lines(preview: Mapping[str, Any]) -> list[str]:
+    """A profile preview in words: how many items it read, the rule changes, the totals,
+    then each listed item with its added (+), rewritten (~) and removed (-) links, its
+    facet values (+ added, - removed, unchanged), what it dropped, its reference
+    extractors' matches (*) and the exact keys its chunks would get (key), then the
+    stored items the apply's backfill would re-derive, where the answer counts any."""
+    sampled = int(preview.get("sampled") or 0)
+    lines = [f"Previewed {sampled} item{'' if sampled == 1 else 's'}"]
+    for key, changes in sorted((preview.get("rules") or {}).items()):
+        for word in ("added", "removed", "changed"):
+            if ids := changes.get(word):
+                lines.append(f"  {key} {word}: {', '.join(ids)}")
+    totals = preview.get("totals") or {}
+    if totals:
+        lines.append(f"  totals: {_counted(totals)}")
+    for item in preview.get("items") or ():
+        lines.append(f"  {item.get('source_uri')}: {int(item.get('unchanged') or 0)} unchanged")
+        lines += [_link_line("+", link) for link in item.get("added") or ()]
+        lines += [_link_line("~", link) for link in item.get("changed") or ()]
+        lines += [_link_line("-", link) for link in item.get("removed") or ()]
+        lines += [_facet_line(facet) for facet in item.get("facets") or ()]
+        for word in ("refused", "invalid"):
+            if counts := item.get(word):
+                lines.append(f"    {word}: {_counted(counts)}")
+        lines += _dropped_lines(item.get("dropped") or {})
+        matches = item.get("matches") or ()
+        lines += [_match_line(m) for m in matches]
+        if (more := int(item.get("matches_total") or 0) - len(matches)) > 0:
+            lines.append(f"    {more} more match{'' if more == 1 else 'es'}")
+        keys = item.get("keys") or ()
+        lines += [_key_line(k) for k in keys]
+        if (more := int(item.get("keys_total") or 0) - len(keys)) > 0:
+            lines.append(f"    {more} more key{'' if more == 1 else 's'}")
+    if preview.get("truncated"):
+        lines.append("  more items, links, facets or keys than listed")
+    backfill = preview.get("backfill")
+    n = backfill.get("items") if isinstance(backfill, dict) else None
+    # 0 when no class changes, and where the source's sync counts are not shown
+    if isinstance(n, int) and not isinstance(n, bool) and n > 0:
+        lines.append(f"backfill: {n:,} item{'' if n == 1 else 's'}")
+    return lines
+
+
+class _ProfileShown:
+    """A profile update's `show`: the answer as JSON with `as_json`, else in words (the
+    preview, or the applied version, digest and whether it changed), then, for a
+    preview, `PROFILE_APPLY_HINT` on stderr. A profile or `dry_run` the answer's
+    `ignored_args` names prints the not-applied line instead of the words and the hint."""
+
+    def __init__(self, body: dict[str, Any], *, as_json: bool) -> None:
+        self.body = body
+        self.as_json = as_json
+        self.missed: list[str] = []
+
+    def __call__(self, out: dict[str, Any]) -> None:
+        self.missed = unapplied(out, [k for k in _PROFILE_KEYS if k in self.body])
+        if self.as_json:
+            print(json.dumps(out, indent=2, sort_keys=True), flush=True)
+        if self.missed:
+            print(not_applied_line(self.missed, THEN_RETRY), file=sys.stderr)
+            return
+        if not self.as_json:
+            if (preview := out.get("preview")) is not None:
+                print("\n".join(_preview_lines(preview)), flush=True)
+            elif (applied := out.get("profile")) is not None:
+                changed = "true" if applied.get("changed") else "false"
+                print(
+                    f"profile: version {applied.get('profile_version')}, digest "
+                    f"{applied.get('digest')}, changed {changed}",
+                    flush=True,
+                )
+                if isinstance(derivation := out.get("derivation"), dict):
+                    version = derivation.get("profile_version")
+                    print(f"backfill: started for profile version {version}", flush=True)
+        if self.body.get("dry_run"):
+            print(PROFILE_APPLY_HINT, file=sys.stderr)
 
 
 def _page_body(args: argparse.Namespace) -> dict[str, Any] | None:

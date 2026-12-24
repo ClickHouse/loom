@@ -85,8 +85,17 @@ REAPPROVE_LINE: Final = (
 )
 # The fields a change prints first, the statement as its own lines; a value printed as
 # compact JSON is cut at `_VALUE_CHARS`, as the tab cuts it.
-_FIRST_FIELDS: Final = ("audience", "sql", "view", "endpoint", "params", "columns")
-_STATEMENTS: Final = frozenset({"sql", "view"})
+_FIRST_FIELDS: Final = (
+    "audience",
+    "sql",
+    "view",
+    "promql",
+    "query",
+    "endpoint",
+    "params",
+    "columns",
+)
+_STATEMENTS: Final = frozenset({"sql", "view", "promql"})
 _VALUE_CHARS: Final = 200
 # An operation's address, as a catalogue hit shows it.
 ADDRESS: Final = re.compile(r"[^/\s]+/(?:composite/[^/\s]+|[^/\s]+/[^/\s]+)")
@@ -184,14 +193,16 @@ with --confirm and the name again it removes it. Needs a namespace admin.
 was, retired; a --confirm that is not the name exits 2.
 """
 _QUERY_HELP: Final = """\
-Run one named operation of a live source (live.query) and print its estimate and rows.
-Name it as <namespace>/<live source>/<operation>, as a catalogue hit or `loom live source
-list` shows it, with its parameters as `name=text` or `name:=json` for a typed value
+Run one named operation of a live source (live.query) and print its rows, after its
+estimate where the source estimates or withheld the counts. Name it as
+<namespace>/<live source>/<operation>, as a catalogue hit or `loom live source list`
+shows it, with its parameters as `name=text` or `name:=json` for a typed value
 (`limit:=100`, 'services:=["checkout"]'). The server checks the parameters: a refusal
-prints its status, its reason and the fix it names. --estimate-only asks for the estimate
-alone and reads no rows, and --max-rows N returns at most N rows. --calls-json PATH
-(- reads standard input) sends a JSON array of calls as written, each with its `op` and
-`params` and any other call field, in one request.
+prints its status, its reason and the fix it names, and each operation the fix suggests
+as a `try:` line with the command that runs it. --estimate-only asks for the estimate
+alone, prints it and reads no rows, and --max-rows N returns at most N rows.
+--calls-json PATH (- reads standard input) sends a JSON array of calls as written, each
+with its `op` and `params` and any other call field, in one request.
 
   loom live query analytics/events/errors_by_service start=now-1h service=checkout
   loom live query --calls-json calls.json --json
@@ -634,8 +645,13 @@ def remove_lines(
 
 def estimate_line(call: Mapping[str, Any]) -> str:
     """What the call would read, as the source estimated it, and the estimate above which
-    the call is refused; `-` for a figure the answer does not give."""
+    the call is refused; `-` for a figure the answer does not give. A PromQL call's
+    estimate is its points per series, which the ceiling then bounds."""
     est = call.get("estimate") or {}
+    if est.get("points") is not None:
+        ceiling = est.get("ceiling", "-")
+        points = est["points"]
+        return f"estimate: {points} points per series; refused above {ceiling} points per series"
     if est.get("counts_withheld"):
         read = "counts withheld (table not attested)"
     elif not est.get("estimable"):
@@ -646,16 +662,36 @@ def estimate_line(call: Mapping[str, Any]) -> str:
     return f"estimate: {read}; refused above {est.get('ceiling', '-')} estimated rows"
 
 
-def refusal_lines(command: str, call: Mapping[str, Any]) -> list[str]:
+def suggested_command(entry: object, session: Sequence[str] = ()) -> str | None:
+    """The `loom live query` that runs the example call of an operation a refusal suggests
+    (an entry of its rewrite's `operations`) as printed, each parameter as
+    `cli_fields.token` writes it; None for an entry whose example names no operation."""
+    example = entry.get("example") if isinstance(entry, Mapping) else None
+    if not isinstance(example, Mapping) or not isinstance(op := example.get("op"), str):
+        return None
+    params = example.get("params") or {}
+    if not isinstance(params, Mapping):
+        return None
+    tokens = [cli_fields.token(name, value) for name, value in params.items()]
+    return cli_output.printed_command(["loom", "live", "query", op, *tokens], session)
+
+
+def refusal_lines(command: str, call: Mapping[str, Any], session: Sequence[str] = ()) -> list[str]:
     """A call that answered no rows: its status and reason, the server's fix (its `text`,
-    else the whole rewrite as JSON) and when to retry."""
+    else the whole rewrite as JSON), the command that runs each operation the fix
+    suggests, with the run's `session` options, and when to retry."""
     status, reason = _line(call.get("status")), call.get("reason")
     lines = [f"{command}: {status}" + (f" ({_line(reason)})" if reason else "")]
     if rewrite := call.get("rewrite"):
-        text = rewrite.get("text") if isinstance(rewrite, Mapping) else None
+        fix = rewrite if isinstance(rewrite, Mapping) else {}
+        text = fix.get("text")
         if not isinstance(text, str):
             text = json.dumps(rewrite, separators=(",", ":"), ensure_ascii=False, default=str)
         lines.append(_line(text))
+        suggested = fix.get("operations")
+        for entry in suggested if isinstance(suggested, list) else []:
+            if shown := suggested_command(entry, session):
+                lines.append(f"  try: {shown}")
     if (after := call.get("retry_after_s")) is not None:
         lines.append(f"retry after {_line(after)} s")
     return lines
@@ -785,22 +821,31 @@ async def _source(args: argparse.Namespace, base_url: str | None, body: dict[str
     return _settled(code, answer, list(body), stands=stands)
 
 
-def _print_call(command: str, call: Mapping[str, Any], *, titled: bool, text: bool) -> int:
+def _print_call(
+    command: str,
+    call: Mapping[str, Any],
+    *,
+    titled: bool,
+    text: bool,
+    estimate_only: bool,
+    session: Sequence[str],
+) -> int:
     """One call's answer: its estimate when it has one to show, and its rows on standard
     output (with --json, none: the answer holds them); the refusal or the cut on standard
-    error. Exit 1 for a call that answered no rows."""
+    error. Exit 1 for a call that answered no rows. Every answered run carries its
+    estimate: a call sent `estimate_only` prints it alone, and another prints it before
+    its rows only where the source estimates or withheld the counts, so a source that
+    never estimates prints no line on a run."""
     served = call.get("status") in SERVED
     estimate = call.get("estimate")
     if text:
         lines = [f"{_line(call.get('id', ''))}:"] if titled else []
         shown = isinstance(estimate, Mapping) and (
-            estimate.get("estimable")
-            or estimate.get("counts_withheld")
-            or call.get("columns") is None
+            estimate_only or estimate.get("estimable") or estimate.get("counts_withheld")
         )
         if shown:
             lines.append(estimate_line(call))
-        if served and call.get("columns") is not None:
+        if served and not estimate_only and call.get("columns") is not None:
             lines += table_lines(call)
         if call.get("hint"):
             lines.append(_line(call["hint"]))
@@ -808,7 +853,7 @@ def _print_call(command: str, call: Mapping[str, Any], *, titled: bool, text: bo
     if not served:
         sys.stdout.flush()
         named = f"{command}: {_line(call.get('id', ''))}" if titled else command
-        _say(sys.stderr, refusal_lines(named, call))
+        _say(sys.stderr, refusal_lines(named, call, session))
         return EXIT_REFUSED
     if cut := cut_line(call):
         sys.stdout.flush()
@@ -829,9 +874,17 @@ async def _query(
     if args.json:
         print(json.dumps(answer, indent=2, default=str))
     code, titled = EXIT_OK, args.calls_json is not None
-    for call in answer.get(CALLS_FIELD) or []:
+    session = cli_output.session_words(args)
+    for sent, call in zip(calls, answer.get(CALLS_FIELD) or [], strict=False):
         if isinstance(call, Mapping):
-            code |= _print_call(args.command, call, titled=titled, text=not args.json)
+            code |= _print_call(
+                args.command,
+                call,
+                titled=titled,
+                text=not args.json,
+                estimate_only=bool(sent.get("estimate_only")),
+                session=session,
+            )
     return _settled(code, answer, list(top), stands=False)
 
 

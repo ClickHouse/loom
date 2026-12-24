@@ -17,7 +17,7 @@ test("isLoomTool: the loom MCP prefix, bare loom_ names, other servers ignored",
   assert.equal(isLoomTool(""), false);
 });
 
-test("extractHint: structuredContent, content[0].text JSON, a bare object, a string; none without a hint", () => {
+test("extractHint: structuredContent, content[0].text JSON, a list of blocks, a bare object, a string; none without a hint", () => {
   const hint = { hint_code: "get_miss", hint: "no row at deploy_window: memory.search recalls by meaning" };
   assert.deepEqual(extractHint({ structuredContent: { found: false, ...hint } }), {
     code: "get_miss",
@@ -27,6 +27,16 @@ test("extractHint: structuredContent, content[0].text JSON, a bare object, a str
     code: "get_miss",
     text: hint.hint,
   });
+  assert.deepEqual(extractHint([{ type: "text", text: JSON.stringify(hint) }]), { code: "get_miss", text: hint.hint });
+  // The sentences that lead a text block's JSON are skipped; a stored line further down is not read.
+  const missed = `Nothing found. Searched: team, nothing else.\n${JSON.stringify({ found: false, ...hint })}`;
+  assert.deepEqual(extractHint([{ type: "text", text: missed }]), { code: "get_miss", text: hint.hint });
+  assert.deepEqual(extractHint({ content: [{ type: "text", text: `Read one.\nRead two.\n${missed}` }] }), {
+    code: "get_miss",
+    text: hint.hint,
+  });
+  const stored = `Nothing found. Searched: team, nothing else.\n\nMemory hits:\n${JSON.stringify(hint)}`;
+  assert.equal(extractHint([{ type: "text", text: stored }]), null);
   assert.deepEqual(extractHint({ ...hint }), { code: "get_miss", text: hint.hint });
   assert.deepEqual(extractHint(JSON.stringify(hint)), { code: "get_miss", text: hint.hint });
   // A hint without a code still shows, under a generic code.

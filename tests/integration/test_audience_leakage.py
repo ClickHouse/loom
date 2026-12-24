@@ -8,8 +8,8 @@ audience nothing of S or J; a namespace the audience does not read answers as on
 not exist, on the op endpoint and the download; a token of another org learns nothing of
 the org's groups and people; a route that cannot keep its answer to an audience refuses a
 token bound to one and the `X-Loom-Audience` header, and MCP refuses the header; a mirrored
-copy the caller reads reaches no other person's audience; and the copy's catalogue card is
-in no answer for `public`.
+copy the caller reads reaches no other person's audience, not even as a count; and the
+copy's catalogue card is in no answer for `public`.
 """
 
 from __future__ import annotations
@@ -364,3 +364,26 @@ def test_a_mirrored_card_is_absent_for_the_public(probe: Probe) -> None:
     assert listed.status_code < 500, listed.text[:300]
     hidden = (probe.word, probe.title, probe.address, probe.copy_uri, address)
     assert not [s for s in hidden if s in listed.text], listed.text[:400]
+
+
+def test_a_mirrored_copy_is_not_counted_for_another_persons_audience(probe: Probe) -> None:
+    """The reader's search for that person holds no count of the copy: its `withheld` is
+    the one of the same search in the control org, whose mirror holds nothing, and has no
+    `audience` count. A read for an audience reads no mirrored copy and no count covers
+    them, so in both orgs, each with the source registered, the documents leg is partly
+    searched for the audience and the answer is not complete."""
+    audience = f"user:{OTHER.name}"
+    body = {"query": f"{probe.word} beacon reef harbour", "coverage": "full", "audience": audience}
+    withheld = []
+    for org in (probe.org, probe.control):
+        probe.bearer(OTHER, org)
+        answer = probe.read(READER, "knowledge.search", body, org=org)
+        assert answer.status_code == 200, answer.text[:300]
+        assert probe.word not in answer.text
+        coverage = answer.json()["coverage"]
+        withheld.append(coverage.get("withheld", {}))
+        documents = [leg for leg in coverage["legs"] if leg["leg"] == "knowledge"]
+        legs = [(leg["state"], leg.get("reason")) for leg in documents]
+        assert legs == [("partial", "audience")], (org, coverage["legs"])
+        assert coverage["complete"] is False, coverage
+    assert withheld[0] == withheld[1] and "audience" not in withheld[0], withheld

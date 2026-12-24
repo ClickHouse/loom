@@ -14,6 +14,45 @@ from server.core.datetimes import to_naive_utc
 from server.memory.domain.memory_types import JUDGED_ALONE_TYPES
 from server.memory.domain.merge_guard import negations
 
+# The refused changes an agent could still make at another key.
+_ELSEWHERE = ("text", "move")
+
+
+def refused_advice(
+    action: str = "text", *, sendable: bool = False, too_long: bool = False, rejected: str = ""
+) -> str:
+    """What a call refused for a pinned or protected memory is told: to follow it, and never
+    a way round the refusal (an update, an unpin, a write that pins, another key).
+    `sendable`: the refusal carries `next`, without the text when it is `too_long`.
+    `rejected`: the day a person rejected the same change."""
+    if rejected:
+        advice = f"Keep following it. A person rejected this change on {rejected}."
+    else:
+        send = ""
+        if sendable:
+            asked = "text" if action == "text" else "request"
+            call = "add your text as `value` to `next` and send it" if too_long else "send `next`"
+            send = f", or {call}, which puts your {asked} in Review for a person to decide"
+        advice = (
+            "Keep following it. If it is wrong or out of date, tell the user what you would "
+            f"change{send}."
+        )
+    if action in _ELSEWHERE:
+        advice += " Do not save your version under another key."
+    return advice
+
+
+def pinned_key_text(memory_key: str, advice: str = "") -> str:
+    """The refusal of a write to a key a pinned memory holds."""
+    return f"`{memory_key}` is pinned and was not changed. {advice or refused_advice()}"
+
+
+def pinned_peer_text(memory_key: str) -> str:
+    """The refusal of a write whose text is close to the pinned memory `memory_key`, "" for
+    one its writer may not read."""
+    peer = f"`{memory_key}`, which is pinned" if memory_key else "a pinned memory"
+    return f"Nothing was saved: this text is close to {peer}. {refused_advice()}"
+
 
 @dataclass(frozen=True)
 class ConflictPeer:
@@ -38,6 +77,9 @@ class ConflictPeer:
     # The peer reads undecided (`memory_stage`): an idea nobody decided is no rule to
     # contradict, so a write's verdict and its resolver mark leave it out.
     undecided: bool = False
+    # The peer's tags its scope is read from (`fact_scope.scope_tag_subset`): one that
+    # another repository alone is served stands for no write.
+    scope_tags: tuple[str, ...] = ()
 
 
 def conflict_peer(row: Any) -> ConflictPeer:

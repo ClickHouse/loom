@@ -36,7 +36,7 @@ from server.memory.api.models_bulk import (
     _RefusedFact,
     refused_facts,
 )
-from server.memory.app import user_corrections
+from server.memory.app import user_corrections, write_notes
 from server.memory.app.agent_rules import request_rule_agent
 from server.memory.app.bulk_set import (
     detect_updates_override,
@@ -325,6 +325,7 @@ async def _set_record_from_messages(
             )
         ],
     )
+    bulk_input._states_scope = bulk_input._extracted = True
     from server.memory.app.pipeline import drop_deleted_values
 
     identity = input.model_dump(include={"org", "namespace", "agent", "user_id", "session_id"})
@@ -384,6 +385,7 @@ async def _set_record_from_messages(
         written=[r.model_copy() for r in written],
         refused=[*forgotten, *refused_facts(results)],
         proposed=list(getattr(bulk_out, "proposed", None) or []),
+        skipped_protected=list(getattr(bulk_out, "skipped_protected", None) or []),
         tokens_in=llm.tokens_in,
         tokens_out=llm.tokens_out,
         llm_provider=llm.provider,
@@ -392,6 +394,24 @@ async def _set_record_from_messages(
         belief_source_links=belief_source_links,
         stubbed_fields=stubbed_fields,
         value_updates_linked=last_value_updates_linked.get(),
+        degraded=_degradations.current(),
+        under_operator_policy=bool(operator_policy),
+    )
+
+
+async def _record_unextracted(
+    evidence_task: asyncio.Task[list[str]],
+    *,
+    operator_policy: str,
+) -> MemorySetFromMessagesOutput:
+    """Schema mode under LOOM_LLM_PROVIDER=none: only a model writes the record, so the
+    turns are kept as evidence and nothing else is written. Record mode never runs the
+    pipeline, whose forget step would retire memories a record request does not name."""
+    from server.memory.app.pipeline import note_extraction_skipped
+
+    note_extraction_skipped()
+    return MemorySetFromMessagesOutput(
+        evidence_ids=await evidence_task,
         degraded=_degradations.current(),
         under_operator_policy=bool(operator_policy),
     )
@@ -425,47 +445,6 @@ def _pipeline_steps(input: MemorySetFromMessagesInput) -> list[Any]:
             steps = DEFAULT_PIPELINE
 
     return steps
-
-
-async def _ontology_warnings(input: MemorySetFromMessagesInput, state: Any) -> list[str]:
-    """Ontology warnings: each entity type the model gave and relation verb outside the
-    namespace's accepted ontology yields one soft warning (an unaccepted type is not
-    stored). Cold (no ontology) namespaces return empty."""
-    ontology_warnings: list[str] = []
-    try:
-        from server.identity.app.namespace_ontology import load_namespace_ontology
-
-        ont = await load_namespace_ontology(input.org, input.namespace)
-        if ont.get("entity_type") or ont.get("relation_verb"):
-            accepted_types = {n.lower() for n in ont.get("entity_type", [])}
-            accepted_verbs = {n.lower() for n in ont.get("relation_verb", [])}
-            seen_type_warnings: set[str] = set()
-            seen_verb_warnings: set[str] = set()
-            for fact in state.extracted_facts or []:
-                for t_lc in (fact.get("entity_types") or {}).values():
-                    if (
-                        accepted_types
-                        and t_lc not in accepted_types
-                        and t_lc not in seen_type_warnings
-                    ):
-                        seen_type_warnings.add(t_lc)
-                        ontology_warnings.append(f"entity_type:{t_lc} not in accepted ontology")
-                for triple in fact.get("relations") or []:
-                    if not isinstance(triple, (list, tuple)) or len(triple) < 3:
-                        continue
-                    v_lc = str(triple[1]).strip().lower()
-                    if (
-                        v_lc
-                        and accepted_verbs
-                        and v_lc not in accepted_verbs
-                        and v_lc not in seen_verb_warnings
-                    ):
-                        seen_verb_warnings.add(v_lc)
-                        ontology_warnings.append(f"relation_verb:{v_lc} not in accepted ontology")
-    except Exception as e:  # noqa: BLE001 — warnings are advisory
-        _degradations.partial("memory.set_from_messages", "ontology_warnings_dropped", e)
-        log.warning("ontology-warning check failed (non-fatal): %s", e)
-    return ontology_warnings
 
 
 async def _project_extraction(
@@ -717,7 +696,11 @@ async def _set_from_messages(
     """Extract memorable facts from raw messages and bulk-write them (or queue them).
 
     Extractor errors surface as 502 — silently writing zero memories is
-    worse than telling the caller the extractor is broken.
+    worse than telling the caller the extractor is broken. Under LOOM_LLM_PROVIDER=none
+    there is no extractor: the pipeline runs with an extract step that asks no model
+    (`pipeline._step_llm_extract`), a record request keeps its turns and writes nothing
+    else (`_record_unextracted`), and a deferred request is queued and replayed the same
+    way.
     """
     detect_updates_override.set(input.detect_updates)
     last_value_updates_linked.set(0)
@@ -744,11 +727,11 @@ async def _set_from_messages(
     msgs = [_message_dict(m) for m in input.messages]
     last_msgs = [_message_dict(m) for m in (input.last_messages or [])]
     from server.memory.domain.observation_date import resolve_observation_date
-    from server.settings import settings as _od_settings
+    from server.settings import settings
 
     observation_date, observation_date_source = resolve_observation_date(
         input.observation_date,
-        default=str(_od_settings.memory_extract_observation_date_default),
+        default=str(settings.memory_extract_observation_date_default),
     )
     evidence_ids: list[str] = []
     belief_source_links = 0
@@ -771,8 +754,11 @@ async def _set_from_messages(
     # where the ids are first used.
     evidence_task = create_deferred_task(_source_evidence_ids(input, msgs, observation_date))
 
-    # Schema mode: extract ONE typed record matching the caller's schema.
+    # Schema mode: ONE typed record matching the caller's schema, which only a model
+    # writes, so under LOOM_LLM_PROVIDER=none the request keeps its evidence alone.
     if input.record_schema is not None:
+        if settings.llm_disabled():
+            return await _record_unextracted(evidence_task, operator_policy=operator_policy)
         return await _set_record_from_messages(
             input,
             msgs,
@@ -834,8 +820,6 @@ async def _set_from_messages(
     belief_source_links = await _project_extraction(input, msgs, state, evidence_ids)
     _ing_clock.mark("projections")
 
-    ontology_warnings = await _ontology_warnings(input, state)
-    _ing_clock.mark("ontology")
     _ing_clock.finish()
 
     _account_build(state.tokens_in, state.tokens_out, len(state.written), len(msgs))
@@ -851,6 +835,8 @@ async def _set_from_messages(
         foresight=int(getattr(state, "foresight", 0) or 0),
         forgotten=int(getattr(state, "forgotten", 0) or 0),
         forgotten_keys=list(getattr(state, "forgotten_keys", []) or []),
+        # Once a key: a forget request names one the batch then writes a replacement under.
+        skipped_protected=list(dict.fromkeys(state.skipped_protected)),
         forget_requests=int(getattr(state, "forget_requests", 0) or 0),
         about_other=int(getattr(state, "about_other", 0) or 0),
         premise_facts=int(getattr(state, "premise_facts", 0) or 0),
@@ -858,7 +844,8 @@ async def _set_from_messages(
         adopted=state.adopted,
         segmenter=str(getattr(state, "segmenter", "") or "whole"),
         cached_tokens_in=int(getattr(state, "cached_tokens_in", 0) or 0),
-        ontology_warnings=ontology_warnings,
+        ontology_notes=write_notes.wire(state.ontology_notes),
+        ontology_warnings=write_notes.warning_texts(state.ontology_notes),
         evidence_ids=evidence_ids,
         belief_source_links=belief_source_links,
         pipeline_errors=list(state.errors),

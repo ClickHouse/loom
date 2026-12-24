@@ -567,10 +567,10 @@ async def test_namespace_summary_counts_a_dashboard_write_but_no_inspector_read(
     from server.identity.api.models_namespace_catalog import NamespaceSummaryInput
     from server.identity.app import namespace_summary
 
-    def call(operation: str, agent: str, consumer: str) -> str:
+    def call(operation: str, agent: str, consumer: str, kind: str = "request") -> str:
         return (
-            "INSERT INTO loom.agent_events (org, namespace, agent, operation, consumer, ts) "
-            f"VALUES ('o', 'ns', '{agent}', '{operation}', '{consumer}', now())"
+            "INSERT INTO loom.agent_events (org, namespace, agent, operation, consumer, kind, ts) "
+            f"VALUES ('o', 'ns', '{agent}', '{operation}', '{consumer}', '{kind}', now())"
         )
 
     rows = [
@@ -581,6 +581,8 @@ async def test_namespace_summary_counts_a_dashboard_write_but_no_inspector_read(
         # The dashboard's and the assistant's reads only look at it.
         call("memory.search", "alice", "loom-ui"),
         call("memory.search", "helper", "loom-assistant"),
+        # What embedding a memory cost names the agent that saved it, whenever that was.
+        call("worker.embedding", "retired", "", kind="worker"),
     ]
 
     class _Local:
@@ -1097,6 +1099,7 @@ def _recording_cell(monkeypatch: pytest.MonkeyPatch) -> set[str]:
     monkeypatch.setattr(cell, "mode", lambda: "recording")
     monkeypatch.setattr(cell_router, "directory_answer", AsyncMock(return_value="attaching"))
     monkeypatch.setattr(pg, "fetchval", _fetchval)
+    monkeypatch.setattr(pg, "fetchval_in_transaction", _fetchval)
     return recorded
 
 
@@ -1333,7 +1336,8 @@ def test_the_agent_is_told_to_cite_only_what_the_citation_check_can_verify(
     # which returned sources a completed answer may cite.
     from server.assistant.app import service
 
-    instructions = service.current_definition().instructions
+    # As one line: where the text wraps is not what it says.
+    instructions = " ".join(service.current_definition().instructions.split())
     for form in (
         "[memory:<key>@v<version>]",
         "[doc:<source_uri>]",

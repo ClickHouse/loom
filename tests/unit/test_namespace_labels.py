@@ -1,0 +1,641 @@
+"""The namespace label state (`server/auth/namespace_labels.py`): one cached read per org of
+the label settings, a read by key of the incarnations a caller asks for, each failing
+closed, and the gate's last step, which refuses a namespace whose settings carry a default
+label in the words of a name the caller's claim does not cover, on every request form and
+with auth off (docs/architecture/labels.md)."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime
+from typing import Any
+
+import pytest
+
+from server.auth import authz, context, namespace_labels
+from server.auth.context import set_current_auth
+from server.auth.jwt import AuthInfo, AuthorizationClaims
+from server.core import ch as ch_module
+from server.core import grant_cache
+from server.core.errors import BackendUnavailableError
+from server.core.naming import NOT_RESERVED_PG, shadow_of
+from server.memory.app import copy_rule_standing
+from server.operations.base import Role
+from server.settings import settings
+from tests.unit.ch_fake import RecordingCH
+from tests.unit.schema_ddl import column_names
+
+ORG = "acme"
+HIDDEN, OPEN = "payroll", "team"
+
+
+def _state(**settings_of: dict[str, Any]) -> Any:
+    """A `_load` that answers the given settings rows, by namespace."""
+    rows = [{"namespace": ns, **row} for ns, row in settings_of.items()]
+
+    async def load(org: str) -> namespace_labels._OrgState:
+        return namespace_labels._state_of(rows)
+
+    return load
+
+
+@pytest.fixture(autouse=True)
+def _fresh() -> Any:
+    set_current_auth(None)
+    grant_cache.clear()
+    yield
+    set_current_auth(None)
+    grant_cache.clear()
+
+
+@pytest.fixture
+def hidden(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`payroll` carries a default label; `team` has no settings row."""
+    monkeypatch.setattr(namespace_labels, "_load", _state(payroll={"default_label": ["hr"]}))
+
+
+def _admin() -> AuthInfo:
+    return AuthInfo(
+        subject="root",
+        org=ORG,
+        namespaces=("*",),
+        roles=(Role.ORG_ADMIN,),
+        is_service_account=False,
+    )
+
+
+def _reads(ch: RecordingCH, settings_rows: Any, incarnation_rows: Any = None) -> RecordingCH:
+    """`ch` answering the settings read, and the incarnations read when given: a strict fake
+    fails a read it has no route for."""
+    ch.on("FROM loom.namespace_label_settings", settings_rows)
+    if incarnation_rows is not None:
+        ch.on("FROM loom.namespace_incarnations", incarnation_rows)
+    return ch
+
+
+def _quorum_inserts(ch: RecordingCH, monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    """Whether each insert `ch` takes runs inside `ch.quorum_writes()`, in order."""
+    seen: list[bool] = []
+    insert = ch.insert
+
+    async def recording(table: str, rows: list[dict[str, Any]], *a: Any, **kw: Any) -> None:
+        seen.append(ch_module.quorum_writes_var.get())
+        await insert(table, rows, *a, **kw)
+
+    monkeypatch.setattr(ch, "insert", recording)
+    return seen
+
+
+# --- the reads --------------------------------------------------------------------
+
+
+@pytest.mark.label_state
+async def test_the_settings_are_read_once_and_the_incarnations_by_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ch = _reads(
+        RecordingCH(),
+        [
+            {
+                "namespace": HIDDEN,
+                "default_label": ["hr", "finance"],
+                "working_for": [],
+                "declassify_role": "group:g1",
+                "label_person_writes": 1,
+                "declassify_review": 0,
+            }
+        ],
+        [{"namespace": "old", "incarnation": 7}],
+    ).install(monkeypatch)
+    facts = await namespace_labels.facts(ORG, [HIDDEN, "old", OPEN, "old"])
+    assert list(facts) == [HIDDEN, "old", OPEN]
+    assert facts[HIDDEN] == namespace_labels.NamespaceLabelFacts(
+        default_label=("hr", "finance"),
+        declassify_role="group:g1",
+        label_person_writes=True,
+    )
+    assert facts["old"] == namespace_labels.NamespaceLabelFacts(incarnation=7)
+    assert facts[OPEN] == namespace_labels.NamespaceLabelFacts()
+    assert await namespace_labels.hidden_names(ORG) == [HIDDEN]
+    # The settings are cached: the second answer reads nothing.
+    (settings_read,) = ch.statements("FROM loom.namespace_label_settings")
+    assert "FINAL" in settings_read.sql and "ORDER BY namespace" in settings_read.sql
+    assert settings_read.params == {"org": ORG, "lim": namespace_labels.ROWS_MAX + 1}
+    (incarnations,) = ch.statements("FROM loom.namespace_incarnations")
+    assert "FINAL" in incarnations.sql
+    assert incarnations.params == {"org": ORG, "names": [HIDDEN, "old", OPEN], "lim": 3}
+
+
+@pytest.mark.label_state
+async def test_the_gate_reads_no_incarnation(monkeypatch: pytest.MonkeyPatch) -> None:
+    # However many names an org has erased, a request reads only the settings: the strict
+    # fake fails an incarnations read.
+    ch = _reads(RecordingCH(), []).install(monkeypatch)
+    await authz.check_authorized(None, Role.VIEWER, org=ORG, namespace=OPEN)
+    assert await namespace_labels.hidden_names(ORG) == []
+    assert await namespace_labels.facts(ORG, []) == {}
+    assert len(ch.statements(kind="query_all")) == 1
+
+
+@pytest.mark.label_state
+@pytest.mark.parametrize("failing", ["settings", "incarnations"])
+async def test_a_failed_read_refuses_and_the_next_request_reads_again(
+    failing: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    down = True
+
+    def answer(rows: list[dict[str, Any]], table: str) -> Any:
+        def read(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            if down and table == failing:
+                raise ConnectionError("the read failed")
+            return rows
+
+        return read
+
+    _reads(
+        RecordingCH(),
+        answer([{"namespace": HIDDEN, "default_label": ["hr"]}], "settings"),
+        answer([{"namespace": HIDDEN, "incarnation": 3}], "incarnations"),
+    ).install(monkeypatch)
+    with pytest.raises(namespace_labels.LabelStateUnavailable) as refused:
+        await namespace_labels.facts(ORG, [HIDDEN])
+    assert isinstance(refused.value, BackendUnavailableError)
+    assert refused.value.status_code == 503
+    assert refused.value.extra.get("retry_after_s") == 5
+    assert refused.value.extra.get("reason") == "label_state_unavailable"
+    if failing == "settings":
+        # The gate refuses too: no request is served as if no namespace had a setting.
+        with pytest.raises(namespace_labels.LabelStateUnavailable):
+            await authz.check_authorized(None, Role.VIEWER, org=ORG, namespace=OPEN)
+    down = False
+    assert (await namespace_labels.facts(ORG, [HIDDEN]))[HIDDEN].incarnation == 3
+    assert await namespace_labels.hidden_names(ORG) == [HIDDEN]
+
+
+@pytest.mark.label_state
+async def test_a_failed_settings_load_stops_the_incarnations_read_before_it_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stopped: list[bool] = []
+
+    async def down(org: str) -> Any:
+        raise namespace_labels.LabelStateUnavailable()
+
+    async def waits(org: str, names: Any) -> dict[str, int]:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.append(True)
+        return {}
+
+    monkeypatch.setattr(namespace_labels, "_load", down)
+    monkeypatch.setattr(namespace_labels, "_incarnations", waits)
+    with pytest.raises(namespace_labels.LabelStateUnavailable):
+        await namespace_labels.facts(ORG, [HIDDEN])
+    # No read outlives the request it was made for.
+    assert stopped == [True]
+
+
+@pytest.mark.label_state
+async def test_an_org_level_check_reads_no_label_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    # No setting is held on the org's own rows or on every namespace, so a check of either
+    # answers while the state cannot be read, and a check that names a namespace refuses.
+    def down(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        raise ConnectionError("the read failed")
+
+    ch = _reads(RecordingCH(), down).install(monkeypatch)
+    for namespace in ("-", "*"):
+        await namespace_labels.filter_reach(_admin(), ORG, namespace, Role.VIEWER)
+    assert ch.statements(kind="query_all") == []
+    with pytest.raises(namespace_labels.LabelStateUnavailable):
+        await namespace_labels.filter_reach(_admin(), ORG, OPEN, Role.VIEWER)
+
+
+async def test_the_configured_names_are_those_with_a_setting_off_its_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        namespace_labels,
+        "_load",
+        _state(
+            payroll={"default_label": ["hr"]},
+            ops={"working_for": ["bot:triage"]},
+            plain={"declassify_role": "admin"},
+        ),
+    )
+    assert await namespace_labels.configured_names(ORG) == ["ops", "payroll"]
+    assert await namespace_labels.hidden_names(ORG) == ["payroll"]
+
+
+@pytest.mark.label_state
+@pytest.mark.parametrize(("stored", "served"), [(2, True), (3, False)])
+async def test_an_org_past_the_bound_fails_closed(
+    stored: int, served: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(namespace_labels, "ROWS_MAX", 2)
+    rows = [{"namespace": f"n{i}", "default_label": []} for i in range(stored)]
+    _reads(RecordingCH(), lambda sql, params: rows[: params["lim"]]).install(monkeypatch)
+    if served:
+        assert await namespace_labels.hidden_names(ORG) == []
+        return
+    with pytest.raises(namespace_labels.LabelStateUnavailable):
+        await namespace_labels.hidden_names(ORG)
+
+
+# --- the writes and the watermark ----------------------------------------------------
+
+
+@pytest.mark.label_state
+async def test_a_settings_write_moves_the_watermark_and_the_next_read_sees_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stored: list[dict[str, Any]] = []
+    ch = _reads(RecordingCH(), lambda sql, params: list(stored)).install(monkeypatch)
+    quorum = _quorum_inserts(ch, monkeypatch)
+    assert await namespace_labels.hidden_names(ORG) == []
+    await namespace_labels.put_settings(ORG, HIDDEN, set_by="root", default_label=["hr", "hr"])
+    row = ch.inserted("namespace_label_settings")[0]
+    # A whole row: every column but `set_at`, which the DDL fills with the write's time.
+    assert set(row) == set(column_names("namespace_label_settings")) - {"set_at"}
+    assert row["default_label"] == ["hr"] and row["set_by"] == "root"
+    assert row["declassify_role"] == "admin" and row["version"] > 0
+    assert [r["kind"] for r in ch.inserted("acl_versions")] == [namespace_labels.KIND]
+    assert quorum[0] is True
+    stored.append({"namespace": HIDDEN, "default_label": ["hr"]})
+    assert await namespace_labels.hidden_names(ORG) == [HIDDEN]
+
+
+@pytest.mark.parametrize("field", ["incarnation", "colour"])
+async def test_put_settings_takes_only_the_settings(field: str) -> None:
+    with pytest.raises(ValueError, match=field):
+        await namespace_labels.put_settings(ORG, OPEN, **{field: 1})
+
+
+async def test_an_incarnation_is_its_rows_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    ch = RecordingCH().install(monkeypatch)
+    quorum = _quorum_inserts(ch, monkeypatch)
+    await namespace_labels.bump_incarnation(ORG, [OPEN, HIDDEN], 1_700_000_000_000_000_000)
+    rows = ch.inserted("namespace_incarnations")
+    # Whole rows: every column but `erased_at`, which the DDL fills with the write's time.
+    assert all(set(r) == set(column_names("namespace_incarnations")) - {"erased_at"} for r in rows)
+    assert [r["namespace"] for r in rows] == [OPEN, HIDDEN]
+    assert all(r["incarnation"] == r["version"] == 1_700_000_000_000_000_000 for r in rows)
+    # One quorum insert of the rows; no cached value holds them, so no watermark moves.
+    assert [c.table for c in ch.calls if c.kind == "insert"] == ["loom.namespace_incarnations"]
+    assert quorum == [True]
+
+
+async def test_this_build_labels_no_write() -> None:
+    # The change that flips this writes `label_sets` and `label_removals`, whose verified
+    # clear re-inserts their keys: it reclassifies both in test_rmt_write_paths.WRITE_PATHS,
+    # where `insert_once` holds only while no build writes a label.
+    assert await namespace_labels.capability() == "pending"
+
+
+@pytest.mark.parametrize(
+    ("scope", "settings_left", "named"),
+    [
+        ([HIDDEN, shadow_of(HIDDEN)], 1, [HIDDEN]),
+        ([HIDDEN, shadow_of(HIDDEN)], 0, [HIDDEN]),
+        (["acl-" + "0" * 24], 0, []),
+    ],
+    ids=["first run", "rerun after the delete landed", "a mirror alone"],
+)
+async def test_an_erasure_moves_the_watermark_on_every_run(
+    scope: list[str], settings_left: int, named: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.erasure.app import saga_steps
+    from server.erasure.store import steps_labels
+
+    asked: list[list[str]] = []
+    watermarks: list[str] = []
+
+    async def no_state(org: str, namespace: Any, **kw: Any) -> int:
+        return 0
+
+    async def settings(org: str, namespaces: list[str], **kw: Any) -> int:
+        asked.append(list(namespaces))
+        return settings_left
+
+    async def changed(org: str, subjects: Any = None, *, kind: str) -> None:
+        watermarks.append(kind)
+
+    monkeypatch.setattr(steps_labels, "delete_label_state_by_namespace", no_state)
+    monkeypatch.setattr(steps_labels, "delete_label_settings_by_namespace", settings)
+    monkeypatch.setattr(grant_cache, "changed", changed)
+    assert await saga_steps._step_delete_label_state_by_ns(ORG, scope) == settings_left
+    # The settings of the named namespace alone, never of its shadow or a mirror; a scope
+    # that names one moves the watermark whatever the delete counted.
+    assert asked == [named]
+    assert watermarks == ([namespace_labels.KIND] if named else [])
+
+
+# --- the gate --------------------------------------------------------------------------
+
+
+@pytest.mark.usefixtures("hidden")
+@pytest.mark.parametrize("auth", [None, _admin()])
+async def test_a_namespace_with_a_default_label_is_refused(auth: AuthInfo | None) -> None:
+    with pytest.raises(PermissionError) as refused:
+        await authz.check_authorized(auth, Role.VIEWER, org=ORG, namespace=HIDDEN)
+    assert str(refused.value) == authz._missing_words(auth, Role.VIEWER, ORG, HIDDEN)
+    await authz.check_authorized(auth, Role.VIEWER, org=ORG, namespace=OPEN)
+
+
+@pytest.mark.usefixtures("hidden")
+async def test_every_request_form_takes_the_label_step() -> None:
+    assert await authz.row_reach(ORG, HIDDEN) is False
+    assert await authz.row_in_scope(ORG, HIDDEN) is False
+    assert await authz.row_reach(ORG, OPEN) is True
+    gate = authz.CachedGate(_admin(), ORG)
+    assert not await gate.admits(HIDDEN, Role.VIEWER)
+    assert await gate.admits(OPEN, Role.VIEWER)
+
+
+@pytest.mark.usefixtures("hidden")
+async def test_the_op_gate_takes_the_label_step_with_auth_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates
+
+    async def held(*args: Any) -> None:
+        return None
+
+    monkeypatch.setattr("server.auth.tenancy.acted_for_and_held", held)
+    op = OPERATIONS_BY_NAME["memory.get"]
+
+    def target(namespace: str) -> gates.Target:
+        return gates.Target(
+            org=ORG, namespace=namespace, named_namespace=namespace, register_namespace=namespace
+        )
+
+    with pytest.raises(PermissionError) as refused:
+        await gates.authorize(op, None, target(HIDDEN), transport="http")
+    assert str(refused.value) == authz._missing_words(None, op.required_role, ORG, HIDDEN)
+    await gates.authorize(op, None, target(OPEN), transport="http")
+
+
+async def test_the_label_step_is_the_gates_last(monkeypatch: pytest.MonkeyPatch) -> None:
+    order: list[str] = []
+
+    def step(name: str) -> Any:
+        async def run(*args: Any, **kw: Any) -> None:
+            order.append(name)
+
+        return run
+
+    monkeypatch.setattr(authz, "_check_caller", step("caller"))
+    monkeypatch.setattr(authz, "_audience_step", step("audience"))
+    monkeypatch.setattr(namespace_labels, "filter_reach", step("labels"))
+    await authz.check_authorized(None, Role.VIEWER, org=ORG, namespace=OPEN)
+    assert order == ["caller", "audience", "labels"]
+
+
+async def test_a_kept_authority_takes_no_label_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def refuse(*args: Any, **kw: Any) -> None:
+        raise AssertionError("claims_reach took the label step")
+
+    async def admit(*args: Any, **kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(namespace_labels, "filter_reach", refuse)
+    monkeypatch.setattr(authz, "_check_claims", admit)
+    claims = AuthorizationClaims(
+        subject="alice", org=ORG, namespaces=(), roles=(), is_service_account=False
+    )
+    assert await authz.claims_reach(claims, ORG, HIDDEN) is True
+
+
+# --- org-wide scopes and copy rules ---------------------------------------------------
+
+
+@pytest.mark.usefixtures("hidden")
+async def test_an_org_wide_scope_leaves_the_namespace_out_with_auth_off() -> None:
+    scope = await context.resolve_org_scope(ORG)
+    assert scope.accessible and scope.hidden == (HIDDEN,)
+    assert scope.params == {"ns_hidden": [HIDDEN]}
+    # Postgres renders the same filter, so a read of the rows Postgres holds with auth off
+    # (a projection repair) leaves the namespace out too.
+    bound: list[Any] = []
+
+    def bind(value: Any) -> str:
+        bound.append(value)
+        return f"${len(bound)}"
+
+    assert scope.pg_terms(bind) == [NOT_RESERVED_PG, "NOT (namespace = ANY($1::text[]))"]
+    assert bound == [[HIDDEN]]
+
+
+@pytest.mark.usefixtures("hidden")
+async def test_a_whole_org_reader_does_not_see_the_namespace() -> None:
+    set_current_auth(_admin())
+    scope = await context.every_namespace_scope(ORG)
+    assert scope.accessible and HIDDEN in scope.hidden
+
+
+@pytest.mark.usefixtures("hidden")
+async def test_a_copy_from_the_namespace_stands_restricted_before_any_grant_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _Open:
+        async def is_restricted(self, org: str, namespace: str) -> bool:
+            return False
+
+    async def no_grant_read(*args: Any, **kw: Any) -> None:
+        raise AssertionError("a grant was read")
+
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(copy_rule_standing, "directory", lambda: _Open())
+    monkeypatch.setattr(copy_rule_standing.aliases, "verified_spellings", no_grant_read)
+    answer = await copy_rule_standing.standing(ORG, "alice", HIDDEN, OPEN, datetime(2031, 1, 1))
+    assert answer == "restricted"
+
+
+@pytest.mark.usefixtures("hidden")
+async def test_the_callers_namespace_list_names_the_namespace_nowhere(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import server.auth.aliases as aliases
+    import server.identity.app.namespace as registry
+    from server.identity.api.models import NamespaceListMineInput
+    from server.identity.app import namespace_membership
+
+    def grant(ns: str) -> dict[str, Any]:
+        return {
+            "namespace": ns,
+            "role": "writer",
+            "status": "active",
+            "pending_role": None,
+            "pending_since": None,
+            "joined_at": datetime(2031, 1, 1),
+            "visibility": "private",
+            "kind": "memory",
+            "title": "",
+            "description": "",
+            "is_new": 0,
+        }
+
+    class _Grants:
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            return [grant(HIDDEN), grant(OPEN)]
+
+        async def query_one(self, sql: str, params: Any = None) -> dict[str, Any] | None:
+            return None  # not a client token: nothing inherited
+
+    async def _aliases(org: str, subject: str, *, ch: Any = None) -> list[str]:
+        return [subject]
+
+    set_current_auth(
+        AuthInfo(
+            subject="kim",
+            org=ORG,
+            namespaces=(OPEN,),
+            roles=(Role.WRITER,),
+            is_service_account=False,
+        )
+    )
+    monkeypatch.setattr(aliases, "subject_aliases", _aliases)
+    monkeypatch.setattr(registry, "resolve_subject", lambda s: s or "kim")
+    monkeypatch.setattr(namespace_membership, "get_client", lambda: _Grants())
+    out = await namespace_membership.handle_namespace_list_mine(
+        NamespaceListMineInput(org=ORG, subject="kim")
+    )
+    assert [r.namespace for r in out.rows] == [OPEN]
+    assert HIDDEN not in {e.namespace for e in out.completes_registration}
+
+
+@pytest.mark.usefixtures("hidden")
+async def test_an_all_mine_fanout_leaves_the_namespace_out_with_auth_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.auth import fanout
+    from server.core import pg
+
+    async def spellings(org: str, subject: str, gate: Any) -> list[str]:
+        return [subject]
+
+    async def granted(org: str, subjects: list[str]) -> set[str]:
+        return {HIDDEN, OPEN}
+
+    class _Kinds:
+        async def fanout_namespaces(self, org: str, names: list[str], kinds: Any) -> list[str]:
+            return list(names)
+
+    # A single-user server: its one user's grants are the fan-out.
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(context, "_grant_spellings", spellings)
+    monkeypatch.setattr(context, "_granted_namespaces", granted)
+    monkeypatch.setattr(fanout, "directory", lambda: _Kinds())
+    assert (await fanout.resolve_fanout(ORG)).namespaces == (OPEN,)
+
+
+async def test_a_readable_collection_with_a_default_label_stays_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.auth import sharing
+    from server.core import pg
+
+    hidden_col, open_col = "col-payroll", "col-team"
+    monkeypatch.setattr(
+        namespace_labels, "_load", _state(**{hidden_col: {"default_label": ["hr"]}})
+    )
+
+    async def collections(auth: Any, org: str) -> list[str]:
+        return [hidden_col, open_col]
+
+    async def no_grants(org: str, subject: str, gate: Any) -> set[str]:
+        return set()
+
+    async def as_given(auth: Any, org: str, names: list[str], gate: Any = None) -> list[str]:
+        return names
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(sharing, "readable", collections)
+    monkeypatch.setattr(context, "_mapped_grants", no_grants)
+    monkeypatch.setattr(context, "_gate_readable", as_given)
+    monkeypatch.setattr(context, "_with_branches", as_given)
+    set_current_auth(_admin())
+    assert await context.resolve_my_namespaces(ORG) == [open_col]
+
+
+@pytest.mark.usefixtures("hidden")
+async def test_a_listing_leaves_the_namespace_out_beside_the_restricted_ones(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    restricted = ["vault"]
+
+    async def hidden_from(org: str) -> list[str]:
+        return list(restricted)
+
+    monkeypatch.setattr(context, "restricted_namespaces_hidden_from", hidden_from)
+    assert await context.listing_hidden_from(ORG) == [HIDDEN, "vault"]
+    restricted[:] = ["*"]
+    assert await context.listing_hidden_from(ORG) == ["*"]
+
+
+@pytest.mark.usefixtures("hidden")
+async def test_namespace_list_leaves_the_namespace_out_by_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core import pg
+    from server.identity.api.models import NamespaceListInput
+    from server.identity.app import namespace as registry
+
+    left_out: list[list[str]] = []
+
+    async def listed(input: Any, readable: Any, hidden: list[str], after: Any) -> list[Any]:
+        left_out.append(hidden)
+        return []
+
+    async def every_collection(org: str) -> None:
+        return None
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(registry, "_listed_in_clickhouse", listed)
+    monkeypatch.setattr(context, "readable_collections", every_collection)
+    await registry.handle_namespace_list(NamespaceListInput(org=ORG))
+    assert left_out == [[HIDDEN]]
+
+
+@pytest.mark.usefixtures("hidden")
+@pytest.mark.parametrize(
+    ("fallback", "op_name"),
+    [("agent", "memory.set"), ("owner", "namespace.get"), ("member", "memory.set")],
+)
+async def test_no_fallback_of_the_op_gate_admits_a_namespace_with_a_default_label(
+    fallback: str, op_name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.auth import agents, delegation
+    from server.code.app import member_writes
+    from server.identity.app import namespace as registry
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    asked: list[str] = []
+
+    def answers(name: str) -> Any:
+        async def answer(*args: Any) -> bool:
+            asked.append(name)
+            return name == fallback
+
+        return answer
+
+    async def refuse(*args: Any, **kw: Any) -> None:
+        # The caller's own check refuses before the label step runs: no grant, no claim.
+        raise PermissionError("no grant")
+
+    monkeypatch.setattr(authz, "check_authorized", refuse)
+    monkeypatch.setattr(agents, "owns", answers("agent"))
+    monkeypatch.setattr(registry, "owner_reads", answers("owner"))
+    monkeypatch.setattr(member_writes, "is_member", answers("member"))
+    monkeypatch.setattr(delegation, "write_ceiling", lambda *args: Role.WRITER)
+    op, auth = OPERATIONS_BY_NAME[op_name], _admin()
+    # On a namespace with no setting, the refusal is the fallback's to settle.
+    await member_writes.authorize_op(auth, op, org=ORG, namespace=OPEN)
+    assert asked[-1] == fallback
+    asked.clear()
+    with pytest.raises(PermissionError) as refused:
+        await member_writes.authorize_op(auth, op, org=ORG, namespace=HIDDEN)
+    assert str(refused.value) == authz._missing_words(auth, op.required_role, ORG, HIDDEN)
+    assert asked == []

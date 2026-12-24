@@ -95,6 +95,60 @@ class _ExampleHidden:
 # not in the metadata.
 EXAMPLE_HIDDEN = _ExampleHidden()
 
+
+class _LedgerHidden:
+    def __repr__(self) -> str:
+        return "LEDGER_HIDDEN"
+
+
+# An input field whose value the call's ledger row keeps nothing of: the addresses a
+# `grants.resolve` call asks about, a suite's cases, a crawl's people. The op's audit row
+# holds such a value only as a hash keyed by the root secret. The ledger row has other
+# readers and a longer life than the records that hold the value: a namespace admin reads
+# it through `erasure.export` but cannot read a crawl source's selectors, and an erasure
+# keeps its digest (`_sha256`) after the value is gone. That digest is unkeyed and names
+# no scope, so with the value in it such a reader tests guesses of the value offline. The
+# `args` of the row and their digest are built without the field, and without every
+# argument the input does not declare, where such a value can be sent under another name
+# (`server.observability.event_args.read_args`). Written `Annotated[T, LEDGER_HIDDEN]` on
+# a field of the input model itself, as `EXAMPLE_HIDDEN` is, and read by identity from the
+# field's metadata, so the mark changes neither validation nor the schema.
+LEDGER_HIDDEN = _LedgerHidden()
+
+
+@dataclass(frozen=True, eq=False)
+class LedgerWithheld:
+    """An input field whose text the op stores behind the secret screen or the `high`
+    sensitivity tier, or refuses when it reads as a secret: a document's text, a memory's
+    value, a conversation turn. An unkeyed digest of the text as sent lets every reader of
+    the ledger row test guesses of the text offline, and a viewer's `policy.check`, which
+    compares the digest of any text it is sent with the stored rows, online: ten thousand
+    PINs is a loop. When `when(value)` holds for the field's value, the row's `args` and
+    their digest (`_sha256`) are built without the field, and the row keeps only its length
+    (`server.observability.event_args.read_args`). An audit row built from the input keeps
+    no hash of the field, only lengths, whatever was sent
+    (`server.observability.audit.input_subject`). `when` is a pure function of the value,
+    so the policy gate, a `policy.check` dry run and the stored row agree; where the call
+    cannot tell what the store withholds (a document's screen, which reads the source's
+    settings; a write or a revision, whose tier can carry over from the stored row; a
+    record, whose tier reads a statement the server composes), it always holds. Written
+    `Annotated[T, mark]` on a field of the input model itself, as `LEDGER_HIDDEN` is."""
+
+    when: Callable[[Any], bool]
+
+
+def _always(value: Any) -> bool:
+    return True
+
+
+# not a setting: the characters of a marked text a mark's check reads, at the ledger row
+# and, with a policy on, at the gate, both on the event loop, where a check's time grows
+# with the text's length. A longer text is withheld unread.
+WITHHELD_READ_CHARS = 4 * 1024
+
+# The mark of a field the ledger row keeps only the length of, whatever it holds.
+LEDGER_WITHHELD = LedgerWithheld(_always)
+
 # The `client_timeout_s` of an op that, under the Postgres storage authority, first
 # waits until no process can still be copying what it removes into ClickHouse
 # (`pg.wait_out`): 110 s for one wait with the server's defaults, 220 s for an
@@ -172,6 +226,10 @@ class Operation:
     # says it for an op whose name is not one.
     destructive: bool = False
     session_content: bool = False
+    # Fields that hold session content on an op whose other calls hold none (the edited
+    # files of a checkout): a call that fills one is protected as `session_content` is, and
+    # one without them is answered as an ordinary read.
+    session_content_fields: frozenset[str] = frozenset()
     maturity: Maturity = "stable"
     # The op reference and `loom call <op> --help` print it beside the maturity.
     contract: int = 0
@@ -192,6 +250,11 @@ class Operation:
     # for which this answers any, with OP_NOT_ON_MCP naming them, and HTTP serves it.
     # None: the op has no such field.
     person_fields: Callable[[Any], tuple[str, ...]] | None = None
+    # Whether the handler itself cuts a validated input's namespaces to those the
+    # request's audience reads, and counts the rest (a code search over a namespace list
+    # or a repository group): the gate then checks the caller alone on its target, and
+    # the handler checks each namespace. None: the gate checks the audience too.
+    audience_split: Callable[[Any], bool] | None = None
     # Who makes this call, and where, as whole sentences: the role gate's refusal of a
     # caller that reads the namespace ends with it (`gates.authorize`, which both transports
     # run), and MCP's refusal of an op it keeps off names it too. "": the refusal says only
@@ -203,9 +266,10 @@ class Operation:
     error_detail: Callable[[dict[str, Any], int], dict[str, Any]] | None = None
     # The op's arguments and answer stay out of every diagnostic, even when the caller
     # opts into capture; its ledger row keeps only a closed outcome status
-    # (`server.core.operation_privacy.PRIVATE_STATUSES`). Its answer is fenced per
-    # frame, so MCP also refuses it inside a multi-entry batch and drops it unrun as a
-    # notification: a payload-free op that needs neither rule must not set this.
+    # (`server.core.operation_privacy.PRIVATE_STATUSES`) and the measurements
+    # `server.observability.ledger.PRIVATE_MEASURES` names for the op. Its answer is
+    # fenced per frame, so MCP also refuses it inside a multi-entry batch and drops it
+    # unrun as a notification: a payload-free op that needs neither rule must not set this.
     retains_no_payload: bool = False
     # False: the replay cache keeps no answer of this op for a retry sent with its
     # idempotency key, which runs it again (`gates.idempotency_check`). For an answer that
@@ -215,6 +279,10 @@ class Operation:
     # now, the role an invitation's accepter holds now or a status that asks for a retry
     # (`overloaded`). A read-only op stores no answer whatever it declares.
     replays: bool = True
+    # False: the replay cache keeps no answer of a call of this op sent with `dry_run`
+    # true. Such a call changes nothing and answers a read under the caller's access now,
+    # so a retry sent with its key runs it again; the op's other calls follow `replays`.
+    dry_run_replays: bool = True
     # The per-attempt timeout, in seconds, the TypeScript and Python SDKs give this op while
     # its caller set none; 0 leaves their own default (60 s). Set it to the longest the
     # handler can take where that outlasts the default: `PUBLISHER_WAIT_TIMEOUT_S` for an

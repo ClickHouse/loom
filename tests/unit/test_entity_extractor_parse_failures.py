@@ -69,7 +69,7 @@ def wired(monkeypatch: pytest.MonkeyPatch):
         return dict.fromkeys(pairs, False)
 
     monkeypatch.setattr(ee, "namespaces_over_cap", _under_cap)
-    monkeypatch.setattr(ee, "emit_worker_cost_event_for", lambda **kw: None)
+    monkeypatch.setattr(ee, "emit_split_cost_events", lambda *a, **kw: None)
     ee._parse_fail_streaks.clear()
     return repo
 

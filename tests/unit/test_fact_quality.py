@@ -14,6 +14,7 @@ import pytest
 
 from server.memory.api.models_apply import ApplyRow, MemoryApplyOutput
 from server.memory.app.loom_search import answer_first as af
+from server.memory.app.search.evidence import _dedup_redundant_chunks
 from server.memory.domain import fact_quality as fq
 from tests.unit._search_plan import held_back_text
 
@@ -180,6 +181,61 @@ def test_restatement_of_a_higher_ranked_fact_leaves():
     assert dropped["restatement"] == 1
 
 
+@pytest.mark.parametrize(
+    "idea",
+    [
+        {"_row_tags": ("decision:proposed",)},
+        # The type of the passage it shows: the row is the assistant's own preference.
+        {"_row_tags": ("source:codex", "source_role:assistant"), "_chunk_typed": True},
+        {"_row_identity": ("_shared", "-", "-")},  # a promoted copy: it holds no tags
+    ],
+    ids=["proposed", "passage", "promoted-copy"],
+)
+def test_a_fact_a_pack_drops_later_stands_for_no_other(idea):
+    """Fails when the idea takes the decided fact with it out of a pack. A decided fact
+    still stands for the idea that restates it."""
+    floated = _hit("idea", "Cache CI in Redis", rank=0.9)
+    vars(floated).update(idea)
+    decided = _hit("decided", "Cache CI in Redis with a one-day TTL", rank=0.8)
+    kept, _ = fq.drop_junk_and_restatements([floated, decided], settled_only=True)
+    assert kept == [floated, decided]
+    kept, dropped = fq.drop_junk_and_restatements([decided, floated], settled_only=True)
+    assert kept == [decided] and dropped == {"restatement": 1}
+    # An explicit search serves the idea, which says it all.
+    kept, _ = fq.drop_junk_and_restatements([floated, decided])
+    assert kept == [floated]
+
+
+def test_a_fact_a_pack_drops_later_takes_no_evidence_with_it():
+    """Fails when a digest or a passage that holds an idea's words leaves a pack with it."""
+    floated = _hit("idea", "Cache CI in Redis", rank=0.9)
+    floated._row_tags = ("decision:proposed",)
+    told = "Cache CI in Redis with a one-day TTL, the team agreed"
+    evidence = [
+        _hit("summary:s1", told, source="summary", rank=0.8),
+        _hit("chunk:s2:1", told, source="chunk", rank=0.7),
+    ]
+    kept, _ = fq.drop_junk_and_restatements([floated, *evidence], settled_only=True)
+    assert kept == [floated, *evidence]
+    # An explicit search serves the idea, which says it.
+    kept, dropped = fq.drop_junk_and_restatements([floated, *evidence])
+    assert kept[0] is floated and len(kept) == 1 and dropped["restated_evidence"] == 2
+
+
+def test_a_fact_a_pack_drops_later_takes_no_passage_with_it():
+    """Fails when the passage ranked behind an idea of the same words leaves a pack's pool
+    before the pack drops the idea."""
+    said = "The team moves the nightly billing export job to the new Kubernetes cluster"
+    floated = _hit("idea", said, rank=0.9)
+    floated._row_tags = ("decision:proposed",)
+    passage = _hit("chunk:s2:1", said, source="chunk", rank=0.8)
+    assert _dedup_redundant_chunks([floated, passage], settled_only=True) == [floated, passage]
+    # An explicit search serves the idea, and a decided fact stands for the passage.
+    assert _dedup_redundant_chunks([floated, passage]) == [floated]
+    floated._row_tags = ()
+    assert _dedup_redundant_chunks([floated, passage], settled_only=True) == [floated]
+
+
 def test_junk_facts_and_question_echo_chunks_leave():
     hits = [
         _hit("what_i_test", "random stuff", rank=0.95),
@@ -317,6 +373,7 @@ def _pool(monkeypatch, hits, *, quality_filter=True, dated_out=()):
             exclude_keys=None,
             quality_filter=quality_filter,
             reviewed_only=False,
+            _serve_line=None,
         ),
         all_hits=list(hits),
         actual_work={},

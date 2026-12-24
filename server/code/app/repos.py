@@ -46,9 +46,9 @@ from server.settings import settings
 logger = logging.getLogger(__name__)
 
 # The keys of a `code.repos` row a `fields` list never drops. `tier_health`, `groups`,
-# `default_branch`, `documents`, `pr_decisions`, the branch inheritance keys and
-# `trunk_namespace` always: a caller asking for one by name would get a 422 from a replica
-# of the build before it during a rolling upgrade.
+# `default_branch`, `documents`, `pr_decisions`, the branch inheritance keys,
+# `trunk_namespace` and the audience grant keys always: a caller asking for one by name
+# would get a 422 from a replica of the build before it during a rolling upgrade.
 CODE_REPOS_ALWAYS: frozenset[str] = frozenset(
     {
         "namespace",
@@ -62,6 +62,8 @@ CODE_REPOS_ALWAYS: frozenset[str] = frozenset(
         "inheritance_blocked_by",
         "may_turn_on_inheritance",
         "trunk_namespace",
+        "audience_grants",
+        "audience_grants_source",
     }
 )
 
@@ -193,6 +195,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
     # the snapshot refreshes (TTL-bounded; forced by the add itself).
     from server.code.app.index.repo_registry import refresh_db_repos
     from server.code.app.repo_admin import may_turn_on_inheritance
+    from server.code.app.repo_audience import served_grants
     from server.code.domain.index.repos import configured_repos, repo_members
     from server.identity.app.directory import access_trunk, branch_inheritance
 
@@ -258,6 +261,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                 and (inherits.state, inherits.blocked_by) == ("off", "field")
                 and await may_turn_on_inheritance(auth, cfg.org, cfg.namespace)
             )
+            audience_grants, audience_source = await served_grants(cfg.org, cfg.namespace)
             row = CodeRepoSummary(
                 org=st.org,
                 namespace=st.namespace,
@@ -299,6 +303,8 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                 inheritance=inherits.state,
                 inheritance_blocked_by=inherits.blocked_by,
                 may_turn_on_inheritance=may_turn_on,
+                audience_grants=list(audience_grants),
+                audience_grants_source=audience_source,
                 trunk_namespace=access_trunk(cfg.org, cfg.namespace),
                 docs_namespace=trunk_ns,
                 primary_namespace=trunk_ns,
@@ -420,20 +426,26 @@ async def _pr_decisions(trunk: tuple[Any, str, Mapping[str, Any]]) -> CodeRepoPr
 
 async def _count_undecided(rows: list[CodeRepoSummary]) -> None:
     """The undecided decisions read back from merged PRs, counted once for every trunk
-    whose switches the rows carry. A count that cannot be read stays None, noted: the
-    switches still show."""
+    whose switches the rows carry: one read per org, under the request's label scope of
+    that org's trunks (a statement per piece of them a form field carries), a few orgs at
+    a time. A count that cannot be read stays None, noted: the switches still show."""
     shown = [(r.org, r.pr_decisions) for r in rows if r.pr_decisions is not None]
     if not shown:
         return
+    trunks: dict[str, set[str]] = {}
+    for org, switches in shown:
+        trunks.setdefault(org, set()).add(switches.namespace)
+    orgs = sorted(trunks)
     try:
-        counts = await code_plane_reads.undecided_pr_decisions(
-            sorted({(org, switches.namespace) for org, switches in shown})
+        counted = await _a_few_at_a_time(
+            lambda org: code_plane_reads.undecided_pr_decisions(org, sorted(trunks[org])), orgs
         )
     except Exception as e:  # noqa: BLE001 — the Review count is unread; the switches still show
         degradations.partial("code", "pr_decisions_undecided_unread", e)
         return
+    counts = dict(zip(orgs, counted, strict=True))
     for org, switches in shown:
-        switches.undecided = counts.get((org, switches.namespace), 0)
+        switches.undecided = counts[org].get(switches.namespace, 0)
 
 
 async def _default_branches(entries: list[Any]) -> dict[tuple[str, str], str]:
@@ -758,6 +770,36 @@ async def readable_namespaces(auth: Any, org: str) -> list[str]:
     return sorted(ns for ns, gate in (await listing_gates(auth, org)).items() if gate)
 
 
+async def known_readable_namespaces(auth: Any, org: str) -> list[str] | None:
+    """`readable_namespaces`, for an answer that says how many there are: None when it rests
+    on a read that failed, which the listing's gate noted or marked (`fail_closed`), so an
+    entry may be missing. The note and the mark stay off the caller's request."""
+    from server.auth import fail_closed
+    from server.auth.aliases import aliases_of
+    from server.auth.service_accounts import read_sa_creator
+
+    marked = fail_closed.unreadable()
+    fail_closed.reset()
+    try:
+        with degradations.scoped() as noted:
+            if auth is not None:
+                # The listing reads the token's spellings (its creator's and its own) and,
+                # with no creator claim, its account's row in tasks of their own, whose
+                # mark does not reach this one. Read here first: a failure raises, and an
+                # answer found is kept for the listing.
+                for subject in dict.fromkeys((auth.creator or auth.subject, auth.subject)):
+                    await aliases_of(org, subject)
+                if not auth.creator:
+                    await read_sa_creator(org, auth.subject)
+            readable = await readable_namespaces(auth, org)
+        unread = bool(noted) or fail_closed.unreadable()
+    finally:
+        fail_closed.reset()
+        if marked:
+            fail_closed.note_unreadable()
+    return None if unread else readable
+
+
 def _known_grant_kw(
     roles: dict[tuple[str, str], str], key: tuple[str, str], *, grants_read: bool
 ) -> dict[str, Any]:
@@ -978,7 +1020,8 @@ async def _inherited_roles(
 
 # Reads one listing runs side by side: per org, beside its policies and maintainers
 # statements, each holding a ClickHouse connection (a `*` token or a platform admin reads
-# once per org); per mirror, its default branch, each starting git on a cold cache.
+# once per org), and its review count's statement; per mirror, its default branch, each
+# starting git on a cold cache.
 # not a setting: one request's fan-out; the ClickHouse pool bounds the total
 _READS_AT_ONCE = 8
 

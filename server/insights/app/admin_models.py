@@ -17,6 +17,28 @@ from server.operations.base import GRANT_ROLES
 # ============================================================
 
 
+class RequestAlertsInput(BaseModel):
+    org: str
+
+
+class RequestAlert(BaseModel):
+    """A null namespace denotes the total over the namespaces the caller may read."""
+
+    alert_namespace: str | None
+    requests: int
+    faults: int
+    ok: int
+    over_budget: int
+    failing: bool
+    slow: bool
+
+
+class RequestAlertsOutput(BaseModel):
+    org: str
+    alerts: list[RequestAlert]
+    truncated: bool
+
+
 class AuditSummaryInput(BaseModel):
     since_seconds: int = Field(86400, ge=1, le=86_400 * 90)
     org: str | None = None
@@ -632,3 +654,53 @@ class TokenMintOutput(BaseModel):
     saves_to: str = ""
     # Body fields this route ignores (`subject`, `is_service_account`).
     ignored_args: list[str] = Field(default_factory=list)
+
+
+# ============================================================
+# The security canary
+# ============================================================
+
+
+class CanaryRunOutput(BaseModel):
+    round_id: str
+    # False: the round already running in the deployment, which this call attached to.
+    started: bool
+    # The round's deadline, seconds.
+    timeout_s: int
+    # Whether scheduled rounds are on; a round asked for here runs either way.
+    enabled: bool
+
+
+class CanaryResultsInput(BaseModel):
+    # '' = the newest finished round of security_canary_org.
+    round_id: str = Field(default="", pattern=r"^([0-9a-f]{32})?$")
+
+
+class CanaryCheck(BaseModel):
+    check: str
+    result: Literal["pass", "fail", "not_run"]
+    # The answer's status and refusal code, or why the check did not run.
+    detail: str = Field(max_length=200)
+
+
+class CanaryResultsOutput(BaseModel):
+    round_id: str
+    # `running` while the round holds its lease, `finished` once its rows exist, `unknown`
+    # when neither holds (the round stopped before its rows, or the id is not one).
+    state: Literal["running", "finished", "unknown"]
+    started_at: datetime | None = None
+    ended_at: datetime | None = None
+    checks: list[CanaryCheck] = Field(default_factory=list, max_length=32)
+
+
+class CanaryRemoveOutput(BaseModel):
+    # False when the canary org holds no principal a round made: a member's bot of the
+    # canary's name is left alone.
+    principal_disabled: bool
+    # Deleted once their erasure completed; empty while it has not.
+    namespaces_removed: list[str]
+    # The namespace-list erasure of the canary's namespaces; '' when none was run.
+    erasure_id: str = ""
+    # Its status (`completed`, `failed` or `in_progress`, as `erasure.status` answers it);
+    # '' when none was run. Any but `completed` leaves the namespaces in place.
+    erasure_status: str = ""

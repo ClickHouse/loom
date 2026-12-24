@@ -19,6 +19,7 @@ from server.memory.domain.review_copy import PARTICIPANT_COPY, REFUSAL_COPY
 from server.memory.domain.review_state import (
     ADMIN_REQUIRED,
     AS_ADMIN,
+    AS_AGENT,
     NO_PARTICIPANT_EMAILS,
     NOT_PARTICIPANT,
     PERSON_REQUIRED,
@@ -116,6 +117,21 @@ def test_confirmations_fold_newest_first_and_withdraws_undo_their_own() -> None:
     assert by([a, b, withdraw(a, B, 3)]) == [B, A]
 
 
+def test_a_persons_withdraw_undoes_what_agents_confirmed_for_them() -> None:
+    """One withdraw is enough where the person confirmed what an agent had confirmed with
+    their token: they stand behind that content no more."""
+    agents = rec("confirm", A, 1, fields=(AS_AGENT,))
+    own = rec("confirm", A, 2)
+    records = [agents, own, withdraw(own, A, 3)]
+    assert state(records) == "unconfirmed" and proj(records) == Projection("", None)
+    assert "withdraw" not in offered(can_write=True, records=records)[0]
+    # Another person's, one of other content and a later one stand.
+    others = rec("confirm", B, 1, fields=(AS_AGENT,))
+    assert by([others, *records]) == [B]
+    assert by([rec("confirm", A, 1, sha=S2, fields=(AS_AGENT,)), *records], sha=S2) == [A]
+    assert by([*records, rec("confirm", A, 4, fields=(AS_AGENT,))]) == [A]
+
+
 def test_a_confirmation_of_earlier_content_is_a_stale_review() -> None:
     c = derive_confirmation([rec("confirm", A, 1)], current_sha256=S2, head_actor=EXTRACTOR)
     assert (c.state, c.stale_review) == ("unconfirmed", True)
@@ -199,18 +215,57 @@ def test_a_person_is_projected_before_a_process() -> None:
     assert proj([rec("confirm", ERASED, 1)]).actor == f"human:{ERASED}"
 
 
+def test_the_projection_prefers_a_persons_own_record() -> None:
+    """A confirmation an agent made with a person's token projects an agent's attestation,
+    which protects nothing, unless a person confirmed the content themselves."""
+    agents = rec("confirm", A, 1, fields=(AS_AGENT,))
+    assert proj([agents]) == Projection(A, agents.at, "agent")
+    own = rec("confirm", B, 2)
+    later = rec("confirm", C, 3, fields=(AS_AGENT,))
+    assert proj([agents, own, later]) == Projection(B, own.at)
+    assert proj([agents, own, later]).persons_own and not proj([agents]).persons_own
+    # The writer's own confirmation stands before another person's that an agent made.
+    assert proj([agents, own], head=B) == Projection(B, own.at)
+    assert proj([own, withdraw(own, B, 4), agents]) == Projection(A, agents.at, "agent")
+
+
+def test_the_columns_disagree_where_only_the_mark_differs() -> None:
+    agents = rec("confirm", A, 1, fields=(AS_AGENT,))
+    stored: dict[str, object] = {"verified_by": A, "verified_sha256": S, "verified_at": agents.at}
+    marked, unmarked = facts(**stored, verified_via="agent"), facts(**stored)
+    assert attestation_agrees(marked, [agents], proj([agents]))
+    assert not attestation_agrees(unmarked, [agents], proj([agents]))
+    # The record a stored attestation is adopted as says who made it.
+    for row, fields in ((marked, (AS_AGENT,)), (unmarked, ())):
+        (adopted_as,) = adopted([], row)
+        assert adopted_as.fields == fields
+
+
 # repeat_of, attestation_agrees
 
 
 def test_a_repeat_is_the_actors_standing_record_of_its_kind() -> None:
     a = rec("confirm", A, 1)
-    assert repeat_of([a], actor=A, current_sha256=S) == a
-    assert repeat_of([a], actor=A, current_sha256=S2) is None
-    assert repeat_of([a], actor=B, current_sha256=S) is None
-    assert repeat_of([a, withdraw(a, A, 2)], actor=A, current_sha256=S) is None
+    assert repeat_of([a], actor=A, current_sha256=S, mark="") == a
+    assert repeat_of([a], actor=A, current_sha256=S2, mark="") is None
+    assert repeat_of([a], actor=B, current_sha256=S, mark="") is None
+    assert repeat_of([a, withdraw(a, A, 2)], actor=A, current_sha256=S, mark="") is None
     check = rec("process_checked", P, 1)
-    assert repeat_of([check], actor=P, current_sha256=S) == check
-    assert repeat_of([check], actor=A, current_sha256=S) is None
+    assert repeat_of([check], actor=P, current_sha256=S, mark="") == check
+    assert repeat_of([check], actor=A, current_sha256=S, mark="") is None
+
+
+def test_an_own_confirm_over_a_marked_one_is_no_repeat() -> None:
+    """The person's own confirmation protects the decision, so it is recorded beside the
+    one an agent made with their token; the agent's next one repeats either."""
+    agents = rec("confirm", A, 1, fields=(AS_AGENT,))
+    assert repeat_of([agents], actor=A, current_sha256=S, mark="") is None
+    assert repeat_of([agents], actor=A, current_sha256=S, mark="agent") == agents
+    own = rec("confirm", A, 2)
+    for mark in ("", "agent"):
+        assert repeat_of([agents, own], actor=A, current_sha256=S, mark=mark) == own
+    assert "confirm" in offered(can_write=True, records=[agents])[0]
+    assert "confirm" not in offered(can_write=True, records=[agents, own])[0]
 
 
 def test_the_columns_agree_at_the_projections_second_or_after_every_record() -> None:
@@ -237,6 +292,38 @@ def test_columns_behind_a_withdraw_disagree() -> None:
     assert not attestation_agrees(stale, [a, b, w], p)
     same_second = facts(verified_by=A, verified_sha256=S, verified_at=w.at.replace(microsecond=0))
     assert not attestation_agrees(same_second, [a, b, w], p)
+    # B's repeat moved the time and left A's name: it goes with B's withdraw.
+    repeated = facts(verified_by=A, verified_sha256=S, verified_at=T0 + timedelta(seconds=5))
+    assert attestation_agrees(repeated, [a, b], proj([a, b]))
+    late = [a, b, withdraw(b, B, 6)]
+    assert not attestation_agrees(repeated, late, proj(late))
+
+
+def test_a_withdraw_of_another_texts_confirmation_keeps_the_time_of_a_repeat() -> None:
+    """Only who confirmed the current text can have repeated its attestation."""
+    earlier, own = rec("confirm", B, 1, sha=S2), rec("confirm", A, 2)
+    repeated = facts(verified_by=A, verified_sha256=S, verified_at=T0 + timedelta(seconds=5))
+    records = [earlier, own, withdraw(earlier, B, 6)]
+    assert attestation_agrees(repeated, records, proj(records))
+
+
+def test_no_agents_record_takes_back_the_time_of_a_persons_repeat() -> None:
+    own = rec("confirm", A, 1)
+    repeated = facts(verified_by=A, verified_sha256=S, verified_at=T0 + timedelta(seconds=5))
+    for later in (rec("process_checked", P, 6), rec("confirm", B, 6, fields=(AS_AGENT,))):
+        assert attestation_agrees(repeated, [own, later], proj([own, later]))
+    others = rec("confirm", B, 6)
+    assert not attestation_agrees(repeated, [own, others], proj([own, others]))
+    # An attestation only an agent gave keeps no time against a later record.
+    agents = rec("confirm", A, 1, fields=(AS_AGENT,))
+    check = rec("process_checked", P, 6)
+    marked = facts(
+        verified_by=A,
+        verified_sha256=S,
+        verified_at=T0 + timedelta(seconds=5),
+        verified_via="agent",
+    )
+    assert not attestation_agrees(marked, [agents, check], proj([agents, check]))
 
 
 # adopted

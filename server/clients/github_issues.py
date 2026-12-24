@@ -1,5 +1,6 @@
 """The issues of a `github` knowledge source's repositories: an installation's token and
-repositories, a repository's issue pages and an issue's comments.
+repositories, a repository's issue pages, an issue's comments, whether a batch of issues
+still exists and one issue's own lookup.
 
 A source reads through a GitHub App installation. Its token is minted for the whole
 installation, so the permissions it answers are every permission the installation holds:
@@ -9,20 +10,22 @@ caller's entry point opened before it is sent and reports its answer
 (`server.clients.upstream_draw`). A rate limit is told apart from a refusal before
 anything else, so an exhausted budget never reads as a repository the installation cannot
 see. No redirect is followed, and a next link is used only on this host and on the path
-it continues. Errors carry the status, never a response body.
+it continues. Errors carry the status, never a response body, and a permission refusal
+names a permission and its level only where each has its checked shape.
 """
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import math
 import re
 import time
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 
@@ -50,15 +53,23 @@ PAGE_SIZES = (100, 25, 5)
 REPOSITORY_PAGE = 100  # not a setting: the API's page ceiling
 MAX_COMMENT_PAGES = 50  # not a setting: past it the oldest comments are counted as cut
 MAX_REPOSITORY_PAGES = 100  # not a setting: an installation's list past it reads incomplete
+EXIST_BATCH = 100  # not a setting: the issues one existence query asks, the API's page ceiling
 REQUEST_TIMEOUT_S = 15  # not a setting: per request, inside the turn's budget
 DEFAULT_RETRY_AFTER_S = 60.0  # not a setting: a rate-limit answer that names no wait
 REQUIRED = MappingProxyType({"issues": "read", "metadata": "read"})
 # The paths a next link of an issue listing and of the installation's list may name.
 _NEXT_PATH = re.compile(r"/(repos/[^/]+/[^/]+|repositories/\d+)/issues")
 _REPOSITORIES_PATH = re.compile(r"/installation/repositories")
+# Where GitHub sends an issue's lookup once the issue is another repository's, or its own
+# repository was renamed: the repository by its id.
+_MOVED_PATH = re.compile(r"/repositories/([1-9][0-9]*)/issues/[1-9][0-9]*")
 _PERMISSION_WORD = re.compile(r"[a-z_]{1,64}")
+# The shape of a level a refusal names: `write` and `admin` have it.
+_LEVEL_WORD = re.compile(r"[a-z_]{1,16}")
 # How a refusal names a permission whose key has any other shape: never echoed.
 UNRECOGNISED_PERMISSION = "unrecognised_permission"
+# How a refusal names, after its permission, a level of any other shape: never echoed.
+UNRECOGNISED_LEVEL = "unrecognised_level"
 # Every request this client sends, each the method class it draws its budget as.
 METHOD_CLASSES = frozenset({"rest", "graphql", "token"})
 # not a setting: the upstream's published 5,000 requests an hour per installation.
@@ -93,7 +104,8 @@ class RateLimited(_vendor.RateLimited):
 
 
 class PermissionRefused(CredentialRefused):
-    """The installation holds a permission beyond read: `names`, each `<permission>:<level>`."""
+    """The installation holds a permission beyond read: `names`, each `<permission>:<level>`
+    or UNRECOGNISED_PERMISSION, in lower-case letters, underscores and that one colon."""
 
     def __init__(self, names: tuple[str, ...]) -> None:
         super().__init__(f"github installation: beyond read: {', '.join(names)}")
@@ -129,6 +141,15 @@ class IssuePage:
     next_url: str  # '' on the last page
     # The latest `updated_at` the page listed, its pull requests' included; '' for none.
     newest: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class IssueLookup:
+    """What one issue's own lookup answered: `present` (with its body), `gone` (deleted),
+    `moved` (it is another repository's issue now) or `renamed` (its repository was)."""
+
+    outcome: Literal["present", "gone", "moved", "renamed"]
+    issue: Mapping[str, Any] | None = None  # the answer's body for `present`; None otherwise
 
 
 def _retry_after(headers: httpx.Headers) -> float:
@@ -242,10 +263,11 @@ def _next_url(headers: httpx.Headers, path: re.Pattern[str], what: str) -> str:
 async def installation(app: github_feed.Application) -> Installation:
     """A token for the whole installation, with the permissions it holds. PermissionRefused
     naming every permission beyond read (UNRECOGNISED_PERMISSION for a name of another
-    shape), MissingPermission naming each missing read of issues or metadata (both, when it
-    states none), CredentialRefused when the key cannot sign or GitHub refuses it: a 401, a
-    404 (no such installation of the App, or the App was uninstalled) or a 403 that is no
-    rate limit (a suspended installation)."""
+    shape, UNRECOGNISED_LEVEL for a level of another shape), MissingPermission naming each
+    missing read of issues or metadata (both, when it states none), CredentialRefused when
+    the key cannot sign or GitHub refuses it: a 401, a 404 (no such installation of the
+    App, or the App was uninstalled) or a 403 that is no rate limit (a suspended
+    installation)."""
     try:
         assertion = github_feed.app_assertion(app)
     except github_values.FeedInputError:
@@ -261,9 +283,12 @@ async def installation(app: github_feed.Application) -> Installation:
         )
     except VendorError as e:
         # `_send` tells a rate limit apart first: a 403 or a 404 left is the credential's.
-        if e.status not in (403, 404):
-            raise
-        raise CredentialRefused(str(e), status=e.status) from None
+        # Each refusal's text is written here, with nothing of the caught error's own.
+        if e.status == 404:
+            raise CredentialRefused("github installation: http_404", status=404) from None
+        if e.status == 403:
+            raise CredentialRefused("github installation: http_403", status=403) from None
+        raise
     token = data.get("token") if isinstance(data, dict) else None
     if not isinstance(token, str) or not token:
         raise VendorError("github installation: no token in the answer")
@@ -275,7 +300,11 @@ async def installation(app: github_feed.Application) -> Installation:
             # Refused whatever its level, since what it grants is unknown; never echoed.
             beyond.add(UNRECOGNISED_PERMISSION)
         elif v != "read":
-            beyond.add(f"{k}:{v[:16]}")
+            # The level is the answer's text: named only where it states a string in the
+            # shape of one, since the text of any other value is a word it did not state.
+            shaped = isinstance(stated[k], str) and _LEVEL_WORD.fullmatch(v)
+            level = v if shaped else UNRECOGNISED_LEVEL
+            beyond.add(f"{k}:{level}")
     if beyond:
         raise PermissionRefused(tuple(sorted(beyond)))
     missing = tuple(f"{k}:{v}" for k, v in REQUIRED.items() if permissions.get(k) != v)
@@ -441,9 +470,89 @@ def _comments_of(data: Any, what: str) -> dict[str, Any]:
     return found
 
 
+@functools.cache
+def _exist_query(n: int) -> str:
+    """The existence query of `n` issues: an alias `i<k>` per issue, its number the typed
+    variable `$n<k>`, so no value is ever written into the query's text."""
+    numbers = "".join(f", $n{k}: Int!" for k in range(n))
+    aliases = " ".join(f"i{k}: issue(number: $n{k}) {{ number }}" for k in range(n))
+    return (
+        f"query($owner: String!, $name: String!{numbers}) "
+        f"{{ repository(owner: $owner, name: $name) {{ {aliases} }} }}"
+    )
+
+
+async def exist(inst: Installation, full_name: str, numbers: Sequence[int]) -> dict[int, bool]:
+    """Whether each issue of `numbers` (one to EXIST_BATCH) still exists in the repository,
+    in one query: False for one GitHub answers null or `NOT_FOUND` for. Any other error, a
+    repository it does not resolve and an answer of another shape raise VendorError, so a
+    batch reads whole or not at all."""
+    what = "github issues exist"
+    owner, name = github_values.repository(full_name).split("/")
+    variables = {"owner": owner, "name": name, **{f"n{k}": n for k, n in enumerate(numbers)}}
+    data, _ = await _send(
+        "POST",
+        GRAPHQL,
+        inst.token,
+        "graphql",
+        what,
+        body={"query": _exist_query(len(numbers)), "variables": variables},
+    )
+    errors = data.get("errors") if isinstance(data, dict) else None
+    if errors is not None and (
+        not isinstance(errors, list)
+        or not all(isinstance(e, dict) and e.get("type") == "NOT_FOUND" for e in errors)
+    ):
+        raise VendorError(f"{what}: graphql_error")
+    found = data.get("data") if isinstance(data, dict) else None
+    repo = found.get("repository") if isinstance(found, dict) else None
+    if not isinstance(repo, dict):
+        # Not every issue's answer: a repository gone or out of reach decides none.
+        raise VendorError(f"{what}: unexpected answer")
+    return {n: isinstance(repo.get(f"i{k}"), dict) for k, n in enumerate(numbers)}
+
+
+def _moved_to(location: str) -> int | None:
+    """The id of the repository an issue's lookup was sent on to, on this host; None for
+    any other address."""
+    parsed = httpx.URL(location)
+    found = _MOVED_PATH.fullmatch(parsed.path)
+    if f"{parsed.scheme}://{parsed.host}" != API or parsed.port is not None or found is None:
+        return None
+    return int(found[1])
+
+
+async def lookup(inst: Installation, full_name: str, number: int, *, repo_id: int) -> IssueLookup:
+    """The issue's own lookup, its redirect never followed: `present` with the body for a
+    200, `gone` for a 404 or 410, `moved` for a redirect to another repository's issue than
+    `repo_id`'s (a transfer) and `renamed` for one to the same repository's (a rename,
+    told apart by GitHub's id, never by the name). Any other answer raises as `_send`
+    classifies it: RateLimited, CredentialRefused, Redirected (to any other address),
+    VendorError with its status, or Unreachable."""
+    what = "github issue"
+    url = f"{API}/repos/{github_values.repository(full_name)}/issues/{number}"
+    try:
+        data, _ = await _send("GET", url, inst.token, "rest", what)
+    except NotFound:
+        return IssueLookup("gone")
+    except Redirected as e:
+        moved_to = _moved_to(e.location)
+        if moved_to is None:
+            raise
+        return IssueLookup("renamed" if moved_to == repo_id else "moved")
+    except VendorError as e:
+        if e.status == 410:
+            return IssueLookup("gone")
+        raise
+    if not isinstance(data, dict):
+        raise VendorError(f"{what}: unexpected answer")
+    return IssueLookup("present", data)
+
+
 __all__ = [
     "API",
     "DEFAULT_RETRY_AFTER_S",
+    "EXIST_BATCH",
     "GRAPHQL",
     "MAX_COMMENT_PAGES",
     "METHOD_CLASSES",
@@ -451,10 +560,12 @@ __all__ = [
     "PAGE_SIZES",
     "REPOSITORY_PAGE",
     "REQUIRED",
+    "UNRECOGNISED_LEVEL",
     "UNRECOGNISED_PERMISSION",
     "CredentialRefused",
     "Installation",
     "InstalledRepo",
+    "IssueLookup",
     "IssuePage",
     "MissingPermission",
     "NotFound",
@@ -465,9 +576,11 @@ __all__ = [
     "Unreachable",
     "VendorError",
     "comments",
+    "exist",
     "installation",
     "installed_repositories",
     "issue_page",
+    "lookup",
     "repository",
     "smaller_page",
 ]

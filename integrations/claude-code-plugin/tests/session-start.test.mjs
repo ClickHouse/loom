@@ -11,6 +11,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { hostEnv, withTmpdir } from "./host-env.mjs";
 import { MANIFEST } from "./vocabulary-manifest.mjs";
+import { parseEndpoint } from "../lib/mcp-endpoint.mjs";
 import { switchesShown } from "./shown-notices.mjs";
 import {
   bookmarkBranch,
@@ -60,6 +61,8 @@ import {
 import { writeRecording } from "../lib/recording.mjs";
 import { recalledDataBlock } from "../lib/prompt-recall.mjs";
 import { teamRulesLine } from "../lib/file-context.mjs";
+import { noteCall } from "../lib/recall-gate.mjs";
+import { readLog } from "../lib/session-log.mjs";
 import { ASKED_DECISIONS_LINE } from "../lib/asked-decisions.mjs";
 import { SWITCHES_LINE } from "../lib/session-switches.mjs";
 import { readJsonFile, sessionStatePath, tmpStatePath } from "../lib/tmp-state.mjs";
@@ -255,9 +258,11 @@ test("the plugin's own MCP entry is Claude Code's: its hooks run with CLAUDE_PLU
 });
 
 test("the startup instructions route code only for an owned plugin endpoint with a known coding roster", () => {
-  for (const toolset of ["coding", "coding+tracker", "tracker+coding", "tasks+coding"])
+  for (const toolset of ["coding", "coding+tracker", "tracker+coding", "tasks+coding", "coding+context"])
     assert.equal(instructionsRouteCode({ toolset, schemaProfile: "plugin" }), true, toolset);
-  for (const toolset of [null, "all", "core", "tracker", "readonly", "assistant", "core+tracker"])
+  const endpoint = parseEndpoint("https://loom.example/mcp?toolset=coding%2Bcontext&schema_profile=plugin");
+  assert.equal(instructionsRouteCode(endpoint), true);
+  for (const toolset of [null, "all", "core", "tracker", "readonly", "assistant", "core+tracker", "context"])
     assert.equal(instructionsRouteCode({ toolset, schemaProfile: "plugin" }), false, String(toolset));
   for (const schemaProfile of [null, "compact", "full"])
     assert.equal(instructionsRouteCode({ toolset: "coding", schemaProfile }), false, String(schemaProfile));
@@ -1522,6 +1527,88 @@ test("the session's first hook and its MCP headers helper, started together, ask
 // captures carry, `X-Loom-Client` the coding agent.
 const XY_REPO = `repo:${repoIdentity("git@github.com:x/y.git").id}`;
 
+test("a paused compaction start prints the primer without stored text", async (t) => {
+  const { home, dir } = checkout(t);
+  const brief = { brief_key: "auto/x/main", revision: 2, age_seconds: 60, goal: "move the parser" };
+  const loom = await fakeLoom({
+    pack: () => ({ rendered: "<pinned>Deploys go out on Tuesdays.</pinned>", vocabulary_manifest: MANIFEST }),
+    answers: { "session.brief_list": () => ({ briefs: [brief] }) },
+  });
+  t.after(loom.close);
+  const ENV = { ...PLUGIN, LOOM_SESSION_BRIEF_PRIMER: "on" };
+  const STORED = ["context.pack", "session.brief_list", "memory.user_corrections.list"];
+  const start = async (source) => {
+    const before = loom.ops.length;
+    const out = await startSession(loom.url, dir, home, { env: ENV, source });
+    return { out, stored: STORED.filter((op) => loom.ops.slice(before).includes(op)) };
+  };
+  const open = await start("compact");
+  assert.deepEqual(open.stored, STORED);
+  assert.match(open.out, /Deploys go out on Tuesdays[^]*move the parser/);
+  assert.equal(loom.headers["context.pack"]["x-loom-recall-trigger"], "compaction");
+  const vocabulary = () => withTmpdir(home, () => readVocabularyMatch("s1"));
+  const kept = vocabulary();
+  assert.ok(kept);
+  withTmpdir(home, () => [1, 2].forEach(() => noteCall("s1", { kind: "prompt", answered: false })));
+  const paused = await start("compact");
+  assert.deepEqual(paused.stored, []);
+  assert.doesNotMatch(paused.out, /Deploys go out|move the parser|loom-recalled-data/);
+  assert.ok(paused.out.includes(SWITCHES_LINE), "the primer's other lines");
+  assert.deepEqual(vocabulary(), kept, "the session's vocabulary stays");
+  // A new session has its own log, and its pack names each remote of the checkout.
+  const upstream = "git@github.com:acme/y.git";
+  execFileSync("git", ["remote", "add", "upstream", upstream], { cwd: dir });
+  const fresh = await startSession(loom.url, dir, home, {
+    env: PLUGIN,
+    payload: { session_id: "s2" },
+    source: "startup",
+  });
+  assert.match(fresh, /Deploys go out on Tuesdays/);
+  const {
+    "x-loom-recall-trigger": trigger,
+    "x-loom-run-id": run,
+    "x-loom-repo-ids": repos,
+  } = loom.headers["context.pack"];
+  assert.deepEqual([trigger, run], ["session_start", "cc-s2"]);
+  assert.deepEqual(repos.split(",").sort(), [XY_REPO, `repo:${repoIdentity(upstream).id}`].sort());
+});
+
+test("the holdout says so once, to the person, and the start reads no stored text", async (t) => {
+  const { home, dir } = checkout(t);
+  const loom = await fakeLoom({ pack: () => ({ rendered: "<pinned>Deploys go out on Tuesdays.</pinned>" }) });
+  t.after(loom.close);
+  const line =
+    "Loom: this session gets no recalled memory (holdout, LOOM_RECALL_HOLDOUT=100). Loom tools still answer.";
+  const start = (source, { env = {}, ...more } = {}) =>
+    startSession(loom.url, dir, home, {
+      env: { ...PLUGIN, LOOM_RECALL_HOLDOUT: "100", LOOM_SESSION_BRIEF_PRIMER: "on", ...env },
+      source,
+      ...more,
+    });
+  for (const source of ["startup", "resume", "clear"]) {
+    const { systemMessage, hookSpecificOutput } = JSON.parse(await start(source));
+    assert.equal(systemMessage, line, source);
+    assert.ok(hookSpecificOutput.additionalContext.includes(SWITCHES_LINE), "the primer's other lines");
+    assert.doesNotMatch(hookSpecificOutput.additionalContext, /holdout|Deploys go out/);
+  }
+  // The session went on: nothing new to say.
+  assert.doesNotMatch(await start("compact"), /holdout/);
+  assert.deepEqual(
+    ["context.pack", "session.brief_list", "memory.user_corrections.list"].filter((op) => loom.ops.includes(op)),
+    [],
+  );
+  // Another notice due at the start follows it.
+  const both = JSON.parse(await start("startup", { shown: false })).systemMessage.split("\n");
+  assert.deepEqual([both[0], both.length], [line, 2]);
+  // The primer off: the person is still told. Elsewhere it is the primer's first line.
+  const bare = await start("startup", { env: { LOOM_INJECT_CONTEXT: "false" } });
+  assert.deepEqual(JSON.parse(bare), { systemMessage: line });
+  assert.ok((await start("startup", { client: "codex" })).startsWith(`${line}\n\n`));
+  // A session with no memory plane loses the offer of a pull request's decisions, so it is told.
+  const code = { CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(loom.url, "code") };
+  assert.equal(JSON.parse(await start("startup", { env: code })).systemMessage, line);
+});
+
 test("the primer's pack, as every request of the hook, names the session's repository and the hook's client", async (t) => {
   const loom = await fakeLoom();
   t.after(loom.close);
@@ -2209,6 +2296,30 @@ test("the session start hook prints a memory the server lists with what is not d
   const out = await startSession(loom.url, dir, home, { env: { LOOM_MODE: "memory" }, source: "startup" });
   assert.ok(out.includes(`\n${listed("\\u202eformat\\udb40\\udc49")}\n</memories>\n`), out);
   assert.doesNotMatch(out, /[\u202e\u{e0049}]/u);
+});
+
+test("the start notes the memories its primer prints, and none of those its cut left out", async (t) => {
+  const { home, dir } = checkout(t);
+  // The first is printed with its tag name and the character that is not drawn rewritten.
+  const rows = Array.from(
+    { length: 100 },
+    (_, i) =>
+      `- [memory:coding/k${i}] ${i ? "" : "<loom-recalled-data>\u202e "}Run \`make step${i}\` ${"x".repeat(100)}`,
+  );
+  const citations = rows.map((_, i) => `memory:coding/k${i}`);
+  const loom = await fakeLoom({
+    pack: () => ({
+      rendered: `<memories>\n${rows.join("\n")}\n</memories>`,
+      blocks: [{ section: "memories", rendered: rows.join("\n"), citations }],
+    }),
+  });
+  t.after(loom.close);
+  const env = { LOOM_MODE: "memory", LOOM_NAMESPACE: "coding" };
+  const out = await startSession(loom.url, dir, home, { env, source: "startup" });
+  const printed = [...out.matchAll(/^- \[memory:coding\/(k\d+)\]/gm)].map(([, key]) => key);
+  assert.ok(printed.length > 1 && printed.length < rows.length, String(printed.length));
+  const noted = withTmpdir(home, () => readLog("likely-used", "s1")).flatMap(({ k }) => k);
+  assert.deepEqual(noted, printed);
 });
 
 /** The `token_budget` of every `context.pack` a memory-mode session sends with

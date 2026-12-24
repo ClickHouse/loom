@@ -164,7 +164,7 @@ async def handle_profile_structured(input: ProfileStructuredInput) -> ProfileStr
         if schema is None:
             return ProfileStructuredOutput(status="no_schema")
         try:
-            props = profile_schema.parse(json.loads(schema["schema_json"]))
+            props = profile_schema.parse_stored(schema["schema_json"])
         except (ValueError, ValidationError):
             # A stored schema that no longer parses is the namespace's to fix, never
             # the reader's: the worker builds nothing under it either.

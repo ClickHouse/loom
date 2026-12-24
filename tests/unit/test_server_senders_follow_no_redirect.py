@@ -106,12 +106,14 @@ def test_only_the_shared_client_factory_asks_a_client_to_follow_a_redirect() -> 
     own send narrows to the request's scheme, host and port) and the tracker's read
     (`False`, or the client's default); when a module beside the factory holds the
     keyword's name as a text or assigns an attribute of that name; or when a module
-    follows a redirect by hand that is not one of three, by the names those use. The
-    factory reads the request a redirect names. `_vendor.py` raises `Redirected` with the
-    address a redirect names, and `recording.py` reads that address. The sitemap reader
-    also follows one by hand, by the status and `Location` this scan does not read, and
-    its profile option shares the keyword's name: it sends through a transport, which
-    follows none, and `test_sitemap_reader.py` holds it to one hop within its origin."""
+    handles a redirect by hand that is not one of five, by the names those use. The
+    factory reads the request a redirect names. `_vendor.py` and `github_issues.py` raise
+    `Redirected` with the address a redirect names, and `recording.py` reads that
+    address; `source_probes.py` takes GitHub's `Redirected` for a repository the token
+    cannot read and follows none. The sitemap reader also follows one by hand, by the
+    status and `Location` this scan does not read, and its profile option shares the
+    keyword's name: it sends through a transport, which follows none, and
+    `test_sitemap_reader.py` holds it to one hop within its origin."""
     asked: dict[str, set[str]] = {}
     unread, hops, moved = set(), set(), set()
     for name, text, tree in _modules():
@@ -133,7 +135,12 @@ def test_only_the_shared_client_factory_asks_a_client_to_follow_a_redirect() -> 
         "source_worker/loom_source_worker/readers/sitemap.py",
     }
     assert hops == {"server/clients/_http.py"}
-    assert moved == {"server/clients/_vendor.py", "server/clients/recording.py"}
+    assert moved == {
+        "server/clients/_vendor.py",
+        "server/clients/github_issues.py",
+        "server/clients/recording.py",
+        "server/knowledge/app/source_probes.py",
+    }
 
 
 def test_no_other_http_client_library_is_imported() -> None:
@@ -141,7 +148,7 @@ def test_no_other_http_client_library_is_imported() -> None:
     scans do not read, or one of the five modules that do takes another name or uses
     its name once more. The cloud credential refresh opens the one session its
     credential library sends with, and the classifier of another ClickHouse's failures
-    names one error class of its driver. The two command modules name error and message
+    names one error class of its driver. The three command modules name error and message
     classes of the standard library's client and open no connection with it; the local
     model download names its error class, which a response cut short raises through the
     opener the scan above holds."""
@@ -159,6 +166,11 @@ def test_no_other_http_client_library_is_imported() -> None:
             "http.client.InvalidURL",
             "http.client.InvalidURL",
             "http.client.InvalidURL.__name__",
+        ],
+        "server/cli/local_llm_preset.py": [
+            "http.client",
+            "http.client.HTTPException",
+            "http.client.HTTPException",
         ],
         "server/core/remote_ch.py": ["aiohttp", "aiohttp.ClientConnectionError"],
         "server/embedding/local_models.py": ["http.client", "http.client.HTTPException"],

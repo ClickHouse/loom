@@ -41,12 +41,15 @@ export function DateRange({
   value,
   onChange,
   error = null,
+  disabled = false,
 }: {
   /** The pair's name: a page may hold more than one range. */
   label: string;
   value: DayRange;
   onChange: (next: DayRange) => void;
   error?: string | null;
+  /** Both fields read-only, as while what the range names is being read. */
+  disabled?: boolean;
 }) {
   const errorId = useId();
   const field = (key: keyof DayRange, text: string) => (
@@ -62,7 +65,7 @@ export function DateRange({
     </label>
   );
   return (
-    <fieldset aria-label={label} className="m-0 min-w-0 border-0 p-0">
+    <fieldset aria-label={label} disabled={disabled} className="m-0 min-w-0 border-0 p-0">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         {field("from", "From")}
         {field("to", "To")}

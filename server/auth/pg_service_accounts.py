@@ -110,7 +110,7 @@ async def upsert(row: dict[str, Any]) -> None:
     await mode_steps.ready(STEP)
     values = refuse(row)
     updates = ", ".join(f"{c} = EXCLUDED.{c}" for c in _WRITTEN[2:])
-    await pg.execute(
+    await pg.execute_in_transaction(
         f"INSERT INTO loom.service_accounts ({', '.join(_WRITTEN)}) "
         f"VALUES ({', '.join(f'${i}' for i in range(1, len(_WRITTEN) + 1))}) "
         f"ON CONFLICT (org, name) DO UPDATE SET {updates}",
@@ -121,7 +121,7 @@ async def upsert(row: dict[str, Any]) -> None:
 async def revoke(org: str, name: str, *, revoked_at: datetime, revoked_by: str) -> None:
     """Mark the row of `name` revoked, in place; one revoked already keeps its revocation."""
     await mode_steps.ready(STEP)
-    await pg.execute(
+    await pg.execute_in_transaction(
         "UPDATE loom.service_accounts SET revoked_at = $3, revoked_by = $4 "
         "WHERE org = $1 AND name = $2 AND revoked_at IS NULL",
         org,
@@ -133,7 +133,7 @@ async def revoke(org: str, name: str, *, revoked_at: datetime, revoked_by: str) 
 
 async def set_lineage(org: str, name: str, lineage: list[str]) -> None:
     await mode_steps.ready(STEP)
-    await pg.execute(
+    await pg.execute_in_transaction(
         "UPDATE loom.service_accounts SET lineage = $3 WHERE org = $1 AND name = $2",
         org,
         name,
@@ -187,6 +187,24 @@ async def inheriting_tokens(org: str, person: str, limit: int) -> list[str]:
         "ORDER BY created_at DESC LIMIT $3",
         org,
         person.lower(),
+        limit,
+    )
+    return [str(r["sa_subject"]) for r in rows]
+
+
+async def personal_tokens(org: str, persons: Sequence[str], kind: str, limit: int) -> list[str]:
+    """The subjects of the tokens of `kind` made in `org` under one of the lower-case
+    spellings `persons`, revoked ones too, newest first."""
+    await mode_steps.ready(STEP)
+    if pg.unstorable([org]):
+        return []
+    rows = await pg.fetch(
+        "SELECT sa_subject FROM loom.service_accounts WHERE org = $1 "
+        "AND created_by_folded = ANY($2::text[]) AND kind = $3 "
+        "ORDER BY created_at DESC LIMIT $4",
+        org,
+        pg.storable(list(persons)),
+        kind,
         limit,
     )
     return [str(r["sa_subject"]) for r in rows]

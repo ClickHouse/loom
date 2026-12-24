@@ -9,6 +9,7 @@ and the SDKs the op returns the assembled sections as they are.
 
 from __future__ import annotations
 
+import operator
 from collections.abc import Mapping
 from datetime import datetime
 from typing import Annotated, Any, ClassVar, Literal, get_args
@@ -55,6 +56,7 @@ from server.knowledge.api.models_docset import (
     LiteralPass,
     LiteralText,
     Preference,
+    RecheckPermissions,
     ReplyFormat,
     Rewrite,
     SeenRef,
@@ -67,12 +69,20 @@ from server.knowledge.api.models_docset import (
 )
 from server.knowledge.api.models_knowledge import NamedNamespaces, _SearchHit
 from server.knowledge.api.models_legal_holds import omit_none
+from server.knowledge.api.models_links import (
+    ExpandRequest,
+    LinkedItem,
+    LinkedTo,
+    NodeCut,
+    NotLinked,
+)
 from server.knowledge.api.models_live_search import LiveSourceRef
 from server.knowledge.domain.catalog_card import CardState, IndexCardType
 from server.knowledge.domain.documents import SEARCH_TOP_K_WIRE_MAX
 from server.knowledge.domain.lifecycle import LifecycleOption
 from server.live.domain import cards
 from server.live.domain.model import LegResult, ProbeState
+from server.memory.api.models_common import HoldsPrivateNotes
 from server.memory.api.models_search import (
     SEARCH_BODY_BUDGET_MAX,
     SEARCH_BODY_BUDGET_MIN,
@@ -191,9 +201,21 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
     # caller cannot read is refused (`unknown_source`). At most `search_sources_max`
     # names. Empty = every source.
     sources: list[SourceName] = Field(default_factory=list, max_length=SOURCE_FILTER_WIRE_MAX)
-    # Keep only documents from sources of these kinds (a source's `kind`); with `sources`,
-    # both must hold. At most `search_sources_max` kinds. Empty = every kind.
+    # Keep only documents from sources of these kinds (a source's `kind`), or the chunks
+    # that hold a term of the query as a key (`<kind>:<term>`) of a key kind a source's
+    # extractor declares; with `sources`, both must hold. A key kind needs a term
+    # (`key_kind_needs_query`). At most `search_sources_max` kinds. Empty = every kind.
     kinds: list[SourceKind] = Field(default_factory=list, max_length=SOURCE_FILTER_WIRE_MAX)
+    # Keep only documents with a visible link to the item at `address`, of `relations`
+    # (unset: any), `direction` read from the address's side (default both); memory,
+    # profile, conversations, tracker, the catalogue and live sources are skipped
+    # (`filtered_out`). A link counts only when the caller reads the item that asserts it
+    # and both its ends. Unset = no such filter.
+    linked_to: LinkedTo | None = None
+    # Keep only documents with no visible link of `relations`, `direction` read from the
+    # document's side; the other sections are skipped as for `linked_to`. Unset = no such
+    # filter.
+    not_linked: NotLinked | None = None
     # relevance: best first. recent: newest first by last change; the knowledge section
     # reads by words in date order with no reranker and pages past `top_k` by its
     # `cut.next`, conversations list newest first, and memory, profile and tracker are
@@ -270,6 +292,9 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
     # cut hit carries `snippet_truncated` and a `next` that reads the whole passage. Other
     # sections' hits are not cut. Unset = the whole passage.
     snippet_chars: SnippetChars = None
+    # How many top per-item knowledge hits to recheck live at the source (0 to 50, capped
+    # by knowledge_search_recheck_max_items); default 0.
+    recheck_permissions: RecheckPermissions = 0
     # Only these hit fields, by name, in every section; each hit also keeps what
     # addresses it (a document's `source_uri`, a memory's `memory_key`), its `namespace`,
     # `ref`, `next` and `source_class`. An unknown name is refused (reason
@@ -357,6 +382,10 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
     # LOOM_RERANK_ENDPOINTS_JSON (no URL). A skip is named in the knowledge leg's
     # `coverage.legs[].rerank`.
     rerank: RerankName = Field(default="", json_schema_extra=MCP_HIDDEN)
+    # What to add to each knowledge hit once the answer is ranked, which moves none:
+    # `links` adds the links of its document you may read under `linked`. Refused with a
+    # time field; unset adds nothing.
+    expand: ExpandRequest | None = None
 
     # The options knowledge.search does not take, each with why, and those both take that
     # this op reads otherwise, each with how; the op reference lists both and
@@ -406,6 +435,10 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
         "format": (
             "A table renders the hits of every section; knowledge.search renders its "
             "document and live hits."
+        ),
+        "literal": (
+            "Defaults to auto, which also runs whole-identifier passes over the documents; "
+            "knowledge.search defaults to off."
         ),
     }
 
@@ -552,6 +585,13 @@ class SearchSectionHit(  # type: ignore[call-arg]  # mypy does not read PEP 728 
             "reads it."
         ),
     ]
+    # A knowledge hit of a search with `expand.links`: the links of its document you may
+    # read and the item at each one's other end; absent when it has none.
+    linked: list[LinkedItem]
+    # The links past `linked` and the knowledge.get that reads them; absent when `linked`
+    # holds every link. A reply budget that leaves `linked` out counts its links here
+    # too, reason `reply_budget`.
+    linked_cut: NodeCut
 
 
 @with_config(ConfigDict(extra="allow", json_schema_extra={"additionalProperties": {}}))
@@ -628,7 +668,7 @@ class CatalogSearchSection(TypedDict, total=False):
     constants: Annotated[dict[str, Any], CONTENT]
 
 
-class SearchOutput(AudienceEcho):
+class SearchOutput(AudienceEcho, HoldsPrivateNotes):
     """The sections, each `{"results": [...], ...}` as its plane's search
     returns it, `{"error": ..., "results": []}` when that leg failed, or
     `{"results": [], "cut_off": "deadline"}` when the search's deadline cut it.
@@ -640,6 +680,8 @@ class SearchOutput(AudienceEcho):
     # stored version its text came from, which the read receipt records. Private, never
     # on the wire.
     _memory_hits: list[Any] = PrivateAttr(default_factory=list)
+    # The same for `memory.private_results`.
+    _private_hits: list[Any] = PrivateAttr(default_factory=list)
     # The live legs of the `live` section, as served: its read receipts. Private, never on
     # the wire.
     _live_legs: tuple[LegResult, ...] = PrivateAttr(default=())
@@ -692,6 +734,11 @@ class SearchOutput(AudienceEcho):
     # Ephemeral connected-source hits and live-source rows; absent unless the optional
     # live section answered.
     live: LiveSearchResults | None = None
+    # When no section holds a hit, one sentence that says where the memory and knowledge
+    # sections looked: the namespaces, the caller's private notes if they can have any, and
+    # what they did not search in time; absent when neither ran. Over MCP an answer whose
+    # memory section abstains and whose other sections are empty says it too.
+    searched: str = Field(default="", exclude_if=operator.not_)
     # Request options served differently from how they were asked, such as a
     # `live_deadline_ms` past its ceiling; absent when every option was served as sent.
     applied: list[Applied] = Field(default_factory=list)
@@ -705,7 +752,8 @@ class SearchOutput(AudienceEcho):
     set_changed: bool | None = None
     # The `memory.search` result plus the scoped repository's decisions, rendered as a
     # reader block, without the hits the calibration flagged below its threshold
-    # (unless every hit is flagged).
+    # (unless every hit is flagged). Its `private_results` are the caller's own private
+    # notes about the namespace, as `memory.search` answers them.
     memory: Annotated[SearchSection, WrapValidator(_preserve_section_order)] = {}
     # The `knowledge.search` result plus the scoped repository's documents, less the hits
     # under the similarity floor (`min_similarity`), which keeps a literal match and, under

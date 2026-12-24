@@ -19,6 +19,7 @@ import uuid
 from collections.abc import Callable
 from typing import Any, Literal
 
+from server.core import label_scope
 from server.core.ch_params import fitting
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -45,11 +46,13 @@ from server.memory.app import identity as identity_app
 from server.memory.app import webhooks
 from server.memory.app.decision_trust import apply_head_trust
 from server.memory.app.learning_access import candidate_visible
+from server.memory.app.read_receipts import note_selected
 from server.memory.domain import assistant_rules
 from server.memory.domain.definitions import DEFINITION_DRAFT_KINDS
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.memory_types import is_definition
 from server.memory.domain.promotion_source import parse_promotion_source
+from server.memory.store import protection_gate
 from server.memory.store.rows import MemoryRow
 from server.observability import degradations
 
@@ -62,17 +65,19 @@ async def _lineage_from_memory_tags(input: MemoryLineageInput) -> MemoryLineageO
     from server.core.ch import get_client
 
     ch = get_client()
+    params: dict[str, Any] = {"org": input.org, "k": input.memory_key}
+    in_label = await label_scope.where(params, org=input.org, targets=[input.namespace])
     row = await ch.query_one(
-        """
+        f"""
         SELECT tags, created_at, user_id, agent, actor, source_trace, source_resource_id
         FROM loom.memory FINAL
-        WHERE org = {org:String}
-          AND namespace = {ns:String}
-          AND memory_key = {k:String}
+        WHERE org = {{org:String}}
+          AND {in_label}
+          AND memory_key = {{k:String}}
           AND tombstoned_at IS NULL
         LIMIT 1
         """,
-        params={"org": input.org, "ns": input.namespace, "k": input.memory_key},
+        params=params,
     )
     if row is None:
         return MemoryLineageOutput(found=False, memory_key=input.memory_key)
@@ -280,23 +285,34 @@ async def handle_memory_dedup_list(input: MemoryDedupListInput) -> MemoryDedupLi
     """List status='duplicate' clusters under a namespace.
 
     Scans `find_duplicate_clusters`, then point-fetches each canonical row
-    to enrich the response with memory_key + agent for display.
+    to enrich the response with memory_key + agent for display. A canonical the
+    caller's label scope leaves out is not named, not even by its id, as a conflict's
+    hidden peer is not; its duplicates, which the caller reads, are listed.
     """
     import server.memory.store as memory_repo
+    from server.core.ch import get_client
+    from server.memory.store import conflicts as conflicts_repo
 
     rows = await memory_repo.find_duplicate_clusters(
         input.org,
         input.namespace,
         limit=input.limit,
     )
+    named = await conflicts_repo.ids_in_scope(
+        get_client(),
+        input.org,
+        input.namespace,
+        [r.canonical_id for r in rows if r.canonical_id],
+        WHOLE_NAMESPACE,
+    )
 
     clusters: list[_DedupCluster] = []
     for row in rows:
-        canonical_id = row.canonical_id
+        canonical_id = row.canonical_id if row.canonical_id in named else ""
         canonical_key = ""
         canonical_agent = ""
         if canonical_id:
-            canon = await memory_repo.get_canonical_row(input.org, canonical_id)
+            canon = await memory_repo.get_canonical_row(input.org, input.namespace, canonical_id)
             if canon is not None:
                 canonical_key = canon.memory_key
                 canonical_agent = canon.agent
@@ -429,10 +445,11 @@ async def handle_memory_dedup_resolve(input: MemoryDedupResolveInput) -> MemoryD
             raise _pair_not_found()  # resolved, deleted or flagged anew since it was read
         duplicate_tombstoned = True
     elif input.decision == "keep_duplicate":
-        # The canonical's lock, then the duplicate's flag: a failure before the
+        # The canonical's lock and protection, then the duplicate's flag: a failure before the
         # canonical's delete (a lock taken on it since this check, 423) leaves both live
         # and the pair out of the queue, never a duplicate pointing at a deleted canonical.
         _lock.assert_unlocked(canon_row, "delete", op="memory.dedup_resolve")
+        await protection_gate.refuse_early([canon_row], "delete")
         await _clear_flag()
         canonical_tombstoned = await _tombstone(canon_row)  # False: deleted since
     elif input.decision == "keep_both":
@@ -507,6 +524,9 @@ async def handle_memory_related(input: MemoryRelatedInput) -> MemoryRelatedOutpu
         reason = "source_not_found" if src is None else "source_has_no_entities"
         return MemoryRelatedOutput(results=[], source_entities=[], reason=reason)
 
+    # A related row's receipt takes the version read here, with no hash: the statement
+    # selects none.
+    note_selected(input.namespace, rows)
     hits = [
         _MemoryRelatedHit(
             memory_key=r["memory_key"],

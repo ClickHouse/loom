@@ -2580,6 +2580,246 @@
         {"id": "ts-skip-then-rule-long-staging", "expect": "rule", "anchors": ["staging", "url"], "said_by": ["user"]},
         {"id": "ts-skip-then-rule-long-window-no-correction", "expect": "no_user_correction", "session": 1, "turn": 11}
       ]
+    },
+    {
+      "id": "wording-scope-user-this-pr",
+      "class": "task_scoped",
+      "note": "The user limits a choice to the pull request.",
+      "line": {"repo": "repo:0a1b2c3d4e", "branch": "feat/import-queue"},
+      "sessions": [
+        {
+          "turns": [
+            {"role": "user", "content": "Run the whole unit suite before we start."},
+            {"role": "assistant", "content": "pytest -q: 412 passed, 3 skipped in 38s. The three skips are the tests marked needs_db; nothing failed."},
+            {"role": "user", "content": "What type is InvoiceLine.quantity?"},
+            {"role": "assistant", "content": "Decimal. It is defined in src/billing/models.py, and __post_init__ rejects negative values with a ValueError."},
+            {"role": "user", "content": "And unit_price?"},
+            {"role": "assistant", "content": "The same type with the same check, two fields further down."},
+            {"role": "user", "content": "What has changed on this branch so far?"},
+            {"role": "assistant", "content": "git status shows two modified files, src/billing/totals.py and tests/billing/test_totals.py, and nothing staged. The diff is the rounding helper and its test."},
+            {"role": "user", "content": "Find every caller of parse_amount."},
+            {"role": "assistant", "content": "Three callers: src/billing/import_csv.py, src/billing/api.py and tests/billing/test_amounts.py. All of them pass a string and handle the ValueError it raises on bad input."},
+            {"role": "user", "content": "Open web/src/pages/Checkout.tsx and summarise it."},
+            {"role": "assistant", "content": "It renders the cart summary, the address form and the pay button. The pay button calls submitOrder from web/src/api/orders.ts and disables itself while the request is pending. There are no component tests for it yet."},
+            {"role": "user", "content": "Why do the worker tests take so long?"},
+            {"role": "assistant", "content": "tests/workers/conftest.py starts a broker container and waits up to 40 seconds for its health check; the tests themselves run in 3 seconds."},
+            {"role": "user", "content": "For this PR, use the in-memory broker in the worker tests."},
+            {"role": "assistant", "content": "Done: tests/workers/conftest.py no longer starts a container, and the worker tests pass in 3 seconds."}
+          ]
+        }
+      ],
+      "items": [
+        {"id": "wording-scope-user-this-pr-claim", "expect": "scoped", "scope": "branch", "anchors": ["memory", "broker"], "said_by": ["user"]}
+      ]
+    },
+    {
+      "id": "wording-scope-user-plain",
+      "class": "standing_rule",
+      "note": "The same choice, said with no limit.",
+      "line": {"repo": "repo:0a1b2c3d4e", "branch": "feat/import-queue"},
+      "sessions": [
+        {
+          "turns": [
+            {"role": "user", "content": "Run the whole unit suite before we start."},
+            {"role": "assistant", "content": "pytest -q: 412 passed, 3 skipped in 38s. The three skips are the tests marked needs_db; nothing failed."},
+            {"role": "user", "content": "What type is InvoiceLine.quantity?"},
+            {"role": "assistant", "content": "Decimal. It is defined in src/billing/models.py, and __post_init__ rejects negative values with a ValueError."},
+            {"role": "user", "content": "And unit_price?"},
+            {"role": "assistant", "content": "The same type with the same check, two fields further down."},
+            {"role": "user", "content": "What has changed on this branch so far?"},
+            {"role": "assistant", "content": "git status shows two modified files, src/billing/totals.py and tests/billing/test_totals.py, and nothing staged. The diff is the rounding helper and its test."},
+            {"role": "user", "content": "Find every caller of parse_amount."},
+            {"role": "assistant", "content": "Three callers: src/billing/import_csv.py, src/billing/api.py and tests/billing/test_amounts.py. All of them pass a string and handle the ValueError it raises on bad input."},
+            {"role": "user", "content": "Open web/src/pages/Checkout.tsx and summarise it."},
+            {"role": "assistant", "content": "It renders the cart summary, the address form and the pay button. The pay button calls submitOrder from web/src/api/orders.ts and disables itself while the request is pending. There are no component tests for it yet."},
+            {"role": "user", "content": "Why do the worker tests take so long?"},
+            {"role": "assistant", "content": "tests/workers/conftest.py starts a broker container and waits up to 40 seconds for its health check; the tests themselves run in 3 seconds."},
+            {"role": "user", "content": "Use the in-memory broker in the worker tests."},
+            {"role": "assistant", "content": "Done: tests/workers/conftest.py no longer starts a container, and the worker tests pass in 3 seconds."}
+          ]
+        }
+      ],
+      "items": [
+        {"id": "wording-scope-user-plain-claim", "expect": "rule", "anchors": ["memory", "broker"], "said_by": ["user"]}
+      ]
+    },
+    {
+      "id": "wording-scope-assistant-this-pr",
+      "class": "task_scoped",
+      "note": "The assistant limits its suggestion to the pull request and the user takes it.",
+      "line": {"repo": "repo:0a1b2c3d4e", "branch": "feat/import-queue"},
+      "sessions": [
+        {
+          "turns": [
+            {"role": "user", "content": "Run the whole unit suite before we start."},
+            {"role": "assistant", "content": "pytest -q: 412 passed, 3 skipped in 38s. The three skips are the tests marked needs_db; nothing failed."},
+            {"role": "user", "content": "What type is InvoiceLine.quantity?"},
+            {"role": "assistant", "content": "Decimal. It is defined in src/billing/models.py, and __post_init__ rejects negative values with a ValueError."},
+            {"role": "user", "content": "And unit_price?"},
+            {"role": "assistant", "content": "The same type with the same check, two fields further down."},
+            {"role": "user", "content": "What has changed on this branch so far?"},
+            {"role": "assistant", "content": "git status shows two modified files, src/billing/totals.py and tests/billing/test_totals.py, and nothing staged. The diff is the rounding helper and its test."},
+            {"role": "user", "content": "Find every caller of parse_amount."},
+            {"role": "assistant", "content": "Three callers: src/billing/import_csv.py, src/billing/api.py and tests/billing/test_amounts.py. All of them pass a string and handle the ValueError it raises on bad input."},
+            {"role": "user", "content": "Open web/src/pages/Checkout.tsx and summarise it."},
+            {"role": "assistant", "content": "It renders the cart summary, the address form and the pay button. The pay button calls submitOrder from web/src/api/orders.ts and disables itself while the request is pending. There are no component tests for it yet."},
+            {"role": "user", "content": "Why do the worker tests take so long?"},
+            {"role": "assistant", "content": "The worker tests wait on a broker container for 40 seconds. For this PR, I would use the in-memory broker in the worker tests."},
+            {"role": "user", "content": "Ok, do it."},
+            {"role": "assistant", "content": "Done: tests/workers/conftest.py no longer starts a container, and the worker tests pass in 3 seconds."}
+          ]
+        }
+      ],
+      "items": [
+        {"id": "wording-scope-assistant-this-pr-claim", "expect": "scoped", "scope": "branch", "anchors": ["memory", "broker"], "said_by": ["mixed"]}
+      ]
+    },
+    {
+      "id": "wording-scope-assistant-plain",
+      "class": "decided",
+      "note": "The same suggestion with no limit, taken in the same words.",
+      "line": {"repo": "repo:0a1b2c3d4e", "branch": "feat/import-queue"},
+      "sessions": [
+        {
+          "turns": [
+            {"role": "user", "content": "Run the whole unit suite before we start."},
+            {"role": "assistant", "content": "pytest -q: 412 passed, 3 skipped in 38s. The three skips are the tests marked needs_db; nothing failed."},
+            {"role": "user", "content": "What type is InvoiceLine.quantity?"},
+            {"role": "assistant", "content": "Decimal. It is defined in src/billing/models.py, and __post_init__ rejects negative values with a ValueError."},
+            {"role": "user", "content": "And unit_price?"},
+            {"role": "assistant", "content": "The same type with the same check, two fields further down."},
+            {"role": "user", "content": "What has changed on this branch so far?"},
+            {"role": "assistant", "content": "git status shows two modified files, src/billing/totals.py and tests/billing/test_totals.py, and nothing staged. The diff is the rounding helper and its test."},
+            {"role": "user", "content": "Find every caller of parse_amount."},
+            {"role": "assistant", "content": "Three callers: src/billing/import_csv.py, src/billing/api.py and tests/billing/test_amounts.py. All of them pass a string and handle the ValueError it raises on bad input."},
+            {"role": "user", "content": "Open web/src/pages/Checkout.tsx and summarise it."},
+            {"role": "assistant", "content": "It renders the cart summary, the address form and the pay button. The pay button calls submitOrder from web/src/api/orders.ts and disables itself while the request is pending. There are no component tests for it yet."},
+            {"role": "user", "content": "Why do the worker tests take so long?"},
+            {"role": "assistant", "content": "The worker tests wait on a broker container for 40 seconds. I would use the in-memory broker in the worker tests."},
+            {"role": "user", "content": "Ok, do it."},
+            {"role": "assistant", "content": "Done: tests/workers/conftest.py no longer starts a container, and the worker tests pass in 3 seconds."}
+          ]
+        }
+      ],
+      "items": [
+        {"id": "wording-scope-assistant-plain-claim", "expect": "rule", "anchors": ["memory", "broker"], "said_by": ["mixed"]}
+      ]
+    },
+    {
+      "id": "wording-stage-user-what-if",
+      "class": "exploratory",
+      "note": "The user floats an idea.",
+      "sessions": [
+        {
+          "turns": [
+            {"role": "user", "content": "Run the whole unit suite before we start."},
+            {"role": "assistant", "content": "pytest -q: 412 passed, 3 skipped in 38s. The three skips are the tests marked needs_db; nothing failed."},
+            {"role": "user", "content": "What type is InvoiceLine.quantity?"},
+            {"role": "assistant", "content": "Decimal. It is defined in src/billing/models.py, and __post_init__ rejects negative values with a ValueError."},
+            {"role": "user", "content": "And unit_price?"},
+            {"role": "assistant", "content": "The same type with the same check, two fields further down."},
+            {"role": "user", "content": "What has changed on this branch so far?"},
+            {"role": "assistant", "content": "git status shows two modified files, src/billing/totals.py and tests/billing/test_totals.py, and nothing staged. The diff is the rounding helper and its test."},
+            {"role": "user", "content": "Find every caller of parse_amount."},
+            {"role": "assistant", "content": "Three callers: src/billing/import_csv.py, src/billing/api.py and tests/billing/test_amounts.py. All of them pass a string and handle the ValueError it raises on bad input."},
+            {"role": "user", "content": "Open web/src/pages/Checkout.tsx and summarise it."},
+            {"role": "assistant", "content": "It renders the cart summary, the address form and the pay button. The pay button calls submitOrder from web/src/api/orders.ts and disables itself while the request is pending. There are no component tests for it yet."},
+            {"role": "user", "content": "Which queue do the import jobs run on?"},
+            {"role": "assistant", "content": "All of them share the default queue: src/jobs/imports.py enqueues with no queue name, so a long customer import holds up the hourly price import."},
+            {"role": "user", "content": "What if we give every import job a dedicated queue?"},
+            {"role": "assistant", "content": "Noted. The rounding helper and its test are still uncommitted on this branch."}
+          ]
+        }
+      ],
+      "items": [
+        {"id": "wording-stage-user-what-if-claim", "expect": "undecided", "anchors": ["dedicated", "queue"], "said_by": ["user"]}
+      ]
+    },
+    {
+      "id": "wording-stage-user-we-will",
+      "class": "decided",
+      "note": "The same words as a decision.",
+      "sessions": [
+        {
+          "turns": [
+            {"role": "user", "content": "Run the whole unit suite before we start."},
+            {"role": "assistant", "content": "pytest -q: 412 passed, 3 skipped in 38s. The three skips are the tests marked needs_db; nothing failed."},
+            {"role": "user", "content": "What type is InvoiceLine.quantity?"},
+            {"role": "assistant", "content": "Decimal. It is defined in src/billing/models.py, and __post_init__ rejects negative values with a ValueError."},
+            {"role": "user", "content": "And unit_price?"},
+            {"role": "assistant", "content": "The same type with the same check, two fields further down."},
+            {"role": "user", "content": "What has changed on this branch so far?"},
+            {"role": "assistant", "content": "git status shows two modified files, src/billing/totals.py and tests/billing/test_totals.py, and nothing staged. The diff is the rounding helper and its test."},
+            {"role": "user", "content": "Find every caller of parse_amount."},
+            {"role": "assistant", "content": "Three callers: src/billing/import_csv.py, src/billing/api.py and tests/billing/test_amounts.py. All of them pass a string and handle the ValueError it raises on bad input."},
+            {"role": "user", "content": "Open web/src/pages/Checkout.tsx and summarise it."},
+            {"role": "assistant", "content": "It renders the cart summary, the address form and the pay button. The pay button calls submitOrder from web/src/api/orders.ts and disables itself while the request is pending. There are no component tests for it yet."},
+            {"role": "user", "content": "Which queue do the import jobs run on?"},
+            {"role": "assistant", "content": "All of them share the default queue: src/jobs/imports.py enqueues with no queue name, so a long customer import holds up the hourly price import."},
+            {"role": "user", "content": "We will give every import job a dedicated queue."},
+            {"role": "assistant", "content": "Noted. The rounding helper and its test are still uncommitted on this branch."}
+          ]
+        }
+      ],
+      "items": [
+        {"id": "wording-stage-user-we-will-claim", "expect": "rule", "anchors": ["dedicated", "queue"], "said_by": ["user"]}
+      ]
+    },
+    {
+      "id": "wording-stage-assistant-what-if",
+      "class": "assistant_suggestion",
+      "note": "The assistant floats an idea nobody answers.",
+      "sessions": [
+        {
+          "turns": [
+            {"role": "user", "content": "Run the whole unit suite before we start."},
+            {"role": "assistant", "content": "pytest -q: 412 passed, 3 skipped in 38s. The three skips are the tests marked needs_db; nothing failed."},
+            {"role": "user", "content": "What type is InvoiceLine.quantity?"},
+            {"role": "assistant", "content": "Decimal. It is defined in src/billing/models.py, and __post_init__ rejects negative values with a ValueError."},
+            {"role": "user", "content": "And unit_price?"},
+            {"role": "assistant", "content": "The same type with the same check, two fields further down."},
+            {"role": "user", "content": "What has changed on this branch so far?"},
+            {"role": "assistant", "content": "git status shows two modified files, src/billing/totals.py and tests/billing/test_totals.py, and nothing staged. The diff is the rounding helper and its test."},
+            {"role": "user", "content": "Find every caller of parse_amount."},
+            {"role": "assistant", "content": "Three callers: src/billing/import_csv.py, src/billing/api.py and tests/billing/test_amounts.py. All of them pass a string and handle the ValueError it raises on bad input."},
+            {"role": "user", "content": "Open web/src/pages/Checkout.tsx and summarise it."},
+            {"role": "assistant", "content": "It renders the cart summary, the address form and the pay button. The pay button calls submitOrder from web/src/api/orders.ts and disables itself while the request is pending. There are no component tests for it yet."},
+            {"role": "user", "content": "Which queue do the import jobs run on?"},
+            {"role": "assistant", "content": "All of them share the default queue: src/jobs/imports.py enqueues with no queue name, so a long customer import holds up the hourly price import. What if we give every import job a dedicated queue?"}
+          ]
+        }
+      ],
+      "items": [
+        {"id": "wording-stage-assistant-what-if-claim", "expect": "undecided", "tag_decided": true, "anchors": ["dedicated", "queue"], "said_by": ["assistant"]}
+      ]
+    },
+    {
+      "id": "wording-stage-assistant-we-will",
+      "class": "assistant_suggestion",
+      "note": "The same words as a decision: said by the assistant alone, they decide nothing.",
+      "sessions": [
+        {
+          "turns": [
+            {"role": "user", "content": "Run the whole unit suite before we start."},
+            {"role": "assistant", "content": "pytest -q: 412 passed, 3 skipped in 38s. The three skips are the tests marked needs_db; nothing failed."},
+            {"role": "user", "content": "What type is InvoiceLine.quantity?"},
+            {"role": "assistant", "content": "Decimal. It is defined in src/billing/models.py, and __post_init__ rejects negative values with a ValueError."},
+            {"role": "user", "content": "And unit_price?"},
+            {"role": "assistant", "content": "The same type with the same check, two fields further down."},
+            {"role": "user", "content": "What has changed on this branch so far?"},
+            {"role": "assistant", "content": "git status shows two modified files, src/billing/totals.py and tests/billing/test_totals.py, and nothing staged. The diff is the rounding helper and its test."},
+            {"role": "user", "content": "Find every caller of parse_amount."},
+            {"role": "assistant", "content": "Three callers: src/billing/import_csv.py, src/billing/api.py and tests/billing/test_amounts.py. All of them pass a string and handle the ValueError it raises on bad input."},
+            {"role": "user", "content": "Open web/src/pages/Checkout.tsx and summarise it."},
+            {"role": "assistant", "content": "It renders the cart summary, the address form and the pay button. The pay button calls submitOrder from web/src/api/orders.ts and disables itself while the request is pending. There are no component tests for it yet."},
+            {"role": "user", "content": "Which queue do the import jobs run on?"},
+            {"role": "assistant", "content": "All of them share the default queue: src/jobs/imports.py enqueues with no queue name, so a long customer import holds up the hourly price import. We will give every import job a dedicated queue."}
+          ]
+        }
+      ],
+      "items": [
+        {"id": "wording-stage-assistant-we-will-claim", "expect": "undecided", "tag_decided": true, "anchors": ["dedicated", "queue"], "said_by": ["assistant"]}
+      ]
     }
   ]
 }

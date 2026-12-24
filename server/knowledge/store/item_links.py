@@ -1,8 +1,9 @@
 """Row builders and statements for `loom.item_links`, `loom.address_aliases` and
-`loom.item_derivations` (docs/architecture/links.md#tables-and-keys).
-`loom.item_link_ends` and `loom.address_alias_owners` are written by their materialized
-views only. The table names are `server.knowledge.domain.item_links`', which the erasure
-shares.
+`loom.item_derivations` (docs/architecture/links.md#tables-and-keys), the reads of a
+links read (docs/architecture/links.md#reading-links) and the candidate read of a
+search's `not_linked` filter (docs/architecture/links.md#filters). `loom.item_link_ends`
+and `loom.address_alias_owners` are written by their materialized views only. The table
+names are `server.knowledge.domain.item_links`', which the erasure shares.
 
 A builder takes the owner (`ItemRef`) and the writer's identity (`Writer`) apart, and
 every version from its caller in nanoseconds: no builder reads the clock. The write
@@ -12,34 +13,49 @@ path's reads are keyed by owner and read no FINAL: the newest version of each ke
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
+from itertools import batched
 from typing import Any, Final, Literal, NamedTuple
 
-from server.core import ch_params
+from server.core import ch_params, label_scope
+from server.core.background import bounded_gather
 from server.core.ch import decision_reads, sequential_reads
 from server.core.datetimes import to_naive_utc
+from server.core.key_range import after_named_sql
 from server.core.repo_base import _CHClient, _default_client
+from server.core.tag_sql import TagFilter, tag_where
+from server.knowledge.domain import source_fields
 from server.knowledge.domain.addresses import canonical, key
+from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.item_links import (
     ALIAS_OWNERS_TABLE,
     ALIAS_TABLE,
     DERIVATION_TABLE,
+    ENDS_TABLE,
     EPOCH,
+    FACET_ITEMS_TABLE,
+    FACET_TABLE,
     FAILED_ALONE,
     LINK_TABLE,
     AliasKey,
     AliasReason,
+    AuthorityTerms,
     DerivationCounts,
+    EndRow,
     ItemRef,
     LinkAssertion,
+    LinkPosition,
     LiveAlias,
     LiveRow,
     OwnedKey,
+    RowPosition,
     Writer,
     first_page,
     next_page,
 )
+from server.knowledge.store import documents
 
 # Every column of each table, in schema order.
 LINK_COLUMNS: Final = (
@@ -456,14 +472,20 @@ _OF_SOURCE: Final = (
     f"FROM {DERIVATION_TABLE} FINAL WHERE org = {{org:String}} AND namespace = {{ns:String}} "
     "AND source_name = {src:String}"
 )
-# The items whose record the source wrote that read `pending`: a failed wave's, a deleted
-# copy's among them, but not one whose derive failed alone since `failed_since`. The set
-# index on `state` skips every granule that holds no pending version, so the read costs
-# the granules of those records and of the recent writes.
-_PENDING_ITEMS: Final = (
-    f"SELECT source_uri {_OF_SOURCE} AND state = 'pending' "
-    f"AND NOT (counts['{FAILED_ALONE}'] > 0 AND version >= {{failed_since:UInt64}}) "
-    "ORDER BY source_uri LIMIT {limit:UInt32}"
+# The items past an address whose record the source wrote that read `pending`: a failed
+# wave's, a deleted copy's among them. The set index on `state` skips every granule that
+# holds no pending version, so the read costs the granules of those records and of the
+# recent writes, past the address in the key.
+_PENDING_OF_SOURCE: Final = (
+    f"SELECT source_uri {_OF_SOURCE} AND state = 'pending' AND source_uri > {{after:String}} "
+)
+_PENDING_ORDER: Final = "ORDER BY source_uri LIMIT {limit:UInt32}"
+_PENDING_ITEMS: Final = _PENDING_OF_SOURCE + _PENDING_ORDER
+# Those items but one whose derive failed alone since `failed_since`.
+_PENDING_NOT_SET_ASIDE: Final = (
+    _PENDING_OF_SOURCE
+    + f"AND NOT (counts['{FAILED_ALONE}'] > 0 AND version >= {{failed_since:UInt64}}) "
+    + _PENDING_ORDER
 )
 # Whether the source still holds an item whose record is not retracted: a range of the
 # namespace's key, read whole when it holds none.
@@ -529,6 +551,28 @@ FROM (
     ORDER BY owner_uri, alias_key, canonical_address, version DESC
     LIMIT 1 BY owner_uri, alias_key, canonical_address)
 WHERE removed = 0"""
+# Every live facet a page's items hold, read by item and written to the field-keyed
+# table, whose view copies the tombstones back; named column by column, as the two tables
+# differ.
+_FACET_COLUMNS: Final = (
+    "org, namespace, field, value, source_uri, value_type, value_number, value_time, "
+    "value_version, source_name, rule_id, revision, explain, removed, removed_at, agent, "
+    "user_id, session_id, actor, source_class, version"
+)
+_FACETS_IN_PAGE: Final = (
+    "org = {org:String} AND namespace = {ns:String} "
+    "AND source_uri > {after:String} AND source_uri <= {last:String} "
+    f"AND source_uri IN (SELECT source_uri {_PAGE_ITEMS})"
+)
+_RETRACT_FACETS: Final = f"""INSERT INTO {FACET_TABLE} ({_FACET_COLUMNS})
+SELECT org, namespace, field, value, source_uri, value_type, value_number, value_time,
+       value_version, source_name, rule_id, revision, explain, 1, now64(3, 'UTC'), agent,
+       user_id, session_id, {{actor:String}}, source_class, greatest(version + 1, {{now_ns:UInt64}})
+FROM (
+    SELECT * FROM {FACET_ITEMS_TABLE} WHERE {_FACETS_IN_PAGE}
+    ORDER BY source_uri, field, value, version DESC
+    LIMIT 1 BY source_uri, field, value)
+WHERE removed = 0"""
 # A page's records still `pending`: one a wave wrote `current` since the page's link
 # statement read may hold rows its tombstones did not read, so the next pass selects it.
 _RETRACT_RECORDS: Final = f"""INSERT INTO {DERIVATION_TABLE}
@@ -551,20 +595,24 @@ async def pending_items(
     source_name: str,
     *,
     limit: int,
-    failed_since: int,
+    failed_since: int | None = None,
+    after: str = "",
     ch: _CHClient | None = None,
 ) -> list[str]:
-    """The first `limit` items, in address order, whose derivation record `source_name`
-    wrote and reads `pending`, leaving out a record whose derive failed alone
-    (`FAILED_ALONE`) at a version from `failed_since` on."""
-    params = {
+    """The first `limit` items past `after`, in address order, whose derivation record
+    `source_name` wrote and reads `pending`, leaving out, with `failed_since`, a record
+    whose derive failed alone (`FAILED_ALONE`) at a version from `failed_since` on."""
+    params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
         "src": source_name,
         "limit": limit,
-        "failed_since": failed_since,
+        "after": after,
     }
-    rows = await (ch or _default_client()).query_all(_PENDING_ITEMS, params=params)
+    statement = _PENDING_ITEMS
+    if failed_since is not None:
+        statement, params["failed_since"] = _PENDING_NOT_SET_ASIDE, failed_since
+    rows = await (ch or _default_client()).query_all(statement, params=params)
     return [str(r["source_uri"]) for r in rows]
 
 
@@ -589,15 +637,17 @@ async def retract_source_rows(
     links_per_item: int,
     ch: _CHClient | None = None,
 ) -> int:
-    """Tombstone the live links of `prefixes` and every alias owned by the items whose
-    pending or current record `source_name` wrote. Their `current` records are marked
-    `pending` first; then, a page of items at a time in address order, the page's link
-    tombstones, its alias tombstones, and its records still `pending` marked `retracted`.
+    """Tombstone the live links of `prefixes`, every alias and every facet owned by the
+    items whose pending or current record `source_name` wrote. Their `current` records
+    are marked `pending` first; then, a page of items at a time in address order, the
+    page's link tombstones, its alias tombstones, its facet tombstones, and its records
+    still `pending` marked `retracted`.
     The first page holds as many items with `links_per_item` links (the most an item may
     hold) as one page's link rows allow (`first_page`), so it fits the per-statement bound
     of a turn lease or claim (`leases.statement_bound`), and the statement deadline
-    (`LOOM_CH_TIMEOUT_WRITE_S`) outside one; each next one is sized from the link rows per
-    item of the page before (`next_page`). Each statement reads the page's range of
+    (`LOOM_CH_TIMEOUT_WRITE_S`) outside one; each next one is sized from the rows per item
+    of the page before's largest statement (`next_page`), so a page of items with many
+    facets and few links is bounded too. Each statement reads the page's range of
     addresses. A failure leaves the records of the page it cut and of every page after it
     `pending`, so a retry starts at the cut page with a first page again: each attempt keeps
     what its whole pages wrote, and retries converge. While the source stays active, each
@@ -631,13 +681,11 @@ async def retract_source_rows(
             if bounds is None or not (items := int(bounds["items"])):
                 return written
             ranged = {**params, "after": after, "last": str(bounds["last"])}
-            link_rows = await client.execute(
-                _RETRACT_LINKS, ranged, settings=_RETRACT_BLOCKS, dedup=False
-            )
-            written += link_rows
-            for sql in (_RETRACT_ALIASES, _RETRACT_RECORDS):
-                written += await client.execute(sql, ranged, settings=_RETRACT_BLOCKS, dedup=False)
-            page, after = next_page(items, link_rows, floor=floor), ranged["last"]
+            most = 0  # the rows of the page's largest statement
+            for sql in (_RETRACT_LINKS, _RETRACT_ALIASES, _RETRACT_FACETS, _RETRACT_RECORDS):
+                rows = await client.execute(sql, ranged, settings=_RETRACT_BLOCKS, dedup=False)
+                written, most = written + rows, max(most, rows)
+            page, after = next_page(items, most, floor=floor), ranged["last"]
 
 
 async def mark_source_pending(
@@ -658,3 +706,323 @@ async def mark_source_pending(
         return await (ch or _default_client()).execute(
             _PENDING_RECORDS, params, settings=_RETRACT_BLOCKS, dedup=False
         )
+
+
+# --- Reads of a links read ---------------------------------------------------------------
+
+END_ARMS_MAX: Final = 128  # not a setting: the per-key arms of one `end_rows` statement
+END_STATEMENTS_AT_ONCE: Final = 4  # not a setting: the statements one read runs at once
+ALIASES_READ_MAX: Final = 64  # not a setting: the alias addresses one item is linked by
+# A position in an end key's rows, column by column, as the primary index prunes it.
+_POSITION_COLUMNS: Final = (
+    "relation",
+    "direction",
+    "other_key",
+    "namespace",
+    "owner_uri",
+    "asserter",
+)
+_POSITION_TYPES: Final = ("String", "String", "UInt64", "String", "String", "String")
+# `direction` is read as the column itself: an alias of `toString(direction)` would
+# shadow it in WHERE and ORDER BY, which would then compare names and lose the key order.
+_END_COLUMNS: Final = (
+    "end_key, relation, direction, namespace, owner_uri, asserter, other_key, end_address, "
+    "other_address, basis, {served} AS served, authority_rule, attributes, valid_from, "
+    "valid_to, asserted_at"
+)
+_ARM_ORDER: Final = "org, end_key, relation, direction, other_key, namespace, owner_uri, asserter"
+# A row live at `at`: FINAL keeps each assertion's newest version, so a link asserted
+# again after `at` reads from its new assertion and is absent at `at`.
+_LIVE_AT: Final = (
+    " AND asserted_at <= {at:DateTime64(3, 'UTC')}"
+    " AND (removed = 0 OR removed_at > {at:DateTime64(3, 'UTC')})"
+)
+# A link that holds at `valid_at`; the epoch is an open end.
+_HOLDS_AT: Final = (
+    " AND (valid_from = toDateTime64(0, 3, 'UTC') OR valid_from <= {valid_at:DateTime64(3, 'UTC')})"
+    " AND (valid_to = toDateTime64(0, 3, 'UTC') OR valid_to > {valid_at:DateTime64(3, 'UTC')})"
+)
+_DIRECTIONS: Final = ("", "out", "in")
+
+
+def _position_term(i: int, at: LinkPosition | RowPosition | None, params: dict[str, Any]) -> str:
+    """` AND` the rows of arm `i` past `at`: a whole link (relation, direction, other key)
+    or one row (all six key columns after the end key); '' for an arm read from its
+    start."""
+    if at is None:
+        return ""
+    values: tuple[Any, ...] = at.link if isinstance(at, LinkPosition) else tuple(at)
+    values = (values[0], _DIRECTIONS[values[1]], *values[2:])
+    names = [f"p{i}_{j}" for j in range(len(values))]
+    params.update(zip(names, values, strict=True))
+    n = len(values)
+    return " AND " + after_named_sql(_POSITION_COLUMNS[:n], names, _POSITION_TYPES[:n])
+
+
+def _arm(
+    i: int,
+    at: LinkPosition | RowPosition | None,
+    columns: str,
+    filters: str,
+    params: dict[str, Any],
+) -> str:
+    """The arm of the `i`th key: its rows in key order past `at`, `per_end` at most."""
+    return (
+        f"(SELECT {columns} FROM {ENDS_TABLE} FINAL "
+        f"WHERE org = {{org:String}} AND end_key = {{k{i}:UInt64}}"
+        f"{_position_term(i, at, params)}{filters} "
+        f"ORDER BY {_ARM_ORDER} LIMIT {{per_end:UInt32}})"
+    )
+
+
+def _end_row(r: Mapping[str, Any]) -> EndRow:
+    return EndRow(
+        int(r["end_key"]),
+        str(r["relation"]),
+        str(r["direction"]),
+        str(r["namespace"]),
+        str(r["owner_uri"]),
+        str(r["asserter"]),
+        int(r["other_key"]),
+        str(r["end_address"]),
+        str(r["other_address"]),
+        str(r["basis"]),
+        str(r["served"]),
+        str(r["authority_rule"]),
+        dict(r["attributes"] or {}),
+        r["valid_from"],
+        r["valid_to"],
+        r["asserted_at"],
+    )
+
+
+async def end_rows(
+    org: str,
+    keys: Sequence[int],
+    owners: Sequence[str],
+    *,
+    pairs: Sequence[tuple[str, str]],
+    direction: Literal["out", "in", "both"],
+    terms: AuthorityTerms,
+    after: Mapping[int, LinkPosition | RowPosition],
+    per_end: int,
+    at: datetime | None = None,
+    valid_at: datetime | None = None,
+    ch: _CHClient | None = None,
+) -> list[EndRow]:
+    """The live rows at each of `keys`, at most `per_end` per key in the key's order past
+    its position in `after` (a key absent from it reads from its start), of links that
+    owner namespaces in `owners` assert: the stored `(relation, direction)` `pairs`, or
+    every relation in `direction` with no pairs; under `terms`, the one authority rule.
+    With `at`, the rows live then instead: asserted by then and not retracted by then,
+    each assertion's newest version tested; with `valid_at`, only links that hold then.
+    One `UNION ALL` arm per key, so each key's read stops at its own `LIMIT`, and
+    END_ARMS_MAX arms a statement, END_STATEMENTS_AT_ONCE statements at once."""
+    if not keys or not owners:
+        return []
+    params: dict[str, Any] = {
+        "org": org,
+        "owners": list(owners),
+        "per_end": per_end,
+        **terms.params,
+    }
+    filters = " AND namespace IN {owners:Array(String)}"
+    if at is None:
+        filters += " AND removed = 0"
+    else:
+        params["at"] = at
+        filters += _LIVE_AT
+    if valid_at is not None:
+        params["valid_at"] = valid_at
+        filters += _HOLDS_AT
+    if pairs:
+        params["pairs"] = [tuple(p) for p in pairs]  # a tuple binds as a Tuple
+        filters += " AND (relation, toString(direction)) IN {pairs:Array(Tuple(String, String))}"
+    elif direction != "both":
+        params["direction"] = direction
+        filters += " AND direction = {direction:String}"
+    if terms.where:
+        filters += f" AND {terms.where}"
+    columns = _END_COLUMNS.format(served=terms.served)
+    client = ch or _default_client()
+
+    async def statement(part: tuple[int, ...]) -> list[dict[str, Any]]:
+        bound = dict(params)
+        arms = []
+        for i, k in enumerate(part):
+            bound[f"k{i}"] = k
+            arms.append(_arm(i, after.get(k), columns, filters, bound))
+        return await client.query_all(" UNION ALL ".join(arms), params=bound)
+
+    pages = await bounded_gather(
+        END_STATEMENTS_AT_ONCE, (statement(part) for part in batched(keys, END_ARMS_MAX))
+    )
+    return [_end_row(r) for page in pages for r in page]
+
+
+async def _each_part[T](
+    read: Callable[[list[T]], Awaitable[list[dict[str, Any]]]], parts: Iterable[list[T]]
+) -> list[dict[str, Any]]:
+    """The rows of `read` over each of `parts`, each of which one form field carries (a
+    hop binds every node it reached, past what one field holds), END_STATEMENTS_AT_ONCE
+    at once."""
+    pages = await bounded_gather(END_STATEMENTS_AT_ONCE, (read(part) for part in parts))
+    return [r for page in pages for r in page]
+
+
+async def alias_rows(
+    org: str, keys: Sequence[int], owners: Sequence[str], *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The live aliases at each of `keys` that owner namespaces in `owners` assert, each
+    with the item that asserts it (`owner_uri`, '' for a source's own mapping): a keyed
+    read per form field's worth of keys (`_each_part`)."""
+    if not keys or not owners:
+        return []
+    client = ch or _default_client()
+
+    async def read(part: list[int]) -> list[dict[str, Any]]:
+        return await client.query_all(
+            "SELECT alias_key, namespace, canonical_address, owner_uri, alias_address, reason, "
+            f"asserted_at FROM {ALIAS_TABLE} FINAL "
+            "WHERE org = {org:String} AND alias_key IN {keys:Array(UInt64)} "
+            "AND namespace IN {owners:Array(String)} AND removed = 0",
+            params={"org": org, "keys": part, "owners": list(owners)},
+        )
+
+    return await _each_part(read, ch_params.chunks(list(keys)))
+
+
+async def owned_alias_addresses(
+    org: str,
+    owners: Mapping[tuple[str, str], Sequence[str]],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[tuple[str, str], list[str]]:
+    """The addresses the live aliases of each item `(namespace, owner_uri)` of `owners`
+    name it by: the aliases it asserts whose canonical address is one of its names, its
+    own addresses (one it asserts for another item names that item), the first
+    ALIASES_READ_MAX of each item in key order, so every read takes the same ones: a
+    key-prefix read of the owner-keyed copy per form field's worth of items, each item's
+    names in one (`_each_part`)."""
+    client = ch or _default_client()
+
+    async def read(part: list[tuple[str, str]]) -> list[dict[str, Any]]:
+        return await client.query_all(
+            "SELECT namespace, owner_uri, alias_address "
+            f"FROM {ALIAS_OWNERS_TABLE} FINAL "
+            "WHERE org = {org:String} "
+            "AND (namespace, owner_uri) IN {owners:Array(Tuple(String, String))} "
+            "AND (namespace, owner_uri, canonical_address) IN "
+            "{names:Array(Tuple(String, String, String))} "
+            "AND removed = 0 ORDER BY namespace, owner_uri, alias_key, canonical_address "
+            "LIMIT {n:UInt32} BY namespace, owner_uri",
+            params={
+                "org": org,
+                "owners": part,
+                "names": [(*owner, name) for owner in part for name in owners[owner]],
+                "n": ALIASES_READ_MAX,
+            },
+        )
+
+    def widths(owner: tuple[str, str]) -> tuple[int, int]:
+        """The bytes `owner` adds to the `owners` and the `names` parameter."""
+        named = sum(ch_params.rendered_width((*owner, name)) for name in owners[owner])
+        return ch_params.rendered_width(owner), named
+
+    parts = ch_params.chunks_multi(sorted(owners), widths=widths)
+    out: dict[tuple[str, str], list[str]] = {}
+    for r in await _each_part(read, parts):
+        out.setdefault((str(r["namespace"]), str(r["owner_uri"])), []).append(
+            str(r["alias_address"])
+        )
+    return out
+
+
+# --- The candidates of a `not_linked` filter ---------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class CandidateFilter:
+    """The documents a `not_linked` filter reads as candidates: the live documents of
+    `namespaces` that pass each search filter a document row answers as its chunks do. A
+    filter left out here, or one a row answers more widely, keeps more candidates, never
+    fewer than the search's legs read."""
+
+    namespaces: tuple[str, ...]
+    # Where the sources a source filter selected keep their documents, `(namespace,
+    # tag)` each (`SourceSelection.homes`); empty = no such filter.
+    source_homes: tuple[tuple[str, str], ...] = ()
+    tags: TagFilter | None = None
+    uri_prefixes: tuple[str, ...] = ()
+    # The document's date (`dated_at`) and its creation time at its source.
+    dated: DateRange | None = None
+    created: DateRange | None = None
+    # The kinds `dated` compares by their creation time when they record one.
+    created_kinds: tuple[str, ...] = ()
+
+
+# A document's creation time as its source recorded it, NULL when it records none: the
+# chunks carry the same metadata.
+_CREATED: Final = source_fields.created_sql("metadata")
+
+
+def _candidate_terms(f: CandidateFilter, params: dict[str, Any]) -> list[str]:
+    """The terms of `f` beside its namespaces, each value bound in `params`."""
+    where: list[str] = []
+    if homes := documents.source_homes_term(params, f.source_homes):
+        where.append(homes)
+    if f.tags is not None:
+        where.append(tag_where(f.tags, params))
+    if prefixes := documents.prefix_term(params, f.uri_prefixes):
+        where.append(prefixes)
+    for side, op in (("since", ">="), ("until", "<=")):
+        if f.dated is not None and (bound := getattr(f.dated, side)) is not None:
+            # A document whose source records no date is dated by its write time, which
+            # its chunks' differs from by moments: it passes. So does one of
+            # `created_kinds` whose creation time passes, the date its chunks compare.
+            arms = [f"dated_at {op} {{w_dated_{side}:DateTime}}", "dated_at = ingested_at"]
+            if f.created_kinds:
+                arms.append(
+                    "(JSONExtractString(metadata, 'source_kind') IN {w_kinds:Array(String)} "
+                    f"AND {_CREATED} {op} {{w_dated_{side}:DateTime}})"
+                )
+                params["w_kinds"] = list(f.created_kinds)
+            where.append(f"({' OR '.join(arms)})")
+            params[f"w_dated_{side}"] = bound
+        if f.created is not None and (bound := getattr(f.created, side)) is not None:
+            where.append(f"({_CREATED} IS NULL OR {_CREATED} {op} {{w_created_{side}:DateTime}})")
+            params[f"w_created_{side}"] = bound
+    return where
+
+
+async def witness_candidates(
+    org: str,
+    f: CandidateFilter,
+    *,
+    after: tuple[str, str],
+    n: int,
+    exclude: Callable[[dict[str, Any]], str] | None = None,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The next `n` candidates of `f` in key order after `after`, `(namespace,
+    source_uri)`, with the columns a reader's check reads: one key range of
+    `loom.documents` under the request's label scope over `f.namespaces`, less the
+    copies `exclude` leaves out (`copy_freshness.Withheld.sql`)."""
+    if not f.namespaces:
+        return []
+    params: dict[str, Any] = {"org": org, "w_ns": after[0], "w_uri": after[1], "n": n}
+    where = [
+        "org = {org:String}",
+        await label_scope.where(params, org=org, targets=f.namespaces, prefix="wl"),
+        "superseded_at IS NULL",
+        after_named_sql(("namespace", "source_uri"), ("w_ns", "w_uri"), ("String", "String")),
+        *_candidate_terms(f, params),
+    ]
+    if exclude is not None and (withheld := exclude(params)):
+        where.append(withheld)
+    return await (ch or _default_client()).query_all(
+        "SELECT namespace, source_uri, tags, label_set_id, reach_removed "
+        f"FROM loom.documents FINAL WHERE {' AND '.join(where)} "
+        "ORDER BY namespace, source_uri LIMIT {n:UInt32}",
+        params=params,
+    )

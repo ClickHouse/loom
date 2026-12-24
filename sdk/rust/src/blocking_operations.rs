@@ -187,6 +187,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::MemoryAutoRetirementsOutput>, crate::CallFailure> {
         self.call("memory.auto_retirements", &request, options)
     }
+    /// Call `memory.clean_up`.
+    pub fn memory_clean_up(
+        &self,
+        request: crate::MemoryCleanUpInput,
+    ) -> Result<crate::MemoryCleanUpOutput, crate::Error> {
+        self.memory_clean_up_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.clean_up` with per-request options and metadata.
+    pub fn memory_clean_up_with_options(
+        &self,
+        request: crate::MemoryCleanUpInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::MemoryCleanUpOutput>, crate::CallFailure> {
+        self.call("memory.clean_up", &request, options)
+    }
     /// Call `memory.move`.
     pub fn memory_move(
         &self,
@@ -203,6 +220,23 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::MemoryMoveOutput>, crate::CallFailure> {
         self.call("memory.move", &request, options)
+    }
+    /// Call `memory.move_to_team`.
+    pub fn memory_move_to_team(
+        &self,
+        request: crate::MemoryMoveToTeamInput,
+    ) -> Result<crate::MemoryMoveToTeamOutput, crate::Error> {
+        self.memory_move_to_team_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.move_to_team` with per-request options and metadata.
+    pub fn memory_move_to_team_with_options(
+        &self,
+        request: crate::MemoryMoveToTeamInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::MemoryMoveToTeamOutput>, crate::CallFailure> {
+        self.call("memory.move_to_team", &request, options)
     }
     /// Call `memory.clear`.
     pub fn memory_clear(
@@ -1224,6 +1258,57 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::MemorySuggestionDecideOutput>, crate::CallFailure> {
         self.call("memory.suggestion_decide", &request, options)
+    }
+    /// Call `memory.suggest_change`.
+    pub fn memory_suggest_change(
+        &self,
+        request: crate::SuggestChangeInput,
+    ) -> Result<crate::SuggestChangeOutput, crate::Error> {
+        self.memory_suggest_change_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.suggest_change` with per-request options and metadata.
+    pub fn memory_suggest_change_with_options(
+        &self,
+        request: crate::SuggestChangeInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::SuggestChangeOutput>, crate::CallFailure> {
+        self.call("memory.suggest_change", &request, options)
+    }
+    /// Call `memory.change_requests`.
+    pub fn memory_change_requests(
+        &self,
+        request: crate::ChangeRequestsInput,
+    ) -> Result<crate::ChangeRequestsOutput, crate::Error> {
+        self.memory_change_requests_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.change_requests` with per-request options and metadata.
+    pub fn memory_change_requests_with_options(
+        &self,
+        request: crate::ChangeRequestsInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::ChangeRequestsOutput>, crate::CallFailure> {
+        self.call("memory.change_requests", &request, options)
+    }
+    /// Call `memory.change_request_decide`.
+    pub fn memory_change_request_decide(
+        &self,
+        request: crate::ChangeRequestDecideInput,
+    ) -> Result<crate::ChangeRequestDecideOutput, crate::Error> {
+        self.memory_change_request_decide_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.change_request_decide` with per-request options and metadata.
+    pub fn memory_change_request_decide_with_options(
+        &self,
+        request: crate::ChangeRequestDecideInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::ChangeRequestDecideOutput>, crate::CallFailure> {
+        self.call("memory.change_request_decide", &request, options)
     }
     /// Call `memory.consolidate`.
     pub fn memory_consolidate(
@@ -4307,6 +4392,40 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::CostAgentSummaryOutput>, crate::CallFailure> {
         self.call("cost.agent_summary", &request, options)
     }
+    /// Call `session.receipt`.
+    pub fn session_receipt(
+        &self,
+        request: crate::SessionReceiptInput,
+    ) -> Result<crate::SessionReceiptOutput, crate::Error> {
+        self.session_receipt_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `session.receipt` with per-request options and metadata.
+    pub fn session_receipt_with_options(
+        &self,
+        request: crate::SessionReceiptInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::SessionReceiptOutput>, crate::CallFailure> {
+        self.call("session.receipt", &request, options)
+    }
+    /// Call `session.list`.
+    pub fn session_list(
+        &self,
+        request: crate::SessionListInput,
+    ) -> Result<crate::SessionListOutput, crate::Error> {
+        self.session_list_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `session.list` with per-request options and metadata.
+    pub fn session_list_with_options(
+        &self,
+        request: crate::SessionListInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::SessionListOutput>, crate::CallFailure> {
+        self.call("session.list", &request, options)
+    }
     /// Call `usage.month`.
     pub fn usage_month(
         &self,
@@ -4612,6 +4731,40 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::AuditListOutput>, crate::CallFailure> {
         self.call("audit.list", &request, options)
+    }
+    /// Call `audit.reads`.
+    pub fn audit_reads(
+        &self,
+        request: crate::AuditReadsInput,
+    ) -> Result<crate::AuditReadsOutput, crate::Error> {
+        self.audit_reads_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `audit.reads` with per-request options and metadata.
+    pub fn audit_reads_with_options(
+        &self,
+        request: crate::AuditReadsInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::AuditReadsOutput>, crate::CallFailure> {
+        self.call("audit.reads", &request, options)
+    }
+    /// Call `compliance.export`.
+    pub fn compliance_export(
+        &self,
+        request: crate::ComplianceExportInput,
+    ) -> Result<crate::ComplianceExportOutput, crate::Error> {
+        self.compliance_export_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `compliance.export` with per-request options and metadata.
+    pub fn compliance_export_with_options(
+        &self,
+        request: crate::ComplianceExportInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::ComplianceExportOutput>, crate::CallFailure> {
+        self.call("compliance.export", &request, options)
     }
     /// Call `namespace.register`.
     pub fn namespace_register(
@@ -5360,6 +5513,23 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::GrantsListOutput>, crate::CallFailure> {
         self.call("grants.list", &request, options)
+    }
+    /// Call `grants.resolve`.
+    pub fn grants_resolve(
+        &self,
+        request: crate::GrantsResolveInput,
+    ) -> Result<crate::GrantsResolveOutput, crate::Error> {
+        self.grants_resolve_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `grants.resolve` with per-request options and metadata.
+    pub fn grants_resolve_with_options(
+        &self,
+        request: crate::GrantsResolveInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::GrantsResolveOutput>, crate::CallFailure> {
+        self.call("grants.resolve", &request, options)
     }
     /// Call `grants.pending_for_me`.
     pub fn grants_pending_for_me(
@@ -6307,6 +6477,74 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::DelegationRevokeOutput>, crate::CallFailure> {
         self.call("delegation.revoke", &request, options)
+    }
+    /// Call `delegation.admin_consent.set`.
+    pub fn delegation_admin_consent_set(
+        &self,
+        request: crate::AdminConsentSetInput,
+    ) -> Result<crate::AdminConsentSetOutput, crate::Error> {
+        self.delegation_admin_consent_set_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `delegation.admin_consent.set` with per-request options and metadata.
+    pub fn delegation_admin_consent_set_with_options(
+        &self,
+        request: crate::AdminConsentSetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::AdminConsentSetOutput>, crate::CallFailure> {
+        self.call("delegation.admin_consent.set", &request, options)
+    }
+    /// Call `delegation.admin_consent.revoke`.
+    pub fn delegation_admin_consent_revoke(
+        &self,
+        request: crate::AdminConsentRevokeInput,
+    ) -> Result<crate::AdminConsentRevokeOutput, crate::Error> {
+        self.delegation_admin_consent_revoke_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `delegation.admin_consent.revoke` with per-request options and metadata.
+    pub fn delegation_admin_consent_revoke_with_options(
+        &self,
+        request: crate::AdminConsentRevokeInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::AdminConsentRevokeOutput>, crate::CallFailure> {
+        self.call("delegation.admin_consent.revoke", &request, options)
+    }
+    /// Call `delegation.admin_consent.list`.
+    pub fn delegation_admin_consent_list(
+        &self,
+        request: crate::AdminConsentListInput,
+    ) -> Result<crate::AdminConsentListOutput, crate::Error> {
+        self.delegation_admin_consent_list_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `delegation.admin_consent.list` with per-request options and metadata.
+    pub fn delegation_admin_consent_list_with_options(
+        &self,
+        request: crate::AdminConsentListInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::AdminConsentListOutput>, crate::CallFailure> {
+        self.call("delegation.admin_consent.list", &request, options)
+    }
+    /// Call `identity.members_in`.
+    pub fn identity_members_in(
+        &self,
+        request: crate::IdentityMembersInInput,
+    ) -> Result<crate::IdentityMembersInOutput, crate::Error> {
+        self.identity_members_in_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `identity.members_in` with per-request options and metadata.
+    pub fn identity_members_in_with_options(
+        &self,
+        request: crate::IdentityMembersInInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::IdentityMembersInOutput>, crate::CallFailure> {
+        self.call("identity.members_in", &request, options)
     }
     /// Call `facts.list`.
     pub fn facts_list(

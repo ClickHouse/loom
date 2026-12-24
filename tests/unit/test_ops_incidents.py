@@ -234,6 +234,48 @@ async def test_the_worker_read_names_the_enabled_workers_and_this_deployments_la
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("provider", "incident"), [("openai", True), ("none", False)])
+async def test_a_worker_held_for_an_llm_is_no_worker_incident(
+    monkeypatch, provider: str, incident: bool
+) -> None:
+    """Under LOOM_LLM_PROVIDER=none the supervisor runs no pass of a `needs_llm` worker,
+    so the streak its last passes left stays its freshest row for the whole window while
+    `workers.status` reads it off. It is no current incident; a worker with no LLM work
+    still is."""
+    monkeypatch.setattr(settings, "structured_profile_enabled", True)
+    monkeypatch.setattr(settings, "llm_provider", provider)
+    monkeypatch.setattr(settings, "llm_model", "gpt-6-luna" if provider == "openai" else "")
+    finished = datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=4)
+    stored = {
+        name: {
+            "worker": name,
+            "consecutive_failures": 4,
+            "error_class": "RateLimitError",
+            "last_finished": finished,
+        }
+        for name in ("structured_profile", "embedding_worker")
+    }
+
+    def streaks(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        # The statement keeps the workers it is given (`worker IN {workers}`).
+        return [row for name, row in stored.items() if name in params["workers"]]
+
+    (
+        RecordingCH()
+        .on("loom.worker_status", streaks)
+        .on("sli_minute", [])
+        .on("loom.code_index_state", [])
+        .on(PING, UP)
+        .install(monkeypatch)
+    )
+
+    out = await _incidents()
+
+    workers = sorted(i.subject for i in out.incidents if i.kind == "worker")
+    assert workers == ["embedding_worker", *(["structured_profile"] if incident else [])]
+
+
+@pytest.mark.asyncio
 async def test_a_class_is_an_incident_from_the_failure_share_and_the_call_floor(
     monkeypatch: pytest.MonkeyPatch, mode: str
 ) -> None:
@@ -409,7 +451,7 @@ async def test_a_clickhouse_outage_after_the_startup_gates_passed_is_an_incident
     ch = RecordingCH().on("", _answer).install(monkeypatch)
     boot.register_readiness_checks(ch)
     gates = {n: e for n, e in readiness._CHECKS.items() if e.startup}
-    assert sorted(gates) == ["clickhouse", "migrations"]
+    assert sorted(gates) == ["clickhouse", "migrations", "sealing_root"]
     monkeypatch.setattr(readiness, "_CHECKS", gates)
     clock = ManualClock(t=1000.0)
     monkeypatch.setattr(readiness, "time", clock)  # incidents' ping cache keeps the real clock
@@ -647,8 +689,20 @@ async def test_an_org_admin_reading_by_its_reach_reads_counts_only_with_no_repos
 
 # What the sources statement answers: the sample, each row with the total.
 _FAILING = [
-    {"namespace": "team", "source_name": "decks", "status": "credential_invalid", "failing": 7},
-    {"namespace": "ops", "source_name": "runbooks", "status": "rate_limited", "failing": 7},
+    {
+        "namespace": "team",
+        "source_name": "decks",
+        "status": "credential_invalid",
+        "no_access": [],
+        "failing": 7,
+    },
+    {
+        "namespace": "ops",
+        "source_name": "runbooks",
+        "status": "failed",
+        "no_access": ["acme/api", "acme/web"],
+        "failing": 7,
+    },
 ]
 
 
@@ -666,8 +720,10 @@ async def test_the_callers_org_failing_sources_are_listed_and_never_degrade_stat
     assert out.sources.read == "read" and out.sources.failing == 7
     assert [(s.namespace, s.name, s.status) for s in out.sources.sample] == [
         ("team", "decks", "credential_invalid"),
-        ("ops", "runbooks", "rate_limited"),
+        ("ops", "runbooks", "failed"),
     ]
+    # A source whose repositories could not be read names them.
+    assert [s.no_access for s in out.sources.sample] == [[], ["acme/api", "acme/web"]]
     (read,) = ch.statements(FAILING_READ)
     assert read.params["org"] == "acme"  # the caller's org, never another
     assert read.params["limit"] == incidents.MAX_SOURCE_SAMPLE == 5

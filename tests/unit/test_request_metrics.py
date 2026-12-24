@@ -451,9 +451,7 @@ async def test_a_bots_flag_refusals_count_under_their_own_reasons(
     from server.transport import gates, http
 
     monkeypatch.setattr(revocation, "_loaded", True)
-    pending = mint_token(
-        "sa:bot", "acme", ["shop"], ["viewer"], bot_flags={"require_audience": True}
-    )
+    pending = mint_token("sa:bot", "acme", ["shop"], ["viewer"], bot_flags={"later": True})
     headers = [(b"authorization", f"Bearer {pending}".encode())]
     with pytest.raises(HTTPException) as e:
         await http._extract_auth(Request({"type": "http", "headers": headers}))
@@ -606,7 +604,7 @@ def test_a_process_that_refuses_its_traffic_counts_each_refusal(
     if code == "AUTH_UNAVAILABLE":
         monkeypatch.setattr(cell, "gate_reason", lambda: "the cell's rows are unread")
     elif code == "CONFIG_DRIFT":
-        monkeypatch.setattr(deployment_config, "drift", lambda: ["embedder"])
+        monkeypatch.setattr(deployment_config, "drifted", lambda: True)
     else:
         refusal = "off the gateway" if code == "GATEWAY_REQUIRED" else ""
         client.gate.close("t", refusal=refusal)  # type: ignore[attr-defined]

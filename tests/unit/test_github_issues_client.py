@@ -8,6 +8,7 @@ scope (`draw_scope`)."""
 from __future__ import annotations
 
 import json
+import re
 import time
 from dataclasses import replace
 from typing import Any
@@ -84,6 +85,86 @@ async def test_a_permission_of_another_shape_is_refused_and_never_named(
     assert "Deploy" not in str(refused.value) and "<b>" not in str(refused.value)
 
 
+@pytest.mark.parametrize("level", ["write", "admin", "w" * 16])
+async def test_a_level_with_the_shape_of_one_is_named(
+    fake: FakeGitHub, app: github_feed.Application, level: str
+) -> None:
+    fake.permissions = {**READ, "contents": level}
+    with pytest.raises(github_issues.PermissionRefused) as refused:
+        await github_issues.installation(app)
+    assert refused.value.names == (f"contents:{level}",)
+    assert str(refused.value) == f"github installation: beyond read: contents:{level}"
+
+
+# Levels an answer may state that have no shape of one, a JSON value that is no string
+# among them.
+OTHER_LEVELS: dict[str, Any] = {
+    "upper_case": "Write",
+    "space": "read write",
+    "punctuation": "write!",
+    "colon": "wr:ite",
+    "markup": "<b>write</b>",
+    "digit": "write2",
+    "control_character": "write\x00",
+    "line_break_at_the_end": "write\n",
+    "line_break_inside": "write\r\nadmin",
+    "letter_outside_ascii": "wr\u0131te",
+    "seventeen_letters": "w" * 17,
+    "forty_letters": "w" * 40,
+    "empty": "",
+    "number": 7,
+    "true": True,
+    "list": ["write"],
+    "object": {"write": "admin"},
+    "none": None,
+}
+
+
+@pytest.mark.parametrize("level", list(OTHER_LEVELS.values()), ids=list(OTHER_LEVELS))
+async def test_a_level_of_another_shape_is_refused_and_never_named(
+    fake: FakeGitHub, app: github_feed.Application, level: Any
+) -> None:
+    """Fails when a refusal holds any of a level the answer states in another shape."""
+    fake.permissions = {**READ, "contents": level}
+    with pytest.raises(github_issues.PermissionRefused) as refused:
+        await github_issues.installation(app)
+    assert refused.value.names == (f"contents:{github_issues.UNRECOGNISED_LEVEL}",)
+    assert str(refused.value) == "github installation: beyond read: contents:unrecognised_level"
+
+
+@pytest.mark.parametrize("level", ["NaN", "Infinity", "1e999"])
+async def test_a_level_stated_as_a_bare_nan_or_infinity_is_refused_and_never_named(
+    fake: FakeGitHub, app: github_feed.Application, level: str
+) -> None:
+    """Fails when a refusal names `nan` or `inf`, the text of a value that is no string."""
+    # The answer's bytes, queued: the writer `FakeGitHub` answers through states none of
+    # these, and the client's reader takes each as a number, one past a double's range
+    # (`1e999`) as infinity.
+    stated = f'{{"issues": "read", "metadata": "read", "contents": {level}}}'
+    body = f'{{"token": "{TOKEN}", "permissions": {stated}}}'
+    assert isinstance(json.loads(body)["permissions"]["contents"], float)
+    path = f"/app/installations/{INSTALLATION}/access_tokens"
+    fake.queue(path, httpx.Response(201, content=body.encode()))
+    with pytest.raises(github_issues.PermissionRefused) as refused:
+        await github_issues.installation(app)
+    assert refused.value.names == (f"contents:{github_issues.UNRECOGNISED_LEVEL}",)
+    assert str(refused.value) == "github installation: beyond read: contents:unrecognised_level"
+
+
+async def test_a_refusal_s_names_hold_lower_case_letters_underscores_and_one_colon(
+    fake: FakeGitHub, app: github_feed.Application
+) -> None:
+    others = {f"perm_{name}": level for name, level in OTHER_LEVELS.items()}
+    fake.permissions = {**READ, **others, "contents": "admin", "Deploy-Keys2": "wr ite"}
+    with pytest.raises(github_issues.PermissionRefused) as refused:
+        await github_issues.installation(app)
+    names = refused.value.names
+    assert len(names) == len(others) + 2 and "contents:admin" in names
+    # Every name but the fixed word of a permission of another shape is `<name>:<level>`.
+    unpaired = [n for n in names if not re.fullmatch(r"[a-z_]+:[a-z_]+", n)]
+    assert unpaired == [github_issues.UNRECOGNISED_PERMISSION]
+
+
 @pytest.mark.parametrize(
     ("permissions", "missing"),
     [
@@ -133,6 +214,23 @@ async def test_an_installation_github_does_not_know_or_suspended_is_a_refused_cr
     fake.queue(path, httpx.Response(403, headers={"x-ratelimit-remaining": "0"}))
     with pytest.raises(github_issues.RateLimited):
         await github_issues.installation(app)
+
+
+@pytest.mark.parametrize("status", [403, 404])
+async def test_a_refused_installation_s_text_is_its_status_and_none_of_the_error_s(
+    app: github_feed.Application, monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    """Fails when the refusal keeps the text of the error it replaces."""
+
+    async def refused_in_words(*_: Any, **__: Any) -> Any:
+        error = github_issues.NotFound if status == 404 else github_issues.VendorError
+        raise error(f"github installation: http_{status}: the answer's words", status=status)
+
+    monkeypatch.setattr(github_issues, "_send", refused_in_words)
+    with pytest.raises(github_issues.CredentialRefused) as refused:
+        await github_issues.installation(app)
+    assert str(refused.value) == f"github installation: http_{status}"
+    assert refused.value.status == status
 
 
 async def test_the_installation_s_repositories_are_read_page_by_page(fake: FakeGitHub) -> None:
@@ -363,6 +461,104 @@ async def test_a_comment_query_error_is_a_vendor_error_or_a_rate_limit(fake: Fak
     assert limited.value.retry_after_s == github_issues.DEFAULT_RETRY_AFTER_S
     with pytest.raises(github_issues.NotFound):
         await github_issues.comments(_inst(), REPO, 99, max_bytes=100)
+
+
+# -- whether issues still exist, and one issue's own lookup -----------------------------------
+
+
+async def test_an_exist_query_sends_each_number_as_a_typed_variable(fake: FakeGitHub) -> None:
+    for n in (57, 68):
+        fake.issue(REPO, n, updated=1)
+    fake.issue(REPO, 79, updated=1, pull_request=True)
+    found = await github_issues.exist(_inst(), REPO, [57, 68, 79, 95])
+    assert found == {57: True, 68: True, 79: False, 95: False}
+    [request] = fake.requests
+    body = json.loads(request.content)
+    # The aliases are built from the batch's index alone (0 to 3): no digit of the input
+    # is in the query's text.
+    assert not any(d in body["query"] for d in "56789")
+    assert "$n0: Int!" in body["query"] and "i3: issue(number: $n3)" in body["query"]
+    numbers = {"n0": 57, "n1": 68, "n2": 79, "n3": 95}
+    assert body["variables"] == {"owner": "acme", "name": "api", **numbers}
+
+
+async def test_an_exist_query_reads_whole_or_raises(fake: FakeGitHub) -> None:
+    errors = [{"type": "NOT_FOUND", "path": ["repository", "i0"]}, {"type": "INTERNAL"}]
+    answer = {"data": {"repository": {"i0": None, "i1": {"number": 2}}}, "errors": errors}
+    fake.queue("/graphql", httpx.Response(200, json=answer))
+    with pytest.raises(github_issues.VendorError, match="graphql_error"):
+        await github_issues.exist(_inst(), REPO, [1, 2])
+    # A repository it does not resolve decides none of its issues.
+    with pytest.raises(github_issues.VendorError, match="unexpected answer"):
+        await github_issues.exist(_inst(), "acme/gone", [1])
+    fake.queue("/graphql", httpx.Response(200, json={"errors": [{"type": "RATE_LIMITED"}]}))
+    with pytest.raises(github_issues.RateLimited):
+        await github_issues.exist(_inst(), REPO, [1])
+    fake.queue("/graphql", httpx.Response(502))
+    with pytest.raises(github_issues.VendorError) as failed:
+        await github_issues.exist(_inst(), REPO, [1])
+    assert failed.value.status == 502
+
+
+def _moved(repo_id: int) -> httpx.Response:
+    location = f"https://api.github.com/repositories/{repo_id}/issues/12"
+    return httpx.Response(301, headers={"location": location})
+
+
+async def test_an_issue_s_lookup_tells_present_gone_moved_and_renamed_apart(
+    fake: FakeGitHub,
+) -> None:
+    entry = fake.issue(REPO, 5, updated=3, title="Join order")
+    repo_id = fake.repos[REPO].repo_id
+    found = await github_issues.lookup(_inst(), REPO, 5, repo_id=repo_id)
+    assert found.outcome == "present" and found.issue == entry
+    assert (await github_issues.lookup(_inst(), REPO, 6, repo_id=repo_id)).outcome == "gone"
+    path = f"/repos/{REPO}/issues/5"
+    fake.queue(path, httpx.Response(410, json={"message": "This issue was deleted"}))
+    assert (await github_issues.lookup(_inst(), REPO, 5, repo_id=repo_id)).outcome == "gone"
+    # Transferred: the redirect names another repository's id. Renamed: its own.
+    fake.queue(path, _moved(repo_id + 1))
+    moved = await github_issues.lookup(_inst(), REPO, 5, repo_id=repo_id)
+    assert (moved.outcome, moved.issue) == ("moved", None)
+    fake.queue(path, _moved(repo_id))
+    assert (await github_issues.lookup(_inst(), REPO, 5, repo_id=repo_id)).outcome == "renamed"
+    # Never followed: one request each.
+    assert fake.paths().count(path) == 4
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        httpx.Response(301, headers={"location": "https://api.github.com/repos/acme/web/issues/5"}),
+        httpx.Response(
+            301, headers={"location": "https://evil.example.com/repositories/9/issues/1"}
+        ),
+        httpx.Response(
+            301, headers={"location": "https://api.github.com:8443/repositories/9/issues/1"}
+        ),
+        httpx.Response(500),
+        httpx.Response(403, json={"message": "Forbidden"}),
+        httpx.Response(200, json=["not", "an", "issue"]),
+    ],
+)
+async def test_any_other_answer_to_an_issue_s_lookup_raises(
+    fake: FakeGitHub, answer: httpx.Response
+) -> None:
+    fake.issue(REPO, 5, updated=3)
+    fake.queue(f"/repos/{REPO}/issues/5", answer)
+    with pytest.raises(github_issues.VendorError) as failed:
+        await github_issues.lookup(_inst(), REPO, 5, repo_id=fake.repos[REPO].repo_id)
+    assert not isinstance(failed.value, github_issues.NotFound)
+
+
+async def test_a_lookup_s_rate_limit_and_refused_token_raise_as_such(fake: FakeGitHub) -> None:
+    path = f"/repos/{REPO}/issues/5"
+    fake.queue(path, httpx.Response(429, headers={"retry-after": "30"}))
+    with pytest.raises(github_issues.RateLimited):
+        await github_issues.lookup(_inst(), REPO, 5, repo_id=1000)
+    fake.queue(path, httpx.Response(401, json={"message": "Bad credentials"}))
+    with pytest.raises(github_issues.CredentialRefused):
+        await github_issues.lookup(_inst(), REPO, 5, repo_id=1000)
 
 
 # -- the upstream budget ---------------------------------------------------------------------

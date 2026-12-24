@@ -33,6 +33,7 @@ from server.memory.domain.memory_stage import MemoryStage, SaidBy
 from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.domain.provenance import SourceState
 from server.operations.arguments import PerItemInput
+from server.operations.base import LEDGER_WITHHELD
 from server.operations.reply_shape import ReplyResume
 
 
@@ -281,7 +282,8 @@ class MemoryProposal(BaseModel):
     # writer wrote under the key it was captured over (or a sibling of it) that keeping
     # it replaces: each superseded and restorable, except a `by_edit` one, which the keep
     # flags and only an edit replaces. One retired since stands for the memory that
-    # replaced it. At most `REPLACES_SHOWN`; `replaces_total` counts them all.
+    # replaced it. At most `REPLACES_SHOWN`, each one the caller may read; `replaces_total`
+    # counts them all.
     replaces: list[ReplacedMemory] = Field(default_factory=list, max_length=REPLACES_SHOWN)
     replaces_total: int = 0
     # How many memories accepting it flags as conflicting beside it. On a session memory
@@ -344,7 +346,7 @@ class MemoryProposalDecideInput(BaseModel):
     # Among several rows of a key, the hash names the one.
     approved_sha256: dict[str, str] = Field(default_factory=dict, max_length=500, fail_fast=True)
     # Why; stored as the rejection reason on `reject` ("proposal rejected" when empty).
-    reason: str = Field(default="", max_length=512)
+    reason: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=512)
 
 
 class MemoryProposalDecision(BaseModel):

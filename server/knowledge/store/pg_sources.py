@@ -30,7 +30,16 @@ from server.knowledge.domain.source_bindings import (
     WORKER_ASSIGNMENT,
     WORKER_HISTORY,
 )
-from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS
+from server.knowledge.domain.sources import (
+    MIRRORED_ACCESS,
+    NAMESPACE_ACCESS,
+    PAUSED,
+    PAUSED_ONLY,
+    READS_AS,
+    MappedSource,
+    json_object,
+    stored_reads_as,
+)
 
 TABLE = "loom.knowledge_sources"
 
@@ -152,16 +161,27 @@ async def in_namespaces(
     return await rows(f"org = $1 AND namespace = ANY($2::text[]){live}", org, names, order=order)
 
 
+# A row's stored options reduced to its pause, as `sources.paused_option` reads them: the
+# options that hold it alone when they set it to true, else ''.
+_PAUSED_OPTIONS = (
+    "COALESCE(CASE WHEN pg_input_is_valid(options_json, 'jsonb') "
+    f"THEN CASE WHEN (options_json::jsonb -> '{PAUSED}') = 'true'::jsonb "
+    f"THEN '{PAUSED_ONLY}' END END, '') AS options_json"
+)
+
+
 async def coverage_rows(org: str, namespaces: Sequence[str], *, limit: int) -> list[dict[str, Any]]:
     """The active rows of `namespaces`, by namespace and name, `limit` at most, with the
-    columns `sources.coverage_sources_in` reads: an assigned row's config alone."""
+    columns `sources.coverage_sources_in` reads: an assigned row's config and a native
+    row's pause alone."""
     names = _names(namespaces)
     if not names or not _held(org):
         return []
     found = await pg.fetch(
         "SELECT org, namespace, name, source_id::text AS source_id, kind, source_kind, access, "
         "credential_mode, worker_subject, "
-        "CASE WHEN credential_mode = 'worker' THEN config_json ELSE '' END AS config_json "
+        "CASE WHEN credential_mode = 'worker' THEN config_json ELSE '' END AS config_json, "
+        f"{_PAUSED_OPTIONS} "
         f"FROM {TABLE} WHERE org = $1 AND namespace = ANY($2::text[]) AND active "
         "ORDER BY namespace, name LIMIT $3",
         org,
@@ -313,6 +333,80 @@ async def names_by_id(org: str, source_ids: Sequence[str]) -> list[tuple[str, st
         ids,
     )
     return [(str(r["source_id"]), str(r["namespace"]), str(r["name"])) for r in found]
+
+
+async def reads_as_rows(
+    org: str,
+    labels: Sequence[str],
+    *,
+    hidden: Sequence[str],
+    readable: Mapping[str, Any] | None,
+    limit: int,
+    with_principals: bool,
+) -> list[MappedSource]:
+    """`sources.reads_as_rows` on the Postgres registry: the same rows, cut in the
+    statement; `readable` leaves out the collections the caller cannot read (`_readable`).
+    Options that do not parse map nothing; CASE, not AND, guards the cast."""
+    if not _held(org):
+        return []
+    scope, extra = _readable(readable)
+    found = await pg.fetch(
+        f"SELECT namespace, name, source_id::text AS source_id, options_json FROM {TABLE} "
+        "WHERE org = $1 AND active AND NOT pending_delete "
+        "AND COALESCE(CASE WHEN pg_input_is_valid(options_json, 'jsonb') "
+        f"THEN jsonb_typeof(options_json::jsonb -> '{READS_AS}') = 'object' "
+        f"AND (options_json::jsonb -> '{READS_AS}') ?| $2::text[] END, false) "
+        f"AND NOT (namespace = ANY($3::text[])){scope} "
+        "ORDER BY namespace, name LIMIT $4",
+        org,
+        _names(labels),
+        _names(hidden),
+        limit,
+        *extra,
+    )
+    return [
+        MappedSource(
+            str(r["namespace"]),
+            str(r["name"]),
+            str(r["source_id"]),
+            *_mapping(json_object(r["options_json"]), with_principals=with_principals),
+        )
+        for r in found
+    ]
+
+
+def _mapping(
+    options: dict[str, Any], *, with_principals: bool
+) -> tuple[tuple[str, ...], dict[str, tuple[str, ...]]]:
+    """A row's `reads_as` as `sources.reads_as_rows` answers it: its labels, as
+    ClickHouse's `JSONExtractKeys` reads them, and `with_principals` the mapping as a reader
+    takes it ({} without)."""
+    mapping = options.get(READS_AS)
+    labels = tuple(mapping) if isinstance(mapping, dict) else ()
+    return labels, (stored_reads_as(options) or {}) if with_principals else {}
+
+
+async def kinds_of(
+    org: str, names: Sequence[tuple[str, str]], ids: Sequence[str]
+) -> list[tuple[str, str, str, str]]:
+    """`(namespace, name, source_id, kind)` of each registration one of `names` or `ids`
+    names, active or not."""
+    held = [(ns, name) for ns, name in names if _held(ns, name)]
+    wanted = _names(ids)
+    if not (held or wanted) or not _held(org):
+        return []
+    found = await pg.fetch(
+        f"SELECT namespace, name, source_id::text AS source_id, kind FROM {TABLE} "
+        "WHERE org = $1 AND ((namespace, name) IN (SELECT * FROM unnest($2::text[], $3::text[])) "
+        "OR source_id::text = ANY($4::text[]))",
+        org,
+        [ns for ns, _ in held],
+        [name for _, name in held],
+        wanted,
+    )
+    return [
+        (str(r["namespace"]), str(r["name"]), str(r["source_id"]), str(r["kind"])) for r in found
+    ]
 
 
 async def reads_through(org: str, namespace: str, connection_ids: Sequence[str]) -> bool:
@@ -590,7 +684,7 @@ async def reseal_crawl_approval(
 ) -> None:
     """The approval sealed again in place, only while the row still holds `before`."""
     if _held(org, namespace, source_id):
-        await pg.execute(
+        await pg.execute_in_transaction(
             f"UPDATE {TABLE} SET approval_enc = $5 WHERE org = $1 AND namespace = $2 "
             "AND source_id::text = $3 AND credential_mode = 'crawl' AND approval_enc = $4",
             org,
@@ -623,7 +717,7 @@ async def crawl_orgs(*, limit: int) -> list[str]:
 async def invalidate_crawl_approvals(org: str) -> None:
     """Every crawl row of the org inactive, with no approval and no generation."""
     if _held(org):
-        await pg.execute(
+        await pg.execute_in_transaction(
             f"UPDATE {TABLE} SET active = false, approval_enc = '', crawl_generation = '' "
             "WHERE org = $1 AND credential_mode = 'crawl' "
             "AND (active OR approval_enc <> '' OR crawl_generation <> '')",
@@ -708,21 +802,32 @@ _DISCOVERS = (
     "THEN (options_json::jsonb -> 'discover_org_wide') = 'true'::jsonb END, false) "
     "AS discover_org_wide"
 )
+# The recheck age a row's stored options hold, as ClickHouse reads it
+# (`source_access.active_sources`): 0 for options that do not parse, no key, or a value
+# not written as a whole number. `json`, not `jsonb`, keeps the number as written, so
+# 60.0 and 1e2 read 0 there too.
+_RECHECK_AFTER = (
+    "COALESCE(CASE WHEN pg_input_is_valid(options_json, 'json') "
+    "THEN CASE WHEN json_typeof(options_json::json -> 'recheck_after_s') = 'number' "
+    "AND pg_input_is_valid(options_json::json ->> 'recheck_after_s', 'bigint') "
+    "THEN (options_json::json ->> 'recheck_after_s')::bigint END END, 0) AS recheck_after_s"
+)
 
 
 async def mirrored_registrations(
     org: str, namespaces: Sequence[str], *, mappings: bool = False
 ) -> list[dict[str, Any]]:
     """The active mirrored rows of `namespaces`: the native ones and every worker row, with
-    its config, worker subject and `discover_org_wide`, which the caller filters
-    (`source_access`), and with `mappings` its stored options."""
+    its kinds, config, worker subject, `discover_org_wide` and `recheck_after_s`, which
+    the caller filters (`source_access`), and with `mappings` its stored options."""
     names = _names(namespaces)
     if not names or not _held(org):
         return []
     found = await pg.fetch(
-        "SELECT namespace, name, credential_mode, source_id::text AS source_id, owner_subject, "
-        f"worker_subject, config_json, {'options_json, ' if mappings else ''}{_DISCOVERS} "
-        f"FROM {TABLE} WHERE org = $1 "
+        "SELECT namespace, name, kind, source_kind, credential_mode, source_id::text AS "
+        "source_id, owner_subject, worker_subject, config_json, "
+        f"{'options_json, ' if mappings else ''}{_DISCOVERS}, "
+        f"{_RECHECK_AFTER} FROM {TABLE} WHERE org = $1 "
         "AND namespace = ANY($2::text[]) AND active AND access = 'mirrored' "
         f"AND (NOT {WORKER_HISTORY} OR credential_mode = 'worker') ORDER BY namespace, name",
         org,
@@ -757,9 +862,19 @@ _FAILING_HEAD = "c.status <> ALL($3::text[])"
 
 def _failing(scope: str) -> str:
     """The served sources whose last turn failed (`sources._failing_sources_sql`): the sync
-    heads' status outside `_served`."""
+    heads' status outside `_served`, and the items the turns could not read. `detail` is
+    JSON text jsonb may refuse whole (`_notice_waiting`), so only the list of names under
+    `no_access` is cast: the writer's `json.dumps` spells it `"no_access": [...]`, and an
+    item's name holds no bracket."""
     return f"""
-SELECT s.namespace, s.name, c.status, count(*) OVER () AS failing{_served(scope)}
+SELECT s.namespace, s.name, c.status,
+       coalesce(
+           ARRAY(SELECT jsonb_array_elements_text(
+               substring(c.detail FROM '"no_access": (\\[[^]]*\\])')::jsonb
+           )),
+           '{{}}'::text[]
+       ) AS no_access,
+       count(*) OVER () AS failing{_served(scope)}
 WHERE {_FAILING_HEAD}
 ORDER BY c.last_synced_at DESC NULLS LAST, s.namespace, s.name
 LIMIT $4
@@ -806,7 +921,7 @@ async def failing_sources(
     readable: Mapping[str, Any] | None,
     passed: Sequence[str],
     limit: int,
-) -> tuple[int, list[dict[str, str]]]:
+) -> tuple[int, list[dict[str, Any]]]:
     """One statement over the registry, the namespace heads and the sync heads; `readable`
     leaves out the collections the caller cannot read ({col_prefix, col_readable},
     `collection_clause`), None for a caller that reads every one."""
@@ -816,7 +931,12 @@ async def failing_sources(
     found = await pg.fetch(_failing(scope), org, consumer, list(passed), limit, *extra)
     failing = int(found[0]["failing"]) if found else 0
     return failing, [
-        {"namespace": str(r["namespace"]), "name": str(r["name"]), "status": str(r["status"])}
+        {
+            "namespace": str(r["namespace"]),
+            "name": str(r["name"]),
+            "status": str(r["status"]),
+            "no_access": [str(n) for n in r["no_access"] or ()],
+        }
         for r in found
     ]
 
@@ -957,12 +1077,15 @@ def _values(row: Mapping[str, Any]) -> list[Any]:
 
 async def upsert(row: Mapping[str, Any], *, conn: Any = None) -> None:
     """Write `row` ({column: value}, `version` aside) over its name's row, on `conn`
-    inside its transaction when given. It never replaces an active source with another (a
-    new source id): that name is taken, and the write answers SOURCE_EXISTS, whatever the
-    caller's checks read."""
+    inside its transaction when given, else in a transaction of its own. It never replaces
+    an active source with another (a new source id): that name is taken, and the write
+    answers SOURCE_EXISTS, whatever the caller's checks read."""
     refuse(row)
     args = (*_values(row), org_cursor(str(row["org"])))
-    written = await (pg.fetchval(_UPSERT, *args) if conn is None else conn.fetchval(_UPSERT, *args))
+    if conn is None:
+        written = await pg.fetchval_in_transaction(_UPSERT, *args)
+    else:
+        written = await conn.fetchval(_UPSERT, *args)
     if written is None:
         raise ValidationError(
             f"a source named {row['name']!r} exists in {row['namespace']!r}",

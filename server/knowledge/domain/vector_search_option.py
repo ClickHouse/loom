@@ -1,163 +1,304 @@
-"""A namespace's document vector search method as its admin chooses it: when `hnsw`
-may be set, and what the status of an index says.
+"""A namespace's vector search method per vector class and scope, as its admin chooses
+it: the scopes each class takes, the refusals, the reason sentences every surface
+prints, and what a viewer of the status may see.
 
-The set of methods is closed: `brute_force`, the default and what a namespace with no
-`method` row reads as, and `hnsw`. `brute_force` is never refused. `hnsw` is refused
-with one sentence when the deployment cannot serve an index of the namespace; the
-sentence names the caller's own namespace and its own figures only, and of the memory
-budget only the setting the index would pass.
+A set names one of the four methods, `brute_force` (the class's scan method, named in
+the reply) or `default` (the scope's override cleared, so it reads the class default
+and follows a later change of it). A scope is `''` (the whole namespace) for every
+class, or `agent:<agent>` for conversations.
 
-Fail closed: a fact that could not be read (the fleet, a ClickHouse replica's version,
-the vector index memory budget) refuses `hnsw`.
+Every sentence a surface prints as it arrives names methods in plain words
+(`METHOD_WORDS`) and durations in one unit (`duration_text`), so no server text carries
+a method id or raw seconds. A refusal names the caller's own scope and figures only,
+and of a budget only the setting it would pass: the budget's remainder is other orgs'
+data.
+
+Fail closed: a fact that could not be read (a ClickHouse replica's version, the vector
+index memory budget) refuses `hnsw`.
 
 Pure: no I/O.
 """
 
 from __future__ import annotations
 
-from typing import Final, Literal, NamedTuple
+import hashlib
+import re
+from collections.abc import Iterable, Mapping
+from typing import Any, Final, Literal, NamedTuple
 
 from server.core.vectors.index import domain as vi
-from server.settings import VECTOR_BUILDS_SETTING, VECTOR_ORG_BUILDS_SETTING
+from server.core.vectors.index.classes import Method, VectorClass
+from server.settings import (
+    VECTOR_BUDGET_SETTING,
+    VECTOR_BUILDS_SETTING,
+    VECTOR_ORG_BUILDS_SETTING,
+    VECTOR_ORG_SHARE_SETTING,
+)
 
-Method = Literal["brute_force", "hnsw"]
-State = Literal["off", "building", "ready", "failed"]
-Reason = Literal[
-    "",
-    "building",
-    "merging",
-    "page_size",
-    "filtered",
-    "unverified",
-    "erasure",
-    "fleet_upgrading",
-    "recall_check_failed",
-    "queued",
-    "held",
-    "disabled",
+RequestedMethod = Literal["exact", "codes_first", "hnsw", "ivf", "brute_force", "default"]
+# The warnings a dry run or a scope's status gives; a change that adds one widens this.
+WarningCode = Literal[
+    "below_min_size",
+    "budget_share",
+    "org_share",
+    "part_budget",
+    "scoped_graph",
+    "cold_load",
+    "no_reference",
+    "one_cluster",
+    "default_not_built",
 ]
 
-REASON_ERASURE: Final = "erasure"
-REASON_FLEET: Final = "fleet_upgrading"
-REASON_DISABLED: Final = "disabled"
+# How every sentence names a method: the dashboard's short method labels.
+METHOD_WORDS: Final[Mapping[str, str]] = {
+    "exact": "exact scan",
+    "codes_first": "compressed scan",
+    "hnsw": "HNSW",
+    "ivf": "IVF",
+}
 
-DISABLED: Final = (
-    "Vector indexes are turned off for this deployment: vector_index_memory_budget_bytes is 0."
+# A conversations scope of one agent. Its characters are those a slot name may hold.
+AGENT_SCOPE: Final = re.compile(r"agent:[A-Za-z0-9_.:-]{1,128}")
+_AGENT_PREFIX: Final = "agent:"
+# The scopes each class takes, as the invalid-scope sentence lists them.
+_SCOPES_TAKEN: Final[Mapping[VectorClass, str]] = {
+    "documents": "'' (the whole namespace)",
+    "memory": "'' (the whole namespace)",
+    "code": "'' (the whole namespace)",
+    "conversations": "'' (the whole namespace) or agent:<agent>",
+    "entities": "'' (the whole namespace)",
+    "tracker": "'' (the whole namespace)",
+    "other": "'' (the whole namespace)",
+}
+
+# Refusals of a set, raised before any write.
+INVALID_SCOPE: Final = "{scope} is not a scope of the {cls} class, which takes {scopes}."
+METHOD_UNAVAILABLE: Final = "The {cls} class cannot use {method} yet."
+BUDGET_EXCEEDED: Final = (
+    "This build needs {size} of loaded memory, past the deployment's index memory "
+    f"budget ({VECTOR_BUDGET_SETTING}). Ask a platform admin to raise it, or move another "
+    "scope off a graph."
 )
-FLEET: Final = "Every server must run this release before an index can be built."
+SWITCHED_OFF: Final = (
+    "Graph and cluster indexes are switched off on this deployment "
+    f"({VECTOR_BUDGET_SETTING} is 0). Ask a platform admin to turn them back on."
+)
+ORG_SHARE_EXCEEDED: Final = (
+    "Your organization would use {percent}% of its share of loaded memory "
+    f"({VECTOR_ORG_SHARE_SETTING} is {{share}}). Ask a platform admin to raise it, or "
+    "move another of your scopes off a graph."
+)
+
+# The deployment states that refuse a graph (`not_eligible`).
 VERSION_UNREAD: Final = "The version of every ClickHouse replica could not be read."
 RESERVED: Final = (
     "This namespace is an access mirror or a code store, which Loom keeps for its own "
-    "rows. It takes no index."
+    "rows. It takes no graph or cluster index."
 )
 RETENTION: Final = (
-    "A chunk retention applies to this namespace. The index table has no expiry, so a "
+    "A chunk retention applies to this namespace. The graph table has no expiry, so a "
     "vector would outlive its chunk."
 )
 BUDGET_UNREAD: Final = "The vector index memory budget could not be read."
-BUDGET_REFUSAL: Final = (
-    "This index needs about {size} of vector index memory, more than {setting} leaves free "
-    "for it. Ask a platform admin to raise {setting}, or free memory by setting another "
-    "namespace to brute_force."
+# The namespace's state that refuses clusters (`not_eligible`): partitions that may hold
+# a graph's rows, which nothing drops once the method row names `ivf`, and a state that
+# could not be read.
+GRAPH_IN_PLACE: Final = (
+    "This namespace may still hold an HNSW graph, which IVF would not drop. IVF can be set "
+    "a few minutes after a scan method is set, once the index worker has dropped the graph."
 )
+INDEX_STATE_UNREAD: Final = "This namespace's vector index state could not be read."
 
-# One sentence for each reason a search that sets only its query does not read the index;
-# `{limit}` is the setting that queues or holds the build.
-DETAIL: Final[dict[str, str]] = {
-    vi.SKIP_BUILDING: "The index is being built. Searches use brute force until it is ready.",
+# The reasons a scope's status can carry besides the read path's skip words.
+REASON_ERASURE: Final = "erasure"
+REASON_FLEET: Final = "fleet_upgrading"
+REASON_DISABLED: Final = "disabled"
+REASON_ONE_CLUSTER: Final = "one_cluster"
+REASON_DEFAULT_NOT_BUILT: Final = "default_not_built"
+REASON_DELETES_PENDING: Final = "deletes_pending"
+
+# One sentence for each reason a scope's status carries. Placeholders: `{serving}`,
+# `{configured}` (methods, through METHOD_WORDS), `{limit}` (the setting that queues or
+# holds a build), `{recall}` and `{floor}` (a recall check's figure and the bar it
+# missed), `{rows}` and `{setting}` (a class's scan threshold and its setting),
+# `{deletes}` (the deletes an `ivf` build waits for ClickHouse to apply).
+DETAIL: Final[Mapping[str, str]] = {
+    vi.SKIP_BUILDING: (
+        "The graph is being built; {serving} serves until it passes its recall check."
+    ),
     vi.SKIP_MERGING: (
-        "ClickHouse is merging the index's parts. Searches use brute force until the "
-        "graphs are built."
+        "ClickHouse is merging the graph's parts; {serving} serves until the graphs are built."
     ),
     vi.SKIP_PAGE_SIZE: (
         "A search that sets only its query asks for more candidates than ClickHouse "
         "searches a graph for, because of the deployment's reranker head "
-        "(knowledge_search_rerank_top). A search that takes no reranker can use a "
-        "ready index."
+        "(knowledge_search_rerank_top); {serving} serves it. A search that takes no "
+        "reranker can use a ready graph."
     ),
     vi.SKIP_FILTERED: (
-        "A source of this namespace has not been verified within the withhold bound, or "
-        "its state could not be read, or a source set to withhold is past its deletion "
-        "bound. Searches use brute force until its worker verifies it, or until a full "
-        "listing brings the deletion clock within its bound."
+        "A search of this namespace leaves out rows its graph cannot filter: a source not "
+        "verified within the withhold bound, a source whose state could not be read, a "
+        "source set to withhold that is past its deletion bound, or rows the caller does "
+        "not read; {serving} serves until its worker verifies the source, a full listing "
+        "brings the deletion clock within its bound, or no row is left out."
     ),
     vi.SKIP_UNVERIFIED: (
-        "The index has not been verified in the last ten minutes. Searches use brute "
-        "force until the index worker verifies it."
+        "The graph has not been verified in the last ten minutes; {serving} serves until "
+        "the index worker verifies it."
     ),
     REASON_ERASURE: (
-        "An erasure is removing vectors from the index. It is built again when the erasure ends."
+        "An erasure is removing vectors from the graph; {serving} serves until the graph "
+        "is built again when the erasure ends."
     ),
     REASON_FLEET: (
-        "A server that does not write index rows is running or stopped recently. The "
-        "index is built again once every server runs this release."
+        "A server that does not write graph rows is running or stopped recently; "
+        "{serving} serves until every server runs this release and the graph is built again."
     ),
     vi.RECALL_CHECK_FAILED: (
-        "The index failed the recall check on this namespace's own chunks. Set the "
-        "method to hnsw again to build it again."
+        "The recall check measured {recall} (needs {floor}); {serving} keeps serving."
+    ),
+    vi.DELETES_UNAPPLIED: (
+        "ClickHouse left the deletes of the rows the build moved into their clusters "
+        "unapplied for an hour (system.mutations says why); {serving} keeps serving."
     ),
     vi.QUEUED: (
-        "The build waits for a free slot under {limit}. It starts on its own, oldest first."
+        "The build waits for a free slot under {limit}. It starts on its own, oldest "
+        "first; {serving} serves until it is ready."
     ),
     vi.HELD: (
-        "The build is held: its loaded bytes would pass {limit}. Searches use brute force "
-        "until memory is freed or the limit is raised."
+        "The build is held: its loaded bytes would pass {limit}; {serving} serves until "
+        "memory is freed or the limit is raised."
     ),
-    REASON_DISABLED: DISABLED,
+    REASON_DISABLED: (
+        "Graph and cluster indexes are switched off on this deployment "
+        f"({VECTOR_BUDGET_SETTING} is 0); {{serving}} serves."
+    ),
+    REASON_ONE_CLUSTER: (
+        "Read as one cluster until it holds {rows} rows ({setting}); it clusters then on its own."
+    ),
+    REASON_DEFAULT_NOT_BUILT: (
+        "No build begins for a scope that follows the class default, {configured}; "
+        "{serving} serves until {configured} is set for it."
+    ),
+    REASON_DELETES_PENDING: (
+        "The build waits for ClickHouse to apply {deletes} deletes of the rows it moved "
+        "into their clusters."
+    ),
+    "not_built": "The graph is not built; {serving} serves until it is.",
+    "failed": "The build failed; {serving} keeps serving.",
+    "method_not_served": "This release cannot serve {configured} for this class; {serving} serves.",
+    "unknown_method": ("The stored method is one this release does not know; {serving} serves."),
+    "state_unread": "The method could not be read; {serving} serves.",
 }
-
-
+# Why an `ivf` build failed, by the reason its `build` row names, then what its searches
+# read meanwhile (`{read}`, `ivf_read`).
+IVF_FAILED: Final[Mapping[str, str]] = {
+    vi.RECALL_CHECK_FAILED: (
+        "The clusters' recall check measured {recall} (needs {floor}); searches read {read}."
+    ),
+    vi.DELETES_UNAPPLIED: (
+        "ClickHouse left the deletes of the rows the build moved into their clusters "
+        "unapplied for an hour (system.mutations says why); searches read {read}."
+    ),
+}
+# A queued build that names no setting: the set wrote it, and the next pass of the
+# index worker begins it or names the slot it waits for.
+QUEUED_FOR_PASS: Final = (
+    "The build is queued for the index worker's next pass; {serving} serves until it is ready."
+)
 # A held build whose row names no setting: one the release before this one wrote as
 # failed for the index cache.
 HELD_UNNAMED: Final = (
-    "The build is held: its loaded bytes would pass the vector index memory budget. "
-    "Searches use brute force until memory is freed or the budget is raised."
+    "The build is held: its loaded bytes would pass the vector index memory budget; "
+    "{serving} serves until memory is freed or the budget is raised."
 )
 # A held build whose graphs fit again, behind a bound on the builds in flight.
 HELD_FOR_SLOT: Final = (
     "The build's graphs fit the vector index memory budget, and its recall check waits "
-    "for a free slot under {limit}. Searches use brute force until it is ready."
+    "for a free slot under {limit}; {serving} serves until it is ready."
 )
 _SLOT_SETTINGS: Final = frozenset({VECTOR_BUILDS_SETTING, VECTOR_ORG_BUILDS_SETTING})
+_METHOD_KEYS: Final = ("serving", "configured")
 
 
-def detail(reason: str, limit: str = "") -> str:
-    """The sentence of `reason`, naming `limit` where it says what queues or holds the
-    build; '' for no reason."""
-    if reason == vi.HELD and not limit:
-        return HELD_UNNAMED
-    if reason == vi.HELD and limit in _SLOT_SETTINGS:
-        return HELD_FOR_SLOT.format(limit=limit)
-    return DETAIL.get(reason, "").format(limit=limit)
+def words(method: str) -> str:
+    """A method as a sentence names it; an id this release does not know, as it is."""
+    return METHOD_WORDS.get(method, method)
 
 
-class Facts(NamedTuple):
-    """What decides whether `hnsw` may be set for a namespace now. None is a fact that
-    could not be read."""
+class _Facts(dict[str, Any]):
+    """A sentence's facts; one the caller did not give reads as ''."""
 
-    # An access mirror's or a code store's name: a mirror's searches are filtered for
-    # each reader, and a filtered search does not use the index.
-    namespace_is_reserved: bool
-    # Every index is turned off for the deployment: the memory budget is 0.
-    switched_off: bool
-    # `knowledge_vector_index_min_chunks`.
-    min_chunks: int
-    # Every live process reports the state table's migration.
-    fleet_ready: bool
-    # The oldest version among ClickHouse's replicas, and the refusal Loom's floor gives
-    # it ('' when admitted): a replica below the floor may have joined since the server
-    # started.
-    clickhouse_version: str | None
-    clickhouse_refusal: str
-    chunks_live: int
-    # A chunk retention applies to the namespace: the deployment's or its own.
-    retention: bool
-    # The loaded bytes this namespace's index would take.
-    memory_bytes: int
-    # The setting that index's graph would pass in the memory budget: the budget or the
-    # org's share, '' when it fits (the builds in flight are no refusal), None when the
-    # budget could not be read.
-    budget_refusal: str | None
+    def __missing__(self, key: str) -> str:
+        return ""
+
+
+def ivf_read(generation: int) -> str:
+    """What the searches of an `ivf` scope read: the clusters of its serving generation,
+    or at generation 0 its coded copy as one cluster."""
+    return (
+        f"the clusters of generation {generation:,}"
+        if generation
+        else "its coded copy as one cluster"
+    )
+
+
+def detail(reason: str, **facts: Any) -> str:
+    """The sentence of `reason` formatted with the scope's `facts`, each method through
+    METHOD_WORDS; '' for no reason, or one with no sentence. A failed `ivf` build's
+    sentence (`read` given) also says what its searches read."""
+    limit = str(facts.get("limit") or "")
+    if reason in IVF_FAILED and facts.get("read"):
+        template = IVF_FAILED[reason]
+    elif reason == vi.QUEUED and not limit:
+        template = QUEUED_FOR_PASS
+    elif reason == vi.HELD and not limit:
+        template = HELD_UNNAMED
+    elif reason == vi.HELD and limit in _SLOT_SETTINGS:
+        template = HELD_FOR_SLOT
+    else:
+        template = DETAIL.get(reason, "")
+    named = {k: words(str(facts.get(k) or "")) for k in _METHOD_KEYS}
+    return template.format_map(_Facts({**facts, **named, "limit": limit}))
+
+
+def valid_scope(cls: VectorClass, scope: str) -> bool:
+    """Whether `scope` is a scope of `cls`: `''` for every class, and `agent:<agent>`
+    for conversations."""
+    return scope == "" or (cls == "conversations" and AGENT_SCOPE.fullmatch(scope) is not None)
+
+
+def invalid_scope(cls: VectorClass, scope: str) -> str:
+    return INVALID_SCOPE.format(scope=scope, cls=cls, scopes=_SCOPES_TAKEN[cls])
+
+
+def unavailable(cls: VectorClass, method: Method) -> str:
+    return METHOD_UNAVAILABLE.format(cls=cls, method=words(method))
+
+
+def resolve(requested: RequestedMethod, *, scan: Method, default: Method) -> Method:
+    """The method a set asks for: `brute_force` is the class's scan method, `default`
+    the class default."""
+    if requested == vi.BRUTE_FORCE:
+        return scan
+    if requested == vi.DEFAULT:
+        return default
+    return requested
+
+
+def budget_refusal(
+    limit: str, *, switched_off: bool, need: int, percent: float, share: float
+) -> tuple[str, str]:
+    """The `reason` and the sentence of a graph or router past `limit`, the budget
+    setting it would pass: the switched-off budget, the deployment's budget (with the
+    scope's own `need` only), or the org's share (`percent` of it after the change)."""
+    if limit == VECTOR_ORG_SHARE_SETTING:
+        return "org_share_exceeded", ORG_SHARE_EXCEEDED.format(
+            percent=f"{percent:.0f}", share=f"{share:g}"
+        )
+    if switched_off:
+        return "budget_exceeded", SWITCHED_OFF
+    return "budget_exceeded", BUDGET_EXCEEDED.format(size=size(need))
 
 
 def size(count: int) -> str:
@@ -170,32 +311,69 @@ def size(count: int) -> str:
     return f"{value:.1f} TiB"
 
 
-def refusal(facts: Facts) -> str:
-    """Why `hnsw` may not be set for the namespace now, as one sentence; '' when it
-    may. The first reason that holds, in this order: indexes are off, the fleet, the
-    ClickHouse release, a reserved name, the namespace's size, a retention, the memory
-    budget."""
-    if facts.switched_off:
-        return DISABLED
-    if not facts.fleet_ready:
-        return FLEET
-    if facts.clickhouse_version is None:
-        return VERSION_UNREAD
-    if facts.clickhouse_refusal:
-        return facts.clickhouse_refusal
-    if facts.namespace_is_reserved:
-        return RESERVED
-    if facts.chunks_live < facts.min_chunks:
-        return (
-            f"This namespace has {facts.chunks_live:,} chunks. The index is offered "
-            f"from {facts.min_chunks:,}."
-        )
-    if facts.retention:
-        return RETENTION
-    if facts.budget_refusal is None:
-        return BUDGET_UNREAD
-    if facts.budget_refusal:
-        return BUDGET_REFUSAL.format(size=size(facts.memory_bytes), setting=facts.budget_refusal)
+def duration_text(seconds: float) -> str:
+    """A duration in one unit, rounded: `45 s`, `12 min`, `4 h`, `7 days`."""
+    whole = max(0, round(seconds))
+    if whole < 60:
+        return f"{whole} s"
+    if (minutes := round(whole / 60)) < 60:
+        return f"{minutes} min"
+    if (hours := round(whole / 3600)) < 24:
+        return f"{hours} h"
+    days = round(whole / 86400)
+    return f"{days} day" if days == 1 else f"{days} days"
+
+
+def progress(done: int, total: int) -> int | None:
+    """Whole percent of `done` over `total`, rounded down and at most 99, as the copy's
+    figure is: what is left to do may grow while it runs. None with nothing to do."""
+    if total <= 0:
+        return None
+    return min(99, max(0, done) * 100 // total)
+
+
+class Facts(NamedTuple):
+    """The deployment states that decide whether a graph or cluster index may be set
+    for a namespace. None is a fact that could not be read."""
+
+    # An access mirror's or a code store's name: a mirror's searches are filtered for
+    # each reader, and a filtered search reads no index.
+    namespace_is_reserved: bool
+    # The oldest version among ClickHouse's replicas, and the refusal Loom's floor gives
+    # it ('' when admitted): a replica below the floor may have joined since the server
+    # started.
+    clickhouse_version: str | None
+    clickhouse_refusal: str
+    # A chunk retention applies to the namespace: the deployment's or its own.
+    retention: bool
+    # Whether the vector index memory budget could be read.
+    budget_read: bool
+
+
+def refusal(facts: Facts, method: Method, *, graph_in_place: bool | None) -> str:
+    """Why `method` may not be set for a documents namespace whatever its size, as one
+    sentence; '' when it may. A scan is never refused. `hnsw`: the ClickHouse release,
+    a reserved name, a retention, an unread budget, in that order. `ivf`: a reserved
+    name, an unread budget, then a graph that may still be in place (`graph_in_place`,
+    None while the namespace's state could not be read). A budget or share the change
+    would pass depends on the change, so it is no refusal here: the set answers it."""
+    if method == vi.HNSW:
+        if facts.clickhouse_version is None:
+            return VERSION_UNREAD
+        if facts.clickhouse_refusal:
+            return facts.clickhouse_refusal
+    if method in (vi.HNSW, vi.IVF):
+        if facts.namespace_is_reserved:
+            return RESERVED
+        if method == vi.HNSW and facts.retention:
+            return RETENTION
+        if not facts.budget_read:
+            return BUDGET_UNREAD
+    if method == vi.IVF:
+        if graph_in_place is None:
+            return INDEX_STATE_UNREAD
+        if graph_in_place:
+            return GRAPH_IN_PLACE
     return ""
 
 
@@ -206,30 +384,20 @@ def _failed(index: vi.IndexState) -> bool:
     )
 
 
-def state(index: vi.IndexState, *, model: str, width: int, disabled: bool = False) -> str:
-    """What the status calls the namespace's index, for searches of `model` at
-    `width`: `off` for a method that is not `hnsw` or an index turned off for the
-    deployment; `failed` when the build row says so of the newest reset; `ready` when
-    it says so of the newest reset, that model and that width, the index a search
-    reads; else `building`, a queued or held build among them. A failed build stays
-    `failed` whatever it names: only a set to `hnsw` starts it again."""
-    if disabled or index.method != vi.HNSW:
-        return vi.OFF
-    if _failed(index):
-        return vi.FAILED
-    if index.build == vi.READY and index.names(model=model, width=width):
-        return vi.READY
-    return vi.BUILDING
+def graph_ready(index: vi.IndexState, *, model: str, width: int) -> bool:
+    """Whether the build row says the graph of the newest reset, `model` and `width` is
+    built: the graph a search reads."""
+    return index.build == vi.READY and index.names(model=model, width=width)
 
 
 def not_serving(
     index: vi.IndexState, skip: str, *, disabled: bool, fleet_ready: bool, below_age_ms: int | None
 ) -> str:
-    """Why a search of a namespace whose method is `hnsw` that sets only its query does
-    not use the index, as one word of `Reason`; '' when it does. `skip` is the read
-    path's answer for such a search ('' when it reads the index), and `below_age_ms`
-    the age of the newest beat of a process below the state table's migration, None
-    when unread."""
+    """Why a search of a documents namespace whose stored method is `hnsw` that sets
+    only its query does not read the graph, as one reason word; '' when it does. `skip`
+    is the read path's answer for such a search ('' when it reads the graph), and
+    `below_age_ms` the age of the newest beat of a process below the state table's
+    migration, None when unread."""
     if disabled:
         return REASON_DISABLED
     if not skip:
@@ -249,16 +417,79 @@ def not_serving(
         index.build == vi.READY and below_age_ms is not None and index.build_age_ms >= below_age_ms
     ):
         return REASON_FLEET
-    if skip == vi.SKIP_PAGE_SIZE:
-        # The plan refuses the request before it reads the build, so this is the word
-        # that search is skipped with whatever the build holds.
-        return vi.SKIP_PAGE_SIZE
-    if skip == vi.SKIP_FILTERED:
-        # The plan's word for a ready, verified index of a namespace that holds a
-        # withheld source: the search that sets only its query sets no filter.
-        return vi.SKIP_FILTERED
-    if skip == vi.SKIP_MERGING:
-        return vi.SKIP_MERGING
+    if skip in (vi.SKIP_PAGE_SIZE, vi.SKIP_FILTERED, vi.SKIP_MERGING):
+        # The plan's words for a search it refuses whatever the build holds, and for a
+        # ready, verified graph of a namespace that holds a withheld source or rows the
+        # caller's label condition leaves out.
+        return skip
     if skip in (vi.SKIP_UNVERIFIED, vi.SKIP_FAILED):
         return vi.SKIP_UNVERIFIED
     return vi.SKIP_BUILDING
+
+
+def memory_share(limit: int, share: float, org: int) -> float | None:
+    """The org's loaded bytes `org` over its allowance, `share` of the memory budget
+    `limit`; None at budget 0, which switches every graph and router off."""
+    allowance = share * limit
+    return org / allowance if allowance else None
+
+
+# --- What a viewer of the status sees ---
+
+# The scope fields a viewer reads on every scope, besides the scope's id and label.
+VIEWER_FIELDS: Final = frozenset(
+    {
+        "configured",
+        "serving",
+        "phase",
+        "source",
+        "reason",
+        "detail",
+        "progress",
+        "recall",
+        "warnings",
+    }
+)
+# The sizes a viewer reads besides on documents' whole-namespace scope alone: the
+# namespace's own document vectors, which its readers already count.
+WHOLE_DOCUMENTS_FIELDS: Final = frozenset(
+    {
+        "rows",
+        "indexed_rows",
+        "dead_share",
+        "memory_bytes",
+        "memory_counted_by",
+        "storage_bytes",
+        "clusters",
+        "ivf",
+    }
+)
+# The `ivf` block's fields a viewer never reads, at the value it reads in their place.
+IVF_ADMIN_ONLY: Final[Mapping[str, Any]] = {"band": 0, "band_held_by": ""}
+_IDENTITY: Final = frozenset({"scope", "label"})
+
+
+def redact(
+    scope: Mapping[str, Any], *, whole_documents: bool, defaults: Mapping[str, Any]
+) -> dict[str, Any]:
+    """A scope's status as a viewer reads it: every field at its default (`defaults`,
+    by field; None for a field with none) but the scope's id, its label and
+    VIEWER_FIELDS, and on documents' whole-namespace scope WHOLE_DOCUMENTS_FIELDS too,
+    with the `ivf` block's band left out. A field a later change adds is hidden until
+    it is named here."""
+    kept = VIEWER_FIELDS | _IDENTITY | (WHOLE_DOCUMENTS_FIELDS if whole_documents else set())
+    out = {k: (v if k in kept else defaults.get(k)) for k, v in scope.items()}
+    if isinstance(block := out.get("ivf"), Mapping):
+        out["ivf"] = {**block, **IVF_ADMIN_ONLY}
+    return out
+
+
+def agent_labels(scopes: Iterable[str], *, key: bytes) -> dict[str, str]:
+    """`agent#1`, `agent#2`, ... for each `agent:` scope, numbered and listed in the order
+    of a hash of the agent id keyed by `key`: a viewer reads no agent id and no order of
+    them, and each scope keeps a label of its own. `#` is in no scope a set accepts."""
+    agents = sorted(
+        {s for s in scopes if s.startswith(_AGENT_PREFIX)},
+        key=lambda s: hashlib.blake2b(s.encode(), key=key[:64], digest_size=8).digest(),
+    )
+    return {s: f"agent#{n}" for n, s in enumerate(agents, start=1)}

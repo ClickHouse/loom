@@ -1,0 +1,6 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- keeps a native source's pause in its options and honours it (`SOURCE_PAUSE_MIGRATION` in
+-- server/knowledge/domain/sources.py). knowledge.source.update stores a pause only once
+-- every live process runs this version (`machines.fleet_at`): an older build syncs a
+-- paused source and rewrites a native source's options from the keys it knows, which
+-- would drop the pause.

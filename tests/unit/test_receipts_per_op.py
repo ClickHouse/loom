@@ -21,6 +21,7 @@ import pytest
 from server.auth import aliases, machines, reach, unmapped_person
 from server.auth.jwt import AuthInfo
 from server.core import request_work
+from server.identity.domain.read_scope import pinned_user
 from server.live.domain import digests
 from server.live.domain.model import LegResult
 from server.memory.app import after_write
@@ -75,16 +76,17 @@ class Case:
 def _cases() -> dict[str, Case]:
     """Each op's answer of `test_read_receipts`, whose items are Loom's own copies, read
     under the reader's grants with no upstream credential. The two ops that read a live
-    source serve a live leg beside them, and the document list names its document's
-    source."""
+    source serve a live leg beside them, `live.query` serves that leg alone, and the
+    document list names its document's source."""
     cases = {
         name: Case(input, answer, note, [(receipt[0], "", "indexed", "") for receipt in expected])
         for name, (input, answer, note, expected) in _answers().items()
     }
-    for name in ("search.query", "knowledge.search"):
+    for name in ("search.query", "knowledge.search", "live.query"):
         case = cases[name]
         case.answer._live_legs = (_LEG,)
-        cases[name] = dataclasses.replace(case, rows=case.rows + _LIVE)
+        stored = [] if name == "live.query" else case.rows
+        cases[name] = dataclasses.replace(case, rows=stored + _LIVE)
     listed = cases["knowledge.list"]
     entry = listed.answer.rows[0]
     entry._receipt = entry._receipt._replace(source_id="src-docs")
@@ -167,7 +169,9 @@ def _serve(
 
     async def _go() -> ledger.TurnIdentity:
         unmapped_person.bind(auth, unmapped)
-        bound = await reach.resolve(auth, "o", field=audience, header=None, content=True)
+        bound = await reach.resolve(
+            auth, "o", field=audience, header=None, content=True, pinned=bool(pinned_user(auth))
+        )
         work = request_work.bind(request_work.begin()) if mirrored else contextlib.nullcontext()
         with work, reach.bound(bound):
             assert await handler(case.input) is case.answer

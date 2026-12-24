@@ -8,7 +8,7 @@ import json
 import sys
 from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Final
 
 from server.auth import namespace_rows
 from server.cli._apply import add_apply_flags
@@ -484,11 +484,15 @@ def _cmd_erasure_re_verify(args: argparse.Namespace) -> int:
     """Re-verify the sagas the ledger holds as `failed`, or with `--completed-since`
     instead the `completed` ones verified since then: the orphan row links, the event
     refs, the rows of the history of shared copies, the parse records, anchors and
-    marks of documents and the lineage edges of mined decisions a rollout left (rules
-    14, 158, 202, 247, 253 and 296 of docs/architecture/rolling-upgrades.md) and the read
-    receipts that landed after their census (docs/architecture/read-receipts.md). With
-    `--purge`, the completed sagas an older build may have tombstoned: the rows each one's
-    scope holds stamped at or before its census (rule 249).
+    marks of documents, the lineage edges of mined decisions and the centroids of
+    clustered document copies a rollout left (rules 14, 158, 202, 247, 253, 296 and 730
+    of docs/architecture/rolling-upgrades.md) and the read receipts that landed after
+    their census (docs/architecture/read-receipts.md). For a saga whose steps name
+    `chunk_ivf.delete` it counts the clustered copies that erasure may have left computed
+    from erased vectors, and `--resume` re-centres each under its namespace's clusters
+    lease, then deletes the scope's copy rows written before the census. With `--purge`,
+    the completed sagas an older build may have tombstoned: the rows each one's scope
+    holds stamped at or before its census (rule 249).
 
     Read-only by default: for every such saga, print the last step-named
     reason and a fresh residue census over its scope. `--resume` re-runs each
@@ -601,12 +605,15 @@ async def _re_verify_completed(ch: Any, row: Mapping[str, Any], *, resume: bool)
     row written since the census, the read receipts that landed after the census, the
     rows of the history of shared copies and the parse records, anchors, marks, links,
     drafts and turn maps of documents written before the census, the lineage edges written
-    before it, and for a user the memories that name them as their verifier in an
-    attestation made before it and the documents that name them as their publisher,
-    protector or hidden-passage reviewer since before it (`PERSON_COLUMNS`), which an older
-    build's erasure did not know either. 1 while any are left or a user saga's directory
-    cannot be read, else 0. The checks run inside the removal path `erasure.request`, as
-    quorum writes, and write no record: the erasure's own covers them."""
+    before it, and for a user the memories that name them as their verifier, the holder of
+    their lock, who settled a conflict over them or the writer of a version of a memory not
+    their own, from before it (`MEMORY_PRINCIPALS`), and the documents that name them as
+    their publisher, protector or hidden-passage reviewer since before it
+    (`PERSON_COLUMNS`), which an older build's erasure did not know either. So are the
+    clustered copies an older build's erasure left without re-centring them
+    (`_clusters_left`). 1 while any are left or a user saga's directory cannot be read,
+    else 0. The checks run inside the removal path `erasure.request`, as quorum writes,
+    and write no record: the erasure's own covers them."""
     from server.core import governance_journal
     from server.erasure.app.saga_steps import erased_scope
     from server.erasure.store import mutations as erasure_mutations
@@ -645,7 +652,7 @@ async def _re_verify_completed(ch: Any, row: Mapping[str, Any], *, resume: bool)
             drafts = await _document_drafts_left(
                 ch, row, scope_type, scope, spellings, cut, resume=resume
             )
-            verifiers = await _verifiers_left(ch, row, scope_type, spellings, cut, resume=resume)
+            principals = await _principals_left(ch, row, scope_type, spellings, cut, resume=resume)
             people = await _document_people_left(
                 ch, row, scope_type, scope, spellings, cut, resume=resume
             )
@@ -653,7 +660,78 @@ async def _re_verify_completed(ch: Any, row: Mapping[str, Any], *, resume: bool)
             turns = await _discussion_turns_left(
                 ch, row, scope_type, scope, spellings, cut, resume=resume
             )
-    return int(any((links, receipts, history, living, drafts, verifiers, people, lineage, turns)))
+            clusters = await _clusters_left(ch, row, scope_type, scope, cut, resume=resume)
+    left = (links, receipts, history, living, drafts, principals, people, lineage, turns, clusters)
+    return int(any(left))
+
+
+# The copy step of a build before the re-centre: it deleted the copy rows under no
+# clusters lease and re-centred no cluster. This build's step, `chunk_ivf.recentre`,
+# re-centres first.
+_UNCENTRED_COPY_STEP: Final = "chunk_ivf.delete"
+
+
+async def _clusters_left(
+    ch: Any,
+    row: Mapping[str, Any],
+    scope_type: str,
+    scope: str | Sequence[str],
+    cut: datetime,
+    *,
+    resume: bool,
+) -> int:
+    """The clustered document copies an erasure run by a build that did not re-centre
+    (its saga completed `_UNCENTRED_COPY_STEP`) may have left computed from the vectors
+    it erased: those of the saga's scope (of every namespace of the org, for a user)
+    whose serving centroids were named before its census, and those that still hold a
+    copy row of the scope written before it, which a split or an assignment beside that
+    erasure could copy back. Counted, and with `resume` re-centred from the rows left,
+    beside the documents a legal hold covers, then those rows deleted
+    (`vector_ivf_maintenance.reverify`). How many are left; none for a saga whose copy
+    step re-centred."""
+    from server.erasure.app.saga_steps import beside_holds
+    from server.erasure.store import mutations as erasure_mutations
+    from server.erasure.store import steps_memory
+    from server.knowledge.app import vector_ivf_maintenance as upkeep
+
+    if _UNCENTRED_COPY_STEP not in (row.get("steps_completed") or ()):
+        return 0
+    org = str(row["org"])
+    namespaces = None
+    if scope_type == "namespace":
+        namespaces = [scope] if isinstance(scope, str) else list(scope)
+        copies = steps_memory.chunk_ivf_of_namespaces(namespaces, before=cut)
+    else:
+        copies = steps_memory.chunk_ivf_of_user(str(scope), before=cut)
+
+    async def delete(ns: str, model: str) -> int:
+        return await steps_memory.delete_chunk_ivf(org, ns, model, copies)
+
+    async def run(*, resume: bool) -> int:
+        left = steps_memory.erasable(copies)  # inside `beside_holds`' filter, as the delete
+        if resume:
+            return await upkeep.reverify(org, namespaces, before=cut, left=left, delete=delete)
+        return await upkeep.count_stale(org, namespaces, before=cut, left=left)
+
+    found = await run(resume=False)
+    if not found or not resume:
+        print(f"    clustered copies to re-centre since the census: {found}")
+        return found
+    with (
+        erasure_mutations.saga_scope(str(row["id"])),
+        erasure_mutations.step_scope("chunk_ivf.recentre"),
+    ):
+        await beside_holds(
+            org,
+            scope_type,
+            scope,
+            lambda: run(resume=True),
+            user_id=_held_user(scope_type, scope),
+            ch=ch,
+        )
+    left = await run(resume=False)
+    print(f"    clustered copies to re-centre since the census: {found}; left {left}")
+    return left
 
 
 async def _living_documents_left(
@@ -949,7 +1027,7 @@ async def _document_drafts_left(
     return left
 
 
-async def _verifiers_left(
+async def _principals_left(
     ch: Any,
     row: Mapping[str, Any],
     scope_type: str,
@@ -958,12 +1036,15 @@ async def _verifiers_left(
     *,
     resume: bool,
 ) -> int:
-    """For a user saga, the memory versions of any writer that name the user as their
-    verifier in an attestation made before its census, which an erasure run by a build
-    with no `verified_by.scrub` leaves: counted, and with `resume` rewritten under the
-    saga's steps, in the Postgres authority's heads and rows first, as the steps do: a
-    head still naming the user would carry the name into the next version written from
-    it. How many are left; 0 for a namespace, whose memories are erased whole."""
+    """For a user saga, the memory versions of any writer that name the user as the
+    principal of an act on the memory from before its census (their verifier, the holder of
+    their lock, who settled a conflict over it, the writer of a version of a memory not
+    their own, judged now: one the saga left as the user's own and another principal revised
+    since is that principal's), which an erasure run by a build with no
+    `memory_principals.scrub` leaves: counted, and with `resume` rewritten under the saga's
+    steps, in the Postgres authority's heads and rows first, as the steps do: a head still
+    naming the user would carry the name into the next version written from it. How many
+    are left; 0 for a namespace, whose memories are erased whole."""
     from server.erasure.store import mutations as erasure_mutations
     from server.erasure.store import steps_memory, steps_pg
 
@@ -972,26 +1053,25 @@ async def _verifiers_left(
     org = str(row["org"])
 
     async def count() -> int:
-        return sum((await steps_memory.count_verifier(org, spellings, before=cut, ch=ch)).values())
+        counts = await steps_memory.count_principals(org, spellings, before=cut, ch=ch)
+        return sum(counts.values())
 
     found = await count()
+    what = "memories naming the user as verifier, lock holder, resolver or writer before the census"
     if not resume:
-        print(f"    memories naming the user as verifier before the census: {found}")
+        print(f"    {what}: {found}")
         return found
     rewritten = 0
     if found:
         with erasure_mutations.saga_scope(str(row["id"])):
-            with erasure_mutations.step_scope("pg_verified_by.scrub"):
-                await steps_pg.scrub_pg_verifier(org, spellings, before=cut)
-            with erasure_mutations.step_scope("verified_by.scrub"):
-                rewritten = await steps_memory.scrub_verifier_by_user(
+            with erasure_mutations.step_scope("pg_memory_principals.scrub"):
+                await steps_pg.scrub_pg_principals(org, spellings, before=cut)
+            with erasure_mutations.step_scope("memory_principals.scrub"):
+                rewritten = await steps_memory.scrub_principals_by_user(
                     org, spellings, before=cut, ch=ch
                 )
     left = await count() if found else 0
-    print(
-        f"    memories naming the user as verifier before the census: rewrote {rewritten}; "
-        f"left {left}"
-    )
+    print(f"    {what}: rewrote {rewritten}; left {left}")
     return left
 
 
@@ -1545,7 +1625,7 @@ def _add_namespace_hygiene_parsers(sub: Any) -> None:
         help="Re-verify the completed sagas whose census ran at or after this time, not "
         "the failed ones (UTC unless it names an offset): after a rollout, the erasures "
         "the previous build ran, and any erasure whose census a read receipt landed after. "
-        "Nine things are counted: their orphan row links (entity_triple_rows, "
+        "Ten things are counted: their orphan row links (entity_triple_rows, "
         "entity_edge_rows, entity_type_rows and memory_event_refs rows whose memory has no "
         "live row and no row written since the census); the read receipts that landed after "
         "the census (a namespace's stamped before the second the census finished in, a "
@@ -1557,11 +1637,16 @@ def _add_namespace_hygiene_parsers(sub: Any) -> None:
         "name one of its erased decisions; the document_drafts versions, the "
         "decision_sources lineage edges and the discussion_turns rows of the scope written "
         "before the census; and for a user, the memories of any writer that name them as "
-        "their verifier in an attestation made before the census, and the document "
-        "versions of any writer, with the Postgres authority's heads and owed rows, that "
-        "name them as publisher, protector or hidden-passage reviewer before it. A build "
-        "without those steps left them; --resume deletes them, and rewrites to <erased> a "
-        "user named as verifier or in a document",
+        "their verifier, the holder of their lock or who settled a conflict over them, or "
+        "as the writer of a version of a memory not their own, from before the census, and "
+        "the document versions of any writer, with the Postgres authority's heads and owed "
+        "rows, that name them as publisher, protector or hidden-passage reviewer before it; "
+        "and for a saga whose steps name chunk_ivf.delete, the clustered document copies "
+        "that erasure may have left computed from erased vectors. A build without those "
+        "steps left them; --resume deletes them, rewrites to <erased> a user named on a "
+        "memory or in a document, and re-centres each clustered copy from the rows left, "
+        "one namespace at a time under its clusters lease, then deletes the scope's copy "
+        "rows written before the census",
     )
     p_erv.add_argument(
         "--purge",

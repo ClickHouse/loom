@@ -39,8 +39,9 @@ from typing import Any, cast
 
 from server.auth import authz
 from server.auth import context as auth_context
+from server.auth.fail_closed import note_answered_unverified, noting_failures
 from server.auth.jwt import AuthInfo
-from server.auth.org_view import OrgWideView, admits_org_wide, org_wide_view
+from server.auth.org_view import OrgWideView, admits_org_wide, org_wide_view_read
 from server.code.app import person_rows
 from server.core.background import bounded_gather
 from server.core.datetimes import naive_utc_now
@@ -155,7 +156,11 @@ async def _authorized_namespaces(
     does not cover, or a collection it may not read, with the text of a missing grant;
     under `["*"]` such namespaces are left out, and are not counted: S0 reads the caller's
     org-wide view, one row past `erasure_preview_org_max_namespaces`, and more rows refuse
-    the preview 422 `preview_org_too_large`, naming and counting none of them."""
+    the preview 422 `preview_org_too_large`, naming and counting none of them. A view a
+    failed read cut (`org_wide_view_read`) refuses as a view that cannot be told does, a
+    named namespace it leaves out and `["*"]` alike, and so does an org scope a failed read
+    cut under `["*"]` (`every_namespace_scope`); each refusal is marked the server's: what
+    a cut read leaves out may be a namespace the caller reads."""
     org, named = input.org, sorted(set(input.namespaces))
     star = named == ["*"]
     if not star and any(is_reserved_name(ns) for ns in named):
@@ -170,14 +175,24 @@ async def _authorized_namespaces(
             if not authz.org_wide_admin(caller, org):
                 raise _needs_admin(named[0])
             view_needed = True
-    view = await org_wide_view(caller, org) if caller is not None and view_needed else None
+    view, cut = (
+        await org_wide_view_read(caller, org)
+        if caller is not None and view_needed
+        else (None, False)
+    )
     if view_needed and not star:
         for ns in named:
             if view is None or not admits_org_wide(ns, view):
+                if cut:
+                    note_answered_unverified()
                 raise _needs_admin(ns)
     if not star:
         return _Reach(named)
-    scope = await auth_context.every_namespace_scope(org)
+    if cut:
+        raise _cut_view(org)
+    scope, cut = await noting_failures(auth_context.every_namespace_scope(org))
+    if cut:
+        raise _cut_view(org)
     if (view_needed and view is None) or not scope.accessible:
         raise AuthInsufficientError(
             f"cannot preview {quoted_name(org)}: namespace classification unavailable"
@@ -189,6 +204,15 @@ async def _authorized_namespaces(
     if len(found) > cap:
         raise ValidationError(_ORG_TOO_LARGE, reason="preview_org_too_large")
     return _Reach(_in_view(found, view), scope, view, tuple(found))
+
+
+def _cut_view(org: str) -> AuthInsufficientError:
+    """The refusal of `["*"]` when a read the caller's view or org scope needs failed,
+    marked the server's: it would search fewer namespaces than the caller reads."""
+    note_answered_unverified()
+    return AuthInsufficientError(
+        f"cannot preview {quoted_name(org)}: your view of its namespaces cannot be read yet"
+    )
 
 
 def _in_view(found: Iterable[str], view: OrgWideView | None) -> list[str]:

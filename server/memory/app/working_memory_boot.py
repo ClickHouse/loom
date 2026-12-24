@@ -1,8 +1,9 @@
 """The one-time step `heads_copied:working_memory` of the first boot under the Postgres
 authority (`boot.MODE_STEPS`, `server/core/mode_steps.py`): it copies the live blocks of
 ClickHouse's loom.working_memory into Postgres (`server/memory/store/pg_working_memory.py`),
-each with its version, and keeps the ClickHouse rows. Why it keeps them and which erasures'
-blocks it leaves out: docs/architecture/storage-layout.md, "How a table moves".
+each with its version and its label, and keeps the ClickHouse rows. Why it keeps them and
+which erasures' blocks it leaves out: docs/architecture/storage-layout.md, "How a table
+moves".
 
 A tombstone is not copied: no Postgres reader needs the text it keeps. A block whose key
 Postgres cannot store is left out, since no request under the Postgres authority can
@@ -47,7 +48,7 @@ def mode_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
             ch,
             "loom.working_memory",
             pg_working_memory.KEY,
-            pg_working_memory.COLUMNS,
+            pg_working_memory.COPIED,
             after,
             partition=("org", "namespace"),
             live="tombstoned_at IS NULL",

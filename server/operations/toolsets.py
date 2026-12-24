@@ -63,6 +63,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "knowledge.draft_decide",
         # A collection's document rules hold agents' writes: a person sets them.
         "collection.document_rules_set",
+        # Deleting a collection erases the namespace it removes, and over MCP an erasure
+        # reaches one session at most (erasure.request there serves that scope alone).
+        "collection.delete",
         # A person lets held documents go: a release runs deferred deletions.
         "knowledge.legal_hold.update",
         "knowledge.legal_hold.release",
@@ -104,6 +107,10 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # Only the person approves a bot reading as them, signed in on the page the bot's
         # link opens: an agent holding the link must not approve it.
         "delegation.grant",
+        # Only an org admin lets a bot read as a group's members, or ends it, on the
+        # dashboard page that names both: an agent holding an admin's token must not.
+        "delegation.admin_consent.set",
+        "delegation.admin_consent.revoke",
         # ---- Operator / admin surface ----
         # Memory housekeeping.
         "memory.dedup_list",
@@ -137,6 +144,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # Learnings / curation triage queue.
         "learnings.list",
         "learnings.review",
+        # Only a person decides what an agent asks to change; the agent reads what waits
+        # (memory.change_requests) and asks (memory.suggest_change).
+        "memory.change_request_decide",
         # The Review queue's own views: the suggestions it renders and the allowlist.
         # conflicts.list and conflicts.resolve stay callable, so an agent with nobody
         # at a dashboard settles the namespace it administers or owns.
@@ -220,6 +230,12 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "erasure.status",
         # Audit + cost dashboards.
         "audit.list",
+        # A paged browse of read receipts: an admin reads them on the dashboard or with
+        # the CLI. A placement for the browse, not an access rule.
+        "audit.reads",
+        # An evidence pack is a file an admin downloads and keeps: exported on the
+        # dashboard or with the CLI, outside the chat. A placement, not an access rule.
+        "compliance.export",
         "cost.summary",
         "ops.health",
         # The repair queue of failed projections: an org-wide operator view that carries
@@ -269,7 +285,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "code.repo.add_branch",
         # Nor does an MCP tool change who may read an index.
         "code.repo.set_access",
-        # Nor retire a whole repository in one call: a person does that in the dashboard.
+        # Nor retire a branch index or a whole repository: each erases the namespaces it
+        # removes, which a person does in the dashboard.
+        "code.repo.remove",
         "code.repo.remove_all",
         # Group edits are a maintainer's action with loom repo-group; code.repo_group.list
         # stays callable by name.
@@ -288,6 +306,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # A person decides which names are one entity, from where a wrong join shows; an
         # agent reads the decisions with entity.history and tells the user.
         "entity.decide",
+        # A person's receipt of one coding session, and the list they pick it from.
+        "session.list",
+        "session.receipt",
         # Only a person closes or reopens a workstream, by typing a loom: work switch.
         "session.brief_close",
         # A regression suite holds the answers an agent is graded against: an agent on
@@ -581,15 +602,14 @@ MCP_ASSISTANT_OPS: frozenset[str] = frozenset(
 # search records no recall usage and an ask feeds no reinforcement, so inspecting a
 # namespace does not change what it ranks. An assistant call's result is the op's full
 # output, as HTTP returns it; a search leaves out its per-hit score breakdown, and a
-# worklist answer drops listed rows to fit the tool result bound.
+# worklist answer that lists rows carries every other kind as its counts and drops listed
+# rows to fit the tool result bound.
 ASSISTANT_FORCED_ARGS: dict[str, dict[str, object]] = {
     "memory.search": {"auto_touch": False, "explain": False},
     # `precedents: false` also keeps an answer from being stored for reuse.
     "memory.ask": {"reinforce": False, "precedents": False},
-    # Five rows of one kind (`ASSISTANT_LIST_CAPS`) with every kind's `total`. A row's own
-    # fields can still outgrow the bound on one tool result
-    # (`assistant_max_tool_result_chars`), so the connection drops rows from the end until
-    # the answer fits (`lean_results.fit_worklist`).
+    # Five rows of one kind (`ASSISTANT_LIST_CAPS`) with every kind's `total`, shaped to
+    # the bound on one tool result by `lean_results.fit_for_assistant`.
     "namespace.worklist": {"limit": 5},
     # No ontology drafts: five of them citing five rows each nearly fill that bound, and a
     # person accepts or rejects them on the tune card, which calls namespace.tune itself.
@@ -655,7 +675,7 @@ ASSISTANT_OP_INPUTS: dict[str, frozenset[str]] = {
             "uri_prefix",
         }
     ),
-    "knowledge.get": frozenset({"source_uri", "chars", "lines", "revision"}),
+    "knowledge.get": frozenset({"source_uri", "chars", "lines", "revision", "links"}),
 }
 
 
@@ -771,7 +791,7 @@ ASSISTANT_FOUND_FIELD: dict[str, tuple[str, ...]] = {
     "namespace.taxonomy": ("tags",),
     "namespace.summary": ("type_counts",),
     # A call that names no kind answers the totals alone: a kind is a find when
-    # something of it waits (`event_args._found_rows`).
+    # something of it waits (`event_args.HIT_FINDS`).
     "namespace.worklist": ("kinds",),
 }
 
@@ -822,6 +842,20 @@ def canonical_toolset(toolset: str | None) -> str:
     """The value as the listing names it: parts lower-cased, de-duplicated,
     joined with `+` (`Coding+Tracker+coding` → `coding+tracker`)."""
     return "+".join(toolset_parts(toolset))
+
+
+# The longest toolset value a token mint or a declared header takes: a union of every
+# curated roster is shorter.
+# not a setting: the input bound of a token's `toolset`
+TOOLSET_MAX_CHARS = 64
+
+
+def named_toolset(value: object) -> str:
+    """`value` as the listing names it (`coding context` is `coding+context`) when it is
+    a string of at most TOOLSET_MAX_CHARS that names a listing, else ''."""
+    if isinstance(value, str) and len(value) <= TOOLSET_MAX_CHARS and is_toolset(value):
+        return canonical_toolset(value)
+    return ""
 
 
 def is_curated(toolset: str) -> bool:

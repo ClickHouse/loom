@@ -61,7 +61,7 @@ import {
   relatedFacts,
 } from "../api";
 import { LockMemoryDialog, RedactVersionDialog, RejectMemoryDialog } from "../flows/MemoryReasonDialogs";
-import { navigationHref, useStore } from "../lib/state";
+import { navigationHref, reviewDecided, useStore } from "../lib/state";
 import { actorName } from "../lib/grantSubject";
 import { keyedTarget, openerUsable } from "../lib/place";
 import { graphSeedHref, isModifiedClick, openGraphAt } from "../lib/graphLink";
@@ -101,6 +101,7 @@ import {
 import { CopyButton } from "./CopyButton";
 import { PageLink } from "./PageLink";
 import { inFile, refPath, refRepo } from "../lib/instructionRefs";
+import { CODE_STATE, codeMark } from "../lib/codeState";
 import { factScopeOf, scopeBadge, scopeWords } from "../lib/factScope";
 import { AnchoredPopover } from "./ui/AnchoredPopover";
 import { CHIP_OUTLINE_CLASS } from "./ui/Chip";
@@ -118,6 +119,7 @@ import {
   isDecisionKey,
   listTimeTitle,
   PROPOSED_TAG,
+  PROTECTED_TIP,
   SENTINEL_AGENTS,
   tagLabel,
   USER_TAG,
@@ -130,10 +132,11 @@ import { useNamespaceRoleRead } from "../lib/namespaceRole";
 import { canCall } from "../lib/canCall";
 import { ACCESS_LOADING, callReason, codeMember } from "../lib/callReason";
 import {
+  clearedMarks,
   NO_PERSON_HERE,
   outOfDateLines,
   PERSON_ONLY,
-  STILL_TRUE_DONE,
+  standingMarks,
   STILL_TRUE_TITLE,
   stillTrueMessage,
 } from "../lib/outOfDate";
@@ -178,6 +181,7 @@ import {
   editAlert,
   editLine,
   editNotSaved,
+  forgetAttestation,
   lineNames,
   noLongerRestsOn,
   refusalLine,
@@ -191,6 +195,7 @@ import {
   SUPERSEDED_ABOUT,
 } from "../lib/upstream";
 import { useRestingOn } from "../lib/useRestingOn";
+import { deleteRefuses, EDIT_INSTEAD } from "../lib/deletedMemories";
 import { linkEdge } from "../api/upstream";
 import {
   repointFirst,
@@ -201,6 +206,7 @@ import {
   useUpstreamNow,
   type OpenRow,
 } from "./UpstreamChangesSection";
+import { NamesReplaced } from "./NamesReplaced";
 import { RestsOnPicker } from "./RestsOnPicker";
 import { SectionEmpty } from "./SectionEmpty";
 import { WhyPanel } from "./WhyPanel";
@@ -211,6 +217,7 @@ import { DecisionHost } from "./entityDecisions";
 import { BusyButton } from "./ui/BusyButton";
 import { MenuTrigger } from "./ui/Menu";
 import { GatedItem, menuReasons } from "./ui/GatedItem";
+import { withCode } from "./ui/withCode";
 
 // Who answers for the memory opens on a click: its chunk loads on the first open, here and
 // on the Review queue's Stewardship tab.
@@ -412,8 +419,8 @@ export function MemoryInspector({
   const [loading, setLoading] = useState(true);
   // A Restore in flight for the memory on screen; reset when the drawer moves on.
   const [restoring, setRestoring] = useState(false);
-  // A set-aside or its restore takes away the button that held focus: the row's Status
-  // value, and whether it takes focus once the row is read again.
+  // A set-aside, its restore or Still true takes away the button that held focus: the row's
+  // Status value, and whether it takes focus once the row is read again.
   const statusValue = useRef<HTMLElement>(null);
   const focusStatus = useRef(false);
   const [editing, setEditing] = useState(false);
@@ -872,7 +879,8 @@ export function MemoryInspector({
   const drawerMarks = !reviewMarks && !(detail?.memory_type === "decision" && extractorRow);
   const reviewState = reviewed ? reviewNotice(detail?.degraded) : null;
   const reviewsUnreadHere = reviewState !== null && !reviewState.labelKept;
-  const stillTrueHidden = reviewsUnreadHere || (reviewed && !!detail?.review_actions?.includes("confirm"));
+  const confirmOffered = reviewed && !!detail?.review_actions?.includes("confirm");
+  const stillTrueHidden = reviewsUnreadHere || confirmOffered;
   // Still true is a person's attestation, sent with no actor: a person signed in, or with
   // sign-in off the single user of a server only this machine reaches. Anywhere else with
   // sign-in off the server would refuse it, and the coding agent's keep marks it instead.
@@ -1016,10 +1024,9 @@ export function MemoryInspector({
         return;
       }
     }
-    // A row whose tags read undecided changes stage on a pin or an unpin, and a pin writes
-    // its kept tags: read it again to show both.
-    if (detail.kept_tags?.length) await reread();
-    else onChanged();
+    // A pin or an unpin can also change the row's stage, its tags and whether it is
+    // protected, which the server decides: read it again to show them.
+    await reread();
   };
 
   // Attest (or revoke). The server picks the actor from the token and binds
@@ -1042,14 +1049,19 @@ export function MemoryInspector({
         return;
       }
       toast(live ? "Verification removed" : `Verified as ${r.verified_by}`, "ok");
-      // A person's attestation decides a row that reads undecided, and a revoke can undo
-      // that: a row with a stage is read again to show it.
-      if (detail.stage) {
-        await reread();
-        return;
+      if (showing())
+        setDetail({ ...detail, verified_by: r.verified_by, verified_at: r.verified_at, verification: r.verification });
+      // The settle memory follows, for a read that lags: a verify settles the row's upstream
+      // notes, and a revoke brings back those it settled.
+      if (detail.memory_id && hitRow) {
+        if (live) forgetAttestation(detail.memory_id, hitRow);
+        else if (detail.upstream_changes?.length)
+          rememberRow(detail.memory_id, hitRow, "attestation", parseChTime(r.verified_at)?.getTime() ?? 0);
       }
-      setDetail({ ...detail, verified_by: r.verified_by, verified_at: r.verified_at, verification: r.verification });
-      onChanged();
+      // A person's attestation can also decide the row, protect it and clear its code, event
+      // and upstream marks and what it names of a replaced decision, and a revoke can undo
+      // each: read it again to show them.
+      await reread();
     } catch (e) {
       await verifyFailed(e, "Verify failed");
     }
@@ -1067,19 +1079,21 @@ export function MemoryInspector({
   };
 
   // Still true signs the text the drawer shows as checked after the event that made it out
-  // of date. It always attests, never revokes: Verify toggles, and on a verified memory it
-  // would take the attestation away. A fresh attestation is dated after the event, so the
-  // mark goes, and the row is read again to show that.
+  // of date, against its code as it is now and after the decision it names something from was
+  // replaced. It always attests, never revokes: Verify toggles, and on a verified memory it
+  // would take the attestation away. A fresh attestation is dated after the marks, so they go,
+  // and the row is read again to show that.
   // On a row that rests on changed upstreams it also settles their notes, after re-pointing
   // each ticked upstream replaced at another key.
   const onStillTrue = async () => {
     if (!detail || stillTrueReason) return;
-    const outOfDate = outOfDateLines(detail).events.length > 0;
+    const marks = standingMarks(detail);
+    const cleared = clearedMarks(marks);
     const n = upstreamNow.length > 0 ? changedUpstreams(upstreamNow, detail.upstream_changes_more) : 0;
-    const outOfDateMessage = outOfDate || n === 0 ? stillTrueMessage(detail.actor ?? "", attester) : undefined;
+    const signs = cleared ? stillTrueMessage(detail.actor ?? "", attester, marks) : "";
     const ok = await confirmAction({
       title: STILL_TRUE_TITLE,
-      message: n > 0 ? stillTrueLine(n, outOfDateMessage) : (outOfDateMessage ?? ""),
+      message: n > 0 ? stillTrueLine(n, signs, repoints.ticked) : signs,
       confirmLabel: "Still true",
     });
     if (!ok) return;
@@ -1100,15 +1114,27 @@ export function MemoryInspector({
         await reread();
         return;
       }
-      setDetail({ ...detail, verified_by: r.verified_by, verified_at: r.verified_at, verification: r.verification });
+      if (showing())
+        setDetail({ ...detail, verified_by: r.verified_by, verified_at: r.verified_at, verification: r.verification });
       if (n > 0 && detail.memory_id && hitRow)
-        rememberRow(detail.memory_id, hitRow, parseChTime(r.verified_at)?.getTime() ?? 0);
-      toast(n > 0 ? stillTrueDone(n, { outOfDate, moved }) : STILL_TRUE_DONE, "ok");
-      await reread();
+        rememberRow(detail.memory_id, hitRow, "attestation", parseChTime(r.verified_at)?.getTime() ?? 0);
+      toast(n > 0 ? stillTrueDone(n, { cleared, moved }) : `Marked still true; ${cleared}.`, "ok");
+      if (marks.replaced) reviewDecided();
+      // The button leaves with the marks.
+      await onStateChanged();
     } catch (e) {
       await verifyFailed(e, "Still true failed");
     }
   };
+  const standing = detail && standingMarks(detail);
+  const stillTrueButton =
+    repository || stillTrueHidden ? null : (
+      <Unavailable reason={stillTrueReason}>
+        <Button type="secondary" htmlType="button" iconLeft="check" onClick={onStillTrue}>
+          Still true
+        </Button>
+      </Unavailable>
+    );
 
   // A person's verdict on the fact: it helped, or relying on it went badly.
   const onOutcome = async (outcome: "positive" | "negative") => {
@@ -1482,7 +1508,8 @@ export function MemoryInspector({
       });
       // The new version is epoch nanoseconds: the settle memory keeps whole milliseconds, as
       // a note's `since` reads, so a note raised after this write still shows.
-      if (settles && detail.memory_id && hitRow) rememberRow(detail.memory_id, hitRow, Math.floor(saved.version / 1e6));
+      if (settles && detail.memory_id && hitRow)
+        rememberRow(detail.memory_id, hitRow, "edit", Math.floor(saved.version / 1e6));
       toast(savedLine(moved), "ok");
     } catch (e) {
       // A save that answers after its editor or the drawer closed, or after another Edit, has
@@ -1589,9 +1616,7 @@ export function MemoryInspector({
     if (
       !(await confirmAction({
         title: `Delete ${memoryKey}?`,
-        message: `The row gets tombstoned but stays restorable for 14 days from Recently deleted.${
-          resting ? ` ${deleteAdds(resting.n)}` : ""
-        }`,
+        message: `${deleteRefuses()} ${EDIT_INSTEAD}${resting ? ` ${deleteAdds(resting.n)}` : ""}`,
         confirmLabel: "Delete",
         danger: true,
       }))
@@ -1611,7 +1636,8 @@ export function MemoryInspector({
     }
   };
 
-  // Once the row is read again after a set-aside or its restore, focus goes to its Status value.
+  // Once the row is read again after a set-aside, its restore or Still true, focus goes to its
+  // Status value.
   useEffect(() => {
     if (!focusStatus.current || !statusValue.current) return;
     focusStatus.current = false;
@@ -1619,9 +1645,11 @@ export function MemoryInspector({
   });
   const onStateChanged = async () => {
     focusStatus.current = true;
-    // A row gone, or not read, shows no Status value to take focus.
     const row = await reread();
-    if (!row?.found) focusStatus.current = false;
+    if (row?.found) return;
+    // A row gone, or not read, shows no Status value to take focus.
+    focusStatus.current = false;
+    if (row) contentRef.current?.focus();
   };
   // Restore a set-aside row: its status stays; the notes its set-aside settled show again,
   // and the reinstated notes it ends, which its answer names, leave the Upstream changes
@@ -1874,6 +1902,7 @@ export function MemoryInspector({
                 pinned={!!detail?.pinned}
                 decision={detail?.memory_type === "decision" ? detail : undefined}
               />
+              {detail?.protected && <AboutBadge state="neutral" text="Protected" about={PROTECTED_TIP} />}
               {detail?.stage === "undecided" && <UndecidedBadge />}
               {kindState && (
                 <>
@@ -1932,15 +1961,14 @@ export function MemoryInspector({
             {!reading && detail && detail.found && (
               <>
                 <TrustPanel detail={detail} conflictCount={conflictCount} />
+                {/* One Still true for these marks: with an event it stands beside Edit and Delete,
+                    else with the code mark, else with what it names of a replaced decision. */}
+                <CodeMark detail={detail} confirmClears={confirmOffered}>
+                  {!standing?.event && stillTrueButton}
+                </CodeMark>
                 <CodeLinks links={detail.code ?? []} />
                 <OutOfDateEvents detail={detail}>
-                  {!repository && !stillTrueHidden && (
-                    <Unavailable reason={stillTrueReason}>
-                      <Button type="secondary" htmlType="button" iconLeft="check" onClick={onStillTrue}>
-                        Still true
-                      </Button>
-                    </Unavailable>
-                  )}
+                  {stillTrueButton}
                   {/* The drawer's own Edit and Delete, offered where the footer offers them. */}
                   {!editing && !renaming && !valueLocked && !discussionReviewed && (
                     <Unavailable reason={setReason}>
@@ -1957,6 +1985,21 @@ export function MemoryInspector({
                     </Unavailable>
                   )}
                 </OutOfDateEvents>
+                <NamesReplaced
+                  detail={detail}
+                  namespace={identity.namespace}
+                  settledBy={confirmOffered ? "Confirm" : stillTrueButton && "Still true"}
+                  onOpen={(m) =>
+                    inspect(m.memory_key, {
+                      agent: m.agent,
+                      userId: m.user_id,
+                      sessionId: m.session_id,
+                      namespace: m.namespace,
+                    })
+                  }
+                >
+                  {!standing?.event && !standing?.code && stillTrueButton}
+                </NamesReplaced>
                 {detail.memory_id && hitRow && (
                   <UpstreamChangesSection
                     key={detail.memory_id}
@@ -1971,15 +2014,7 @@ export function MemoryInspector({
                     asideReason={asideReason}
                     repointBoxes={repoints.boxes}
                     readOnly={!!repository}
-                    stillTrue={
-                      stillTrueHidden ? null : (
-                        <Unavailable reason={stillTrueReason}>
-                          <Button type="secondary" htmlType="button" iconLeft="check" onClick={onStillTrue}>
-                            Still true
-                          </Button>
-                        </Unavailable>
-                      )
-                    }
+                    stillTrue={stillTrueButton}
                     onOpen={openRow}
                     onSettled={reloadLinks}
                     onStateChanged={() => void onStateChanged()}
@@ -3187,8 +3222,8 @@ const RECALLED_TIP =
   "procedure match, a pre-edit file read), across its copies you can read. A read by key and the " +
   "dashboard's own reads are not counted, and a read takes a few seconds to show.";
 const CREDIT_TIP =
-  "Searches by readers that report outcomes. Search ranking reads these; " +
-  "a context pack, an ask or an uncredited search adds none.";
+  "Searches by readers that report outcomes. A context pack, an ask or an uncredited " +
+  "search adds none. No ranking reads these.";
 
 /** "N× · <when>" from the agent reads that returned the key (`served_count`), else "No
  *  agent read recorded". Without the served figures (an older server, or a lookup that
@@ -3345,13 +3380,32 @@ function TrustPanel({ detail, conflictCount }: { detail: MemoryDetail; conflictC
   );
 }
 
-const CODE_STATE: Record<CodeLink["state"], { state: BadgeState; label: string }> = {
-  fresh: { state: "neutral", label: "Current" },
-  moved: { state: "info", label: "Moved" },
-  changed: { state: "warning", label: "Code changed" },
-  unresolved: { state: "warning", label: "Possibly renamed" },
-  missing: { state: "danger", label: "Code removed" },
-};
+/** The mark on the memory's code, and Still true beside it (the `children`): drawn only while
+ *  one stands. `confirmClears`: the decision offers Confirm, which clears it too. */
+function CodeMark({
+  detail,
+  confirmClears,
+  children,
+}: {
+  detail: MemoryDetail;
+  confirmClears: boolean;
+  children: React.ReactNode;
+}) {
+  const mark = codeMark(detail);
+  if (!mark) return null;
+  return (
+    <section aria-label="Code mark" className="rounded-xl border border-border bg-surface px-4 py-3">
+      <div className="flex items-start gap-2">
+        <Icon name="warning" size="sm" color="var(--color-warn)" aria-hidden="true" className="mt-0.5 shrink-0" />
+        <div className="min-w-0 space-y-1">
+          <p className="text-sm font-medium text-warn break-words">{withCode(mark)}</p>
+          {confirmClears && <p className="text-xs text-text-muted">Confirm also clears this.</p>}
+        </div>
+      </div>
+      {children && <div className="mt-3 flex flex-wrap items-center gap-2">{children}</div>}
+    </section>
+  );
+}
 
 /** The code the memory is linked to, each with whether that code still matches it. */
 function CodeLinks({ links }: { links: CodeLink[] }) {
@@ -3370,7 +3424,8 @@ function CodeLinks({ links }: { links: CodeLink[] }) {
             <li key={`${l.code_namespace}:${l.path}:${l.symbol}`} className="min-w-0">
               <div className="flex items-center gap-2 min-w-0">
                 <span className="font-mono text-xs truncate">{l.symbol || l.path}</span>
-                <Badge state={state.state} text={state.label + since} size="sm" />
+                <Badge state={state.state} text={state.text + since} size="sm" />
+                {l.confirmed && <span className="shrink-0 text-xs text-text-muted">Still true, confirmed</span>}
               </div>
               <p className="text-xs font-mono text-text-muted break-all">
                 {l.code_namespace}
@@ -3903,10 +3958,15 @@ function LifecycleBadge({
   if (!key) return null;
   const info = key === "rejected" && decision ? rejectedDecision(decision) : LIFECYCLE[key];
   if (!info) return <Badge size="sm" state="neutral" text={key} />;
+  return <AboutBadge {...info} />;
+}
+
+/** A badge of the Inspector header with what it means on an info button beside it. */
+function AboutBadge({ state, text, about }: { state: BadgeState; text: string; about: string }) {
   return (
     <span className="inline-flex items-center gap-0.5">
-      <Badge size="sm" state={info.state} text={info.text} />
-      <IconButton icon="info-in-circle" size="sm" label={`About ${info.text.toLowerCase()}`} tooltip={info.about} />
+      <Badge size="sm" state={state} text={text} />
+      <IconButton icon="info-in-circle" size="sm" label={`About ${text.toLowerCase()}`} tooltip={about} />
     </span>
   );
 }

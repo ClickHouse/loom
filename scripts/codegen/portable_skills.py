@@ -132,6 +132,11 @@ EDITS: dict[str, tuple[Edit, ...]] = {
             "## Review: memories waiting for review\n",
             until="Relay what they print. Let a Loom line the user ignores pass.\n\n",
         ),
+        # Without the plugin no hook opens the run.
+        Edit(
+            "`run_id` is left out in Claude Code; in Codex it is that of the session's start line.",
+            "`run_id` is that of a run your `run.begin` returned.",
+        ),
         Edit(
             "The plugin's Stop hook (`loom-validate-gate`) runs that call",
             "Nothing runs that call for you here. Fix the key a finding names (same key,\n"
@@ -162,15 +167,11 @@ EDITS: dict[str, tuple[Edit, ...]] = {
             "stands down. Use Loom only when asked about upstream, naming the indexed commit.\n\n"
         ),
         Edit(
-            "not indexed: work locally.",
-            "not indexed: work locally,\n"
-            "or with no checkout (a chat client) say the index does not hold it.",
+            "use grep and Read for the rest of the session.",
+            "use grep and Read for the rest of the session,\n"
+            "  or with no checkout (a chat client) say the index does not hold it.",
         ),
-        Edit(
-            " Follow this routing even\n"
-            "without hooks. A hook may supply evidence or redirect a local lookup; reuse that\n"
-            "evidence when it answers the question."
-        ),
+        Edit(" Follow this routing even without hooks."),
         Edit("If a hook or the current prompt", "If the current prompt"),
         Edit(
             "Pass `namespace` when the session primer names it.",
@@ -181,6 +182,7 @@ EDITS: dict[str, tuple[Edit, ...]] = {
             "when the\n  session primer says your checkout is behind,",
             "when\n  your checkout is at another commit,",
         ),
+        Edit(" A\n  `Loom:` line after an answer names files you changed."),
         Edit(
             "(Claude Code needs no `run_id`; under Codex pass the run id from the "
             "session's context)",
@@ -216,7 +218,7 @@ EDITS: dict[str, tuple[Edit, ...]] = {
             "and one next action, from the\nstep that failed.",
         ),
         Edit(
-            "The user decides it by saying so\nin a session, which the capture adopts, or by"
+            "The user decides it by saying so in a session, which the capture\nadopts, or by"
             " pinning it.",
             "The user decides it by pinning it.",
         ),

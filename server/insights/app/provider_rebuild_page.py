@@ -4,12 +4,12 @@ from collections.abc import Mapping
 from uuid import UUID
 
 from server.core.repo_base import _CHClient
-from server.embedding.embedder import Embedder
-from server.insights.app.provider_rebuild_batch import rebuild_batch
+from server.insights.app.provider_rebuild_batch import RebuildTarget, rebuild_batch
 from server.insights.app.provider_rebuild_runner import BatchCheckpoint
 from server.insights.app.provider_tracker_text import reconcile_tracker_page
+from server.insights.domain.provider_rebuild import EMPTY_TWIN_TABLES
 from server.insights.domain.provider_rebuild_manifest import RebuildManifest
-from server.insights.store.provider_cache import invalidate_staged_cache
+from server.insights.store.provider_empty_twins import empty_staged_twin
 from server.insights.store.provider_prefix import derive_staged_prefixes
 from server.insights.store.provider_staging import SourceSchema, StagingNames, snapshot_page
 from server.insights.store.provider_target import write_target_page
@@ -24,7 +24,7 @@ async def rebuild_snapshot_page(
     snapshot_uuid: UUID,
     target_uuid: UUID,
     embedding_fingerprint: str,
-    embedder: Embedder,
+    embedder: RebuildTarget,
     *,
     after: int,
     source_texts: Mapping[int, str] | None = None,
@@ -37,8 +37,8 @@ async def rebuild_snapshot_page(
     Both table identities come from the coordinator's durable plan. Tracker
     hydration uses the namespace's source gate unless supplied by the caller;
     derived prefixes require the durable manifest and frozen projection policy.
-    Cache invalidation clears only its owned staging target. No global provider
-    is changed and no live table is written.
+    Cache invalidation, and a vector copy's twin, clear only their owned staging
+    target. No global provider is changed and no live table is written.
     """
     if names.table == "code_chunks_prefix":
         if manifest is None or type(after) is not int or after != 0:
@@ -65,10 +65,10 @@ async def rebuild_snapshot_page(
             ch=ch,
         )
         return BatchCheckpoint(cursor=0, rows_written=count, done=True)
-    if names.table == "embedding_cache":
+    if names.table in EMPTY_TWIN_TABLES:
         if type(after) is not int or after != 0:
-            raise ValueError("Cache invalidation has no row cursor")
-        await invalidate_staged_cache(
+            raise ValueError("An empty twin has no row cursor")
+        await empty_staged_twin(
             names, schema, snapshot_uuid, target_uuid, embedding_fingerprint, ch=ch
         )
         return BatchCheckpoint(cursor=0, rows_written=0, done=True)

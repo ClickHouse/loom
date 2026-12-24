@@ -4,6 +4,7 @@ to it, and when a built profile is behind its user's memories."""
 from __future__ import annotations
 
 import json
+import uuid
 from typing import Any
 
 import pytest
@@ -62,6 +63,7 @@ def test_a_schema_lists_its_properties_in_order() -> None:
         (_schema(a={"type": "array", "items": {"type": "array"}, "description": "d"}), "type"),
         (_schema(a={**_LANGS, "maxItems": 500}), "maxItems"),
         (_schema(**{"bad-name": _TZ}), "property name"),
+        (_schema(**{"timezone\n": _TZ}), "property name"),
         (_schema(a={**_TZ, "description": "x" * 501}), "description longer"),
     ],
 )
@@ -124,6 +126,39 @@ def test_the_hash_follows_what_a_profile_depends_on() -> None:
 def test_the_stored_schema_keeps_the_admins_order() -> None:
     schema = _schema(zone=_TZ, age=_AGE)
     assert list(json.loads(ps.stored_form(schema))["properties"]) == ["zone", "age"]
+
+
+def test_a_stored_schema_is_parsed_once_for_every_read_of_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A read and a worker pass each parse the stored text, and a parse compiles every
+    pattern and keeps none: the text's parse is kept, so its patterns compile once. A
+    value held against a pattern compiles it once more, for the memo its checks read."""
+    from server.memory.domain import record_constraints
+
+    compiled: list[str] = []
+    real = record_constraints.compile_caller_regex
+
+    def counting(pattern: str, **kw: Any) -> Any:
+        compiled.append(pattern)
+        return real(pattern, **kw)
+
+    monkeypatch.setattr(record_constraints, "compile_caller_regex", counting)
+    # a text no other test parsed: the memo lives as long as the process
+    ticket = uuid.uuid4().hex
+    pattern = rf"^{ticket}-\d+$"
+    stored = ps.stored_form(
+        _schema(ticket={"type": "string", "pattern": pattern, "description": "a ticket"})
+    )
+    first = ps.parse_stored(stored)
+    first.clear()  # each reader's list is its own
+    again = ps.parse_stored(stored)
+    assert [(p.name, dict(p.constraints)) for p in again] == [("ticket", {"pattern": pattern})]
+    assert compiled == [pattern]
+    assert ps.conform(again, {"ticket": f"{ticket}-7"}) == ({"ticket": f"{ticket}-7"}, 0)
+    assert ps.conform(again, {"ticket": "other"}) == ({"ticket": None}, 1)
+    assert compiled == [pattern, pattern]
+    assert ps.parse(json.loads(stored)) == again and compiled == [pattern] * 3
 
 
 def test_an_answer_is_held_to_the_schema() -> None:

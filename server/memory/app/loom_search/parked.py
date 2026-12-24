@@ -1008,6 +1008,7 @@ async def _serve_memory(
         **memory_shaping(asked),
     )
     shaped._larger_budget_next = SEARCH_QUERY_LARGER_BUDGET_NEXT
+    shaped._names_replaced = True
     served, missed = await serve_parked_rows(shaped, rows, read_scope=blob.get(READ_SCOPE_KEY))
     return [(refs[at][0], hit) for at, hit in served], missed
 
@@ -1232,15 +1233,15 @@ async def _listed_on(
 ) -> _ListedOn:
     """The documents after the cursor of the listing `note` continues, when it has one
     and the refs `answer` served left room in the knowledge section's `top_k`: the
-    knowledge section runs from the cursor under the first call's arguments `asked`, over
-    the scope the caller reads now (a named set's readable names, `named`, checked once
-    for the page), and its cursor is the next page's. When it does not
-    run the listing keeps its cursor. When it fails the listing ends there, its coverage
-    naming the leg that failed: a next page from the same cursor would repeat the
-    failure, and the caller searches again. A source the first call named that is gone
-    selects nothing (`build_plan`'s `continued`) and changes the scope's digest. Nothing
-    is read for a first call that searched no documents, whose note holds neither a
-    cursor nor a scope."""
+    knowledge section runs from the cursor under the first call's arguments `asked`, its
+    `recheck_permissions` included, over the scope the caller reads now (a named set's
+    readable names, `named`, checked once for the page), and its cursor is the next
+    page's. When it does not run the listing keeps its cursor. When it fails the listing
+    ends there, its coverage naming the leg that failed: a next page from the same cursor
+    would repeat the failure, and the caller searches again. A source the first call
+    named that is gone selects nothing (`build_plan`'s `continued`) and changes the
+    scope's digest. Nothing is read for a first call that searched no documents, whose
+    note holds neither a cursor nor a scope."""
     from server.knowledge.app.repo_docs import RepoSearchRequest
     from server.memory.app.loom_search.fanout import SERVED_APPLIED, search_sections
     from server.memory.app.loom_search.plan import build_plan
@@ -1249,6 +1250,8 @@ async def _listed_on(
     if note.cursor is None and not note.scope:
         return _ListedOn(note)
     room = asked.top_k - len(answer.served.get("knowledge", ()))
+    # The page rechecks the top of what it lists as the first did: a hit an earlier page
+    # left out as revoked after its last kept row is read again here.
     leg = asked.model_copy(update={"top_k": max(room, 1), "sections": ["knowledge"], "live": False})
     plan = await build_plan(leg, cursor=note.cursor, continued=True, named=named)
     section: dict[str, Any] | None = None

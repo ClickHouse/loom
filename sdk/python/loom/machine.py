@@ -44,6 +44,8 @@ from loom.errors import AuthInvalid, BackendUnavailable, LoomError, _busy, _set_
 
 ASSERTION_TYPE = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
 TOKEN_EXCHANGE = "urn:ietf:params:oauth:grant-type:token-exchange"
+# The header `typ` of a person assertion, which names the person a bot asks to read as.
+PERSON_ASSERTION_TYP = "loom-person+jwt"
 _RENEW_BEFORE_S = 300
 _KEY_SOURCES = ("LOOM_CLIENT_KEY_FILE", "LOOM_CLIENT_KEY", "LOOM_CLIENT_KEY_SECRET")
 
@@ -137,6 +139,22 @@ class MachineLogin(httpx.Auth):
         source, value = self._key_source
         return self._assertion(self._audience_of_assertion(), _key_pem(source, value), source)
 
+    def person_assertion(self, email: str) -> str:
+        """A fresh person assertion for the token endpoint: the bot's own signed statement
+        (header `typ` `loom-person+jwt`) that it asks to read as the person `email` names,
+        which an exchange under an org admin's group consent sends as its subject token;
+        AuthInvalid for a bot with no key."""
+        if not self._key_source:
+            raise AuthInvalid(f"bot {self.profile!r}: reading as a person needs the bot's key")
+        source, value = self._key_source
+        return self._assertion(
+            self._audience_of_assertion(),
+            _key_pem(source, value),
+            source,
+            sub=email,
+            typ=PERSON_ASSERTION_TYP,
+        )
+
     @property
     def has_key(self) -> bool:
         """Whether the bot proves a key (LOOM_CLIENT_KEY_*), not a workload token."""
@@ -205,7 +223,11 @@ class MachineLogin(httpx.Auth):
             self._proof_origin = issuer.rstrip("/") if isinstance(issuer, str) else ""
         return self._token_endpoint
 
-    def _assertion(self, endpoint: str, pem: bytes, source: str) -> str:
+    def _assertion(
+        self, endpoint: str, pem: bytes, source: str, *, sub: str = "", typ: str = ""
+    ) -> str:
+        """A JWT of the bot's key for `endpoint`, naming `sub` (the bot itself by default)
+        with header `typ` when given."""
         try:
             import jwt
             from cryptography.exceptions import UnsupportedAlgorithm
@@ -229,13 +251,14 @@ class MachineLogin(httpx.Auth):
         now = int(time.time())
         claims = {
             "iss": self.profile,
-            "sub": self.profile,
+            "sub": sub or self.profile,
             "aud": endpoint,
             "iat": now,
             "exp": now + 120,
             "jti": uuid.uuid4().hex,
         }
-        return jwt.encode(claims, key, algorithm=alg)  # type: ignore[arg-type]
+        headers = {"typ": typ} if typ else None
+        return jwt.encode(claims, key, algorithm=alg, headers=headers)  # type: ignore[arg-type]
 
     def _request_token(self, request: httpx.Request, refused: str = "") -> str:
         if _origin(str(request.url)) != _origin(self.server):

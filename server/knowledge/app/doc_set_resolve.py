@@ -45,6 +45,7 @@ from server.knowledge.app import (
     copy_freshness,
     coverage_sources,
     coverage_tally,
+    key_outputs,
     pg_serving,
     search,
     source_access,
@@ -52,7 +53,12 @@ from server.knowledge.app import (
     source_search,
 )
 from server.knowledge.app.coverage_sources import Sources, SourcesUnread
-from server.knowledge.app.knowledge_search import by_creation, query_words, scoped_query
+from server.knowledge.app.knowledge_search import (
+    by_creation,
+    kind_keys_of,
+    query_words,
+    scoped_query,
+)
 from server.knowledge.app.source_access import Admitted, ReadPlan
 from server.knowledge.app.source_filter import SourceSelection
 from server.knowledge.domain.date_range import date_range
@@ -78,12 +84,14 @@ Encode = Callable[[DocSetRow], tuple[int, Any]]
 
 class Checked(NamedTuple):
     """A set's fields as a search ordered by date reads them, the words it matches
-    (`knowledge_search.query_words`), and the sources its `sources` and `kinds` select;
-    None when it sends neither."""
+    (`knowledge_search.query_words`), the sources its `sources` and `kinds` select (None
+    when it sends neither), and the keys of its query's terms under the key kinds among
+    its `kinds`, one of which each member's chunk holds (`kind_keys_of`)."""
 
     asked: KnowledgeSearchInput
     words: list[str]
     chosen: SourceSelection | None
+    kind_keys: tuple[str, ...] = ()
 
 
 @dataclass
@@ -160,11 +168,15 @@ async def check(org: str, namespace: str, specs: Mapping[str, DocSetSpec]) -> di
     is refused first, before any document is read, and the refusal names the set
     (`name`): an `until` earlier than `since`, a `match: "all"` over too many words, more
     `sources` or `kinds` than `search_sources_max`, and a source name the caller cannot
-    read in `namespace` (`errors.unknown_source`); and a `query` with no letter or digit,
-    which a search ordered by date reads as no query, so the set would hold every
-    document. The namespace's sources, with the mirror a mirrored one keeps its copies in
-    (`source_filter.selectable`), are read once, for every set that names any."""
+    read in `namespace` (`errors.unknown_source`), a key kind beside a query with no term
+    (`key_kind_needs_query`); and a `query` with no letter or digit, which a search
+    ordered by date reads as no query, so the set would hold every document. The
+    namespace's sources, with the mirror a mirrored one keeps its copies in
+    (`source_filter.selectable`), are read once, for every set that names any, and the
+    key kinds their profiles declare once, for every set whose `kinds` may name one
+    (`source_filter.reads_key_kinds`)."""
     found: tuple[KnowledgeSource, ...] | None = None
+    declared: Mapping[tuple[str, str], frozenset[str]] | None = None
     checked: dict[str, Checked] = {}
     for name, spec in specs.items():
         try:
@@ -187,11 +199,16 @@ async def check(org: str, namespace: str, specs: Mapping[str, DocSetSpec]) -> di
                 check_search_limits(top_k=0, sources=spec.sources, kinds=spec.kinds)
                 if found is None:
                     found = await source_filter.selectable(org, [namespace])
-                chosen = source_filter.select(found, sources=spec.sources, kinds=spec.kinds)
+                if declared is None and source_filter.reads_key_kinds(spec.kinds):
+                    declared = await key_outputs.declared_key_kinds(org, found)
+                chosen = source_filter.select(
+                    found, sources=spec.sources, kinds=spec.kinds, declared=declared
+                )
+            kind_keys = kind_keys_of(asked.query, chosen)
         except ValidationError as e:
             e.extra["name"] = name
             raise
-        checked[name] = Checked(asked, words, chosen)
+        checked[name] = Checked(asked, words, chosen, kind_keys)
     return checked
 
 
@@ -473,6 +490,7 @@ def _query(namespace: str, checked: Checked, *, top_k: int) -> search.HybridSear
         tokens=checked.words,
         recent=True,
         source_homes=chosen.homes if chosen is not None else (),
+        kind_keys=checked.kind_keys,
     )
 
 

@@ -18,11 +18,11 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any, SupportsIndex, TypeVar, cast
 
-from server.auth import aliases, authz, claims, revocation, scim
+from server.auth import aliases, authz, claims, reach, revocation, scim
 from server.auth.context import current_auth
 from server.auth.jwt import AuthInfo
 from server.auth.oauth_store import PENDING_TTL, ClickHouseStore, token_id
-from server.auth.reader_identity import reader_subject, resolve_reader
+from server.auth.reader_identity import resolve_reader, signed_in_subject
 from server.auth.sessions import is_primary_session
 from server.clients._checked_access import CheckedAccess
 from server.clients.connected_oauth import GRANT_REFUSED, Kind, OAuthClient, OAuthError, Tokens
@@ -198,19 +198,13 @@ def _primary(auth: AuthInfo | None) -> AuthInfo:
 
 
 async def own_subject(auth: AuthInfo | None) -> tuple[str, str]:
-    subject = reader_subject(auth)
-    if (
-        auth is None
-        or not subject
-        or auth.org in ("", "*")
-        or auth.issued_at is None
-        or auth.is_service_account
-        or auth.reads_as_creator
-    ):
+    subject = signed_in_subject(auth)
+    # `subject` is '' with no token or issue time: both are tested again to narrow types.
+    if auth is None or auth.issued_at is None or not subject:
         raise no_own_session()
     if auth.expires_at is not None and auth.expires_at <= time.time():
         raise unavailable()
-    canonical = await aliases.canonical_subject(auth.org, subject)
+    canonical = await reach.login_handle(auth.org, subject)
     await _standing(
         auth.org,
         canonical,
@@ -797,7 +791,9 @@ async def team_owner_standing(src: KnowledgeSource) -> bool:
     return role is not None and role >= Role.WRITER
 
 
-async def _source_standing(source: KnowledgeSource, account: ConnectedAccount) -> None:
+async def _source_standing(source: KnowledgeSource, account: ConnectedAccount) -> KnowledgeSource:
+    """Refuse unless `account` still stands behind `source` as it was read; answer the
+    source's row as it is now, which holds `source`'s items and config."""
     from server.knowledge.app import sources as source_ops
 
     if (
@@ -850,11 +846,13 @@ async def _source_standing(source: KnowledgeSource, account: ConnectedAccount) -
     await source_ops._require_source_namespace(source.org, source.namespace)
     await source_ops._require_no_erasure(source.org, source.namespace)
     await _require_source_fence(account)
+    return current
 
 
 @asynccontextmanager
-async def publication_guard(source: KnowledgeSource) -> AsyncIterator[None]:
-    """Fence a durable publication against disconnect and source replacement.
+async def publication_guard(source: KnowledgeSource) -> AsyncIterator[KnowledgeSource]:
+    """Fence a durable publication against disconnect and source replacement, yielding
+    the source's row as it is now.
 
     Provider and model waits precede this guard; only the bounded store commit holds
     both leases, in the same account-before-namespace order as local retirement.
@@ -866,8 +864,7 @@ async def publication_guard(source: KnowledgeSource) -> AsyncIterator[None]:
             account = await store.get(source.org, source.owner_subject, source.kind)
             if account is None:
                 raise unavailable()
-            await _source_standing(source, account)
-            yield
+            yield await _source_standing(source, account)
 
 
 async def _draft_standing(source: KnowledgeSource, account: ConnectedAccount) -> None:

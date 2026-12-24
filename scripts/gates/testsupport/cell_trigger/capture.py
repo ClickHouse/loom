@@ -135,10 +135,10 @@ class Codec:
     def __init__(self, specification):
         self.p = specification
         need(
-            len(self.p["memory_fields"]) == 66
-            and len(set(self.p["memory_fields"])) == 66
+            len(self.p["memory_fields"]) == 73
+            and len(set(self.p["memory_fields"])) == 73
             and set(self.p["memory_types"]) == set(self.p["memory_fields"])
-            and len(self.p["sparse_defaults"]) == 46
+            and len(self.p["sparse_defaults"]) == 53
             and len(self.p["audit_fields"]) == 13,
             "closed protocol",
         )
@@ -201,6 +201,8 @@ class Codec:
                 item = integer(item, 0, 1)
             elif kind == "uint32_not_bool":
                 item = integer(item)
+            elif kind == "uint64_not_bool":
+                item = integer(item, 0, 2**64 - 1)
             else:
                 need(False, "unknown protocol type")
             result[key] = item

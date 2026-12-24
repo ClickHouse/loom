@@ -2,15 +2,16 @@
 definitions: S7's map keys per bound (address, revision), S0 and S1 over the heads and
 maps they join, S1's count past its cap, S4's sample, S4t's top labels and the uploads'
 labels, S5's titles by whole words as names are compared, and S6's match on the latest
-map of a head, unmerged versions included, S8's ids stored beside an email, and S9's
-copies below a head within the characters one read carries. Skips without the
-`clickhouse` binary."""
+map of a head, unmerged versions included, S6a's addresses any version of which names a
+person, S8's ids stored beside an email, and S9's copies below a head within the
+characters one read carries. Skips without the `clickhouse` binary."""
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
 import json
+from collections.abc import Sequence
 from typing import Any
 
 import pytest
@@ -344,6 +345,65 @@ def test_s6_matches_a_head_by_an_upstream_id_alone() -> None:
 
 
 _ANA_NAME = "name:ana ruiz"
+
+
+def _s6a(setup: list[str], *, keys: Sequence[str] = (_ANA,), after: str = "") -> list[str]:
+    """S6a's addresses in `eng` any stored map of which names one of Ana's `keys`."""
+    p = key_prefix("acme")
+    params = {
+        "org": "acme",
+        "ns": "eng",
+        "p": p,
+        "hashes": sorted(hashlib.sha256(f"{p}{k}".encode()).hexdigest() for k in keys),
+        "limit": 10,
+        "after": after,
+    }
+    return [r["source_uri"] for r in _rows(setup, sm.NAMED_IN_ANY_VERSION, params)]
+
+
+def test_s6a_finds_a_version_below_any_head_that_names_the_person() -> None:
+    setup = [
+        # the head was edited to leave her out
+        _map("eng", "zoom://a", 1, 1, [_ANA, _BEN]),
+        _map("eng", "zoom://a", 2, 2, [_BEN]),
+        _doc("eng", "zoom://a", 2),
+        # the head was deleted after leaving her out
+        _map("eng", "zoom://b", 1, 1, [_ANA]),
+        _map("eng", "zoom://b", 2, 2, [_BEN]),
+        _doc("eng", "zoom://b", 2, deleted=True),
+        # no head at all, and a chat map: still her words
+        _map("eng", "zoom://c", 1, 1, [_ANA], kind="chat"),
+        # the head names her too
+        _map("eng", "zoom://d", 1, 1, [_ANA]),
+        _doc("eng", "zoom://d", 1),
+        # an older unmerged version of the head's revision named her: the merge's to remove
+        _map("eng", "zoom://e", 1, 1, [_ANA]),
+        _map("eng", "zoom://e", 1, 2, [_BEN]),
+        _doc("eng", "zoom://e", 1),
+        # the later version of a revision below the head names her
+        _map("eng", "zoom://i", 1, 1, [_BEN]),
+        _map("eng", "zoom://i", 1, 2, [_ANA]),
+        _map("eng", "zoom://i", 2, 3, [_BEN]),
+        _doc("eng", "zoom://i", 2),
+        # never named her, by name only, or in another namespace
+        _map("eng", "zoom://f", 1, 1, [_BEN]),
+        _doc("eng", "zoom://f", 1),
+        _map("eng", "zoom://g", 1, 1, [_ANA_NAME]),
+        _map("ops", "zoom://h", 1, 1, [_ANA]),
+    ]
+    found = ["zoom://a", "zoom://b", "zoom://c", "zoom://d", "zoom://i"]
+    assert _s6a(setup) == found
+    assert _s6a(setup, after="zoom://b") == found[2:]
+    assert _s6a(setup, keys=[_ANA_NAME]) == []
+
+
+def test_s6a_matches_by_slack_id_and_upstream_id() -> None:
+    setup = [
+        _map("eng", "slack://a", 1, 1, ["slack_id:U1"], kind="chat"),
+        _map("eng", "gh://b", 1, 1, ["uid:github:Ana-R"], kind="chat"),
+        _map("eng", "gh://c", 1, 1, ["uid:github:ben"], kind="chat"),
+    ]
+    assert _s6a(setup, keys=["slack_id:U1", "uid:github:Ana-R"]) == ["gh://b", "slack://a"]
 
 
 def _s6v(setup: list[str], after: str = "") -> list[tuple[str, int]]:

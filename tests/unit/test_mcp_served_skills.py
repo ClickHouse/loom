@@ -51,6 +51,7 @@ def _deployment(monkeypatch: pytest.MonkeyPatch) -> None:
         *,
         schema_profile: str | None = None,
         client_name: str | None = None,
+        code_line: str = "",
     ) -> str:
         return "PRIMER"
 
@@ -196,6 +197,17 @@ def test_no_served_file_is_a_script_or_tenant_data() -> None:
     entries, texts = served_skills.shipped()
     assert {uri.rsplit(".", 1)[1] for uri in texts} == {"md"}
     assert set(texts) == {r["uri"] for e in entries for r in e["resources"]}
+
+
+def test_the_memory_skill_asks_once_for_the_key_of_a_memory_that_helped_or_misled() -> None:
+    asks = (
+        "If a Loom memory changed what you did or misled you, name its key in `run.complete`, "
+        "together with your last check; otherwise skip it."
+    )
+    plugin = ROOT / "integrations/claude-code-plugin/skills/loom-memory/SKILL.md"
+    for text in (plugin.read_text(), served_skills.shipped()[1][MEMORY]):
+        assert " ".join(text.split()).count(asks) == 1
+        assert text.count("run.complete") == 1
 
 
 # ---- which connection is served what ----

@@ -230,6 +230,7 @@ async def purge(org: str, keys: Sequence[MemoryKey], *, erasure_id: str) -> list
                 cause="erasure",
                 pass_id=erasure_id,
                 vectors="now",
+                saga=erasure_id,
             )
         if done >= len(left):
             return []

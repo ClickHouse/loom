@@ -384,12 +384,15 @@ understand the current shape, never hand-edit it. After a migration change, rege
 against a fresh ClickHouse of the release CI tests (`clickhouse/clickhouse-server:latest`):
 
 ```bash
-bash dev/ci_start_clickhouse.sh     # that image with Loom's server config
-make migrate
-make schema-dump                    # rewrites schemas/schema.sql only when the dump differs
-make schema-check                   # exit 1 with the head of the diff; writes nothing
+bash dev/ci_start_clickhouse.sh        # that image with Loom's server config
+LOOM_EMBEDDING_DIM=3072 make migrate   # the default width, which the file records
+make schema-dump                       # rewrites schemas/schema.sql only when the dump differs
+make schema-check                      # exit 1 with the head of the diff; writes nothing
 ```
 
+The width set on the command line overrides the checkout's `.env`: one made from
+`.env.example` sets the local embedder's 384, and the dump refuses a database migrated
+at a width other than the default.
 A dump that fails leaves the file as it was. Another ClickHouse version, a server where the
 `Quantized` codec or its `LZ4` chain cannot be on, or a database holding rebuild twins dumps
 differently, which is why the pinned container matters. Internal tables (`_migrations`, names with a leading `_` or `.`)
@@ -398,7 +401,7 @@ strict dry run, then `make schema-check`.
 
 CI follows `latest`, so a new ClickHouse release that prints DDL differently turns
 `schema-check` red with no Loom change. Read the diff the job prints: when it is only
-formatting, run the four commands above (they pull the new release) and commit
+formatting, run the commands above (they pull the new release) and commit
 `schemas/schema.sql` on its own. A change in meaning (a type, a default, an engine
 setting) is a ClickHouse behaviour change to look into before dumping over it;
 `LOOM_CLICKHOUSE_IMAGE=clickhouse/clickhouse-server:A.B.C.D` runs the commands above on
@@ -410,8 +413,8 @@ the last release that dumped cleanly, to compare.
    additively.
 2. Update the row builders, `loom.memory_versions`, the erasure census and the analyzer
    cases if the change touches them.
-3. `make migrate` against a local ClickHouse, then `make schema-dump` and commit
-   `schemas/schema.sql` with the migration.
+3. `make migrate` with `LOOM_EMBEDDING_DIM=3072` against a fresh local ClickHouse, then
+   `make schema-dump` and commit `schemas/schema.sql` with the migration.
 4. `make test-unit` (the additive, numbering and schema-classification tests) and the
    integration suite for the paths that read the new shape.
 5. Note any operator step (a rebuild, a backfill) for the release notes.

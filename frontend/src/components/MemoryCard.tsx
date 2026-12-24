@@ -8,9 +8,10 @@ import { KindBadge } from "./KindBadge";
 import { ListRow, TagList } from "./ui";
 import { ListTime } from "./ui/ListTime";
 import { Tip } from "./ui/Tooltip";
+import { codeBadge } from "../lib/codeState";
 import { refBadge } from "../lib/instructionRefs";
 import { scopeBadge } from "../lib/factScope";
-import { truncate, previewValue, SENSITIVE_LABEL } from "../lib/format";
+import { truncate, previewValue, PROTECTED_TIP, SENSITIVE_LABEL } from "../lib/format";
 import { detectEncodedValue, detectEncodedRecord } from "../lib/encoded";
 import { useAbortableEffect } from "../lib/hooks";
 
@@ -192,6 +193,7 @@ export const MemoryCard = memo(function MemoryCard({
 
   const shown = preview ?? fetched;
   const scope = scopeBadge(entry);
+  const code = codeBadge(entry.code_state);
   const value = shown ? shown.value : null;
   const encoded = shown ? shown.encoded : false;
   const pairs = shown ? shown.pairs : false;
@@ -246,6 +248,12 @@ export const MemoryCard = memo(function MemoryCard({
             )}
             {/* Refuted or set aside: a person browsing never reads the row as current. */}
             <KindBadge state={entry.kind_state} />
+            {code && (
+              <span className="inline-flex shrink-0">
+                <Badge text={code.text} state={code.state} size="sm" aria-hidden="true" />
+                <span className="sr-only">, {code.text}</span>
+              </span>
+            )}
             {/* Where the row applies: an automatic recall serves it only there. */}
             {scope && (
               <span className="inline-flex shrink-0">
@@ -278,6 +286,15 @@ export const MemoryCard = memo(function MemoryCard({
                 <Icon name="star" size="xs" color="var(--global-color-text-muted)" aria-hidden="true" />
                 <span className="sr-only">, pinned</span>
               </>
+            )}
+            {/* Beside the pin: a pinned row without it is one an agent may change. */}
+            {entry.protected && (
+              <Tip content={PROTECTED_TIP} describes={false}>
+                <span className="inline-flex shrink-0 list-row-control">
+                  <Badge text="Protected" state="neutral" size="sm" aria-hidden="true" />
+                  <span className="sr-only">, Protected ({PROTECTED_TIP})</span>
+                </span>
+              </Tip>
             )}
             {(entry.verification === "human" || entry.verification === "process") && (
               <>

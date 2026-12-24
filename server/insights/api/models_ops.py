@@ -228,8 +228,18 @@ class OpsCapabilitiesOutput(BaseModel):
     # An audience-bound token and a grant to `public` wait for `enforced`.
     audience: Literal["pending", "enforced"] = "pending"
     # Whether the assistant answers under an audience; until enforced, assistant.ask and
-    # the chat route refuse one 403 assistant_audience_unsupported.
+    # the chat route answer 403 assistant_audience_unsupported for an audience that
+    # narrows, an audience-bound token and a require_audience bot. The chat route refuses
+    # any X-Loom-Audience header the same way, and assistant.ask answers such a bot that
+    # names no audience 400 audience_required first.
     assistant_audience: Literal["unsupported", "enforced"] = "unsupported"
+    # Additive: `enforced` once every live process labels a write with the namespaces its
+    # caller read and serves labelled rows only to readers of them; `pending` before.
+    write_labels: Literal["pending", "enforced"] = "pending"
+    # Additive: which reads commit their read receipts before the reply and are refused
+    # when they cannot: `off`, `bots` (a read a bot makes or is behind) or `all`. None
+    # (absent: an older build): unknown, which a client must not read as `off`.
+    audit_reads_required: Literal["off", "bots", "all"] | None = None
 
 
 # ============================================================
@@ -300,6 +310,9 @@ class OpsFailingSource(BaseModel):
     # How its last sync turn ended: `failed`, `rate_limited`, `credential_invalid` or
     # `credential_revoked` (a Slack token refused as revoked for a day).
     status: str
+    # The items its turns could not read, as the source names them (a github source's
+    # `owner/name` repositories that are `no_access`); [] for none or another kind.
+    no_access: list[str] = []
 
 
 class OpsNoticeWaiting(BaseModel):

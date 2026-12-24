@@ -125,6 +125,34 @@ def test_compact_reads_without_final_and_carries_the_threads_user(monkeypatch) -
     assert vec["embedding_model"] == ch_mod.get_embedder().model_name
 
 
+def test_the_summary_turn_counts_the_tokens_of_its_text(monkeypatch) -> None:
+    """A turn's `tokens` is its text's length; the summarizer's tokens_out also counts
+    its hidden reasoning and any re-sent request."""
+    import server.core.ch
+    import server.llm.client
+
+    class Reasoning(_FakeLLM):
+        async def complete(self, **kw: Any) -> LLMResult:
+            return LLMResult(
+                text="a summary", tokens_in=1, tokens_out=5000, provider="fake", model="fake"
+            )
+
+    fake = ConversationsCH([_turn(i) for i in range(8)])
+    monkeypatch.setattr(server.core.ch, "get_client", lambda: fake)
+    monkeypatch.setattr(server.llm.client, "get_llm_client", lambda: Reasoning())
+
+    out = asyncio.run(
+        ch_mod.handle_conversation_compact(
+            ConversationCompactInput(
+                org="o", namespace="n", agent="a", thread_id="t", keep_recent=2, min_to_compact=2
+            )
+        )
+    )
+    assert (out.compacted, out.tokens_out) == (True, 5000)
+    [summary] = fake.inserted
+    assert summary["tokens"] == ch_mod.get_embedder().count_tokens("a summary") < 5000
+
+
 def test_compact_tombstones_only_the_messages_the_summary_read(monkeypatch) -> None:
     """The window is cut where the prompt budget ends: a message the summarizer never
     saw stays verbatim for the next run instead of being tombstoned."""
@@ -852,6 +880,35 @@ def test_a_saved_and_a_credential_turn_both_stay_live(monkeypatch) -> None:
         params["ids"] for sql, params in fake.executed if "ALTER TABLE loom.conversations\n" in sql
     ]
     assert tombstoned == [["m0", "m3", "m4", "m5"]]
+
+
+def test_a_turn_the_label_scope_hides_is_never_summarized_or_tombstoned(monkeypatch) -> None:
+    """The summary row carries no label, so a turn the request may not read stays out of
+    the prompt and out of the tombstones: it stays live and verbatim."""
+    import server.core.ch
+    import server.llm.client
+
+    rows = [_turn(i) | {"admitted": i != 2} for i in range(7)]
+    fake = ConversationsCH(rows)
+    llm = _FakeLLM()
+    monkeypatch.setattr(server.core.ch, "get_client", lambda: fake)
+    monkeypatch.setattr(server.llm.client, "get_llm_client", lambda: llm)
+
+    out = asyncio.run(
+        ch_mod.handle_conversation_compact(
+            ConversationCompactInput(
+                org="o", namespace="n", agent="a", thread_id="t", keep_recent=1, min_to_compact=2
+            )
+        )
+    )
+    assert out.compacted is True and out.messages_summarized == 5
+    assert all("turn 2" not in prompt for prompt in llm.prompts)
+    [summary] = fake.inserted
+    assert json.loads(summary["metadata"])["compacted_from"] == ["m0", "m1", "m3", "m4", "m5"]
+    tombstoned = [
+        params["ids"] for sql, params in fake.executed if "ALTER TABLE loom.conversations\n" in sql
+    ]
+    assert tombstoned == [["m0", "m1", "m3", "m4", "m5"]]
 
 
 @pytest.mark.parametrize("held", ["saved", "credential"])

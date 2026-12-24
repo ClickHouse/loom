@@ -310,8 +310,17 @@ def smoke(
                 assert got in want, f"the extractor's {mode} connection to {host}:{port}: {got}"
             code = (ROOT / "scripts/gates/docker_code_smoke.py").read_text()
             run(*compose, "exec", "-T", "loom", "python", "-", input=code, text=True)
-            # Finish the explicit seed before the scheduled ingest worker starts.
-            update_env(stack / ".env", {"LOOM_CODE_INGEST_ENABLED": "true"})
+            # Finish the explicit seed before the scheduled ingest worker starts. The
+            # evaluation below waits for the index and link passes, so they run often.
+            update_env(
+                stack / ".env",
+                {
+                    "LOOM_CODE_INGEST_ENABLED": "true",
+                    "LOOM_CODE_INGEST_INTERVAL_SECONDS": "15",
+                    "LOOM_MEMORY_CODE_LINKS_INTERVAL_SECONDS": "15",
+                    "LOOM_MEMORY_CODE_LINKS_SETTLE_SECONDS": "15",
+                },
+            )
             run(*compose, "up", "-d", "--force-recreate", "--wait", "--wait-timeout", "120", "loom")
             run(
                 *compose,
@@ -324,6 +333,7 @@ def smoke(
                 input=code,
                 text=True,
             )
+            run(*compose, "exec", "-T", "loom", "loom", "evaluate", "memory", "--part-two")
             run(*compose, "restart", "loom")
             run(*compose, "up", "-d", "--wait", "--wait-timeout", "120")
             saved = request(base, "/v1/memory.get", {**identity, "memory_key": "docker/smoke"})
@@ -353,9 +363,9 @@ def smoke(
             smoke_providers(base, compose)
             print(
                 "PASS Docker quickstart: healthy, dashboard, memory, extractor, "
-                "compiler indexing, provider rebuild/recovery, restart persistence, "
-                "environment update/recreation, offline search and extraction with only "
-                "the extractor's host listed"
+                "compiler indexing, memory evaluation, provider rebuild/recovery, "
+                "restart persistence, environment update/recreation, offline search and "
+                "extraction with only the extractor's host listed"
             )
         except BaseException:
             subprocess.run([*compose, "logs", "--tail", "100"], check=False)

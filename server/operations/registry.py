@@ -28,6 +28,7 @@ from server.identity.api import ops_credentials as credentials
 from server.identity.api import ops_delegation as delegation
 from server.identity.api import ops_grants as grants
 from server.identity.api import ops_instance as instance
+from server.identity.api import ops_members_in as members_in
 from server.identity.api import ops_model_calls as model_calls
 from server.identity.api import ops_namespace as namespace
 from server.identity.api import ops_ontology as ontology
@@ -43,9 +44,11 @@ from server.identity.api import ops_skills as skills
 from server.insights.api import ops_agents as agents
 from server.insights.api import ops_analysis as analysis
 from server.insights.api import ops_audit as audit
+from server.insights.api import ops_compliance as compliance
 from server.insights.api import ops_cost as cost
 from server.insights.api import ops_mentor as mentor
 from server.insights.api import ops_ops as ops
+from server.insights.api import ops_session as coding_session
 from server.insights.api import ops_sql_access as sql_access
 from server.insights.api import ops_ui as ui
 from server.insights.api import ops_usage as usage
@@ -147,6 +150,7 @@ _OPERATION_MODULES = (
     conflicts,
     erasure,
     cost,
+    coding_session,
     usage,
     analysis,
     sql_access,
@@ -155,6 +159,7 @@ _OPERATION_MODULES = (
     kinds,
     demonstrate,
     audit,
+    compliance,
     namespace,
     ontology,
     mentor,
@@ -175,6 +180,7 @@ _OPERATION_MODULES = (
     credentials,
     person_aliases,
     delegation,
+    members_in,
     facts,
     profile,
     working_memory,

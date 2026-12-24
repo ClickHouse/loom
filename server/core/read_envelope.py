@@ -78,12 +78,15 @@ WithheldReason = Literal[
     "label",
     "changed_since_page",
     "unplaceable",
+    "recheck_unavailable",
 ]
 TrimmedReason = Literal["answer_first", "below_floor", "no_created_at", "archived"]
 HeldBackReason = Literal[
     "home_fact_leads", "tracker_verdict_leads", "loom_output", "below_precision_floor"
 ]
 CutReason = Literal["deadline", "cap", "limit", "hub", "nodes", "reply_budget", "transport_ceiling"]
+# The reasons a cut to the reply budget names (`ReplyBudget.cut_reason`).
+BudgetCutReason = Literal["reply_budget", "transport_ceiling"]
 CoverageView = Literal["summary", "full"]
 # Why a source in scope served the caller nothing: the caller must connect and present
 # an account to read it, or an admin has not acknowledged what it exposes.
@@ -107,6 +110,8 @@ LEG_WORDS: Final = {
     "catalog": "the catalogue",
     "skills": "skills",
     "live": "live sources",
+    # The linked items a search's `expand` adds to its hits.
+    "links_expand": "linked items",
     # The sections of a context pack that no search names otherwise.
     "other_namespaces": "other namespaces",
     "working_memory": "working memory",
@@ -144,9 +149,10 @@ REASON_WORDS: Final = {
     "budget": "too many live calls at once",
     "registration_refused": "its checks failed",
     "reach_unverified": "access could not be verified",
+    "credential": "its stored key could not be read",
     "upstream_error": "the source answered with an error",
     "mapping_changed": "its tool changed and needs approval",
-    "owner": "another person's connected account",
+    "owner": "a connected account read only in its owner's own session",
     "kind": "its kind is not searched live",
     "source_limit": "past the live source limit",
 }
@@ -176,6 +182,7 @@ _WITHHELD_WORDS: Final = {
     "label": "labelled for other readers",
     "changed_since_page": "changed since the page was made",
     "unplaceable": "outside their source's scope",
+    "recheck_unavailable": "whose access could not be rechecked live",
 }
 _TRIMMED_WORDS: Final = {
     "answer_first": "held back by a leading answer",
@@ -209,9 +216,9 @@ class NextCall(BaseModel):
 class Applied(BaseModel):
     """A request option the read served differently from how it was asked."""
 
-    # The input field.
+    # The input field, or the read parameter derived from the request, that was limited.
     field: str
-    # The value the request sent.
+    # The value the request sent, or the value derived for the read parameter.
     requested: Any
     # The value the read used.
     served: Any
@@ -319,7 +326,9 @@ class HeldBack(BaseModel):
 class LegCoverage(_NullsLeftOut):
     """One corpus or source a read searched: its state and why."""
 
-    # memory, knowledge, profile, conversations, tracker, catalog, live, or live:<name>.
+    # memory, knowledge, profile, conversations, tracker, catalog, skills, code, live,
+    # live:<name>, links_expand (the linked items a search added to its hits), or a
+    # context.pack section's name.
     leg: str = Field(min_length=1, max_length=LEG_CHARS)
     state: LegState
     # A `LEG_REASONS` value, or the error code of a leg that failed.
@@ -368,13 +377,22 @@ class CoverageNotes:
     rechecked: int | None = None
     # The refs of served hits whose recheck failed, each once.
     recheck_unavailable: list[str] = dataclasses.field(default_factory=list)
+    # The refs of the hits whose access is checked per item, and of those among them whose
+    # item a live recheck admitted the caller to: an answer that leaves hits out after the
+    # read names the unadmitted ones it moves into the rechecked places. The builder reads
+    # neither.
+    per_item_refs: set[str] = dataclasses.field(default_factory=set)
+    admitted_refs: set[str] = dataclasses.field(default_factory=set)
 
     def add(self, other: CoverageNotes) -> None:
-        """Take `other`'s notes after these: its source notes, the larger `rechecked`,
-        and each ref these do not hold yet."""
+        """Take `other`'s notes after these: its source notes, the larger `rechecked` and
+        each ref these do not hold yet."""
         self.sources += other.sources
         self.rechecked = larger(self.rechecked, other.rechecked)
         self.recheck_unavailable = _merged(self.recheck_unavailable, other.recheck_unavailable)
+        # New sets: a slot `served_notes` copied shares these with its original.
+        self.per_item_refs = self.per_item_refs | other.per_item_refs
+        self.admitted_refs = self.admitted_refs | other.admitted_refs
 
     @classmethod
     def joined(cls, *slots: CoverageNotes) -> CoverageNotes:
@@ -512,7 +530,8 @@ class Coverage(BaseModel):
         return {k: data[k] for k in keys if k in data}
 
 
-# An input bound, not policy: `user:` and an address of 254 characters, with room.
+# not a setting: the wire bound of a read's `audience`, `user:` and an address of 254
+# characters, with room.
 AUDIENCE_MAX_CHARS: Final = 320
 
 
@@ -596,12 +615,14 @@ def coverage_notes(cov: Coverage, notes: CoverageNotes) -> None:
     cov.recheck_unavailable = _merged(cov.recheck_unavailable, notes.recheck_unavailable)
 
 
-def audience_marked(leg: LegCoverage, cut: bool) -> LegCoverage:
-    """`leg`, partly searched for the audience when `cut` (the read lost a namespace to its
-    audience) and it was searched whole, so the answer is not complete. The marker holds
-    no count and no namespace: legs that run at once share the request's cut, so it may
-    fall on a leg that lost nothing, which only understates completeness."""
-    if cut and leg.state == "searched":
+def audience_marked(leg: LegCoverage, lost: bool) -> LegCoverage:
+    """`leg`, partly searched for the audience when `lost` (the audience cost the read rows
+    no count covers: a namespace it lost, for a leg that counts none, or part of what a
+    leg that counts left uncounted) and it was searched whole, so the answer is not
+    complete. The marker holds no count and no namespace: legs that run at once share the
+    request's cut, so it may fall on a leg that lost nothing, which only understates
+    completeness."""
+    if lost and leg.state == "searched":
         return leg.model_copy(update={"state": "partial", "reason": "audience"})
     return leg
 
@@ -640,7 +661,8 @@ def finish_coverage(
     and sources and legs to their codes until the block fits (`_FITTING`). No cut drops
     a leg, a ref of a failed recheck or the summary, so more legs, legs not searched or
     long source names can keep a block above the bound. `narrowed`: the read was cut to
-    an audience, and the summary names no leg read partly or skipped for it."""
+    an audience, and the summary names no leg read partly or skipped for it and gives no
+    count of what it withheld for it (`withheld["audience"]` keeps the count)."""
     out = cov.model_copy(deep=True)
     out.withheld = {r: n for r, n in out.withheld.items() if n > 0}
     out.trimmed = {r: n for r, n in out.trimmed.items() if n > 0}
@@ -920,9 +942,14 @@ def summary_sentence(cov: Coverage, *, empty: bool, narrowed: bool = False) -> s
     empty or not complete. It names legs and reasons in words, never as codes, and
     names only readable things; a live source searched is named only through the
     `live` leg (`_folded_live_sources`). `empty` says the answer holds no item.
-    `narrowed`: the read was cut to an audience, and no leg read partly or skipped for it
-    is named, so the sentence says nothing of what the audience may not read."""
-    withheld = {r: cov.withheld.get(r, 0) for r in get_args(WithheldReason)}
+    `narrowed`: the read was cut to an audience, and neither a leg read partly or skipped
+    for it nor the count it withheld for it is named, so the sentence says nothing of
+    what the audience may not read."""
+    withheld = {
+        r: cov.withheld.get(r, 0)
+        for r in get_args(WithheldReason)
+        if not (narrowed and r == "audience")
+    }
     trimmed = {r: cov.trimmed.get(r, 0) for r in get_args(TrimmedReason)}
     legs = [leg for leg in cov.legs if not (narrowed and leg.reason == "audience")]
     clauses = [
@@ -985,7 +1012,7 @@ class ReplyBudget:
     fences_copied_text: bool = False
 
     @property
-    def cut_reason(self) -> CutReason:
+    def cut_reason(self) -> BudgetCutReason:
         """The reason a reply cut to this budget names: the transport's ceiling, or a
         bound the call or its connection set."""
         return "transport_ceiling" if self.bound_by == "transport_ceiling" else "reply_budget"

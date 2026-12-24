@@ -10,6 +10,7 @@ import {
   installApi,
   knowledgeSourcesFixture,
   NAMESPACE,
+  posted,
   sourceRateFixture,
   trackerSourcesFixture,
   TRACKER_PRIVATE_NS,
@@ -558,7 +559,11 @@ test.describe("trunk readers", () => {
     await unfold(card(page), CODE_REPO);
     await card(page).getByRole("button", { name: "Settings" }).click();
     const panel = card(page).getByRole("region", { name: `Access to ${CODE_REPO}` });
-    await expect(panel.getByText("Applies to the trunk and every branch that takes its readers.")).toBeVisible();
+    await expect(
+      panel.getByText(
+        "Applies to the trunk and every branch that takes its readers. Restricting the trunk also restricts a branch set to take its readers that only a stricter join rule keeps apart.",
+      ),
+    ).toBeVisible();
     // 25.7's own join rule keeps it apart: its switch is off and only its reason line says why.
     await expect(panel.getByRole("switch", { name: "Inherit trunk access: 25.7" })).toBeDisabled();
     await expect(panel.getByRole("group", { name: "Access to 25.7" })).toBeVisible();
@@ -634,6 +639,28 @@ test.describe("phone 400, coarse pointer", () => {
   });
 });
 
+/** What `code.repo.remote_branches` answers for a remote whose one branch is its default,
+ *  with what a case says otherwise. */
+function branchList(over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    org: "dev",
+    repo: "acme/widgets",
+    remote: "https://github.com/acme/widgets.git",
+    provider: "github",
+    warnings: [],
+    default_branch: "26.0",
+    branches: [{ name: "26.0", sha: "s0" }],
+    suggested: [],
+    indexed: [],
+    cap: 5,
+    total: 1,
+    matched: 1,
+    truncated: false,
+    query: "",
+    ...over,
+  };
+}
+
 // Add repository on a remote with more branches than one page: a text the page cannot
 // answer offers Search the remote. At 375 px the search row wraps (the field keeps the
 // whole width, the count and the button under it) and the dialog never scrolls sideways.
@@ -641,24 +668,7 @@ async function openSearchRemote(page: Page): Promise<Locator> {
   await installApi(page, { codeRepos: codeReposFixture() });
   const branches = Array.from({ length: 30 }, (_, i) => ({ name: `26.${i}`, sha: `s${i}` }));
   await page.route("**/v1/code.repo.remote_branches", (r) =>
-    r.fulfill({
-      json: {
-        org: "dev",
-        repo: "acme/widgets",
-        remote: "https://github.com/acme/widgets.git",
-        provider: "github",
-        warnings: [],
-        default_branch: "26.0",
-        branches,
-        suggested: [],
-        indexed: [],
-        cap: 5,
-        total: 15898,
-        matched: 15898,
-        truncated: true,
-        query: "",
-      },
-    }),
+    r.fulfill({ json: branchList({ branches, total: 15898, matched: 15898, truncated: true }) }),
   );
   await page.goto("/repositories");
   await page.getByRole("button", { name: "Add repository" }).first().click();
@@ -692,3 +702,163 @@ for (const width of [375, 1440]) {
     });
   });
 }
+
+// Search the remote is removed by its own answer: the text is then one the page answered.
+test.describe("Add repository by keyboard, a long branch list", () => {
+  test("Search the remote keeps the focus while it asks, and the search field takes it with the answer", async ({
+    page,
+  }) => {
+    const errors = collectErrors(page);
+    const dialog = await openSearchRemote(page);
+    let answer: () => void = () => {};
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    // The remote's answer to the search: no branch matches, and the page is whole for the text.
+    await page.route("**/v1/code.repo.remote_branches", async (r) => {
+      await answered;
+      await r.fulfill({ json: branchList({ total: 15898, matched: 0, query: posted(r).query }) });
+    });
+    const button = dialog.getByRole("button", { name: "Search the remote" });
+    await button.focus();
+    await page.keyboard.press("Enter");
+    await expect(button).toBeFocused();
+    await expect(button).toHaveAttribute("aria-busy", "true");
+    answer();
+    await expect(button).toBeHidden();
+    await expect(dialog.getByLabel("Search branches")).toBeFocused();
+    expect(errors).toEqual([]);
+  });
+});
+
+// Add repository by keyboard. The Repository field asks for the branches as the focus
+// leaves it, and a remote that shows nothing without a token turns the offer of a token
+// into the token step. Through the lookup and its refusal the focus stays on a control.
+const TOKEN_OFFER = "It is private — add a token now";
+
+async function openAddDialog(page: Page): Promise<{ dialog: Locator; refuse: () => void }> {
+  await installApi(page, { codeRepos: codeReposFixture() });
+  let refuse: () => void = () => {};
+  const refusal = new Promise<void>((resolve) => {
+    refuse = resolve;
+  });
+  await page.route("**/v1/code.repo.remote_branches", async (r) => {
+    await refusal;
+    await r.fulfill({
+      status: 422,
+      json: { detail: { code: "REMOTE_REFUSED", message: "the remote did not show acme/private with no token" } },
+    });
+  });
+  await page.goto("/repositories");
+  await page.getByRole("button", { name: "Add repository" }).first().click();
+  return { dialog: page.getByRole("dialog"), refuse };
+}
+
+test.describe("Add repository by keyboard, a remote that asks for a token", () => {
+  test("Find branches keeps the focus through the lookup the Repository field starts and its refusal", async ({
+    page,
+  }) => {
+    const errors = collectErrors(page);
+    const { dialog, refuse } = await openAddDialog(page);
+    const find = dialog.getByRole("button", { name: "Find branches" });
+    await dialog.getByLabel("Repository").fill("acme/private");
+    await page.keyboard.press("Tab");
+    await expect(find).toBeFocused();
+    await expect(find).toHaveAttribute("aria-busy", "true");
+    refuse();
+    await expect(dialog.getByRole("alert")).toContainText("will not show acme/private without a token");
+    await expect(find).toBeFocused();
+    expect(errors).toEqual([]);
+  });
+
+  test("the token field takes the focus from the offer that a refusal replaces", async ({ page }) => {
+    const errors = collectErrors(page);
+    const { dialog, refuse } = await openAddDialog(page);
+    await dialog.getByLabel("Repository").fill("acme/private");
+    // Find branches, the Branch field, the offer.
+    for (let i = 0; i < 3; i++) await page.keyboard.press("Tab");
+    await expect(dialog.getByRole("button", { name: TOKEN_OFFER })).toBeFocused();
+    // A focus that fell to the page when the offer left would be put on the dialog itself.
+    await dialog.evaluate((el) => {
+      el.addEventListener("focusin", (e) => {
+        if (e.target === el) el.setAttribute("data-took-focus", "");
+      });
+    });
+    refuse();
+    await expect(dialog.getByRole("alert")).toContainText("will not show acme/private without a token");
+    await expect(dialog.getByLabel("Access token")).toBeFocused();
+    await expect(dialog).not.toHaveAttribute("data-took-focus");
+    expect(errors).toEqual([]);
+  });
+
+  test("the token field takes the focus from an Add that a refusal disables", async ({ page }) => {
+    const errors = collectErrors(page);
+    const { dialog, refuse } = await openAddDialog(page);
+    await dialog.getByLabel("Repository").fill("acme/private");
+    // Back from the Repository field: the dialog's Close, then round to Add.
+    for (let i = 0; i < 2; i++) await page.keyboard.press("Shift+Tab");
+    await expect(dialog.getByRole("button", { name: "Add and start indexing" })).toBeFocused();
+    refuse();
+    await expect(dialog.getByRole("alert")).toContainText("will not show acme/private without a token");
+    await expect(dialog.getByLabel("Access token")).toBeFocused();
+    expect(errors).toEqual([]);
+  });
+
+  test("the token field takes the focus at the press of the offer", async ({ page }) => {
+    const errors = collectErrors(page);
+    const { dialog } = await openAddDialog(page);
+    await dialog.getByRole("button", { name: TOKEN_OFFER }).press("Enter");
+    await expect(dialog.getByLabel("Access token")).toBeFocused();
+    expect(errors).toEqual([]);
+  });
+});
+
+// A token is sent only by a press. With one on screen the Repository field asks for no
+// branches as the focus leaves it, and the press that follows is the one call for the value.
+test.describe("Add repository, a token on screen", () => {
+  test("leaving the Repository field asks nothing, and Find branches then asks once, with the token", async ({
+    page,
+  }) => {
+    const errors = collectErrors(page);
+    await installApi(page, { codeRepos: codeReposFixture() });
+    const asked: unknown[][] = [];
+    let answer: () => void = () => {};
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    await page.route("**/v1/code.repo.remote_branches", async (r) => {
+      const { repo, access_token } = posted(r);
+      asked.push([repo, access_token]);
+      if (!access_token) {
+        await r.fulfill({ status: 422, json: { detail: { code: "REMOTE_REFUSED", message: "no token" } } });
+        return;
+      }
+      // Held: a lookup the field started on its own would keep Find branches busy.
+      await answered;
+      await r.fulfill({ json: branchList({ repo, remote: `https://github.com/${String(repo)}.git` }) });
+    });
+    await page.goto("/repositories");
+    await page.getByRole("button", { name: "Add repository" }).first().click();
+    const dialog = page.getByRole("dialog");
+    const find = dialog.getByRole("button", { name: "Find branches" });
+    await dialog.getByLabel("Repository").fill("acme/private");
+    // With no token on screen yet, the field asks as the focus leaves it: one call.
+    await page.keyboard.press("Tab");
+    await expect(dialog.getByRole("alert")).toContainText("will not show acme/private without a token");
+    await dialog.getByLabel("Access token").fill("github_pat_x");
+    await dialog.getByLabel("Repository").fill("acme/other");
+    await page.keyboard.press("Tab");
+    await expect(find).toBeFocused();
+    await expect(find).not.toHaveAttribute("aria-busy", "true");
+    expect(asked).toEqual([["acme/private", ""]]);
+    await page.keyboard.press("Enter");
+    await expect(find).toHaveAttribute("aria-busy", "true");
+    answer();
+    await expect(dialog.getByRole("list", { name: "Branches" })).toBeVisible();
+    expect(asked).toEqual([
+      ["acme/private", ""],
+      ["acme/other", "github_pat_x"],
+    ]);
+    expect(errors).toEqual([]);
+  });
+});

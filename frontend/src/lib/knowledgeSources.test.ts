@@ -12,6 +12,8 @@ import {
   burstMax,
   CAPABILITY_ROWS,
   capabilityWord,
+  CONTAINER_STATE_WORDS,
+  containerStateWords,
   copiesWords,
   copiesWithheld,
   outsideBound,
@@ -1323,6 +1325,7 @@ describe("accessRuleWords", () => {
         limits: [],
         token: "",
         bound: "",
+        recheck: "",
         copy: "",
         later: "",
       });
@@ -1347,6 +1350,19 @@ describe("accessRuleWords", () => {
     // No bound: a source that is not a mirrored assignment, or a server that does not say.
     expect(words(null)).toBe("");
     expect(words(undefined, true)).toBe("");
+  });
+
+  it("words a source's recheck age in its largest whole unit, and nothing without one", () => {
+    const words = (recheck_after_s?: number) =>
+      accessRuleWords({ reader_policy: "source_permission_checked", recheck_after_s }, "namespace").recheck;
+    expect(words(900)).toBe(
+      "A copy whose access list is older than 15 minutes is checked with the source before it is shown, and held back when the source does not answer.",
+    );
+    expect(words(3600)).toContain("older than 1 hour is");
+    // Not rounded to a unit that would read as no age at all.
+    expect(words(90)).toContain("older than 90 seconds is");
+    expect(words(0)).toBe("");
+    expect(words(undefined)).toBe("");
   });
 
   it("says whether a copy is kept and whether later matches are imported only when the server answers", () => {
@@ -1379,6 +1395,7 @@ describe("accessRuleWords", () => {
         // A worker source has no permission listing for a token to read through.
         token: "",
         bound: "",
+        recheck: "",
         copy: "Read from the provider when asked; no copy is kept.",
         later: "Only the selected resources; nothing is added later.",
       });
@@ -1973,6 +1990,10 @@ describe("a source's retention in words", () => {
       lead: "Delete documents",
       tail: "days after the document's last change",
     });
+    expect(retentionSentence("github", "all")).toEqual({
+      lead: "Delete issues",
+      tail: "days after the issue's last change",
+    });
   });
 
   // Fails when several item types are not counted apart, a count of 1 reads as plural, or
@@ -2045,6 +2066,8 @@ describe("a source's retention in words", () => {
       "30 days after each document's last change, for meeting transcripts",
     );
     expect(retentionClause(1, "all", "recording")).toBe("1 day after the meeting");
+    expect(retentionClause(365, "all", "github")).toBe("365 days after the issue's last change");
+    expect(noRetentionLabel("github")).toBe("No retention: kept while GitHub has them");
     expect(retentionClause(0, "all", "recording")).toBe("");
     const served = { kind: "gdrive", credential_mode: "shared", access: "namespace", retention_scope: "all" };
     expect(retentionSummary({ ...served, retention_days: 0 })).toBe("No retention: kept while Drive has them");
@@ -2196,5 +2219,29 @@ describe("the largest burst a declared rate takes", () => {
     expect(burstMax([2, 0.5])).toBe(50);
     // 100 * 0.29 is 28.999999999999996 in floating point; the server reads 29 too.
     expect(burstMax([0.29])).toBe(29);
+  });
+});
+
+describe("a private channel's listing state and members read", () => {
+  it("has words for every code the server answers", () => {
+    for (const code of ["fresh", "stale", "unknown", "ok", "unread", "members_over_limit"]) {
+      expect(CONTAINER_STATE_WORDS[code]).toBeTruthy();
+      expect(containerStateWords(code)).toBe(CONTAINER_STATE_WORDS[code]);
+    }
+  });
+
+  it("words a state the server could not read, and a source not listed yet, as the source's evidence does", () => {
+    expect(containerStateWords("unknown")).toMatch(/could not be read/);
+    expect(containerStateWords("stale")).toMatch(/not listed yet/);
+  });
+
+  it("says when a channel's members read leaves its copies admitting nobody", () => {
+    expect(containerStateWords("ok")).toBe("Members read");
+    expect(containerStateWords("unread")).toMatch(/could not be read: nobody is admitted/);
+    expect(containerStateWords("members_over_limit")).toMatch(/limit: nobody is admitted/);
+  });
+
+  it("shows a code this build does not know as it is", () => {
+    expect(containerStateWords("withheld")).toBe("withheld");
   });
 });
