@@ -200,7 +200,7 @@ no loader, such as the CLI. A serving replica reports not ready until the loader
 installed.
 
 The condition applies after version resolution: in the `WHERE` of a `FINAL` read, beside a
-head test that passes only each identity's newest version (the fact leg,
+head test that keeps each identity's newest version by its 128-bit hash (the fact leg,
 `fact_sql.head_rows_sql`), at the outer level of an `argMax` read, or on the rows a keyed
 read returns. `chunks` is append-only and filtered on its liveness predicate, so its
 condition goes in the `WHERE`. `chunk_terms` and `chunk_vectors` hold no label columns. When

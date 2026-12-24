@@ -204,9 +204,9 @@ def vector_leg(
     *,
     label: LabelScope,
 ) -> tuple[str, dict[str, Any]]:
-    """The vector leg's statement and its parameters: the fact leg's statement of a search
-    with no time field, read here under `FINAL` in place of that leg's head test
-    (`fact_sql.head_rows_sql`), its live-state tests and its filters replaced by the
+    """The vector leg's statement and its parameters: the fact leg's read of a search with
+    no time field, under `FINAL` where that leg has its head test
+    (`fact_sql.head_rows_sql`), with its live-state tests and filters replaced by the
     semi-join on the as-of set (`_build_where`), under `label`, what the request may read of
     the namespace. The semi-join and the namespace condition are in `WHERE`, after `FINAL`;
     `PREWHERE` holds the identity alone, the namespace by its names, which is stable across

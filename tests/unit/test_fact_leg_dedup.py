@@ -119,6 +119,14 @@ async def test_the_head_set_tests_identity_columns_alone() -> None:
         assert columns and columns <= {"org", *identity}, (narrowed, columns - identity)
 
 
+def test_every_narrowing_test_is_of_an_identity_column() -> None:
+    """A read's filter the set took that is not of an identity column (a run, a memory type,
+    a tag) would make an older version the head of the rows it leaves in the set."""
+    identity = {c.strip().removeprefix("e.") for c in fact_sql._ROW_IDENTITY.split(",")}
+    columns = {test.split()[0].removeprefix("e.") for test in fact_sql._NARROWING}
+    assert columns <= identity, columns - identity
+
+
 def test_the_row_identity_is_the_table_s_sort_key_after_the_org() -> None:
     """The set keeps one version of each identity: a coarser one would drop rows."""
     order_by = ddl("memory_embeddings").split("ORDER BY (", 1)[1].split(")", 1)[0]
@@ -133,8 +141,8 @@ def _version(
     tombstoned: bool = False,
     created_at: str = "toDateTime(0)",
 ) -> str:
-    """One version of `key`, in an insert, so a part, of its own; its vector is the
-    query's. `created_at` decides its month's partition."""
+    """One version of `key`, in an insert, so a part, of its own; its vector is the query's.
+    `created_at` decides its month's partition."""
     return (
         "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id,"
         " memory_key, memory_type, scope, content_excerpt, embedding, memory_key_embedding,"

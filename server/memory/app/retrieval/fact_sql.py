@@ -90,13 +90,15 @@ def head_rows_sql(prewhere: list[str]) -> str:
 
     FINAL merges every part the PREWHERE leaves in sort-key order, and on a namespace whose
     versions spread over many parts that merge costs more than the distances. The set holds,
-    for each identity, its hash with its highest version. The set and the outer read each
-    take the table's parts as the statement is planned, so a revision written between the
-    two is in one of them alone: the read serves the version it replaced, as a read planned
-    a moment earlier would, or leaves the key out of that one search. A row passes only as
-    its identity's newest version in the set's parts. The set is grouped by the identity
-    columns, not the hash, so two identities whose hashes are equal each keep their own
-    entry and neither hides the other's head.
+    for each identity, its 128-bit hash with its highest version. The set and the outer read
+    each take the table's parts as the statement is planned, so a revision written between
+    the two is in one of them alone: the read serves the version it replaced, as a read
+    planned a moment earlier would, or leaves the key out of that one search. A row passes
+    as its identity's newest version in the set's parts, or as the newest version of
+    another identity with the same hash, a pair no one is known to be able to find for a
+    128-bit SipHash. The set is grouped by the identity columns, not the hash, so two
+    identities whose hashes are equal each keep their own entry and neither hides the
+    other's head.
 
     Rows that tie on the highest version all pass until a merge folds them, where FINAL
     keeps the later insert; the WHERE tests each copy, and the leg keeps the better ranked
@@ -104,8 +106,8 @@ def head_rows_sql(prewhere: list[str]) -> str:
     at once tie (`rows.reemit_version`), and so can a status mirror that serves a row again,
     written at read + 1 too. A retire, or a mirror that hides a row, is written above any
     such copy and never ties."""
-    return f"""(cityHash64({_ROW_IDENTITY}), e.version) IN (
-            SELECT cityHash64({_ROW_IDENTITY}), max(e.version)
+    return f"""(sipHash128({_ROW_IDENTITY}), e.version) IN (
+            SELECT sipHash128({_ROW_IDENTITY}), max(e.version)
             FROM loom.memory_embeddings AS e
             PREWHERE {" AND ".join(prewhere)}
             GROUP BY {_ROW_IDENTITY})"""
