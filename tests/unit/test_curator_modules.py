@@ -116,7 +116,7 @@ def _name_of(node: ast.AST) -> str:
 
 def _named(tree: ast.AST) -> dict[str, int]:
     """Every name a module's source holds, with the first line a node that holds it
-    starts on: a name it reads or binds, an attribute it reaches, each part of a module
+    starts on: a name it reads or assigns, an attribute it reaches, each part of a module
     path it imports, each name it imports and imports as, a keyword of a class pattern,
     and a text constant, since `getattr(module, "<name>")` reaches a function by its
     name as text. A text counts whole and by each word of it that holds an underscore:
@@ -174,7 +174,8 @@ def _takes_more(node: ast.Import | ast.ImportFrom) -> bool:
 def _is_dry_run(call: ast.Call) -> bool:
     """Whether the write the call sends is a dry run as the draft step sends it: its
     first argument is `<write>.model_copy(update={...})`, where every key of the
-    update is a constant and each `dry_run` among them is the constant True."""
+    update is a constant and the update holds `dry_run`, each time as the constant
+    True."""
     if not call.args or not isinstance(write := call.args[0], ast.Call):
         return False
     if not (isinstance(write.func, ast.Attribute) and write.func.attr == "model_copy"):
@@ -262,7 +263,10 @@ def test_the_curator_writes_only_drafts_and_corrections() -> None:
     handlers = _handlers(ALL_OPERATIONS)
     assert {ALLOWED, *OTHER_WRITES} <= handlers and len(handlers) > 300
     # The names the module docstring gives as not found inside a longer text.
-    assert {n for n in handlers if "_" not in n} == {"decide", "suggest"}
+    assert {n for n in handlers if "_" not in n} == {"decide", "suggest"}, (
+        "a handler's name with no underscore is found only as a whole name or text: list "
+        "it in this module's docstring beside `decide` and `suggest`"
+    )
     assert {path.name for path in MODULES} >= {
         "curator.py",
         "curator_corrections.py",
@@ -288,7 +292,8 @@ def test_the_curator_writes_only_drafts_and_corrections() -> None:
         named = _refused(name, tree, handlers)
         assert not named, (
             f"{name}: a handler, an operation's `handler` or the accepting module, named "
-            f"as a name or in a text at {named} (name: line)"
+            f"as a name or in a text at {named} (name: line). The plain words `handler`, "
+            "`decide` and `suggest` are refused whatever they name"
         )
         beyond = _correction_calls(tree) - CORRECTION_CALLS
         assert not beyond, (name, sorted(beyond))
@@ -443,6 +448,16 @@ _SECOND = (0, [2])
         pytest.param(
             "from server.memory.app.write import *\n", _FIRST, id="every name of the write module"
         ),
+        pytest.param(
+            "from server.memory.app.write import handle_memory_set, _memory_set_phases\n",
+            _FIRST,
+            id="another name of the write module beside the function",
+        ),
+        pytest.param(
+            "import os, server.memory.app.write\n",
+            _FIRST,
+            id="the write module beside another import",
+        ),
         pytest.param("from server.memory.app import write\n", _FIRST, id="the write module"),
         pytest.param(
             "import server.memory.app.write as w\n", _FIRST, id="the write module by its path"
@@ -551,6 +566,18 @@ _AUDIT = "from server.memory.app.handlers import handle_namespace_audit\n"
             id="the accepting module",
         ),
         pytest.param(_DRAFTS, f"{_IMPORT}\n", {}, id="memory.set's function"),
+        pytest.param(
+            _DRAFTS,
+            "async def handle_memory_pin(w):\n    return w\n",
+            {},
+            id="a function defined under a handler's name",
+        ),
+        pytest.param(
+            _DRAFTS,
+            "async def handle_memory_pin(w):\n    return w\nx = handle_memory_pin\n",
+            {"handle_memory_pin": 3},
+            id="a function defined under a handler's name and read",
+        ),
     ],
 )
 def test_a_name_a_curator_module_may_not_hold_is_refused(

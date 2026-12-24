@@ -3892,12 +3892,12 @@ handler of no operation but two reports that write nothing, call the function
 `memory.set`'s handler hands its write to only as a dry run, and call no correction
 function but the open, the stage, the close, the cancel and three reads.
 `tests/unit/test_curator_modules.py` checks each by reading the modules' source
-([what it checks](curator.md#source-entry-points)). A candidate is written only when each quote
-the answer rests on stands in the cited revision of the document, and it becomes a fact
-only when a person who administers the namespace accepts the hash of the text they were
-served. The quote check does not prove that the answer follows from the quotes: a
-document written to mislead can get a false statement drafted beside true quotes, and
-the review is the control for that.
+([what it checks](curator.md#source-entry-points)).
+A candidate is written only when each quote the answer rests on stands in the cited
+revision of the document, and it becomes a fact only when a person who administers the
+namespace accepts the hash of the text they were served. The quote check does not prove
+that the answer follows from the quotes: a document written to mislead can get a false
+statement drafted beside true quotes, and the review is the control for that.
 
 `namespace.tune` drafts changes to a namespace's guide and categories from fixed
 templates, and
