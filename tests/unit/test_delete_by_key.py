@@ -258,14 +258,14 @@ def test_get_falls_back_to_the_namespace_wide_row_of_the_same_user(world) -> Non
     inp = MemoryGetInput(
         org="clickhouse", namespace="jdoe", agent="claude-code", memory_key="coffee_type"
     )
-    row = asyncio.run(hm._point_lookup(mine, inp))
+    row = asyncio.run(hm._point_lookup(mine, inp, beside=True))
     assert row is not None and row.value == '"espresso"'
     assert sorted(lk[0] for lk in world["lookups"]) == ["*", "claude-code"]
     world["lookups"].clear()
     wide = memory_repo.Identity(
         org="clickhouse", namespace="jdoe", agent="*", user_id="-", session_id="-"
     )
-    assert asyncio.run(hm._point_lookup(wide, inp)) is not None
+    assert asyncio.run(hm._point_lookup(wide, inp, beside=True)) is not None
     assert [lk[0] for lk in world["lookups"]] == ["*"], (
         "the wide form is not retried against itself"
     )
@@ -280,7 +280,7 @@ def test_get_falls_back_to_the_namespace_wide_row_of_the_same_user(world) -> Non
         user_id="bob",
         memory_key="coffee_type",
     )
-    assert asyncio.run(hm._point_lookup(bob, bob_inp)) is None
+    assert asyncio.run(hm._point_lookup(bob, bob_inp, beside=True)) is None
 
 
 def test_delete_does_not_tombstone_another_users_row(world) -> None:
