@@ -158,6 +158,16 @@ describe("pagedDownload", () => {
     expect(state).toEqual({ closed: false, aborted: true });
   });
 
+  it("discards the file when an older server's first page holds no as_of, though it cut nothing", async () => {
+    const { sink, writes, state } = memorySink();
+    const older: ExportPage = { counts: { memory: 1 }, memory: section([{ k: 1 }]) };
+    const { asked, follow } = served();
+    await expect(pagedDownload(async () => older, follow, sink).run()).rejects.toThrow(ROLLOUT_LINE);
+    expect(asked).toEqual([]);
+    expect(writes).toEqual([]);
+    expect(state).toEqual({ closed: false, aborted: true });
+  });
+
   it("writes nothing of a page an older server answered without the cursor", async () => {
     const { sink, writes, state } = memorySink();
     const again = { ...structuredClone(FIRST), ignored_args: ["cursor"] };

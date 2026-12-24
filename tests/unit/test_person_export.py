@@ -16,6 +16,8 @@ from server.auth.jwt import AuthInfo
 from server.core.errors import PreconditionFailedError, ValidationError
 from server.erasure.app import person_export as pe
 from server.erasure.app import speaker_added
+from server.erasure.domain import added_rows as ar
+from server.erasure.domain import keep_out
 from server.erasure.domain.scope_sentences import (
     EXPORT_OUTSIDE_SENTENCE,
     SCOPE_SENTENCES,
@@ -59,6 +61,7 @@ class Record:
         self.marked = marked
         self.rows: dict[tuple[str, str], dict[str, str]] = {}
         self.marker_reads = 0
+        self.reads = 0  # statements that read record rows
         # The person row: the identifiers the preview was asked for, hashed.
         self.person: speaker_added.PersonRecord | None = speaker_added.PersonRecord(
             at=SAID,
@@ -79,8 +82,21 @@ class Record:
 
     async def page(self, org, preview_id, kind, ns, after, limit, **_k):
         assert (org, preview_id) == (ORG, PREVIEW)
+        self.reads += 1
         rows = sorted(self.rows.get((kind, ns), {}).items())
         return [(kind, ns, k, v) for k, v in rows if after is None or k > after][:limit]
+
+    async def items(self, org, preview_id, kind, after, limit, **_k):
+        """Every namespace's rows of `kind` in (namespace, key) order after `after`."""
+        assert (org, preview_id) == (ORG, PREVIEW)
+        self.reads += 1
+        rows = sorted(
+            (ns, key, value)
+            for (k, ns), held in self.rows.items()
+            if k == kind
+            for key, value in held.items()
+        )
+        return [(kind, *r) for r in rows if after is None or r[:2] > after][:limit]
 
     async def markers(self, org, preview_id, namespaces, *, younger_than, **_k):
         assert younger_than == speaker_items.PREVIEW_COPYABLE
@@ -100,6 +116,7 @@ class Record:
 def record(monkeypatch: pytest.MonkeyPatch) -> Record:
     rec = Record({"sales", "support"})
     monkeypatch.setattr(speaker_items, "preview_page", rec.page)
+    monkeypatch.setattr(speaker_items, "items_page", rec.items)
     monkeypatch.setattr(speaker_items, "preview_markers", rec.markers)
     monkeypatch.setattr(speaker_items, "preview_holders", rec.holders)
 
@@ -267,19 +284,24 @@ async def test_a_section_pages_through_the_record_in_namespace_and_key_order(
     record: Record, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A page ends at `limit` record rows and names the last one; the next page starts
-    after it, crossing into the next namespace."""
-    for ns, uri in (("sales", "a"), ("sales", "b"), ("support", "c")):
+    after it, crossing into the next namespace. The record is read across its namespaces
+    in one statement a batch, and a namespace it no longer holds serves nothing."""
+    record.marked = {"sales", "support"}
+    for ns, uri in (("legal", "x"), ("sales", "a"), ("sales", "b"), ("support", "c")):
         record.put(speaker_items.PREVIEW_DOC, ns, uri, {"turns": []})
 
     async def _load(org, ns, uris):
         return {u: _doc(u, "", []) for u in uris}
 
     monkeypatch.setattr(pe.docs, "load_current", _load)
-    p = await pe.person(ORG, _scope(), None)
+    p = await pe.person(ORG, _scope(namespaces=["legal", "sales", "support"]), None)
+    assert p.unchecked == ("legal",)
     first, after = await pe.page(p, "items", None, 2)
     assert [r["source_uri"] for r in first] == ["a", "b"] and after == {"ns": "sales", "key": "b"}
+    assert record.reads == 1
     second, after = await pe.page(p, "items", after, 2)
     assert [r["source_uri"] for r in second] == ["c"] and after is None
+    assert record.reads == 2
 
 
 async def test_a_derived_row_found_in_two_namespaces_is_served_once(
@@ -345,6 +367,160 @@ async def test_added_rows_leave_out_what_the_request_left_out_and_what_the_selec
     assert [r["key"] for r in rows] == ["k1", "k4"] and after == {"ns": "support", "key": "k4"}
     rows, after = await pe.page(p, "added_rows", after, 2)
     assert [r["key"] for r in rows] == ["k5"] and after is None
+
+
+# Added rows read through the real `speaker_added.exported`: what a read serves each now.
+EMAIL = "ana@example.com"
+FORMS = keep_out.form_kinds(ORG, keep_out.Identifiers(emails=[EMAIL]), [])
+LINE = f"owner: {EMAIL}"
+HIGH_KEY = f"contact {EMAIL}"  # a high-sensitivity memory is matched by its key alone
+# Memory ids: those of sales sort after its documents' addresses, support's before.
+HIGH = "eeeeeeee-0000-4000-8000-000000000001"
+WITHHELD = "eeeeeeee-0000-4000-8000-000000000002"
+GONE = "eeeeeeee-0000-4000-8000-000000000003"
+LOW = "11111111-0000-4000-8000-000000000004"
+TEXTS = {
+    ("sales", "drive://sales/plan"): f"budget\n{LINE}",
+    ("sales", "drive://sales/withheld"): LINE,
+    ("support", "drive://support/brief"): LINE,
+    ("support", "drive://support/hidden"): LINE,
+}
+
+
+def _added_row(kind: str, line: str = LINE) -> dict[str, Any]:
+    return {"kind": kind, "label": "", "line_sha256": [ar.line_sha256(ORG, line)]}
+
+
+# The record's added rows, in (namespace, key) order.
+ADDED = [
+    ("sales", "drive://sales/plan", _added_row("document")),
+    ("sales", "drive://sales/withheld", _added_row("document")),
+    ("sales", HIGH, _added_row("memory", HIGH_KEY)),
+    ("sales", WITHHELD, _added_row("memory")),
+    ("sales", GONE, _added_row("memory")),
+    ("support", LOW, _added_row("memory")),
+    ("support", "drive://support/brief", _added_row("document")),
+    ("support", "drive://support/gone", _added_row("document")),
+    ("support", "drive://support/hidden", _added_row("document")),
+]
+
+
+@pytest.fixture
+def added(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The heads `speaker_added.exported` reads: a document a read withholds, a memory the
+    caller's label scope leaves out, a document and a memory gone since, and a row the
+    caller is not shown (`_shown`)."""
+
+    async def _shown(org, rows):
+        return [r for r in rows if r[1] != "drive://support/hidden"]
+
+    async def _served_heads(org, ns, uris):
+        return {
+            u: SimpleNamespace(
+                row=SimpleNamespace(content=TEXTS[(ns, u)]),
+                withheld=u == "drive://sales/withheld",
+                served=lambda text=TEXTS[(ns, u)]: text,
+            )
+            for u in uris
+            if (ns, u) in TEXTS
+        }
+
+    def head(ns: str, key: str, value: str, sensitivity: str = "") -> SimpleNamespace:
+        return SimpleNamespace(
+            namespace=ns, agent="bot", user_id="-", session_id="-", memory_key=key,
+            version=4, value_text=value, value=value, sensitivity=sensitivity,
+            redacted_at=None, status="active", reach_removed=[],
+        )  # fmt: skip
+
+    memories = {
+        ("sales", HIGH): (head("sales", HIGH_KEY, "+1 555 0100", "high"), True),
+        ("sales", WITHHELD): (head("sales", "plan", LINE), False),
+        ("support", LOW): (head("support", "note", LINE), True),
+    }
+
+    async def _heads_with_admission(org, ns, ids):
+        return {i: memories[(ns, i)] for i in ids if (ns, i) in memories}
+
+    monkeypatch.setattr(speaker_added, "_shown", _shown)
+    monkeypatch.setattr(speaker_added.docs, "served_heads", _served_heads)
+    monkeypatch.setattr(speaker_added.id_namespace, "heads_with_admission", _heads_with_admission)
+
+
+async def test_added_rows_serve_a_high_memorys_value_and_nothing_no_read_serves(
+    added: None,
+) -> None:
+    """A high-sensitivity memory comes with its value and the key fields its audit row
+    names; a row a read withholds, one gone since and one the caller is not shown are
+    absent; documents and memories come back in the record's order."""
+    rows = await speaker_added.exported(ORG, ADDED, FORMS)
+    assert [(r["namespace"], r["key"]) for r in rows] == [
+        ("sales", "drive://sales/plan"),
+        ("sales", HIGH),
+        ("support", LOW),
+        ("support", "drive://support/brief"),
+    ]
+    plan, high, low, _brief = rows
+    assert plan["added"] is True and plan["text"] == TEXTS[("sales", "drive://sales/plan")]
+    assert plan["lines"] == [{"line": 2, "text": LINE}]
+    assert high["text"] == "+1 555 0100" and high["lines"] == [{"line": 1, "text": HIGH_KEY}]
+    assert {k: high[k] for k in ("sensitivity", "memory_key", "memory_id", "version")} == {
+        "sensitivity": "high",
+        "memory_key": HIGH_KEY,
+        "memory_id": HIGH,
+        "version": 4,
+    }
+    assert low["text"] == LINE and "sensitivity" not in low
+
+
+async def test_a_person_exports_page_audits_its_high_added_row_as_a_read_by_key(
+    record: Record, added: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The page that serves a high-sensitivity memory's value writes one
+    `memory.sensitive_read` row for it, naming its key, id and version."""
+    from server.auth.context import set_current_auth
+    from server.erasure.api.erasure import ErasureExportInput
+    from server.erasure.app import handlers as h
+
+    for ns, key, value in ADDED:
+        record.put(speaker_items.PREVIEW_ADDED, ns, key, value)
+    reads: list[tuple[str, dict[str, Any]]] = []
+
+    async def _emit_many(event_type, **kw):
+        reads.append((event_type, kw))
+
+    async def _emit(**kw):
+        return "h"
+
+    async def _no_receipts(x, after):
+        return [], None
+
+    async def _no_ids(p):
+        return []
+
+    async def _no_user(org, email):
+        return False
+
+    monkeypatch.setattr(h.audit, "emit_many", _emit_many)
+    monkeypatch.setattr(h.audit, "emit", _emit)
+    monkeypatch.setattr(h, "_receipts_page", _no_receipts)
+    monkeypatch.setattr(pe, "matched_ids", _no_ids)
+    monkeypatch.setattr(pe.aliases, "held_by_loom_principal", _no_user)
+    set_current_auth(None)
+    out = await h.handle_erasure_export(
+        ErasureExportInput(
+            org=ORG, scope_type="speaker", scope_value=_scope(), requester="ops@example.com"
+        )
+    )
+    assert out.added_rows is not None
+    assert [r["key"] for r in out.added_rows.rows] == [
+        "drive://sales/plan",
+        HIGH,
+        LOW,
+        "drive://support/brief",
+    ]
+    [(event, kw)] = reads
+    assert (event, kw["namespace"]) == ("memory.sensitive_read", "sales")
+    assert kw["subjects"] == [{"memory_key": HIGH_KEY, "memory_id": HIGH, "version": 4}]
 
 
 async def test_a_page_of_items_ends_at_the_byte_budget_holding_passages_alone(

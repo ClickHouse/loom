@@ -287,22 +287,18 @@ def _text_bytes(row: Mapping[str, Any]) -> int:
 
 
 async def _record_rows(p: Person, kind: str, after: Position, want: int) -> list[Recorded]:
-    """Up to `want` record rows of `kind`, in (namespace, key) order over the exported
-    namespaces, after `after`."""
+    """Up to `want` record rows of `kind` in the exported namespaces, in (namespace, key)
+    order after `after`: one read across every namespace of the record, and another only
+    past rows of a namespace the record no longer holds."""
+    held = set(p.namespaces)
     out: list[Recorded] = []
-    for ns in p.namespaces:
-        if after is not None and ns < after[0]:
-            continue
-        key = after[1] if after is not None and ns == after[0] else None
-        while len(out) < want:
-            n = min(want - len(out), speaker_items.WRITE_PAGE)
-            rows = await speaker_items.preview_page(p.org, p.preview_id, kind, ns, key, n)
-            out += [(ns, k, json.loads(value or "{}")) for _kind, _ns, k, value in rows]
-            if len(rows) < n:
-                break
-            key = rows[-1][2]
-        if len(out) >= want:
+    while len(out) < want:
+        n = want - len(out)
+        rows = await speaker_items.items_page(p.org, p.preview_id, kind, after, n)
+        out += [(ns, key, json.loads(value or "{}")) for _k, ns, key, value in rows if ns in held]
+        if len(rows) < n:
             break
+        after = (rows[-1][1], rows[-1][2])
     return out
 
 
