@@ -116,9 +116,19 @@ def test_a_persons_address_in_any_form_is_refused_whatever_else_holds(address: s
     assert PERSON not in rules.refusal_text(verdict, SHARED)
 
 
-def test_facts_that_could_not_be_read_refuse_every_mailbox() -> None:
+def test_facts_that_could_not_be_read_refuse_every_mailbox_as_not_checked() -> None:
+    """Fails when a mailbox is admitted on a partial read, or refused by a rule whose text
+    sends an admin to attest it, which cannot help."""
     verdict = _decide(_evidence(), _attested(), UNREADABLE, ack=True)
-    assert (verdict.state, verdict.rule) == ("refused", "mailbox_evidence_missing")
+    assert (verdict.state, verdict.rule, verdict.reason) == (
+        "refused",
+        "person_stores_unread",
+        "person_stores_unread",
+    )
+    assert rules.card_lines(verdict, _evidence(), _attested()) == [
+        rules.CARD_TEXT["person_stores_unread"]
+    ]
+    assert "attest" not in rules.refusal_text(verdict, SHARED)
 
 
 @pytest.mark.parametrize(
@@ -325,6 +335,14 @@ def test_the_list_is_lower_cased_once_each_and_the_acknowledgement_kept() -> Non
         rules.mail_config(json.dumps({"shape": "later_shape"}))
 
 
+def test_a_mail_column_a_later_build_wrote_answers_a_retry() -> None:
+    """Fails when a call reads a mail column it cannot parse as no mail source, or answers
+    a refusal a client does not retry while the later build rolls out."""
+    with pytest.raises(OverloadedError) as e:
+        mail_guard.stored_config(json.dumps({"shape": "later_shape"}))
+    assert e.value.extra == {"retry_after_s": 30, "reason": "rollout_incomplete"}
+
+
 # ---- the person stores ----
 
 
@@ -415,7 +433,7 @@ async def test_a_store_that_cannot_be_read_refuses_every_mailbox(
     assert facts == UNREADABLE
     # The log names what each failed read raised.
     assert "mail guard facts unavailable: ConnectionError" in caplog.text
-    assert _decide(_evidence(), facts=facts).rule == "mailbox_evidence_missing"
+    assert _decide(_evidence(), facts=facts).rule == "person_stores_unread"
 
 
 # ---- knowledge.source.worker_assign and its preview ----

@@ -9,8 +9,10 @@ as a user mailbox, or converted from one; when the credential the worker reads i
 reaches more than the named mailboxes, or its reach cannot be stated and no person admin
 acknowledged that; and when the directory reports no type and nobody attested its purpose
 and owner. A mailbox the worker has not reported yet is pending, and one the worker's
-mapping does not name is unmapped: both are stored and withheld from every pass until the
-evidence comes. Each refusal names its rule, never a person (docs/guides/mail-sources.md).
+mapping does not name is unmapped: both are stored, and each claim names them withheld
+until the evidence comes. When a person store cannot be read, every mailbox is refused
+`person_stores_unread`, as not checked. Each refusal names its rule, never a person
+(docs/guides/mail-sources.md).
 """
 
 from __future__ import annotations
@@ -31,6 +33,7 @@ MAIL_SOURCES_MIGRATION: Final = 424
 SHAPE: Final = "email_thread"
 # The rules in the order `decide` tries them.
 RULES: Final = (
+    "person_stores_unread",
     "person_address",
     "mailbox_unmapped",
     "mailbox_pending",
@@ -39,12 +42,12 @@ RULES: Final = (
     "credential_too_wide",
     "mailbox_evidence_missing",
 )
-# A put's refusal rules: a thread of a mailbox the source does not name, and each of RULES.
-PUT_RULES: Final = ("mailbox_unnamed", *RULES)
-# The rules that store a mailbox and withhold it from every pass.
+# The rules that store a mailbox, which each claim names withheld until its evidence comes.
 PENDING_RULES: Final = frozenset({"mailbox_unmapped", "mailbox_pending"})
-# The refusal `reason` a call answers for each refusing rule.
+# The refusal `reason` a call answers for each refusing rule; a call answers
+# `person_stores_unread` as a retryable 503, deciding nothing.
 REASONS: Final[Mapping[str, str]] = {
+    "person_stores_unread": "person_stores_unread",
     "person_address": "personal_mailbox",
     "user_mailbox": "personal_mailbox",
     "converted_mailbox": "personal_mailbox",
@@ -57,6 +60,10 @@ CREDENTIAL_UNSCOPED: Final = "credential_unscoped"
 # The 422 message of each refusal, by text key; `{address}` is the mailbox. Held equal to
 # sdk/testdata/refusals/mail_guard.json, which the dashboard tests read.
 REFUSAL_TEXT: Final[Mapping[str, str]] = {
+    "person_stores_unread": (
+        "Mailbox {address} was not checked: a store of people's addresses could not be "
+        "read. The next pass checks it again."
+    ),
     "person_address": (
         "Mailbox {address} is refused: its address is or was a person's address or alias. "
         "Use a mailbox address no person holds."
@@ -89,6 +96,9 @@ CARD_TEXT: Final[Mapping[str, str]] = {
     "scope_unverified": "Credential scope unverified",
     "mailbox_pending": "Waiting for the worker's evidence",
     "mailbox_unmapped": "The worker's mapping does not name this mailbox",
+    "person_stores_unread": (
+        "Not checked: a store of people's addresses could not be read; the next pass checks again"
+    ),
     "person_address": "Refused: its address is or was a person's address or alias",
     "user_mailbox": "Refused: the directory reports a user mailbox",
     "converted_mailbox": "Refused: converted from a user mailbox",
@@ -185,7 +195,7 @@ class MailConfig:
 class Facts:
     """What the person stores hold of the forms of a set of mailboxes: `person_hash(org,
     "email", form)` of every form found in any of them. `readable` False when a store could
-    not be read: then every mailbox is refused."""
+    not be read: then every mailbox is refused `person_stores_unread`."""
 
     person_hashes: frozenset[str] = frozenset()
     readable: bool = True
@@ -242,21 +252,22 @@ def decide(
     unmapped: bool,
 ) -> Verdict:
     """The verdict of one mailbox, by the first rule that holds:
-    1. person_address: any form's hash is in `facts` (refused); unreadable facts refuse
-       every mailbox as `mailbox_evidence_missing`, never admitting one;
-    2. mailbox_unmapped: the last report listed the mailboxes the worker's mapping names
+    1. person_stores_unread: a person store could not be read (refused), so no mailbox is
+       admitted on a partial read;
+    2. person_address: any form's hash is in `facts` (refused);
+    3. mailbox_unmapped: the last report listed the mailboxes the worker's mapping names
        and this one is not among them (pending);
-    3. mailbox_pending: no evidence yet, attested or not, since only the worker reports the
+    4. mailbox_pending: no evidence yet, attested or not, since only the worker reports the
        type and the credential's scope (pending);
-    4. user_mailbox: type `user` (refused);
-    5. converted_mailbox: converted from a user mailbox (refused);
-    6. credential_too_wide: scope `wider`, always (refused);
-    7. credential_too_wide: scope `unscoped` or unreported without the acknowledgement
+    5. user_mailbox: type `user` (refused);
+    6. converted_mailbox: converted from a user mailbox (refused);
+    7. credential_too_wide: scope `wider`, always (refused);
+    8. credential_too_wide: scope `unscoped` or unreported without the acknowledgement
        (refused); with it, ok and `scope_verified` False;
-    8. mailbox_evidence_missing: no type and no attestation (refused).
-    Else ok. An attestation answers rule 8 alone."""
+    9. mailbox_evidence_missing: no type and no attestation (refused).
+    Else ok. An attestation answers rule 9 alone."""
     if not facts.readable:
-        return _refused("mailbox_evidence_missing")
+        return _refused("person_stores_unread")
     if any(address_hash(org, f) in facts.person_hashes for f in address_forms(address)):
         return _refused("person_address")
     if unmapped:

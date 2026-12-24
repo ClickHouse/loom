@@ -43,6 +43,7 @@ Each mailbox is decided by the first rule that holds:
 
 | Rule                       | Verdict | Refusal `reason`           | What changes it                                                   |
 | -------------------------- | ------- | -------------------------- | ----------------------------------------------------------------- |
+| `person_stores_unread`     | refused | `person_stores_unread`     | The next pass reads every store of people's addresses             |
 | `person_address`           | refused | `personal_mailbox`         | Use an address no person holds or held                            |
 | `mailbox_unmapped`         | pending | —                          | Add the mailbox to the worker's mapping                           |
 | `mailbox_pending`          | pending | —                          | The worker's next pass reports its evidence                       |
@@ -61,10 +62,12 @@ Each mailbox is decided by the first rule that holds:
   email changes its handle and email only by a release, which keeps both, so an address
   such an account held stays refused. A handle that an account with no sign-in email
   loses, by a release or by a new owner, is not kept.
-- **A store that cannot be read.** The assignment, its preview and the update answer 503
-  `OVERLOADED` (`person_stores_unread`, `retry_after_s` 5) and write nothing. A claim
-  withholds every mailbox as refused `mailbox_evidence_missing`. Nothing is admitted on a
-  partial read.
+- **`person_stores_unread`.** When one of those stores cannot be read, the assignment,
+  its preview and the update answer 503 `OVERLOADED` (`person_stores_unread`,
+  `retry_after_s` 5) and write nothing. A claim refuses every mailbox as not checked,
+  names each one withheld and counts it, and the source's mailboxes show "Not checked: a
+  store of people's addresses could not be read; the next pass checks again" until a pass
+  reads every store. Nothing is admitted on a partial read.
 - **`credential_too_wide`.** A credential that reaches more than the named mailboxes is
   always refused. One whose reach cannot be checked (the provider cannot scope it, or the
   mapping reports no scope) is refused until a person admin acknowledges it; the mailboxes
@@ -121,13 +124,17 @@ server keeps the evidence it holds. A mailbox the report leaves out is
 `mailbox_unmapped`; one whose read failed (`failed`) keeps the evidence the server holds.
 A mailbox's evidence and verdict are kept in the source's sync state, never a person's
 address. When that commit could not read every person store, the state says so, and list
-and inspect show the verdict it stored until a commit reads them all.
+and inspect show each mailbox not checked (`person_stores_unread`) until a commit reads
+them all.
 
 ## Attestations and the acknowledgement
 
 Only a person holding admin on the namespace attests a mailbox or acknowledges a wide
 credential, over HTTP: with the command line, or, for a source the dashboard's **Add a
-source** registers, in that dialog.
+source** registers, in that dialog. `loom knowledge source assign` and `update` ask at the
+terminal before they send an attestation, a withdrawal or the acknowledgement, as `loom
+call` does, since a shell an agent runs can hold the person's `loom login` session;
+without a terminal they send nothing and exit 2.
 
 ```bash
 loom knowledge source update --namespace support --name help-desk \

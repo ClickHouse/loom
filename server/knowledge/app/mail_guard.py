@@ -9,8 +9,9 @@ address: the provisioning store's users in any state, the account registry's log
 and verified emails with those a released account keeps, the org identity source's people
 in any state (the read `org_identity.known_address` makes), the alias rows in any state,
 the address history and the erasure keep-out entries. A store that cannot be read refuses
-a call that sends mail fields with a retryable 503 and withholds every mailbox at a claim;
-nothing is admitted on a partial read.
+a call that sends mail fields with a retryable 503, and at a claim refuses every mailbox
+`person_stores_unread`, which the claim names withheld: nothing is admitted on a partial
+read.
 
 The sync state keeps, per mailbox, the evidence the worker last reported, the verdict of
 the last commit and whether that commit read every person store (`mail_mailboxes`), never
@@ -26,7 +27,6 @@ from datetime import datetime
 from typing import Any, Final
 
 from server.auth import alias_rows, machines, scim
-from server.auth.pg_scim import CELL
 from server.core import governance_journal
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
@@ -68,6 +68,11 @@ STATE_KEY: Final = "mail_mailboxes"  # the sync state's per-mailbox entries
 JOURNAL_KIND: Final = "mailbox_attestations"
 REFUSED_PREFIX: Final = "mailbox_refused:"
 FACTS_RETRY_S: Final = 5  # a call's retry when a person store could not be read
+ROLLOUT_RETRY_S: Final = 30  # a call's retry on a mail column a later build wrote
+# The mail fields of `knowledge.source.update`'s card, and with `shape` those of
+# `knowledge.source.worker_assign` and its preview.
+CARD_FIELDS: Final = ("mailboxes", "mailbox_attestations", "mailbox_credential_ack")
+FIELDS: Final = ("shape", *CARD_FIELDS)
 
 
 async def require_fleet() -> None:
@@ -88,7 +93,7 @@ async def facts_for(org: str, addresses: Collection[str]) -> Facts:
     if not forms:
         return Facts()
     by_hash = {address_hash(org, f): f for f in forms}
-    cell = {address_hash(CELL, f): f for f in forms}
+    cell = {address_hash(scim.CELL, f): f for f in forms}
     try:
         async with asyncio.TaskGroup() as group:
             provisioned = group.create_task(scim.addresses_held(org, forms))
@@ -97,7 +102,9 @@ async def facts_for(org: str, addresses: Collection[str]) -> Facts:
             aliases = group.create_task(alias_rows.addresses_named(org, forms))
             directory = group.create_task(org_identity.known_address(org, sorted(by_hash)))
             history = group.create_task(
-                person_addresses.held([*((org, h) for h in by_hash), *((CELL, h) for h in cell)])
+                person_addresses.held(
+                    [*((org, h) for h in by_hash), *((scim.CELL, h) for h in cell)]
+                )
             )
             kept_out = group.create_task(speaker_entries.emails_held(org, sorted(by_hash)))
     except ExceptionGroup as e:  # every failed read, whatever it raised: none admits a mailbox
@@ -108,15 +115,15 @@ async def facts_for(org: str, addresses: Collection[str]) -> Facts:
     found |= {by_hash[h] for h in directory.result() | kept_out.result() if h in by_hash}
     recorded = history.result()
     found |= {by_hash[h] for o, h in recorded if o == org and h in by_hash}
-    found |= {cell[h] for o, h in recorded if o == CELL and h in cell}
+    found |= {cell[h] for o, h in recorded if o == scim.CELL and h in cell}
     return Facts(frozenset(address_hash(org, f) for f in found & set(forms)))
 
 
 async def require_facts(org: str, addresses: Collection[str]) -> Facts:
     """`facts_for` for a call that sends mail fields (the assignment, its preview, the
     update): 503 OVERLOADED `person_stores_unread` when a store cannot be read, so the call
-    decides and writes nothing and can be retried. A claim withholds every mailbox
-    instead."""
+    decides and writes nothing and can be retried. A claim refuses every mailbox
+    `person_stores_unread` instead."""
     facts = await facts_for(org, addresses)
     if not facts.readable:
         raise OverloadedError(
@@ -167,8 +174,9 @@ def decide_all(
 def last_facts(org: str, entries: Mapping[str, Mapping[str, Any]]) -> Facts:
     """The facts as the last check found them, from its stored verdicts: what a card shows
     between passes, a person found since shown at the next pass. `UNREADABLE` when that
-    check could not read every person store, so the card shows the verdict it stored and
-    never decides again on facts nobody read."""
+    check could not read every person store, so the card shows every mailbox not checked
+    (`person_stores_unread`), as that check stored it, and never decides again on facts
+    nobody read."""
     if any(e.get("facts_read") is False for e in entries.values()):
         return UNREADABLE
     return Facts(
@@ -232,8 +240,7 @@ def require_none_refused(config: MailConfig, verdicts: Mapping[str, Verdict]) ->
 
 def sent_fields(input: Any) -> dict[str, Any]:
     """The mail fields `input` sends, by name; {} for none."""
-    names = ("shape", "mailboxes", "mailbox_attestations", "mailbox_credential_ack")
-    return {f: v for f in names if (v := getattr(input, f, None)) is not None}
+    return {f: v for f in FIELDS if (v := getattr(input, f, None)) is not None}
 
 
 def person_acts(sent: Mapping[str, Any]) -> bool:
@@ -262,15 +269,17 @@ def _most() -> int:
 
 
 def stored_config(raw: str) -> MailConfig | None:
-    """A card's `mail` column as this build reads it; a column it cannot read refuses the
-    call, never read as a source with no mailbox."""
+    """A card's `mail` column as this build reads it. A column a later build wrote, which
+    this build cannot read, answers 503 `rollout_incomplete`, as any call that waits for
+    every process to run that build does: never read as a source with no mailbox."""
     try:
         return rules.mail_config(raw)
     except ValueError as e:
-        raise ValidationError(
-            "this source's mail fields were written by a later build; retry once every Loom "
-            "process runs it",
-            reason="mail_shape",
+        raise OverloadedError(
+            "this source's mail fields were written by a later Loom build, which not every "
+            f"Loom server runs yet; nothing was written. Retry in {ROLLOUT_RETRY_S} s.",
+            retry_after_s=ROLLOUT_RETRY_S,
+            reason="rollout_incomplete",
         ) from e
 
 

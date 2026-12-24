@@ -96,6 +96,9 @@ async def refuses_auth(auth: AuthorizationClaims, *, org: str | None = None) -> 
 log = logging.getLogger(__name__)
 
 TABLE = "loom.scim_users"
+# The org of the cell's own users, which every ClickHouse row is filed under, and of the
+# addresses such a user's write drops.
+CELL = pg_scim.CELL
 COLUMNS = (
     "id",
     "user_name",
@@ -527,8 +530,8 @@ async def _row(uid: str, org: str = "") -> dict[str, Any] | None:
 
 
 def _org(row: dict[str, Any]) -> str:
-    """The org whose own user `row` is; '' for the cell's, as every ClickHouse row is."""
-    return str(row.get("org") or "")
+    """The org whose own user `row` is; CELL for the cell's, as every ClickHouse row is."""
+    return str(row.get("org") or CELL)
 
 
 async def _revoke_tokens(row: dict[str, Any], *, previous_subjects: Sequence[str] = ()) -> None:

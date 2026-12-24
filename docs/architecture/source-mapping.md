@@ -180,9 +180,11 @@ The description is left out: it changes without changing the call.
 `{"$value": "document_id"}`, `"cursor"`, `"since"` or `"scope"` is replaced by that
 value, at any depth. A placeholder with no value drops its key. A fetch names
 `document_id` and may name `scope`; a listing may name `cursor`, `since` and `scope`.
-Version 2 adds `parent`, the item a listing level lists the items of, and `offset`,
-`page` and `page_size` for its pagination styles; a live operation names its parameters
-as `{"$param": name}`, and a follow-up may name a value of the fetch or the listing as
+Version 2 adds `parent`, the item a listing level lists the items of, `offset`, `page`
+and `page_size` for its pagination styles, and `mailbox`, the address the `mailboxes`
+call reads the evidence of: that call names `mailbox` and may name `scope`, and no other
+call names `mailbox`. A live operation names its parameters as `{"$param": name}`, and a
+follow-up may name a value of the fetch or the listing as
 `{"$from": {"call": "fetch", "path": "$.id"}}`. Nothing else in a call comes from the
 upstream or from the registration.
 

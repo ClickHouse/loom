@@ -309,7 +309,6 @@ def _mail_changes(ctx: CardContext, _sent: Mapping[str, Any]) -> dict[str, Any]:
     return {"mail": mail.after.as_json()}
 
 
-MAIL_FIELDS = ("mailboxes", "mailbox_attestations", "mailbox_credential_ack")
 # Every card field of knowledge.source.update. A change that adds one appends its entry,
 # and `update_card` writes every sent card field of every entry in one row.
 CARD_UPDATES: tuple[CardUpdate, ...] = (
@@ -334,7 +333,7 @@ CARD_UPDATES: tuple[CardUpdate, ...] = (
         after_on=contract_choice.CONTRACT_COLUMNS,
         needs_detail=True,
     ),
-    CardUpdate(MAIL_FIELDS, _mail_changes, needs_mail=MAIL_FIELDS),
+    CardUpdate(mail_guard.CARD_FIELDS, _mail_changes, needs_mail=mail_guard.CARD_FIELDS),
 )
 CARD_FIELDS = tuple(f for u in CARD_UPDATES for f in u.fields)
 REPO_CARD_FIELDS = ("description", "tags", "item_descriptions")  # a repository set takes no grade

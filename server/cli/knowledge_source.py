@@ -1249,6 +1249,36 @@ def _mail_body(args: argparse.Namespace) -> dict[str, Any]:
     return body
 
 
+# The mail fields only a person admin sends: `PERSON_ONLY_FIELDS` of `loom call`.
+_PERSON_ACTS = ("mailbox_attestations", "mailbox_credential_ack")
+
+
+def _person_refusal(cmd: str, body: Mapping[str, Any]) -> int | None:
+    """None when `body` may be sent: it takes no person admin's act, or the person at the
+    terminal agreed. A shell an agent runs can hold the person's `loom login` session, so
+    `cmd` asks first, as `loom call` does, and otherwise exits 2 without a terminal and 1
+    on a no, with nothing sent."""
+    sent = [f for f in _PERSON_ACTS if f in body]
+    if not sent:
+        return None
+    reason = f"it sets {', '.join(sent)}"
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print(
+            f"{cmd} ({reason}): a person must run this in their own terminal; agents: tell "
+            "the user",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        agreed = input(f"{cmd}: {reason}. Send it as you? [y/N] ").strip().lower() in {"y", "yes"}
+    except EOFError:
+        agreed = False
+    if agreed:
+        return None
+    print("nothing was changed", file=sys.stderr)
+    return 1
+
+
 def _mailbox_lines(out: Mapping[str, Any]) -> list[str]:
     """Each mailbox an answer names, with its line, and the refusal of a refused one."""
     lines = []
@@ -3180,6 +3210,9 @@ def _cmd_assign(args: argparse.Namespace) -> int:
     after = {"access": _ACCESS_NOT_STORED} if args.access == "mirrored" else {}
     check = _AppliedCheck(body, after, stored=not args.dry_run)
     if not args.dry_run:
+        # The preview writes nothing, so any admin sends it the person's fields.
+        if (refused := _person_refusal("loom knowledge source assign", body)) is not None:
+            return refused
         reasons: list[str] = []
         code = _call(
             args,
@@ -3472,6 +3505,8 @@ def _card_update(args: argparse.Namespace) -> int:
     if texts is None or tagged is None or examples is None:
         return 2
     body = _card_body(args, texts, tagged, examples)
+    if (refused := _person_refusal("loom knowledge source update", body)) is not None:
+        return refused
     if args.add_tag or args.remove_tag:
         stored = _stored_card(args)
         if stored is None:

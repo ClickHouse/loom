@@ -169,11 +169,28 @@ async def test_new_evidence_is_decided_as_it_lands(mail_pass: _Pass) -> None:
     ]
 
 
+async def test_a_claim_that_cannot_read_every_person_store_withholds_each_mailbox(
+    mail_pass: _Pass,
+) -> None:
+    """Fails when a mailbox is read on a partial read, or named and counted as refused by
+    another rule."""
+    mail_pass.card(A, B)
+    mail_pass.readable = False
+    detail = {mail_guard.STATE_KEY: {A: _entry(MailboxEvidence(type="shared"))}}
+    named = await mail_guard.claim_mailboxes(SRC, detail)
+    assert [(m.address, m.withheld) for m in named or []] == [
+        (A, "mailbox_refused:person_stores_unread"),
+        (B, "mailbox_refused:person_stores_unread"),
+    ]
+    assert mail_pass.refused == ["person_stores_unread", "person_stores_unread"]
+
+
 async def test_a_commit_that_could_not_read_every_person_store_shows_its_verdict(
     mail_pass: _Pass,
 ) -> None:
     """Fails when a card between passes decides again on no facts after a commit that could
-    not read the person stores: a person's mailbox that commit refused would show as read."""
+    not read the person stores, so a person's mailbox that commit refused would show as
+    read, or when it shows the mailbox refused for a reason an attestation answers."""
     mail_pass.card(A)
     mail_pass.readable = False
     report = [
@@ -181,16 +198,23 @@ async def test_a_commit_that_could_not_read_every_person_store_shows_its_verdict
     ]
     entries = await mail_guard.reported(SRC, {}, report)
     assert entries is not None and entries[A]["facts_read"] is False
+    assert entries[A]["rule"] == "person_stores_unread"
     config = rules.mail_config(mail_pass.mail)
     assert config is not None
-    shown = mail_guard.decide_all(ORG, config, entries, mail_guard.last_facts(ORG, entries))
-    assert (shown[A].state, shown[A].rule) == ("refused", "mailbox_evidence_missing")
+    verdicts = mail_guard.decide_all(ORG, config, entries, mail_guard.last_facts(ORG, entries))
+    [shown] = mail_guard.shown(config, entries, verdicts)
+    assert (shown.verdict, shown.rule, shown.text) == (
+        "refused",
+        "person_stores_unread",
+        rules.CARD_TEXT["person_stores_unread"],
+    )
+    assert "attest" not in shown.refusal
     # A commit that reads every store decides on what it read.
     mail_pass.readable = True
     entries = await mail_guard.reported(SRC, {mail_guard.STATE_KEY: entries}, report)
     assert entries is not None and entries[A]["facts_read"] is True
-    shown = mail_guard.decide_all(ORG, config, entries, mail_guard.last_facts(ORG, entries))
-    assert shown[A].state == "ok"
+    verdicts = mail_guard.decide_all(ORG, config, entries, mail_guard.last_facts(ORG, entries))
+    assert verdicts[A].state == "ok"
 
 
 # ---- through the claim and the commit ----
