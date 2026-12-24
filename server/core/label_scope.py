@@ -589,20 +589,35 @@ class ItemRef:
     source_uri: str
 
 
+# The row a whole purge of a document adds to every item set that held it, before it
+# deletes the document's items (`document_purge`): a set holding it reads for nobody, and
+# the same items are stored again under the id of a later generation (`item_set_id`), so
+# no write at the address makes the retired set whole again. No item is ever this one.
+RETIRED_ITEM: Final = ItemRef("", "")
+
+
 def item_key(item: ItemRef) -> str:
     """An item as its set's id hashes it: its mirror and source URI joined by a unit
-    separator. ValueError, before any row is written, for a mirror or source URI holding a
-    unit separator or a newline (what `set_ids.set_id` joins keys on): two item sets could
-    then hash alike."""
+    separator. ValueError, before any row is written, for an item missing either part (the
+    retired marker's form), and for a mirror or source URI holding a unit separator or a
+    newline (what `set_ids.set_id` joins keys on): two item sets could then hash alike."""
+    if not item.mirror or not item.source_uri:
+        raise ValueError("an item names a mirror and a source URI")
     key = f"{item.mirror}\x1f{item.source_uri}"
     if "\n" in key or key.count("\x1f") != 1:
         raise ValueError("an item's mirror or source URI holds a newline or unit separator")
     return key
 
 
-def item_set_id(items: Iterable[ItemRef]) -> int:
-    """The id of an item set, whatever the order or repetition of its items; 0 for none."""
-    return set_ids.set_id(item_key(i) for i in items)
+def item_set_id(items: Iterable[ItemRef], generation: int = 0) -> int:
+    """The id of an item set, whatever the order or repetition of its items; 0 for none.
+    A set of the same items that a purge retired is stored under its next generation's
+    id (`labels.record_item_set`), the id of its item keys with `generation:<n>` beside
+    them, which no item key equals."""
+    keys = [item_key(i) for i in items]
+    if keys and generation:
+        keys.append(f"generation:{generation}")
+    return set_ids.set_id(keys)
 
 
 def label_identity(entries: Sequence[str], item_set: int) -> int:

@@ -11,8 +11,8 @@ remaining document a search through the rebuilt index does not find, a
 document written again at the address losing its live version (before the purge or while
 it runs), a re-upload queued since the removal losing its job, a live head still carrying
 the removed `doc_id` read as written again, a record marked `purged` while a row is left,
-a per-item label set still holding the document, and an audit row that carries the title
-or the address.
+a per-item label set still holding the document or read whole again once its items are
+cited again, and an audit row that carries the title or the address.
 
 Each case runs the worker's batch on its own records, not a pass, so another test's
 records are left alone. Skips without LOOM_CH_HOST.
@@ -32,7 +32,7 @@ from typing import Any
 import pytest
 
 from server.core import background, pg
-from server.core.label_scope import ItemRef
+from server.core.label_scope import ItemRef, item_set_id
 from server.knowledge.api.models_knowledge import (
     KnowledgeGetInput,
     KnowledgeRestoreInput,
@@ -155,6 +155,11 @@ async def _sets_holding(org: str, item: ItemRef) -> list[int]:
     return await store.sets_holding(org, [item])
 
 
+async def _retired(org: str, set_id: int) -> bool:
+    store = label_item_sets_pg if pg.enabled() else label_item_sets
+    return await store.retired(org, set_id)
+
+
 async def _gone(ch_client: Any, org: str, ns: str, uri: str) -> None:
     """No row of the address in any table. The postings' last delete is not waited for
     (`chunk_terms.delete_versions`), so its rows may stay a moment."""
@@ -230,9 +235,10 @@ async def test_a_removed_document_leaves_every_table(ch_client: Any) -> None:
     assert await _purge(org, ns) == (1, 0, 0)
     await _gone(ch_client, org, ns, uri)
     assert await blobs.locate(org, ns, sha) is None
-    # The set loads short, so no label that carries it is read by anyone.
+    # The set is retired, so no label that carries it is read by anyone.
     assert await _sets_holding(org, item) == []
     assert await _sets_holding(org, other) == [carried]
+    assert await _retired(org, carried)
     (record,) = await _records(org, ns, "purged")
     assert record.source_uri == uri and record.pass_id == "p_t2"
     # The purge's rewrite carries how the removal was decided.
@@ -246,6 +252,11 @@ async def test_a_removed_document_leaves_every_table(ch_client: Any) -> None:
         assert address_sha256(uri) in subject
         assert uri not in subject and TITLE not in subject
         assert json.loads(subject)["mechanism"] == "retention"
+    # A write that cites the same items stores them under another id: the retired set
+    # never loads whole again.
+    again = await labels.record_item_set(org, [item, other])
+    assert again == item_set_id([item, other], 1) != carried
+    assert await _sets_holding(org, item) == [again]
 
 
 async def test_a_revoked_source_s_document_answers_purged_with_its_cause(ch_client: Any) -> None:

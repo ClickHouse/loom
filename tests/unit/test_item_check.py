@@ -2,7 +2,7 @@
 maps to the namespace it mirrors, read as a decision with sequential consistency, a
 namespace the request cannot reach admits none of its items, one that cannot be verified
 makes the whole answer unverified, and the items left are checked by one read plan, in
-bounded batches, as a mirror read checks a copy."""
+bounded batches, as a fetch of a mirror's copy by its address checks it."""
 
 from __future__ import annotations
 
@@ -28,6 +28,15 @@ class _Plan:
     def __init__(self, admitted: set[ItemRef]) -> None:
         self.admitted, self.batches = admitted, []
         self.failed = self.unread = False
+        # Copies search and listing would not show this reader: shared org-wide or by link.
+        self.undiscoverable: set[ItemRef] = set()
+        self.asked_discoverable: list[Any] = []
+
+    def discoverable(self, item: Any) -> bool:
+        self.asked_discoverable.append(item)
+        return ItemRef(item.document["namespace"], item.document["source_uri"]) not in (
+            self.undiscoverable
+        )
 
     async def check(self, candidates: list[dict[str, Any]], *, chunks: bool = False) -> list[Any]:
         assert chunks is False
@@ -80,6 +89,16 @@ async def test_only_the_items_of_a_reachable_namespace_are_checked(world: Any) -
 async def test_an_item_its_list_refuses_is_not_admitted(world: Any) -> None:
     world.plan.admitted = {E1}
     assert await item_check.check(ORG, [E1, E2]) == frozenset({E1})
+
+
+async def test_an_item_shared_by_link_is_admitted_as_a_fetch_of_its_copy(world: Any) -> None:
+    """A copy whose list shares it with the whole org or by link is admitted to every
+    reader its entry admits, as a fetch by its address serves it, though search and
+    listing would not show it to a reader its list does not name: a row derived from it
+    is read by whoever may fetch the copy, its writer among them."""
+    world.plan.undiscoverable = {E1}
+    assert await item_check.check(ORG, [E1, E2]) == frozenset({E1, E2})
+    assert world.plan.asked_discoverable == []
 
 
 @pytest.mark.parametrize("unverified", ["eng", "ops"])

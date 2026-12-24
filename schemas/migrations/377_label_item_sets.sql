@@ -3,9 +3,11 @@
 -- is stored once, one row per (set, item), under the id of its items; the label set that
 -- carries it names it (`item_set_id`) and how many items it holds (`item_count`), so a row's
 -- own columns do not change. A set that loads fewer items than `item_count` reads for
--- nobody. Every build from this migration on runs each item's check before it serves a row
--- whose label set carries items (`label_scope.PER_ITEM_LABEL_MIGRATION`); no build writes
--- such a row before every live build runs it.
+-- nobody, and so does one a whole purge of a document retired: it holds a row with an
+-- empty mirror and source URI. Every build from this migration on runs each item's check
+-- before it serves a row whose label set carries items
+-- (`label_scope.PER_ITEM_LABEL_MIGRATION`); no build writes such a row before every live
+-- build runs it.
 CREATE TABLE IF NOT EXISTS loom.label_item_sets
 (
     `org` LowCardinality(String),

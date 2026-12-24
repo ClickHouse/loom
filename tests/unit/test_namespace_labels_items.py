@@ -1,9 +1,10 @@
 """Which label sets that carry items a request reads (`namespace_labels._with_shadows`,
 `item_sets`, `items_admitted`): a set whose entries the request holds is read when its
 item set loads whole and every item's list admits the request; the check runs once per
-distinct item per request and never for a set the entries refuse or under a `none`
-ceiling; an unverified answer (marked the server's), a failed check, no check and a set
-past the request's item bound admit nothing, and a set past the bound is not loaded."""
+distinct item per request, also by tasks that build scopes at once, and never for a set
+the entries refuse, a set a purge retired or under a `none` ceiling; an unverified answer
+(marked the server's), a failed check, no check and a set past the request's item bound
+admit nothing, and a set past the bound is not loaded."""
 
 from __future__ import annotations
 
@@ -18,7 +19,7 @@ from server.auth import authz, context, fail_closed, namespace_labels, reach
 from server.auth.jwt import AuthInfo
 from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSet, _OrgState
 from server.core import label_scope
-from server.core.label_scope import ItemRef, LabelScope
+from server.core.label_scope import RETIRED_ITEM, ItemRef, LabelScope
 from server.operations.base import Role
 
 ORG = "acme"
@@ -39,10 +40,13 @@ class _Check:
     def __init__(self) -> None:
         self.admits: set[ItemRef] | None = {A, B, C, D}
         self.asked: list[list[ItemRef]] = []
+        self.lets_in: list[bool] = []
         self.fail = False
 
     async def __call__(self, org: str, items: Sequence[ItemRef]) -> frozenset[ItemRef] | None:
         self.asked.append(list(items))
+        self.lets_in.append(label_scope.lets_in_per_item())
+        await asyncio.sleep(0)  # a read: another task of the request runs meanwhile
         if self.fail:
             raise RuntimeError("source unreachable")
         return None if self.admits is None else frozenset(self.admits) & frozenset(items)
@@ -63,6 +67,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
 
     async def read_item_sets(org: str, ids: list[int]) -> list[tuple[int, str, str]]:
         w.loads.append(list(ids))
+        await asyncio.sleep(0)
         return [(i, item.mirror, item.source_uri) for i in ids for item in w.items.get(i, ())]
 
     async def claims_reach(auth: Any, org: str, name: str, role: Any = None) -> bool:
@@ -111,6 +116,8 @@ async def test_a_set_whose_every_item_is_admitted_is_read(world: Any) -> None:
     assert scope.per_item == {SHADOW: frozenset({21, 22})}
     # One check for the distinct items of the sets the entries admit: B once, D never.
     assert world.check.asked == [[A, B, C]]
+    # The check's own reads let in no row that carries items, so they never load items.
+    assert world.check.lets_in == [False]
     assert world.loads == [[101, 102]]
     assert world.counted == [("admitted", 3), ("refused", 0)]
 
@@ -128,7 +135,8 @@ async def test_a_request_checks_and_loads_an_item_once(world: Any) -> None:
 
 async def test_the_tasks_of_one_request_share_its_memo(world: Any) -> None:
     """Binding the principal sets the memo before a read fans out to tasks: two tasks of
-    one request load and check each item once."""
+    one request that build scopes at once, each load and check yielding to the other,
+    load and check each item once."""
     reader = AuthInfo(
         subject="p", org=ORG, namespaces=("c",), roles=(Role.VIEWER,), is_service_account=False
     )
@@ -150,6 +158,15 @@ async def test_one_refused_item_refuses_every_set_that_carries_it(world: Any) ->
 
 async def test_a_set_that_loads_short_is_refused_unchecked(world: Any) -> None:
     world.items[102] = (B,)  # an erasure took C
+    scope = await _read()
+    assert scope.shadows == {SHADOW: (21, 24)} and scope.per_item == {SHADOW: frozenset({21})}
+    assert world.check.asked == [[A, B]]
+
+
+async def test_a_set_a_purge_retired_is_refused_unchecked(world: Any) -> None:
+    """A whole purge of C retired 102: it loads as many rows as it counts, the marker in
+    place of C, and is never read again, whatever is written at C's address since."""
+    world.items[102] = (RETIRED_ITEM, B)
     scope = await _read()
     assert scope.shadows == {SHADOW: (21, 24)} and scope.per_item == {SHADOW: frozenset({21})}
     assert world.check.asked == [[A, B]]

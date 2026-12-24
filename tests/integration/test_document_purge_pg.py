@@ -199,8 +199,8 @@ async def test_a_head_written_since_step_zero_keeps_its_rows(own_pg: Any) -> Non
     answers the two written since. Of `gone.md`'s jobs, the finished one created before
     the removal goes; an open one stays until a later pass, and a re-upload created
     since the removal is a new write's. The per-item labels' references to `gone.md` go
-    from every set that holds one, and those to `back.md` and to another mirror's
-    `gone.md` stay."""
+    from every set that holds one, each such set retired by its marker row, and those to
+    `back.md` and to another mirror's `gone.md` stay."""
     from server.knowledge.store import pg_documents
 
     await _seed(own_pg, "gone.md", 3, deleted=True, owed=[2, 3])
@@ -247,7 +247,7 @@ async def test_a_head_written_since_step_zero_keeps_its_rows(own_pg: Any) -> Non
             "SELECT item_set_id, mirror, source_uri FROM loom.label_item_sets"
         )
     }
-    assert items == {(1, "ns", "back.md"), (3, "other", "gone.md")}
+    assert items == {(1, "ns", "back.md"), (3, "other", "gone.md"), (1, "", ""), (2, "", "")}
     left = await pg_documents.purge_residue(
         "o", "ns", ["gone.md", "back.md"], [4, 5], [True, False], [removed, removed]
     )

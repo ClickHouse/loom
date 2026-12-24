@@ -1,6 +1,7 @@
 """A label's per-item entries as an interned item set: the set's id and the label's id
 (`label_scope.item_set_id`, `label_identity`), the kept person entry, and the stores that
-keep a set once (`label_item_sets`, its Postgres twin, `labels.record_item_set`)."""
+keep a set once and never store a retired set's items under its id again
+(`label_item_sets`, its Postgres twin, `labels.record_item_set`)."""
 
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ from server.auth import namespace_labels
 from server.core import ch, pg, set_ids
 from server.core.errors import DerivationPendingError
 from server.core.label_scope import (
+    RETIRED_ITEM,
     AdmitContext,
     ItemRef,
     entry_admitted,
@@ -43,6 +45,20 @@ def test_an_item_set_id_ignores_order_and_repetition() -> None:
     assert item_set_id([]) == 0
     assert item_set_id([A]) != item_set_id([B]) != item_set_id([C])
     assert item_key(A) == f"{A.mirror}\x1f{A.source_uri}"
+
+
+def test_each_generation_of_a_set_has_its_own_id() -> None:
+    ids = {item_set_id([A, B], g) for g in range(4)}
+    assert len(ids) == 4 and item_set_id([A, B], 0) == item_set_id([B, A])
+    assert item_set_id([B, A, A], 2) == item_set_id([A, B], 2)
+    assert item_set_id([], 3) == 0
+
+
+@pytest.mark.parametrize("item", [RETIRED_ITEM, ItemRef("", A.source_uri), ItemRef(A.mirror, "")])
+def test_an_item_missing_a_part_has_no_key(item: ItemRef) -> None:
+    """The retired marker is never an item, so no stored set holds it but a retired one."""
+    with pytest.raises(ValueError, match="names a mirror and a source URI"):
+        item_key(item)
 
 
 @pytest.mark.parametrize(
@@ -106,6 +122,7 @@ class _CH:
         self.inserts: list[tuple[str, list[dict[str, Any]], dict[str, Any]]] = []
         self.reads: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
         self.answer: list[dict[str, Any]] = []
+        self.retired: set[int] = set()
         self.fail = False
 
     async def insert(
@@ -120,6 +137,8 @@ class _CH:
     ) -> list[dict[str, Any]]:
         sequential = {"sequential": ch.sequential_reads_active()}
         self.reads.append((sql, dict(params or {}), {**(settings or {}), **sequential}))
+        if "count() AS n" in sql:
+            return [{"n": int(params["id"] in self.retired)}]
         return self.answer
 
 
@@ -128,9 +147,7 @@ def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[_CH]:
     fake = _CH()
     monkeypatch.setattr(ch, "get_client", lambda: fake)
     monkeypatch.setattr(pg, "enabled", lambda: False)
-    labels._known_item_sets.clear()
     yield fake
-    labels._known_item_sets.clear()
 
 
 async def test_a_set_is_one_waited_insert_of_its_sorted_items(client: _CH) -> None:
@@ -156,13 +173,36 @@ async def test_the_sets_holding_an_item_are_read_consistently(client: _CH) -> No
     assert len(client.reads) == 1
 
 
-async def test_record_item_set_writes_a_set_once_and_answers_its_id(client: _CH) -> None:
+async def test_record_item_set_stores_a_set_and_answers_its_id(client: _CH) -> None:
+    """Each call reads, with sequential consistency, whether a purge retired the set, then
+    writes it: no process remembers a set as stored, since a purge in another can retire
+    it. A set written again stores nothing new."""
     set_id = await labels.record_item_set(ORG, [B, A])
     assert set_id == item_set_id([A, B])
     assert await labels.record_item_set(ORG, {A, B}) == set_id
-    assert len(client.inserts) == 1
+    assert [rows[0]["item_set_id"] for _, rows, _ in client.inserts] == [set_id, set_id]
+    (sql, params, settings), _ = client.reads
+    assert "item_set_id = {id:UInt64} AND mirror = '' AND source_uri = ''" in sql
+    assert params == {"org": ORG, "id": set_id}
+    assert settings == {"use_query_condition_cache": 0, "sequential": True}
     assert await labels.record_item_set(ORG, []) == 0
-    assert len(client.inserts) == 1
+    assert len(client.inserts) == 2 and len(client.reads) == 2
+
+
+async def test_a_retired_set_is_stored_under_its_first_generation_not_retired(
+    client: _CH,
+) -> None:
+    """A whole purge retired the set of these items, and later its first generation: a
+    write that cites them again stores them under the next id, so a label that carried a
+    retired set never reads whole again."""
+    client.retired = {item_set_id([A, B]), item_set_id([A, B], 1)}
+    set_id = await labels.record_item_set(ORG, [A, B])
+    assert set_id == item_set_id([A, B], 2)
+    ((_, rows, _),) = client.inserts
+    assert {r["item_set_id"] for r in rows} == {set_id} and len(rows) == 2
+    assert [params["id"] for _, params, _ in client.reads] == [
+        item_set_id([A, B], g) for g in range(3)
+    ]
 
 
 async def test_an_item_with_no_key_is_refused_before_any_write(client: _CH) -> None:
@@ -171,12 +211,20 @@ async def test_an_item_with_no_key_is_refused_before_any_write(client: _CH) -> N
     assert client.inserts == []
 
 
-async def test_a_set_not_stored_is_refused_and_not_remembered(client: _CH) -> None:
+async def test_a_set_not_stored_is_refused(client: _CH, monkeypatch: pytest.MonkeyPatch) -> None:
     client.fail = True
     with pytest.raises(DerivationPendingError):
         await labels.record_item_set(ORG, [A])
     client.fail = False
     await labels.record_item_set(ORG, [A])
+    assert len(client.inserts) == 1
+
+    async def unread(org: str, set_id: int) -> bool:
+        raise ConnectionError("replica down")
+
+    monkeypatch.setattr(label_item_sets, "retired", unread)
+    with pytest.raises(DerivationPendingError):
+        await labels.record_item_set(ORG, [B])
     assert len(client.inserts) == 1
 
 
@@ -193,8 +241,13 @@ async def test_the_postgres_twin_binds_the_id_as_a_bigint(monkeypatch: pytest.Mo
         sent.append((sql, args))
         return [{"item_set_id": set_ids.pg_int64(2**63 + 5)}]
 
+    async def fetchval(sql: str, *args: Any) -> bool:
+        sent.append((sql, args))
+        return True
+
     monkeypatch.setattr(label_item_sets_pg.pg, "execute", execute)
     monkeypatch.setattr(label_item_sets_pg.pg, "fetch_rows", fetch_rows)
+    monkeypatch.setattr(label_item_sets_pg.pg, "fetchval", fetchval)
     await label_item_sets_pg.insert_set(ORG, 2**63 + 5, [B, A])
     sql, args = sent[0]
     assert "ON CONFLICT (org, item_set_id, mirror, source_uri) DO NOTHING" in sql
@@ -204,6 +257,10 @@ async def test_the_postgres_twin_binds_the_id_as_a_bigint(monkeypatch: pytest.Mo
     # An item Postgres cannot store is held by no set, and reads nothing.
     assert await label_item_sets_pg.sets_holding(ORG, [ItemRef("m", "a\x00b")]) == []
     assert len(sent) == 2
+    assert await label_item_sets_pg.retired(ORG, 2**63 + 5)
+    sql, args = sent[2]
+    assert "item_set_id = $2 AND mirror = '' AND source_uri = ''" in sql
+    assert args == (ORG, set_ids.pg_int64(2**63 + 5))
 
 
 # --- the statements on clickhouse-local ------------------------------------------------
@@ -214,8 +271,8 @@ async def test_the_statements_store_load_and_find_a_set(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Run on clickhouse-local over the table's definition: a set written twice loads each
-    item once, a set holds only its org's items, an id no row holds loads none, and the
-    sets that hold an item are found by it."""
+    item once, a set holds only its org's items, an id no row holds loads none, the sets
+    that hold an item are found by it, and a set holding the retired marker is retired."""
     kept = KeptCH(tmp_path, ddl("label_item_sets"))
     monkeypatch.setattr(ch, "get_client", lambda: kept)
     monkeypatch.setattr(pg, "enabled", lambda: False)
@@ -227,3 +284,8 @@ async def test_the_statements_store_load_and_find_a_set(
     assert await namespace_labels.item_sets(ORG, [9, 8, 7]) == {7: (A, B), 8: (C,), 9: ()}
     assert await label_item_sets.sets_holding(ORG, [A, C]) == [7, 8]
     assert await label_item_sets.sets_holding(ORG, [ItemRef(A.mirror, "x")]) == []
+    marker = {"mirror": RETIRED_ITEM.mirror, "source_uri": RETIRED_ITEM.source_uri}
+    await kept.insert(label_item_sets.TABLE, [{"org": ORG, "item_set_id": 8, **marker}])
+    assert await label_item_sets.retired(ORG, 8)
+    assert not await label_item_sets.retired(ORG, 7)
+    assert not await label_item_sets.retired("globex", 8)

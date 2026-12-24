@@ -4,8 +4,10 @@ stored once per distinct set under its id (docs/architecture/labels.md, "Per-ite
 A set is written before the label set that names it and before any row that carries it, by
 a waited insert: acknowledged once a majority of the table's replicas hold it, never
 buffered, so every replica's sequentially consistent read sees it. A set is keyed by its
-items, so writing it again stores nothing new. `label_item_sets_pg` keeps it under the
-Postgres memory authority; the read a request takes is `namespace_labels.item_sets`.
+items, so writing it again stores nothing new. A whole purge of a document retires each set
+that held it with a row of `label_scope.RETIRED_ITEM` (empty mirror and source URI), which
+`retired` finds. `label_item_sets_pg` keeps the sets under the Postgres memory authority;
+the read a request takes is `namespace_labels.item_sets`.
 """
 
 from __future__ import annotations
@@ -25,6 +27,12 @@ SELECT DISTINCT item_set_id
 FROM {TABLE}
 WHERE org = {{org:String}} AND (mirror, source_uri) IN {{items:Array(Tuple(String, String))}}
 ORDER BY item_set_id
+"""
+# Whether a set holds the retired marker (`label_scope.RETIRED_ITEM`), on its sort key.
+_RETIRED_SQL: Final = f"""
+SELECT count() AS n
+FROM {TABLE}
+WHERE org = {{org:String}} AND item_set_id = {{id:UInt64}} AND mirror = '' AND source_uri = ''
 """
 
 
@@ -50,3 +58,13 @@ async def sets_holding(org: str, items: Iterable[ItemRef]) -> list[int]:
             _HOLDING_SQL, {"org": org, "items": wanted}, settings=ch.decision_settings()
         )
     return [int(r["item_set_id"]) for r in rows]
+
+
+async def retired(org: str, item_set_id: int) -> bool:
+    """Whether a whole purge retired the set `item_set_id`, read with sequential
+    consistency."""
+    with ch.query_tag("labels.item_set_retired"), ch.sequential_reads():
+        rows = await ch.get_client().query_all(
+            _RETIRED_SQL, {"org": org, "id": item_set_id}, settings=ch.decision_settings()
+        )
+    return bool(rows) and int(rows[0]["n"]) > 0

@@ -918,31 +918,47 @@ whatever their order). The label set names that id and how many items it holds
 (`label_scope.label_identity`: the id of its entries with `items:<set id>` beside them),
 so a row's own columns do not change, and a label of items alone has an id and is stored
 in a shadow as any other label is. `labels.record_item_set` stores a set by a waited
-insert before the label set that names it and before any row that carries it; a set
-already stored is not written again. An item whose mirror or source URI holds a newline or
-a unit separator, which the set's id joins its parts on, is refused before any write, so
-two different sets never hash the same text. An item is never an entry of
-`input_namespaces`.
+insert before the label set that names it and before any row that carries it, and answers
+the id that label names; writing a set again stores nothing new. An item that lacks a
+mirror or a source URI, or whose mirror or source URI holds a newline or a unit separator,
+which the set's id joins its parts on, is refused before any write, so two different sets
+never hash the same text. An item is never an entry of `input_namespaces`.
+
+A privacy removal's whole purge of a document retires every item set that holds it before
+it deletes the document's items: it adds the set's retired row
+(`label_scope.RETIRED_ITEM`, an empty mirror and source URI), so no label set that carried
+it reads again, whatever is written at the address later. `record_item_set` never stores
+the items of a retired set under its id: it stores them under the id of the first
+generation no purge retired (the item keys with `generation:<n>` beside them). No process
+remembers a set as stored, since a purge in any process can retire it, so each call reads
+whether its set was retired and then writes the set.
 
 `_with_shadows` loads the item set of each label set whose entries the request holds
 (`namespace_labels.item_sets`: one statement, read with sequential consistency, or from
 Postgres under its authority), once per request. A set that loads fewer items than its
-`item_count` is refused: an erasure took part of it. The items of the sets left are checked
-once per distinct item per request (`namespace_labels.items_admitted`) by the check the
-knowledge plane installs (`server/knowledge/app/item_check.py`): each live mirror maps to
-the namespace it mirrors (a decision read), the request must reach that namespace
-(`authz.row_reach`), and one read plan over the namespaces left checks each item, 500 at a
-time, as a mirror read checks a copy (`source_access.ReadPlan.check`): its document still
-serves it, its source's listing is current, and its list admits the reader. A read narrowed
-to an audience gets a plan that admits no item. A set is readable when every item is
-admitted: it joins the shadow's readable sets, and `LabelScope.per_item` names it. An answer
-that could not be verified, a check that fails and a process with no check installed admit
-nothing, and an unverified answer marks the reply the server's. A request loads and checks
-at most `LABEL_ITEMS_CHECKED_MAX` (20,000) items: in order, a set counts its `item_count`
-until it is loaded and then its items not yet checked, and once a set does not fit, it and
-the remaining sets are refused and `loom.labels.per_item_check_capped` counts them; no reply
-says so. The check runs before any statement, so no page, count or cut sees a refused row.
-No set that carries items is withheld for a count: its check ran for the request alone.
+`item_count` is refused: an erasure took part of it. So is a set holding the retired row,
+whatever it loads. The items of the sets left are checked once per distinct item per
+request (`namespace_labels.items_admitted`) by the check the knowledge plane installs
+(`server/knowledge/app/item_check.py`): each live mirror maps to the namespace it mirrors
+(a decision read), the request must reach that namespace (`authz.row_reach`), and one read
+plan over the namespaces left checks each item, 500 at a time, as a fetch of a copy by its
+address checks it (`source_access.ReadPlan.check`): its document still serves it, its
+source's listing is current, and its list admits the reader. A copy shared with the whole
+org or by link admits every reader its entry admits, though search and listing show such a
+copy only to a reader its list names (`ReadPlan.discoverable`): a row derived from it is
+read by every reader who may fetch the copy, the reader who derived it among them. A read
+narrowed to an audience gets a plan that admits no item. A set is readable when every item
+is admitted: it joins the shadow's readable sets, and `LabelScope.per_item` names it. An
+answer that could not be verified, a check that fails and a process with no check
+installed admit nothing, and an unverified answer marks the reply the server's. A request
+loads and checks at most `LABEL_ITEMS_CHECKED_MAX` (20,000) items: in order, a set counts
+its `item_count` until it is loaded and then its items not yet checked, and once a set does
+not fit, it and the remaining sets are refused and `loom.labels.per_item_check_capped`
+counts them; no reply says so. The tasks of one request share that bound and the memo: one
+loads and checks at a time, so two scopes built at once load and check each item once. The
+check itself reads under a `none` ceiling, so it never loads items again. The check runs
+before any statement, so no page, count or cut sees a refused row. No set that carries
+items is withheld for a count: its check ran for the request alone.
 
 A read's `per_item` keyword (`label_scope.PerItemMode`) says which of those rows it lets in:
 `admitted` (the default) every readable one, `none` none, and `own` only those the reader
@@ -1059,17 +1075,18 @@ an earlier incarnation is then held by no reader, whatever later steps leave.
 namespaces' label settings, so a later owner of the name inherits none, and the item sets'
 rows of each erased mirror, so every label set that carried one of its items loads short
 and is read by no one; `pg_label_state.delete` deletes the Postgres twins. A privacy
-removal's whole purge of a document deletes the item rows that name it, by its mirror
-(`document_purge.purge_documents`, in Postgres under its memory authority), so every label
-set that carried it loads short and is read by no one, even once a document is written at
-the address again; a purge below a live head keeps them. A row of another namespace
-labelled with an erased namespace's earlier incarnation, or carrying a removal of it, is
-held by no reader once the incarnation moves: it is served to no one, and stays stored
-until an erasure of the namespace that holds it. `namespace.delete`, which keeps the data
-for a restore, moves no incarnation. A user erasure deletes the label sets that hold the
-user's person entry, plain, kept or in a bot's form, in any case, in both stores; a run's
-read of a person entry names that person among its `subjects`, so the same erasure
-reaches it.
+removal's whole purge of a document retires each item set that holds it and then deletes
+the item rows that name it, by its mirror (`document_purge.purge_documents`, in Postgres
+under its memory authority), so every label set that carried it is read by no one, even
+once a document is written at the address again and a write cites it
+([per-item entries](#per-item-entries)); a purge below a live head keeps them. A row of
+another namespace labelled with an erased namespace's earlier incarnation, or carrying a
+removal of it, is held by no reader once the incarnation moves: it is served to no one,
+and stays stored until an erasure of the namespace that holds it. `namespace.delete`,
+which keeps the data for a restore, moves no incarnation. A user erasure deletes the label
+sets that hold the user's person entry, plain, kept or in a bot's form, in any case, in
+both stores; a run's read of a person entry names that person among its `subjects`, so
+the same erasure reaches it.
 
 ## Rolling upgrades
 

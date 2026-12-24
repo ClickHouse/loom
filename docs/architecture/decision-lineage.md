@@ -612,7 +612,8 @@ that fits one form field:
    written since the read) keeps its revision and what is newer
    (`pg_documents.locked_floors`), and the transaction answers its address as written
    since. A finished job goes only if it was created before the removal, and on a whole
-   purge the per-item labels' references to the address go too (step 6).
+   purge the per-item labels' references to the address go too, each item set that held
+   one retired in the same statement (step 6).
 2. The chunks, then their postings.
 3. The chunk supersessions: removed before the chunks, they would make those chunks live.
 4. A request that the document index drop its copies at its next rebuild (below).
@@ -624,8 +625,11 @@ that fits one form field:
 6. On a whole purge only, the tables without a revision column: ingestions, marks, links,
    drafts, the decision proposals that quote the document, whichever namespace holds
    their decision, and the per-item labels' references to it (`loom.label_item_sets`, by
-   its mirror), so every label set that carried it loads short and reads for nobody, even
-   once a document is written at the address again ([labels](labels.md#per-item-entries)).
+   its mirror). Each item set that held the document is first retired by a waited insert
+   of its retired row, and only those sets lose the item, so an item set first stored
+   since the read keeps it until the next pass. A retired set reads for nobody, even once
+   a document is written at the address again and a write cites it: that write stores its
+   items under another id ([labels](labels.md#per-item-entries)).
    None of an address written since the read: one the Postgres transaction
    answered, or one with a `loom.documents` row step 0 did not see (checked just before,
    with sequential consistency). Of the ingestion jobs and drafts, which a new write at

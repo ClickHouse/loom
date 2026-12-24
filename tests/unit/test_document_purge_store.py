@@ -14,10 +14,14 @@ from typing import Any
 
 import pytest
 
-from server.core import authority_copy, ch_params
+from server.auth import namespace_labels
+from server.auth.namespace_labels import ShadowSet
+from server.core import authority_copy, ch_params, label_scope
 from server.core.ch import sequential_reads_active
+from server.core.label_scope import RETIRED_ITEM, ItemRef, item_set_id
 from server.knowledge.store import document_purge
 from server.knowledge.store.document_purge import FULL
+from server.memory.app import labels
 from server.workers.pass_context import PassStopped
 from tests.unit import clickhouse_local, item_link_rows
 from tests.unit.ch_fake import RecordingCH
@@ -47,6 +51,8 @@ class _World:
         self.windows: list[dict[str, Any]] = []
         self.needed: set[str] = set()
         self.deleted_shas: list[list[str]] = []
+        # the per-item label sets holding a whole purge's addresses: one, by default
+        self.item_sets: Any = lambda _sql, _params: [{"item_set_id": 7}]
 
 
 def _head(revision: int, doc_id: str, *, live: bool) -> dict[str, Any]:
@@ -107,6 +113,10 @@ def _client(
             [] if links is None else (lambda sql, p: clickhouse_local.run([], sql, p, path=links))
         )
     ch.on("max(version) AS top", retracted)
+    ch.on(
+        f"SELECT DISTINCT item_set_id FROM {document_purge.LABEL_ITEMS_TABLE}",
+        lambda sql, params: world.item_sets(sql, params),
+    )
     original = ch.execute
 
     async def execute(sql: str, params: dict[str, Any] | None = None, **kw: Any) -> None:
@@ -507,21 +517,79 @@ async def test_a_whole_purge_deletes_the_proposals_quoting_the_document_on_click
     assert counting.statements(f"count() AS n FROM {table} ")
 
 
+async def test_a_whole_purge_retires_the_item_sets_before_their_items_go(
+    world: _World,
+) -> None:
+    """The item sets holding a whole purge's address, read with sequential consistency,
+    each get the retired marker by one waited insert before a delete bound to those sets,
+    so an item of a set first stored since the read stays for the next pass. With no set
+    holding the address, the read is all that is sent."""
+    table = document_purge.LABEL_ITEMS_TABLE
+    sequential: list[bool] = []
+
+    def holding(_sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
+        sequential.append(sequential_reads_active())
+        return [{"item_set_id": 9}, {"item_set_id": 4}]
+
+    world.item_sets = holding
+    world.heads = {"a.md": _head(3, "A", live=False)}
+    ch = _client(world)
+    recorded = ch.insert
+    waited: list[Any] = []
+
+    async def insert(
+        name: str, rows: list[dict[str, Any]], settings: Any = None, **kw: Any
+    ) -> None:
+        waited.append(settings)
+        await recorded(name, rows, settings, **kw)
+
+    ch.insert = insert  # type: ignore[method-assign]
+    await document_purge.purge_documents(
+        ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="window", ch=ch
+    )
+    assert sequential == [True]
+    assert ch.inserted(table) == [
+        {"org": ORG, "item_set_id": s, "mirror": "", "source_uri": ""} for s in (4, 9)
+    ]
+    assert waited == [{"insert_quorum": "auto", "insert_quorum_parallel": 0, "async_insert": 0}]
+    steps = [(c.kind, c.table or c.sql.split(" WHERE ")[0]) for c in ch.calls]
+    assert [step for step in steps if table in step[1]] == [
+        ("query_all", f"SELECT DISTINCT item_set_id FROM {table}"),
+        ("insert", table),
+        ("execute", f"DELETE FROM {table}"),
+    ]
+    (delete,) = ch.statements(f"DELETE FROM {table}")
+    assert " AND item_set_id IN {sets:Array(UInt64)}" in delete.sql
+    assert delete.params["sets"] == [4, 9] and delete.params["full"] == ["a.md"]
+
+    world.item_sets = lambda _sql, _params: []
+    none = _client(world)
+    await document_purge.purge_documents(
+        ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="window", ch=none
+    )
+    assert none.statements(f"FROM {table}") and not none.inserted(table)
+    assert not none.statements(f"DELETE FROM {table}")
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-async def test_a_whole_purge_deletes_the_label_items_naming_the_document_on_clickhouse(
-    world: _World, tmp_path: Path
+async def test_a_whole_purge_retires_the_label_items_naming_the_document_on_clickhouse(
+    world: _World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A per-item label names a document by its mirror, the namespace that holds it. The
-    statement runs on clickhouse-local over the production table: a whole purge deletes
-    the address's item from every set that holds it, so each loads short, and keeps the
-    other items, the same address of another mirror and another org's; the residue then
-    reads clean. A purge below a live head keeps them."""
+    statements run on clickhouse-local over the production table: a whole purge retires
+    every set that holds the address and deletes the address's item from it, and keeps
+    the other items, the same address of another mirror and another org's; the residue
+    then reads clean. A purge below a live head keeps them. A write that then cites the
+    same items stores them under another id, so a label that carried a retired set stays
+    unreadable while the new label reads."""
     table = document_purge.LABEL_ITEMS_TABLE
     items = KeptCH(tmp_path, ddl("label_item_sets"))
+    a, b = ItemRef(NS, "a.md"), ItemRef(NS, "b.md")
+    both, alone = item_set_id([a, b]), item_set_id([a])
     rows = [
-        (ORG, 1, NS, "a.md"),
-        (ORG, 1, NS, "b.md"),
-        (ORG, 2, NS, "a.md"),
+        (ORG, both, NS, "a.md"),
+        (ORG, both, NS, "b.md"),
+        (ORG, alone, NS, "a.md"),
         (ORG, 3, "other", "a.md"),
         ("globex", 4, NS, "a.md"),
     ]
@@ -530,31 +598,40 @@ async def test_a_whole_purge_deletes_the_label_items_naming_the_document_on_clic
         [dict(zip(("org", "item_set_id", "mirror", "source_uri"), r, strict=True)) for r in rows],
     )
     world.heads = {"a.md": _head(3, "A", live=True)}
-    ch = _client(world)
-    recorded = ch.execute
+    world.item_sets = lambda sql, params: clickhouse_local.run([], sql, params, path=tmp_path)
+    client = _client(world)
+    recorded, recorded_insert = client.execute, client.insert
 
     async def execute(sql: str, params: dict[str, Any] | None = None, **kw: Any) -> None:
         if table in sql:
             await items.execute(sql, params)
         await recorded(sql, params, **kw)
 
-    ch.execute = execute  # type: ignore[method-assign]
+    async def insert(
+        name: str, rows: list[dict[str, Any]], settings: Any = None, **kw: Any
+    ) -> None:
+        if name == table:
+            await items.insert(name, rows, settings)
+        await recorded_insert(name, rows, settings, **kw)
+
+    client.execute = execute  # type: ignore[method-assign]
+    client.insert = insert  # type: ignore[method-assign]
     await document_purge.purge_documents(
-        ORG, NS, ["a.md"], below_revision={"a.md": 3}, vectors="window", ch=ch
+        ORG, NS, ["a.md"], below_revision={"a.md": 3}, vectors="window", ch=client
     )
-    assert not ch.statements(f"DELETE FROM {table}")
+    assert not client.statements(f"FROM {table}") and not client.inserted(table)
     world.heads = {"a.md": _head(3, "A", live=False)}
     await document_purge.purge_documents(
-        ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="window", ch=ch
+        ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="window", ch=client
     )
-    left = await items.query_all(
-        f"SELECT org, item_set_id, mirror, source_uri FROM {table} ORDER BY ALL"
-    )
-    assert [tuple(r.values()) for r in left] == [
-        (ORG, 1, NS, "b.md"),
+    left = await items.query_all(f"SELECT org, item_set_id, mirror, source_uri FROM {table}")
+    assert {(r["org"], int(r["item_set_id"]), r["mirror"], r["source_uri"]) for r in left} == {
+        (ORG, both, NS, "b.md"),
+        (ORG, both, "", ""),
+        (ORG, alone, "", ""),
         (ORG, 3, "other", "a.md"),
         ("globex", 4, NS, "a.md"),
-    ]
+    }
 
     counting = RecordingCH().on("AS vfloor", []).on("AS pfloor", [])
     counting.on(
@@ -567,6 +644,20 @@ async def test_a_whole_purge_deletes_the_label_items_naming_the_document_on_clic
         == {}
     )
     assert counting.statements(f"count() AS n FROM {table} ")
+
+    # A document is written at the address again, and a write cites it.
+    monkeypatch.setattr("server.core.ch.get_client", lambda: items)
+    again = await labels.record_item_set(ORG, [a])
+    assert again == item_set_id([a], 1)
+
+    async def admit_all(org: str, wanted: Any) -> frozenset[ItemRef]:
+        return frozenset(wanted)
+
+    monkeypatch.setattr(label_scope, "_item_check", admit_all)
+    namespace_labels.items_memo.set(None)
+    carried = [ShadowSet(11, (), alone, 1), ShadowSet(12, (), both, 2), ShadowSet(13, (), again, 1)]
+    assert await namespace_labels._readable_item_sets(ORG, carried) == frozenset({again})
+    assert RETIRED_ITEM in (await namespace_labels.item_sets(ORG, [alone]))[alone]
 
 
 async def test_an_address_the_postgres_lock_finds_written_keeps_its_rows(

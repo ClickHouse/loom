@@ -3,7 +3,8 @@ ClickHouse. The primary key holds every column of a set's row, so a set written 
 every item it held and stores nothing new.
 
 `item_set_id` is unsigned 64-bit in ClickHouse and `bigint` (signed) here
-(`set_ids.pg_int64`).
+(`set_ids.pg_int64`). A set a whole purge retired holds the row of
+`label_scope.RETIRED_ITEM` (empty mirror and source URI), which `retired` finds.
 """
 
 from __future__ import annotations
@@ -28,6 +29,12 @@ JOIN unnest($2::text[], $3::text[]) AS i(mirror, source_uri)
   ON s.mirror = i.mirror AND s.source_uri = i.source_uri
 WHERE s.org = $1
 """
+_RETIRED: Final = """
+SELECT EXISTS (
+  SELECT 1 FROM loom.label_item_sets
+  WHERE org = $1 AND item_set_id = $2 AND mirror = '' AND source_uri = ''
+)
+"""
 
 
 async def insert_set(org: str, item_set_id: int, items: Iterable[ItemRef]) -> None:
@@ -51,3 +58,8 @@ async def sets_holding(org: str, items: Iterable[ItemRef]) -> list[int]:
         _HOLDING, org, [i.mirror for i in wanted], [i.source_uri for i in wanted]
     )
     return sorted(u64(int(r["item_set_id"])) for r in rows)
+
+
+async def retired(org: str, item_set_id: int) -> bool:
+    """Whether a whole purge retired the set `item_set_id`."""
+    return bool(await pg.fetchval(_RETIRED, org, pg_int64(item_set_id)))

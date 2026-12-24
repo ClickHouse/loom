@@ -4,10 +4,13 @@ the item's mirror judges its copy.
 
 An item names a mirror and a source URI. Each live mirror maps to the namespace it mirrors
 (`mirrors.owners_of`); the request must reach that namespace (`authz.row_reach`), and
-one read plan over the namespaces left then checks every item as a mirror read checks a
-copy (`source_access.ReadPlan.check`): its document still serves it, its source's listing
-is current, and its list admits the reader. An audience-narrowed request gets a plain
-plan, which admits no item. The check is installed by `server.wiring` and run by
+one read plan over the namespaces left then checks every item as a fetch of a copy by its
+address checks it (`source_access.ReadPlan.check`): its document still serves it, its
+source's listing is current, and its list admits the reader. A copy shared with the whole
+org or by link is admitted to every reader its entry admits, though search and listing
+show it only to a reader its list names (`ReadPlan.discoverable`): a row derived from it
+is read by whoever may fetch it. An audience-narrowed request gets a plain plan, which
+admits no item. The check is installed by `server.wiring` and run by
 `namespace_labels.items_admitted`, once per distinct item per request.
 """
 

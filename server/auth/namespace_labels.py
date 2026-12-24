@@ -41,6 +41,7 @@ target waits for every build to apply removals (`removals_ready`).
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -738,10 +739,13 @@ async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
 @dataclass(slots=True)
 class ItemMemo:
     """What the current request loaded of item sets, by (org, item set id), and learned of
-    items, by org: whether each item's list admits it."""
+    items, by org: whether each item's list admits it. `lock` is held across one scope's
+    bound, load and check, so tasks of the request that build scopes at once load and
+    check each item once, within one bound."""
 
     sets: dict[tuple[str, int], tuple[ItemRef, ...]] = field(default_factory=dict)
     items: dict[str, dict[ItemRef, bool]] = field(default_factory=dict)
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 # Binding a principal sets a new one (`context.set_current_auth`), before any task of the
@@ -777,28 +781,34 @@ async def _readable_item_sets(org: str, sets: Sequence[ShadowSet]) -> frozenset[
     that cannot be read refuses every set."""
     counts = {s.item_set_id: s.item_count for s in sets if s.item_count > 0}
     memo = _memo()
-    known = memo.items.get(org, {})
-    room = label_scope.LABEL_ITEMS_CHECKED_MAX - len(known)
-    taken: dict[int, int] = {}
-    for set_id, count in counts.items():
-        held = memo.sets.get((org, set_id))
-        cost = count if held is None else sum(i not in known for i in held)
-        if cost > room:
-            metrics.count_label_per_item_check_capped(len(counts) - len(taken))
-            break
-        room -= cost
-        taken[set_id] = count
-    if not taken:
-        return frozenset()
-    try:
-        loaded = await item_sets(org, taken)
-    except Exception as e:  # noqa: BLE001 — an unread item set serves no row that carries it
-        log.warning("item sets of org %s unread: %s", log_value(org), error_summary(e))
-        return frozenset()
-    # A set that loads short lost an item to an erasure of its mirror or document.
-    whole = {i: loaded[i] for i, count in taken.items() if len(loaded[i]) == count}
-    admitted = await items_admitted(org, {i for items in whole.values() for i in items})
-    return frozenset(i for i, items in whole.items() if admitted.issuperset(items))
+    async with memo.lock:
+        known = memo.items.get(org, {})
+        room = label_scope.LABEL_ITEMS_CHECKED_MAX - len(known)
+        taken: dict[int, int] = {}
+        for set_id, count in counts.items():
+            held = memo.sets.get((org, set_id))
+            cost = count if held is None else sum(i not in known for i in held)
+            if cost > room:
+                metrics.count_label_per_item_check_capped(len(counts) - len(taken))
+                break
+            room -= cost
+            taken[set_id] = count
+        if not taken:
+            return frozenset()
+        try:
+            loaded = await item_sets(org, taken)
+        except Exception as e:  # noqa: BLE001 — an unread item set serves no row that carries it
+            log.warning("item sets of org %s unread: %s", log_value(org), error_summary(e))
+            return frozenset()
+        # A set that loads short lost an item to an erasure of its mirror; one holding the
+        # retired marker lost one to a whole purge of its document, and is never read again.
+        whole = {
+            i: loaded[i]
+            for i, count in taken.items()
+            if len(loaded[i]) == count and label_scope.RETIRED_ITEM not in loaded[i]
+        }
+        admitted = await items_admitted(org, {i for items in whole.values() for i in items})
+        return frozenset(i for i, items in whole.items() if admitted.issuperset(items))
 
 
 async def item_sets(org: str, ids: Iterable[int]) -> Mapping[int, tuple[ItemRef, ...]]:
@@ -847,7 +857,10 @@ async def items_admitted(org: str, items: Iterable[ItemRef]) -> frozenset[ItemRe
         found = None
         if (check := label_scope.item_check()) is not None:
             try:
-                found = await check(org, new)
+                # No read the check makes loads items again: it would wait on the lock
+                # `_readable_item_sets` holds around this call.
+                with label_scope.per_item_ceiling("none"):
+                    found = await check(org, new)
             except Exception as e:  # noqa: BLE001 — an item no check verified is read by no one
                 log.warning("item check of org %s failed: %s", log_value(org), error_summary(e))
         admitted = found if found is not None else frozenset()

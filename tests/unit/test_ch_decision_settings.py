@@ -624,6 +624,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "label item sets holding an item": lambda c: label_item_sets.sets_holding(
         "acme", [_LABEL_ITEM]
     ),
+    # Whether a purge retired a set, which decides the id a write stores its items under.
+    "label item set retired": lambda c: label_item_sets.retired("acme", 7),
 }
 
 

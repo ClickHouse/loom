@@ -359,7 +359,9 @@ restores one and rolls back.
 A snapshot holds the labelled rows of the namespace's derived shadow its caller may
 read, each with its label entries and removals, and a restore stores such a row in the
 target's shadow under the same label, with its label set and removal entries stored first
-([labels](../architecture/labels.md#snapshots-restores-and-transfers)). A restore of a
+([labels](../architecture/labels.md#snapshots-restores-and-transfers)). A row whose label
+carries per-item entries is left out of the snapshot, so a restore does not bring it back
+([per-item entries](../architecture/labels.md#per-item-entries)). A restore of a
 labelled row answers 503 `rollout_incomplete` until every replica runs a build that stores
 labelled rows.
 

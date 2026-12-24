@@ -13045,9 +13045,10 @@ in ClickHouse as before.
      entries alone and would serve a row whose label carries items to every reader those
      entries admit, so N writes no such row: only a later build that waits for every
      live process to run this migration does. N's reads check each item of a set they
-     load, and refuse a set whose items load short. A rollback below the migration is
-     refused by `loom doctor --rollback-to` while a shadow row's label set carries items,
-     and under the Postgres memory authority while any label set carries items.
+     load, and refuse a set whose items load short or that a whole purge retired. A
+     rollback below the migration is refused by `loom doctor --rollback-to` while a shadow
+     row's label set carries items, and under the Postgres memory authority while any
+     label set carries items.
      `tests/unit/test_label_scope_per_item.py`, `tests/unit/test_namespace_labels_items.py`
      and `tests/unit/test_doctor_rollback.py` check N's side; the mixed-version gate does
      not check this rule.

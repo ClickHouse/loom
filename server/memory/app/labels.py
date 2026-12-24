@@ -914,27 +914,28 @@ def set_stored(org: str, target: str, label: LabelSet) -> None:
     namespace_labels.drop_shadow_sets(org, shadow)
 
 
-# The item sets this process stored, so a later write of the same items stores none again.
-_known_item_sets: TtlCache[tuple[str, int], bool] = TtlCache(
-    3600, name="memory.label_item_sets_written", maxsize=100_000
-)
-
-
 async def record_item_set(org: str, items: Collection[label_scope.ItemRef]) -> int:
-    """Store the item set of `items` and answer its id (0 for none), before the label set
-    that names it and before any row that carries it, by a waited insert (Postgres under
-    its authority). Raises `DerivationPendingError` when the write fails: the caller
-    stores neither, and retries; ValueError, before any write, for an item
-    `label_scope.item_key` refuses."""
+    """Store the item set of `items` and answer its id (0 for none), the one a label that
+    carries them names, before that label set and before any row that carries it, by a
+    waited insert (Postgres under its authority). A set a whole purge retired is never
+    stored again: the items go under the first generation's id no purge retired
+    (`label_scope.item_set_id`), so a label that carried the retired set stays unreadable.
+    No process remembers a set as stored, since a purge in any process can retire it.
+    Raises `DerivationPendingError` when a read or the write fails: the caller stores
+    neither, and retries; ValueError, before any read, for an item `label_scope.item_key`
+    refuses."""
     set_id = label_scope.item_set_id(items)
-    if not set_id or _known_item_sets.get((org, set_id)) is not None:
-        return set_id
+    if not set_id:
+        return 0
     store = label_item_sets_pg if pg.enabled() else label_item_sets
     try:
+        generation = 0
+        while await store.retired(org, set_id):
+            generation += 1
+            set_id = label_scope.item_set_id(items, generation)
         await store.insert_set(org, set_id, items)
     except Exception as e:  # any failure: a set not stored names no row, the caller retries
         raise DerivationPendingError(DERIVATION_PENDING_TEXT) from e
-    _known_item_sets.put((org, set_id), True)
     return set_id
 
 

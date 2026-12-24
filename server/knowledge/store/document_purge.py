@@ -45,6 +45,7 @@ from typing import Any, Final, Literal
 from server.core import authority_copy, ch_params, pg
 from server.core.ch import sequential_reads
 from server.core.key_range import key_range_where
+from server.core.label_scope import RETIRED_ITEM
 from server.core.logging_config import log_value
 from server.core.repo_base import _CHClient, _default_client
 from server.core.tombstone_purge import TOMBSTONE_DAYS, purge_tombstones
@@ -278,11 +279,14 @@ _QUOTING_SCOPE: Final = (
     "org = {org:String} AND doc_namespace = {ns:String} AND source_uri IN {full:Array(String)}"
 )
 # A per-item label's reference names the item by its mirror, the namespace that holds the
-# document: each label set that carries it then loads short and reads for nobody, so a
-# document written at the address again serves no row derived from the one removed.
+# document. Each item set that holds it is first retired (`_retire_item_sets`), so no label
+# set that carried it reads again, even once a document is written at the address and a
+# write cites it: that write stores its items under another id.
 _ITEM_SCOPE: Final = (
     "org = {org:String} AND mirror = {ns:String} AND source_uri IN {full:Array(String)}"
 )
+# The retired marker's insert: a majority of the replicas hold it before the items go.
+_WAITED: Final = {"insert_quorum": "auto", "insert_quorum_parallel": 0, "async_insert": 0}
 # Each table `residue_by_uri` counts below a floor, the floor array it binds, and its
 # predicate. `loom.chunk_terms` has no source column: its rows go with their chunks'.
 _FLOORED: Final = (
@@ -757,6 +761,9 @@ async def _purge_slice(
     sent += 1 if plan.whole else 0
     if full := [u for u in plan.whole if u not in since]:
         for table, _, where, params in _whole_only(org, namespace, full, removed_at):
+            if table == LABEL_ITEMS_TABLE:
+                sent += await _retire_item_sets(where, params, ch)
+                continue
             await ch.execute(f"DELETE FROM {table} WHERE {where}{_SYNC}", params)
             sent += 1
     # 8c: below a floor, the links, aliases and facet values the owner no longer asserts
@@ -770,6 +777,31 @@ async def _purge_slice(
     await ch.execute(f"DELETE FROM {AUDIT_TABLE} WHERE {_AUDIT_BELOW}{_SYNC}", bound)
     await ch.execute(f"DELETE FROM loom.documents WHERE {_SCOPE} AND {REV}{_SYNC}", bound)
     return sent + 2
+
+
+async def _retire_item_sets(where: str, params: dict[str, Any], ch: _CHClient) -> int:
+    """Retire each item set holding one of the addresses, then delete their items: one
+    waited insert of the retired marker (`label_scope.RETIRED_ITEM`) per set the read
+    found, before a delete bound to those sets, so an item of a set first stored since the
+    read stays for `residue` to count and the next pass to retire. The statements sent."""
+    with sequential_reads():
+        rows = await ch.query_all(
+            f"SELECT DISTINCT item_set_id FROM {LABEL_ITEMS_TABLE} WHERE {where}", params
+        )
+    if not (sets := sorted(int(r["item_set_id"]) for r in rows)):
+        return 1
+    retired = {"mirror": RETIRED_ITEM.mirror, "source_uri": RETIRED_ITEM.source_uri}
+    await ch.insert(
+        LABEL_ITEMS_TABLE,
+        [{"org": params["org"], "item_set_id": s, **retired} for s in sets],
+        settings=dict(_WAITED),
+    )
+    await ch.execute(
+        f"DELETE FROM {LABEL_ITEMS_TABLE} WHERE {where}"
+        f" AND item_set_id IN {{sets:Array(UInt64)}}{_SYNC}",
+        {**params, "sets": sets},
+    )
+    return 3
 
 
 def _retracted_sql(owned: _Owned) -> str:

@@ -1029,10 +1029,16 @@ _PURGE_STEPS = (
     + _FLOORS
     + " WHERE k.org = $1 AND k.namespace = $2 AND k.source_uri = f.source_uri"
     " AND k.doc_version < f.vfloor RETURNING NULL AS doc_id, NULL::float8 AS left_s",
-    # whole purges: the label items naming the address, by its mirror (the namespace)
-    "DELETE FROM loom.label_item_sets i USING "
+    # whole purges: the label items naming the address, by its mirror (the namespace),
+    # each set that held one retired by the marker row (`label_scope.RETIRED_ITEM`) in the
+    # same statement, so no label set that carried it reads again
+    "WITH gone AS (DELETE FROM loom.label_item_sets i USING "
     + _FLOORS
     + " WHERE i.org = $1 AND i.mirror = $2 AND i.source_uri = f.source_uri AND f.whole"
+    " RETURNING i.item_set_id)"
+    " INSERT INTO loom.label_item_sets (org, item_set_id, mirror, source_uri)"
+    " SELECT $1, item_set_id, '', '' FROM gone GROUP BY item_set_id"
+    " ON CONFLICT (org, item_set_id, mirror, source_uri) DO NOTHING"
     " RETURNING NULL AS doc_id, NULL::float8 AS left_s",
 )
 
