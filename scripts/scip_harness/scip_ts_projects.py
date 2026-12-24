@@ -2184,41 +2184,40 @@ def sources_moved_for(
     resolve through a link (`_through_link`): one with no source at an end of the window,
     the bare name of a package whose `exports` lists subpaths alone among them, which
     Node10 resolves by its fields, or a subpath below an entry of a pattern export, which
-    it never aliases; one an alias
-    in effect for the config takes, its own or one its `extends` chain gives it, which
-    the rewrite leaves as it is and which is not resolved here, so it counts whether it
-    finds a file or not; or one whose alias names a file no module suffix of the config
-    finds, as where they hold no empty entry. The alias of any other entry resolves before
-    a link. With the rewrite or without it, the compiler tries each `moduleSuffixes`
-    entry of each such config, and of each config the rewrite patches, on each name,
-    `src/index.native.ts` before the `src/index.ts` an alias names under `.native`,
-    and under suffixes with no empty entry, where none finds the file, the alias's name
-    with each extension it adds, `src/index.native.tsx` among them, so a file it adds
-    or deletes of such a name moves the import too (`_suffixed`, `_each_extension`). A
-    config's suffixes, resolution and output options are those of the configs the compiler
-    reads, each `extends` entry followed as it follows one (`_compiled_extends`), whatever
-    file a lookup by the entry's path finds; where they are unknown, any module the window
-    adds or deletes below a package the config takes moves the import, through an alias or
-    a link. The configs read are those of `projects`, or without them the ones the indexer
-    builds with no member list: the checkout's `tsconfig.json`, where discovery reads it
-    as one project, whether a `package.json` lies beside it or not, and each package's,
-    which a workspace's listing gives it. The rewrite patches the config of each of
-    `projects`, or without them each package's `tsconfig.json`, so a package no other
-    config takes the aliases of, such as the one package of a checkout, moves no alias.
-    It reads the packages with the stub `package.json` the harness writes into a member
-    that holds neither a `tsconfig.json` nor a `package.json` (`_stubbed`), which owns
-    its generated config then: such a member `packages/lib/examples`, inside `@x/lib`,
-    takes the aliases of `@x/lib`. A changed path the window's diff lists as added is an
-    added one, and without `base` each changed path is. A path the window changes where a
-    link lies at either end of it (`_relinked_at`), a link retargeted, added or deleted,
-    or a file turned into a link or back, moves an alias where a read of the sources the
-    rewrite takes at the head passes it (`_reads_through`): the files the base resolved
-    through it are not read here. With the rewrite or without it, such a link moves the
-    import of a package's name where it lies on the way from a `node_modules/<name>` a
-    config reads to what that leads to at the head, or at the path of one
-    (`_Links.passed`): retargeting `packages/lib` from one version's tree to another's,
-    where `node_modules/@x` is a link to `packages`, moves it though neither tree
-    changes. Any other edit adds or deletes nothing, and a file no
+    it never aliases; one an alias in effect for the config takes, its own or one its
+    `extends` chain gives it, which the rewrite leaves as it is and which is not resolved
+    here, so it counts whether it finds a file or not; or one whose alias names a file no
+    module suffix of the config finds, as where they hold no empty entry. The alias of any
+    other entry resolves before a link. With the rewrite or without it, the compiler tries
+    each `moduleSuffixes` entry of each such config, and of each config the rewrite
+    patches, on each name, `src/index.native.ts` before the `src/index.ts` an alias names
+    under `.native`, and under suffixes with no empty entry, where none finds the file,
+    the alias's name with each extension it adds, `src/index.native.tsx` among them, so a
+    file it adds or deletes of such a name moves the import too (`_suffixed`,
+    `_each_extension`). A config's suffixes, resolution and output options are those of
+    the configs the compiler reads, each `extends` entry followed as it follows one
+    (`_compiled_extends`), whatever file a lookup by the entry's path finds; where they
+    are unknown, any module the window adds or deletes below a package the config takes
+    moves the import, through an alias or a link. The configs read are those of
+    `projects`, or without them the ones the indexer builds with no member list: the
+    checkout's `tsconfig.json`, where discovery reads it as one project, whether a
+    `package.json` lies beside it or not, and each package's, which a workspace's listing
+    gives it. The rewrite patches the config of each of `projects`, or without them each
+    package's `tsconfig.json`, so a package no other config takes the aliases of, such as
+    the one package of a checkout, moves no alias. It reads the packages with the stub
+    `package.json` the harness writes into a member that holds neither a `tsconfig.json`
+    nor a `package.json` (`_stubbed`), which owns its generated config then: such a member
+    `packages/lib/examples`, inside `@x/lib`, takes the aliases of `@x/lib`. A changed
+    path the window's diff lists as added is an added one, and without `base` each changed
+    path is. A path the window changes where a link lies at either end of it
+    (`_relinked_at`), a link retargeted, added or deleted, or a file turned into a link or
+    back, moves an alias where a read of the sources the rewrite takes at the head passes
+    it (`_reads_through`): the files the base resolved through it are not read here. With
+    the rewrite or without it, such a link moves the import of a package's name where it
+    lies on the way from a `node_modules/<name>` a config reads to what that leads to at
+    the head, or at the path of one (`_Links.passed`): retargeting `packages/lib` from one
+    version's tree to another's, where `node_modules/@x` is a link to `packages`, moves it
+    though neither tree changes. Any other edit adds or deletes nothing, and a file no
     resolution reaches, or under the rewrite one it reaches after the file it takes, moves
     no alias. The files of a package also import it by its own name, by its `exports`,
     and a `#` import by its `imports`, with no link and no alias, under the resolutions
@@ -2424,9 +2423,8 @@ def _aliased_moved(
     relinks `relinked` moves an alias the rewrite writes or the resolution of a package a
     config reaches through a link (`reach`, `sources_moved_for`), or of a package's name
     through a `node_modules/<name>` on whose way the window changes a link
-    (`_Links.passed`). That last counts with the rewrite or without it: where the rewrite
-    writes an alias of the name, which resolves before the link, it rebuilds more, never
-    less."""
+    (`_Links.passed`), with the rewrite or without it: where the rewrite writes an alias
+    of the name, which resolves before the link, that rebuilds more, never less."""
     aliased, linked, suffixes, bare = reach.aliased, reach.linked, reach.suffixes, reach.bare
     patching, unknown, own_at = reach.patching, reach.unknown, reach.own_at
     if relinked and own_at.links.passed(relinked):
@@ -3015,7 +3013,7 @@ def _taken_through_links(
     mapped: tuple[dict[str, Path], dict[str, Path]],
     takers: list[tuple[frozenset[Path], Any, int]],
 ) -> frozenset[str]:
-    """The keys of the entries of `package` (`scip_ts_paths.export_entries`, of the module
+    """The keys of the entries of `package` (`_entry_keys`, `.` among them, of the module
     `rewrite`), which `mapped` maps at the head and at the base of a window
     (`package_sources`), that one of `takers`, the packages a file of it can resolve
     through a link (`_Links.reaching`), the options in effect and the number of the alias
@@ -3085,7 +3083,9 @@ def _entry_keys(rewrite: Any, data: dict[str, Any]) -> list[str]:
     a link all the same, by the package's own path as a file, its `types`, `main` and
     `index` (`resolution_candidates`), while the rewrite maps it to no source
     (`package_sources`). Under a resolution that reads `exports` the bare name then finds
-    no file at either end; counting it there rebuilds more, never less."""
+    no file at either end; counting it there rebuilds more, never less. A subpath no entry
+    names, which the compiler resolves by path, under Node10 or for a package with no
+    `exports`, is no key here: the check reads no import of one."""
     return list(dict.fromkeys([".", *(key for key, _target in rewrite.export_entries(data))]))
 
 

@@ -480,13 +480,14 @@ def resolution_candidates(
     where `keys` is given, the target's own, below which the compiler can take any entry;
     without, in each tree, every directory of the target's forms up to the one the
     rewrite expands the pattern in, that one included (`_pattern_roots`), `src/` after an
-    empty `dist/`. A subpath import of a package with no `exports` names no entry.
-    Where `keys` is given, only the entries of those keys (`export_entries`), `.` with the
-    fields and the `index`, and each by the target's own form alone, as the compiler reads
-    it through a link in node_modules; for a config the rewrite patches, a source of
-    another form moves the alias it writes instead (`_source_for`). Without `keys`, the
-    forms the rewrite maps a target to count as well: more than the compiler takes
-    through a link, so a window rebuilds more, never less. Where `own_path`, the
+    empty `dist/`. A subpath import no entry names, which the compiler resolves by path,
+    of a package with no `exports` or, under Node10, one its `exports` leaves out, is not
+    read. Where `keys` is given, only the entries of those keys (`export_entries`), `.`
+    with the fields and the `index`, and each by the target's own form alone, as the
+    compiler reads it through a link in node_modules; for a config the rewrite patches, a
+    source of another form moves the alias it writes instead (`_source_for`). Without
+    `keys`, the forms the rewrite maps a target to count as well: more than the compiler
+    takes through a link, so a window rebuilds more, never less. Where `own_path`, the
     package's own path counts too, alone, at each path in node_modules of `reached_at`,
     and joined with each entry's subpath (`_own_paths`), which the compiler tries through
     a link where it reads no `exports`, the configs' resolution unknown here, so under
