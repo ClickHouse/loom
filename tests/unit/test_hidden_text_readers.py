@@ -251,7 +251,7 @@ def test_the_scan_sees_the_readers_of_document_text() -> None:
         ("server.knowledge.store.documents", "list_with_chunk_counts"),
         ("server.knowledge.store.chunks", "list_for_doc"),
         ("server.knowledge.store.document_grep", "grep_texts"),
-        ("server.knowledge.store.pg_documents", "heads"),
+        ("server.knowledge.store.document_text", "text_at"),
         ("server.knowledge.store.source_documents", "contents"),
         ("server.knowledge.store.source_documents", "list_projection"),
         ("server.knowledge.store.past_time", "passages_named"),

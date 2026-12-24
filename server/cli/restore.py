@@ -50,6 +50,7 @@ if TYPE_CHECKING:
     from server.cli.restore_report import RestoreReport
     from server.erasure.app.replay import Restored
     from server.knowledge.app.legal_holds_boot import Brought
+    from server.knowledge.store.pg_documents import Uncovered
 
 # Under the Postgres authority, the steps `--allow-live` leaves out, each failing the run.
 THREADS_NOT_REBUILT_LIVE = (
@@ -926,7 +927,6 @@ async def _reconcile(
     """The run past the steps of one store: a dry run with no `tally`, else the applied
     run, which counts into `tally` for its record (`_applied`)."""
     from server.core import pg
-    from server.knowledge.app import restore_reconcile as knowledge_reconcile
     from server.memory.app import restore_reconcile
 
     # Revisions and redactions from `pg.write_margin()` before the point: one could draw its time
@@ -939,6 +939,7 @@ async def _reconcile(
     if store == "clickhouse":
         await _print_republication(after)
     if tally is None:
+        await _documents_dry_run(store, after, ch, steps)
         return await _dry_run(
             ch,
             store,
@@ -964,21 +965,8 @@ async def _reconcile(
         print(f"loom reconcile: refused: {repo_registry.REGISTRY_UNREAD_MESSAGE}", file=sys.stderr)
         return 2
     await _access_heads(ch, steps)
-    if store == "clickhouse":
-        # No rows: a head held both from `after` and as a head behind counts twice.
-        with timed(steps, "hold"):
-            # Held first: nothing republished lands before the erasures it predates run.
-            knowledge = await knowledge_reconcile.hold(after, ch)
-            behind = await knowledge_reconcile.hold_documents_behind(ch)
-            print(
-                f"  knowledge heads held for publication: {knowledge} committed since, "
-                f"{behind} ClickHouse holds at an older version"
-            )
-            # A document's chunks live in ClickHouse alone: the restore lost those of every
-            # live head held here, which `loom rechunk` cuts again from the stored text, and
-            # for an uploaded file a new ingest of its original.
-            for line in _held_source_lines(await knowledge_reconcile.held_sources()):
-                print(line)
+    # Held first: nothing republished lands before the erasures it predates run.
+    past = await _hold_documents(after, ch, steps) if store == "clickhouse" else []
     # Connection cleanup is fail-fast: no restored document may publish with
     # retained provider authority, even when an unrelated erasure replay can retry.
     with timed(steps, "source_cleanup"):
@@ -1019,7 +1007,7 @@ async def _reconcile(
     tally.failed += await _index_reset(steps, journal, indexes)
     if store == "clickhouse":
         # After the erasures: a row republished before one ran would be deleted with it.
-        await _republish(after, ch, steps, held=not unfinished)
+        await _republish(after, ch, steps, held=not unfinished, past=past)
     await _records(after, apply=True, ch=ch, steps=steps)
     with timed(steps, "redactions") as step:
         step.rows = len(redactions)
@@ -1037,6 +1025,8 @@ async def _reconcile(
             file=sys.stderr,
         )
     # A head queued after a failed erasure or redaction would publish what it left.
+    if store == "postgres" and not failed:
+        await _documents_ahead(after, ch, steps, apply=True)
     shared = 0 if failed else await _shared_heads(ch, store, live=live, steps=steps)
     offloads = 0 if failed else await _context_offloads(ch, store, live=live, steps=steps)
     conversations = await _conversations(ch, store, after, failed=failed, live=live, steps=steps)
@@ -1047,6 +1037,44 @@ async def _reconcile(
         conversations,
         await _transfers(ch, store, apply=True, live=live, steps=steps),
     )
+
+
+async def _documents_dry_run(
+    store: Restored, after: datetime, ch: Any, steps: list[StepTime]
+) -> None:
+    """What the applied run's document steps would do, read without a write: after a
+    ClickHouse restore the heads it holds behind and those past the restore horizon, after
+    a Postgres restore the heads ClickHouse holds a newer row of."""
+    from server.knowledge.app import restore_reconcile as knowledge_reconcile
+
+    if store == "clickhouse":
+        behind = await knowledge_reconcile.hold_documents_behind(ch, apply=False)
+        _print_past_horizon(await knowledge_reconcile.past_horizon(after, behind.uncovered, ch))
+    else:
+        await _documents_ahead(after, ch, steps, apply=False)
+
+
+async def _hold_documents(after: datetime, ch: Any, steps: list[StepTime]) -> list[Uncovered]:
+    """Hold for publication each head committed since `after` and each ClickHouse holds at
+    an older version: the heads it could not hold, their text past the restore horizon."""
+    from server.knowledge.app import restore_reconcile as knowledge_reconcile
+
+    # No rows: a head held both from `after` and as a head behind counts twice.
+    with timed(steps, "hold"):
+        knowledge = await knowledge_reconcile.hold(after, ch)
+        behind = await knowledge_reconcile.hold_documents_behind(ch)
+        print(
+            f"  knowledge heads held for publication: {knowledge} committed since, "
+            f"{behind.held} ClickHouse holds at an older version"
+        )
+        past = await knowledge_reconcile.past_horizon(after, behind.uncovered, ch)
+        _print_past_horizon(past)
+        # A document's chunks live in ClickHouse alone: the restore lost those of every
+        # live head held here, which `loom rechunk` cuts again from the stored text, and
+        # for an uploaded file a new ingest of its original.
+        for line in _held_source_lines(await knowledge_reconcile.held_sources()):
+            print(line)
+    return past
 
 
 @dataclass(slots=True)
@@ -1257,12 +1285,21 @@ async def _dry_run(
     return max(min(failed, 1), await _transfers(ch, store, apply=False, live=live, steps=steps))
 
 
-async def _republish(after: datetime, ch: Any, steps: list[StepTime], *, held: bool) -> None:
+async def _republish(
+    after: datetime,
+    ch: Any,
+    steps: list[StepTime],
+    *,
+    held: bool,
+    past: Sequence[Uncovered] = (),
+) -> None:
     """After a ClickHouse restore: the memory rows committed since `after` published
-    again, then, with `held`, the knowledge documents held for publication. Without it,
-    when an erasure did not complete, they stay held: the erasure runs again at the next
-    run, and its record of held documents reads which addresses ClickHouse lists, so it
-    must list then what the restore brought back and no head committed since."""
+    again, then, with `held`, the heads past the restore horizon `past` settled and the
+    knowledge documents held for publication. Without it, when an erasure did not
+    complete, they stay held: the erasure runs again at the next run, and its record of
+    held documents reads which addresses ClickHouse lists, so it must list then what the
+    restore brought back and no head committed since."""
+    from server.core import governance_journal
     from server.knowledge.app import restore_reconcile as knowledge_reconcile
     from server.memory.app import restore_reconcile
 
@@ -1276,9 +1313,54 @@ async def _republish(after: datetime, ch: Any, steps: list[StepTime], *, held: b
     if not held:
         print("  published: no knowledge document, since an erasure did not complete")
         return
+    if past:
+        with (
+            timed(steps, "past_horizon") as step,
+            governance_journal.not_journalled("knowledge.reconcile"),
+        ):
+            gone, followed = await knowledge_reconcile.settle_past_horizon(past, ch)
+            step.rows = gone + followed
+            print(
+                f"  past the restore horizon: {gone} deleted documents published again "
+                f"without text, {followed} heads moved onto ClickHouse's row"
+            )
     with timed(steps, "publish") as step:
         step.rows = await knowledge_reconcile.publish_held()
         print(f"  published: {step.rows} knowledge documents")
+
+
+def _print_past_horizon(past: Sequence[Uncovered]) -> None:
+    """The heads whose text is older than the restore horizon, and for each live one what
+    its writer does: neither store holds the text it committed."""
+    if not past:
+        return
+    gone = sum(h.deleted for h in past)
+    print(
+        f"  knowledge heads past the restore horizon: {gone} deleted, published again "
+        f"without text; {len(past) - gone} live, each moved onto ClickHouse's row of its "
+        "source, or dropped where it holds none"
+    )
+    for h in past:
+        if not h.deleted:
+            print(
+                f"  to write again (its text is past the restore horizon): org {h.org}, "
+                f"namespace {h.namespace}, source_uri {h.source_uri}, writer {h.user_id}"
+            )
+
+
+async def _documents_ahead(after: datetime, ch: Any, steps: list[StepTime], *, apply: bool) -> None:
+    """After a Postgres restore, the document heads ClickHouse holds a newer row of, moved
+    onto it; the dry run counts them."""
+    from server.core import governance_journal
+    from server.knowledge.app import restore_reconcile as knowledge_reconcile
+
+    with (
+        timed(steps, "documents_ahead") as step,
+        governance_journal.not_journalled("knowledge.reconcile"),
+    ):
+        step.rows = await knowledge_reconcile.documents_ahead(after, ch, apply=apply)
+    verb = "moved onto it" if apply else "to move onto it"
+    print(f"  document heads behind ClickHouse's row, {verb}: {step.rows}")
 
 
 async def _reopen_org_deletions(point: datetime, steps: list[StepTime]) -> None:

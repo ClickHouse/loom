@@ -652,6 +652,7 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
     # marker other than through memory_unconfirmed_documents.
     import asyncpg
 
+    from server.core import hourly_partitions
     from server.memory.domain.sealed_memory import seal_row
     from server.memory.store import pg_journal
     from server.memory.store.rows import MemoryRow, build_memory_version_row
@@ -799,7 +800,7 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
             (deliveries, _, _), (journal, args, _) = sent
             assert "memory_journal" not in deliveries and "memory_journal" in journal
             plan = await conn.fetchval(f"EXPLAIN (FORMAT JSON) {journal}", *args)
-            committed = {pg_journal.partition_name(t) for t in args[3]}
+            committed = {hourly_partitions.partition_name(pg_journal.TABLE, t) for t in args[3]}
             assert _journal_partitions(plan[0]["Plan"]) == committed
             assert [g.seq for g in gap.rows["n1"]] == [21, 22, 25, 26, 27]
             assert [

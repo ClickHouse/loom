@@ -330,7 +330,7 @@ def test_the_knowledge_erasure_deletes_unheld_keys_under_their_namespaces_lock(
     class _KeyConn:
         async def execute(self, sql: str, *args: Any) -> str:
             sent.append((sql, args))
-            return "DELETE 1" if sql == DROP_KEYS else ""
+            return ""
 
         async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
             sent.append((sql, args))
@@ -346,6 +346,9 @@ def test_the_knowledge_erasure_deletes_unheld_keys_under_their_namespaces_lock(
             return []
 
         async def fetchval(self, sql: str, *args: Any) -> int | None:
+            if sql == DROP_KEYS:  # one key gone, with its source's published copies
+                sent.append((sql, args))
+                return 1
             return 0 if "count(*)" in sql else None
 
         @contextlib.asynccontextmanager

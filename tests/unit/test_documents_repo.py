@@ -83,6 +83,24 @@ async def test_get_one_includes_superseded_when_requested() -> None:
     assert "superseded_at IS NULL" not in sql
 
 
+def _delivered(row: dict[str, Any]) -> Any:
+    """`document_text.text_at` answering `row`'s text for each head read as owed, as its
+    commit's delivery holds it."""
+
+    async def text_at(
+        org: str,
+        namespace: str,
+        at: dict[str, tuple[int, bool]],
+        *,
+        columns: tuple[str, ...],
+        ch: Any = None,
+    ) -> dict[str, Any]:
+        owed = [u for u, (_, o) in at.items() if o]
+        return {u: {c: row.get(c, "") for c in columns} for u in owed}
+
+    return text_at
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("head_version", "ch_version", "served"),
@@ -105,7 +123,7 @@ async def test_under_postgres_the_newer_of_the_head_and_clickhouse_answers(
     """The head serves a commit ClickHouse does not have yet; ClickHouse a row a build
     that commits no heads wrote after the head."""
     from server.core import pg
-    from server.knowledge.store import pg_documents
+    from server.knowledge.store import document_text, pg_documents
 
     async def _heads(
         org: str, namespace: str, uris: list[str], *, columns: tuple[str, ...]
@@ -118,6 +136,7 @@ async def test_under_postgres_the_newer_of_the_head_and_clickhouse_answers(
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_documents, "heads", _heads)
+    monkeypatch.setattr(document_text, "text_at", _delivered(_doc_row()))
     ch = StubCH()
     if ch_version is not None:
         ch.query_all_returns.append([{**_doc_row(), "version": ch_version, "title": "clickhouse"}])
@@ -381,7 +400,7 @@ async def test_under_postgres_a_head_clickhouse_lost_serves_only_while_owed(
     published and serves; one owing nothing is not served, and the read sends no
     Postgres write, so the head stays."""
     from server.core import pg
-    from server.knowledge.store import pg_documents
+    from server.knowledge.store import document_text, pg_documents
 
     async def _heads(
         org: str, namespace: str, uris: list[str], *, columns: tuple[str, ...]
@@ -391,6 +410,7 @@ async def test_under_postgres_a_head_clickhouse_lost_serves_only_while_owed(
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_documents, "heads", _heads)
     _no_postgres_write(monkeypatch)
+    monkeypatch.setattr(document_text, "text_at", _delivered(_doc_row()))
     out = await get_one("clickhouse", "ns", "kb://policy.md", ch=StubCH())
     assert (out is not None) is owed
 

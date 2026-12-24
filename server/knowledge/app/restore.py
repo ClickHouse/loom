@@ -276,6 +276,13 @@ async def _claimed(doc: DocumentRow, at: datetime, call: _Call) -> KnowledgeRest
         # The row written back is the one read under the claim: a user erasure writes
         # ERASED over a name in place, which moves no version.
         doc = current
+        # A tombstone a reconcile published again with no text, its text past the restore
+        # horizon (`pg_documents.hold_tombstones`): its hash names the text it lost.
+        if not doc.content and doc.content_sha256 not in (
+            "",
+            sha256_document_text(f"{doc.title}\n{doc.content}"),
+        ):
+            return _answer(doc, restored=False, reason="not_restorable")
         # A move writes its row under this claim, right after its tombstone: a restore that
         # read the tombstone before that row lands finds it here.
         if (moved_to := await _moved_to(doc)) is not None:

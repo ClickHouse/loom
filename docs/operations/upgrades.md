@@ -2632,6 +2632,25 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    deactivated and deleted ones too, each page checked the same way: 200,000 took 8 seconds
    on the same stores.
 
+   Under the Postgres authority the step `texts_copied:knowledge_published` ([rolling
+   upgrades](../architecture/rolling-upgrades.md#the-rules), rule 807) reads every document
+   head in key order, keeps the text of each committed within the restore horizon as a
+   published copy and stores every head without its text. It rewrites every head and writes
+   a copy for each one within the horizon, so its time and write volume grow with all the
+   heads, not only the horizon's. This query on Postgres sizes it before the stop
+   (`49 hours` is the horizon at the default daily backup interval: twice
+   `LOOM_CH_BACKUP_INTERVAL_MINUTES` plus an hour):
+
+   ```sql
+   SELECT count(*) AS heads,
+          count(*) FILTER (WHERE committed_at > now() - interval '49 hours') AS copied,
+          pg_size_pretty(sum(pg_column_size(row))) AS stored
+   FROM loom.knowledge_heads
+   ```
+
+   The boot's seal walk and its `VACUUM FULL` run after the step, rewrite the table once
+   more and return the space the heads' text held.
+
    The one-time step that copies the repository registry into Postgres
    (`head_copied:code_repos`) rebuilds `loom.code_repos` in ClickHouse without its sealed
    fetch tokens, which only step 5's ClickHouse backup holds afterwards.

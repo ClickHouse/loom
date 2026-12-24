@@ -6808,9 +6808,12 @@ in ClickHouse as before.
      too, `table_copied:person_aliases`, which copies every person's email alias, removed
      ones too, `heads_copied:document_catalog` and `heads_copied:document_uploaders`, the
      document catalog's and upload records' copies (rule 417),
-     `queue_carried:memory_projection_failures`, which copies the active and abandoned
-     projection failures (rule 423), `queue_carried:memory_webhook_outbox`, which copies the
-     webhook events of the last 3 days not yet delivered (rule 432),
+     `texts_copied:knowledge_published`, which keeps the text of each document head
+     committed within the restore horizon as its published copy and stores every head
+     without its text (rule 807), `queue_carried:memory_projection_failures`, which copies
+     the active and abandoned projection failures (rule 423),
+     `queue_carried:memory_webhook_outbox`, which copies the webhook events of the last 3
+     days not yet delivered (rule 432),
      `queue_carried:code_coverage_watches`, which copies the live undelivered coverage
      watches (rule 435), `table_copied:namespace_calibration_result` and
      `table_copied:embedder_calibration`, which copy the similarity calibrations and keep
@@ -19642,6 +19645,25 @@ in ClickHouse as before.
      `tests/unit/test_tracker_source_add.py` checks N's side, and the mixed-version gate
      checks that an N-1 that refuses a switch asks no retry and that N reads the field
      (`tracker_store_switch_across`).
+
+813. **A document head holds no text, and a published document's text is kept for the
+     restore horizon** (Postgres migration `161_knowledge_published.sql`; the one-time step
+     `texts_copied:knowledge_published`; no wire change; Postgres authority only): N's
+     commit stores a head without its text, N's reads take a document's text from its
+     version's delivery or ClickHouse row (`document_text.text_at`), and N's settle of a
+     publication inserts the version's copy into `loom.knowledge_published`, whose
+     partition N's boot and `loom migrate` add before anything serves. N-1 reads a head's
+     text and writes heads that hold it, so N ships in the full-stop release (above) and
+     never serves beside N-1. `loom migrate` or N's first boot runs the step before it
+     serves: it keeps the text of each head committed within the restore horizon as its
+     copy, sealed, and stores every head without its text, so no read of N meets a head
+     holding text and a reconcile after a ClickHouse restore to a point within the
+     horizon still has each document's text. A rollback restores the backups of the
+     stop's step 5, taken before the step. ClickHouse-only mode is unchanged.
+     `tests/unit/test_knowledge_head_text.py`, `tests/unit/test_knowledge_pg_commit.py`
+     and `tests/unit/test_restore_reconcile.py` check N's side, and
+     `tests/integration/test_knowledge_heads_no_text.py` the step and the reads on a
+     Postgres; the mixed-version gate does not check this rule.
 
 ## What checks them
 
