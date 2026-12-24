@@ -315,6 +315,8 @@ These filters are `knowledge.search` via `loom_op` (`since`, `until`,
   `dependencies_note` ("Code it relies on changed: ...") comes while
   `code_state` is `fresh` or `moved` and names code that the linked code calls
   or reads: read that code, then do as for `changed`.
+- **A first line that says what the answer covers, a `verdict`, or `since` on an
+  item.** The call read a past time: see "Reading the past" below.
 
 ## Reading the past
 
