@@ -1,7 +1,7 @@
 """The curator writes review candidates and correction records, and changes no fact.
 Its modules reach the write path of facts only to ask what a write would do: no handler
-of an operation is named in them but `memory.set`'s, and that one is called as a dry
-run. They reach corrections only to open one, record a stage, close it, cancel it and
+of an operation is named in them, and the function `memory.set`'s handler hands its
+write to is called as a dry run. They reach corrections only to open one, record a stage, close it, cancel it and
 read where one stands, and never the module that accepts a plan. The module that counts
 a pass's findings names the handlers of the two reports it runs, which write nothing."""
 
@@ -24,6 +24,9 @@ MODULES = sorted(
         *SERVER.glob("memory/*/finding_counts.py"),
     ]
 )
+# `memory.set`'s handler, and the function it hands the write to: the one a curator
+# module may call.
+WIRE = "handle_memory_set_op"
 ALLOWED = "handle_memory_set"
 # The reports a pass counts, by the one module that runs them. Each is a read: its
 # operation declares that it changes nothing.
@@ -50,8 +53,11 @@ VALUES = {"Caller", "CorrectionLink"}
 
 
 def _handlers() -> set[str]:
-    """The name of every operation's handler function."""
-    return {op.handler.__name__ for op in ALL_OPERATIONS}
+    """The name of every operation's handler function, and of the function `memory.set`'s
+    handler hands its write to."""
+    by_op = {op.name: op.handler.__name__ for op in ALL_OPERATIONS}
+    assert by_op["memory.set"] == WIRE
+    return {*by_op.values(), ALLOWED}
 
 
 def _named(tree: ast.AST) -> set[str]:
@@ -118,11 +124,11 @@ def _correction_calls(tree: ast.AST) -> set[str]:
 
 
 def test_the_curator_writes_only_drafts_and_corrections() -> None:
-    """Fails when a module of the curator imports or names the handler of any operation
-    but `memory.set`, calls that one without `dry_run=True`, names the module that
-    accepts a plan, or calls a correction function other than open, checkpoint, close,
-    cancel and the three reads: each would let a pass change a fact, which only a
-    person's review may."""
+    """Fails when a module of the curator imports or names the handler of any operation,
+    calls the function `memory.set`'s handler hands its write to without `dry_run=True`,
+    names the module that accepts a plan, or calls a correction function other than
+    open, checkpoint, close, cancel and the three reads: each would let a pass change a
+    fact, which only a person's review may."""
     handlers = _handlers()
     assert ALLOWED in handlers and len(handlers) > 300
     assert {path.name for path in MODULES} >= {
