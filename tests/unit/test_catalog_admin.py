@@ -19,6 +19,7 @@ from server.code.api.models_repos import CodeRepoSetDocumentsInput
 from server.core.ch import sequential_reads_active
 from server.core.errors import (
     AuthInsufficientError,
+    BackendUnavailableError,
     BadConfigError,
     NotFoundError,
     OverloadedError,
@@ -896,18 +897,22 @@ async def test_a_read_of_one_document_the_handler_refuses_is_refused_at_the_card
 @dataclasses.dataclass
 class _Shown:
     """Each look-up of whether a card is shown (`catalog.card_shown`), with what it ran
-    under, and the error each one raises when set."""
+    under, the error each one raises when set, and whether a card it does not show is
+    one whose reach it could not verify."""
 
     lookups: list[dict[str, Any]] = dataclasses.field(default_factory=list)
     fails: Exception | None = None
+    unverified: bool = False
 
 
 @pytest.fixture
 def shown(world: CardWorld, monkeypatch: pytest.MonkeyPatch) -> _Shown:
     """`catalog.card_shown` showing the card `team-chat` of NS alone. Each look-up is
-    recorded with its address, the principal it read as, the leases taken by then,
-    whether it read sequentially and the fan-outs it found resolved, and notes a part of
-    the card it left unread, as a card read may."""
+    recorded with its address, the principal it read as, the leases held then,
+    whether it read sequentially and the fan-outs it found resolved. The card it shows
+    notes a part of it left unread, as a card read may; with `unverified`, a card it does
+    not show notes a reach it could not verify, as a composite card's look-up does
+    (`authz.readable_among`)."""
     from server.knowledge.app import catalog
 
     state = _Shown()
@@ -919,15 +924,19 @@ def shown(world: CardWorld, monkeypatch: pytest.MonkeyPatch) -> _Shown:
             {
                 "address": card_uri(namespace, card, card_type),
                 "reader": current_auth(),
-                "leases": list(world.leases),
+                "held": list(world.held),
                 "sequential": sequential_reads_active(),
                 "fanouts": fanout_memo.get(),
             }
         )
-        degradations.partial("catalog", "cards_unread", "a part of the card")
+        found = (org, namespace, card, card_type) == (ORG, NS, "team-chat", "source")
+        if found:
+            degradations.partial("catalog", "cards_unread", "a part of the card")
+        elif state.unverified:
+            degradations.partial("identity", "composite_reach_unverified")
         if state.fails is not None:
             raise state.fails
-        return (org, namespace, card, card_type) == (ORG, NS, "team-chat", "source")
+        return found
 
     monkeypatch.setattr(catalog, "card_shown", card_shown)
     return state
@@ -993,7 +1002,7 @@ async def test_a_field_a_card_refuses_on_a_shown_cards_address_is_refused_at_the
     )
     assert world.written() == [] and probes == []
     (lookup,) = shown.lookups
-    assert lookup["address"] == _CARD_ADDRESS and lookup["leases"] == [NS]
+    assert lookup["address"] == _CARD_ADDRESS and lookup["held"] == [NS] and world.held == []
     assert lookup["sequential"] and lookup["fanouts"] is None
     reader = lookup["reader"]
     probe_reader = catalog_probe.viewer(world.sources["team-chat"])
@@ -1017,6 +1026,34 @@ async def test_a_card_look_up_that_fails_fails_the_write_and_is_not_the_calls_fa
     assert e.value is shown.fails
     assert world.written() == [] and probes == []
     assert len(shown.lookups) == 1
+    _writer_back(fanouts)
+
+
+async def test_a_card_look_up_that_could_not_verify_its_reach_fails_the_write_to_retry(
+    world: CardWorld, probes: list[str], shown: _Shown
+) -> None:
+    """Fails when a look-up that answered no card shown while it could not verify the
+    reach of the card's namespace, as a composite card's may, lets the example be stored,
+    though the call may name a card its reader is shown; or when the writer's principal
+    and fan-outs are not back afterwards, or the look-up's notes reach the write's answer."""
+    from server.knowledge.app import catalog_probe
+
+    fanouts = _as_writer()
+    shown.unverified = True
+    address = card_uri(NS, "weekly", "composite")
+    call = {"op": "knowledge.get", "arguments": {"source_uri": address, "revision": 2}}
+    with pytest.raises(BackendUnavailableError) as e:
+        await catalog_admin.update_card(
+            world.sources["team-chat"], update(examples=[{"query": "q", "expected_call": call}])
+        )
+    said = {k: e.value.extra.get(k) for k in ("reason", "retry_after_s", "retryable")}
+    assert said == {
+        "reason": catalog_probe.CARD_SHOWN_UNVERIFIED,
+        "retry_after_s": 5,
+        "retryable": True,
+    }
+    assert world.written() == [] and probes == []
+    assert [lookup["address"] for lookup in shown.lookups] == [address]
     _writer_back(fanouts)
 
 

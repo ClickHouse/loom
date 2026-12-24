@@ -2216,6 +2216,10 @@ class BackendUnavailableError(LoomServerError):
     `namespace.try_ontology` answers it with `reason: "vocabulary_unread"` and a 10 s wait
     when the namespace's team vocabulary could not be read, never an empty block: resend
     the call.
+    `knowledge.source.update` with card fields answers it with `reason:
+    "card_shown_unverified"`, `retryable: true` and a 5 s wait when an example's
+    `knowledge.get` names a card whose look-up could not tell whether the probe's reader
+    is shown it: nothing was written, so resend the call.
     `knowledge.source.held` answers it with `reason: "sealing_unavailable"`, `retryable:
     false` and no retry hint when a held value cannot be opened, because the secret it
     was sealed under is not set on this server: an operator fixes the deployment's

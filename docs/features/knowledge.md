@@ -2383,8 +2383,11 @@ show. An agent reads that call on the card as data, and the probe checks it:
   value, and nothing is stored. So does a `knowledge.get` of the address of a card the
   probe's reader is shown, or an item of the card's namespace at one, beside a field a
   card refuses ([catalogue hits](#catalogue-hits)): the update looks that card up as the
-  probe's reader, under the namespace's sources lease. Every string of the arguments, at
-  most 300 characters, takes the lint's refusing rules, as the question does.
+  probe's reader, under the namespace's sources lease. A look-up that cannot tell whether
+  that reader is shown the card, as when the reach of a composite card's namespace cannot
+  be verified, answers 503 `BACKEND_UNAVAILABLE` with `reason` `card_shown_unverified`,
+  and nothing is stored: resend the update. Every string of the arguments, at most 300
+  characters, takes the lint's refusing rules, as the question does.
 - `expected_property`: `min_hits` (1 to 50, default 1), the hits the answer must hold;
   `from_source` (default true), to count only hits from this source; and `contains`, at
   most 200 characters that one counted hit must hold, in any case. The hits of a
