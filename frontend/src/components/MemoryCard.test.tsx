@@ -436,6 +436,17 @@ describe("MemoryCard scope", () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
+  // Where a memory applies is not who can read it, except in a private note.
+  it("says who can read a person's memory, and not of a private note", () => {
+    const scoped = { fact_scope: "person" as const, fact_scope_label: "(applies to you)" };
+    const everyone = expect.stringContaining("applies to you (Everyone in this namespace can read it.)");
+    const { rerender } = render(card(scoped));
+    const row = screen.getByRole("button", { name: "prefs/coffee" });
+    expect(row).toHaveAccessibleDescription(everyone);
+    rerender(card({ ...scoped, private: true }));
+    expect(row).not.toHaveAccessibleDescription(everyone);
+  });
+
   it("shows no scope badge on a row that applies everywhere", () => {
     render(card({}));
     expect(screen.queryByText(/ only$|^applies to/)).toBeNull();

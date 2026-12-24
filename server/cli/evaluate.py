@@ -77,6 +77,13 @@ NOT_UNDER_LITE = (
     "Part two does not run under Loom Lite: it opens the stores beside the running server, "
     "and chDB lets one process open them."
 )
+# Step 6's claim. Step 6 writes after the run read its namespace, so a Standard token's
+# write carries a label that names it, and this build stores no labelled write.
+IMPORTED = (
+    "loom import exits 0; on a server with sign-in, under a person's token: your sign-in, a "
+    '"My coding agent" token or one from loom mint-token --user-token. A Standard token\'s '
+    "import is refused label_too_wide"
+)
 
 # The tests replace these module names with a scripted server.
 _get_json = get_json
@@ -271,9 +278,9 @@ def _guarded(run: Run) -> str:
     return " (409 PINNED_CONFLICT)"
 
 
-def _shipped(run: Run, *argv: str) -> None:
+def _shipped(run: Run, *argv: str, expected: str = "") -> None:
     """`loom <argv>`, the shipped command, with this run's token. What it prints is shown
-    only when it fails."""
+    only when it fails, after `expected` (by default `loom <command> exits 0`)."""
     parser = argparse.ArgumentParser(prog="loom")
     register_okf_cli(parser.add_subparsers())
     args = parser.parse_args(argv)
@@ -284,7 +291,8 @@ def _shipped(run: Run, *argv: str) -> None:
             code = args.func(args)
         except SystemExit as e:
             code = e.code
-    _want(code == 0, f"loom {argv[0]} exits 0", f"exit {code}: {printed.getvalue()}")
+    expected = expected or f"loom {argv[0]} exits 0"
+    _want(code == 0, expected, f"exit {code}: {printed.getvalue()}")
 
 
 def _portable(run: Run) -> str:
@@ -299,7 +307,7 @@ def _portable(run: Run) -> str:
     with tempfile.TemporaryDirectory(prefix="loom-evaluate-") as bundle:
         _shipped(run, "export", *server, "--namespace", run.namespace, "--out", bundle)
         _shipped(run, "lint", bundle)
-        _shipped(run, "import", bundle, *server, "--namespace", run.copy)
+        _shipped(run, "import", bundle, *server, "--namespace", run.copy, expected=IMPORTED)
     exported, read_back = kept(run.namespace), kept(run.copy)
     same = exported == read_back and read_back["pinned"] is True and read_back["files"] == [FILE]
     _want(same, str({**exported, "pinned": True, "files": [FILE]}), read_back)
@@ -342,8 +350,8 @@ PART_ONE = (
 
 def _not_beside_the_server(run: Run, health: dict[str, Any]) -> str:
     """Why part two cannot run here, '' when it can. Nothing is written. Under Loom Lite
-    (this shell's `LOOM_STORAGE=chdb`, or a server `loom lite` labelled `lite:<port>`) it
-    never can: it opens the stores the server holds."""
+    (this shell's `LOOM_STORAGE=chdb`, or a server that `loom lite` labelled `lite:<port>`)
+    it never can: it opens the server's stores in this process."""
     if settings.storage == "chdb" or str(health.get("instance_label") or "").startswith(
         LITE_LABEL_PREFIX
     ):

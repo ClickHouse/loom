@@ -13,6 +13,7 @@ sealed at rest and never answered or logged.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from server.auth import org_connections
@@ -145,13 +146,32 @@ async def handle_delete(input: OrgSsoDeleteInput) -> OrgSsoDeleteOutput:
     )
 
 
-def _domains(stored: list[str]) -> list[Any]:
+# The label of the keyed hash an org.sso.set row holds an email-domain entry that is no
+# domain as (`audit.keyed`): a protocol constant, since another label gives every stored
+# entry another value.
+SSO_AUDIT_LABEL = b"org-sso-audit"
+
+
+def entry_hmac(org: str, entry: str) -> str:
+    """The keyed hash an org.sso.set row holds an email-domain entry that is no domain as:
+    `audit.keyed` of the compact JSON `[org, entry]`. The row is filed under the org's `-`
+    and outlives an erasure, so an unkeyed hash would let any reader confirm a guessed
+    address. The org is in the hashed value because only an org admin makes the server
+    hash a chosen entry there, by writing it into a connection, which writes a row naming
+    them; a guess hashed in another org matches no row of this one."""
+    scoped = json.dumps([org, entry], separators=(",", ":"), ensure_ascii=False)
+    return audit.keyed(SSO_AUDIT_LABEL, scoped)
+
+
+def _domains(org: str, stored: list[str]) -> list[Any]:
     """A connection's email domains for its audit row: an entry that is a domain name
     (`mail_domains.normalized`) in clear as stored, the text a sign-in's address is matched
     against, and any other entry (an address typed there, text past `audit.NAMED_CHARS`)
-    as a digest: `loom.audit_log` outlives an erasure."""
+    as `{"hmac"}` (`entry_hmac`)."""
     return [
-        d if len(d) <= audit.NAMED_CHARS and mail_domains.normalized(d) else audit.digest(d)
+        d
+        if len(d) <= audit.NAMED_CHARS and mail_domains.normalized(d)
+        else {"hmac": entry_hmac(org, d)}
         for d in stored
     ]
 
@@ -169,7 +189,7 @@ def set_audit_subject(input: OrgSsoSetInput, _response: Any) -> dict[str, Any]:
         **written.model_dump(mode="json"),
         "issuer": audit.named_url(written.issuer),
         "client_id": audit.named(written.client_id),
-        "email_domains": _domains(written.email_domains),
+        "email_domains": _domains(input.org, written.email_domains),
         "secret_changed": bool(input.client_secret),
         "created": not input.connection_id,
     }

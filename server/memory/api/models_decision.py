@@ -4,7 +4,7 @@
 searchable memory row under the same key, and causal edges to what led to it.
 `decision.precedents` is semantic search over past decisions, optionally
 within a category. `decision.outcome` records what actually happened and credits
-the memories the deciding run relied on. `decision.review` is a person's
+the memories the deciding run used. `decision.review` is a person's
 confirmation, correction or mark of a decision, or its withdrawal;
 `decision.review_queue` lists the meeting and chat decisions that wait for one, and
 the decisions marked wrong. Handlers: server/memory/app/decision.py,
@@ -43,7 +43,7 @@ class DecisionRecordInput(PerItemInput, AudienceInput):
     user_id: IdentityName = Field(default=SENTINEL)
     session_id: IdentityName = Field(default=SENTINEL)
     # The run this decision was made in (run.begin). Joins the decision to the
-    # ledger and lets decision.outcome credit the memories the run relied on.
+    # ledger and lets decision.outcome credit the memories the run used.
     run_id: str = Field(default=SENTINEL)
     # category + scenario identify the decision: re-deciding the same scenario
     # supersedes the earlier record (history keeps it).
@@ -182,6 +182,9 @@ class DecisionRow(DecisionTrustOut):
     memory_key: str
     # The namespace the decision is recorded in.
     namespace: str = ""
+    # `imported` or `external` for a decision copied from outside Loom, whose text MCP
+    # fences as data; '' otherwise.
+    source_class: str = ""
     # The live row's id, content hash and version: feed memory.get_by_id without another
     # read. '' and 0 when the row was not read.
     memory_id: str = ""
@@ -433,6 +436,9 @@ class QueueRow(DecisionTrustOut):
     namespace: str
     # The decision's key; sent as memory_key, it lists this decision alone.
     memory_key: str
+    # `imported` or `external` for a decision copied from outside Loom, whose text MCP
+    # fences as data; '' otherwise.
+    source_class: str = ""
     # '' | low | medium | high. A high decision's content_sha256, outcome and scenario
     # are '', its check_flags and more_quotes are empty, its quote keeps who said it, when
     # and its link with text '' and no turns or spans, and the reviews naming the hash are

@@ -186,10 +186,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "code.rename_plan": (
-        "sdk_method",
-        "plugin_hook",
-    ),
+    "code.rename_plan": ("sdk_method",),
     "code.repo.add": (
         "sdk_method",
         "sdk_example",
@@ -218,6 +215,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "code.repo.set_documents": (
         "sdk_method",
+        "plugin_hook",
         "dashboard",
     ),
     "code.repo.set_pr_decisions": (
@@ -515,9 +513,14 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "entity.decide": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "entity.history": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "entity.suggestions": (
         "sdk_method",
         "dashboard",
     ),
@@ -714,6 +717,22 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "knowledge.composite.approve": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "knowledge.composite.list": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "knowledge.composite.remove": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "knowledge.composite.set": (
+        "sdk_method",
+        "dashboard",
+    ),
     "knowledge.corrections.apply": (
         "sdk_method",
         "dashboard",
@@ -822,6 +841,11 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "knowledge.links.audit": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "knowledge.links.confirm": ("sdk_method",),
     "knowledge.list": (
         "sdk_method",
         "dashboard",
@@ -835,7 +859,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_example",
         "dashboard",
     ),
-    "knowledge.query": ("sdk_method",),
+    "knowledge.query": (
+        "sdk_method",
+        "sdk_example",
+    ),
     "knowledge.query_history.add": (
         "sdk_method",
         "sdk_example",
@@ -1396,7 +1423,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "memory.record.write": ("sdk_method",),
+    "memory.record.write": (
+        "sdk_method",
+        "sdk_example",
+    ),
     "memory.redact": (
         "sdk_method",
         "dashboard",
@@ -1518,6 +1548,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "memory_schema.propose": ("sdk_method",),
     "memory_schema.register": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "mentor.brief": (

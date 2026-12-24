@@ -303,9 +303,11 @@ jobs:
 
   unit-coverage:
     name: pytest unit coverage, floors and bench
-    needs: [validate-ref, unit]
+    needs: [validate-ref, clickhouse, unit]
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      LOOM_CLICKHOUSE_IMAGE: ${{ needs.clickhouse.outputs.image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -341,6 +343,14 @@ jobs:
       # and supervisor modules (tests/inventory/coverage_floors.toml).
       - name: branch-coverage floors
         run: python -m tests.inventory.coverage_floors coverage.json
+      # The clickhouse binary, as clickhouse-local, for the harness tests that run their
+      # load and query-log SQL; the run's release, as in the unit job.
+      - name: Install the clickhouse binary
+        run: |
+          id=$(docker create "$LOOM_CLICKHOUSE_IMAGE")
+          sudo docker cp -L "$id:/usr/bin/clickhouse" /usr/local/bin/clickhouse
+          docker rm "$id" >/dev/null
+          clickhouse local --query "SELECT version()"
       # The published benchmark harnesses' scoring and dataset readers.
       - name: pytest bench harnesses
         run: pytest bench -q -p randomly --randomly-seed="${GITHUB_RUN_ID}${GITHUB_RUN_ATTEMPT}"
@@ -2171,6 +2181,7 @@ jobs:
           tests/integration/test_mode_steps_pg.py
           tests/integration/test_delete_checks_boot_pg.py
           tests/integration/test_memory_refusal_policy.py::test_a_withdrawn_version_refuses_no_text_and_comes_back
+          tests/integration/test_memory_refusal_policy.py::test_a_dry_run_of_a_deleted_value_answers_the_refusal_of_the_write
           tests/integration/test_run_claims_pg.py
           tests/integration/test_knowledge_uploads_pg.py
           tests/integration/test_pg_threads_pg.py
@@ -2574,7 +2585,7 @@ jobs:
     name: tenant isolation (${{ matrix.mode }})
     needs: [validate-ref, clickhouse]
     runs-on: ubuntu-latest
-    # The two files take about a quarter of an hour in each mode, before the setup.
+    # The two files take about 20 minutes in each mode, before the setup.
     timeout-minutes: 45
     strategy:
       fail-fast: false

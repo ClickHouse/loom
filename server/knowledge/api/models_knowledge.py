@@ -143,6 +143,7 @@ from server.knowledge.domain.frontmatter import (
     PROPERTY_FILTERS_MAX,
     PROPERTY_KEY_CHARS_MAX,
     PROPERTY_VALUE_CHARS_MAX,
+    Frontmatter,
 )
 from server.knowledge.domain.hidden_text import Served
 from server.knowledge.domain.hit_folding import CopyKey, CopyRank
@@ -773,7 +774,8 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # change, one unscored hit per document; it reads by words alone, so it serves
     # `search_mode` as lexical with no reranker and no `narrow_spans`, each named in
     # `applied`. With no word in the query it needs `contains` or a filter (`sources`,
-    # `kinds`, `uri_prefix`, `tags`, `since`, `until`). Default relevance: hits best first.
+    # `kinds`, `uri_prefix`, `tags`, `since`, `until`, `facets`, `linked_to`,
+    # `not_linked`). Default relevance: hits best first.
     order: Literal["relevance", "recent"] = "relevance"
     # The `next_cursor` of the page before, to read the next page of a search with
     # `order: "recent"`; send it with the same query and filters (`top_k` may change).
@@ -1534,8 +1536,9 @@ class KnowledgeGetInput(ReplyResume, PerItemInput, AudienceInput):
     draft_id: str | None = Field(default=None, min_length=36, max_length=36)
 
     # Linked items, hop by hop: relations, direction, depth, limit per node and cursor;
-    # strong links unless authority says otherwise. With `items`, one graph walks from
-    # every item. The answer's `graph` holds them; unset reads none.
+    # strong links unless authority says otherwise; derived: links computed at read from
+    # the namespace's rules. With `items`, one graph walks from every item. The answer's
+    # `graph` holds them; unset reads none.
     links: LinksRequest | None = None
     # `facets`: each of the item's facet values also names its rule and where it came
     # from (a metadata path, the title or the text with its span, a map entry, a template
@@ -1753,8 +1756,9 @@ class KnowledgeSynthesizeInput(PerItemInput, AudienceInput):
     # The documents to read in full (up to 50; this, `datasets` or both); unknown URIs
     # contribute nothing.
     source_uris: list[str] = Field(default_factory=list, max_length=50)
-    # Datasets to calculate over (up to 4, as knowledge.query takes them); one plan is
-    # proposed for the task, checked against their schemas and run over every row.
+    # Source datasets to calculate over (up to 4, as knowledge.query takes them, a facets
+    # dataset refused); one plan is proposed for the task, checked against their schemas
+    # and run over every row.
     datasets: list[QueryDataset] = Field(default_factory=list, max_length=MAX_DATASETS)
     # What to do with the documents and datasets: a question to answer or a summary to write.
     task: str = Field(min_length=1, max_length=4000)
@@ -1954,9 +1958,10 @@ class DocumentAnswer(FetchEvidence):
     synced_from: SyncedFrom | None = None
     # The scalar values of the document's YAML frontmatter, as text, by key: up to
     # knowledge_frontmatter_properties_max keys (32 by default) of 64 characters, values
-    # of up to 256. None for a copy of a source, on an `identified` answer, which returns
-    # no text, and when the answer leaves out text of the frontmatter: a hidden passage, or
-    # under `machine_authored: exclude` a document a machine wrote or a turn one wrote.
+    # of up to 256. None for a copy of a source and on an `identified` answer, which
+    # returns no text. Read from the text the answer serves: a frontmatter line it leaves
+    # out (a hidden passage, or under `machine_authored: exclude` a document a machine
+    # wrote or a turn one wrote) declares none.
     properties: Annotated[dict[str, str] | None, CONTENT] = None
     # Where the document's text is changed. Null, as `write_note` and `stale_sections`
     # are, when not found and on a read with `known_as_of` or `revision`: the three
@@ -1978,13 +1983,14 @@ class DocumentAnswer(FetchEvidence):
     replaced_by: ReplacedByOut | None = None
     # The documents this one replaces, each with who declared it and whether it is still
     # live, as you may know of them; [] when it replaces none, null when not read. When
-    # the answer leaves out text of the frontmatter, as for `properties`, only the
-    # documents a write's `replaces` field named.
+    # the answer leaves out text of the frontmatter, as for `properties`, a `frontmatter`
+    # one only while the frontmatter it serves still names it.
     replaces: list[ReplacesOut] | None = None
     # The decisions this document rests on, in frontmatter order, as you may know of
     # them; [] when it names none, null when its marks or its links were not read
     # (degraded names marks_unread or links_unread) or no parse record holds its text yet.
-    # Null too, as `properties` is, when the answer leaves out text of the frontmatter.
+    # When the answer leaves out text of the frontmatter, as for `properties`, only those
+    # the frontmatter it serves still names.
     rests_on: list[RestsOnOut] | None = None
     # Whether an agent's change of the document is refused: a person protected it, or a
     # protected prefix of its namespace covers it.
@@ -2070,6 +2076,9 @@ class DocumentAnswer(FetchEvidence):
     # The text the read serves from and the passages of it the original hid, which a page
     # is cut from; not served.
     _served: Served | None = PrivateAttr(default=None)
+    # The frontmatter the served text holds, read with the cut ranges blanked, when a cut
+    # reaches the stored one; None while the stored one is served whole. Not served.
+    _cut_frontmatter: Frontmatter | None = PrivateAttr(default=None)
     # What the page planner held for the answer beside its page's text, its margin
     # included; None when no page was cut to a reply budget. Not served.
     _beside_page: int | None = PrivateAttr(default=None)
@@ -2149,8 +2158,8 @@ class KnowledgeGetOutput(DocumentAnswer, AudienceEcho):
     # `knowledge_links_traverse_max_hops` is walked at that depth.
     applied: list[Applied] = Field(default_factory=list)
     # The request fields this answer did not apply: `links` and `explain` on a read at a
-    # past time, `links` on a read of a catalogue card, and `links.derived`, which this
-    # server does not serve.
+    # past time, `links` on a read of a catalogue card, and `links.derived` on a read of
+    # several documents, which serves no derived link.
     ignored_args: list[str] | None = None
     # The caller's namespaces past the fan-out cap, whose links the graph does not read.
     namespaces_unread_count: int | None = Field(default=None, ge=0)

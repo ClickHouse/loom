@@ -856,6 +856,33 @@ REFUSALS: dict[str, str] = {
     "policy_person_only": "Only a person can change document review. Tell the user.",
     # The same, changing a collection's document rules.
     "rules_person_only": "Only a person can change a collection's document rules. Tell the user.",
+    # The same, drawing or labelling extractor link samples, which show stored item text.
+    "link_audit_person_only": (
+        "Only a person can draw or label extractor link samples. Tell the user; a namespace "
+        "admin does it on Review queue → Link audits."
+    ),
+    # The same, confirming an agent's finding (knowledge.links.confirm).
+    "link_confirm_person_only": (
+        "Only a person confirms an agent's finding, with `loom call knowledge.links.confirm`. "
+        "Tell the user."
+    ),
+    # A record write whose record is stored while another write of its finding holds the
+    # finding's lease (503).
+    "finding_busy_stored": (
+        "The record is stored; its finding link was not written because another write of "
+        "this finding is in progress. Write the record again to link it."
+    ),
+    # A confirmation while another write of the finding holds its lease (503).
+    "finding_busy_confirm": (
+        "Another write of this finding is in progress; nothing was confirmed. Try again in a "
+        "second."
+    ),
+    # A record write whose record is stored and whose link the link store failed or
+    # refused (503).
+    "finding_unlinked": (
+        "The record is stored; its finding link was not written. Write the record again to "
+        "link it, or to read why the link is refused."
+    ),
     # The same, publishing or rejecting a document draft.
     "draft_person_only": (
         "Document drafts are published or rejected by a person. Tell the user; a person can "
@@ -951,6 +978,58 @@ REFUSALS: dict[str, str] = {
         "This session's Loom token writes as a person ({subject}): document protection and "
         "Agent drafts in {ns} do not hold its writes. Use a coding-agent token (Settings › "
         "Tokens) so they apply."
+    ),
+    # An agent token, or any call not over HTTP, approving a composite read (403).
+    "composite_person_only": (
+        "Only a person approves a composite read, on the Catalogue tab or with `loom call "
+        "knowledge.composite.approve`. Tell the user."
+    ),
+    # A declared composite read part that its op's input model refuses (422 invalid_part).
+    "composite_invalid_part": (
+        "Part {part} does not fit its op's input at {field}; run with dry_run for every "
+        "part's errors."
+    ),
+    # An approval of a version whose description, a parameter's description or a string
+    # default the card lint refuses (422 description_lint); `field` names the text.
+    "composite_description_lint": (
+        "The composite's {field} cannot be published: {rule} ({detail}). Edit it and set "
+        "the composite again."
+    ),
+    # A change to one composite read while another holds its lease, or one that brings a
+    # name into service while another holds the namespace's (503).
+    "composite_busy": "Another change to this namespace's composite reads is in progress; retry.",
+    # A new composite read name in a namespace that holds the most (422).
+    "too_many_composites": (
+        "This namespace already holds {limit} composite reads; remove one first."
+    ),
+    # A declaration with more parts than knowledge_composite_max_parts (422 too_many_parts).
+    "composite_too_many_parts": (
+        "Not stored: the composite declares {sent} parts and knowledge_composite_max_parts "
+        "allows {limit}; remove parts or split it."
+    ),
+    # A binding of a parameter the declaration does not declare (422 undeclared_parameter).
+    "composite_undeclared_parameter": (
+        "Not stored: part {part}, bindings[{binding}], binds parameter {param}, which the "
+        "composite does not declare; add it to params."
+    ),
+    # A binding of a part the declaration does not declare (422 unknown_part).
+    "composite_unknown_part": (
+        "Not stored: part {part}, bindings[{binding}], reads part {names}, which the "
+        "composite does not declare."
+    ),
+    # A binding of the part itself or a later one (422 forward_reference).
+    "composite_forward_reference": (
+        "Not stored: part {part}, bindings[{binding}], reads part {names}, which is this "
+        "part or a later one; a binding reads only an earlier part."
+    ),
+    # A live part that calls a composite read (422 nested_composite).
+    "composite_nested": (
+        "Not stored: part {part} calls another composite read; a live part calls a "
+        "registration's named operation."
+    ),
+    # A discard of a version that is not pending (404 composite_not_pending).
+    "composite_not_pending": (
+        "No pending version {digest12} of {name} in this namespace; nothing was discarded."
     ),
 }
 

@@ -1,6 +1,8 @@
-"""The issues of a `github` knowledge source's repositories: an installation's token and
-repositories, a repository's issue pages, an issue's comments, whether a batch of issues
-still exists and one issue's own lookup.
+"""The issues and pull requests of a `github` knowledge source's repositories: an
+installation's token and repositories, a repository's issue pages (its pull requests
+among them), an issue's comments with the facts it states (its duplicate marks and the
+pull requests that close it), a pull request's detail with the issues it closes and its
+commits, whether a batch of issues still exists and one issue's own lookup.
 
 A source reads through a GitHub App installation. Its token is minted for the whole
 installation, so the permissions it answers are every permission the installation holds:
@@ -26,7 +28,7 @@ import math
 import re
 import time
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, Literal
 
@@ -81,21 +83,117 @@ METHOD_CLASSES = frozenset({"rest", "graphql", "token"})
 _DOCUMENTED: Mapping[str, Declared] = MappingProxyType(
     {"rest": Declared(5000 / 3600, burst=1), "graphql": Declared(5000 / 3600, burst=1)}
 )
-_COMMENTS_QUERY = """
-query($owner: String!, $name: String!, $number: Int!, $last: Int!, $before: String) {
-  repository(owner: $owner, name: $name) {
-    issue(number: $number) {
-      comments(last: $last, before: $before) {
+DUPLICATE_EVENTS = 20  # not a setting: an issue's latest duplicate marks and unmarks read
+CLOSED_BY_MAX = 25  # not a setting: the pull requests read that close one issue
+CLOSES_MAX = 50  # not a setting: the issues read that one pull request closes
+COMMIT_PAGE = 100  # not a setting: the API's page ceiling
+_AUTHOR = "author { __typename login ... on User { databaseId } ... on Bot { databaseId } }"
+_COMMENT_NODES = f"nodes {{ databaseId body url createdAt isMinimized {_AUTHOR} }}"
+_REF = "number repository { nameWithOwner }"
+# The fields of an issue or a pull request whose nodes name items of other repositories.
+# GitHub answers such an item the installation may not read (a private repository it does
+# not cover) null, with an error at its path, beside the rest of the answer
+# (`_elsewhere`). An error at one of these fields itself, such as a permission the
+# installation lacks, still fails the read.
+_ELSEWHERE = frozenset(
+    {"timelineItems", "closedByPullRequestsReferences", "closingIssuesReferences"}
+)
+_ELSEWHERE_ERRORS = frozenset({"FORBIDDEN", "NOT_FOUND"})
+# An issue or a pull request a duplicate mark names, typed.
+_ITEM_REF = f"__typename ... on Issue {{ {_REF} }} ... on PullRequest {{ {_REF} }}"
+_DUPLICATE_EVENT = f"createdAt duplicate {{ {_ITEM_REF} }} canonical {{ {_ITEM_REF} }}"
+# What an issue's first comment page asks of the issue beside its comments, each part
+# only when its flag is set: its latest duplicate marks and unmarks, and the pull requests
+# that close it, which only an installation that reads pull requests may ask, or the whole
+# query fails. That list holds closed pull requests too, merged or not, so each states
+# its state (`kinds.github.issue_facts` leaves out one closed unmerged).
+_ISSUE_FACTS = f"""
+      timelineItems(last: {DUPLICATE_EVENTS},
+          itemTypes: [MARKED_AS_DUPLICATE_EVENT, UNMARKED_AS_DUPLICATE_EVENT])
+          @include(if: $duplicates) {{
+        nodes {{
+          __typename
+          ... on MarkedAsDuplicateEvent {{ {_DUPLICATE_EVENT} }}
+          ... on UnmarkedAsDuplicateEvent {{ {_DUPLICATE_EVENT} }}
+        }}
+      }}
+      closedByPullRequestsReferences(first: {CLOSED_BY_MAX}, includeClosedPrs: true)
+          @include(if: $pulls) {{
+        totalCount nodes {{ state {_REF} }}
+      }}"""
+# A page of an issue's or a pull request's comments, newest first, by the parent's field;
+# an issue's with its facts when asked.
+_COMMENTS_QUERIES: Mapping[str, str] = MappingProxyType(
+    {
+        parent: f"""
+query($owner: String!, $name: String!, $number: Int!, $last: Int!, $before: String{flags}) {{
+  repository(owner: $owner, name: $name) {{
+    {parent}(number: $number) {{{facts}
+      comments(last: $last, before: $before) {{
         totalCount
-        pageInfo { hasPreviousPage startCursor }
-        nodes {
-          databaseId body url createdAt isMinimized
-          author { __typename login ... on User { databaseId } ... on Bot { databaseId } }
-        }
-      }
+        pageInfo {{ hasPreviousPage startCursor }}
+        {_COMMENT_NODES}
+      }}
+    }}
+  }}
+}}
+"""
+        for parent, flags, facts in (
+            ("issue", ", $duplicates: Boolean = false, $pulls: Boolean = false", _ISSUE_FACTS),
+            ("pullRequest", "", ""),
+        )
     }
-  }
-}
+)
+_REVIEWS = f"""reviews(last: $last) {{
+        totalCount
+        nodes {{ databaseId body url state submittedAt {_AUTHOR} }}
+      }}"""
+_COMMITS = f"""commits(last: {COMMIT_PAGE}, before: $before) {{
+        totalCount
+        pageInfo {{ hasPreviousPage startCursor }}
+        nodes {{ commit {{ oid }} }}
+      }}"""
+# A pull request with its labels, the issues it closes, its latest reviews, its latest
+# page of comments and its latest page of commits.
+_PULL_QUERY = f"""
+query($owner: String!, $name: String!, $number: Int!, $last: Int!, $before: String) {{
+  repository(owner: $owner, name: $name) {{
+    pullRequest(number: $number) {{
+      id number title body url state isDraft createdAt updatedAt mergedAt
+      baseRefName headRefName headRefOid mergeCommit {{ oid }}
+      {_AUTHOR}
+      labels(first: 100) {{ nodes {{ name }} }}
+      closingIssuesReferences(first: {CLOSES_MAX}) {{ totalCount nodes {{ {_REF} }} }}
+      {_REVIEWS}
+      comments(last: $last) {{
+        totalCount
+        pageInfo {{ hasPreviousPage startCursor }}
+        {_COMMENT_NODES}
+      }}
+      {_COMMITS}
+    }}
+  }}
+}}
+"""
+# An earlier page of a pull request's commits.
+_COMMITS_QUERY = f"""
+query($owner: String!, $name: String!, $number: Int!, $before: String) {{
+  repository(owner: $owner, name: $name) {{
+    pullRequest(number: $number) {{
+      {_COMMITS}
+    }}
+  }}
+}}
+"""
+# A pull request's latest reviews alone.
+_REVIEWS_QUERY = f"""
+query($owner: String!, $name: String!, $number: Int!, $last: Int!) {{
+  repository(owner: $owner, name: $name) {{
+    pullRequest(number: $number) {{
+      {_REVIEWS}
+    }}
+  }}
+}}
 """
 
 
@@ -142,10 +240,11 @@ class InstalledRepo:
 
 @dataclass(frozen=True, slots=True)
 class IssuePage:
-    issues: list[dict[str, Any]]  # pull requests already dropped
+    issues: list[dict[str, Any]]  # its issues, without its pull requests
     next_url: str  # '' on the last page
     # The latest `updated_at` the page listed, its pull requests' included; '' for none.
     newest: str = ""
+    pulls: list[dict[str, Any]] = field(default_factory=list)  # its pull requests
 
 
 @dataclass(frozen=True, slots=True)
@@ -451,7 +550,8 @@ async def issue_page(
 ) -> IssuePage:
     """One page of the repository's issues, oldest change first (`newest_first`: the
     other way), `per_page` of them: from `since` (inclusive) when set, or from where
-    `url`, a next URL this listing gave, starts (`_sized`)."""
+    `url`, a next URL this listing gave, starts (`_sized`). GitHub lists pull requests as
+    issues: the page holds them apart."""
     what = "github issues"
     params: dict[str, Any] | None = None
     skip = 0
@@ -467,34 +567,53 @@ async def issue_page(
     if not isinstance(data, list):
         raise VendorError(f"{what}: unexpected answer")
     entries = [e for e in data[skip:] if isinstance(e, dict)]
-    issues = [
+    listed = [
         e
         for e in entries
-        if "pull_request" not in e
-        and type(e.get("number")) is int
-        and e["number"] > 0
-        and isinstance(e.get("updated_at"), str)
+        if type(e.get("number")) is int and e["number"] > 0 and isinstance(e.get("updated_at"), str)
     ]
     newest = max((str(e.get("updated_at") or "") for e in entries), default="")
-    return IssuePage(issues, _next_url(headers, _NEXT_PATH, what), newest)
+    return IssuePage(
+        [e for e in listed if "pull_request" not in e],
+        _next_url(headers, _NEXT_PATH, what),
+        newest,
+        [e for e in listed if "pull_request" in e],
+    )
 
 
 async def _comment_page(
-    inst: Installation, owner: str, name: str, number: int, before: str | None, size: int
+    inst: Installation,
+    owner: str,
+    name: str,
+    number: int,
+    parent: Literal["issue", "pullRequest"],
+    before: str | None,
+    flags: Mapping[str, bool],
+    size: int,
 ) -> dict[str, Any]:
-    """The `comments` object of one page of the issue's comments: the `size` before the
-    cursor `before`, or the last `size` for None."""
+    """`parent`'s node in one page of its comments: its `comments` object, the `size`
+    before the cursor `before` or the last `size` for None, and the fields `flags` ask."""
     what = "github comments"
-    variables = {"owner": owner, "name": name, "number": number, "last": size, "before": before}
+    variables = {
+        "owner": owner,
+        "name": name,
+        "number": number,
+        "last": size,
+        "before": before,
+        **flags,
+    }
     data, _ = await _send(
         "POST",
         GRAPHQL,
         inst.token,
         "graphql",
         what,
-        body={"query": _COMMENTS_QUERY, "variables": variables},
+        body={"query": _COMMENTS_QUERIES[parent], "variables": variables},
     )
-    return _comments_of(data, what)
+    node = _graphql_field(data, what, parent)
+    if not isinstance(node.get("comments"), dict):
+        raise NotFound(f"{what}: not_found", status=404)
+    return node
 
 
 async def comments(
@@ -505,22 +624,80 @@ async def comments(
     max_bytes: int,
     policy: page_step.StepPolicy = page_step.ONCE,
 ) -> tuple[list[dict[str, Any]], int]:
-    """The issue's comments, oldest first, and how many it has. Read newest first, a page
-    at a time, until the bodies read reach `max_bytes` or after MAX_COMMENT_PAGES pages, so
-    the ones left out are the oldest; a page past PAGE_MAX_BYTES is asked again smaller,
-    and TooLarge only past the smallest. A page that fails with a server error or no
-    answer is asked again smaller, from the same cursor, as `policy` allows, and
-    page_step.PageStuck once it still fails. The page after it is asked at the size before
-    the failure again, and a page that answered only smaller is not counted against
-    MAX_COMMENT_PAGES, so a failure never leaves out a comment a read without it reads."""
+    """The issue's comments, oldest first, and how many it has (`issue_thread`)."""
+    nodes, total, _ = await issue_thread(
+        inst, full_name, number, max_bytes=max_bytes, policy=policy
+    )
+    return nodes, total
+
+
+async def issue_thread(
+    inst: Installation,
+    full_name: str,
+    number: int,
+    *,
+    max_bytes: int,
+    policy: page_step.StepPolicy = page_step.ONCE,
+    duplicates: bool = False,
+    pulls: bool = False,
+) -> tuple[list[dict[str, Any]], int, dict[str, Any]]:
+    """The issue's comments, oldest first, how many it has, and the facts of the issue its
+    first page asked: with `duplicates` its latest duplicate marks and unmarks
+    (`timelineItems`), with `pulls` the pull requests that close it
+    (`closedByPullRequestsReferences`), which only an installation that reads pull
+    requests may ask. The comments are read newest first, a page at a time, until the
+    bodies read reach `max_bytes` or after MAX_COMMENT_PAGES pages, so the ones left out
+    are the oldest; a page past PAGE_MAX_BYTES is asked again smaller, and TooLarge only
+    past the smallest. A page that fails with a server error or no answer is asked again
+    smaller, from the same cursor, as `policy` allows, and page_step.PageStuck once it
+    still fails. The page after it is asked at the size before the failure again, and a
+    page that answered only smaller is not counted against MAX_COMMENT_PAGES, so a
+    failure never leaves out a comment a read without it reads."""
+    flags = {k: True for k, on in (("duplicates", duplicates), ("pulls", pulls)) if on}
+    pages, total, facts = await _comment_pages(
+        inst,
+        full_name,
+        number,
+        "issue",
+        before=None,
+        read_bytes=0,
+        max_bytes=max_bytes,
+        policy=policy,
+        pages_left=MAX_COMMENT_PAGES,
+        flags=flags,
+    )
+    ordered = [n for page in reversed(pages) for n in page]
+    return ordered, max(total, len(ordered)), facts
+
+
+async def _comment_pages(
+    inst: Installation,
+    full_name: str,
+    number: int,
+    parent: Literal["issue", "pullRequest"],
+    *,
+    before: str | None,
+    read_bytes: int,
+    max_bytes: int,
+    policy: page_step.StepPolicy,
+    pages_left: int,
+    size: int = PAGE_SIZES[0],
+    flags: Mapping[str, bool] | None = None,
+) -> tuple[list[list[dict[str, Any]]], int, dict[str, Any]]:
+    """The pages of `parent`'s comments before the cursor `before`, newest page first, how
+    many it has, and the parent's other fields the first page asked under `flags`, read
+    as `comments` reads them, `pages_left` of them at most; `read_bytes` is the bytes
+    already read of it, and `size` the first page's size."""
     owner, name = github_values.repository(full_name).split("/")
     pages: list[list[dict[str, Any]]] = []
-    total, read, before, size = 0, 0, None, PAGE_SIZES[0]
+    facts: dict[str, Any] = {}
+    total = 0
     whole = 0  # the pages that answered without a smaller try
-    while whole < MAX_COMMENT_PAGES:
+    while whole < pages_left:
+        asked = {} if pages else flags or {}
         try:
-            found, answered = await page_step.fetch_stepping(
-                functools.partial(_comment_page, inst, owner, name, number, before),
+            node, answered = await page_step.fetch_stepping(
+                functools.partial(_comment_page, inst, owner, name, number, parent, before, asked),
                 size=size,
                 policy=policy,
                 position=f"comment page {len(pages) + 1}",
@@ -532,36 +709,218 @@ async def comments(
             continue
         if answered == size:
             whole += 1
-        nodes = [n for n in found.get("nodes") or () if isinstance(n, dict)]
+        found = node["comments"]
+        if not pages:
+            facts = {k: v for k, v in node.items() if k != "comments"}
+        nodes = _nodes(found)
         total = found["totalCount"] if isinstance(found.get("totalCount"), int) else len(nodes)
         pages.append(nodes)
-        read += sum(len(str(n.get("body") or "").encode()) for n in nodes)
-        info = found.get("pageInfo") or {}
-        before = info.get("startCursor") if isinstance(info, dict) else None
-        if read >= max_bytes or not (isinstance(info, dict) and info.get("hasPreviousPage")):
+        read_bytes += _body_bytes(nodes)
+        before = _earlier(found)
+        if read_bytes >= max_bytes or before is None:
             break
-        if not isinstance(before, str) or not before:
-            break
-    ordered = [n for page in reversed(pages) for n in page]
-    return ordered, max(total, len(ordered))
+    return pages, total, facts
 
 
-def _comments_of(data: Any, what: str) -> dict[str, Any]:
-    """The `comments` object of a comment query's answer."""
+def _nodes(connection: Mapping[str, Any]) -> list[dict[str, Any]]:
+    return [n for n in connection.get("nodes") or () if isinstance(n, dict)]
+
+
+def _body_bytes(nodes: Sequence[Mapping[str, Any]]) -> int:
+    return sum(len(str(n.get("body") or "").encode()) for n in nodes)
+
+
+def _earlier(connection: Mapping[str, Any]) -> str | None:
+    """The cursor of a connection's earlier page; None when it has none."""
+    info = connection.get("pageInfo")
+    if not isinstance(info, dict) or not info.get("hasPreviousPage"):
+        return None
+    cursor = info.get("startCursor")
+    return cursor if isinstance(cursor, str) and cursor else None
+
+
+def _elsewhere(error: Any, key: str) -> bool:
+    """A `FORBIDDEN` or `NOT_FOUND` error GitHub answers beside the rest of the item `key`
+    at a node, or under one, of its fields that name other repositories' items
+    (`_ELSEWHERE`): that value is null and left out, and the item's other fields stand."""
+    if not isinstance(error, dict) or error.get("type") not in _ELSEWHERE_ERRORS:
+        return False
+    path = error.get("path")
+    return (
+        isinstance(path, list)
+        and len(path) > 4
+        and path[:2] == ["repository", key]
+        and path[2] in _ELSEWHERE
+        and path[3] == "nodes"
+    )
+
+
+def _graphql_field(data: Any, what: str, key: str) -> dict[str, Any]:
+    """The repository's field `key` in a query's answer: NotFound for a `NOT_FOUND` error
+    or a null field, VendorError for any other error and for a null repository, which
+    the installation no longer reads (or GitHub no longer holds): no answer about the
+    field. An error under a field that names other repositories' items (`_elsewhere`)
+    fails nothing: its value is null."""
     if not isinstance(data, dict):
         raise VendorError(f"{what}: unexpected answer")
+    answered = data.get("data")
+    if isinstance(answered, dict) and "repository" in answered and answered["repository"] is None:
+        raise VendorError(f"{what}: repository_unreadable")
     errors = data.get("errors")
+    if isinstance(errors, list):
+        errors = [e for e in errors if not _elsewhere(e, key)]
     if isinstance(errors, list) and errors:
         if any(isinstance(e, dict) and e.get("type") == "NOT_FOUND" for e in errors):
             raise NotFound(f"{what}: not_found", status=404)
         raise VendorError(f"{what}: graphql_error")
     try:
-        found = data["data"]["repository"]["issue"]["comments"]
+        found = data["data"]["repository"][key]
     except (KeyError, TypeError):
         raise NotFound(f"{what}: not_found", status=404) from None
     if not isinstance(found, dict):
         raise NotFound(f"{what}: not_found", status=404)
     return found
+
+
+async def _pull_page(
+    query: str, inst: Installation, owner: str, name: str, number: int, size: int
+) -> Any:
+    """The answer of the pull request's `query`, its latest `size` reviews and comments."""
+    variables = {"owner": owner, "name": name, "number": number, "last": size}
+    data, _ = await _send(
+        "POST",
+        GRAPHQL,
+        inst.token,
+        "graphql",
+        "github pull request",
+        body={"query": query, "variables": variables},
+    )
+    return data
+
+
+def _reviews_cut(pull: Mapping[str, Any]) -> bool:
+    """Whether the pull request's answer holds fewer reviews than it has."""
+    reviews = pull.get("reviews")
+    if not isinstance(reviews, dict):
+        return False
+    total = reviews.get("totalCount")
+    return isinstance(total, int) and total > len(_nodes(reviews))
+
+
+async def pull_detail(
+    inst: Installation,
+    full_name: str,
+    number: int,
+    *,
+    max_bytes: int,
+    policy: page_step.StepPolicy = page_step.ONCE,
+    commits_max: int = 0,
+) -> dict[str, Any]:
+    """The pull request's GraphQL node: its facts, labels, the issues it closes and latest
+    reviews, its comments read as an issue's are (`comments`), every one read in
+    `comments.nodes`, oldest first, with the reviews' bodies counted towards `max_bytes`,
+    and its commits, the latest page and earlier ones while fewer than `commits_max` are
+    read (`pull_commits`), every one read in `commits.nodes`, oldest first. NotFound for
+    a number that is no pull request of the repository, VendorError for an answer with no
+    number and for a repository GitHub answers null; a query past PAGE_MAX_BYTES is asked
+    again for fewer reviews and comments, its older comment pages at that size, and
+    TooLarge only past the smallest. The query and each older comment page that fail with
+    a server error or no answer are asked again smaller as `policy` allows, as an issue's
+    comment pages are, and page_step.PageStuck once they still fail. Reviews have no older
+    page, so a query that answered only smaller and left some out has them asked again by
+    themselves at the size it asked, never smaller: a copy never holds fewer of them
+    because a request failed."""
+    what = "github pull request"
+    owner, name = github_values.repository(full_name).split("/")
+    size = PAGE_SIZES[0]
+    while True:
+        try:
+            data, answered = await page_step.fetch_stepping(
+                functools.partial(_pull_page, _PULL_QUERY, inst, owner, name, number),
+                size=size,
+                policy=policy,
+                position="pull request",
+                transient=transient,
+            )
+            break
+        except TooLarge:
+            if not (size := smaller_page(size)):
+                raise
+    pull = _graphql_field(data, what, "pullRequest")
+    if type(pull.get("number")) is not int:
+        raise VendorError(f"{what}: unexpected answer")
+    if answered < size and _reviews_cut(pull):
+        again, _ = await page_step.fetch_stepping(
+            functools.partial(_pull_page, _REVIEWS_QUERY, inst, owner, name, number),
+            size=size,
+            policy=replace(policy, floor=size),
+            position="pull request reviews",
+            transient=transient,
+        )
+        pull["reviews"] = _graphql_field(again, what, "pullRequest").get("reviews")
+    pull = await pull_commits(inst, full_name, number, pull, commits_max=commits_max)
+    found = pull.get("comments")
+    if not isinstance(found, dict):
+        return pull
+    first = _nodes(found)
+    reviews = pull.get("reviews")
+    read_bytes = _body_bytes(first) + _body_bytes(
+        _nodes(reviews) if isinstance(reviews, dict) else []
+    )
+    before = _earlier(found)
+    pages: list[list[dict[str, Any]]] = []
+    if before is not None and read_bytes < max_bytes:
+        pages, _, _ = await _comment_pages(
+            inst,
+            full_name,
+            number,
+            "pullRequest",
+            before=before,
+            read_bytes=read_bytes,
+            max_bytes=max_bytes,
+            policy=policy,
+            # A query that answered only smaller is not counted against the page bound.
+            pages_left=MAX_COMMENT_PAGES - 1 if answered == size else MAX_COMMENT_PAGES,
+            size=size,  # a larger page passed the byte bound
+        )
+    ordered = [n for page in reversed(pages) for n in page] + first
+    return pull | {"comments": found | {"nodes": ordered}}
+
+
+async def pull_commits(
+    inst: Installation, full_name: str, number: int, pull: dict[str, Any], *, commits_max: int
+) -> dict[str, Any]:
+    """`pull`, the pull request's node a detail read (`pull_detail`), with the earlier
+    pages of its commits read, newest first, while fewer than `commits_max` are read and
+    an earlier page is left: every commit read in `commits.nodes`, oldest first. At most
+    as many earlier pages as `commits_max` commits fill are asked, and none past a page
+    with no commit, so an answer that keeps naming an earlier page ends."""
+    found = pull.get("commits")
+    if not isinstance(found, dict):
+        return pull
+    owner, name = github_values.repository(full_name).split("/")
+    pages = [_nodes(found)]
+    before = _earlier(found)
+    pages_left = math.ceil(commits_max / COMMIT_PAGE)
+    while before is not None and pages_left and sum(map(len, pages)) < commits_max:
+        pages_left -= 1
+        variables = {"owner": owner, "name": name, "number": number, "before": before}
+        data, _ = await _send(
+            "POST",
+            GRAPHQL,
+            inst.token,
+            "graphql",
+            "github pull request commits",
+            body={"query": _COMMITS_QUERY, "variables": variables},
+        )
+        page = _graphql_field(data, "github pull request commits", "pullRequest").get("commits")
+        if not isinstance(page, dict) or not (nodes := _nodes(page)):
+            break
+        pages.append(nodes)
+        before = _earlier(page)
+    if len(pages) == 1:
+        return pull
+    return pull | {"commits": found | {"nodes": [n for page in reversed(pages) for n in page]}}
 
 
 @functools.cache
@@ -645,7 +1004,11 @@ async def lookup(inst: Installation, full_name: str, number: int, *, repo_id: in
 
 __all__ = [
     "API",
+    "CLOSED_BY_MAX",
+    "CLOSES_MAX",
+    "COMMIT_PAGE",
     "DEFAULT_RETRY_AFTER_S",
+    "DUPLICATE_EVENTS",
     "EXIST_BATCH",
     "GRAPHQL",
     "MAX_COMMENT_PAGES",
@@ -674,7 +1037,10 @@ __all__ = [
     "installation",
     "installed_repositories",
     "issue_page",
+    "issue_thread",
     "lookup",
+    "pull_commits",
+    "pull_detail",
     "repository",
     "smaller_page",
     "transient",

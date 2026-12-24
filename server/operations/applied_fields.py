@@ -151,6 +151,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "discover_org_wide": "",
         "profile": "",
     },
+    # A server a release behind answers the list without the unresolved-reference reports
+    # and names `unresolved` in `ignored_args`; a current one answers a report on each
+    # source entry to a namespace admin, and names the field in `applied` to anyone else.
+    "knowledge.source.list": {"unresolved": ""},
     # A server a release behind records a plain sync request in place of a qualification,
     # and names `qualify` in `ignored_args`; one that qualifies no revision names
     # `profile_digest` and qualifies the assigned spec.
@@ -471,6 +475,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind makes the decision a dry run asks it to judge, and answers
     # without `dry_run`.
     "skill.decide": {"dry_run": "dry_run"},
+    # A server that has no `dry_run` on the op and does not refuse the key stores the
+    # assignment a dry run asks it to judge, and answers without `dry_run`.
+    "stewardship.assign": {"dry_run": "dry_run"},
     # A server a release behind lists every question, another person's too, and counts no
     # fleet's questions; `ignored_args` alone tells.
     "task.counts": {"question_namespaces": ""},

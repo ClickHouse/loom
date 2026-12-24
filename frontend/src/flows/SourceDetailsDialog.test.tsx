@@ -3,6 +3,7 @@ import { cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  CONTAINER_STATE_WORDS,
   STUCK_HINT,
   type AccessRule,
   type HeldDocument,
@@ -23,6 +24,7 @@ import { ListTime } from "../components/ui/ListTime";
 import { ToastViewport } from "../components/Toast";
 import { SourceDetailsDialog } from "./SourceDetailsDialog";
 import { ADVICE_UNREAD } from "./sourceDetail/Contract";
+import { PRIVATE_TEAM_LABEL } from "./sourceDetail/Coverage";
 
 /** A reader of the place: no standing on any source. */
 const READER: SourceCaller = { subject: "rae", admin: false, writer: false, platformAdmin: false, closed: false };
@@ -631,6 +633,46 @@ describe("SourceDetailsDialog", () => {
     expect(screen.queryByText("File kinds")).toBeNull();
   });
 
+  // Fails when a private team loses its lock, a public one gains it, or the read of a team's
+  // members shows as its code rather than in words.
+  it("locks a private team and words how its members were read, to a caller shown it in full", async () => {
+    const team = { status: "ok", documents: 2 };
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      kind: "linear",
+      config: {},
+      items: [{ type: "workspace" }],
+      teams: [
+        { ...team, id: "t1", key: "ENG", name: "Engineering", private: false },
+        { ...team, id: "t2", key: "SEC", name: "Security", private: true, acl_state: "members_over_limit" },
+        // As a namespace admin the team does not admit is shown it: its name and state alone.
+        { id: "t3", key: "OPS", name: "Operations", status: "ok", private: true, listing_state: "fresh" },
+      ],
+    });
+    render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="code-x"
+        name="design-docs"
+        noun="repository"
+        caller={READER}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    const security = (await screen.findByText("Security")).closest("li") as HTMLElement;
+    expect(within(security).getByRole("img", { name: PRIVATE_TEAM_LABEL })).toBeInTheDocument();
+    expect(security).toHaveTextContent(CONTAINER_STATE_WORDS.members_over_limit);
+    expect(security).not.toHaveTextContent("members_over_limit");
+    const operations = screen.getByText("Operations").closest("li") as HTMLElement;
+    expect(within(operations).getByRole("img", { name: PRIVATE_TEAM_LABEL })).toBeInTheDocument();
+    for (const code of ["ok", "unread", "members_over_limit"])
+      expect(operations).not.toHaveTextContent(CONTAINER_STATE_WORDS[code] ?? code);
+    const engineering = screen.getByText("Engineering").closest("li") as HTMLElement;
+    expect(within(engineering).queryByRole("img", { name: PRIVATE_TEAM_LABEL })).toBeNull();
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
   // Fails when a stuck repository reads "No access", loses its stuck line or the hint, or a
   // repository refused for access stops reading "No access".
   it("names a stuck repository Stuck, since when, and what to do, and a refused one No access", async () => {
@@ -677,6 +719,46 @@ describe("SourceDetailsDialog", () => {
     expect(within(refused).queryByText(STUCK_HINT)).toBeNull();
     expect(screen.getAllByText(STUCK_HINT)).toHaveLength(1);
     expect(await axeViolations(baseElement)).toEqual([]);
+  });
+
+  // Fails when a repository's line leaves out its pull requests or how their reading stands.
+  it("counts a repository's pull requests and says how their reading stands", async () => {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      kind: "github",
+      config: {},
+      sync: {
+        ...DETAIL.sync,
+        repositories: [
+          {
+            repository: "acme/api",
+            status: "ok",
+            reason: "",
+            reset_at: "",
+            documents: 12,
+            pull_documents: 5,
+            pulls_status: "backfilling",
+            backfill_stamp: "2026-03-01T10:00:00Z",
+          },
+        ],
+      },
+    });
+    render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="code-x"
+        name="issues"
+        noun="repository"
+        caller={READER}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    const row = (await screen.findByText("acme/api")).closest("li") as HTMLElement;
+    expect(row).toHaveTextContent("acme/api: Read; 12 copies, 5 of them pull requests");
+    expect(
+      within(row).getByText("Reading the earlier pull requests over the next passes (listed from 2026-03-01 on)."),
+    ).toBeInTheDocument();
   });
 
   it("shows a recording source's config, which answers no items", async () => {

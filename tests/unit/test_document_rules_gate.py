@@ -510,6 +510,21 @@ _PERSON_REFUSALS = [
     ("policy", {"reason": "person_only", "refused_action": "policy"}, "policy_person_only"),
     ("draft", {"reason": "person_only", "refused_action": "draft"}, "draft_person_only"),
     ("rules", {"reason": "person_only", "refused_action": "rules"}, "rules_person_only"),
+    (
+        "link_audit",
+        {"reason": "person_only", "refused_action": "link_audit"},
+        "link_audit_person_only",
+    ),
+    (
+        "composite",
+        {"reason": "person_only", "refused_action": "composite"},
+        "composite_person_only",
+    ),
+    (
+        "link_confirm",
+        {"reason": "person_only", "refused_action": "link_confirm"},
+        "link_confirm_person_only",
+    ),
 ]
 
 

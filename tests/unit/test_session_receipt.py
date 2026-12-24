@@ -13,6 +13,7 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
+from server.auth import fail_closed
 from server.code.app import coding_session_reach
 from server.code.app.call_identity import OwnPrincipals
 from server.core import label_scope, request_work
@@ -85,6 +86,9 @@ class Session:
         self.ch = ch
         self.readable = {"team"}
         self.admin: set[str] = set()
+        # whose viewer check, and whose admin check, could not be verified
+        self.unverified: set[str] = set()
+        self.admin_unverified: set[str] = set()
         self.places: set[str] = set()  # another person's own
         self.ledger: list[dict[str, Any]] = []
         self.turns: list[dict[str, Any]] = []
@@ -129,13 +133,12 @@ def session(monkeypatch: pytest.MonkeyPatch) -> Session:
     ch.on(STATES, [])
     ch.install(monkeypatch, "server.tasks.app.coding_sessions")
 
-    async def readable_among(org: str, asked: Any, *, unverified: str) -> list[str]:
-        s.reach_asked += 1
-        return sorted(s.readable.intersection(asked))
-
-    async def row_reach(org: str, ns: str, role: Role) -> bool:
+    async def row_reach(org: str, ns: str, role: Role) -> bool | None:
+        if role is Role.VIEWER:
+            s.reach_asked += 1
+            return None if ns in s.unverified else ns in s.readable
         assert role is Role.ADMIN
-        return ns in s.admin
+        return None if ns in s.admin_unverified else ns in s.admin
 
     async def others_places(org: str, asked: Any) -> frozenset[str]:
         return frozenset(s.places.intersection(asked))
@@ -143,7 +146,6 @@ def session(monkeypatch: pytest.MonkeyPatch) -> Session:
     async def own_principals(org: str) -> OwnPrincipals:
         return s.own
 
-    monkeypatch.setattr(coding_session_reach, "readable_among", readable_among)
     monkeypatch.setattr(coding_session_reach, "row_reach", row_reach)
     monkeypatch.setattr(coding_session_reach, "others_places", others_places)
     monkeypatch.setattr(app, "own_principals", own_principals)
@@ -154,13 +156,20 @@ def session(monkeypatch: pytest.MonkeyPatch) -> Session:
 
 def ask(**kw: Any) -> tuple[SessionReceiptOutput, list[str]]:
     """One request, with what it noted as degraded."""
+    out, noted, _ = ask_marked(**kw)
+    return out, noted
 
-    async def one() -> tuple[SessionReceiptOutput, list[str]]:
+
+def ask_marked(**kw: Any) -> tuple[SessionReceiptOutput, list[str], bool]:
+    """One request, with what it noted as degraded and whether its row is the server's
+    (`fail_closed.answered_unverified`)."""
+
+    async def one() -> tuple[SessionReceiptOutput, list[str], bool]:
         degradations.begin()
         request_work.begin()
         body = {"org": "o", "session_id": "s", **kw}
         out = await app.handle_session_receipt(SessionReceiptInput(**body))
-        return out, degradations.current()
+        return out, degradations.current(), fail_closed.answered_unverified()
 
     return asyncio.run(one())
 
@@ -317,11 +326,76 @@ def test_a_cut_read_of_what_became_of_a_memory_fails(
 
 
 def list_sessions(**kw: Any) -> SessionListOutput:
-    async def one() -> SessionListOutput:
+    return list_marked(**kw)[0]
+
+
+def list_marked(**kw: Any) -> tuple[SessionListOutput, bool]:
+    """One listing, and whether its row is the server's."""
+
+    async def one() -> tuple[SessionListOutput, bool]:
         degradations.begin()
-        return await session_list.handle_session_list(SessionListInput(org="o", **kw))
+        request_work.begin()
+        out = await session_list.handle_session_list(SessionListInput(org="o", **kw))
+        return out, fail_closed.answered_unverified()
 
     return asyncio.run(one())
+
+
+def test_a_session_an_unverified_check_alone_hides_marks_the_request(session: Session) -> None:
+    """A receipt that answers no such session because a check of the caller's grant could
+    not be verified, as a viewer or as an admin, notes it and marks the request the
+    server's: an outage of the grants is no missing session. A receipt the other namespaces
+    still show, and a session that is not there, mark nothing."""
+    session.ledger = [ledger_row("team", "request", "1")]
+    session.unverified = {"team"}
+    out, noted, marked = ask_marked()
+    assert out.model_dump().items() >= NOTHING.items()
+    assert marked and any("session_reach_unverified" in note for note in noted)
+    # The caller administers the namespace, where the session made no call of its own.
+    session.unverified, session.admin_unverified = set(), {"team"}
+    session.ledger, session.turns = [ledger_row("team", "worker", "1")], [turn_row("team", "9")]
+    out, noted, marked = ask_marked()
+    assert out.empty_reason == "no_such_session" and marked
+    session.admin = {"team"}
+    session.admin_unverified = set()
+    assert ask_marked()[0].empty_reason == ""
+    # Another namespace answers: the receipt is whole without the unverified one.
+    session.readable, session.unverified = {"team", "other"}, {"other"}
+    session.ledger = [ledger_row("team", "request", "1"), ledger_row("other", "request", "2")]
+    session.turns = []
+    app._RECEIPTS.clear()
+    out, noted, marked = ask_marked()
+    assert out.empty_reason == "" and out.cost is not None
+    assert {tuple(st.params["ns"]) for st in session.ch.statements(LEDGER_COST)} == {("team",)}
+    assert any("session_reach_unverified" in note for note in noted) and not marked
+    session.ledger = []
+    out, noted, marked = ask_marked(session_id="other")
+    assert out.model_dump().items() >= NOTHING.items() and not marked
+
+
+def test_a_listing_an_unverified_check_alone_empties_marks_the_request(session: Session) -> None:
+    """No session is listed, and a check that decides what is listed could not be verified:
+    the request is the server's. That is the viewer check of the namespace asked, or its
+    admin check for an admin with no session of their own there; with no namespace asked,
+    the viewer check of one of the caller's runs' namespaces while the other holds no
+    session of theirs, but not an admin check, which then decides nothing listed. A
+    namespace the caller does not read marks nothing."""
+    empty = SessionListOutput(sessions=[])
+    session.unverified = {"team"}
+    assert list_marked(namespace="team") == (empty, True)
+    session.unverified, session.admin_unverified = set(), {"team"}
+    assert list_marked(namespace="team") == (empty, True)
+
+    def runs_in(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{"namespace": "x"}, {"namespace": "y"}] if "SELECT DISTINCT" in sql else []
+
+    session.answers(STATES, runs_in)
+    session.readable, session.admin_unverified, session.unverified = {"x", "y"}, set(), {"x"}
+    assert list_marked() == (empty, True)
+    session.unverified, session.admin_unverified = set(), {"y"}
+    assert list_marked() == (empty, False)
+    session.admin_unverified, session.readable = set(), set()
+    assert list_marked(namespace="team") == (empty, False)
 
 
 def test_without_sign_in_both_ops_call_a_session_ones_own(
@@ -353,6 +427,30 @@ def test_without_sign_in_both_ops_call_a_session_ones_own(
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     assert ask()[0].own is False
     assert list_sessions().sessions == []
+
+
+def test_the_sentinel_namespace_lists_ones_own_anywhere(session: Session) -> None:
+    """A namespace of "-" names none, as "" does: the list is the caller's own sessions in
+    each namespace their runs named, while the input keeps the name as it was sent."""
+
+    def states(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if "SELECT DISTINCT namespace" in sql:
+            return [{"namespace": "team"}]
+        row = {
+            "sid": "s",
+            "client_v": "codex",
+            "actor_v": "human:ana",
+            "repo_v": "",
+            "branch_v": "",
+        }
+        return [{**row, "first_at": NOW, "last_at": NOW}]
+
+    session.answers(STATES, states)
+    session.ch.on("AS served", [])
+    assert SessionListInput(org="o", namespace="-").namespace == "-"
+    listed = list_sessions(namespace="-").sessions
+    assert [(s.session_id, s.own) for s in listed] == [("s", True)]
+    assert listed == list_sessions().sessions
 
 
 def test_a_branch_that_names_none_lists_no_session(session: Session) -> None:

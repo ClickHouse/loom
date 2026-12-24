@@ -14,12 +14,15 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from pydantic import BaseModel
 
 from server.core.errors import ReplyBudgetTooSmallError, ValidationError
 from server.core.read_envelope import NextCall, ReplyBudget, lists_at
-from server.knowledge.api.models_docset import TABLE_KEYS
+from server.knowledge.api.models_conversations import _ConversationHit
+from server.knowledge.api.models_docset import FIELDS_MAX, TABLE_KEYS
 from server.knowledge.api.models_knowledge import (
     KNOWLEDGE_HIT_FIELDS,
+    FetchItemOut,
     KnowledgeGetOutput,
     KnowledgeSearchInput,
     KnowledgeSearchOutput,
@@ -28,11 +31,13 @@ from server.knowledge.api.models_knowledge import (
 from server.knowledge.api.models_live_search import KnowledgeLiveHit, KnowledgeLiveResults
 from server.memory.api.models_loom_search import (
     SEARCH_HIT_FIELDS,
+    CatalogSearchHit,
     LiveRowHit,
     LiveSearchHit,
     LiveSearchResults,
     SearchInput,
 )
+from server.memory.api.models_search import _MemorySearchHit
 from server.memory.app import read_receipts
 from server.memory.domain import prompt_fence
 from server.operations import read_projection
@@ -207,6 +212,25 @@ def test_a_live_result_keeps_its_address_on_both_ops():
     # The live results' field names are names knowledge.search serves.
     assert set(KnowledgeLiveHit.model_fields) <= KNOWLEDGE_HIT_FIELDS
     assert set(LiveSearchHit.model_fields) <= SEARCH_HIT_FIELDS
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        _SearchHit,
+        KnowledgeLiveHit,
+        FetchItemOut,
+        _MemorySearchHit,
+        _ConversationHit,
+        LiveSearchHit,
+        CatalogSearchHit,
+    ],
+    ids=lambda model: model.__name__,
+)
+def test_fields_can_name_every_field_of_one_item(model: type[BaseModel]):
+    """Fails when one hit or one document a `fields` list projects has more fields than the
+    list takes names: a call could not ask for all of them, or for all but its text."""
+    assert len(model.model_fields) <= FIELDS_MAX
 
 
 def test_shaping_copies_rather_than_changes_the_reply():

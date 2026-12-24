@@ -468,7 +468,7 @@ to a search:
 - The gap `cut` means candidates ran out before `top_k` hits were found although more
   may match, or the query could not be embedded and the words leg answered alone
   (`degraded` names the provider). It is listed for the kind whose candidates may be
-  missing: `memory` for the private rows, `shared` for the shared copies. The two kinds
+  missing: `memory` for the namespace's own rows, `shared` for the shared copies. The two kinds
   are judged apart, so `cut` is also listed for a kind when one of its candidates the
   search did not judge ranks at or above the last hit, and when a leg returned as many
   candidates of the kind as it may and a candidate it ranked after them could score,
@@ -518,11 +518,11 @@ with no text (`withheld: "refused"`), and so is a copy whose record of the rows 
 promoted from names no user Loom can check a refusal for. A copy a redaction scrubbed is
 no hit and takes none of the `top_k` places: the next ranked copy is served.
 `candidates_total` counts the ranked copies, less each one read that the history no
-longer serves. A copy that is not served does not reduce the number of private rows the
-search judges.
+longer serves. A copy that is not served does not reduce the number of the
+namespace's own rows the search judges.
 While an erasure that may reach the namespace is unfinished no shared copy is served,
 whoever it was promoted from, and the answer states the shared copies as for a namespace
-that shares nothing: no gap of theirs and none of them in `candidates_total`. The private
+that shares nothing: no gap of theirs and none of them in `candidates_total`. The other
 hits keep the `rank_score` of the ranking the copies took part in. A request that requires
 a tag, or filters by run, user or session, returns no shared copy: a copy lies under no
 user and carries no tag, so `exclude_tags` leaves every copy in. A read by key

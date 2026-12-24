@@ -224,6 +224,22 @@ describe("a session's timeline", () => {
     expect(screen.queryByText(/a3f9c2d1e0/)).toBeNull();
   });
 
+  it("gives a local step's path in full in its details, never a restricted repository's", async () => {
+    const user = userEvent.setup();
+    vi.mocked(codeSessionTimeline).mockResolvedValue(
+      timeline([answer, { ...answer, path: "a3f9c2d1e0", redacted: true }]),
+    );
+    show();
+    await screen.findByText("2 steps", { exact: false });
+    const [read, restricted] = rows(steps());
+    await user.click(head(read));
+    expect(within(read).getByText("Path").nextElementSibling).toHaveTextContent("src/cart.py:10-40");
+    await user.click(head(restricted));
+    expect(within(restricted).getByText("Decision")).toBeInTheDocument();
+    expect(within(restricted).queryByText("Path")).toBeNull();
+    expect(restricted).not.toHaveTextContent("a3f9c2d1e0");
+  });
+
   it("shows no query of a restricted repository's code call, in the row or its details", async () => {
     const user = userEvent.setup();
     vi.mocked(codeSessionTimeline).mockResolvedValue(timeline([{ ...search, query: "9f2c41ab", redacted: true }]));
@@ -1391,11 +1407,11 @@ describe("the memory steps and the cost", () => {
       .getAllByRole("row")
       .map((r) => [...r.children].map((c) => c.textContent));
     expect(cells).toEqual([
-      ["Part", "USD", "Input", "Output", "Embedding", "Note"],
-      ["Agent model", "4.12", "1.2M", "38k", "-", ""],
-      ["Loom requests", "0.01", "41k", "-", "9k", ""],
-      ["Loom background", "0.03", "88k", "6k", "-", "estimate"],
-      ["Total", "4.16", "1.3M", "44k", "9k", ""],
+      ["Part", "USD", "Input", "Output", "Embedding"],
+      ["Agent model", "4.12", "1.2M", "38k", "-"],
+      ["Loom requests", "0.01", "41k", "-", "9k"],
+      ["Loom background estimate", "0.03", "88k", "6k", "-"],
+      ["Total", "4.16", "1.3M", "44k", "9k"],
     ]);
     expect(screen.getByText("Partial: subagents are not counted.")).toBeInTheDocument();
     expect(screen.getByText(cost.shared_work_note)).toBeInTheDocument();

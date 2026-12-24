@@ -5,18 +5,20 @@ lets field rules name people, `extractors` run reference rules over each item's 
 and body, `container` reads an item's own container and number from its address,
 `facets` read typed field values of each item (`server.knowledge.domain.facets`),
 `blocks` read marked machine blocks (`server.knowledge.domain.machine_blocks`),
-`boilerplate` strips template text before an item is stored, and `trust` names the
-origins whose links are strong.
+`boilerplate` strips template text before an item is stored, `trust` names the origins
+whose links are strong, `unresolvable_schemes` the schemes whose link targets the link
+target check never looks up (`link_checks`), and `backports` name the pull requests a
+`github` source's pull requests carry to an older line.
 
 A profile is stored as rows of the source's rules table under the kinds
 `PROFILE_RULE_KINDS` reserves (docs/architecture/source-governance.md#profile-rows): one
-`profile` row (`PROFILE_ROW_ID`) holding the switches, the field rules and the container
-rule, one `trust` row per entry, one `reference` row per extractor, one `facet` row
-per facet rule, one `machine_block` row per block rule and one `boilerplate` row per
-strip rule. A build reads and writes only the kinds it runs (`RUN_KINDS`): a row of
-another kind, a key of the `profile` row and a facet rule of a kind it does not know are
-a later build's, kept as stored, the facet rule's position moved only to keep its place
-among the rules this build reads. Pure: no I/O."""
+`profile` row (`PROFILE_ROW_ID`) holding the switches, the field rules, the container
+rule and the backport rules, one `trust` row per entry, one `reference` row per
+extractor, one `facet` row per facet rule, one `machine_block` row per block rule and
+one `boilerplate` row per strip rule. A build reads and writes only the kinds it runs
+(`RUN_KINDS`): a row of another kind, a key of the `profile` row and a facet rule of a
+kind it does not know are a later build's, kept as stored, the facet rule's position
+moved only to keep its place among the rules this build reads. Pure: no I/O."""
 
 from __future__ import annotations
 
@@ -25,7 +27,7 @@ import re
 from bisect import bisect_left
 from collections.abc import Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Annotated, Any, Final, Literal, Self
 
 from pydantic import BaseModel, Discriminator, Field, Tag, field_validator, model_validator
@@ -38,6 +40,7 @@ from server.knowledge.domain import reference_rules
 from server.knowledge.domain.addresses import canonical
 from server.knowledge.domain.facets import BLOCK_RULE_ID_PATTERN, FacetRule, FacetType
 from server.knowledge.domain.item_links import RelationName
+from server.knowledge.domain.link_checks import UNRESOLVABLE_SCHEMES_MAX
 from server.knowledge.domain.reference_rules import RULE_ID, ReferenceRule
 from server.settings.catalog import FACET_RULES_CEILING
 
@@ -98,6 +101,8 @@ PROFILE_ROWS_MAX: Final = (
     + _BOILERPLATE_RULES_CEILING
 )
 FIELD_VALUES_MAX: Final = 100  # not a setting: the values one field rule reads of one item
+BACKPORT_RULES_MAX: Final = 16  # not a setting: the backport rules one profile row holds
+BACKPORT_LABELS_MAX: Final = 8  # not a setting: the labels one backport rule requires
 # The keys of the profile row beside the profile's own: its version, its digest and the
 # key kinds its extractors declare (`key_kinds`), which a search's source filter reads.
 _ROW_KEYS: Final = ("profile_version", "digest", "key_kinds")
@@ -106,7 +111,7 @@ _ROW_KEYS: Final = ("profile_version", "digest", "key_kinds")
 # and the container rule (`_extractors_covered`), the `keys` class those with a key
 # output and the container rule (`_keys_covered`).
 CLASS_FIELDS: Final[Mapping[str, tuple[str, ...]]] = {
-    "links": ("link_edges", "person_edges", "links"),
+    "links": ("link_edges", "person_edges", "links", "backports"),
 }
 EXTRACTORS_CLASS: Final = "extractors"
 KEYS_CLASS: Final = "keys"
@@ -116,6 +121,12 @@ BLOCKS_CLASS: Final = "blocks"
 # that class keeps a rule of these kinds as stored and runs none (`unread_facets`), so
 # its `facets` digest, over the rules it runs, is this build's.
 BLOCKS_FACET_KINDS: Final = frozenset({"block", "stack_signature", "dictionary"})
+# The part of a derivation record that names the text its derive read: SERVED_TEXT, the
+# text a read serves (`item_links_write.served_text`). No profile field drives it, so it
+# is no class of `class_digests`; a record an earlier build wrote holds none
+# (`with_text`).
+TEXT_CLASS: Final = "text"
+SERVED_TEXT: Final = "served"
 _CLASS_DIGEST_CHARS: Final = 16
 # The characters of a strip rule's digest in a stored item's `stripped_by` entries.
 _STRIP_DIGEST_CHARS: Final = 8
@@ -125,6 +136,8 @@ _STRIP_DIGEST_CHARS: Final = 8
 STRIPPED_BY_KEY: Final = "stripped_by"
 STRIP_PROFILE_KEY: Final = "strip_profile"
 STRIP_CAPPED_KEY: Final = "strip_capped"
+# The profile fields a digest and the profile row carry only when set.
+_DIGESTED_WHEN_SET: Final[tuple[str, ...]] = ("unresolvable_schemes", "backports")
 
 RuleId = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,47}$")]
 
@@ -219,6 +232,28 @@ class TrustEntry(ClosedModel):
         if (self.rule, self.field, self.container, self.author) == (None, None, None, None):
             raise ValueError("a trust entry sets at least one of rule, field, container, author")
         return self
+
+
+class BackportRule(ClosedModel):
+    """A rule naming a `github` source's pull requests that carry another to an older line:
+    those whose head branch matches `head_branch` whole and whose title, without its
+    `#<n> ` prefix, holds a match of `title` (each when set), and that carry every one of
+    `labels`. The group `n` of the pattern `reference` names gives the original's number."""
+
+    name: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,47}$")
+    # RE2, matched against the whole head branch name.
+    head_branch: str | None = Field(None, min_length=1, max_length=512)
+    # RE2, searched in the title.
+    title: str | None = Field(None, min_length=1, max_length=512)
+    labels: list[Annotated[str, Field(min_length=1, max_length=256)]] = Field(
+        default_factory=list, max_length=BACKPORT_LABELS_MAX
+    )
+    # The pattern whose group `n` is the original pull request's number.
+    reference: Literal["head_branch", "title"]
+
+    @property
+    def id(self) -> str:
+        return self.name
 
 
 class DefaultExtractor(ClosedModel):
@@ -365,13 +400,21 @@ class SourceProfile(ClosedModel):
     boilerplate: list[BoilerplateRule] = Field(
         default_factory=list, max_length=_BOILERPLATE_RULES_CEILING, fail_fast=True
     )
+    # Schemes whose targets this source never resolves (a retired tracker, an outside site
+    # as https://<host>): links to them are counted apart and never looked up.
+    unresolvable_schemes: list[Annotated[str, Field(min_length=1, max_length=300)]] = Field(
+        default_factory=list, max_length=UNRESOLVABLE_SCHEMES_MAX
+    )
+    # The pull requests a `github` source's pull requests backport, in this order: the
+    # first rule that matches decides.
+    backports: list[BackportRule] = Field(default_factory=list, max_length=BACKPORT_RULES_MAX)
 
     @model_validator(mode="after")
     def _ids_unique(self) -> Self:
-        # An extractor's id repeated is the profile check's (`extractor_duplicate`), which
-        # names the entry at fault.
+        # An extractor's id or a backport rule's name repeated is the profile check's
+        # (`extractor_duplicate`, `backport_rule_invalid`), which names the entry at fault.
         for key in list_keys(self):
-            if key == "extractors":
+            if key in ("extractors", "backports"):
                 continue
             ids = [entry_id(e) for e in getattr(self, key)]
             if len(ids) != len(set(ids)):
@@ -394,6 +437,9 @@ class StoredProfile:
     # The stored position of each facet rule this build reads, by rule id: the unread
     # rules it follows.
     facet_positions: Mapping[str, int] = field(default_factory=dict)
+    # The profile row's version, which each apply raises to its time in nanoseconds since
+    # the epoch; 0 with no row. Not compared: it says when, not what, the profile is.
+    row_version: int = field(default=0, compare=False)
 
     def unread_facet_rules(self) -> frozenset[str]:
         """The rule ids of `unread_facets`, whose live values a derive keeps."""
@@ -472,9 +518,19 @@ def extractor_specs(
     return tuple(out)
 
 
+def _dumped(p: SourceProfile) -> dict[str, Any]:
+    """The profile's JSON, a field of `_DIGESTED_WHEN_SET` left out while empty, so a
+    profile without one digests alike on a build that predates it."""
+    dump = p.model_dump(mode="json")
+    for name in _DIGESTED_WHEN_SET:
+        if not dump[name]:
+            del dump[name]
+    return dump
+
+
 def digest(p: SourceProfile) -> str:
-    """The whole profile's SHA-256 hex over its canonical JSON."""
-    return sha256_value(p.model_dump(mode="json"))
+    """The whole profile's SHA-256 hex over its canonical JSON (`_dumped`)."""
+    return sha256_value(_dumped(p))
 
 
 def class_digests(p: SourceProfile, classes: Iterable[str]) -> dict[str, str]:
@@ -483,8 +539,9 @@ def class_digests(p: SourceProfile, classes: Iterable[str]) -> dict[str, str]:
     does not know, for the `extractors` class of a profile whose derive runs no extractor,
     for the `keys` class of one with no key output, for the `facets` class of one with no
     facet rule outside BLOCKS_FACET_KINDS and for the `blocks` class of one with no block
-    rule, strip rule or facet rule of those kinds, so no rule of this profile drives it."""
-    dump = p.model_dump(mode="json")
+    rule, strip rule or facet rule of those kinds, so no rule of this profile drives it.
+    The `links` class covers `backports` only while the profile holds one (`_dumped`)."""
+    dump = _dumped(p)
     facets, blocks_facets = _facets_split(dump["facets"])
     out: dict[str, str] = {}
     for c in classes:
@@ -506,7 +563,7 @@ def class_digests(p: SourceProfile, classes: Iterable[str]) -> dict[str, str]:
                 else None
             )
         elif (fields := CLASS_FIELDS.get(c)) is not None:
-            covered = {f: dump[f] for f in (*fields, "trust")}
+            covered = {f: dump[f] for f in (*fields, "trust") if f in dump}
         else:
             covered = None
         out[c] = sha256_value(covered)[:_CLASS_DIGEST_CHARS] if covered is not None else ""
@@ -602,6 +659,15 @@ def key_kinds(p: SourceProfile) -> list[str]:
     return sorted({o.kind for s in specs for o in s.rule.output if o.type == "key"})
 
 
+def with_text(digests: Mapping[str, str], served: bool) -> dict[str, str]:
+    """`digests` with the `text` part at SERVED_TEXT when `served`: what every derive of
+    this build stamps, and what a record must hold to be current once every live replica
+    derives from the text a read serves. Before that the part is not compared, so a
+    record a build that derives from the stored text wrote, which holds none, reads as
+    current as one this build wrote."""
+    return {**digests, TEXT_CLASS: SERVED_TEXT} if served else dict(digests)
+
+
 def digest_text(classes: Mapping[str, str]) -> str:
     """`class=hex;class=hex`, sorted by class, '' parts left out: a derivation record's."""
     return ";".join(f"{c}={d}" for c, d in sorted(classes.items()) if d)
@@ -655,6 +721,58 @@ def merge(stored: SourceProfile, sent: SourceProfile) -> SourceProfile:
     )
 
 
+def default_facets(
+    defaults: SourceProfile, ids: AbstractSet[str], fields: AbstractSet[str]
+) -> list[FacetRule]:
+    """The default facet rules of a source's kind (`defaults`, never stored) that a
+    source applies whose own facet rules, read or unread, have the ids `ids` and fill
+    `fields`: each whose id and field none of them has. A default left out this way is
+    the source's to state, so one field keeps one type."""
+    return [r for r in defaults.facets if r.id not in ids and r.field not in fields]
+
+
+def with_defaults(
+    stored: StoredProfile, defaults: SourceProfile | None, *, links: bool
+) -> StoredProfile:
+    """`stored` as a derive applies it, with its kind's default rules (`defaults`, never
+    stored). The default facet rules it applies (`default_facets`) come first, then its
+    own. With `links`, the default field rules and extractors whose id no field rule or
+    extractor of its own takes, in either list, follow its own, so one id keeps one
+    origin, then the default trust entries whose id no trust entry of its own takes, and
+    the default container rule applies while it states none. A default trust entry whose
+    rule a field rule or extractor of its own replaces is left out with that rule, so the
+    replacement's links are strong only by its own trust. A change of the defaults
+    changes the digests of their classes, which derives the source's copies again."""
+    if defaults is None:
+        return stored
+    p = stored.profile
+    update: dict[str, Any] = {}
+    unread = stored.unread_facets.values()
+    if facets := default_facets(
+        defaults,
+        {r.id for r in p.facets} | stored.unread_facet_rules(),
+        {r.field for r in p.facets} | {str(v.get("field") or "") for v in unread},
+    ):
+        update["facets"] = [*facets, *p.facets]
+    if links:
+        replaced = {entry_id(e) for e in (*p.links, *p.extractors)}
+        trusted = {t.id for t in p.trust}
+        offered: dict[str, Sequence[Any]] = {
+            "links": [r for r in defaults.links if r.id not in replaced],
+            "trust": [t for t in defaults.trust if t.rule not in replaced and t.id not in trusted],
+            "extractors": [e for e in defaults.extractors if entry_id(e) not in replaced],
+        }
+        for key, added in offered.items():
+            if added:
+                update[key] = [*getattr(p, key), *added]
+        if p.container is None and defaults.container is not None:
+            update["container"] = defaults.container
+    if not update:
+        return stored
+    # Not validated again: the defaults are never stored, and the stored bound is not theirs.
+    return replace(stored, profile=p.model_copy(update=update))
+
+
 def rule_changes(before: SourceProfile, after: SourceProfile) -> dict[str, RuleChanges]:
     """Per rule list key, the ids only `after` holds (added), only `before` holds
     (removed) and both hold with another canonical JSON (changed); `settings` names the
@@ -702,8 +820,9 @@ def encode(
     row per strip rule, each the rule's own keys and its `position`. Over the profile as
     `stored`, the stored facet rules of a kind this build does not read keep their place
     among the rules it reads (`_facet_rows`), so a later build reads every rule in the
-    order it stored them."""
-    dump = p.model_dump(mode="json")
+    order it stored them. A field of `_DIGESTED_WHEN_SET`, the backport rules among them,
+    rides the profile row while it is set."""
+    dump = _dumped(p)
     row = {
         **extra,
         "profile_version": version,
@@ -713,6 +832,7 @@ def encode(
         "container": dump["container"],
         "digest": digest(p),
         "key_kinds": key_kinds(p),
+        **{name: dump[name] for name in _DIGESTED_WHEN_SET if name in dump},
     }
     trust = [
         (TRUST_KIND, trust_row_id(entry["id"]), {**entry, "position": i})
@@ -829,6 +949,7 @@ def decode(rows: Sequence[Mapping[str, Any]]) -> StoredProfile:
             return StoredProfile(SourceProfile(), unread_facets=unread)
         at = PROFILE_ROW_ID
         stored = _value(profile_row) if profile_row is not None else {}
+        row_version = int(profile_row.get("version") or 0) if profile_row is not None else 0
         version = int(stored.get("profile_version") or 0)
         own = {k: stored.pop(k) for k in SourceProfile.model_fields if k in stored}
         extra = {k: v for k, v in stored.items() if k not in _ROW_KEYS}
@@ -853,7 +974,7 @@ def decode(rows: Sequence[Mapping[str, Any]]) -> StoredProfile:
     except (ValueError, TypeError, KeyError) as e:  # a pydantic ValidationError is a ValueError
         raise ProfileUnreadable(at, type(e).__name__) from e
     positions = {rule.id: position for position, rule in held[FACET_KIND]}
-    return StoredProfile(profile, version, extra, unread, positions)
+    return StoredProfile(profile, version, extra, unread, positions, row_version)
 
 
 def _rule_of(kind: str, value: dict[str, Any]) -> Any:

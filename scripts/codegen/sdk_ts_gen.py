@@ -291,7 +291,11 @@ def build() -> str:
     em = Emitter(names)
     rows: list[tuple[OpFacts, str, str]] = []  # (facts, input type, output type)
     for op in ops:
-        in_name = em.declare(names[op.input_model.__name__], op.input_model.model_json_schema())
+        inputs = op.input_model.model_json_schema()
+        if op.name == "conflicts.list":
+            # The server accepts the cursor's decimal text. A JS number rounds a UInt64.
+            inputs["properties"]["before_version"]["anyOf"].insert(1, {"type": "string"})
+        in_name = em.declare(names[op.input_model.__name__], inputs)
         out_name = em.declare(names[op.output_model.__name__], op.output_model.model_json_schema())
         rows.append((OpFacts.of(op), in_name, out_name))
     lines: list[str] = [

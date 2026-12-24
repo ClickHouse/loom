@@ -163,6 +163,7 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // that tab, `key` names one decision. That item's agent is `target_agent`: Runs owns
   // `agent`, and a navigation keeps the keys its destination owns. `filed=me` turns the
   // Reports tab's Filed by me filter on as it opens, as a sent removal request's toast asks.
+  // The Link audits tab carries the extractor picked (`audit_source`, `audit_extractor`).
   "admin:review_queue": [
     "tab",
     "key",
@@ -175,6 +176,8 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
     "term",
     "check_state",
     "upstream",
+    "audit_source",
+    "audit_extractor",
   ],
   "connected-accounts": ["kind"],
   // The object open on a page rides its URL, so a deep link, a reload and Back reopen it:
@@ -781,6 +784,7 @@ export interface AppState {
       sessionId?: string;
       namespace?: string;
       exact?: boolean;
+      memoryId?: string;
       versions?: [string, string];
       from?: "session";
     },
@@ -1009,7 +1013,10 @@ export const useStore = create<AppState>((set, get) => ({
     const agent = opts?.agent || "";
     const owner =
       opts?.userId || opts?.sessionId ? { user_id: opts.userId || "-", session_id: opts.sessionId || "-" } : null;
-    const scope = opts?.namespace || opts?.exact ? { namespace: opts.namespace, exact: !!opts.exact } : null;
+    const scope =
+      opts?.namespace || opts?.exact || opts?.memoryId
+        ? { namespace: opts.namespace, exact: !!opts.exact, memoryId: opts.memoryId }
+        : null;
     set({
       inspectedMemoryKey,
       inspectedAgent: agent,

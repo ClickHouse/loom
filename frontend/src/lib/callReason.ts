@@ -186,6 +186,8 @@ export const PAGE_OP_MIN_ROLE = {
   // namespace admin records and revokes its decisions.
   "entity.history": "viewer",
   "entity.decide": "admin",
+  // The Review queue's Entity suggestions tab: a namespace admin lists the pairs.
+  "entity.suggestions": "admin",
   "conflicts.resolve": "admin",
   "conflicts.allowlist_remove": "admin",
   "learnings.review": "admin",
@@ -234,6 +236,11 @@ export const PAGE_OP_MIN_ROLE = {
   "skill.save": "writer",
   "skill.fork": "writer",
   "skill.delete": "admin",
+  // A skill's page offers Publish and Send back on a draft to this role.
+  "skill.decide": "admin",
+  // The Library's draft review and the queue's Document drafts tab offer the decision to a
+  // role that publishes drafts.
+  "knowledge.draft_decide": "writer",
   // The Review queue's Stewardship tab reads on open; the item dialog reads one target and
   // an admin assigns from it; the review dialog records a writer's review, and files a
   // correction request's words as a report first.
@@ -292,6 +299,15 @@ export const PAGE_OP_MIN_ROLE = {
   "live.source.set_spec": "admin",
   "live.source.approve": "admin",
   "live.source.remove": "admin",
+  // The Review queue's Link audits tab reads an extractor's audit on open, and an admin
+  // labels its samples there.
+  "knowledge.links.audit": "admin",
+  // Library → Sources → Catalogue's Composite reads: every reader lists the approved ones; a
+  // namespace admin lists the pending ones, adds one from a file, approves and removes.
+  "knowledge.composite.list": "viewer",
+  "knowledge.composite.set": "admin",
+  "knowledge.composite.approve": "admin",
+  "knowledge.composite.remove": "admin",
 } as const satisfies Record<string, MinRole>;
 
 /** A namespace-gated op a control can be gated on: canCall.ts's table, or the page's own. */

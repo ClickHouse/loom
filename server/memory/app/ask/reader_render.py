@@ -87,17 +87,17 @@ def reader_block(
     beside its type: `(decision, code-acme)`. A hit that names code says before its
     excerpt which state its code is in, the commit its link was anchored at and the day it
     was written, and one whose code is now at another name or path says where
-    (`code_change.hit_note`). A labelled hit (`served_label.line_label`: out of
-    date, contradicted, refuted, set aside, upstream changed, undecided or scoped) carries
-    its label before its served text (`served_label.text`), and no `[use: …]`: a step
-    beside the label would be a second instruction on one line. A hit that names what a
-    replaced decision was about says so after its label (`replaced_names.lead`); a hit
-    memory.ask reads carries no such mark. An out-of-date or
-    upstream-changed hit prints no code note, and an out-of-date one names the writer of a
-    row the caller did not write after its type (`by=`, from its event's `writer`, set
-    only on a server with sign-in). The text of a hit copied from outside Loom
-    (`UNTRUSTED_CLASSES`), and the body of another claim copied so (`DisputeItem.copied`),
-    is fenced as data under one nonce drawn for the block, its links written as text
+    (`code_change.hit_note`). A labelled hit (`served_label.line_label`: out of date,
+    contradicted, refuted, set aside, upstream changed, undecided or scoped) carries its
+    label before its served text (`served_label.text`), and no `[use: …]`: a step beside
+    the label would be a second instruction on one line. A hit that names what a replaced
+    decision was about says so after its label (`replaced_names.lead`); a hit memory.ask
+    reads carries no such mark. An out-of-date or upstream-changed hit prints no code
+    note, and an out-of-date one names the writer of a row the caller did not write after
+    its type (`by=`, from its event's `writer`, set only on a server with sign-in). The
+    text of a hit copied from outside Loom (`UNTRUSTED_CLASSES`), with what it names of a
+    replaced decision, and the body of another claim copied so (`DisputeItem.copied`), is
+    fenced as data under one nonce drawn for the block, its links written as text
     (`prompt_fence.fence_data`). The block then opens with what was compared
     (`code_change.compared`) and the legend of the labels printed (`served_label.legend`).
 
@@ -166,7 +166,8 @@ def reader_block(
         )
         text = excerpt[:READER_EXCERPT_CHARS]
         if _get(h, "source_class") in UNTRUSTED_CLASSES:
-            text, fenced = _fenced(text, rest_mark(h), nonce), True
+            # What it names of a replaced decision quotes text writers chose: fenced too.
+            text, fenced, names_lead = _fenced(names_lead + text, rest_mark(h), nonce), True, ""
         guidance = _get(h, "use_guidance")
         step = _get(guidance, "next_step") if guidance and not lbl else ""
         use = f" [use: {step}]" if step else ""

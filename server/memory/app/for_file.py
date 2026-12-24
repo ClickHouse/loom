@@ -82,7 +82,7 @@ from server.memory.domain.request_repo import current_request_client
 from server.memory.domain.trust import row_verification
 from server.memory.domain.use_guidance import guidance_for_row
 from server.memory.store import reads as memory_reads
-from server.memory.store.sql import FILE_LISTING_VISIBLE, PROCEDURE_GUIDANCE_FIELDS
+from server.memory.store.sql import FILE_LISTING_VISIBLE
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 from server.settings import settings
@@ -155,7 +155,6 @@ def _select(scope: str, columns: str = "") -> str:
 SELECT
     memory_key, memory_type,
     if({{full_values:UInt8}}, value, substring(value, 1, {_READ_BYTES})) AS value,
-    {PROCEDURE_GUIDANCE_FIELDS},
     tags, confidence, pinned, CAST(status AS String) AS status_text, agent, updated_at, actor,
     created_at,
     memory_id, user_id, session_id, version, files, conflict_with,
@@ -337,14 +336,14 @@ def _fix_places(hit: dict[str, Any], names: Collection[str]) -> list[tuple[str, 
     return list(places.items())[:_FIX_PLACES]
 
 
-def _fix_lead(hit: dict[str, Any], text: str) -> str:
-    """What opens a fix record's capped line when the cut falls before the end of what its
-    "Fixed in" clause says was changed, so that its cause does not read as a defect the
-    file still has: `fixed earlier in` the clause's definitions the row's links are at
-    (trunk has then shown the change, `code_links.change_shown`); that a fix is recorded,
-    with its commit, and not seen when no link is at one; and only that a fix is recorded
-    when the links cannot tell, because the clause was not read to its end or a link may
-    be older than the change (`fix_record.respelled`). '' for any other row."""
+def _fix_lead(hit: dict[str, Any], text: str, *, chars: int = _LINE_CHARS) -> str:
+    """What opens a fix record's line, capped at `chars`, when the cut falls before the end
+    of what its "Fixed in" clause says was changed, so that its cause does not read as a
+    defect the file still has: `fixed earlier in` the clause's definitions the row's links
+    are at (trunk has then shown the change, `code_links.change_shown`); that a fix is
+    recorded, with its commit, and not seen when no link is at one; and only that a fix is
+    recorded when the links cannot tell, because the clause was not read to its end or a
+    link may be older than the change (`fix_record.respelled`). '' for any other row."""
     tags = hit.get("tags") or []
     if not fix_record.is_fix_record(hit) or fix_record.opens_fixed(text):
         return ""
@@ -354,7 +353,7 @@ def _fix_lead(hit: dict[str, Any], text: str) -> str:
         return ""  # a row someone tagged by hand: its text states no fix
     # The clause is all in the text read: no cut, or what follows the clause is there.
     read = bool(through) and (not cut or len(through) < len(text))
-    if read and _one_line(text, _LINE_CHARS).startswith(" ".join(through.split())):
+    if read and _one_line(text, chars).startswith(" ".join(through.split())):
         return ""  # the line itself says where the fix was
     before = "; before the fix: "
     commit = session_change.commit_of(tags)[:12]
@@ -422,30 +421,47 @@ def _names_writer(hit: dict[str, Any], home: str, st: _Stage) -> bool:
     return bool(_event(hit).get("writer")) or (_is_team(hit, home) and bool(st.printed))
 
 
-def _body(hit: dict[str, Any], st: _Stage, *, decision: bool, whole: bool, fence: bool) -> str:
+def _body(
+    hit: dict[str, Any],
+    st: _Stage,
+    *,
+    decision: bool,
+    whole: bool,
+    fence: bool,
+    text_chars: int | None = None,
+) -> str:
     """The row's label and its served text (`served_label.text` of the decoded value) on
     one line, the text capped unless the row prints whole (`whole` lets a decision or
-    constraint do so), a fix record's capped line behind its lead (`_fix_lead`); a
+    constraint do so), and at `text_chars` whatever `whole` says when that is given
+    (`listing_line`), a fix record's capped line behind its lead (`_fix_lead`); a
     decision's source follows it whole, so the citation still resolves through
     knowledge.get. The label, and after it what the row names of a replaced decision
     (`replaced_names.lead`), are added after the cut, so no cut takes them. With `fence`, the
-    text of a row copied from outside Loom is fenced on the line after the lead
-    (`_fenced_on_line`)."""
+    text of a row copied from outside Loom, and a decision's source after it, are fenced on
+    the line after the lead (`_fenced_on_line`), with what it names of a replaced decision
+    opening the fenced text: the mark quotes names that writers chose. At `text_chars` the
+    cut takes such a row's text and source together, which its writer sized."""
     mtype = str(hit.get("memory_type") or "")
     value = served_label.text(value_text(hit), st.stage, mtype, json_text=False)
-    lead = ""
-    if whole and _is_whole(hit):
-        text = " ".join(value.split())
-    else:
-        lead = _fix_lead(hit, value)
-        text = _one_line(lead + value, _LINE_CHARS)
-    if fence and _copied(hit):
-        text = _fenced_on_line(text, " ".join(lead.split()))
     # Only a line break would break the one-line-per-row layout; spaces stay as cited.
     source = " ".join(str(hit.get("source_resource_id") or "").splitlines())
-    if decision and source:
-        text += f" — source: {source}"
-    return served_label.lead(st.printed) + replaced_names.lead(hit) + text
+    cited = f" — source: {source}" if decision and source else ""
+    # A copied decision's source is its writer's text too: it is fenced with the value.
+    fenced = fence and _copied(hit)
+    lead = ""
+    if whole and _is_whole(hit) and text_chars is None:
+        text = " ".join(value.split())
+    else:
+        cut = _LINE_CHARS if text_chars is None else text_chars
+        lead = _fix_lead(hit, value, chars=cut)
+        if fenced and text_chars is not None:
+            value, cited = value + cited, ""  # a listing's cut takes the source too
+        text = _one_line(lead + value, cut)
+    names = replaced_names.lead(hit)
+    if fenced:
+        text = _fenced_on_line(text + cited, " ".join(lead.split()), names)
+        names = cited = ""
+    return served_label.lead(st.printed) + names + text + cited
 
 
 def _copied(hit: Mapping[str, Any]) -> bool:
@@ -454,16 +470,18 @@ def _copied(hit: Mapping[str, Any]) -> bool:
     return hit.get("source_class") in UNTRUSTED_CLASSES
 
 
-def _fenced_on_line(text: str, lead: str) -> str:
+def _fenced_on_line(text: str, lead: str, names: str = "") -> str:
     """A copied row's line text with its value fenced as data, its links written as text
     (`prompt_fence.fence_data`), and the markers kept on the line, as the MCP text fences
     a copied hit on its line. `text` opens with `lead`, a fix record's lead as the line
     spells it ('' for none), which stays before the fence: Loom wrote it, and the cut at
-    `_LINE_CHARS` never reaches into it (`_FIX_LEAD_CHARS`). The nonce is drawn from the
+    `_LINE_CHARS` never reaches into it (`_FIX_LEAD_CHARS`). `names`, what the row names of
+    a replaced decision (`replaced_names.lead`, '' for none), opens the fenced text: the
+    names it quotes are text that writers chose. The nonce is drawn from the
     fenced text under the fence secret (`prompt_fence.new_nonce`): the row prints the same
     line in every block, which a reader that leaves out a line it was given compares, and
     its writer cannot know the closing marker."""
-    body = text[len(lead) :].strip()
+    body = names + text[len(lead) :].strip()
     fenced = prompt_fence.fence_data("content", body, prompt_fence.new_nonce(body))
     return " ".join(part for part in (lead, fenced.replace("\n", " ")) if part)
 
@@ -506,7 +524,13 @@ def _marker(hit: dict[str, Any], *, show_decision: bool) -> str:
 
 
 def _team_line(
-    hit: dict[str, Any], now: datetime, st: _Stage, *, decision: bool, fence: bool
+    hit: dict[str, Any],
+    now: datetime,
+    st: _Stage,
+    *,
+    decision: bool,
+    fence: bool,
+    text_chars: int | None = None,
 ) -> str:
     """`- Team rule (by alice, 3 days ago) [constraint]: … [id: key]`
     — who wrote it and when, so a wrong rule is attributable and removable;
@@ -519,7 +543,7 @@ def _team_line(
     alice, …)`, and its value is cut at the line length, a decision or constraint included:
     the request did not name the namespace, and the line's id and namespace read the row.
     A private note of the caller's prints so too, headed `Your note (…)`.
-    `fence` fences a copied row's text (`_body`)."""
+    `fence` fences a copied row's text and `text_chars` cuts it (`_body`)."""
     named = bool(hit.get("taken_up"))
     ns = _one_line(str(hit.get("namespace") or ""), _NAMED_KEY_CHARS)
     parts = [
@@ -544,7 +568,7 @@ def _team_line(
         kind = "Decision" if decision else "Team rule"
     head = f"{kind} ({who})" if who else kind
     marks = _marker(hit, show_decision=False) + _status_notes(hit, decision=decision)
-    body = _body(hit, st, decision=decision, whole=not named, fence=fence)
+    body = _body(hit, st, decision=decision, whole=not named, fence=fence, text_chars=text_chars)
     return _with_checks(f"- {head}{marks}: {body} [id: {hit['memory_key']}]", hit)
 
 
@@ -628,11 +652,13 @@ def _row_line(
     *,
     whole: bool = True,
     fence: bool,
+    text_chars: int | None = None,
 ) -> str:
-    """A row's line in the block; `fence` fences a copied row's text (`_body`)."""
+    """A row's line in the block; `fence` fences a copied row's text and `text_chars` cuts
+    it (`_body`)."""
     decision = _is_decision(h)
     if _is_team(h, home):
-        return _team_line(h, now, st, decision=decision, fence=fence)
+        return _team_line(h, now, st, decision=decision, fence=fence, text_chars=text_chars)
     # A refuted or set-aside row prints no `[decision]` marker: its label says what it is.
     marks = _marker(h, show_decision=decision and not st.not_current)
     marks += _status_notes(h, decision=decision)
@@ -641,7 +667,7 @@ def _row_line(
         marks += f" (superseded by {_key_named(newer)})"
     # An out-of-date row the caller did not write names its writer: it is theirs to fix.
     by = author_label([writer]) if (writer := _event(h).get("writer")) else ""
-    body = _body(h, st, decision=decision, whole=whole, fence=fence)
+    body = _body(h, st, decision=decision, whole=whole, fence=fence, text_chars=text_chars)
     return _with_checks(f"- {_own_name(h, home)}{marks}{by}: {body}", h)
 
 
@@ -659,12 +685,37 @@ def _own_name(hit: dict[str, Any], home: str) -> str:
     return f'{key} (namespace "{_one_line(str(hit["namespace"]), _NAMED_KEY_CHARS)}")'
 
 
-def listing_line(hit: dict[str, Any]) -> str:
+# The shortest cut of a copied row's text that its listing line prints after Loom's labels:
+# room for a fix record's lead (`_FIX_LEAD_CHARS`), which no cut reaches into, and some text.
+_LISTING_TEXT_MIN = _FIX_LEAD_CHARS + 30
+
+
+def listing_line(hit: dict[str, Any], *, chars: int) -> str:
     """A row as the block prints it, its value cut at the line length even for a decision
-    or constraint, and a copied row's text not fenced: for a listing over several files
-    that keeps its own budget."""
+    or constraint: for a listing over several files that keeps its own budget. On every
+    transport, a row copied from outside Loom has its text, and what it names of a replaced
+    decision, fenced as data after Loom's labels and warnings, as the block prints it
+    (`_fenced_on_line`), at the longest cut, at most the block's, of the text and a
+    decision's source together (`_body`) that keeps the line within `chars`, so a reader's
+    cut there never takes the closing marker. Only when Loom's own labels leave those less
+    than `_LISTING_TEXT_MIN` is the line fenced whole (`prompt_fence.fenced_line`). Any
+    other line is left as it is."""
     home = str(hit.get("namespace") or "")
-    return _row_line(hit, naive_utc_now(), home, _stage_of(hit), whole=False, fence=False)
+    now, st = naive_utc_now(), _stage_of(hit)
+
+    def line(cut: int | None, *, fence: bool) -> str:
+        return _row_line(hit, now, home, st, whole=False, fence=fence, text_chars=cut)
+
+    if not _copied(hit):
+        return line(None, fence=False)
+    # A line grows with its text's cut: the longest cut whose line fits.
+    low, high = _LISTING_TEXT_MIN, _LINE_CHARS
+    while low < high:
+        mid = (low + high + 1) // 2
+        low, high = (mid, high) if len(line(mid, fence=True)) <= chars else (low, mid - 1)
+    if len(fitted := line(low, fence=True)) <= chars:
+        return fitted
+    return prompt_fence.fenced_line("content", line(None, fence=False), chars)
 
 
 class _RowMark(NamedTuple):
@@ -1666,15 +1717,19 @@ async def guided_file_rows(
     memory_id. `names` also sets on each row its marks of a replaced decision
     (`names_replaced`), which a listing of standing guidance has no legend for."""
     noted = {id(row): _noted(row) for row in rows} if names else {}
-    code_states, source_states, flags, upstream, trust, marked = await asyncio.gather(
-        guidance_code_states(org, rows),
-        guidance_source_states(org, rows),
-        guidance_event_flags(org, [_with_status(row) for row in rows]),
-        row_flags(org, rows, op="memory.for_file"),
-        trust_fields(org, rows, want=want | GUIDANCE_WIRE),
-        names_replaced.marks(
-            org, list(noted.values()), scope=request_scope(), op="memory.for_file", short=True
+    # Nested: `gather` is typed for six awaitables at most.
+    (code_states, source_states, flags, upstream, trust, marked), _ = await asyncio.gather(
+        asyncio.gather(
+            guidance_code_states(org, rows),
+            guidance_source_states(org, rows),
+            guidance_event_flags(org, [_with_status(row) for row in rows]),
+            row_flags(org, rows, op="memory.for_file"),
+            trust_fields(org, rows, want=want | GUIDANCE_WIRE),
+            names_replaced.marks(
+                org, list(noted.values()), scope=request_scope(), op="memory.for_file", short=True
+            ),
         ),
+        _set_procedure_fields(org, rows),
     )
     for row, state, source_state, flag, (upstream_state, changed) in zip(
         rows, code_states, source_states, flags, upstream, strict=True
@@ -1716,6 +1771,31 @@ def _noted(row: dict[str, Any]) -> names_replaced.Noted:
         memory_stage.row_stage(row),
         dated=row.get("temporal_anchor") is not None,
     )
+
+
+async def _set_procedure_fields(org: str, rows: list[dict[str, Any]]) -> None:
+    """Set on each procedural row the `procedure_fields` that `procedure_status_for_row`
+    reads, read apart (`memory_reads.procedure_fields`) at the row's own version, so rows
+    that hold no procedure read no `value_json`. A row whose head moved on since its read,
+    and every procedural row when the read fails, gets '' and the status `unknown`. Under
+    Postgres the merged head already carries them (`current_file_rows`)."""
+    if pg.enabled():
+        return
+    wanted = [
+        ((org, r["namespace"], r["agent"], r["user_id"], r["session_id"], r["memory_key"]), r)
+        for r in rows
+        if r.get("memory_type") == "procedural"
+    ]
+    try:
+        # a UInt64 can reach a row as text
+        versions = {key: int(row["version"]) for key, row in wanted}
+        fields = await memory_reads.procedure_fields(versions)
+    except Exception as e:  # noqa: BLE001 — an unread procedure leaves its status unknown
+        degradations.partial("use_guidance", "procedure_state_unknown", e)
+        log.debug("procedure fields unavailable: %s", type(e).__name__)
+        fields = {}
+    for key, row in wanted:
+        row["procedure_fields"] = fields.get(key, "")
 
 
 def _with_status(row: dict[str, Any]) -> dict[str, Any]:

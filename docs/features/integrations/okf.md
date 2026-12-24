@@ -277,8 +277,10 @@ a concept when the rows it read already hold what the write would send. A concep
 run sends and that the next run's reads still do not show that way is sent again. Among
 them:
 
-- a concept the target merges into another key, which is sent again on every run and
-  reinforces that row (counted as merged); that row takes no pin from a pinned concept, and
+- a concept the target merges into another key, which is sent again on every run (counted
+  as merged) and reinforces that row once: the merge records one `evidence` event on the
+  row under the import's agent while that agent has none there, and a later run under that
+  agent records none ([limits](#limits)); that row takes no pin from a pinned concept, and
   each run names the file and the key on standard error;
 - a duplicate at the source that a pinned row at the target refuses, which is sent again on
   every run (counted as merged);
@@ -311,6 +313,13 @@ not change it: each run can export to a fresh directory.
 The bundle's `evidence/` and `digests/` are written back through `memory.import_evidence`
 (`--no-evidence` skips them) and re-embedded by the importing server on every import,
 changed or not: a scheduled import passes `--no-evidence`.
+A raw chunk is stored with the mark a concept carries in its `source_trace`, as its
+`source_url`: `okf:<path inside the bundle>`, such as `okf:evidence/sess-a/00000.md`.
+The mark takes the place of the `source_url` the chunk's file holds, so the copy does not
+keep the value the chunk had where it was written, and an export of the importing Loom
+writes the mark in the chunk's file. Every import writes every chunk of its bundle, so a
+bundle that comes back to the namespace it was exported from marks that namespace's own
+chunks too: pass `--no-evidence` to leave them as they were written.
 A chunk or digest whose text reads as high (a credential, card number, SSN or stated
 PIN), or a chunk that holds part of one cut at a chunk boundary, is written without a
 vector and is not searchable
@@ -723,6 +732,14 @@ uv run --project .okf-lint-loom --frozen --python 3.12 loom lint <OKF_ROOT> --js
   and each run of a bundle that holds it writes it again. Import such bundles into
   namespaces of their own, pass `--no-links` to one of the imports, or, on a server
   that issues tokens, give each import a token with a subject of its own.
+- **A merged concept reinforces its row once per agent.** The target records the merge's
+  `evidence` event only while the agent the concept is written under has none on the row,
+  so concepts imported under two agents (two `--agent` values, or no `--agent` and two
+  writers at the source) reinforce one row twice. An `evidence` event one of that agent's
+  other writes recorded on the row counts too; the merge then records none. Two writes
+  that merge into the row within a second of each other can both record it, and with
+  `LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS` set a run records it again once the earlier
+  event has left the [usage window](../memory/retention-and-erasure.md#the-usage-ledger).
 - **High-sensitivity rows stay home** unless you pass `--include-high`: a row is high by
   its `sensitivity` field or its `sensitivity:high` tag. A row whose sensitivity the export
   could not read, or read as a level it does not know, stays home too. So do the raw chunks

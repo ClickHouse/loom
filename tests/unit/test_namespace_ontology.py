@@ -64,9 +64,17 @@ SEED_DEFAULTS: dict[str, Any] = {
 }
 
 
+def _selected(sql: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """`rows` with only the columns the statement's SELECT names, as ClickHouse answers
+    them: a read that leaves a column out never sees it."""
+    named = set(re.findall(r"\w+", sql.split(" FROM ", 1)[0]))
+    return [{k: v for k, v in r.items() if k in named} for r in rows]
+
+
 class Ontology:
     """loom.namespace_ontology over RecordingCH: each key answers its newest
-    `updated_at`, the later insert on a tie, as FINAL does."""
+    `updated_at`, the later insert on a tie, as FINAL does, with the columns each read
+    selects."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.ch = RecordingCH()
@@ -91,64 +99,81 @@ class Ontology:
             r for r in self.final() if (r["org"], r["namespace"]) == (params["org"], params["ns"])
         ]
 
-    def _entry(self, _sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        return [
-            r
-            for r in self._scoped(params)
-            if (r["kind"], r["name"]) == (params["kind"], params["name"])
-        ]
+    def _entry(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return _selected(
+            sql,
+            [
+                r
+                for r in self._scoped(params)
+                if (r["kind"], r["name"]) == (params["kind"], params["name"])
+            ],
+        )
 
-    def _snapshot(self, _sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        return [
-            r
-            | {
-                "description": r["description"][: params["chars"]]
-                if r["kind"] == "entity_type"
-                else ""
-            }
-            for r in self._scoped(params)
-            if r["status"] in ("accepted", "pending") or r["kind"] == "relation_verb"
-        ]
+    def _snapshot(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return _selected(
+            sql,
+            [
+                r
+                | {
+                    "description": r["description"][: params["chars"]]
+                    if r["kind"] == "entity_type"
+                    else ""
+                }
+                for r in self._scoped(params)
+                if r["status"] in ("accepted", "pending") or r["kind"] == "relation_verb"
+            ],
+        )
 
-    def _verbs(self, _sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    def _verbs(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         """The relation verbs of the namespaces a list parameter (`namespaces`,
         `namespaces_1`, ...) names, each with its namespace; `verb_reads` notes whether
         each read was sequential."""
         self.verb_reads.append(sequential_reads_active())
         names = {ns for k, v in params.items() if k.startswith("namespaces") for ns in v}
-        return [
-            r
-            for r in self.final()
-            if r["org"] == params["org"]
-            and r["namespace"] in names
-            and r["kind"] == "relation_verb"
-        ]
+        return _selected(
+            sql,
+            [
+                r
+                for r in self.final()
+                if r["org"] == params["org"]
+                and r["namespace"] in names
+                and r["kind"] == "relation_verb"
+            ],
+        )
 
-    def _layers(self, _sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    def _layers(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         keys = {tuple(k) for k in params["keys"]}
         cut = params["chars"]
-        return [
-            r
-            | {
-                "description": r["description"]
-                if (r["kind"], r["name"]) in keys
-                else r["description"][:cut]
-                if r["kind"] == "entity_type"
-                else ""
-            }
-            for r in self._scoped(params)
-            if r["status"] == "accepted"
-            or r["kind"] == "relation_verb"
-            or (r["kind"], r["name"]) in keys
-        ]
+        return _selected(
+            sql,
+            [
+                r
+                | {
+                    "description": r["description"]
+                    if (r["kind"], r["name"]) in keys
+                    else r["description"][:cut]
+                    if r["kind"] == "entity_type"
+                    else ""
+                }
+                for r in self._scoped(params)
+                if r["status"] == "accepted"
+                or r["kind"] == "relation_verb"
+                or (r["kind"], r["name"]) in keys
+            ],
+        )
 
-    def _entries(self, _sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        return [
-            r
-            for r in self._scoped(params)
-            if params.get("kind", r["kind"]) == r["kind"]
-            and (r["kind"] == "relation_verb" or params.get("status", r["status"]) == r["status"])
-        ]
+    def _entries(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return _selected(
+            sql,
+            [
+                r
+                for r in self._scoped(params)
+                if params.get("kind", r["kind"]) == r["kind"]
+                and (
+                    r["kind"] == "relation_verb" or params.get("status", r["status"]) == r["status"]
+                )
+            ],
+        )
 
 
 @pytest.fixture
@@ -290,6 +315,7 @@ async def test_a_registration_stores_every_relation_field(
         "transitive": 0,
         "ever_accepted": 1,
         "entity_spec": "",
+        "derived_json": "",
     }
     assert out.previous is not None and out.previous.origin == "seed"
     assert (out.previous.inverse, out.previous.created_by) == ("fixed_by", "")
@@ -817,7 +843,8 @@ def test_the_audit_subject_holds_before_and_after_without_free_text() -> None:
     after = subject["after"]
     assert after["attributes"] == [["sev", "enum", True, 2]] and after["aliases"] == ["closes"]
     assert after["description_chars"] == len("Ours, with a note.")
-    assert len(after["description_sha256"]) == 64 and len(after["attributes_sha256"]) == 64
+    # The description's length, and no hash of it, which would confirm a guess.
+    assert "description_sha256" not in after and len(after["attributes_sha256"]) == 64
     text = repr(subject)
     assert "admin@example.com" not in text and "Ours, with" not in text and "high" not in text
     assert "created_by" not in after and "updated_at" not in after
@@ -2473,7 +2500,7 @@ async def test_the_audit_digests_the_refs_without_naming_them(
     before, after = subject["before"], subject["after"]
     assert before["code_refs_sha256"] == after["code_refs_sha256"]
     assert (after["code_refs_count"], after["usage_notes_chars"]) == (2, len("Notes."))
-    assert before["usage_notes_sha256"] != after["usage_notes_sha256"]
+    assert "usage_notes_sha256" not in before and "usage_notes_sha256" not in after
     text = repr(subject)
     assert "a.py" not in text and "secret" not in text and "Notes." not in text
 

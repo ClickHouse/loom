@@ -113,11 +113,20 @@ READS = {
     "skill_draft": ("skill show team/REF --revision N", "; N: its revision"),
     "suite_draft": ("suites show REF --namespace team", ""),
     "correction": ("corrections show REF --namespace team", ""),
+    # An entity kind's pairs, each with its evidence, before `entity.decide`.
+    "entity_suggestion": ("call entity.suggestions kind=REF --namespace team", ""),
     # `loom ontology confirm` is named in the line, so no `loom call` line follows.
     "stale_term": (
         "ontology show REF --namespace team",
         "; it prints what changed and the `loom ontology confirm` command with the commit to"
         " pass as --seen; `loom ontology stale` with the same --namespace lists them all",
+    ),
+    # The settling op's own read, `status`: a person labels in the dashboard.
+    "extractor_audit_due": (
+        "call knowledge.links.audit action=status source=SOURCE extractor=ID version=V"
+        " --namespace team",
+        "SOURCE/ID@V: a row's first cell, listed with `--kind extractor_audit_due`; label its"
+        " samples on Review queue → Link audits in the dashboard",
     ),
     "names_replaced": (
         "call memory.get_by_id memory_id=REF",
@@ -268,6 +277,9 @@ class _Server:
                     groups_total=self._groups(k.kind),
                     open_conflicts=CONFLICTS if k.kind == "conflict" else None,
                     paused_reason=self.paused if k.kind == "link_suggestion" else None,
+                    open_total=sum(e.open_count or 0 for e in self.entries if e.kind == k.kind)
+                    if k.kind == "entity_suggestion"
+                    else None,
                 )
                 for k in kinds
             ],
@@ -759,18 +771,26 @@ def test_each_kind_names_the_command_that_reads_or_settles_it(
         "  read one with `python -m loom suites show REF --namespace team --org acme`"
         " (REF: a row's first cell, listed with `--kind suite_draft`)"
     )
-    # Sixteen kinds have a command that reads one row, each a kind the server declares.
-    assert len(READS) == 16
+    # An extractor's audit is read, not settled: `status` labels nothing, and the line
+    # names the version as the row's reference spells it, never the bare settle call.
+    assert headers["extractor_audit_due"][2] == (
+        "  read one with `python -m loom call knowledge.links.audit action=status"
+        " source=SOURCE extractor=ID version=V --namespace team --org acme` (SOURCE/ID@V: a"
+        " row's first cell, listed with `--kind extractor_audit_due`; label its samples on"
+        " Review queue → Link audits in the dashboard)"
+    )
+    # Eighteen kinds have a command that reads one row, each a kind the server declares.
+    assert len(READS) == 18
     assert set(cli_worklist.READ_COMMANDS) == set(READS) <= set(BY_NAME)
     # A settle command is the server CLI's, for a kind no command reads.
     assert set(cli_worklist.SETTLE_COMMANDS) == set(SETTLES) <= set(BY_NAME) - set(READS)
     # A read command still reads: not the server CLI's command, not an update, and no
-    # `loom call` of an op that settles a kind.
+    # `loom call` of an op that settles a kind but with the op's read action.
     settle_ops = {k.settle_op for k in KINDS if k.settle_op}
     for words, _ in cli_worklist.READ_COMMANDS.values():
         first, *rest = words.split()
         assert first != "knowledge" and "update" not in rest, words
-        assert first != "call" or rest[0] not in settle_ops, words
+        assert first != "call" or rest[0] not in settle_ops or "action=status" in rest, words
     # The drafts are read among the curator's, not among every producer's candidates.
     drafts = cli_worklist.READ_COMMANDS[CURATOR_DRAFT_KIND][0].split()
     assert drafts[drafts.index("--source-kind") + 1] == CURATOR_DRAFT_KIND
@@ -1586,3 +1606,30 @@ def test_an_upstream_key_lists_its_kind_alone(
         "  (+1 rows of other writers at this key)",
         "",
     ]
+
+
+def test_entity_suggestions_print_their_open_count_in_how_many_kinds(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    entries = [
+        WorklistEntry(
+            kind="entity_suggestion",
+            target_kind="entity_kind",
+            target_key=kind,
+            agent="-",
+            ref="",
+            revision=None,
+            state="open",
+            label=kind,
+            waiting_since=AT,
+            open_count=n,
+        )
+        for kind, n in (("person", 4), ("service", 1))
+    ]
+    _wired(monkeypatch, tmp_path, _Server(entries=entries))
+    code, out, err = _run(capsys, "--kind", "entity_suggestion")
+    assert (code, err) == (0, "")
+    lines = out.split("\n")
+    assert "entity_suggestion: 5 open in 2 kinds, settled by admin (entity.decide)" in lines
+    assert "  person  4 open  entity_kind person  waiting 3d" in lines
+    assert "  service  1 open  entity_kind service  waiting 3d" in lines

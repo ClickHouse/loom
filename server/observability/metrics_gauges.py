@@ -65,6 +65,12 @@ _cards_probe_failing: list[tuple[int, float]] = []
 # governance pass's rolling leg counted them (Unix seconds), set and reported as the
 # pending tags (`server/knowledge/app/rolling_sweep.py`).
 _rolling_overdue: list[tuple[int, float]] = []
+# The current source extractor versions whose audit is below the precision floor, and when
+# the governance pass counted them (Unix seconds), set at each pass of
+# `knowledge_source_governance` (`server/knowledge/app/link_audits.py`) and reported as long
+# as the purge lag, so a stopped worker neither keeps the alert firing nor silences it
+# for good.
+_extractors_below_floor: list[tuple[int, float]] = []
 # (unit, orgs at or past the near share of a limit, when the pass counted them (Unix
 # seconds)), set by `org_usage_recount` (`server/identity/workers/org_usage_recount.py`) and
 # reported as long as the purge lag.
@@ -373,6 +379,20 @@ def _register_slack_follow_gauge(meter: Any, probe: Callable[[], CodeSeries] | N
         "(notice_overdue: 0 inside it, no point when none waits); nothing while source sync "
         "is off, nor under the Postgres authority outside the process that runs the source "
         "sync worker or without its fresh reading",
+        unit="s",
+    )
+
+
+def _register_unshare_gauge(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
+    """How far past its unshare bound the furthest page store source is. No probe, no
+    gauge. Cached five minutes."""
+    if probe is None:
+        return
+    meter.create_observable_gauge(
+        name="loom.knowledge.unshare_pass_overdue_seconds",
+        callbacks=[_cached_series(_TTLCache(300.0, probe), "unshare_overdue_s")],
+        description="Seconds the page store source furthest past its unshare bound is past "
+        "it; 0 when every one is inside its bound",
         unit="s",
     )
 
@@ -1436,6 +1456,16 @@ def _register_worker_gauges(meter: Any) -> None:
     _register_governance_gauges(meter)
 
     meter.create_observable_gauge(
+        name="loom.extractors.below_floor",
+        callbacks=[_extractors_below_floor_versions],
+        description="Current source extractor versions whose audited precision's Wilson "
+        "lower bound is below knowledge_extractor_precision_floor, so their links serve as "
+        "leads, as the knowledge_source_governance pass last counted them. Reported for an "
+        "hour after that pass, by its process.",
+        unit="{version}",
+    )
+
+    meter.create_observable_gauge(
         name="loom.quota.orgs_near",
         callbacks=[_quota_near_orgs],
         description="Orgs holding 80% or more of their memories or documents limit under the "
@@ -2094,6 +2124,7 @@ def register_state_gauges(
     agent_trusts_probe: Callable[[], CodeSeries] | None = None,
     index_cache_probe: Callable[[], CodeSeries] | None = None,
     slack_follow_probe: Callable[[], CodeSeries] | None = None,
+    unshare_probe: Callable[[], CodeSeries] | None = None,
     requalify_probe: Callable[[], CodeSeries] | None = None,
     recording_stall_probe: Callable[[], CodeSeries] | None = None,
     permission_recheck_probe: Callable[[], CodeSeries] | None = None,
@@ -2142,6 +2173,7 @@ def register_state_gauges(
         _register_storage_gauges(meter, storage_probe)
         _register_agent_trust_gauges(meter, agent_trusts_probe)
         _register_slack_follow_gauge(meter, slack_follow_probe)
+        _register_unshare_gauge(meter, unshare_probe)
         _register_requalify_gauge(meter, requalify_probe)
         _register_recording_stall_gauge(meter, recording_stall_probe)
         _register_permission_recheck_gauge(meter, permission_recheck_probe)
@@ -2451,6 +2483,16 @@ def set_rolling_overdue(sources: int) -> None:
         pass
 
 
+def set_extractors_below_floor(versions: int) -> None:
+    """Publish how many current extractor versions the governance pass counted below the
+    precision floor. Never raises."""
+    try:
+        with _worker_failure_lock:
+            _extractors_below_floor[:] = [(int(versions), time.time())]
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def set_quota_near(counts: Mapping[str, int]) -> None:
     """Publish how many orgs are near a limit in each unit. Never raises."""
     try:
@@ -2594,6 +2636,15 @@ def _rolling_overdue_sources(_options: Any) -> Any:
 
     with _worker_failure_lock:
         items = list(_rolling_overdue)
+    now = time.time()
+    return [Observation(n) for n, at in items if now - at <= _PURGE_LAG_FRESH_S]
+
+
+def _extractors_below_floor_versions(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    with _worker_failure_lock:
+        items = list(_extractors_below_floor)
     now = time.time()
     return [Observation(n) for n, at in items if now - at <= _PURGE_LAG_FRESH_S]
 

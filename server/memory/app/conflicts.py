@@ -72,9 +72,11 @@ from server.memory.domain.memory_types import (
     KEY_IDENTIFIED_TYPES,
     judged_alone,
 )
+from server.memory.domain.provenance import is_okf_trace
 from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.memory.domain.vector_index import state_spec
 from server.memory.store import conflicts as _conflicts_repo
+from server.memory.store import usage as usage_store
 from server.memory.store.conflict_candidates import (
     _PEER_ROWS_SQL,
     PEER_LIMIT,
@@ -290,8 +292,8 @@ async def _policy_before_gate(resolved_policy: str | None, org: str, namespace: 
 
 
 async def _serving_method(org: str, namespace: str) -> Method:
-    """The vector method the namespace's private memory scope serves, or the class's
-    scan when the state cannot be read."""
+    """The vector method the namespace's own rows are served by, or the class's scan
+    when the state cannot be read."""
     state = await methods.method_for(org, namespace, "memory", "private", spec=state_spec("memory"))
     return state.serving
 
@@ -935,9 +937,11 @@ async def type_config_for(cfg_task: Any, ident: Any, memory_type: str) -> Any:
 async def auto_reinforce_peer(ident: Any, peer_id: str, *, ch: Any, cfg: Any = None) -> None:
     """The `merge` verdict's evidence bump on the restated row: under the
     type's conflict policy, else the namespace's (`auto_reinforce` default),
-    one `evidence` usage event on the peer. Fail-open; never raises. `ident`
-    carries org / namespace / memory_type / agent; `cfg` a `WriteConfig`
-    whose type row and policy are reused when present."""
+    one `evidence` usage event on the peer. An OKF import's write (`is_okf_trace`)
+    records it only while its agent has none on the peer: the import sends a merged
+    concept again on every run. Fail-open; never raises. `ident` carries org /
+    namespace / memory_type / agent / source_trace; `cfg` a `WriteConfig` whose type
+    row and policy are reused when present."""
     try:
         import server.memory.store as memory_repo
 
@@ -949,16 +953,23 @@ async def auto_reinforce_peer(ident: Any, peer_id: str, *, ch: Any, cfg: Any = N
         policy = type_cfg.conflict_policy or getattr(cfg, "policy", None)
         if not policy:
             policy = await namespace_conflict_policy(ident.org, ident.namespace, ch=ch)
-        if policy == DEFAULT_CONFLICT_POLICY and peer_id:
-            await memory_repo.record_usage_event(
-                memory_id=peer_id,
-                org=ident.org,
-                namespace=ident.namespace,
-                event_type="evidence",
-                event_count=1,
-                agent=ident.agent,
-            )
+        if policy != DEFAULT_CONFLICT_POLICY or not peer_id:
+            return
+        if is_okf_trace(ident.source_trace) and await usage_store.evidence_recorded_by(
+            ident.org, ident.namespace, [peer_id], ident.agent, ch=ch
+        ):
+            return
+        await memory_repo.record_usage_event(
+            memory_id=peer_id,
+            org=ident.org,
+            namespace=ident.namespace,
+            event_type="evidence",
+            event_count=1,
+            agent=ident.agent,
+        )
     except Exception as e:  # noqa: BLE001 — the evidence bump is best effort; the write stands
+        # An import whose earlier event could not be read records none: recording it
+        # unread would add one on every run.
         logging.getLogger(__name__).warning("auto_reinforce bump failed (non-fatal): %s", e)
 
 

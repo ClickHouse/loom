@@ -350,8 +350,7 @@ process.
 
   ```python
   answer = await bot.live.query(
-      calls=[{"op": "team/events/count_by_service",
-              "params": {"service": "api", "since": "now-1d"}}],
+      calls=[{"op": "team/events/count_by_service", "params": {"service": "api", "since": "now-1d"}}],
   )
   [call] = answer["calls"]
   print(call["status"], call.get("rows"))
@@ -387,6 +386,10 @@ process.
   `peer_id=`, `reason=`, `approved_sha256=` and `peer_approved_sha256=`.
   `namespaces.register` takes `review_policy=`, `curator_mode=`, `reminder_inbox=`,
   `proposal_policy=`, `user_corrections=`, `link_suggestions=` and `coverage_sweep=`.
+- **Undecided and one-off memories.** `memory.set` and `memory.pin` take `stage=` (a pin
+  refuses `"undecided"`) and `only_for=` (`"session"` or `"branch"`), each sent only when
+  given; an answer that shows one was not applied raises `NotAppliedError`
+  ([undecided, or only for this session or branch](../features/memory/writing.md#undecided-or-only-for-this-session-or-branch)).
 - **Agent drafts.** `namespaces.register` takes `document_review=` (`"agent_drafts"` or
   `"off"`), and `knowledge.get` takes `draft="mine"` and `draft_id=`, each sent only when
   given: the answer's `draft` holds the draft with its text, and a deleted document's
@@ -528,7 +531,9 @@ What an agent framework holds between turns:
   definitions, `.definitions("openai" | "anthropic" | "generic")`, with one
   `await execute(name, arguments)` that returns the string the model reads:
   `loom_remember`, `loom_recall`, `loom_ask`, `loom_offload`, `loom_read_parked`,
-  `loom_note`. The schemas match the TypeScript SDK's.
+  `loom_note`. The schemas match the TypeScript SDK's. A memory `loom_recall` returns
+  carries the marks that say how far it holds, and the caller's private notes are among
+  the memories ([the fields](../features/integrations/frameworks.md#what-loom_recall-returns)).
   An explicit `code_namespace` offers `loom_code_lookup` first; `only=["loom_code_lookup"]`
   selects just that read-only tool. The application fixes the code scope separately
   from memory. See [code tools](../guides/code-tools.md) for arguments, evidence limits
@@ -619,7 +624,11 @@ What an agent framework holds between turns:
   key or a hit (a mapping with `memory_key` and `version`). The first version recorded
   for a key stays, and an absent, zero or non-numeric version is unknown. On exit it
   sends `used_versions` as decimal text beside the keys it sends, `"0"` for a key with
-  no version, and leaves the field out when no key has one. On entry the scope also
+  no version, and leaves the field out when no key has one. `misled()` takes the same items
+  for the memories that sent the run the wrong way, sent as `memories_misled` in the same
+  call; a key named both ways counts as misled only. A server that predates the field
+  refuses such a call, so the scope sends the close again without it, and `run.completed`
+  has no `misled_applied`. On entry the scope also
   sends a `run.progress` that opens the run's turn, beside the block, so the run reads
   `working` until it goes idle; the scope's `progress(...)` reports more and, while
   that entry report is in flight, waits for it. The scope's
@@ -640,7 +649,7 @@ What an agent framework holds between turns:
   ([the version a report names](../features/runs.md#the-version-a-report-names)).
   `memories_misled=[...]` names the keys that sent the agent the wrong way, and
   `memories_likely_used=[...]` those your client judges were used
-  ([recalled is not relied on](../features/runs.md#recalled-is-not-relied-on)).
+  ([served is not used](../features/runs.md#served-is-not-used)).
   A run id that is not a header value (a character outside printable ASCII) is not sent as
   the header, and a call whose body carries no `run_id` goes out unlabelled. Once the scope's
   `delivered(*keys)` names the keys the client put in front of the model, only the used

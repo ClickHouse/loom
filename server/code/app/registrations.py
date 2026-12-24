@@ -18,6 +18,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from server.code.api.models_symbol import RegistrationWire
+from server.code.app.spans import code_span
 from server.code.domain.anchor import extension, language
 from server.code.domain.extract.registrations import Registration
 from server.code.domain.index.overlay_merge import bare, norm
@@ -55,6 +56,12 @@ BOUND_S = 0.25  # not a setting: what the reads may add to an answer that does w
 _NAMED = 21  # not a setting: the rows of one name that are read to count its functions
 
 _REGISTERED = ("table", "on", "list_add")
+
+CALLED_INDIRECTLY = (
+    "The function is registered, so it can be called indirectly: see `registrations`."
+)
+# of an answer without an edge, when a registration is surely of its function
+REGISTERED_NOTE = f"No direct call is indexed. {CALLED_INDIRECTLY}"
 
 type Row = Mapping[str, Any]
 # path -> the facts of the text a request sent for it, in place of the index's rows
@@ -369,14 +376,17 @@ async def seed_registrations(
     *,
     up: bool = True,
     sent: Sent = MappingProxyType({}),
+    unread: Collection[str] = (),
     defined: Iterable[Any] = (),
     linked: Collection[tuple[str, str]] = LINKED,
 ) -> SeedRegistrations:
     """Where the first `SEEDS` functions of `seeds` are registered, and the candidate sites
     of the `linked` pairs: the calls that may reach them, or with `up` off what handles the
     events they send, which gives no registrations. `defined` are the symbols of the files in
-    `sent`. Without a registration it costs one statement; a failed or slow read leaves the
-    block out of the answer."""
+    `sent`. `unread` are the files an overlay replaces (a text the request sent, or a pull
+    request's head) whose facts could not be read from that text: their index rows answer,
+    and the answer notes it (`overlay_registrations_unread`). Without a registration it
+    costs one statement; a failed or slow read leaves the block out of the answer."""
     from server.code.app.symbol.resolve import definition_key
 
     def functions(rows: Iterable[Row]) -> list[_Seed]:
@@ -437,6 +447,10 @@ async def seed_registrations(
     except Exception as e:  # noqa: BLE001 — a side read never fails the answer
         degradations.partial("code_index", "registrations_unread", e)
         return SeedRegistrations()
+    if unread:
+        # The rows of these files describe the indexed text, not the overlay's: a
+        # registration the overlay adds is missing, and one it removes is still listed.
+        degradations.partial("code_index", "overlay_registrations_unread")
 
     def place(found: tuple[Row, Any]) -> tuple[bool, str, int]:
         """What the seeds' own files say comes first."""
@@ -460,3 +474,30 @@ async def seed_registrations(
         sites=tuple(sites),
         note="; ".join(f"common {r.removeprefix('same_')}, not linked" for r in sorted(common)),
     )
+
+
+async def spanned_registrations(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    seeds: Sequence[Row],
+    *,
+    span: str,
+    up: bool = True,
+    overlay: Any = None,
+    linked: Collection[tuple[str, str]] = (),
+) -> SeedRegistrations:
+    """`seed_registrations` under its own `span`, the files an `overlay` (`PrOverlay`)
+    replaces read from its text. Without `linked`, the registrations alone."""
+    with code_span(span, seeds=len(seeds)):
+        return await seed_registrations(
+            repo,
+            org,
+            ns,
+            seeds,
+            up=up,
+            sent=overlay.registrations if overlay is not None else {},
+            unread=overlay.registrations_unread if overlay is not None else (),
+            defined=overlay.symbols if overlay is not None else (),
+            linked=linked,
+        )

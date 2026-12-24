@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
@@ -34,6 +34,7 @@ import {
   type LearningStatus,
   proposeRevision,
   type RevisionSuggestion,
+  getMemoryById,
   listAuditLog,
   parseAuditSubject,
   type AuditEntry,
@@ -44,6 +45,7 @@ import {
 import { curatorStatus, type CuratorDraft } from "../../api/curator";
 import { settles, type KindCount, type ReviewWork } from "../../api/reviewWork";
 import { countSuggestions, SUGGESTION_KIND } from "../../api/suggestionCount";
+import { countEntitySuggestions, ENTITY_SUGGESTION_KIND } from "../../api/entitySuggestionCount";
 import { CuratorPanel } from "./Curator";
 import {
   ACCEPTED_AND_RESOLVED,
@@ -56,6 +58,7 @@ import {
   type FactResolve,
 } from "./CuratorDraftReview";
 import { DuplicatesPanel } from "./Duplicates";
+import { queueReadSignal } from "./queueReadSignal";
 import { ProposalsPanel } from "./Proposals";
 import { restateNoteOf, restateOf, useRestates } from "./restates";
 import {
@@ -79,8 +82,9 @@ import { ScopeBadge } from "../../components/ScopeBadge";
 import { toast, toastError } from "../../components/Toast";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { bringBack } from "../../lib/bringBack";
+import { focusViewHeading, keyedTarget } from "../../lib/place";
 import { fmtInt, formatValue, truncate, SENSITIVE_READ_BY_KEY } from "../../lib/format";
-import { useAbortableEffect } from "../../lib/hooks";
+import { useAbortableEffect, useMounted } from "../../lib/hooks";
 import { useNamespaceRoleRead, type NamespaceRole } from "../../lib/namespaceRole";
 import { callReason, type GatedNamespaceOp } from "../../lib/callReason";
 import { useOpReason } from "../../lib/useOpReason";
@@ -126,6 +130,14 @@ function sharedSuggestionCount(id: { org: string; namespace: string }): Promise<
   return shared(key, 25_000, () => readAfterDecision(key, (fresh) => countSuggestions(id, fresh)));
 }
 
+/** The namespace's open entity suggestions (`countEntitySuggestions`), counted for a
+ *  namespace admin, the one role the kind is shown to, as the pending suggestions are
+ *  (`sharedSuggestionCount`). */
+function sharedEntitySuggestionCount(id: { org: string; namespace: string }): Promise<number | null> {
+  const key = `review_work:entity_suggestions:${id.org}/${id.namespace}`;
+  return shared(key, 25_000, () => readAfterDecision(key, (fresh) => countEntitySuggestions(id, fresh)));
+}
+
 const DiscussionReviewTab = lazy(() => import("./DiscussionReview").then((m) => ({ default: m.DiscussionReviewTab })));
 // The Stewardship tab's code loads when the tab first opens: in the page's chunk its words
 // and its client would be one more file the boot chunk names for every page load.
@@ -147,10 +159,15 @@ const UpstreamChangesPanel = lazy(() =>
   import("./UpstreamChangesTab").then((m) => ({ default: m.UpstreamChangesPanel })),
 );
 
+// The Entity suggestions tab's code loads the same way, with the entity client.
+const EntitySuggestionsPanel = lazy(() =>
+  import("./EntitySuggestionsTab").then((m) => ({ default: m.EntitySuggestionsPanel })),
+);
 // The Suggestions tab's code loads the same way, with its client.
 const SuggestionsPanel = lazy(() => import("./SuggestionsTab").then((m) => ({ default: m.SuggestionsPanel })));
 // The Other tab's code loads the same way, with the worklist card's sections it shows.
 const OtherDecisionsPanel = lazy(() => import("./OtherDecisions").then((m) => ({ default: m.OtherDecisionsPanel })));
+const LinkAuditsPanel = lazy(() => import("./LinkAudits").then((m) => ({ default: m.LinkAuditsPanel })));
 
 /**
  * Review queue — what waits for a person in a namespace, in two groups.
@@ -179,8 +196,12 @@ const OtherDecisionsPanel = lazy(() => import("./OtherDecisions").then((m) => ({
  *                  place of the list with its stages, evidence and cost
  *   - Upstream changes: the memories that rest on a memory that changed, one group per
  *                  changed upstream, each settled by edge
+ *   - Entity suggestions: the pairs of entity addresses that may name one entity, each
+ *                  with its evidence, decided by a namespace admin after a dry run
  *   - Meetings and chat: the meeting and Slack decisions no person confirmed yet, newest
  *                  meeting first, and those marked wrong
+ *   - Link audits: samples of a source extractor's links, labelled correct or incorrect by
+ *                  an admin until the extractor's links may be read as strong
  *   - Learnings:   the candidates the seeders proposed for promotion, with the curator's
  *                  drafted answers
  *   - Other:       what else waits for a decision, by kind, each row opening where it is
@@ -215,7 +236,27 @@ type QueueTab =
   | "curator"
   | "corrections"
   | "upstream"
+  | "link_audits"
+  | "entity_suggestions"
   | "other";
+const TAB_HELP: Partial<Record<QueueTab, string>> = {
+  auto: "Check why Loom retired a memory and whether to undo the decision. Links open the current version of each available memory.",
+  exceptions:
+    "Exceptions let two memories or definitions coexist. Remove an exception when the pair should be checked for disagreement again.",
+  stewardship:
+    "A steward is the person responsible for keeping a shared memory or document accurate. Assign a reviewer and a review interval to track what changed and what is due.",
+  schema_checks:
+    "Check whether a database column mentioned in a shared memory or document still exists and has the expected type. Only items with a check attached appear here.",
+  curator:
+    "Curator checks this namespace each time you open the tab. Use the findings to review pending proposals, revisit outdated memories and choose what to pin.",
+  definitions:
+    "Compare shared meanings of the same term, such as “active customer”. Decide which definition to use or allow both when they apply in different contexts.",
+  reports:
+    "Track reports of missing, incorrect or outdated knowledge. Namespace admins can see all reports, take one, ask for evidence or record a resolution.",
+  corrections:
+    "Track how an agent investigated a problem and review the proposed changes. A report can exist before anyone starts a correction.",
+};
+
 // One name per tab, for its trigger and the document title.
 const QUEUE_TABS: Record<QueueTab, string> = {
   conflicts: "Conflicts",
@@ -235,6 +276,8 @@ const QUEUE_TABS: Record<QueueTab, string> = {
   curator: "Curator",
   corrections: "Corrections",
   upstream: UPSTREAM_TAB,
+  link_audits: "Link audits",
+  entity_suggestions: "Entity suggestions",
   other: "Other",
 };
 
@@ -263,6 +306,20 @@ function withSuggestions(work: ReviewWork | "failed" | undefined, n: number | nu
     : { ...work, counts: { ...work.counts, [SUGGESTION_KIND]: { n, capped: false, settleRole: "writer" } } };
 }
 
+/** The worklist's counts with the open entity suggestions', counted for a namespace admin
+ *  alone (`admin`): to any other role the kind is not shown. Null until the count is read;
+ *  a count that could not be read is not known. */
+function withEntitySuggestions(work: Work, admin: boolean, n: number | null | undefined): Work {
+  if (work === null || work === "failed") return work;
+  if (!admin) return { ...work, hidden: [...work.hidden, ENTITY_SUGGESTION_KIND] };
+  if (n === undefined) return null;
+  if (n === null) return work;
+  return {
+    ...work,
+    counts: { ...work.counts, [ENTITY_SUGGESTION_KIND]: { n, capped: false, settleRole: "admin" } },
+  };
+}
+
 /** The To decide tabs in order, each with the worklist kinds it lists. `own`: the op with
  *  which a caller below the settling role may still decide some of them (a writer its own
  *  session memories, an opener its correction, a participant a meeting's decisions). */
@@ -277,15 +334,24 @@ const DECIDE: readonly { tab: QueueTab; kinds: readonly string[]; icon: IconName
   { tab: "reports", kinds: ["report"], icon: "flag" },
   { tab: "corrections", kinds: ["correction"], icon: "pencil", own: "knowledge.corrections.cancel" },
   { tab: "upstream", kinds: ["upstream_changed", "names_replaced"], icon: "tree-structure" },
+  { tab: "entity_suggestions", kinds: [ENTITY_SUGGESTION_KIND], icon: "connect" },
   { tab: "meetings_chat", kinds: ["discussion_decision"], icon: "chat", own: "decision.review" },
   { tab: "learnings", kinds: ["learning", "curator_draft"], icon: "sparkle" },
+  { tab: "link_audits", kinds: ["extractor_audit_due"], icon: "check-in-circle" },
   { tab: "other", kinds: OTHER_KINDS, icon: "list-bulleted" },
 ];
 /** The To decide tabs that hold more than what waits (the Duplicates tab's repairs and merges,
  *  the Definitions list, the Reports history, the Corrections history, the decisions marked
- *  wrong): with nothing waiting they are under Browse, with no count. Meetings and chat is
- *  there once a decision is marked wrong, or while it is open. */
-const ALSO_BROWSED: readonly QueueTab[] = ["duplicates", "definitions", "reports", "corrections", "meetings_chat"];
+ *  wrong, every extractor's audit): with nothing waiting they are under Browse, with no
+ *  count. Meetings and chat is there once a decision is marked wrong, or while it is open. */
+const ALSO_BROWSED: readonly QueueTab[] = [
+  "duplicates",
+  "definitions",
+  "reports",
+  "corrections",
+  "meetings_chat",
+  "link_audits",
+];
 /** The Browse tabs in order. */
 const BROWSE: readonly { tab: QueueTab; icon: IconName }[] = [
   { tab: "auto", icon: "flash" },
@@ -382,9 +448,27 @@ export function ReviewQueue() {
     [identity.org, identity.namespace, decisions, wholeNamespace, held],
   );
   const suggestedHere = suggested?.scope === scopeKey ? suggested.n : undefined;
+  // The open entity suggestions, counted as the pending suggestions are, for a namespace
+  // admin only: to any other role the kind is not shown.
+  const entityReason = callReason("entity.suggestions", queueRole, whoami, identity.namespace);
+  const entityAdmin = entityReason === null;
+  const [entitySuggested, setEntitySuggested] = useState<{ scope: string; n: number | null } | null>(null);
+  useAbortableEffect(
+    (_signal, live) => {
+      if (!wholeNamespace || !entityAdmin) return;
+      const scope = `${identity.org}/${identity.namespace}`;
+      sharedEntitySuggestionCount(identity).then(
+        (n) => live() && setEntitySuggested({ scope, n }),
+        () => live() && setEntitySuggested({ scope, n: null }),
+      );
+    },
+    [identity.org, identity.namespace, decisions, wholeNamespace, held, entityAdmin],
+  );
+  const entityHere = entitySuggested?.scope === scopeKey ? entitySuggested.n : undefined;
   const work: Work = useMemo(
-    () => (wholeNamespace ? withSuggestions(held, suggestedHere) : "failed"),
-    [wholeNamespace, held, suggestedHere],
+    () =>
+      wholeNamespace ? withEntitySuggestions(withSuggestions(held, suggestedHere), entityAdmin, entityHere) : "failed",
+    [wholeNamespace, held, suggestedHere, entityAdmin, entityHere],
   );
   // The namespace whose counts this visit read: the tab the page opens on is picked from
   // them, not from an answer held from an earlier visit.
@@ -411,6 +495,8 @@ export function ReviewQueue() {
     callReason("memory.dedup_list", queueRole, whoami, identity.namespace) ??
     callReason("knowledge.dedup_list", queueRole, whoami, identity.namespace);
   const proposalsReason = callReason("memory.proposals", queueRole, whoami, identity.namespace);
+  // A role below admin sees what the audits need, and nothing is read.
+  const linkAuditsReason = callReason("knowledge.links.audit", queueRole, whoami, identity.namespace);
   // One below admin sees what the shared list needs, and the list is not read; the panel
   // reads the names whose definitions differ for a viewer and up.
   const definitionsReason = callReason("memory.definitions.list", queueRole, whoami, identity.namespace);
@@ -427,6 +513,8 @@ export function ReviewQueue() {
     reports: callReason("knowledge.reports.list", queueRole, whoami, identity.namespace) === null,
     corrections: callReason("knowledge.corrections.list", queueRole, whoami, identity.namespace) === null,
     meetings_chat: callReason("decision.review_queue", queueRole, whoami, identity.namespace) === null,
+    link_audits: linkAuditsReason === null,
+    entity_suggestions: entityAdmin,
   };
   // The name the Definitions tab's differing names are filtered to (`?term=`). Clearing it
   // rewrites the address in place, which draws nothing: the count draws the page again.
@@ -474,7 +562,7 @@ export function ReviewQueue() {
     setReadFor(null);
     setMoved("");
     setAutoOpened(false);
-    for (const key of ["tab", "check_state", "upstream"]) setViewParam(key, null);
+    for (const key of ["tab", "check_state", "upstream", "audit_source", "audit_extractor"]) setViewParam(key, null);
   }, [scopeKey]);
 
   // Whether a decision was marked wrong, which Meetings and chat lists: read once nothing
@@ -594,6 +682,8 @@ export function ReviewQueue() {
     if (t !== "schema_checks") setViewParam("check_state", null);
     // The upstream shown alone belongs to Upstream changes.
     if (t !== "upstream") setViewParam("upstream", null);
+    // The extractor picked belongs to Link audits.
+    if (t !== "link_audits") for (const key of ["audit_source", "audit_extractor"]) setViewParam(key, null);
   };
   const decides = tab ? DECIDE.find((d) => d.tab === tab && d.tab !== "other") : undefined;
   const decidesOwn =
@@ -608,7 +698,10 @@ export function ReviewQueue() {
       <PageHeader
         title="Review queue"
         tab={tab ? QUEUE_TABS[tab] : undefined}
-        description="Decide what waits for a person in this namespace, and browse what Loom resolved, who answers for each shared memory and the schema checks."
+        description={
+          (tab && TAB_HELP[tab]) ??
+          "Use To decide for pending decisions. Browse shows past decisions, review assignments and checks on shared knowledge."
+        }
       >
         <ScopeBadge kind="namespace" value={identity.namespace} />
       </PageHeader>
@@ -690,11 +783,16 @@ export function ReviewQueue() {
             // switch; a namespace switch drops it.
             <Tabs.Content value="auto" forceMount className="data-[state=inactive]:hidden">
               {/* Keyed by namespace: another namespace's rows are a new panel. */}
-              <AutoResolvedPanel key={scopeKey} />
+              <AutoResolvedPanel key={scopeKey} active={tab === "auto"} />
             </Tabs.Content>
           )}
           <Tabs.Content value="exceptions">
-            <AllowlistPanel />
+            <AllowlistPanel
+              onOpen={(next) => {
+                pick(next);
+                focusViewHeading();
+              }}
+            />
           </Tabs.Content>
           <Tabs.Content value="proposals" aria-describedby={describedBy}>
             {/* Keyed by namespace: another namespace's proposals are a new panel. */}
@@ -731,7 +829,7 @@ export function ReviewQueue() {
             {duplicatesReason ? (
               <p className="m-0 text-sm text-text-muted">{duplicatesReason}</p>
             ) : (
-              <DuplicatesPanel onDecided={reviewDecided} />
+              <DuplicatesPanel key={scopeKey} onDecided={reviewDecided} />
             )}
           </Tabs.Content>
           <Tabs.Content value="definitions" aria-describedby={describedBy}>
@@ -788,6 +886,23 @@ export function ReviewQueue() {
                 time the tab opens. */}
             <Suspense fallback={<TableSkeleton label={UPSTREAM_LOADING} />}>
               <UpstreamChangesPanel key={scopeKey} />
+            </Suspense>
+          </Tabs.Content>
+          <Tabs.Content value="link_audits" aria-describedby={describedBy}>
+            {/* Keyed by namespace: another namespace's extractors are a new panel. */}
+            {linkAuditsReason ? (
+              <p className="m-0 text-sm text-text-muted">{linkAuditsReason}</p>
+            ) : (
+              <Suspense fallback={<TableSkeleton label="Loading link audits" />}>
+                <LinkAuditsPanel key={scopeKey} />
+              </Suspense>
+            )}
+          </Tabs.Content>
+          <Tabs.Content value="entity_suggestions" aria-describedby={describedBy}>
+            {/* Keyed by namespace: another namespace's pairs are a new panel. The panel lists
+                for a namespace admin, and tells any other role what it needs. */}
+            <Suspense fallback={<TableSkeleton label="Loading entity suggestions" />}>
+              <EntitySuggestionsPanel key={scopeKey} />
             </Suspense>
           </Tabs.Content>
           <Tabs.Content value="other">
@@ -847,6 +962,33 @@ function follow(before: QueuedConflict[], after: QueuedConflict[], i: number): n
   return Math.max(after.length - 1, 0);
 }
 
+// Bound a click even on a replica that ignores the filter or repeats a cursor. Read both
+// directions before offering a pair: a tied judgement can be on the next page or batch.
+async function resolverHistory(scope: { org: string; namespace: string }, ids: string[], signal: AbortSignal) {
+  const events: AuditEntry[] = [];
+  const stop = queueReadSignal(signal);
+  for (let start = 0; start < ids.length; start += 500) {
+    const seen = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      const page = await listAuditLog(scope, {
+        event_type: "memory.conflict_resolver",
+        resolver_memory_ids: ids.slice(start, start + 500),
+        fields: ["ts", "event_type", "actor", "subject", "request_id", "row_hash"],
+        limit: 500,
+        cursor,
+        signal: stop,
+      });
+      if (signal.aborted) return null;
+      events.push(...page.rows);
+      cursor = page.next_cursor ?? undefined;
+      if (cursor && (seen.has(cursor) || seen.size >= 9)) return null;
+      if (cursor) seen.add(cursor);
+    } while (cursor);
+  }
+  return events.sort((a, b) => auditInstant(b.ts) - auditInstant(a.ts));
+}
+
 function ConflictsPanel() {
   const identity = useIdentity();
   // Each decision stays in view for a role that cannot resolve, with what it needs.
@@ -854,7 +996,7 @@ function ConflictsPanel() {
   const [rows, setRows] = useState<ConflictRow[] | null>(null);
   // The next older page (conflicts.list is keyed by version), and how many the namespace
   // holds in all.
-  const [next, setNext] = useState<number | null>(null);
+  const [next, setNext] = useState<number | string | null>(null);
   const [total, setTotal] = useState<number | null>(null);
   // The line whose two memories trade sides, so either can be side A: the one decided.
   const [swapped, setSwapped] = useState<string | null>(null);
@@ -862,7 +1004,7 @@ function ConflictsPanel() {
   const [peerRead, setPeerRead] = useState<{ id: string; key: string } | null>(null);
   const [backlog, setBacklog] = useState<ConflictBacklog | null>(null);
   const [resolverEvents, setResolverEvents] = useState<AuditEntry[]>([]);
-  const [resolverCursor, setResolverCursor] = useState<string | null>(null);
+  const [historyIncomplete, setHistoryIncomplete] = useState(false);
   const [loadingResolver, setLoadingResolver] = useState(false);
   // The resolver's judgements are read when asked for: a page of audit rows is no read for every visit.
   const [suggestionsAsked, setSuggestionsAsked] = useState(false);
@@ -884,10 +1026,10 @@ function ConflictsPanel() {
   // The rows flagged for restating a value another row replaced: read with the queue.
   const restates = useRestates(identity.org, identity.namespace, reload);
   const rowsOnlyReload = useRef<number | null>(null);
-  const resolverGeneration = useRef(0);
-  const resolverLive = useRef<() => boolean>(() => false);
-  const resolverCursorNow = useRef<string | null>(null);
+  const queueSignal = useRef<AbortSignal>();
   const resolverLoadingNow = useRef(false);
+  // Once the peer read succeeds, retry only the failed audit read.
+  const peersLoaded = useRef(false);
   const reloadNow = useRef(reload);
   reloadNow.current = reload;
   // The reload keeps what is on screen until it answers; another namespace starts over,
@@ -918,8 +1060,9 @@ function ConflictsPanel() {
   // that page added, else the last one in the queue (a page can add none: its rows can pair
   // with rows on hand).
   const queueBox = useRef<HTMLDivElement>(null);
+  const comparison = useRef<HTMLElement>(null);
   // The queue's keys are one tab stop, as every row list (lib/useRowNav).
-  const queueNav = useRowNav({ enabled: (rows?.length ?? 0) > 0 });
+  const queueNav = useRowNav({ enabled: (rows?.length ?? 0) > 0, detail: comparison });
   const focusAdded = useRef<number | null>(null);
   // Conflicts decided here, by id and the version decided, whichever visit: no read (a
   // re-read on a return, a Load more) offers that version again, even one the server
@@ -947,26 +1090,29 @@ function ConflictsPanel() {
 
   useAbortableEffect(
     (signal, live) => {
-      resolverGeneration.current += 1;
-      resolverLive.current = live;
-      resolverCursorNow.current = null;
+      queueSignal.current = signal;
+      setLoadingMore(false);
       resolverLoadingNow.current = false;
       setLoadingResolver(false);
       focusAdded.current = null;
       setError(null);
       setResolverEvents([]);
-      setResolverCursor(null);
+      setHistoryIncomplete(false);
+      peersLoaded.current = false;
       setSuggestionsAsked(false);
       setSuggestionPage(0);
       setBulkSelected(new Set());
       setUnsettled(new Set());
       const goneHere = new Set<string>();
       readsOut.current.add(goneHere);
-      listConflicts({ org: identity.org, namespace: identity.namespace }, { limit: CONFLICT_PAGE, signal })
+      listConflicts(
+        { org: identity.org, namespace: identity.namespace },
+        { limit: CONFLICT_PAGE, signal: queueReadSignal(signal) },
+      )
         .then((r) => {
           if (live()) {
             setRows(r.rows.filter((c) => undecided(c) && !goneHere.has(c.memory_id)));
-            setNext(r.next_before_version);
+            setNext(r.next_version_cursor ?? r.next_before_version);
             setIndex(0);
             setReason("");
           }
@@ -1054,18 +1200,28 @@ function ConflictsPanel() {
   });
 
   // The next older page joins the queue; the decision in progress stays where it is.
-  const loadMore = async () => {
-    if (next === null || !rows) return;
+  const loadMore = async (forSuggestions = false) => {
+    if (next === null || !rows) return rows;
+    const signal = queueSignal.current;
+    if (!signal || signal.aborted) return;
     const myVisit = visit.current;
+    const current = () => !signal.aborted && visit.current === myVisit && reloadNow.current === reload;
     const goneHere = new Set<string>();
     readsOut.current.add(goneHere);
     setLoadingMore(true);
     try {
       const r = await listConflicts(
         { org: identity.org, namespace: identity.namespace },
-        { limit: CONFLICT_PAGE, before_version: next },
+        { limit: forSuggestions ? 500 : CONFLICT_PAGE, before_version: next, signal: queueReadSignal(signal) },
       );
-      if (visit.current !== myVisit) return;
+      if (!current()) return;
+      peersLoaded.current = forSuggestions;
+      if (!forSuggestions) {
+        setSuggestionsAsked(false);
+        setResolverEvents([]);
+        setBulkSelected(new Set());
+        setSuggestionPage(0);
+      }
       // Against the rows as they are now: a conflict decided while this read was out stays gone.
       const added = r.rows.filter((c) => !goneHere.has(c.memory_id) && undecided(c));
       const joined = (prev: ConflictRow[]) => {
@@ -1079,14 +1235,17 @@ function ConflictsPanel() {
       const before = conflictsOf(shown);
       const after = conflictsOf(joined(shown));
       const had = new Set(before.map((q) => q.key));
-      focusAdded.current = after.findIndex((q) => !had.has(q.key));
+      focusAdded.current = forSuggestions ? null : after.findIndex((q) => !had.has(q.key));
       setIndex((i) => follow(before, after, i));
-      setNext(r.next_before_version);
+      setNext(r.next_version_cursor ?? r.next_before_version);
+      return joined(shown);
     } catch (e) {
+      if (!current()) return;
+      if (forSuggestions) throw e;
       toastError("Couldn't load more conflicts", e, { read: true });
     } finally {
       readsOut.current.delete(goneHere);
-      if (visit.current === myVisit) setLoadingMore(false);
+      if (current()) setLoadingMore(false);
     }
   };
 
@@ -1147,10 +1306,8 @@ function ConflictsPanel() {
       confidence: number;
     }
   >();
-  // The audit cursor orders equal timestamps for pagination only. Defer its last
-  // timestamp until the next page, where a second judgement can disqualify the pair.
-  const incompleteTimestamp = resolverCursor ? resolverEvents.at(-1)?.ts : undefined;
   const firstByPair = new Map<string, { ts: string; hash: string }>();
+  const contradictions = new Set<string>();
   for (const event of resolverEvents) {
     if (!event.row_hash) continue;
     const subject = parseAuditSubject(event.subject);
@@ -1164,17 +1321,21 @@ function ConflictsPanel() {
       const pairKey = [memoryId, peerId].sort().join("/");
       const first = firstByPair.get(pairKey);
       if (first) {
-        if (first.ts === event.ts && first.hash !== event.row_hash) suggestions.delete(pairKey);
+        if (first.ts === event.ts && first.hash !== event.row_hash) {
+          suggestions.delete(pairKey);
+          contradictions.delete(pairKey);
+        }
         continue;
       }
       firstByPair.set(pairKey, { ts: event.ts, hash: event.row_hash });
-      if (event.ts === incompleteTimestamp) continue;
       const target = byId.get(memoryId);
       const peer = byId.get(peerId);
       const confidence = Number(p.confidence);
       if (
         !target ||
         !peer ||
+        !judgedSha ||
+        !peer.content_sha256 ||
         unsettled.has(pairKey) ||
         target.pinned ||
         peer.pinned ||
@@ -1183,14 +1344,18 @@ function ConflictsPanel() {
         !target.conflict_with.includes(peerId) ||
         !peer.conflict_with.includes(memoryId) ||
         p.action !== "flag" ||
+        judgedSha !== target.content_sha256 ||
+        p.memory_sha256 !== target.content_sha256 ||
+        p.peer_sha256 !== peer.content_sha256
+      )
+        continue;
+      if (p.verdict === "contradiction") contradictions.add(pairKey);
+      if (
         // A flag the resolver chose over a retirement (the peer's standing) is a person's call.
         Boolean(p.reason) ||
         p.verdict !== "update" ||
         p.same_entity !== true ||
         p.same_attribute !== true ||
-        judgedSha !== target.content_sha256 ||
-        p.memory_sha256 !== target.content_sha256 ||
-        p.peer_sha256 !== peer.content_sha256 ||
         !Number.isFinite(confidence)
       )
         continue;
@@ -1215,48 +1380,31 @@ function ConflictsPanel() {
   const retiredKeys = selectableSuggestions.filter((s) => bulkSelected.has(s.key)).map((s) => s.peer.memory_key);
 
   const loadSuggestions = async () => {
-    const older = suggestionsAsked;
-    if (resolverLoadingNow.current || (older && (!resolverCursor || resolverCursorNow.current !== resolverCursor)))
-      return;
+    const signal = queueSignal.current;
+    if (!signal || resolverLoadingNow.current || loadingMore) return;
     const myVisit = visit.current;
-    const myQueue = queueKey;
     const myReload = reload;
-    const myGeneration = resolverGeneration.current;
-    const myCursor = older ? resolverCursor : null;
-    const current = () =>
-      resolverLive.current() &&
-      resolverGeneration.current === myGeneration &&
-      reloadNow.current === myReload &&
-      resolverCursorNow.current === myCursor &&
-      visit.current === myVisit &&
-      queueNow.current === myQueue;
+    const current = () => !signal.aborted && visit.current === myVisit && reloadNow.current === myReload;
     resolverLoadingNow.current = true;
     setLoadingResolver(true);
     try {
-      const page = await listAuditLog(
+      // The page can end between the two sides of a conflict.
+      const loaded = next === null || peersLoaded.current ? rows : await loadMore(true);
+      if (!current() || !loaded) return;
+      const ids = conflictsOf(loaded).flatMap(({ row, peer }) => (peer ? [row.memory_id, peer.memory_id] : []));
+      const events = await resolverHistory(
         { org: identity.org, namespace: identity.namespace },
-        {
-          limit: 500,
-          event_type: "memory.conflict_resolver",
-          fields: ["ts", "event_type", "actor", "subject", "request_id", "row_hash"],
-          ...(myCursor ? { cursor: myCursor } : {}),
-        },
+        [...new Set(ids)],
+        signal,
       );
       if (!current()) return;
       setSuggestionsAsked(true);
-      setResolverEvents((events) => [...events, ...page.rows]);
-      resolverCursorNow.current = page.next_cursor ?? null;
-      setResolverCursor(page.next_cursor ?? null);
+      setHistoryIncomplete(events === null);
+      setResolverEvents(events ?? []);
     } catch (e) {
-      if (current()) toastError(older ? "Couldn't load older suggestions" : "Couldn't load resolver suggestions", e);
+      if (current()) toastError("Couldn't load resolver suggestions", e, { read: true });
     } finally {
-      if (
-        resolverLive.current() &&
-        resolverGeneration.current === myGeneration &&
-        reloadNow.current === myReload &&
-        visit.current === myVisit &&
-        queueNow.current === myQueue
-      ) {
+      if (current()) {
         resolverLoadingNow.current = false;
         setLoadingResolver(false);
       }
@@ -1357,6 +1505,7 @@ function ConflictsPanel() {
     restate?.successorId ??
     open ??
     (cut ? undefined : (current.conflict_with?.find((id) => id !== note?.successorId) ?? current.conflict_with?.[0]));
+  const selectedPair = [current.memory_id, peerId].sort().join("/");
   const decideReason = resolveReason ?? (cut ? CUT_PEER_REASON : null);
   // The server's count is cached for a minute; it is never less than the conflicts on hand.
   const held = total === null ? null : Math.max(total, queued.length);
@@ -1446,19 +1595,37 @@ function ConflictsPanel() {
       <div className="mb-3 text-sm text-text-muted tabular">
         Conflict {at + 1} of {(held ?? queued.length).toLocaleString()} · resolve in order
       </div>
+      <div className="mb-3 text-sm text-text-muted">
+        These memories may disagree about the same fact. Compare their values and open either key for the full memory.
+      </div>
       <BacklogSummary backlog={backlog} />
       {!suggestionsAsked && (
         <div className="mb-4">
-          <Button type="secondary" htmlType="button" disabled={loadingResolver} onClick={() => void loadSuggestions()}>
+          <Button
+            type="secondary"
+            htmlType="button"
+            disabled={loadingResolver || loadingMore}
+            onClick={() => void loadSuggestions()}
+          >
             {loadingResolver ? "Loading suggestions…" : "Show resolver suggestions"}
           </Button>
         </div>
       )}
       {suggestionsAsked && uniqueSuggestions.length === 0 && (
         <p role="status" className="m-0 mb-4 text-sm text-text-muted">
-          {resolverCursor
-            ? "The resolver's newest judgements hold no suggestion for these conflicts."
-            : "The resolver has no suggestion for these conflicts."}
+          {historyIncomplete ? (
+            "Could not check the full resolver history. Review each conflict individually."
+          ) : (
+            <>
+              <span>The resolver has no suggestion for these conflicts.</span>{" "}
+              {!queued.some((q) => q.peer)
+                ? "No loaded pair has both memories flagged against each other."
+                : resolverEvents.length === 0
+                  ? "No resolver judgement was found for these memory pairs."
+                  : "Only updates that match both current memories can be accepted together. Contradictions need your decision."}
+              {next !== null && " Load more conflicts to check additional pairs."}
+            </>
+          )}
         </p>
       )}
       {selectableSuggestions.length > 0 && (
@@ -1466,7 +1633,7 @@ function ConflictsPanel() {
           <CountResting keys={retiredKeys} />
           <SectionHeading label="Resolver update suggestions" />
           <p className="m-0 mb-3 text-sm text-text-muted">
-            Only current, flagged update judgements with matching memory revisions are selectable.
+            Each update keeps the first memory and replaces the second. Check both values before accepting.
           </p>
           <div className="mb-3 flex flex-wrap items-center gap-2">
             <Button
@@ -1514,7 +1681,7 @@ function ConflictsPanel() {
                     }
                   />
                   <span className="min-w-0">
-                    <strong>{s.target.memory_key}</strong> ← <strong>{s.peer.memory_key}</strong>
+                    <strong>{s.target.memory_key}</strong> replaces <strong>{s.peer.memory_key}</strong>
                     <span className="ml-2 text-text-muted">update · {(s.confidence * 100).toFixed(1)}%</span>
                     <span className="ml-2 text-text-muted">
                       {s.target.capture_origin || "unknown"} → {s.peer.capture_origin || "unknown"}
@@ -1553,11 +1720,6 @@ function ConflictsPanel() {
           </div>
         </Panel>
       )}
-      {resolverCursor && (
-        <Button type="secondary" htmlType="button" disabled={loadingResolver} onClick={() => void loadSuggestions()}>
-          {loadingResolver ? "Loading suggestions…" : "Load older suggestions"}
-        </Button>
-      )}
       {bulkOutcome}
       <Panel>
         {restate && (
@@ -1576,9 +1738,20 @@ function ConflictsPanel() {
             A decision here settles this memory's conflicts with {alsoWith.join(", ")} too.
           </p>
         )}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-4">
+        {contradictions.has(selectedPair) && (
+          <p className="m-0 mb-3 text-sm">
+            The resolver found a contradiction. It could not tell which memory to keep.
+          </p>
+        )}
+        <section
+          ref={comparison}
+          aria-label="Compare memories"
+          tabIndex={-1}
+          className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-4 outline-none"
+        >
           <Side
             label="A · this memory"
+            memoryId={current.memory_id}
             memKey={current.memory_key}
             value={current.value}
             pinned={current.pinned}
@@ -1593,7 +1766,7 @@ function ConflictsPanel() {
               restate ? "B · the value that replaced it" : cut ? "B · a memory outside your read scope" : undefined
             }
           />
-        </div>
+        </section>
         {picked.peer && (
           <Button
             type="secondary"
@@ -1616,7 +1789,11 @@ function ConflictsPanel() {
         {/* conflicts.propose_revision reads no high row, so a sensitive conflict gets none; a
             restatement is kept or removed, not revised. */}
         {current.sensitivity !== "high" && !restate && (
-          <RevisionHint key={current.memory_id} memoryId={current.memory_id} />
+          <RevisionHint
+            key={`${queueKey}/${current.memory_id}/${current.version}/${suggestionsAsked}`}
+            memoryId={current.memory_id}
+            automatic={suggestionsAsked && !suggestions.has(selectedPair)}
+          />
         )}
         <div className="mt-4 flex items-center justify-end gap-2 flex-wrap">
           <Button
@@ -1700,6 +1877,8 @@ function ConflictsPanel() {
             onPick={(i) => {
               if (i !== at) setReason("");
               setIndex(i);
+              comparison.current?.focus();
+              comparison.current?.scrollIntoView?.({ block: "nearest" });
             }}
             busy={loadingMore}
             picking={!busy}
@@ -1713,6 +1892,7 @@ function ConflictsPanel() {
           fillWidth
           className="mt-3"
           busy={loadingMore}
+          disabled={loadingResolver}
           onClick={() => void loadMore()}
         >
           Load more
@@ -1781,30 +1961,35 @@ const SUGGESTION_LABEL: Record<RevisionSuggestion["decision"], string> = {
 
 /** conflicts.propose_revision, read when asked: which decision fits the conflict, over
  *  every peer. It changes nothing. */
-function RevisionHint({ memoryId }: { memoryId: string }) {
+function RevisionHint({ memoryId, automatic }: { memoryId: string; automatic: boolean }) {
   const identity = useIdentity();
   // null until asked; `gone` when the conflict is no longer open.
   const [hint, setHint] = useState<RevisionSuggestion[] | "gone" | null>(null);
+  const mounted = useMounted();
   const [busy, setBusy] = useState(false);
   const region = useRef<HTMLDivElement>(null);
-  const ask = async () => {
+  const ask = async (manual = true) => {
     setBusy(true);
     try {
       const r = await proposeRevision({ org: identity.org, namespace: identity.namespace }, memoryId);
+      if (!mounted.current) return;
       setHint(r.found ? r.suggestions : "gone");
       // The link that had focus is gone; the answer takes it.
-      region.current?.focus();
+      if (manual) region.current?.focus();
     } catch (e) {
-      toastError("Couldn't read a suggestion", e, { read: true });
+      if (manual && mounted.current) toastError("Couldn't read a suggestion", e, { read: true });
     } finally {
-      setBusy(false);
+      if (mounted.current) setBusy(false);
     }
   };
+  useEffect(() => {
+    if (automatic && hint === null && !busy) void ask(false);
+  }, [automatic]);
   return (
     <div className="mt-3 text-sm">
       {hint === null && (
         <Link component="button" size="sm" onClick={() => void ask()} disabled={busy}>
-          Suggest a decision
+          {busy ? "Checking the decision…" : "Suggest a decision"}
         </Link>
       )}
       {/* Mounted empty, so the answer is announced when it fills in. */}
@@ -1814,7 +1999,8 @@ function RevisionHint({ memoryId }: { memoryId: string }) {
         {Array.isArray(hint) &&
           hint.map((s) => (
             <p key={s.decision}>
-              <strong>{SUGGESTION_LABEL[s.decision]}</strong>: {s.rationale}
+              <span className="text-text-muted">Rule-based suggestion for memory A · </span>
+              <strong>{SUGGESTION_LABEL[s.decision]}</strong> — {s.rationale}
             </p>
           ))}
       </div>
@@ -2261,7 +2447,15 @@ function mergeUndone(a: Map<string, string>, b: Map<string, string>): Map<string
   return out;
 }
 
-function AutoResolvedPanel() {
+function AutoResolvedPanel({ active }: { active: boolean }) {
+  // Pages survive a tab switch. A request to open a drawer belongs only to the latest selection on this visit.
+  const lookup = useRef<AbortController | null>(null);
+  useEffect(() => () => lookup.current?.abort(), [active]);
+  const beginLookup = () => {
+    lookup.current?.abort();
+    lookup.current = new AbortController();
+    return lookup.current.signal;
+  };
   const identity = useIdentity();
   const whoami = useStore((s) => s.whoami);
   const roleRead = useNamespaceRoleRead(identity.namespace);
@@ -2284,8 +2478,7 @@ function AutoResolvedPanel() {
   // The panel is keyed by namespace, so a reply that lands after it goes is dropped.
   const mounted = useRef(true);
   const loadingRef = useRef(false);
-  // The last page removes Load more, which held the focus: it goes to the first Undo that
-  // page added, else the last one in the list.
+  // The last page removes Load more, so the first added action takes focus.
   const listBox = useRef<HTMLDivElement>(null);
   const focusAdded = useRef<number | null>(null);
   const oldest = (rows ?? []).map((r) => r.ts).reduce(earlierTime, "");
@@ -2300,7 +2493,7 @@ function AutoResolvedPanel() {
   useAbortableEffect(
     (signal, live) => {
       setLoadError(null);
-      listAutoResolved({ org: identity.org, namespace: identity.namespace }, { signal })
+      listAutoResolved({ org: identity.org, namespace: identity.namespace }, { signal: queueReadSignal(signal) })
         .then((r) => {
           if (!live()) return;
           setRows(r.rows || []);
@@ -2313,14 +2506,75 @@ function AutoResolvedPanel() {
     [identity.org, identity.namespace, reload],
   );
 
+  // Both a status refresh and Undo can replace the focused action. Check focus when the
+  // reply arrives so moving away during the request keeps the user's new selection.
+  const beforeUpdate = useRef<HTMLElement | null>(null);
+  const rememberFocus = () => {
+    const focused = document.activeElement;
+    beforeUpdate.current = focused instanceof HTMLElement && listBox.current?.contains(focused) ? focused : null;
+  };
+  useLayoutEffect(() => {
+    const previous = beforeUpdate.current;
+    beforeUpdate.current = null;
+    if (active && previous && !previous.isConnected && document.activeElement === document.body) {
+      const key = previous.dataset.focusKey;
+      if (key) keyedTarget(key)?.focus();
+    }
+  }, [rows, active, outcome, undone]);
+
+  // A drawer write can restore a retired memory or delete its replacement. Keep the loaded pages and cursor.
+  const memoriesVersion = useStore((s) => s.memoriesVersion);
+  const [checkedVersion, setCheckedVersion] = useState(memoriesVersion);
+  useAbortableEffect(
+    async (signal, live) => {
+      if (!active || !rows?.length || loadingMore || checkedVersion === memoriesVersion) return;
+      try {
+        const refreshed: AutoResolvedRow[] = [];
+        // Each row names at most two of the 5,000 IDs accepted in one status read.
+        const batch = 2500;
+        for (let i = 0; i < rows.length && live(); i += batch) {
+          const part = await autoResolvedNow(
+            { org: identity.org, namespace: identity.namespace },
+            rows.slice(i, i + batch),
+            { signal: queueReadSignal(signal) },
+          );
+          refreshed.push(...part);
+        }
+        if (!live()) return;
+        rememberFocus();
+        setRows(refreshed);
+        setCheckedVersion(memoriesVersion);
+        // Keep local Undo results unless the memory has since been retired or removed again.
+        setOutcome((current) => {
+          const next = new Map(current);
+          for (const r of refreshed) {
+            const key = entryKey(r);
+            if (outcome.get(key) !== "restored" || current.get(key) !== "restored") continue;
+            // Only an automatic cleanup undo cleared the expiry in the first place.
+            const expiredAgain = r.current?.expired && CLEAN_UP_REASONS.includes(r.reason);
+            if (expiredAgain || r.current?.status === "deleted" || r.current?.status === "superseded") next.delete(key);
+          }
+          return next;
+        });
+      } catch (error) {
+        if (live()) toastError("Couldn't refresh retired memories", error, { read: true });
+      }
+    },
+    [active, rows, loadingMore, memoriesVersion, checkedVersion],
+  );
+
   useAbortableEffect(
     (signal, live) => {
       if (!oldest) return;
       // Re-reads from the oldest row on show up to now (audit.list has no upper bound);
       // capped at UNSUPERSEDED_MAX_PAGES, and what is known stays on screen meanwhile.
-      listUnsuperseded({ org: identity.org, namespace: identity.namespace }, { since: oldest, signal })
+      listUnsuperseded(
+        { org: identity.org, namespace: identity.namespace },
+        { since: oldest, signal: queueReadSignal(signal) },
+      )
         .then((m) => {
           if (!live()) return;
+          rememberFocus();
           setUndone((prev) => mergeUndone(prev, m));
           setUndoneSince(oldest);
         })
@@ -2330,7 +2584,7 @@ function AutoResolvedPanel() {
           if (live()) setUndoneSince(oldest);
         });
     },
-    [identity.org, identity.namespace, oldest],
+    [identity.org, identity.namespace, oldest, checkedVersion],
   );
 
   // A row retired again after an undo is retired, so the undo must be the later event, and
@@ -2413,6 +2667,7 @@ function AutoResolvedPanel() {
       const became = await runUndo(r);
       if (!mounted.current) return;
       const restored = became === "restored";
+      rememberFocus();
       setOutcome((m) => new Map(m).set(k, became));
       const said = restored
         ? `Restored ${r.memory_key}`
@@ -2430,39 +2685,111 @@ function AutoResolvedPanel() {
     }
   };
 
+  // A memory can be the replacement in one record and retired in another.
+  const unavailable = useMemo(() => {
+    const states = new Map<string, AutoResolvedRow["current"]>();
+    for (const r of rows ?? []) {
+      if (r.current) states.set(r.memory_id, r.current);
+      if (r.replacement) states.set(r.superseded_by, r.replacement);
+    }
+    // Undoing a replacement leaves any independent expiry in force.
+    for (const r of rows ?? []) {
+      if (CLEAN_UP_REASONS.includes(r.reason) && outcome.get(entryKey(r)) === "restored") states.delete(r.memory_id);
+    }
+    return (id: string) => {
+      const state = states.get(id);
+      return state?.status === "deleted" ? "Deleted" : state?.expired ? "Expired" : null;
+    };
+  }, [rows, outcome]);
+  const undoState = (r: AutoResolvedRow) => {
+    const state = outcome.get(entryKey(r)) ?? (CLEAN_UP_REASONS.includes(r.reason) ? cleanUpState(r) : null);
+    if (state === "gone" || state === "too_late") return state;
+    if (state === "restored" || undoneBefore(r)) return "restored";
+    if (state === "undo") return "undo";
+    // Without the row it retired behind, an Undo could only be an unguarded restore.
+    if (!r.superseded_by) return null;
+    // A guarded restore cannot undo a later deletion or a different retirement.
+    if (
+      r.current?.status === "deleted" ||
+      (r.current?.status === "superseded" && r.current.superseded_by !== r.superseded_by)
+    )
+      return "gone";
+    return known(r) ? "undo" : "checking";
+  };
+  const opensMemory = (r: AutoResolvedRow) =>
+    !unavailable(r.memory_id) ||
+    (r.superseded_by && r.superseded_by_key && !CLEAN_UP_REASONS.includes(r.reason) && !unavailable(r.superseded_by));
+  const inspected = useStore((s) => s.inspectedMemoryKey);
+  const nav = useRowNav({
+    enabled: active && !inspected && !!rows?.some((r) => opensMemory(r) || undoState(r) === "undo"),
+  });
+  // Both links return to the first action left on the same retirement if their opener disappears.
+  const rowFocusKey = (r: AutoResolvedRow) => `retirement:${identity.namespace}:${entryKey(r)}`;
+  const memoryLink = (
+    r: AutoResolvedRow,
+    kind: "retired" | "replacement",
+    id: string,
+    key: string,
+    primary: boolean,
+  ) => {
+    const focusKey = rowFocusKey(r);
+    const reason = unavailable(id);
+    if (reason) {
+      const lastTarget = kind === "retired" && !opensMemory(r) && undoState(r) !== "undo";
+      return (
+        <div
+          className="text-sm text-text-muted"
+          data-focus-key={lastTarget ? focusKey : undefined}
+          tabIndex={lastTarget ? -1 : undefined}
+        >
+          <span className="block break-all font-mono text-xs">{key}</span>
+          <span>{reason}</span>
+        </div>
+      );
+    }
+    return (
+      <MemoryKey
+        focusKey={focusKey}
+        primary={primary}
+        kind={kind}
+        beginLookup={beginLookup}
+        memoryId={id}
+        memKey={key}
+      />
+    );
+  };
+
   const status = (r: AutoResolvedRow) => {
-    const cleanedUp = CLEAN_UP_REASONS.includes(r.reason);
-    const o = outcome.get(entryKey(r)) ?? (cleanedUp ? cleanUpState(r) : undefined);
+    const o = undoState(r);
     if (o === "gone") {
       return <span className="text-sm text-text-muted">Changed since</span>;
     }
     if (o === "too_late") {
       return <span className="text-sm text-text-muted">Can no longer be restored</span>;
     }
-    if (o === "restored" || undoneBefore(r)) {
+    if (o === "restored") {
       return (
         <span className="inline-flex items-center gap-1 text-sm text-success">
           <Icon name="check" size="sm" aria-hidden="true" /> Restored
         </span>
       );
     }
-    if (o !== "undo") {
-      // Without the row it retired behind, an Undo could only be an unguarded restore.
-      if (!r.superseded_by) return null;
-      if (!known(r)) return <span className="text-sm text-text-muted">Checking…</span>;
-    }
+    if (o === null) return null;
+    if (o === "checking") return <span className="text-sm text-text-muted">Checking…</span>;
     return (
       <Unavailable reason={restoreReason}>
-        <Button
+        <BusyButton
           type="secondary"
           htmlType="button"
           iconLeft="history"
+          data-focus-key={rowFocusKey(r)}
+          data-row-open={opensMemory(r) ? undefined : ""}
           onClick={() => undo(r)}
-          disabled={busy.has(entryKey(r))}
+          busy={busy.has(entryKey(r))}
           aria-label={`Undo retirement of ${r.memory_key}`}
         >
           Undo
-        </Button>
+        </BusyButton>
       </Unavailable>
     );
   };
@@ -2478,15 +2805,15 @@ function AutoResolvedPanel() {
         kind="empty"
         icon="secure"
         title="Nothing retired automatically"
-        description="Memories Loom retires on its own in the last 30 days show here, each with an Undo."
+        description="No automatic retirements were recorded in the last 30 days. Pending disagreements appear in Conflicts."
       />
     );
   }
   return (
-    <div>
+    <div ref={nav}>
       <p className="text-sm text-text-muted mb-3 max-w-2xl">
-        Memories Loom retired on its own in the last 30 days. They no longer come back in recall, but history keeps
-        them. Undo brings one back. An expired memory can be brought back for 14 days.
+        The last 30 days of automatic retirements. Retired memories stay in history and leave normal searches. Undo
+        brings a memory back. An expired memory can be restored for 14 days.
       </p>
       <p className="sr-only" aria-live="polite">
         {announcement}
@@ -2501,14 +2828,14 @@ function AutoResolvedPanel() {
           headers={[
             { label: "Key" },
             { label: "Why" },
-            { label: "Behind" },
+            { label: "Replaced by" },
             { label: "Retired", width: "120px" },
             { label: <span className="sr-only">Undo</span>, width: "140px" },
           ]}
           rows={(rows ?? []).map((r) => ({
             id: entryKey(r),
             items: [
-              { label: <span className="block min-w-0 truncate font-mono text-xs">{r.memory_key}</span> },
+              { label: memoryLink(r, "retired", r.memory_id, r.memory_key, true) },
               {
                 label: (
                   <span className="text-sm">
@@ -2520,6 +2847,8 @@ function AutoResolvedPanel() {
               {
                 label: CLEAN_UP_REASONS.includes(r.reason) ? (
                   <span className="text-sm text-text-muted">Nothing replaced it</span>
+                ) : r.superseded_by && r.superseded_by_key ? (
+                  memoryLink(r, "replacement", r.superseded_by, r.superseded_by_key, !!unavailable(r.memory_id))
                 ) : (
                   <span className="block min-w-0 truncate font-mono text-xs">
                     {r.superseded_by_key || r.superseded_by || "—"}
@@ -2552,7 +2881,7 @@ function AutoResolvedPanel() {
 
 // ─── Exceptions (allowlist) panel ──────────────────────────────────────
 
-function AllowlistPanel() {
+function AllowlistPanel({ onOpen }: { onOpen: (tab: QueueTab) => void }) {
   const identity = useIdentity();
   const removeReason = useOpReason("conflicts.allowlist_remove", identity.namespace);
   const [rows, setRows] = useState<AllowlistRow[] | null>(null);
@@ -2575,7 +2904,7 @@ function AllowlistPanel() {
     (signal, live) => {
       setRefreshing(true);
       setError(null);
-      listAllowlist({ org: identity.org, namespace: identity.namespace }, { signal })
+      listAllowlist({ org: identity.org, namespace: identity.namespace }, { signal: queueReadSignal(signal) })
         .then((r) => {
           if (live()) setRows(r.rows || []);
         })
@@ -2619,7 +2948,13 @@ function AllowlistPanel() {
         kind="empty"
         icon="line-in-circle"
         title="No allowed exceptions"
-        description="Pairs of memories or of definitions that an admin said may coexist. A pair is added by Allow both, on a conflict or on a name whose two definitions differ."
+        description="An admin creates an exception by choosing Allow both on a conflict or on two definitions that disagree. Unresolved conflicts have no exception yet."
+        action={{ label: "Open Conflicts", onClick: () => onOpen("conflicts") }}
+        actions={
+          <Button type="secondary" htmlType="button" onClick={() => onOpen("definitions")}>
+            Open Definitions
+          </Button>
+        }
       />
     );
   }
@@ -2711,7 +3046,8 @@ function PeerSide({
 }) {
   const identity = useIdentity();
   const listed = peerId ? rows.find((r) => r.memory_id === peerId) : undefined;
-  const read = useMemoryById(identity.org, listed ? undefined : peerId).row;
+  const fetched = useMemoryById(identity.org, listed ? undefined : peerId).row;
+  const read = fetched?.namespace === identity.namespace ? fetched : null;
   useEffect(() => {
     if (peerId && read) onRead({ id: peerId, key: read.memory_key });
   }, [peerId, read, onRead]);
@@ -2722,6 +3058,7 @@ function PeerSide({
   return (
     <Side
       label={label}
+      memoryId={peer.memory_id}
       memKey={peer.memory_key}
       value={peer.value}
       pinned={peer.pinned}
@@ -2732,7 +3069,81 @@ function PeerSide({
   );
 }
 
+/** A key can belong to several writers. Resolve the exact identity on demand. */
+function MemoryKey({
+  focusKey,
+  memoryId,
+  memKey,
+  beginLookup,
+  kind,
+  primary,
+}: {
+  focusKey?: string;
+  primary?: boolean;
+  kind?: "retired" | "replacement";
+  memoryId: string;
+  memKey: string;
+  beginLookup?: () => AbortSignal;
+}) {
+  const { org, namespace } = useIdentity();
+  const inspect = useStore((s) => s.inspect);
+  const mounted = useMounted();
+  const [opening, setOpening] = useState(false);
+  const open = async () => {
+    const signal = beginLookup?.();
+    setOpening(true);
+    try {
+      const row = await getMemoryById(org, memoryId, {
+        omit_high_value: true,
+        signal: signal && queueReadSignal(signal),
+      });
+      if (!mounted.current || signal?.aborted) return;
+      if (
+        !row.found ||
+        row.namespace !== namespace ||
+        row.memory_id !== memoryId ||
+        row.memory_key !== memKey ||
+        !row.agent
+      ) {
+        toast("This memory is no longer available here.", "error");
+        return;
+      }
+      inspect(memKey, {
+        memoryId,
+        agent: row.agent,
+        userId: row.user_id,
+        sessionId: row.session_id,
+        namespace,
+        exact: true,
+      });
+    } catch (e) {
+      if (mounted.current && !signal?.aborted) toastError("Couldn't open the memory", e, { read: true });
+    } finally {
+      if (mounted.current) setOpening(false);
+    }
+  };
+  return (
+    <Link
+      component="button"
+      type="button"
+      size="sm"
+      weight="mono"
+      data-focus-key={focusKey}
+      data-row-open={primary ? "" : undefined}
+      aria-label={kind ? `Open ${kind} memory ${memKey}` : `Open memory ${memKey}`}
+      aria-disabled={opening || undefined}
+      className="max-w-full break-all text-left underline"
+      onClick={() => {
+        if (!opening) void open();
+      }}
+    >
+      {memKey}
+    </Link>
+  );
+}
+
 function Side({
+  memoryId,
   label,
   memKey,
   value,
@@ -2741,6 +3152,7 @@ function Side({
   peerId,
   sensitive,
 }: {
+  memoryId?: string;
   label: string;
   memKey: string;
   value: unknown;
@@ -2751,11 +3163,18 @@ function Side({
   sensitive?: boolean;
 }) {
   // How many memories rest on this side, in view before a decision retires it.
-  const resting = useRestingOn(useIdentity(), memKey === "—" ? [] : [memKey]);
+  const identity = useIdentity();
+  const resting = useRestingOn(identity, memoryId ? [memKey] : []);
   return (
     <Panel tone="surface-2" padding="sm">
       <div className="text-xs text-text-muted mb-1.5">{label}</div>
-      <div className="font-mono text-xs text-text mb-2 truncate">{memKey}</div>
+      <div className="font-mono text-xs text-text mb-2">
+        {memoryId ? (
+          <MemoryKey key={`${identity.org}/${identity.namespace}/${memoryId}`} memoryId={memoryId} memKey={memKey} />
+        ) : (
+          memKey
+        )}
+      </div>
       <div className="text-sm text-text mb-2 leading-snug min-h-10">
         {sensitive ? (
           <span className="text-text-muted">{SENSITIVE_READ_BY_KEY}</span>

@@ -403,8 +403,8 @@ def test_a_set_filters_by_the_facets_its_sources_declare(
     points = {"wiki": "number", "docs": "keyword"}
     reads: list[list[str]] = []
 
-    async def live(org: str, namespaces: Any) -> dict[tuple[str, str], str]:
-        return {("ns", "wiki"): "w", ("ns", "docs"): "d"}
+    async def live(org: str, namespaces: Any, *, kinds: Any = ()) -> dict[tuple[str, str], str]:
+        return {} if kinds else {("ns", "wiki"): "w", ("ns", "docs"): "d"}
 
     async def declared_facets(
         org: str, sources: Any, **_: Any

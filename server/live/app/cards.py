@@ -50,7 +50,7 @@ from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Final, NamedTuple, cast
 
 from clickhouse_connect.datatypes.registry import get_from_name
 
@@ -92,7 +92,7 @@ if TYPE_CHECKING:
     from server.knowledge.api.models_catalog import CatalogCard, LiveOperationView
     from server.knowledge.app.address_copies import StoredFields
     from server.knowledge.app.catalog import IndexLine
-    from server.knowledge.domain.catalog_card import CardState
+    from server.knowledge.domain.catalog_card import CardState, CardType
 
 log = logging.getLogger(__name__)
 
@@ -589,23 +589,39 @@ def publish(org: str, ns: str) -> None:
 # ---- the cards run
 
 
+def _head_key(row: SourceRow) -> tuple[Any, ...]:
+    """Fields of a registration head whose change invalidates a cards run's value sample
+    and per-run refusal cache."""
+    return (
+        row.source_id,
+        row.version,
+        row.generation,
+        row.active_spec,
+        row.objects_json,
+        row.attested_objects,
+        row.value_columns,
+    )
+
+
 async def run_cards(org: str, ns: str, name: str) -> bool:
     """Cards steps until none is left to write, each in one of the process's
     CARDS_STEPS_AT_ONCE slots and then under its own claim: False when another process
     holds the claim, whose run builds the cards, or when an applied remove waits for it
     (`retiring`), which goes first; the run is tried again after either. The values are
-    read once per run, so every step compares against the same sample, a card's text is
-    screened once per run, and a card refused once is not tried again in the run. A step
-    that finds a card still waiting on its publication (`_owed`) writes nothing: the run
-    lets go of its slot and the claim and steps again OWED_WAIT_S later, up to OWED_WAITS
-    times in a row. A run ends at a step with nothing left, at one that did nothing (only
-    cards a hold keeps are left), when a card's publication outlasts those waits, or after
-    CARDS_RUN_STEPS steps; the next change resumes it. A refused or removed registration
-    is left as it is."""
+    read once per registration head, so every step compares against the same sample while
+    the head is unchanged and re-reads if the head changes mid-run; a card's text is
+    screened once per run, and a card refused once is not tried again until the head
+    changes. A step that finds a card still waiting on its publication (`_owed`) writes
+    nothing: the run lets go of its slot and the claim and steps again OWED_WAIT_S later,
+    up to OWED_WAITS times in a row. A run ends at a step with nothing left, at one that
+    did nothing (only cards a hold keeps are left), when a card's publication outlasts
+    those waits, or after CARDS_RUN_STEPS steps; the next change resumes it. A refused or
+    removed registration is left as it is."""
     values: dict[str, dict[str, ColumnValues]] | None = None
+    last_head: tuple[Any, ...] | None = None
     refused: set[str] = set()
     screened: dict[str, str] = {}
-    steps = waits = 0
+    steps = waits = restarts = 0
     while steps < CARDS_RUN_STEPS:
         out: CardsRefresh | None = None
         async with (
@@ -619,6 +635,22 @@ async def run_cards(org: str, ns: str, name: str) -> bool:
             row = await registrations.row(org, ns, name, fresh=True)
             if row is None or row.deleted or row.check_state not in ("pending", "ready"):
                 return True
+            head = _head_key(row)
+            if last_head is not None and head != last_head:
+                # A change committed while this run was stepping: invalidate the cached
+                # value sample and refusal set so new value_columns and updated card texts
+                # are picked up instead of being dropped, and give the new head its own
+                # bounded step budget instead of inheriting the old head's spent steps.
+                values = None
+                refused.clear()
+                if steps > 0:
+                    if restarts < CARDS_LEASE_TRIES:
+                        restarts += 1
+                        steps = 0
+                    else:
+                        schedule_refresh(org, ns, name)
+                        return True
+            last_head = head
             # A page of the stored cards misses a card owed to ClickHouse, which the step
             # would write again.
             if not await _owed(org, ns, name):
@@ -644,7 +676,27 @@ async def run_cards(org: str, ns: str, name: str) -> bool:
             continue
         refused.update(out.refused)
         steps, waits = steps + 1, 0
-        if not out.more or not (out.written or out.retired or out.refused):
+        finishing = (
+            not out.more
+            or not (out.written or out.retired or out.refused)
+            or steps == CARDS_RUN_STEPS
+        )
+        if finishing:
+            # Check the fresh head after releasing the claim: a re-add committed during
+            # the last step whose refresh exhausted its lease retries while we held the
+            # claim must still get a run.
+            latest = await registrations.row(org, ns, name, fresh=True)
+            if (
+                latest is not None
+                and not latest.deleted
+                and latest.check_state in ("pending", "ready")
+                and _head_key(latest) != last_head
+            ):
+                if restarts < CARDS_LEASE_TRIES:
+                    restarts += 1
+                    steps = 0
+                    continue
+                schedule_refresh(org, ns, name)
             break
     return True
 
@@ -867,6 +919,8 @@ async def _fleet_has_lines() -> bool:
 
 class LiveCards:
     """The catalogue's live sources: a card per registration, and index lines."""
+
+    card_type: ClassVar[CardType] = "registration"
 
     async def cards(
         self, org: str, namespaces: Sequence[str], *, names: Collection[str] = ()

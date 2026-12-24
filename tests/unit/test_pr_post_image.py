@@ -2740,6 +2740,35 @@ def test_a_file_whose_registrations_cannot_be_read_keeps_those_of_the_index(
     assert ov.registrations == {OTHER: (), UTIL: ()}
 
 
+def test_a_hop_hands_the_sent_files_whose_registrations_it_could_not_read_to_the_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a hop stops handing the overlay's unread files to the registration
+    lookup, which notes them (`overlay_registrations_unread`): the index's registrations
+    of such a file answer for a text the overlay replaced, and nothing in `degraded` says
+    so."""
+    from server.code.app import registrations
+    from server.code.app.registrations import SeedRegistrations
+
+    def read(pf: Any, path: str) -> list[Any]:
+        if path == APP:
+            raise RecursionError
+        return []
+
+    handed: list[set[str]] = []
+
+    async def lookup(*a: Any, unread: Any = (), **kw: Any) -> SeedRegistrations:
+        handed.append(set(unread))
+        return SeedRegistrations()
+
+    monkeypatch.setattr(po, "registrations", read)
+    monkeypatch.setattr(registrations, "seed_registrations", lookup)
+    for direction in ("callers", "callees"):
+        _hop(monkeypatch, _index(), direction, "pkg.util::store", pr_number=7, pr_files={OTHER: ""})
+        _hop(monkeypatch, _index(), direction, "pkg.util::store", pr_number=7, pr_files={APP: ""})
+    assert handed == [set(), {APP}, set(), {APP}]
+
+
 def test_a_change_that_only_deletes_a_file_hides_its_rows() -> None:
     index = _index()
     ov = _overlay_of(index, {}, GONE_DIFF)

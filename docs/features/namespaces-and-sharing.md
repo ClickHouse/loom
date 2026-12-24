@@ -383,7 +383,7 @@ shared row ([share across namespaces](#share-across-namespaces) lists the ways):
 
 | Operation              | Role                 | Does                                                                                                                                                                                                                                                                                                                                                    |
 | ---------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `memory.promote`       | admin                | Copy a private memory into the namespace's shared layer (`loom.shared`), readable with `memory.search(scope="shared")`. Reversible for `reversible_for_days` (default 7). Refused with 409 `CHECKS_REQUIRED` under a required regression suite, as below.                                                                                               |
+| `memory.promote`       | admin                | Copy one of the namespace's own rows into its shared layer (`loom.shared`), readable with `memory.search(scope="shared")`. Reversible for `reversible_for_days` (default 7). Refused with 409 `CHECKS_REQUIRED` under a required regression suite, as below.                                                                                            |
 | `memory.demote`        | admin                | Tombstone the shared copy and its embedding; `was_reversible` says whether it was inside the window. The memory drawer's **Stop sharing** sends it, and is offered only while the namespace holds a live shared copy under the key (`memory.get`'s `shared`).                                                                                           |
 | `memory.copy_to`       | writer on the target | Self-service copy of a memory you can read into a namespace you can write, by key. Non-destructive; the copy is embedded in the call, so a search finds it at once, unless it is a `high` or `episodic` copy, which no search returns; a `profile` copy is not embedded, and the profile leg of `loom_search` finds it as it finds any profile section. |
 | `memory.cross_promote` | admin on both ends   | The operator form, addressed by memory id, with `cross_promoted_from_*` lineage on the target.                                                                                                                                                                                                                                                          |
@@ -864,6 +864,36 @@ async with Agent(org="acme", namespace="platform-team", agent="report") as agent
         print(f"{accepted} of {accepted + rejected} proposals accepted")
 ```
 
+### Private notes
+
+A note with `private: true` on `memory.set` or `memory.pin`, or saved with the **Private**
+switch of **Add memory** on, is about the team's namespace and is kept out of it.
+
+- **Where it lives.** In the person's own namespace, whatever namespace the call names. A
+  person who has none gets one with the first note. The save says `private: true` and names
+  the namespace; an answer without it did not keep the note private. A service account
+  cannot keep one: 403 `PRIVATE_UNAVAILABLE`.
+- **Who can read it.** The person, the agents that use their token, the organisation's
+  admins, and anyone the person gave access to that namespace. The team cannot, its
+  namespace's admins included. A read of the team's namespace by the note's owner shows
+  the note beside the team's rows, labelled `(private)`; everyone else gets the answer they
+  would get without it.
+- **What a session leaves in the team's namespace.** The turns, reports, observed steps and
+  briefs of the person's sessions are stored without the sentences that restate a note. A
+  run names the team's memories alone. The team's [audit log](observability/audit.md) and
+  call ledger hold no row of the save.
+- **What the filter can miss.** It compares words, not meaning, so a paraphrase stays in. So
+  does what the agent itself writes to the team, a question it asks, and the conversation of
+  a namespace that records conversations. The
+  [exact rules](../architecture/security.md#private-notes) say what counts as repeating.
+- **After a rollback, save none.** A server of a release without private notes ignores
+  `private` and saves the note to the team. Every server has to run this release again
+  first; while an older one answers, this release refuses the save with 503 `OVERLOADED`,
+  `reason: "rollout_incomplete"`.
+
+To give a note to the team, open it in the dashboard and choose **Move to** the team's
+namespace ([private notes on the Memories page](dashboard.md#private-notes)).
+
 ### What a session is given from other namespaces
 
 `context.pack`, in every mode, carries an `other_namespaces` section ahead of the pack's
@@ -1169,10 +1199,13 @@ definitions disagree ([below](#disputed-definitions-in-the-worklist)), the
 the memories agents reported as misleading
 ([below](#misleading-memories-in-the-worklist)), the `upstream_changed` kind
 the memories resting on a memory that changed since
-([below](#changed-upstreams-in-the-worklist)), the `stale_section` kind the
-document sections that may be stale ([below](#stale-document-sections-in-the-worklist)),
-the `stale_term` kind the team vocabulary terms whose code changed
-([below](#possibly-stale-terms-in-the-worklist)), the `report`
+([below](#changed-upstreams-in-the-worklist)), the `entity_suggestion` kind the entity
+suggestions that wait for an admin's decision, one entry per entity kind
+([entity graph](entity-graph.md#entity-suggestions-and-decisions-on-addresses)), the
+`stale_section` kind the document sections that may be stale
+([below](#stale-document-sections-in-the-worklist)), the `stale_term` kind the team
+vocabulary terms whose code changed ([below](#possibly-stale-terms-in-the-worklist)), the
+`report`
 kind the open [problem reports](../architecture/knowledge-reports.md)
 ([below](#reports-in-the-worklist)), the `curator_draft` kind the answers the curator
 drafted that wait for an admin ([below](#drafted-answers-in-the-worklist)), the
@@ -1180,7 +1213,9 @@ drafted that wait for an admin ([below](#drafted-answers-in-the-worklist)), the
 ([below](#skill-drafts-in-the-worklist)), the `document_draft` kind the agents' document
 drafts that wait for a person ([below](#document-drafts-in-the-worklist)), the
 `suite_draft` kind the regression suites whose draft cases wait for an admin
-([below](#suite-drafts-in-the-worklist)), the `channel_pending_notice` kind the Slack
+([below](#suite-drafts-in-the-worklist)), the `extractor_audit_due` kind the source
+extractor versions whose links serve as leads until an admin's audit passes them
+([below](#extractor-audits-in-the-worklist)), the `channel_pending_notice` kind the Slack
 channels a source follows by name that wait for an admin to post and confirm the
 source's notice ([below](#channels-waiting-for-their-notice-in-the-worklist)), the
 `channel_proposed` kind the public Slack channels a source's propose item offered that
@@ -1198,13 +1233,13 @@ that agents [ask a person to change](memory/conflicts-and-refusal.md#asking-for-
 name something a replaced or set-aside decision was about
 ([below](#names-of-a-replaced-decision-in-the-worklist)). The order of kinds is fixed and
 every answer keeps it: conflicts, disputed definitions, memories contradicted by users,
-misleading memories, changed evidence, changed upstreams, stale document sections, possibly stale terms,
-reports, stale
-verifications, reviews, meeting and chat decisions,
-proposals, link suggestions, change requests, duplicates, learnings, drafted answers,
-skill drafts, document drafts, suite drafts, channels waiting for their notice, questions,
-corrections, then memories that name something of a replaced decision, so
-what is served wrong comes first, then what waits unserved, then what may only need a look. The
+misleading memories, changed evidence, changed upstreams, entity suggestions, stale document
+sections, possibly stale terms, reports, stale verifications, reviews, meeting and chat
+decisions, proposals, link suggestions, change requests, duplicates, learnings, drafted
+answers, skill drafts, document drafts, suite drafts, extractor audits, channels waiting for
+their notice, channels a propose item offered, questions, corrections, then memories that
+name something of a replaced decision, so what is served wrong comes first, then what waits
+unserved, then what may only need a look. The
 conflict total counts conflicted rows, and the kind's `open_conflicts` counts the open
 conflicts as `conflicts.list` counts them: two conflicted rows that name each other are
 one, and a conflicted row that none names back is one on its own. Under every other kind
@@ -1251,8 +1286,9 @@ response's `degraded` list names it too, and the other kinds answer. A kind in
 `not_listed` has no total: nothing in the answer says
 whether anything of it waits. Every kind above is listed to every viewer, except
 `skill_draft`, `document_draft` and `correction`, which are listed to a writer, and
-`stale_term`, `report`, `duplicate`, `curator_draft`, `suite_draft`,
-`channel_pending_notice` and `channel_proposed`, which are listed to an admin.
+`entity_suggestion`, `stale_term`, `report`, `duplicate`, `curator_draft`, `suite_draft`,
+`extractor_audit_due`, `channel_pending_notice` and `channel_proposed`, which are listed
+to an admin.
 
 A server process runs one read of a kind of entries at a time for one namespace, limit
 and read scope (two under the Postgres memory authority, where a call that waited for
@@ -1297,10 +1333,10 @@ them is derived from another:
 
 | Number                                            | What it proves                                                                                                     | What it does not                                                               | A share of                                                        |
 | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
-| `served_count`, `served_agents`, `last_served_at` | A retrieval read returned a live copy of the key in the window (the daily served rows).                            | That any reader relied on it.                                                  | `served_total`: every served read of the namespace in the window. |
+| `served_count`, `served_agents`, `last_served_at` | A retrieval read returned a live copy of the key in the window (the daily served rows).                            | That any reader used it.                                                       | `served_total`: every served read of the namespace in the window. |
 | `runs`                                            | That many distinct runs were served the key in the window (the [read receipts](../architecture/read-receipts.md)). | That a run used the key.                                                       | The runs that read the key under a run label; `runs` is exact.    |
 | `grades` (`pass`, `fail`, `ungraded`)             | The grade of each readable run, as stored when the call is made.                                                   | That the key caused a pass or a failure: a grade is its run's, not the item's. | `runs_readable`, which the three grades sum to.                   |
-| `used_count`                                      | A client reported relying on this row.                                                                             | That the row was right.                                                        | The row's own reports over all time, not the window, not the key. |
+| `used_count`                                      | A client reported using this row.                                                                                  | That the row was right.                                                        | The row's own reports over all time, not the window, not the key. |
 | `harm_count`                                      | A client reported harm from this row.                                                                              | That the report was reviewed.                                                  | The row's own reports over all time, not the window, not the key. |
 
 A run counts when a read receipt of the key carries its label. A read under no run, a
@@ -1448,7 +1484,7 @@ expires those of the kind that no person wrote.
 
 The `evidence_changed` kind lists the served facts of the namespace whose source document
 changed or is gone. The rule that finds them is the one
-[the curator](../architecture/curator.md) lists its stale facts with: the worklist reads
+[the curator](../architecture/curator.md) lists its `stale` facts with: the worklist reads
 that rule's answer and compares nothing itself. The rule judges three kinds of fact. A
 fact graded `cited` is listed when a shared document it cites holds another title or text
 than the fact cited, or was deleted. A definition taken from a shared document (its
@@ -1562,8 +1598,9 @@ written or confirmed
 ([a name a replaced decision was about](memory/history-and-provenance.md#a-name-a-replaced-decision-was-about)).
 Each memory is one entry, under the newest decision that marks it: `target_key` and `ref` are
 its key and id, `agent`, `user_id` and `session_id` its writer identity, `state` is `replaced`
-or `set_aside`, `waiting_since` when that happened, and `replaced` the mark as a search hit
-carries it. The entries of one decision stand together, those of the newest replacement first,
+or `set_aside`, `waiting_since` when that happened, `replaced` the mark as a search hit
+carries it, and `source_class` the memory's class: over MCP a copied memory's mark is fenced as
+on its search hit. The entries of one decision stand together, those of the newest replacement first,
 and `groups_total` counts the decisions.
 
 The read stops after 1 second, or what is left of the call's budget if that is shorter, after
@@ -1830,6 +1867,30 @@ A suite leaves the kind when none of its drafts is pending: an admin publishes a
 under each draft's id (`settle_op: knowledge.suites.publish`, `settle_role: admin`) or
 dismisses it. The admin's next read no longer lists it.
 
+#### Extractor audits in the worklist
+
+The `extractor_audit_due` kind lists the reference extractor versions of the namespace's
+active sources whose links serve as leads: a rule of the source's own profile until its
+labels pass, and a rule Loom ships once its labels put it below the floor
+([extractor audits](../architecture/links.md#extractor-audits)). The kind is listed to an
+admin of the namespace (`listing_role: admin`), the role that labels samples. A writer or
+a viewer gets the kind in `not_listed` with `cause: role`.
+
+Each version is one entry: `target_kind` is `extractor`, `target_key` and `ref` are
+`<source>/<id>@<version>`, `agent` is `-` and `revision` is the version. `state` says why
+it waits: `too_few_labels`, `below_floor`, or `undecided` when it has enough labels and
+neither passes nor falls below the floor. `label` names the source, the extractor and the
+correct labels that would promote it, or says that no number would and the rule must
+change. `waiting_since` is when the source's profile was last applied, or when the source
+was added for a profile never applied. The entries are ordered by source and extractor;
+`total` is exact and `capped` is never set.
+
+A version leaves the kind when its labels pass it (`settle_op: knowledge.links.audit`,
+`settle_role: admin`), labelled on the dashboard's Review queue → Link audits, or when the
+profile stops running it. Every replica lists the change within 30 seconds. `loom
+worklist` names `loom call knowledge.links.audit action=status` with the version's source,
+extractor and version to read one: its counts and interval, with no label written.
+
 #### Channels waiting for their notice in the worklist
 
 The `channel_pending_notice` kind lists the Slack channels that a Slack source of the
@@ -1985,6 +2046,7 @@ loom worklist --namespace <ns> --kind stale_section        # the document sectio
 loom call namespace.worklist namespace=<ns> kinds:='["curator_draft"]'  # the curator's drafted answers, for an admin
 loom call namespace.worklist namespace=<ns> kinds:='["skill_draft"]'  # the skill drafts, for a writer
 loom worklist --namespace <ns> --kind suite_draft          # the suites whose draft cases wait, for an admin
+loom worklist --namespace <ns> --kind extractor_audit_due  # the source extractors whose links serve as leads, for an admin
 loom worklist --namespace <ns> --kind channel_pending_notice  # the followed channels waiting for their notice, for an admin
 loom worklist --namespace <ns> --kind channel_proposed     # the channels a propose item offered, for an admin
 loom worklist --namespace <ns> --kind link_suggestion      # the pending link and kind suggestions
@@ -2498,8 +2560,8 @@ The guide reaches agents without being asked for:
 - **In the directory,** each `namespace.browse` row of a public namespace carries its
   `guide_revision` and `guide_summary`, and `query` also matches the guide's summary,
   so an agent looking through many public namespaces finds the one whose guide
-  describes what it needs. A private row shows no guide to someone who is not a member,
-  and a restricted row shows none at all.
+  describes what it needs. A private namespace's row shows no guide to someone who is
+  not a member, and a restricted one's shows none at all.
 - **`namespace.get`** carries `guide_revision` and `guide_summary`.
 - **In an assistant answer** in a namespace with documents, the guide follows the source
   catalogue in the system block, fenced as stored data under a heading that says the
@@ -2649,15 +2711,15 @@ is not counted. The
 ladder uses none of the profile's counts, so it answers when the mentor is off too; a
 brief about no agent in particular has no ladder.
 
-| Rung                  | Source   | Counts                                                                                                                                                                                                                                                                                              |
-| --------------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `attempt`             | `server` | calls made, answered or not; not the dashboard's or the assistant's, a brief, or the verdict a deferred `memory.ask` leaves                                                                                                                                                                         |
-| `success`             | `server` | those that returned without an error; a read that found nothing counts                                                                                                                                                                                                                              |
-| `committed_write`     | `server` | `memory.set` calls that stored a row: not a no-op, a dry run or a replay                                                                                                                                                                                                                            |
-| `indexed_write`       | `server` | memories first created in the window (one per user, session and key), by any write op, with a vector from the current embedder, in a served status and not expired                                                                                                                                  |
-| `returned_hit`        | `server` | a `memory.search` or `memory.ask` that did not abstain, a `search.query` with a memory, document or conversation hit, a get that found its key                                                                                                                                                      |
-| `client_acknowledged` | `client` | distinct memory keys the agent reported relying on: `run.complete` `memories_used` and a `memory.outcome` by id that said `used` or `positive` and landed on a row; not a label by key (recorded under the row writer's agent), the Python SDK's `outcome` calls (no agent) or `memory.outcome_run` |
-| `task_outcome`        | `client` | the agent's runs graded `pass` or `fail` (`run.grade`), as the grader reported it                                                                                                                                                                                                                   |
+| Rung                  | Source   | Counts                                                                                                                                                                                                                                                                                         |
+| --------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `attempt`             | `server` | calls made, answered or not; not the dashboard's or the assistant's, a brief, or the verdict a deferred `memory.ask` leaves                                                                                                                                                                    |
+| `success`             | `server` | those that returned without an error; a read that found nothing counts                                                                                                                                                                                                                         |
+| `committed_write`     | `server` | `memory.set` calls that stored a row: not a no-op, a dry run or a replay                                                                                                                                                                                                                       |
+| `indexed_write`       | `server` | memories first created in the window (one per user, session and key), by any write op, with a vector from the current embedder, in a served status and not expired                                                                                                                             |
+| `returned_hit`        | `server` | a `memory.search` or `memory.ask` that did not abstain, a `search.query` with a memory, document or conversation hit, a get that found its key                                                                                                                                                 |
+| `client_acknowledged` | `client` | distinct memory keys the agent reported using: `run.complete` `memories_used` and a `memory.outcome` by id that said `used` or `positive` and landed on a row; not a label by key (recorded under the row writer's agent), the Python SDK's `outcome` calls (no agent) or `memory.outcome_run` |
+| `task_outcome`        | `client` | the agent's runs graded `pass` or `fail` (`run.grade`), as the grader reported it                                                                                                                                                                                                              |
 
 A returned hit does not show that the answer reached the model or changed its work.
 `ledger_from` is the agent's oldest ledger row in the window, and `ledger_retention_days`
