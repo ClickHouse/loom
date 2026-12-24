@@ -222,7 +222,7 @@ def _run_status(
         capture_output=True,
         text=True,
     )
-    return proc, calls.read_text() if calls.exists() else ""
+    return proc, calls.read_bytes().decode() if calls.exists() else ""
 
 
 def _runs(log: str) -> list[list[str]]:
@@ -2434,34 +2434,35 @@ def test_a_tsconfig_a_member_with_none_gains_leaves_its_files_to_the_members_bel
         assert (delta["deleted_files"], delta["skipped_files"]) == ([], [])
 
 
+@pytest.mark.parametrize("listed", ["gen/sub", "lib"])
 @pytest.mark.parametrize("named", ["SCIP_TS_PROJECTS", "the root's references"])
 def test_a_tsconfig_a_member_with_none_gains_rebuilds_each_project_listing_into_it(
-    tmp_path: Path, named: str
+    tmp_path: Path, named: str, listed: str
 ) -> None:
-    """`app` includes `../gen/sub`, so its list holds gen/sub/q.ts at both ends. At the
-    base `gen` has no tsconfig the commit holds: the harness ran it through one it
+    """`a` includes `../gen/sub` or `../lib`, so its list holds q.ts there at both ends. At
+    the base `gen` has no tsconfig the commit holds: the harness ran it through one it
     generates, or through one on disk that git did not track, which the tree reads where a
-    reference names it, and whose list could hold q.ts before app's. The window adds
-    gen's tsconfig.json, listing a.ts alone, and rebuilds `app` beside `gen`: the delta
-    holds the document of q.ts that app's run gives."""
+    reference names it, and whose list could hold q.ts, inside its directory or out of it,
+    before a's. The window adds gen's tsconfig.json, listing a.ts alone, and rebuilds `a`
+    beside `gen`: the delta holds the document of q.ts that a's run gives."""
     files = {
-        "app/tsconfig.json": json.dumps({"include": [".", "../gen/sub"]}),
-        "app/a.ts": "export const a = 1;\n",
+        "a/tsconfig.json": json.dumps({"include": [".", f"../{listed}"]}),
+        "a/a.ts": "export const a = 1;\n",
         "gen/a.ts": "export const g = 1;\n",
         "gen/package.json": json.dumps({"name": "gen"}),
-        "gen/sub/q.ts": "export const q = 1;\n",
+        f"{listed}/q.ts": "export const q = 1;\n",
     }
-    env = {"SCIP_TS_PROJECTS": "app gen"}
+    env = {"SCIP_TS_PROJECTS": "a gen"}
     if named != "SCIP_TS_PROJECTS":
-        references = [{"path": "./app"}, {"path": "./gen"}]
+        references = [{"path": "./a"}, {"path": "./gen"}]
         files["tsconfig.json"] = json.dumps({"files": [], "references": references})
         env = {}
     repo, base = _layout(tmp_path, files)
     (repo / "gen/tsconfig.json").write_text(json.dumps({"files": ["a.ts"]}))
     head = _commit(repo, "gen gets a tsconfig")
     delta = _compiled_delta(tmp_path, repo, base, head, env)
-    assert _targets(_runs((tmp_path / "calls").read_text())) == ["app", "gen"]
-    assert [f["path"] for f in delta["files"]] == ["app/a.ts", "gen/a.ts", "gen/sub/q.ts"]
+    assert _targets(_runs((tmp_path / "calls").read_text())) == ["a", "gen"]
+    assert [f["path"] for f in delta["files"]] == sorted(["a/a.ts", "gen/a.ts", f"{listed}/q.ts"])
     assert (delta["deleted_files"], delta["skipped_files"]) == ([], [])
 
 

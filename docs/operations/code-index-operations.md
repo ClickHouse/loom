@@ -1413,9 +1413,9 @@ memory the workers process has. The full index of such a tree takes about an hou
   change, which rebuilds every member. A link the base holds on the way to one of the
   paths, or below one, adds its target. Any file counts under an extended config the
   base holds unread, or a link that leads out of the tree. A config the base does not
-  hold owned nothing, but that of a member directory the base holds, which the harness
-  indexed there through a config it generated or one git did not track, lists that
-  directory. One past 1 MiB, one whose links lead out of the tree, to nothing or round
+  hold owned nothing, but a member's, of a member named by its config or of a directory
+  the base holds, which the harness may have indexed through one git did not track, may
+  list any file. One past 1 MiB, one whose links lead out of the tree, to nothing or round
   in a loop, or one whose syntax error leaves no JSON object is not read, and every
   member rebuilds. The window keeps the file's document while the project that owns it
   at the head compiles it. A rebuild, of every member or of fewer, lists a file no

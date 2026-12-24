@@ -973,17 +973,63 @@ def test_a_file_a_config_leaves_to_a_member_the_tree_has_no_config_of_takes_that
 
 def test_the_directories_a_commit_holds_are_read_as_paths(tmp_path: Path) -> None:
     """`_trees_at` reads each name as a path from the root: `:!y`, git's pathspec magic, is
-    the directory it names, and the root is one. A link to a directory, a file and a name
-    the commit holds nothing at, as a member directory a window adds, are none. A name the
-    batch input cannot carry, one holding a newline or a carriage return, which git strips
-    before the newline, counts as held, held or not."""
-    for directory in ("d", ":!y", "cr\r", "a\nb"):
+    the directory it names, as is one holding a carriage return inside it, and the root is
+    one. A link to a directory, a file and a name the commit holds nothing at, as a member
+    directory a window adds, are none. A name the batch input cannot carry, one holding a
+    newline or ending in a carriage return, which git strips before the newline, counts as
+    held, held or not."""
+    for directory in ("d", ":!y", "cr\r", "m\rid", "a\nb"):
         _write(tmp_path, f"{directory}/a.ts", "export const a = 1;\n")
     (tmp_path / "l").symlink_to("d")
     _write(tmp_path, "f", "f\n")
     base = _commit(tmp_path, "base")
-    names = [".", "d", ":!y", "cr\r", "a\nb", "new\nname", "l", "f", "added"]
-    assert _MOD._trees_at(tmp_path, base, names) == {".", "d", ":!y", "cr\r", "a\nb", "new\nname"}
+    names = [".", "d", ":!y", "cr\r", "m\rid", "n\rx", "a\nb", "new\nname", "l", "f", "added"]
+    held = {".", "d", ":!y", "cr\r", "m\rid", "a\nb", "new\nname"}
+    assert _MOD._trees_at(tmp_path, base, names) == held
+
+
+def test_a_config_name_ending_in_a_carriage_return_is_not_read_at_the_base(
+    tmp_path: Path,
+) -> None:
+    """git strips a carriage return before the newline that ends a batch line, so
+    `<base>:x.json\r` would read `x.json`: `_followed_at` leaves such a name unread, as one
+    holding a newline."""
+    _write(tmp_path, "x.json", "{}\n")
+    base = _commit(tmp_path, "base")
+    found, unread = _MOD._followed_at(tmp_path, base, ["x.json", "x.json\r", "a\nb"])
+    assert (sorted(found), unread) == (["x.json"], {"x.json\r", "a\nb"})
+
+
+@pytest.mark.parametrize("member", ["gen", "deep/app/build.json"])
+def test_a_member_config_the_base_lacks_may_have_listed_any_file(
+    tmp_path: Path, member: str
+) -> None:
+    """At the base the member's config is on disk, untracked: `gen/tsconfig.json`, which a
+    reference names, or `deep/app/build.json`, a member named by its config, both read
+    there; it lists `lib/q.ts` before `a`, whose `include` lists it too, as the more
+    specific holder. The window commits the config, listing its own file alone, and `a`
+    owns q.ts: the base's tree is unknown, so the config may have listed any file, as one
+    the base holds unread, and the window takes `a`."""
+    directory = str(Path(member).parent) if member.endswith(".json") else member
+    up = "../" * (directory.count("/") + 1)
+    _write(tmp_path, "a/tsconfig.json", json.dumps({"include": [".", "../lib"]}))
+    _write(tmp_path, "a/a.ts", "export const a = 1;\n")
+    _write(tmp_path, f"{directory}/g.ts", "export const g = 1;\n")
+    _write(tmp_path, "lib/q.ts", "export const q = 1;\n")
+    config = member if member.endswith(".json") else f"{member}/tsconfig.json"
+    projects = ["a", member]
+    if member == "gen":
+        references = [{"path": "./a"}, {"path": "./gen"}]
+        _write(tmp_path, "tsconfig.json", json.dumps({"files": [], "references": references}))
+    base = _commit(tmp_path, "base")
+    _write(tmp_path, config, json.dumps({"include": [".", f"{up}lib"]}))
+    at_base = _MOD.load_tree(tmp_path, _MOD._explicit_configs(projects))
+    assert _MOD.ownership_of(at_base, tmp_path, projects)["lib/q.ts"] == member
+    _write(tmp_path, config, json.dumps({"files": ["g.ts"]}))
+    _commit(tmp_path, "the config is committed")
+    tree = _MOD.load_tree(tmp_path, _MOD._explicit_configs(projects))
+    taken = _MOD.taken_over(tree, tmp_path, projects, [config], base)
+    assert taken == _MOD.Takeover({"a"}, set())
 
 
 def test_a_window_that_drops_a_workspace_member_through_a_manifest_link_keeps_the_full_set(

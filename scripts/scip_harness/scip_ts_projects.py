@@ -1888,12 +1888,12 @@ def _followed_at(
     """The blob each of `names` leads to at `commit`, read through the links on its way in
     the tree, a link to a directory included (`git cat-file --batch-check
     --follow-symlinks`), by name, and the names whose read leads out of the tree, to
-    nothing or round in a loop, or that the batch input cannot name (a newline). A name
-    the tree holds no file at is in neither. git answers a link it cannot follow on two
-    lines: `dangling`, `loop` or `notdir` with the name asked, or `symlink` with the target
-    outside the tree, of the size the header gives; a name it cannot find, on one, after
-    the name."""
-    unread = {name for name in names if "\n" in name}
+    nothing or round in a loop, or that the batch input cannot name (a newline, or a
+    carriage return at the end, which git strips). A name the tree holds no file at is in
+    neither. git answers a link it cannot follow on two lines: `dangling`, `loop` or
+    `notdir` with the name asked, or `symlink` with the target outside the tree, of the
+    size the header gives; a name it cannot find, on one, after the name."""
+    unread = {name for name in names if "\n" in name or name.endswith("\r")}
     asked = [name for name in names if name not in unread]
     if not asked:
         return {}, unread
@@ -4544,9 +4544,9 @@ def _trees_at(checkout: Path, commit: str, directories: Collection[str]) -> set[
     """The `directories` that `commit` holds as a directory, each read as a path from the
     root (`commit:<path>`) by one `git cat-file --batch-check`, not as a pathspec, which
     reads a name such as `:!y` as git's magic: a link, a file or nothing is none. One the
-    batch input cannot name counts as held: a newline ends its line, and git strips a
-    carriage return before it."""
-    held = {directory for directory in directories if "\n" in directory or "\r" in directory}
+    batch input cannot name counts as held: one holding a newline, which ends its line, or
+    ending in a carriage return, which git strips before it."""
+    held = {d for d in directories if "\n" in d or d.endswith("\r")}
     asked = sorted(set(directories) - held)
     if not asked:
         return held
@@ -4576,9 +4576,9 @@ def taken_over(
     `tools/tsconfig.json` that nothing references, owned no file at the base either, as a
     project leaves the pool only with a config that goes, a reference dropped, or a hub,
     `extends` or link change that rebuilds every member. With `base`, the configs are read
-    there (`_listed_at`): one the base does not hold owned nothing, but that of a member
-    directory the base holds, which the harness indexed there through a config it generates
-    or one git did not track (`_generated_members`), lists that directory, and each project the
+    there (`_listed_at`): one the base does not hold owned nothing, but a member's, of a
+    member named by its config or of a directory the base holds, which the harness may have
+    indexed there through one git did not track, may list any file, and each project the
     references they name there reach that the pool no longer holds counts too, as it took
     the files it owned out of the pool. A file counts where such a project, as a clean
     holder, comes before the file's owner at the head (`_owner_rank`), among the files
@@ -4637,11 +4637,13 @@ def taken_over(
             return Takeover(set(names) - failing, set(unbuilt))
         listed = found
         if missing := givers.keys() - found.keys():
-            # a member directory the base holds, whose config it does not, was indexed there
-            # through a config the harness generates, or one git did not track: its directory
-            members = {project_identity(p, checkout) for p in projects if (checkout / p).is_dir()}
-            for giver in _trees_at(checkout, base, missing & members):
-                listed[giver] = [giver]
+            # a member whose config the base does not hold may have run there through one git
+            # did not track, which can list any file, as a base config that is not read: a
+            # member named by its config, or a directory the base holds
+            folders = {project_identity(p, checkout) for p in projects if (checkout / p).is_dir()}
+            files = {project_identity(p, checkout) for p in projects} - folders
+            for giver in (missing & files) | _trees_at(checkout, base, missing & folders):
+                listed[giver] = None
     order = {name: _holder_order(name) for name in {*owner_of.values(), *listed}}
     paths = sorted(owner_of)
     anywhere = {owner for path, owner in owner_of.items() if not project_owns(owner, path)}
