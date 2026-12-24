@@ -725,6 +725,34 @@ async def test_async_client_round_trips_through_the_engine(engine: Path) -> None
         await client.close()
 
 
+@_REAL_ENGINE
+async def test_execute_returns_the_rows_a_statement_wrote_on_the_engine(engine: Path) -> None:
+    """`CHClient.execute` on Lite returns the rows a statement wrote, its materialized
+    views' rows included, as a server's summary counts them: a retraction sizes its next
+    page from that count (`item_links.next_page`)."""
+    chdb.sync_client().command("CREATE DATABASE IF NOT EXISTS loom")
+    client = ch.CHClient()
+    await client.connect()
+    tables = ["loom.written_mv", "loom.written", "loom.written_copy"]
+    try:
+        for table in ("loom.written", "loom.written_copy"):
+            await client.execute(f"CREATE TABLE {table} (k UInt64) ENGINE = MergeTree ORDER BY k")
+        insert = "INSERT INTO loom.written SELECT number FROM numbers({n:UInt64})"
+        assert await client.execute(insert, {"n": 7}, dedup=False) == 7
+        assert await client.execute(insert, {"n": 0}, dedup=False) == 0
+        await client.execute(
+            "CREATE MATERIALIZED VIEW loom.written_mv TO loom.written_copy "
+            "AS SELECT k FROM loom.written"
+        )
+        assert await client.execute(insert, {"n": 5}, dedup=False) == 10
+        assert await client.execute("INSERT INTO loom.written VALUES (1), (2)") == 4
+        assert await client.execute("ALTER TABLE loom.written DELETE WHERE k = 1") == 0
+    finally:
+        for table in tables:
+            await client.execute(f"DROP TABLE IF EXISTS {table} SYNC")
+        await client.disconnect()
+
+
 def test_a_late_send_is_a_backend_unavailable_error_of_its_own_type() -> None:
     """Its type tells it apart in a log line; its code, status and detail are unchanged."""
     from server.core.errors import BackendUnavailableError
@@ -1311,10 +1339,9 @@ def test_the_integrity_census_walks_every_org_on_the_engine(
 async def test_a_receipt_step_marks_what_it_deletes_through_the_servers_client(
     engine: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Loom Lite runs an erasure's receipt step through `CHClient` on the engine, whose
-    summary of a command counts no rows written: a read of the markers finds the receipt
-    that inserts never mark and stops the step before its delete, and the step run again
-    marks every receipt it deletes and deletes them."""
+    """Loom Lite runs an erasure's receipt step through `CHClient` on the engine: a read
+    of the markers finds the receipt that inserts never mark and stops the step before
+    its delete, and the step run again marks every receipt it deletes and deletes them."""
     from server.erasure.store import removal_markers, steps_ledgers
     from server.insights.domain.audit_chain import AUDIT_CHAIN_MIGRATION, MARKERS, RECEIPT_TABLES
     from tests.unit.clickhouse_local import ddl, migration

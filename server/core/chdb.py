@@ -152,8 +152,25 @@ def sync_client(
         raise
     # UTC whatever the host's zone, as server.core.ch pins the HTTP client.
     client.server_tz = UTC
+    _count_rows_written(client)
     _keep_temporary_files_in(path)
     return client
+
+
+def _count_rows_written(client: Any) -> None:
+    """Add the rows each statement wrote to its summary, as a server's
+    `X-ClickHouse-Summary` carries them: clickhouse-connect's chDB client maps only the
+    engine's read counts and time, so `server.core.ch.execute` would return 0 for every
+    write. The engine's count includes the rows its materialized views wrote, as a
+    server's does. It wraps the driver's private `ChdbBackend._summary`, so a driver
+    release without it fails here, at the first connection."""
+    backend = client._backend
+    summary = backend._summary
+
+    def with_written(result: Any) -> dict[str, Any]:
+        return {**summary(result), "written_rows": str(result.rows_written())}
+
+    backend._summary = with_written
 
 
 def _start_refusal(e: BaseException, path: Path) -> ChdbUnavailable | None:
