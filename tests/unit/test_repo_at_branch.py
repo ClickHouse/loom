@@ -559,14 +559,11 @@ def test_only_a_code_op_reads_the_form() -> None:
 # ------------------------------------------------------------------ the MCP screen
 
 
-class _Auth:
-    org = ORG
-    subject = "sa:agent-x"
-    # What a refusal reads to say whether a role is held without being wielded: none is.
-    roles = wielded_roles = ()
-
-    def can_access(self, org: str, ns: str) -> bool:
-        return True
+# The token the screen is handed, as `authenticate_token` builds it: no role, so a refusal
+# says none is held.
+_AUTH = AuthInfo(
+    subject="sa:agent-x", org=ORG, namespaces=("*",), roles=(), is_service_account=True
+)
 
 
 def _screen(  # type: ignore[no-untyped-def]
@@ -593,7 +590,7 @@ def _screen(  # type: ignore[no-untyped-def]
     }
 
     async def run() -> tuple[Any, Any]:
-        refused = await mcp_auth._screen_tool_call(req, _Auth())  # type: ignore[arg-type]
+        refused = await mcp_auth._screen_tool_call(req, _AUTH)
         return refused, nr.RESOLVED.get()
 
     refused, note = asyncio.run(run())
@@ -649,7 +646,7 @@ def test_the_mcp_screen_answers_a_refused_subject_on_a_branch_name_as_the_op_gat
     args = {"namespace": "kj@26.7", "query": "q"}
     params = {"name": "loom_code_search", "arguments": args}
     req = {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": params}
-    refused = asyncio.run(mcp_auth._screen_tool_call(req, _Auth()))  # type: ignore[arg-type]
+    refused = asyncio.run(mcp_auth._screen_tool_call(req, _AUTH))
     assert refused is not None
     body = refused["result"]["structuredContent"]
     # The op gate's refusal over MCP (`_authorize_call`), with no index reason.
@@ -837,7 +834,7 @@ def test_an_omitted_org_resolves_and_reads_in_the_code_plane_org_on_both_transpo
     monkeypatch.setattr(gates, "may_read", may_read, raising=False)
 
     op = OPERATIONS_BY_NAME["code.search"]
-    http = asyncio.run(gates.with_branch_name(op, {"namespace": "pl@26.7"}, _Auth()))  # type: ignore[arg-type]
+    http = asyncio.run(gates.with_branch_name(op, {"namespace": "pl@26.7"}, _AUTH))
     http_reads = list(reads)
     reads.clear()
 
@@ -848,7 +845,7 @@ def test_an_omitted_org_resolves_and_reads_in_the_code_plane_org_on_both_transpo
         "method": "tools/call",
         "params": {"name": "loom_code_search", "arguments": args},
     }
-    assert asyncio.run(mcp_auth._screen_tool_call(req, _Auth())) is None  # type: ignore[arg-type]
+    assert asyncio.run(mcp_auth._screen_tool_call(req, _AUTH)) is None
     assert http["namespace"] == args["namespace"] == "code-pl-26-7"
     # the screen then reads the namespace it resolved to: in that org too, never the token's
     assert reads[: len(http_reads)] == http_reads and reads[-1] == (plane, "code-pl-26-7")
@@ -857,5 +854,5 @@ def test_an_omitted_org_resolves_and_reads_in_the_code_plane_org_on_both_transpo
     # a name that is no branch is read in the code plane's org as well
     reads.clear()
     req["params"]["arguments"] = {"namespace": "code-pl", "query": "q"}
-    assert asyncio.run(mcp_auth._screen_tool_call(req, _Auth())) is None  # type: ignore[arg-type]
+    assert asyncio.run(mcp_auth._screen_tool_call(req, _AUTH)) is None
     assert reads == [(plane, "code-pl")]
