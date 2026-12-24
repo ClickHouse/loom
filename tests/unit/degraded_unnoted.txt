@@ -86,7 +86,7 @@ server/code/app/index/pr_overlay.py::_parsed_facts::1                           
 server/code/app/index/pr_overlay.py::_registrations::1                                 noted_by_caller  # returns None: the path keeps the index's registration rows (PrOverlay.registrations_unread, SentTree.registrations_unread), and seed_registrations notes overlay_registrations_unread
 server/code/app/index/pr_overlay.py::_state_generation::1                              cache_fallback  # the names are read, nothing kept
 server/code/app/index/registry.py::ensure_registered::1                                write
-server/code/app/index/repo_registry.py::_decide_operator_routes::1                     logged_only_nonanswer  # an entry left undecided: its own writes wait for its next writer
+server/code/app/index/repo_registry.py::_read_routes::1                                logged_only_nonanswer  # an entry left undecided: its own writes wait for its next writer
 server/code/app/index/repo_registry.py::settle_operator_routes::1                      logged_only_nonanswer  # decided again at the next registry read
 server/code/app/index/retire.py::refresh_code_views::1                                 write
 server/code/app/index/review_brief_build.py::_denylist::1                              settings  # the repository config, read in process: the default refuses fewer files
