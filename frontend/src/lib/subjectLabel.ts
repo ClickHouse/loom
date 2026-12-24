@@ -1,7 +1,7 @@
 // What the sharing dialogs call a grant's subject. Apart from grantSubject.ts, which the boot
 // chunk holds: only pages and dialogs that load on demand ask.
 import { displaySubject, isServiceSubject } from "./grantSubject";
-import { PUBLIC_MEMBER_LINE } from "./publicGrantWords";
+import { PUBLIC_LABEL } from "./publicGrantWords";
 
 /** The people who can review work, matching server.core.principals.has_aliases. */
 export function isPersonSubject(subject: string): boolean {
@@ -13,7 +13,7 @@ export function isPersonSubject(subject: string): boolean {
  *  reserved subject no account takes), else the subject itself. */
 export function subjectLabel(subject: string, org = ""): string {
   if (subject === "everyone") return org ? `Everyone in ${org}` : "Everyone";
-  if (subject === "public") return PUBLIC_MEMBER_LINE;
+  if (subject === "public") return PUBLIC_LABEL;
   if (subject.startsWith("group:")) return `group ${subject.slice(6)}`;
   if (subject.startsWith("agent:")) return `agent ${subject.slice(6)}`;
   if (isServiceSubject(subject)) return displaySubject(subject);

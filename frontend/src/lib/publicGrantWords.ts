@@ -2,14 +2,12 @@
 // collection's Share dialog and a repository's audience grants. A public grant is "readable
 // outside the org"; a link-shared item is another thing, and none of these words names a link.
 
-/** A public grant as a members list and an audience grants list name it. */
+/** A public grant as a members list, the sharing header and an audience grants list name it. */
 export const PUBLIC_LABEL = "Public: readable outside the org";
 /** The control that adds a public grant: a dry run, then its confirm. */
 export const PUBLIC_GRANT_ACTION = "Grant readable outside the org…";
 /** The dry run's confirm step. */
 export const PUBLIC_DRY_RUN_TITLE = "Make this readable outside the org?";
-/** A members list's row for the grant. */
-export const PUBLIC_MEMBER_LINE = PUBLIC_LABEL;
 /** Why a restricted place offers no public grant: the server refuses it there. */
 export const PUBLIC_RESTRICTED_REASON = "Restricted content cannot be readable outside the org.";
 /** A public grant's confirm refused because what it rests on changed since its dry run. */

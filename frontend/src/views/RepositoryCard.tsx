@@ -1019,9 +1019,7 @@ export const RepositoryCard = memo(function RepositoryCard({
       : switchRow;
   // The audience grants are set on the trunk, which every branch taking its readers reads; a
   // server without them sends no list.
-  const audienceTrunk = card.code?.branches.find(
-    (b) => b.readable !== false && !!b.namespace && b.namespace === b.primary_namespace && !!b.audience_grants,
-  );
+  const trunk = card.code && trunkOf(card.code);
   const settings =
     card.maintained ||
     (!!code.onSetAccess && !!card.code?.branches.some((b) => b.my_role === "admin")) ||
@@ -1076,9 +1074,14 @@ export const RepositoryCard = memo(function RepositoryCard({
             {card.code && <BranchTable facet={card.code} busy={anyBusy} actions={code} />}
             {card.code && <TierFailures facet={card.code} />}
             <TrackerLine card={card} busy={anyBusy} code={code} record={record} trackerNote={trackerNote} />
-            {audienceTrunk && (
+            {trunk?.audience_grants && (
               <FacetRow icon="users" label="Audience grants">
-                <RepoAudienceGrants trunk={audienceTrunk} busy={anyBusy} onSaved={() => code.onDocumentsChanged?.()} />
+                <RepoAudienceGrants
+                  trunk={trunk}
+                  served={trunk.audience_grants}
+                  busy={anyBusy}
+                  onSaved={() => code.onDocumentsChanged?.()}
+                />
               </FacetRow>
             )}
             {settings && (

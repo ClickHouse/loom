@@ -1,7 +1,8 @@
 // A repository's audience grants on its card: every reader sees the list and who may set it;
-// the trunk's admins add and remove groups in one call each; Public is a dry run and its
-// confirm, offered by publicGrantAllowed; a restricted repository takes groups only from an
-// org admin with a grant of their own and is never public; a configured list is read-only.
+// whom the op's gate admits on the trunk adds and removes groups in one call each; Public is
+// a dry run on the list stored now and its confirm, offered by publicGrantAllowed; a
+// restricted repository takes groups only from an org admin with a grant of their own and is
+// never public; a configured list is read-only.
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { type CodeRepoSetAudienceResult, type CodeRepoSummary, setCodeRepoAudienceGrants } from "../api";
@@ -13,7 +14,9 @@ import { axeViolations } from "../test/axe";
 import { ROLE_NAMESPACE, renderAsRoles, roleState, type TestRole } from "../test/renderAsRoles";
 import { render, screen, waitFor, within } from "../test/rtl";
 import {
+  appliedLine,
   CONFIG_NOTE,
+  PUBLIC_TYPED,
   RESTRICTED_GROUP_REASON,
   RESTRICTED_WHO_SETS,
   RepoAudienceGrants,
@@ -75,13 +78,30 @@ function answer(over: Partial<CodeRepoSetAudienceResult> = {}): CodeRepoSetAudie
 const onSaved = vi.fn();
 const view =
   (over: Partial<CodeRepoSummary> = {}) =>
-  () => <RepoAudienceGrants trunk={trunk(over)} busy={false} onSaved={onSaved} />;
+  () => {
+    const row = trunk(over);
+    return <RepoAudienceGrants trunk={row} served={row.audience_grants ?? []} busy={false} onSaved={onSaved} />;
+  };
 
-/** Signs in as `role`, or as an org admin who also holds the trunk's admin grant. */
-function signIn(role: TestRole | "org_admin_maintainer") {
-  if (role !== "org_admin_maintainer") return useStore.setState(roleState(role));
-  const { whoami, myNamespaces } = roleState("org_admin");
-  useStore.setState({ whoami, myNamespaces: myNamespaces.map((m) => ({ ...m, role: "admin" as const })) });
+/** Signs in as `role`, its token covering the trunk as the gate asks: a claim role's names
+ *  every namespace, so its viewer grant there caps nothing. `org_admin_maintainer`: an org
+ *  admin who also holds the trunk's admin grant; `admin_claim_maintainer`: a maintainer whose
+ *  admin claim names the trunk, as a restricted repository's gate asks of a maintainer. */
+function signIn(role: TestRole | "org_admin_maintainer" | "admin_claim_maintainer") {
+  if (role === "org_admin" || role === "platform_admin") {
+    const { whoami, myNamespaces } = roleState(role);
+    return useStore.setState({ whoami: { ...whoami, namespaces: ["*"] }, myNamespaces });
+  }
+  if (role !== "org_admin_maintainer" && role !== "admin_claim_maintainer") return useStore.setState(roleState(role));
+  const { whoami, myNamespaces } = roleState(role === "org_admin_maintainer" ? "org_admin" : "admin");
+  useStore.setState({
+    whoami: {
+      ...whoami,
+      namespaces: [ROLE_NAMESPACE],
+      ...(role === "admin_claim_maintainer" ? { roles: ["admin"] } : {}),
+    },
+    myNamespaces: myNamespaces.map((m) => ({ ...m, role: "admin" as const })),
+  });
 }
 
 const publicButton = () => screen.getByRole("button", { name: "Grant readable outside the org…" });
@@ -122,10 +142,12 @@ describe("RepoAudienceGrants: the list every reader sees", () => {
     expect(screen.queryByRole("button")).toBeNull();
   });
 
-  it("shows nothing for a server that sends no list", () => {
-    signIn("admin");
-    const { container } = render(view({ audience_grants: undefined })());
-    expect(container).toBeEmptyDOMElement();
+  it("offers no control to an org admin whose token does not cover the trunk, as the gate refuses them", () => {
+    const { whoami, myNamespaces } = roleState("org_admin");
+    useStore.setState({ whoami: { ...whoami, namespaces: ["team-other"] }, myNamespaces });
+    render(view()());
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
   });
 
   it("has no accessibility violations with its controls", async () => {
@@ -159,6 +181,15 @@ describe("RepoAudienceGrants: a maintainer who is not an org admin", () => {
     await user.click(screen.getByRole("button", { name: "Remove group eng" }));
     await waitFor(() => expect(set).toHaveBeenCalledWith(ORG, ROLE_NAMESPACE, ["public"], {}));
     expect(screen.queryByText("group:eng")).toBeNull();
+  });
+
+  it("points `public` typed as a group to its own control, and sends nothing", async () => {
+    const user = userEvent.setup();
+    render(view({ audience_grants: ["group:eng"] })());
+    await user.type(screen.getByRole("textbox", { name: "Group" }), " Public ");
+    await user.click(screen.getByRole("button", { name: "Add group" }));
+    expect(screen.getByRole("alert")).toHaveTextContent(PUBLIC_TYPED);
+    expect(set).not.toHaveBeenCalled();
   });
 
   it("offers Public disabled with who may set it, and sends nothing", async () => {
@@ -229,9 +260,10 @@ describe("RepoAudienceGrants: Public, a dry run and its confirm", () => {
     },
   );
 
-  it("keeps the confirm open with the changed line when access changed since the dry run", async () => {
+  it("keeps the confirm open with the changed line, and its dry run previews the list stored now", async () => {
     signIn("org_admin");
     const user = userEvent.setup();
+    const moved = ["group:ops"];
     set
       .mockResolvedValueOnce(answer({ audience_preview: { ...COUNTS, preview_sha256: "b".repeat(64) } }))
       .mockRejectedValueOnce(
@@ -242,7 +274,12 @@ describe("RepoAudienceGrants: Public, a dry run and its confirm", () => {
           detail: { reason: "preview_changed" },
         }),
       )
-      .mockResolvedValueOnce(answer({ audience_preview: { ...COUNTS, rows: 9, preview_sha256: "c".repeat(64) } }));
+      // Another maintainer added group:ops meanwhile: the dry run answers the list it stores.
+      .mockResolvedValueOnce(answer({ audience_grants: moved, audience_preview: { ...COUNTS, preview_sha256: "x" } }))
+      .mockResolvedValueOnce(
+        answer({ audience_grants: moved, audience_preview: { ...COUNTS, rows: 9, preview_sha256: "c".repeat(64) } }),
+      )
+      .mockResolvedValueOnce(answer({ audience_grants: [...moved, "public"], audience_applied: COUNTS }));
     render(view({ audience_grants: [] })());
     await user.click(publicButton());
     const step = await screen.findByRole("region", { name: "Make this readable outside the org?" });
@@ -250,8 +287,70 @@ describe("RepoAudienceGrants: Public, a dry run and its confirm", () => {
     expect(await within(step).findByText("Access changed since the dry run. Run it again.")).toBeInTheDocument();
     await user.click(within(step).getByRole("button", { name: "Dry run" }));
     expect(await within(step).findByText("Rows written for no one user: 9")).toBeInTheDocument();
-    expect(set).toHaveBeenLastCalledWith(ORG, ROLE_NAMESPACE, ["public"], { dryRun: true });
+    expect(set.mock.calls.slice(2).map(([, , next, opts]) => [next, opts])).toEqual([
+      [["public"], { dryRun: true }],
+      [["group:ops", "public"], { dryRun: true }],
+    ]);
+    expect(screen.getByText("group:ops")).toBeInTheDocument();
     expect(onSaved).not.toHaveBeenCalled();
+    await user.click(within(step).getByRole("button", { name: "Confirm" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+    expect(set).toHaveBeenLastCalledWith(ORG, ROLE_NAMESPACE, ["group:ops", "public"], {
+      previewSha256: "c".repeat(64),
+    });
+  });
+
+  it("previews adding public to the list stored now, never restoring a group another change removed", async () => {
+    signIn("platform_admin");
+    const user = userEvent.setup();
+    set
+      .mockResolvedValueOnce(answer({ audience_grants: [], audience_preview: { ...COUNTS, preview_sha256: "x" } }))
+      .mockResolvedValueOnce(answer({ audience_grants: [], audience_preview: { ...COUNTS, preview_sha256: "d" } }))
+      .mockResolvedValueOnce(answer({ audience_grants: ["public"], audience_applied: COUNTS }));
+    render(view({ audience_grants: ["group:eng"] })());
+    await user.click(publicButton());
+    const step = await screen.findByRole("region", { name: "Make this readable outside the org?" });
+    expect(set.mock.calls.map(([, , next]) => next)).toEqual([["group:eng", "public"], ["public"]]);
+    expect(screen.queryByText("group:eng")).toBeNull();
+    await user.click(within(step).getByRole("button", { name: "Confirm" }));
+    await waitFor(() => expect(set).toHaveBeenLastCalledWith(ORG, ROLE_NAMESPACE, ["public"], { previewSha256: "d" }));
+  });
+
+  it("opens no confirm when another change made it readable outside the org already", async () => {
+    signIn("org_admin");
+    const user = userEvent.setup();
+    set.mockResolvedValueOnce(
+      answer({ audience_grants: ["group:eng", "public"], audience_preview: { ...COUNTS, preview_sha256: "x" } }),
+    );
+    render(view({ audience_grants: ["group:eng"] })());
+    await user.click(publicButton());
+    expect(await screen.findByText("Public: readable outside the org")).toBeInTheDocument();
+    expect(set).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("region", { name: "Make this readable outside the org?" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Grant readable outside the org…" })).toBeNull();
+  });
+
+  it("asks to run it again when the list moves under both dry runs", async () => {
+    signIn("org_admin");
+    const user = userEvent.setup();
+    set
+      .mockResolvedValueOnce(
+        answer({ audience_grants: ["group:a"], audience_preview: { ...COUNTS, preview_sha256: "x" } }),
+      )
+      .mockResolvedValueOnce(
+        answer({ audience_grants: ["group:b"], audience_preview: { ...COUNTS, preview_sha256: "y" } }),
+      );
+    render(view({ audience_grants: [] })());
+    await user.click(publicButton());
+    expect(await screen.findByRole("alert")).toHaveTextContent("Access changed since the dry run. Run it again.");
+    expect(set).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("region", { name: "Make this readable outside the org?" })).toBeNull();
+  });
+
+  it("words the applied counts by number", () => {
+    expect(appliedLine({ namespaces: [], chunks: 1, files: 1, rows: 1 })).toBe(
+      "Readable outside the org: 1 code chunk, 1 file and 1 row.",
+    );
   });
 
   it("shows the server's words when it refuses the dry run", async () => {
@@ -274,15 +373,10 @@ describe("RepoAudienceGrants: Public, a dry run and its confirm", () => {
 
 describe("RepoAudienceGrants: a restricted repository", () => {
   it("offers Public to no one, with why", async () => {
-    await renderAsRoles(
-      view({ classification: "restricted", audience_grants: ["group:eng"] }),
-      ["admin"],
-      (_role, s) => {
-        expect(s.getByRole("button", { name: "Grant readable outside the org…" })).toHaveAccessibleDescription(
-          RESTRICTED,
-        );
-      },
-    );
+    signIn("admin_claim_maintainer");
+    const { unmount } = render(view({ classification: "restricted", audience_grants: ["group:eng"] })());
+    expect(publicButton()).toHaveAccessibleDescription(RESTRICTED);
+    unmount();
     signIn("org_admin_maintainer");
     render(view({ classification: "restricted", audience_grants: [] })());
     expect(publicButton()).toHaveAttribute("aria-disabled", "true");
@@ -290,7 +384,7 @@ describe("RepoAudienceGrants: a restricted repository", () => {
   });
 
   it("takes a group from no maintainer without an org admin claim, who still removes one", async () => {
-    signIn("admin");
+    signIn("admin_claim_maintainer");
     const user = userEvent.setup();
     set.mockResolvedValue(answer());
     render(view({ classification: "restricted", audience_grants: ["group:eng"] })());
@@ -300,8 +394,8 @@ describe("RepoAudienceGrants: a restricted repository", () => {
     await waitFor(() => expect(set).toHaveBeenCalledWith(ORG, ROLE_NAMESPACE, [], {}));
   });
 
-  it("shows an org admin without a grant on it no controls, as the gate refuses them", async () => {
-    await renderAsRoles(view({ classification: "restricted" }), ["org_admin"], (_role, s) => {
+  it("shows an org admin without a grant on it, and a maintainer without an admin claim, no controls", async () => {
+    await renderAsRoles(view({ classification: "restricted" }), ["org_admin", "admin"], (_role, s) => {
       expect(s.queryByRole("textbox")).toBeNull();
       expect(s.queryByRole("button")).toBeNull();
     });

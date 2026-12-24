@@ -1473,15 +1473,17 @@ not a list of `group:<id>` and `public` entries, `audience_grants_everyone`,
 An opened repository's card lists its trunk's **Audience grants** to everyone who reads
 the repository: each group, and **Public: readable outside the org**, each marked **Set
 here** or **Configuration**. A list an operator entry sets is shown and never changed
-there.
+there. The controls show only to those the `code.repo.set_access` gate admits on the trunk.
 
 - A maintainer of a standard repository adds a group (`group:<id>`) and removes any entry.
 - **Grant readable outside the org…** is offered to a maintainer who is also an org admin,
   and to a platform admin; anyone else sees it disabled, with the reason. It runs the dry
-  run and shows the code chunks, files and rows written for no one user that become
-  readable outside the org, and the namespaces that hold them. **Confirm** sends the dry
-  run's hash. A confirm refused with `preview_changed` reads "Access changed since the dry
-  run. Run it again.", and **Dry run** takes it again.
+  run on the list stored at that moment and shows the code chunks, files and rows written
+  for no one user that become readable outside the org, and the namespaces that hold them.
+  When another change moved the list since the card was read, the card shows the stored
+  list and runs the dry run again on it. **Confirm** sends the dry run's hash. A confirm
+  refused with `preview_changed` reads "Access changed since the dry run. Run it again.",
+  and **Dry run** takes it again.
 - On a restricted repository, only an org admin with a direct admin grant on it adds a
   group, its maintainers remove entries, and nobody makes it readable outside the org.
 
@@ -1499,7 +1501,7 @@ loom call code.repo.set_access org=acme namespace=code-app \
 ```
 
 `audience_grants='["group:eng"]'` sends one entry that holds that JSON text, which the
-server refuses; `audience_grants:='["group:eng"]'` sends the list.
+server refuses.
 
 ## Repository groups
 

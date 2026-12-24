@@ -24,6 +24,7 @@ async function open(
       ...r,
       my_status: "member" as const,
       my_role: opts.role,
+      trunk_namespace: r.primary_namespace,
       ...(r.namespace === r.primary_namespace ? { audience_grants: held, audience_grants_source: "op" } : {}),
     }));
   await installApi(page, {
@@ -31,7 +32,7 @@ async function open(
     viewer: opts.viewer,
     ...(opts.ignoring ? { ignoring: { "code.repo.set_access": ["audience_grants"] } } : {}),
   });
-  // `code.repos` as a server with audience grants answers it: both fields on every row,
+  // `code.repos` as a server with audience grants answers it, the trunk named on every row,
   // whatever `fields` names.
   await page.route("**/v1/code.repos", (route) => route.fulfill({ json: { repos: rows() } }));
   const posted: Body[] = [];
