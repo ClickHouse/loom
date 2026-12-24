@@ -542,7 +542,7 @@ change note until the next write by the newer build.
 
 ## Field classes
 
-Migration 391 adds the field classes a grant lists, and Postgres migration 157 adds them
+Migration 391 adds the field classes a grant lists, and Postgres migration 159 adds them
 to the Postgres grants ([field classes](../architecture/sharing.md#field-classes)). A
 build without them serves a classed value in clear and drops the classes of a grant it
 writes, so a `grants.create` that lists `field_classes`, and a source profile whose facet
