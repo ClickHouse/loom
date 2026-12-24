@@ -41,5 +41,8 @@ and Claude Code fell back to a browser sign-in that the server has off; the
 ZodError is that fallback failing, not the cause. The `source` line says
 whether the helper sends the token checked here.
 
+**What did Loom serve in this session, and what did it cost?** `loom session show`,
+run in the checkout, when the optional Python CLI is installed.
+
 `loom doctor --client` may add more checks when the optional Python CLI is
 installed. Never report a namespace write as verified from a listed grant.
