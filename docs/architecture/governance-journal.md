@@ -781,22 +781,20 @@ reads as holding a lost change. A change is one write: the widening record of a 
 also restricted is its widening part, and another write's restriction of the same row and
 field names the change it reverses or supersedes, by the records' `write_id`. A row's
 version alone says it holds a change only when the restored copy could hold that version:
-drawn before the group's point
-plus the write margin and before each restrictive record of the row whose replay may
-version the row after the change. Any other row is decided by its values, so a second run
-of the same restore lists every change the first did, and as superseded a change the first
-found held in a row that a later restriction's replay then wrote. The event names a set's
-members only where every reader of its scope sees them, and counts any other set's, a
-namespace among them; the report names the counted ones for the operator, unless they are
-values. The event
-of a change of a namespace the restore lacks is filed on its org and says so, naming neither
-that namespace nor the row, since the org's admins may not read them. A change the
-deployment's configuration made (its record carries `config_generation`) gets no event: the
-configuration writes it again at the next start, and the report lists it as re-applied from
-configuration. An applied run also writes its
-outcome as the restored store's row of `loom.deployment_config` (`last_restore:clickhouse`
-or `last_restore:postgres`), which the reported readiness check `restore_recovery_target`
-and the `loom doctor` line `last_restore` read
+drawn before the group's point plus the write margin and before each restrictive record of
+the row whose replay may version the row after the change. Any other row is decided by its
+values, so a second run of the same restore lists every change the first did, and as
+superseded a change the first found held in a row that a later restriction's replay then
+wrote. The event names a set's members only where every reader of its scope sees them, and
+counts any other set's, a namespace among them; the report names the counted ones for the
+operator, unless they are values. The event of a change of a namespace the restore lacks is
+filed on its org and says so, naming neither that namespace nor the row, since the org's
+admins may not read them. A change the deployment's configuration made (its record carries
+`config_generation`) gets no event: the configuration writes it again at the next start, and
+the report lists it as re-applied from configuration. An applied run also writes its outcome
+as the restored store's row of `loom.deployment_config` (`last_restore:clickhouse` or
+`last_restore:postgres`), which the reported readiness check `restore_recovery_target` and
+the `loom doctor` line `last_restore` read
 ([widening changes after a restore](../operations/backup-and-recovery.md#widening-changes-after-a-restore)).
 
 ## Erasure

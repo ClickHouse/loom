@@ -1905,30 +1905,30 @@ writes one `governance.restore_not_reapplied` audit event for each row of it (wi
 - Its subject names ids: the row's key without the org and namespace it is filed on, the
   record, the request id the change was made under (`change_id`), the parent a collection
   was moved under, which the collection's readers saw as its parent once it was moved, and
-  the set members the change added or
-  removed to widen access, never a value. Members are named only where every reader of the
-  org sees them: a directory group's members, a directory user's subjects and a service
-  account's roles. A list of them longer than 300 characters names its first members and
-  counts the rest. Any other set's members are counted (`2 removed`): a bot's, service
-  account's or consent's namespaces, a bot's audience groups and companion writer, a
-  consent's audiences, a hold's targets, a repository's audience grants, a repository
-  group's members, a source group's members, a namespace's released aliases, a bot's keys,
-  return URIs and label mappings, a source's label mappings and a keep-out entry's document
-  digests. The report names every member an event counts under `members` for the operator
-  to put back, except keys, URIs, label mappings and document digests, which are values.
-  It names the change in plain words (`label`), the dashboard control that makes it again
-  (`control`, `—` where none does) and how (`redo`). Audit log → Events prints it as "Not
-  re-applied after a restore", with how to redo it. A change whose restored row cannot be
-  read by its key (a Postgres head keyed apart from its record) has `checked` false, and
-  both say "not checked: confirm before redoing": the restored store may hold it.
+  the set members the change added or removed to widen access, never a value. Members are
+  named only where every reader of the org sees them: a directory group's members, a
+  directory user's subjects and a service account's roles. A list of them longer than 300
+  characters names its first members and counts the rest. Any other set's members are
+  counted (`2 removed`): a bot's, service account's or consent's namespaces, a bot's
+  audience groups and companion writer, a consent's audiences, a hold's targets, a
+  repository's audience grants, a repository group's members, a source group's members, a
+  namespace's released aliases, a bot's keys, return URIs and label mappings, a source's
+  label mappings and a keep-out entry's document digests. The report names every member an
+  event counts under `members` for the operator to put back, except keys, URIs, label
+  mappings and document digests, which are values. It names the change in plain words
+  (`label`), the dashboard control that makes it again (`control`, `—` where none does) and
+  how (`redo`). Audit log → Events prints it as "Not re-applied after a restore", with how
+  to redo it. A change whose restored row cannot be read by its key (a Postgres head keyed
+  apart from its record) has `checked` false, and both say "not checked: confirm before
+  redoing": the restored store may hold it.
 - A change is one write: its records share the write's id (`write_id` in each body). The
   widening part of a change that also restricted is `widening part`: a bot whose ceiling
-  lost one namespace and gained another has its loss
-  made again and its gain listed, and a collection moved to a parent some subjects reach
-  less and others more is detached, with its attach under the new parent listed. A change
-  that releases an earlier restriction of the same row and field names it in `reverses`. A
-  change a later restriction of the same row and field overrides names it in
-  `superseded_by`, and the report marks it `do not redo`.
+  lost one namespace and gained another has its loss made again and its gain listed, and a
+  collection moved to a parent some subjects reach less and others more is detached, with
+  its attach under the new parent listed. A change that releases an earlier restriction of
+  the same row and field names it in `reverses`. A change a later restriction of the same
+  row and field overrides names it in `superseded_by`, and the report marks it
+  `do not redo`.
 - A change the deployment's configuration made, such as a repository's audience grants an
   operator entry sets, is journalled with the configuration generation that made it. It
   gets no event: the configuration writes it again at the next start, while
