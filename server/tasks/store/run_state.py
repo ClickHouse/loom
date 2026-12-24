@@ -89,6 +89,8 @@ FLEET_ROWS = 5_000  # not a setting: the fleet read's scale bound, which its bud
 PRESENCE_ROWS = 2_000  # not a setting: the presence read's scale bound, priced by its shape
 # The namespaces one person's runs are looked for in. A person works in a few.
 OWN_NAMESPACES = 512  # not a setting: what one parameter of names carries
+# The namespaces a repository's runs are looked for in; past it the read says it is cut.
+REPO_NAMESPACES = 512  # not a setting: what one parameter of names carries
 _LAST_INSTANT = datetime(2299, 1, 1, tzinfo=UTC)  # past every activity a DateTime64 holds
 # The optional filters of `namespace_states` and `repo_states`, each a fixed fragment over
 # its own parameter, kept when the caller sends a value. They apply after FINAL, to the
@@ -233,6 +235,25 @@ async def own_namespaces(ch: Any, org: str, actors: Sequence[str]) -> list[str]:
         LIMIT {OWN_NAMESPACES}
         """,
         params={"org": org, "own_actors": list(actors)},
+    )
+    return [str(r["namespace"]) for r in rows]
+
+
+async def repo_namespaces(
+    ch: Any, org: str, repo_ids: Sequence[str], own_actors: Sequence[str]
+) -> list[str]:
+    """The namespaces of the runs in `repo_ids` the table still holds, those where one of
+    `own_actors` began one first, at most REPO_NAMESPACES + 1. In every namespace of the org,
+    since where the repositories are worked on is the question: the caller checks each."""
+    rows = await ch.query_all(
+        f"""
+        SELECT namespace FROM loom.run_state
+        WHERE org = {{org:String}} AND repo_id IN {{repo_ids:Array(String)}}
+        GROUP BY namespace
+        ORDER BY max(actor IN {{own_actors:Array(String)}}) DESC, namespace
+        LIMIT {REPO_NAMESPACES + 1}
+        """,
+        params={"org": org, "repo_ids": list(repo_ids), "own_actors": list(own_actors)},
     )
     return [str(r["namespace"]) for r in rows]
 

@@ -29,6 +29,7 @@ from server.core.errors import IdentityIncompleteError
 from server.erasure.store import steps_memory
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters, read_filters_bound, row_in_read_scope
+from server.memory.api.models_kinds import kind_state
 from server.memory.app import (
     code_link_pass,
     code_link_policy,
@@ -7531,7 +7532,7 @@ def test_a_not_current_hit_ranks_below_an_equal_current_hit(
 ) -> None:
     """Fails when a refuted hypothesis or a set-aside row is served above a current row of
     equal relevance, or left out: it moves down as a row whose code changed does, under
-    the same setting, read from the tags its leg read."""
+    the same setting, read from the state its head read set."""
     from server.memory.app.search.output import mark_not_current, move_stale
 
     monkeypatch.setattr(settings, "memory_search_code_changed_places", 3)
@@ -7544,8 +7545,8 @@ def test_a_not_current_hit_ranks_below_an_equal_current_hit(
         "exp:y": ("experiment", ("set-aside:priority", "set-aside-on:2026-12-14")),
     }
     for hit in hits:
-        hit.memory_type, hit._row_tags = states.get(hit.memory_key, ("semantic", ()))
-    mark_not_current(hits)
+        hit.kind_state = kind_state(*states.get(hit.memory_key, ("semantic", ())))
+    mark_not_current(hits, None)
     assert [h._kind_ranked_down for h in hits] == [True, False, True, False, False]
     out = move_stale(hits, _search())
     assert [h.memory_key for h in out] == ["hyp:open", "b", "c", "hyp:x", "exp:y"]

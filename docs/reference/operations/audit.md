@@ -23,6 +23,7 @@ Query the audit log (tamper-evident per-row hashes).
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str \| None` | `None` | None: every namespace the caller may read; naming one it cannot read gives an empty page. |
 | `event_type` | `str \| None` | `None` | exact match |
+| `resolver_memory_ids` | `list[str] \| None` | `None` | Only conflict resolver rows whose judged memory is one of these IDs, up to 500. |
 | `actor` | `list[str] \| None` | `None` | Only rows whose actor is exactly one of these (a subject, or `human:<subject>` or `process:<subject>` on a memory write's row), at most 20; unset: every actor. |
 | `since` | `datetime \| None` | `None` | only rows ts >= since |
 | `until` | `datetime \| None` | `None` | only rows ts < until |

@@ -27,8 +27,8 @@ class MemoryLineageInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
 
     Walks back-pointers loom.shared → loom.audit_log (on promotion_event UUID)
     → loom.learnings_queue (best-effort match on memory_key + decided_at near
-    promoted_at). `scope='shared'` is the only supported value; private memories
-    carry their own source_trace and need no walk.
+    promoted_at). `scope='shared'` is the only supported value; the namespace's own
+    rows carry their own source_trace and need no walk.
     """
 
     # The shared memory to trace; a key with no live shared row is read from `loom.memory` tags.
@@ -90,7 +90,7 @@ class MemoryLineageOutput(AudienceEcho):
     rationale: Annotated[str, CONTENT] = ""
     # Direct source pointers when the row came from a conversation/document/import
     # resource rather than a shared-memory promotion.
-    source_trace: str = ""
+    source_trace: Annotated[str, CONTENT] = ""
     # The source resource id stored on the memory row; empty for a shared-row walk.
     source_resource_id: str = ""
     # auto = auto-promote worker; review = learnings.review; unknown = unmatched.
@@ -124,10 +124,19 @@ class _DedupDuplicate(BaseModel):
     created_at: datetime | None = None
 
 
+# The longest key `confirm_canonical_key` takes; bulk review offers no group whose original's
+# key is longer, as no call could confirm it.
+MAX_DEDUP_CONFIRM_KEY = 256  # not a setting: the wire bound of confirm_canonical_key
+
+
 class _DedupCluster(BaseModel):
     canonical_id: str
     canonical_key: str = ""
     canonical_agent: str = ""
+    # The original memory's first write, absent when the original is unavailable.
+    canonical_created_at: datetime | None = None
+    # Identifies the versions previewed. Empty when bulk review is unavailable.
+    bulk_revision: str = ""
     dup_count: int
     duplicates: list[_DedupDuplicate] = Field(default_factory=list)
 
@@ -163,7 +172,7 @@ class MemoryDedupResolveInput(BaseModel):
     # Which side stays live; see the class docstring for each value.
     decision: Literal["keep_canonical", "keep_duplicate", "keep_both"]
     # Must equal the canonical row's key, else 400 CONFIRM_CANONICAL_KEY_MISMATCH.
-    confirm_canonical_key: str = Field(..., min_length=1, max_length=256)
+    confirm_canonical_key: str = Field(..., min_length=1, max_length=MAX_DEDUP_CONFIRM_KEY)
     # Removed, as a key does not name one row: accepted, unused and named in `ignored_args`.
     canonical_key: str = Field(default="", json_schema_extra=MCP_HIDDEN)
     # Removed, as a key does not name one row: accepted, unused and named in `ignored_args`.

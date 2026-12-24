@@ -194,6 +194,7 @@ class _World:
                 row.worker_history.config_json,
                 row.source_id,
                 row.access,
+                row.worker_history.options_json,
             )
             for row in sorted(found, key=lambda row: (row.namespace, row.name))
         ][:SUBJECT_SOURCES_MAX]
@@ -619,8 +620,8 @@ def test_the_org_wide_claim_is_one_statement_and_one_state_read(world: _World) -
     assert "worker_subject = {subject:String} AND worker_subject != ''" in registry
     assert registry.endswith(f"ORDER BY namespace, name LIMIT {SUBJECT_SOURCES_MAX}")
     assert bound == {"org": ORG, "subject": SERVICE} and SUBJECT_SOURCES_MAX == 2000
-    # Narrow: the key, the version, the registration, the id and who reads its copies,
-    # never the items or a credential.
+    # Narrow: the key, the version, the registration, the id, who reads its copies and
+    # its options, never the items or a credential.
     selected = registry.split(" FROM ")[0].removeprefix("SELECT ").split(", ")
     assert selected == [
         "namespace",
@@ -629,6 +630,7 @@ def test_the_org_wide_claim_is_one_statement_and_one_state_read(world: _World) -
         "config_json",
         "toString(source_id) AS source_id",
         "access",
+        "options_json",
     ]
     assert " FROM loom.code_index_state FINAL WHERE org = {org:String} " in states
     assert "(namespace, state_key) IN {keys:Array(Tuple(String, String))}" in states
@@ -1697,6 +1699,7 @@ def test_a_worker_poll_spends_no_knowledge_add_bucket() -> None:
     assert op_class_for("knowledge.source.worker.commit") == "source.worker.write"
     assert op_class_for("knowledge.source.worker.stored") == "source.worker.poll"
     assert op_class_for("knowledge.source.worker.put") == "source.worker.write"
+    assert op_class_for("knowledge.source.worker.put_identities") == "source.worker.write"
     assert DEFAULT_LIMITS["source.worker.poll"] == Limit(capacity=20, rate=2)
     assert DEFAULT_ORG_LIMITS["source.worker.poll"] == Limit(capacity=200, rate=40)
     assert DEFAULT_LIMITS["source.worker.write"] == Limit(capacity=40, rate=0.5)
@@ -2213,7 +2216,9 @@ def test_no_other_op_writes_as_the_sync_actor(world: _World, library: _Library) 
         with acting_as(_worker()):
             for name in ("knowledge.add", "knowledge.upsert"):
                 op = OPERATIONS_BY_NAME[name]
-                await op.handler(op.input_model(**body, source_uri=f"doc-{name}"))
+                # The worker declares content from outside Loom where the op takes it.
+                declared = {"labels": []} if "labels" in op.input_model.model_fields else {}
+                await op.handler(op.input_model(**body, **declared, source_uri=f"doc-{name}"))
             bulk = OPERATIONS_BY_NAME["knowledge.bulk_add"]
             entry = {"source_uri": "doc-bulk", "content": TEXT}
             await bulk.handler(bulk.input_model(org=ORG, namespace=HOME, entries=[entry]))

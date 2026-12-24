@@ -138,7 +138,7 @@ the notice that Loom counts user corrections in the namespace, and only while it
 switch is on: `LOOM_USER_CORRECTIONS`, else the plugin option `user_corrections` ("Count
 user corrections"), else `user_corrections` in `~/.loom/config.json`, default on. With the
 switch off the plugin neither declares a capture nor shows offers. A declared capture also
-sends the memory keys the session recalled (`served_keys`, at most 200).
+sends the memory keys the session was served (`served_keys`, at most 200).
 
 ## Who reads an event
 

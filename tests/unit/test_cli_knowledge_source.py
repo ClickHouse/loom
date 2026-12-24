@@ -257,6 +257,8 @@ def test_assign_sends_each_id_as_an_item_and_no_credential(calls: list[Any]) -> 
         paused=True,
         access=None,
         permission_lag_bound_s=None,
+        identity_stream=None,
+        identity_kind=None,
         preview_sha256="",
         dry_run=False,
     )
@@ -1185,6 +1187,25 @@ def test_the_private_channel_flags_send_the_kind_options(tmp_path: Path, calls: 
     ]
     with pytest.raises(SystemExit):
         _slack_args(tmp_path, extra=["--private-channels", "all"])
+
+
+def test_the_private_team_attestation_flag_sends_the_kind_option(
+    tmp_path: Path, calls: list[Any]
+) -> None:
+    """Fails when `--private-teams-attested` is not sent as the attestation the server
+    reads beside the access a `--kind-option` names."""
+    key = tmp_path / "key.txt"
+    key.write_text("lin_api_unit-test-key\n", encoding="utf-8")
+    argv = ["knowledge", "source", "add", "--namespace", "eng", "--org", "acme"]
+    argv += ["--name", "tracker", "--kind", "linear", "--item", "team:ENG"]
+    argv += ["--credential-file", str(key), "--private-teams-attested"]
+    argv += ["--kind-option", 'private_teams:={"access": "namespace"}']
+    assert cli._cmd_add(_command(argv)) == 0
+    [(_, body)] = calls
+    assert body["kind_options"] == {
+        "private_teams": {"access": "namespace"},
+        "private_teams_attested": True,
+    }
 
 
 def test_the_slack_add_command_printed_again_keeps_the_private_channel_flags(
@@ -2605,12 +2626,16 @@ def test_a_kind_option_is_typed_as_loom_call_types_the_field(
         ("include_comments=on", "include_comments: expected true or false, got 'on'"),
         (
             "later_option=1",
-            "later_option: not a kind option; known: audience_attested, author_tags, "
-            "include_comments, private_channels, private_repositories_attested, rolling_days, "
-            "rolling_rederive",
+            "later_option: not a kind option; known: archived, audience_attested, author_tags, "
+            "include_comments, private_channels, private_repositories_attested, private_teams, "
+            "private_teams_attested, rolling_days, rolling_rederive, unshare_bound_s",
         ),
         ("rolling_rederive=no", "rolling_rederive: expected true or false, got 'no'"),
         ("rolling_days=ten", "rolling_days: expected a whole number, got 'ten'"),
+        (
+            "private_teams=members",
+            "private_teams takes JSON, not text: write private_teams:=<json>",
+        ),
     ],
 )
 def test_a_kind_option_that_cannot_be_typed_is_refused_before_any_call(
@@ -2647,6 +2672,29 @@ def test_add_and_update_send_their_kind_options(tmp_path: Path, calls: list[Any]
     assert calls[-1][1]["kind_options"] == {"author_tags": False}
     # Without the flag the body carries no options.
     assert _run([*update, "--link", LINK]) == 0 and "kind_options" not in calls[-1][1]
+
+
+def test_an_archived_choice_is_sent_as_its_word_and_the_server_judges_the_word(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--kind-option archived=...` is not sent as its text, or when the
+    transport's refusal of a word the option does not take is not printed as it answered."""
+    update = ["update", "--namespace", "eng", "--org", "acme", "--name", "tracker"]
+    sent = _answers(monkeypatch, 200, {"name": "tracker", "kind": "linear"})
+    assert _run([*update, "--kind-option", "archived=retire"]) == 0
+    assert sent[-1]["kind_options"] == {"archived": "retire"}
+    error = {"loc": ["kind_options", "archived"], "msg": "Input should be 'keep' or 'retire'"}
+    refusal = {"code": "VALIDATION_FAILED", "message": "Input validation failed"}
+    sent = _answers(monkeypatch, 422, {"detail": refusal | {"errors": [error]}})
+    assert _run([*update, "--kind-option", "archived=later"]) == 1  # a server refusal
+    assert sent[-1]["kind_options"] == {"archived": "later"}
+    assert (
+        capsys.readouterr()
+        .err.strip()
+        .endswith(
+            "HTTP 422 VALIDATION_FAILED: kind_options.archived: Input should be 'keep' or 'retire'"
+        )
+    )
 
 
 def test_update_sends_a_rolling_window(calls: list[Any]) -> None:
@@ -3412,7 +3460,35 @@ def test_a_preview_prints_each_items_keys_and_counts_the_rest(
     assert capsys.readouterr().out.splitlines()[2:] == [
         "    key error_code:62 12-20",
         "    2 more keys",
-        "  more items, links, facets or keys than listed",
+        "  more items, links, facets, keys, strips or blocks than listed",
+    ]
+
+
+def test_a_preview_prints_each_items_strips_blocks_and_refetch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a strip's excerpt breaks its line, when an untrusted valid block reads
+    as counted, or when an item only a fetch makes whole is not said."""
+    strip = {"rule": "footer", "start": 40, "end": 62, "chars": 22, "excerpt": "-- sent\nby"}
+    blocks = [
+        {"block": "verdict", "author": "bo@example.com", "state": "valid", "trusted": False},
+        {"block": "verdict", "author": "", "state": "invalid", "reason": "block_invalid_enum"},
+    ]
+    item = {
+        "source_uri": "linear://acme/ENG-1",
+        "unchanged": 0,
+        "stripped": [strip],
+        "blocks": blocks,
+        "refetch": True,
+    }
+    preview = {"sampled": 1, "items": [item], "totals": {}, "rules": {}, "truncated": False}
+    _answers(monkeypatch, 200, {"name": "handbook", "preview": preview})
+    assert _run([*UPDATE, "--profile-file", _profile_file(tmp_path)]) == 0
+    assert capsys.readouterr().out.splitlines()[2:] == [
+        "    strip footer 40-62 '-- sent\\nby'",
+        "    block verdict by bo@example.com: untrusted",
+        "    block verdict by ?: block_invalid_enum",
+        "    refetch: a changed strip rule left text only a fetch restores",
     ]
 
 

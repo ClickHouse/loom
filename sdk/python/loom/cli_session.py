@@ -49,7 +49,7 @@ from typing import Any
 from loom import _checkout
 from loom.cli_curator import _line, _plural, _session, _session_options
 from loom.cli_output import (
-    UNKNOWN_OP,
+    op_not_served,
     print_notes,
     printed_command,
     session_words,
@@ -401,7 +401,7 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     try:
         return asyncio.run(_run(args, base_url, repo, branch))
     except NotFound as e:
-        if e.code != UNKNOWN_OP:
+        if not op_not_served(e):
             raise
         print(
             f"loom session {args.action}: this server has no session receipts yet", file=sys.stderr

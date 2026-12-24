@@ -394,6 +394,18 @@ describe("the object a page shows is in its URL", () => {
     expect(navigationHref("graph")).toBe("/graph?namespace=team");
   });
 
+  // Fails when the Library does not own the key: a navigation back to it, a reload or a
+  // copied link would search without the facet filters its address names.
+  it("the Library owns ?passage_facets=: boot and a navigation to it keep it, and no other view carries it", () => {
+    const picks = "component:A,component:B,severity:S1";
+    setLocation(`/library?passage_facets=${encodeURIComponent(picks)}&stray=1`);
+    expect(new URLSearchParams(navigationHref("knowledge").split("?")[1]).get("passage_facets")).toBe(picks);
+    expect(navigationHref("memories")).toBe("/memories?namespace=team");
+    useStore.getState().bootView("knowledge");
+    expect(new URLSearchParams(window.location.search).get("passage_facets")).toBe(picks);
+    expect(new URLSearchParams(window.location.search).get("stray")).toBeNull();
+  });
+
   // Fails when Runs does not own the key: boot rewrites the address it arrived at with the
   // keys its view owns, so a link's run would be gone before the page reads it.
   it("Runs owns ?run=: boot keeps it in the address, and no other view carries it", () => {
@@ -432,10 +444,10 @@ describe("the object a page shows is in its URL", () => {
   // Fails when Repositories does not own the key: boot would drop the tab or the session a
   // link or a reload names, and the repository would open on Health, the timeline not at all.
   it("Repositories owns ?repo=, ?tab= and a session's keys: boot keeps them, and no other view carries them", () => {
-    setLocation("/repositories?repo=code-app&tab=agent-use&session=s&compare=t&hours=48&run=r");
+    setLocation("/repositories?repo=code-app&tab=agent-use&session=s&compare=t&hours=48&show=memory&run=r");
     useStore.getState().bootView("code");
     expect(window.location.pathname + window.location.search).toBe(
-      "/repositories?namespace=team&repo=code-app&tab=agent-use&session=s&compare=t&hours=48",
+      "/repositories?namespace=team&repo=code-app&tab=agent-use&session=s&compare=t&hours=48&show=memory",
     );
     expect(navigationHref("runs")).toBe("/runs?namespace=team");
   });

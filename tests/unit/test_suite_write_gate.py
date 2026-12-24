@@ -417,7 +417,7 @@ def test_both_commit_functions_read_before_their_commit_section_and_pass_the_ans
     (target,) = assigned.targets
     (admission,) = calls(held, "admit")
     passed = {k.arg: ast.unparse(k.value) for k in admission.keywords}
-    assert set(passed) == {"writer", "rules", "suite"}
+    assert set(passed) == {"writer", "rules", "protection", "suite"}
     assert passed["suite"] == ast.unparse(target)
 
 

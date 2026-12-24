@@ -1037,6 +1037,22 @@ test("this session's recall", async () => {
   assert.equal(await line(both, { LOOM_MODE: "code" }), undefined);
 });
 
+test("status names the pointer format of recall under both plugins, and prints no line for whole records or in code mode", async () => {
+  const config = { url: "http://127.0.0.1:9", token: token(Math.floor(Date.now() / 1000) + 3600) };
+  const format = async (env, plugin = "claude-code-plugin") =>
+    JSON.parse(await statusProcess(plugin, config, env)).checks.find((c) => c.name === "recall format");
+  const pointers = { LOOM_PROMPT_RECALL_FORMAT: "pointers" };
+  const line = {
+    name: "recall format",
+    grade: "PASS",
+    detail: "pointers (LOOM_PROMPT_RECALL_FORMAT): one line for each record",
+  };
+  assert.deepEqual(await format(pointers), line);
+  assert.deepEqual(await format(pointers, "codex-plugin"), line);
+  assert.equal(await format({}), undefined);
+  assert.equal(await format({ ...pointers, LOOM_MODE: "code" }), undefined);
+});
+
 test("status names the memory-free subagents of the variable, else of the option a session saved, and prints no line without one", async () => {
   const config = { url: "http://127.0.0.1:9", token: token(Math.floor(Date.now() / 1000) + 3600) };
   const agents = async (env, hookEnv, plugin = "claude-code-plugin") =>

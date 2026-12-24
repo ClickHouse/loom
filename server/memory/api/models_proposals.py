@@ -4,7 +4,7 @@ evidence, and accept or reject them.
 A proposal is written with `memory.set(proposed=true)`; the read path serves
 it only under `include_proposed`. `memory.proposals` answers "which facts are
 on trial and how are they doing": each row carries the graded runs that
-relied on it (from `run.grade`), the self-reported usage counters, what the
+used it (from `run.grade`), the self-reported usage counters, what the
 namespace owner's policy thresholds say (`ready`), `advice` with the reasons
 for it: advice, not a decision, the state of the checks of the regression suite
 that covers its key (`checks`), for text a copy rule's run wrote the namespace and
@@ -215,15 +215,15 @@ class MemoryProposal(BaseModel):
     sensitivity: str = ""
     tags: Annotated[list[str], CONTENT] = Field(default_factory=list)
     created_at: str = ""
-    # Graded runs that relied on its current text (run.complete memories_used +
+    # Graded runs that used its current text (run.complete memories_used +
     # run.grade): the runs that named its key and started at or after that text was
     # first written.
     graded_passes: int = 0
-    # Failed graded runs that relied on its current text.
+    # Failed graded runs that used its current text.
     graded_fails: int = 0
     # The newest grade among the runs of its current text; "" when none counts.
     last_graded_at: str = ""
-    # Graded runs that relied on the key and started before the proposal's current text
+    # Graded runs that used the key and started before the proposal's current text
     # was written. They count toward neither `graded_passes` nor `graded_fails`.
     graded_set_aside: int = 0
     # Self-reported usage (run.complete / memory.outcome counters).

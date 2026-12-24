@@ -69,7 +69,6 @@ async def test_under_postgres_the_refusal_step_takes_no_fence_and_skips_the_deli
     others = {table for table, _ in refusals._sources()} - set(refusals._DELIVERED)
     assert set(_paged(read)) == others
     assert not {"loom.memory_evidence", "loom.memory_chunks"} & set(_paged(read))
-    assert {tag for *_, tag in read} == {"erasure.memory_refusals"}
 
 
 async def test_under_clickhouse_alone_the_refusal_step_reads_every_table(monkeypatch):
@@ -98,11 +97,9 @@ async def test_under_postgres_the_two_captures_read_each_source_once(monkeypatch
     assert sorted(_paged(read)) == sorted(table for table, _ in refusals._sources())
 
 
-async def test_the_delivered_capture_reads_only_the_delivered_tables_under_its_own_tag(
-    monkeypatch,
-):
+async def test_the_delivered_capture_reads_only_the_delivered_tables(monkeypatch):
     """The capture after `pg_memory.delete`'s wait takes no fence and reads only what a
-    delivery or a content send writes, tagged apart from the refusal step."""
+    delivery or a content send writes."""
     from server.erasure.store import refusals
 
     read, fences = _capture_reads(monkeypatch)
@@ -116,7 +113,51 @@ async def test_the_delivered_capture_reads_only_the_delivered_tables_under_its_o
         "loom.memory_evidence",
         "loom.memory_chunks",
     }
-    assert {tag for *_, tag in read} == {"erasure.memory_refusals_delivered"}
+
+
+async def test_each_capture_keeps_its_callers_tag_first_and_gives_it_back(monkeypatch):
+    """Fails when a capture replaces its request's query tag: `insights.store.usage_measures`
+    counts a request's statements by the operation and the request id first in the tag, so
+    the capture's own statements, or those of every step after it, would count for none."""
+    from types import SimpleNamespace
+
+    from server.core import pg
+    from server.core.ch import current_query_tag, query_tag
+    from server.erasure.store import refusals
+
+    request, step = "erasure.request req-1", "erasure.memory_refusals"
+    read, _ = _capture_reads(monkeypatch)
+
+    async def tags(postgres: bool, capture: Callable[[], Any]) -> set[str]:
+        read.clear()
+        monkeypatch.setattr(pg, "enabled", lambda: postgres)
+        with query_tag(request):
+            await capture()
+            assert current_query_tag() == request
+        return {tag for *_, tag in read}
+
+    async def native() -> None:
+        source = {"org": "o", "namespace": "n", "agent": "a", "user_id": "alice"}
+        await refusals.capture_native_chunks(
+            SimpleNamespace(execute=execute), [{**source, "memory_key": "k"}], "alice"
+        )
+
+    async def execute(sql: str) -> None:
+        pass
+
+    for postgres in (False, True):
+        for capture in (
+            lambda: refusals.capture_user("o", "alice"),
+            lambda: refusals.capture_namespace("o", ["n", "n2"]),
+        ):
+            assert await tags(postgres, capture) == {f"{request} {step}"}
+    assert await tags(True, native) == {f"{request} {step}"}
+    assert await tags(True, lambda: refusals.capture_delivered_by_user("o", "alice")) == {
+        f"{request} {step}_delivered"
+    }
+    assert await tags(True, lambda: refusals.copy_twin("o", "user_id", "alice")) == {
+        f"{request} erasure.refusal_twin"
+    }
 
 
 def test_each_capture_source_pages_on_its_tables_sort_key():
@@ -188,7 +229,7 @@ async def test_a_short_page_is_the_last():
             return [] if len(reads) > 1 else [{"value": "x", "page_key": ("n",)}]
 
     table = "loom.memory_versions"
-    pages = [page async for page in refusals._pages(CH(), table, "value", "1", {}, "t")]
+    pages = [page async for page in refusals._pages(CH(), table, "value", "1", {})]
     assert len(pages) == len(reads) == 1
 
 
@@ -354,9 +395,7 @@ async def test_a_paged_capture_records_each_row_of_one_unpaged_read_once(
             continue
         recorded.clear()
         reads.clear()
-        count = await refusals._capture_source(
-            ch, table, projection, "o", "namespace", "n", tag="t"
-        )
+        count = await refusals._capture_source(ch, table, projection, "o", "namespace", "n")
         unpaged = await query_all(
             f"SELECT {projection} FROM {table} WHERE org = 'o' AND namespace = 'n' "
             "AND value != '\"\"'"
@@ -451,7 +490,7 @@ async def test_a_user_capture_binds_the_summaries_it_reads_once(monkeypatch, tmp
         recorded.clear()
         reads.clear()
         await refusals._capture_source(
-            ch, table, dict(refusals._sources())[table], "o", "user_id", "u", tag="t"
+            ch, table, dict(refusals._sources())[table], "o", "user_id", "u"
         )
         unpaged = await query_all(
             f"SELECT {dict(refusals._sources())[table]} FROM {table} WHERE org = {{org:String}} "
@@ -511,9 +550,7 @@ async def test_a_postgres_capture_page_reaches_the_twin_after_its_commit(monkeyp
     monkeypatch.setattr(pg, "transaction", transaction)
     monkeypatch.setattr(refusals, "current_policy", lambda: policy)
     monkeypatch.setattr(refusals, "_PAGE", 1)
-    capture = refusals._capture_source(
-        CH(), "loom.memory_evidence", "value", "o", "namespace", "n", tag="t"
-    )
+    capture = refusals._capture_source(CH(), "loom.memory_evidence", "value", "o", "namespace", "n")
     if twin_fails:
         with pytest.raises(ConnectionError):
             await capture

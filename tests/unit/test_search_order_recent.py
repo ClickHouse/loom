@@ -28,10 +28,14 @@ from server.knowledge.app import search as search_app
 from server.knowledge.app.search import ChunkHit, HybridSearchQuery, recent_page
 from server.knowledge.app.source_access import Admitted
 from server.knowledge.app.source_search import Hydrated
+from server.knowledge.domain import search_order
 from server.knowledge.domain.date_range import DateRange
+from server.knowledge.domain.facet_counts import DeclaredField
 from server.knowledge.domain.search_order import LISTING_FILTERS
 from server.knowledge.store import source_candidates
+from server.memory.api.models_loom_search import SearchInput
 from server.memory.app import rerank as rerank_mod
+from server.memory.app.loom_search import plan as loom_plan
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
@@ -403,7 +407,7 @@ async def test_recent_without_a_token_or_a_filter_points_to_list(
             await ks.handle_knowledge_search(_input(query=query))
         assert refused.value.code == "ORDER_RECENT_NEEDS_A_WORD"
         assert refused.value.status_code == 422
-        assert refused.value.message.startswith("Put a word to match in the query")
+        assert refused.value.message.startswith("Put a word in the query")
         assert "knowledge.list" in refused.value.message
         detail = refused.value.to_detail()
         assert detail["list_op"] == "knowledge.list"
@@ -440,6 +444,211 @@ async def test_a_listing_with_a_filter_reads_every_document_it_keeps(
     [order] = ch.statements(CUT)
     prewhere = order.sql.split("PREWHERE", 1)[1].split("WHERE", 1)[0]
     assert prewhere.strip() == "1" and "toks" not in order.params
+    # Nothing but the filter matched: each hit says so, unscored.
+    assert [h.matched_by for h in out.results] == [["filter"], ["filter"]]
+    worded = await ks.handle_knowledge_search(_input(uri_prefix=["docs/"]))
+    assert [h.matched_by for h in worded.results] == [["words"], ["words"]]
+
+
+# The order both search ops follow: (query, contains, a listing filter sent, the order
+# sent) -> `search.query`'s order with the reason its `applied` names, and
+# `knowledge.search`'s order.
+REFUSED = "refused"
+ORDER_TABLE = [
+    ("harbour", None, False, None, ("relevance", None), "relevance"),
+    ("harbour", None, True, "relevance", ("relevance", None), "relevance"),
+    ("harbour", None, True, "recent", ("recent", None), "recent"),
+    ("", "ERR_42", False, None, ("recent", "no_query"), "relevance"),
+    ("", "ERR_42", False, "recent", ("recent", None), "recent"),
+    ("", None, True, None, ("recent", "no_query"), "relevance"),
+    ("", None, True, "relevance", ("recent", "no_query"), "relevance"),
+    ("", None, True, "recent", ("recent", None), "recent"),
+    ("", None, False, None, REFUSED, "relevance"),
+    ("", None, False, "relevance", REFUSED, "relevance"),
+    ("", None, False, "recent", REFUSED, REFUSED),
+]
+
+
+@pytest.mark.parametrize(
+    ("query", "contains", "filtered", "sent", "unified", "document"), ORDER_TABLE
+)
+async def test_both_search_ops_follow_the_order_table(
+    monkeypatch: pytest.MonkeyPatch,
+    query: str,
+    contains: str | None,
+    filtered: bool,
+    sent: str | None,
+    unified: Any,
+    document: str,
+) -> None:
+    """`search.query` lists a query with no word newest first under `contains` or a
+    listing filter, naming the order unless it was sent recent, and refuses one with
+    neither; `knowledge.search` ranks an empty query by relevance unless sent `recent`,
+    lists only then, and refuses only then. Fails when either op serves another order,
+    names it otherwise or refuses otherwise."""
+    _world(monkeypatch, [])
+    fields: dict[str, Any] = {"uri_prefix": ["docs/"]} if filtered else {}
+    if contains is not None:
+        fields["contains"] = contains
+    unified_input = SearchInput(org="o", namespace="n", query=query, order=sent, **fields)
+    if unified == REFUSED:
+        with pytest.raises(errors.OrderRecentNeedsAWordError):
+            loom_plan.served_order(unified_input)
+    else:
+        served = loom_plan.served_order(unified_input)
+        applied = served.applied
+        assert (served.order, applied.reason if applied else None) == unified
+        assert applied is None or applied.requested == sent
+    document_input = _input(query=query, search_mode="hybrid", order=sent or "relevance", **fields)
+    if document == REFUSED:
+        with pytest.raises(errors.OrderRecentNeedsAWordError):
+            await ks.resolve_search(document_input)
+        return
+    request = await ks.resolve_search(document_input)
+    assert request.input.order == document
+    words = knowledge_bm25.tokenize(query)
+    listed = ks.scoped_query(
+        request.input, request.namespaces, model=MODEL, query_vec=[], top_k=5, words=words
+    ).list_all
+    assert listed == (document == "recent" and not words and contains is None)
+
+
+# One value of each listing filter, each enough alone to list by.
+LISTING_ALONE: dict[str, Any] = {
+    "contains": "ERR_42",
+    "sources": ["team-wiki"],
+    "kinds": ["wiki"],
+    "uri_prefix": ["docs/"],
+    "tags": ["team:payments"],
+    "since": "2026-11-01T00:00:00Z",
+    "until": "2026-12-01T00:00:00Z",
+    "facets": {"state": "closed"},
+    "linked_to": {"address": "https://tracker.example.com/acme/7"},
+    "not_linked": {"relations": ["fixes"], "direction": "in"},
+}
+# Fields that narrow, count or shape a search but name no document to list.
+NO_LISTING: dict[str, Any] = {
+    "tags_every": True,
+    "facet_counts": ["component"],
+    "facets": {},
+    "namespaces": ["team-x"],
+    "sections": ["knowledge"],
+    "lifecycle": "exclude_archived",
+    "source_classes": ["asserted"],
+    "formats": ["markdown"],
+    "block_types": ["heading"],
+    "session_ids": ["s-1"],
+    "date": "created",
+}
+
+
+def test_each_listing_filter_alone_lists_newest_first() -> None:
+    """Every listing filter, the facet and link filters among them, lets a query with no
+    word list on `search.query` (named in `applied`) and on a `knowledge.search` ordered
+    by date. Fails when one is refused, or a filter is added to `LISTING_FILTERS` with no
+    case here."""
+    assert set(LISTING_ALONE) == set(LISTING_FILTERS)
+    for name, value in LISTING_ALONE.items():
+        order, applied, listing = loom_plan.served_order(
+            SearchInput(org="o", namespace="n", query="", **{name: value})
+        )
+        assert order == "recent" and listing and applied is not None, name
+        assert (applied.field, applied.reason) == ("order", "no_query"), name
+        filters = search_order.listing_filters(_input(query="", **{name: value}))
+        assert filters == (name,), name
+        search_order.check_recent(tokens=[], filters=filters)
+
+
+def test_a_field_that_names_no_listing_is_refused_alone() -> None:
+    """`facet_counts` counts, an empty `facets` filters nothing, and `namespaces`,
+    `sections`, `lifecycle`, `tags_every` and the document filters narrow what another
+    filter names: alone, each is refused on both ops, naming `knowledge.list` and the
+    filters that list, the facet and link filters among them. Fails when one of them
+    lists the whole corpus."""
+    for name, value in NO_LISTING.items():
+        unified = SearchInput(org="o", namespace="n", query="", **{name: value})
+        with pytest.raises(errors.OrderRecentNeedsAWordError) as refused:
+            loom_plan.served_order(unified)
+        detail = refused.value.to_detail()
+        assert detail["list_op"] == "knowledge.list", name
+        assert {"facets", "linked_to", "not_linked"} <= set(detail["admits"]), name
+        for named in (*LISTING_FILTERS, "knowledge.list"):
+            assert named in refused.value.message, (name, named)
+        if name in KnowledgeSearchInput.model_fields:
+            filters = search_order.listing_filters(_input(query="", **{name: value}))
+            with pytest.raises(errors.OrderRecentNeedsAWordError):
+                search_order.check_recent(tokens=[], filters=filters)
+
+
+async def test_facet_counts_of_a_listing_read_the_whole_filter_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A listing's facet counts read one query over its filters, the source filter's
+    homes among them, whatever its page and `top_k`, and the answer says they cover the
+    filters. A source filter that selects nothing reads nothing, the declared fields
+    included: its counts read a query of no namespace, so each asked field counts empty,
+    and a field its namespaces' sources declare is not refused for the namespaces the
+    filter left. Fails when the counts read the page or the ranked hits, leave the source
+    filter out, count a corpus the search did not read, or refuse a search that selects
+    nothing as naming an undeclared field."""
+    from server.knowledge.api.models_facets import FacetFieldCounts
+    from server.knowledge.app import facet_reads, source_filter
+    from server.knowledge.app.source_filter import SourceSelection
+
+    ch = _world(monkeypatch, [_page_row("new", 9), _page_row("old", 3)])
+    counted: list[HybridSearchQuery] = []
+    declared_in: list[list[str]] = []
+    one = FacetFieldCounts(values=[], other_count=0, distinct_values=1, missing=0)
+    read = facet_reads.counts
+
+    async def counts(q: HybridSearchQuery, ask: Any, plan: Any) -> Any:
+        counted.append(q)
+        if not q.namespaces:  # the real read, which reads nothing for no namespace
+            return await read(q, ask, plan)
+        return facet_reads.CountsRead({field: one for field in ask.count_fields})
+
+    async def declared(org: str, namespaces: Any, **_k: Any) -> dict[str, DeclaredField]:
+        # As the read answers: the fields of the sources registered in `namespaces`.
+        declared_in.append(list(namespaces))
+        keyword = DeclaredField(frozenset({"keyword"}))
+        return {"component": keyword, "state": keyword} if namespaces else {}
+
+    home = ("n", "source:team-wiki")
+    selection = SourceSelection((), (home,), frozenset({"n"}))
+
+    async def selected(*_a: Any, **_k: Any) -> SourceSelection:
+        return selection
+
+    monkeypatch.setattr(facet_reads, "counts", counts)
+    monkeypatch.setattr(facet_reads, "declared", declared)
+    monkeypatch.setattr(source_filter, "resolve", selected)
+    for top_k in (1, 50):
+        out = await ks.handle_knowledge_search(
+            _input(query="", sources=["team-wiki"], facet_counts=["component"], top_k=top_k)
+        )
+        assert out.facet_counts == {"component": one}
+        assert out.coverage is not None and out.coverage.facet_counts_scope == "filters"
+    assert [(q.source_homes, q.top_k, q.query_vec) for q in counted] == [
+        ((home,), 1, []),
+        ((home,), 1, []),
+    ]
+    assert declared_in == [["n"], ["n"]]
+    counted.clear()
+    declared_in.clear()
+    selection = SourceSelection((), (), frozenset())
+    ch.calls.clear()
+    out = await ks.handle_knowledge_search(
+        _input(
+            query="",
+            sources=["team-wiki"],
+            facets={"state": "closed"},
+            facet_counts=["component", "state"],
+        )
+    )
+    assert [q.namespaces for q in counted] == [()]
+    assert declared_in == [] and ch.statements(CUT) == []
+    empty = FacetFieldCounts(values=[], other_count=0, distinct_values=0, missing=0)
+    assert out.results == [] and out.facet_counts == {"component": empty, "state": empty}
 
 
 def _copy(uri: str, day: int, *, original: str = "docs") -> Hydrated:

@@ -8,6 +8,7 @@ namespace purge leaves none."""
 from __future__ import annotations
 
 import subprocess
+from datetime import UTC, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,7 @@ from server.code.domain.git_blob import blob_sha
 from server.code.domain.index.repos import RepoConfig, set_registry_repos
 from server.code.store.index import CodeRepo, build_row
 from server.core.ch import get_client
+from server.core.datetimes import naive_utc_now_seconds
 from server.erasure.store import steps_memory
 from server.settings import settings
 from tests.integration._resources import unique_org
@@ -145,6 +147,45 @@ async def test_the_rows_follow_a_file_through_an_edit_and_a_delete(ch_client: An
     await tombstone_file(repo, org, ns, path=CMD, embedding_model="m")
     assert await _facts(repo, org, ns, CMD) == []
     assert await _facts(repo, org, ns, OTHER) == other, "another file's rows stay"
+
+
+async def _created(
+    org: str, ns: str, path: str, *, tombstones: bool
+) -> list[tuple[tuple[Any, ...], int]]:
+    """Each version of `path`'s rows without a tombstone, or of its tombstones, as its fact
+    and its `created_at` in epoch seconds, sorted: a second version of a fact is a second
+    entry."""
+    rows = await get_client().query_all(
+        "SELECT role, key, line, ordinal, toUnixTimestamp(created_at) AS created "
+        "FROM loom.code_registrations WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND path = {path:String} AND (tombstoned_at IS NOT NULL) = {tombstones:Bool}",
+        {"org": org, "ns": ns, "path": path, "tombstones": tombstones},
+    )
+    return sorted(
+        ((r["role"], r["key"], int(r["line"]), int(r["ordinal"])), int(r["created"])) for r in rows
+    )
+
+
+async def test_a_row_carries_the_time_it_was_written_and_its_tombstone_keeps_it(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org, ns = unique_org("registrations"), "code-registrations"
+    await get_client().connect()
+    repo = CodeRepo()
+
+    # The row builder's clock an hour back: a row stamped by ClickHouse's default at its
+    # insert, or again when its tombstone is built, would read later.
+    written_at = naive_utc_now_seconds() - timedelta(hours=1)
+    with monkeypatch.context() as m:
+        m.setattr("server.code.store.index.rows._now", lambda: written_at)
+        await _ingest(repo, org, ns, CMD, SOURCE, FIRST)
+    stamp = int(written_at.replace(tzinfo=UTC).timestamp())
+    facts = [*_expected(SOURCE, FIRST, call_line=7), _second(FIRST)]
+    expected = sorted((f[:4], stamp) for f in facts)
+    assert await _created(org, ns, CMD, tombstones=False) == expected
+
+    await tombstone_file(repo, org, ns, path=CMD, embedding_model="m")
+    assert await _created(org, ns, CMD, tombstones=True) == expected
 
 
 async def test_the_answers_say_where_a_function_is_registered_and_what_may_call_it(

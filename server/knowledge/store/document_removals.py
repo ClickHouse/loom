@@ -22,7 +22,7 @@ from typing import Any, Final
 from server.core import ch_params
 from server.core.ch import decision_reads, own_write_reads
 from server.core.ch_writes import committed_insert_settings
-from server.core.datetimes import utc_now
+from server.core.datetimes import as_aware_utc, utc_now
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain.legal_holds import covered_sql
 from server.knowledge.domain.removals import MECHANISM_OF_CAUSE, STATES, Removal, record_doc_id
@@ -86,7 +86,8 @@ _FINISHED: Final = (
     "(state IN ('purged', 'cancelled')"
     " OR (kind = 'restorable' AND state IN ('candidate', 'removed')))"
 )
-# The optional predicates of removals_where, fixed text: a value is only ever bound.
+# The optional predicates of removals_where and count_candidates, fixed text: a value is
+# only ever bound.
 _WHERE_FILTERS: Final = {
     "kind": "kind = {kind:String}",
     "cause": "cause = {cause:String}",
@@ -101,6 +102,13 @@ _WHERE_PARAMS: Final = {
 }
 
 Key = tuple[str, str]  # (address_sha256, removal_id)
+
+
+def _filtered(**given: str) -> tuple[str, dict[str, str]]:
+    """The `_WHERE_FILTERS` predicates of the non-empty values `given`, and their
+    parameters; an empty value applies no filter."""
+    filters = "".join(f" AND {_WHERE_FILTERS[k]}" for k, v in given.items() if v)
+    return filters, {_WHERE_PARAMS[k]: v for k, v in given.items() if v}
 
 
 def removal(row: Mapping[str, Any]) -> Removal:
@@ -236,9 +244,9 @@ async def removals_where(
     order; an empty filter applies none. At most `WHERE_MAX` a page."""
     if not 0 < limit <= WHERE_MAX:
         raise ValueError(f"removals_where answers 1 to {WHERE_MAX} records a page")
-    given = {"kind": kind, "cause": cause, "change_id": change_id, "source_name": source_name}
-    filters = "".join(f" AND {_WHERE_FILTERS[k]}" for k, v in given.items() if v)
-    params = {_WHERE_PARAMS[k]: v for k, v in given.items() if v}
+    filters, params = _filtered(
+        kind=kind, cause=cause, change_id=change_id, source_name=source_name
+    )
     with own_write_reads():
         rows = await (ch or _default_client()).query_all(
             f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE {_NS}"
@@ -256,6 +264,27 @@ async def removals_where(
             },
         )
     return [removal(r) for r in rows]
+
+
+async def count_candidates(
+    org: str,
+    namespace: str,
+    *,
+    cause: str,
+    change_id: str,
+    source_name: str,
+    ch: _CHClient | None = None,
+) -> int:
+    """How many `candidate` records of the source's change `change_id` and `cause` the
+    namespace holds, by the filters `removals_where` pages them with: a decision
+    statement, since the count decides whether they are removed."""
+    filters, params = _filtered(cause=cause, change_id=change_id, source_name=source_name)
+    with own_write_reads(), decision_reads():
+        row = await (ch or _default_client()).query_one(
+            f"SELECT count() AS n FROM {TABLE} FINAL WHERE {_NS} AND state = 'candidate'{filters}",
+            {"org": org, "ns": namespace, **params},
+        )
+    return int((row or {}).get("n") or 0)
 
 
 async def deferred_uris(
@@ -600,6 +629,45 @@ async def due_for_purge(
         {"after": tuple(after), "lim": limit},
     )
     return [(str(r["org"]), str(r["namespace"]), removal(r)) for r in rows]
+
+
+PURGED_MAX: Final = 100_000  # not a setting: purged documents one list of addresses answers
+
+
+async def purged_at(
+    addresses: Sequence[tuple[str, str, str]], *, ch: _CHClient | None = None
+) -> list[tuple[str, str, str, str, datetime]]:
+    """The documents the privacy records in state `purged` name at these addresses of any
+    org, each (org, namespace, address hash), as (org, namespace, address hash, doc_id,
+    purged at): the zero UUID for a record of a row with none, and when the newest
+    record of the document entered the state, by which every version the address held
+    below the purge's floor was gone. What a reconcile after a restore reads for a page
+    of Postgres heads. A decision statement, as a record it misses leaves the head of a
+    purged document in place. One statement for each list of addresses a parameter
+    carries; a list that answers more than `PURGED_MAX` documents raises."""
+    with own_write_reads(), decision_reads():
+        rows = await query_all_sliced(
+            ch or _default_client(),
+            "SELECT org, namespace, toString(address_sha256) AS address_sha256,"
+            f" toString(doc_id) AS doc_id, max(changed_at) AS purged_at FROM {TABLE} FINAL"
+            " WHERE (org, namespace, address_sha256)"
+            " IN {at:Array(Tuple(String, String, FixedString(64)))}"
+            " AND kind = 'privacy' AND state = 'purged'"
+            " GROUP BY org, namespace, address_sha256, doc_id LIMIT {lim:UInt32}",
+            {"at": sorted(set(addresses))},
+            "at",
+            ceiling=PURGED_MAX,
+        )
+    return [
+        (
+            str(r["org"]),
+            str(r["namespace"]),
+            str(r["address_sha256"]),
+            str(r["doc_id"]),
+            as_aware_utc(r["purged_at"]),
+        )
+        for r in rows
+    ]
 
 
 async def oldest_removed_age_s(*, ch: _CHClient | None = None) -> float:

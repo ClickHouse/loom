@@ -3,7 +3,7 @@
 `recall_count` holds only the ranking credit (a credited memory.search). Every agent read,
 a context pack or a memory.ask among them, adds a row to loom.memory_served_daily, which
 memory.get reports as `served_count` / `last_served_at` under include_recall_breakdown,
-for every live copy of the key; the dashboard's "Last recalled" reads those.
+for every live copy of the key; the dashboard's "Last served" reads those.
 """
 
 from __future__ import annotations

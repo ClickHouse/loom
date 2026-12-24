@@ -14,8 +14,17 @@ links that carry an offset into that order as a cursor, or a page number (`numbe
 GitHub's do. `comments[(full_name, number)]` are an issue's comments, oldest first, read
 newest first a page at a time by the GraphQL query. The existence query answers each issue
 of `issues` that is no pull request and `NOT_FOUND` for any other number, and an issue's own
-lookup answers its body or 404. `queue(path, response)` answers the next request to `path`
-with `response` instead.
+lookup answers its body or 404. A pull request's detail query answers its facts
+(`pulls[(full_name, number)]`), its reviews (`reviews`), the issues it closes (`closing`),
+its latest comments and its latest page of commits (`commits`, oldest first), and its
+comment and commit pages are read as an issue's comments are; any other number answers
+`NOT_FOUND`. An issue's first comment page answers its duplicate marks and unmarks
+(`timeline`) and the pull requests that close it (`closed_by`) when its query asks them,
+and refuses the whole query for the latter without the `pull_requests` permission, as
+GitHub does. An item those facts name in a private repository the installation does not
+list is answered null, with a `FORBIDDEN` error at its path beside the rest of the
+answer, as GitHub answers an installation token. `queue(path, response)` answers the next
+request to `path` with `response` instead.
 """
 
 from __future__ import annotations
@@ -86,6 +95,12 @@ class FakeGitHub:
     repos: dict[str, Repo] = field(default_factory=dict)
     issues: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     comments: dict[tuple[str, int], list[dict[str, Any]]] = field(default_factory=dict)
+    pulls: dict[tuple[str, int], dict[str, Any]] = field(default_factory=dict)
+    reviews: dict[tuple[str, int], list[dict[str, Any]]] = field(default_factory=dict)
+    commits: dict[tuple[str, int], list[str]] = field(default_factory=dict)
+    closing: dict[tuple[str, int], list[tuple[str, int]]] = field(default_factory=dict)
+    timeline: dict[tuple[str, int], list[dict[str, Any]]] = field(default_factory=dict)
+    closed_by: dict[tuple[str, int], list[tuple[str, int]]] = field(default_factory=dict)
     page_size: int = 100
     repo_page_size: int = 100
     # An issue listing's next links carry a page number, as GitHub's do, not a cursor.
@@ -121,8 +136,15 @@ class FakeGitHub:
         body: str = "",
         pull_request: bool = False,
         bot: bool = False,
+        node_id: str = "",
+        draft: bool = False,
+        merged: int | None = None,
+        base: str = "main",
+        head: str = "",
     ) -> dict[str, Any]:
-        """An issue (or pull request), replacing one of the same number."""
+        """An issue (or pull request), replacing one of the same number; `node_id` is its
+        REST entry's, and a pull request's own node id, draft flag, merge time (minutes,
+        None while unmerged) and branches are what its detail query answers."""
         found = [i for i in self.issues.setdefault(full_name, []) if i["number"] != number]
         entry: dict[str, Any] = {
             "number": number,
@@ -137,10 +159,45 @@ class FakeGitHub:
             "updated_at": at(updated),
             "comments": len(self.comments.get((full_name, number), [])),
         }
+        if node_id:
+            entry["node_id"] = node_id
         if pull_request:
             entry["pull_request"] = {"url": "https://api.github.com/pulls/1"}
+            entry["html_url"] = f"https://github.com/{full_name}/pull/{number}"
+            self.pulls[(full_name, number)] = {
+                "id": f"PR_{full_name.replace('/', '_')}_{number}",
+                "isDraft": draft,
+                "mergedAt": at(merged) if merged is not None else None,
+                "baseRefName": base,
+                "headRefName": head or f"change-{number}",
+                "mergeCommit": {"oid": f"{number:040x}"} if merged is not None else None,
+            }
         self.issues[full_name] = [*found, entry]
         return entry
+
+    def review(
+        self,
+        full_name: str,
+        number: int,
+        *,
+        state: str,
+        body: str = "",
+        login: str = "cy",
+        user_id: int = 503,
+        minute: int = 0,
+    ) -> None:
+        """A review of a pull request, after its others."""
+        said = self.reviews.setdefault((full_name, number), [])
+        said.append(
+            {
+                "databaseId": 7000 + len(said),
+                "body": body,
+                "url": f"https://github.com/{full_name}/pull/{number}#pullrequestreview-{len(said)}",
+                "state": state,
+                "submittedAt": None if state == "PENDING" else at(minute),
+                "author": {"__typename": "User", "login": login, "databaseId": user_id},
+            }
+        )
 
     def comment(
         self,
@@ -174,6 +231,29 @@ class FakeGitHub:
             if entry["number"] == number:
                 entry["comments"] = len(said)
 
+    def duplicate(
+        self,
+        full_name: str,
+        number: int,
+        of: tuple[str, int],
+        *,
+        minute: int,
+        unmarked: bool = False,
+        pull: bool = False,
+    ) -> None:
+        """A mark (or unmark) of the issue as a duplicate of the issue (`pull`: the pull
+        request) `of`, at `minute`."""
+        ref = {"number": number, "repository": {"nameWithOwner": full_name}}
+        kept = {"__typename": "PullRequest" if pull else "Issue", "number": of[1]}
+        self.timeline.setdefault((full_name, number), []).append(
+            {
+                "__typename": "UnmarkedAsDuplicateEvent" if unmarked else "MarkedAsDuplicateEvent",
+                "createdAt": at(minute),
+                "duplicate": {"__typename": "Issue", **ref},
+                "canonical": {**kept, "repository": {"nameWithOwner": of[0]}},
+            }
+        )
+
     def queue(self, path: str, response: httpx.Response) -> None:
         self.answers.setdefault(path, []).append(response)
 
@@ -188,6 +268,15 @@ class FakeGitHub:
             json.loads(r.content)["variables"] for r in self.requests if r.url.path == "/graphql"
         ]
         return [v["number"] for v in asked if "number" in v]
+
+    def pull_numbers(self) -> list[int]:
+        """The number of each pull request's detail query, in order."""
+        asked = [json.loads(r.content) for r in self.requests if r.url.path == "/graphql"]
+        return [
+            b["variables"]["number"]
+            for b in asked
+            if "pullRequest(number" in b["query"] and "before" not in b["variables"]
+        ]
 
     def exist_batches(self) -> list[list[int]]:
         """The issue numbers of each existence query, in order."""
@@ -339,17 +428,147 @@ class FakeGitHub:
             answer["errors"] = errors
         return httpx.Response(200, json=answer)
 
+    def _hidden(self, full_name: str) -> bool:
+        """Whether an item of the repository is one the installation may not read: a
+        private repository it does not list."""
+        repo = self.repos.get(full_name)
+        return repo is not None and repo.private and not repo.installed
+
+    def _pull_state(self, name: str, number: int) -> str:
+        """A pull request's state as its GraphQL node states it: `MERGED` once merged,
+        else its entry's, upper-cased; `OPEN` for one the fake does not hold."""
+        facts = self.pulls.get((name, number))
+        entry = next((i for i in self.issues.get(name, []) if i["number"] == number), None)
+        if facts is None or entry is None:
+            return "OPEN"
+        return "MERGED" if facts["mergedAt"] else entry["state"].upper()
+
+    def _refs(
+        self,
+        refs: list[tuple[str, int]],
+        path: list[Any],
+        errors: list[dict[str, Any]],
+        *,
+        pulls: bool = False,
+    ) -> list[dict[str, Any] | None]:
+        """The nodes of a connection of references at `path`, with `pulls` each pull
+        request's state: one the installation may not read null, with its error."""
+        nodes: list[dict[str, Any] | None] = []
+        for i, (name, n) in enumerate(refs):
+            if self._hidden(name):
+                nodes.append(None)
+                errors.append(_forbidden([*path, "nodes", i]))
+            else:
+                state = {"state": self._pull_state(name, n)} if pulls else {}
+                nodes.append({**state, "number": n, "repository": {"nameWithOwner": name}})
+        return nodes
+
+    def _timeline(
+        self, name: str, number: int, errors: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """An issue's latest duplicate marks and unmarks: an item one names that the
+        installation may not read null, with its error."""
+        path = ["repository", "issue", "timelineItems", "nodes"]
+        out = []
+        for i, event in enumerate(self.timeline.get((name, number), [])[-20:]):
+            for end in ("duplicate", "canonical"):
+                if self._hidden(event[end]["repository"]["nameWithOwner"]):
+                    event = {**event, end: None}
+                    errors.append(_forbidden([*path, i, end]))
+            out.append(event)
+        return out
+
+    def _pull(self, v: dict[str, Any]) -> httpx.Response:
+        """A pull request's detail query: its facts, labels, reviews and latest comments."""
+        name, number = f"{v['owner']}/{v['name']}", v["number"]
+        facts = self.pulls.get((name, number))
+        entry = next((i for i in self.issues.get(name, []) if i["number"] == number), None)
+        if facts is None or entry is None:
+            error = {"type": "NOT_FOUND", "message": "Could not resolve to a PullRequest."}
+            return httpx.Response(
+                200, json={"data": {"repository": {"pullRequest": None}}, "errors": [error]}
+            )
+        said = self.comments.get((name, number), [])
+        reviews = self.reviews.get((name, number), [])
+        last = int(v["last"])
+        start = max(0, len(said) - last)
+        user = entry["user"]
+        state = self._pull_state(name, number)
+        oids = self.commits.get((name, number), [])
+        closes = self.closing.get((name, number), [])
+        errors: list[dict[str, Any]] = []
+        closing_path = ["repository", "pullRequest", "closingIssuesReferences"]
+        node = {
+            **facts,
+            "number": number,
+            "title": entry["title"],
+            "body": entry["body"],
+            "url": entry["html_url"],
+            "state": state,
+            "createdAt": entry["created_at"],
+            "updatedAt": entry["updated_at"],
+            "author": {
+                "__typename": user["type"],
+                "login": user["login"],
+                "databaseId": user["id"],
+            },
+            "labels": {"nodes": entry["labels"]},
+            "reviews": {"totalCount": len(reviews), "nodes": reviews[-last:]},
+            "comments": {
+                "totalCount": len(said),
+                "pageInfo": {"hasPreviousPage": start > 0, "startCursor": str(start)},
+                "nodes": said[start:],
+            },
+            "headRefOid": oids[-1] if oids else None,
+            "closingIssuesReferences": {
+                "totalCount": len(closes),
+                "nodes": self._refs(closes, closing_path, errors),
+            },
+            "commits": _commit_page(oids, None),
+        }
+        return _answer({"pullRequest": node}, errors)
+
+    def _issue_facts(
+        self, name: str, v: dict[str, Any], errors: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        """What an issue's first comment page answers beside its comments, as its flags
+        ask."""
+        number, facts = v["number"], {}
+        if v.get("duplicates"):
+            facts["timelineItems"] = {"nodes": self._timeline(name, number, errors)}
+        if v.get("pulls"):
+            closing = self.closed_by.get((name, number), [])
+            path = ["repository", "issue", "closedByPullRequestsReferences"]
+            facts["closedByPullRequestsReferences"] = {
+                "totalCount": len(closing),
+                "nodes": self._refs(closing, path, errors, pulls=True),
+            }
+        return facts
+
     def _graphql(self, body: dict[str, Any]) -> httpx.Response:
         v = body["variables"]
         if "number" not in v:
             return self._exist(v)
+        parent = "pullRequest" if "pullRequest(number" in body["query"] else "issue"
+        if parent == "pullRequest" and "before" not in v:
+            return self._pull(v)
         name = f"{v['owner']}/{v['name']}"
+        if parent == "pullRequest" and "comments(" not in body["query"]:
+            page = _commit_page(self.commits.get((name, v["number"]), []), v["before"])
+            return httpx.Response(
+                200, json={"data": {"repository": {"pullRequest": {"commits": page}}}}
+            )
+        if v.get("pulls") and self.permissions.get("pull_requests") not in ("read", "write"):
+            error = {"type": "FORBIDDEN", "message": "Resource not accessible by integration"}
+            return httpx.Response(
+                200, json={"data": {"repository": {parent: None}}, "errors": [error]}
+            )
         said = self.comments.get((name, v["number"]))
         listed = any(i["number"] == v["number"] for i in self.issues.get(name, []))
         if said is None and not listed:
             error = {"type": "NOT_FOUND", "message": "Could not resolve to an Issue."}
             return httpx.Response(
-                200, json={"data": {"repository": {"issue": None}}, "errors": [error]}
+                200, json={"data": {"repository": {parent: None}}, "errors": [error]}
             )
         said = said or []
         end = int(v["before"]) if v.get("before") else len(said)
@@ -359,4 +578,31 @@ class FakeGitHub:
             "pageInfo": {"hasPreviousPage": start > 0, "startCursor": str(start)},
             "nodes": said[start:end],
         }
-        return httpx.Response(200, json={"data": {"repository": {"issue": {"comments": comments}}}})
+        errors: list[dict[str, Any]] = []
+        first = parent == "issue" and not v.get("before")
+        facts = self._issue_facts(name, v, errors) if first else {}
+        return _answer({parent: {**facts, "comments": comments}}, errors)
+
+
+def _forbidden(path: list[Any]) -> dict[str, Any]:
+    """GitHub's error for an item an installation token may not read, at `path`."""
+    return {"type": "FORBIDDEN", "path": path, "message": "Resource not accessible by integration"}
+
+
+def _answer(repository: dict[str, Any], errors: list[dict[str, Any]]) -> httpx.Response:
+    """A query's answer of `repository`, with `errors` beside it when any."""
+    body: dict[str, Any] = {"data": {"repository": repository}}
+    if errors:
+        body["errors"] = errors
+    return httpx.Response(200, json=body)
+
+
+def _commit_page(oids: list[str], before: str | None) -> dict[str, Any]:
+    """The page of a pull request's commits before the cursor `before`, oldest first."""
+    end = int(before) if before else len(oids)
+    start = max(0, end - github_issues.COMMIT_PAGE)
+    return {
+        "totalCount": len(oids),
+        "pageInfo": {"hasPreviousPage": start > 0, "startCursor": str(start)},
+        "nodes": [{"commit": {"oid": oid}} for oid in oids[start:end]],
+    }

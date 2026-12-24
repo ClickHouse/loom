@@ -81,7 +81,7 @@ refusal wrote nothing. A refusal that lasts past the wait fails the stage.
 
 1. The reporter opens a run in the team namespace with `run.begin`, on a new client,
    with the question as its goal. The reviewer reads a run of the team namespace, so
-   it can read what the reporter relied on.
+   it can read what the reporter used.
 2. The reporter lists its collections and sends one `knowledge.search` labelled with
    the run (`X-Loom-Run-Id`): `namespace` is the first collection of the audience,
    `namespaces` the second, with `namespace_scope: "this"`, `top_k: 5` and

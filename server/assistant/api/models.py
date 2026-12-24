@@ -284,11 +284,18 @@ class AssistantCitation(BaseModel):
         ),
     )
     sql_digest: str = Field(
-        default="", description="For sql: the digest of the statement the read ran."
+        default="",
+        description=(
+            "For sql: the digest of the statement an insights.query read ran; '' for a "
+            "knowledge.query read."
+        ),
     )
     doc_sets: list[CitationDocSet] = Field(
         default_factory=list,
-        description="For sql: the document sets the statement read, in name order.",
+        description=(
+            "For sql: the document sets an insights.query statement read, in name order; "
+            "empty for a knowledge.query read."
+        ),
     )
 
 

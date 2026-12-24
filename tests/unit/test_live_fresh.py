@@ -31,6 +31,7 @@ from server.knowledge.app import (
     read_item,
     source_access,
     source_draw,
+    source_profile,
     source_push,
     source_sync,
     sources,
@@ -38,6 +39,7 @@ from server.knowledge.app import (
 from server.knowledge.app.read_item import ItemRead, ReaderEntry, ReadOptions, ReadUnavailable
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.access_list import AccessList
+from server.knowledge.domain.source_profile import BoilerplateRule, SourceProfile, StoredProfile
 from server.knowledge.domain.source_rules import parse_rule
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 from server.knowledge.store import discussion_turns
@@ -53,6 +55,7 @@ from server.observability import metrics
 from server.operations.base import Role
 from server.settings import settings
 from tests.fixtures.live.registrations import reach
+from tests.unit._group_read import answered
 from tests.unit.connected_account_fake import Account, connect
 from tests.unit.slack_fake import TEAM, TOKEN, FakeSlack
 from tests.unit.upstream_budget_fake import FakeBudgets
@@ -343,6 +346,34 @@ async def test_a_copy_written_without_a_revision_is_compared_by_its_texts_hash(
     fresh._SYNC_ASKED.clear()
     got = await _verify(_item(stored_revision=""))
     assert isinstance(got, Fresh) and got.changed is False
+
+
+async def test_a_copy_stored_stripped_is_compared_as_stored(
+    upstream: _Upstream,
+    registry: dict[str, KnowledgeSource],
+    asked: list[tuple[str, bool]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The sync stores the text without the boilerplate its profile strips, so a reader
+    with no revision is compared on the upstream text stripped the same way: a footer
+    upstream is no change. The source's profile is read once for both reads."""
+    footer = BoilerplateRule(id="footer", pattern=r"\n-- sent by the tracker")
+    reads: list[str] = []
+
+    async def read(src: KnowledgeSource) -> StoredProfile:
+        reads.append(src.name)
+        return StoredProfile(SourceProfile(boilerplate=[footer]), 1)
+
+    monkeypatch.setattr(source_profile, "read", read)
+    registry["issues"] = _source()
+    upstream.script(ItemRead("present", text="old text\n-- sent by the tracker"))
+    got = await _verify(_item(stored_revision=""))
+    assert isinstance(got, Fresh) and got.changed is False
+    assert asked == []
+    upstream.script(ItemRead("present", text="old\n-- sent by the tracker\ntext"))
+    got = await _verify(_item(stored_revision=""))
+    assert isinstance(got, Fresh) and got.changed is True
+    assert reads == ["issues"]
 
 
 async def test_a_long_upstream_value_is_cut_to_its_bound(
@@ -958,6 +989,57 @@ async def test_a_connected_source_reads_for_its_owner_only(
     assert "locators" not in rows[-1]["subject"]
 
 
+async def test_a_connected_source_reads_for_its_owners_personal_agent_token(
+    monkeypatch: pytest.MonkeyPatch,
+    upstream: _Upstream,
+    connected: KnowledgeSource,
+) -> None:
+    """Fails when the owner's personal agent token signed with `live_accounts` cannot
+    re-read a copy of their connected source, or when one without the claim can."""
+
+    async def standing(*args: Any, **kw: Any) -> None:
+        return None
+
+    async def canonical_subject(org: str, subject: str, **kw: Any) -> str:
+        return subject
+
+    monkeypatch.setattr(connected_accounts, "_standing", standing)
+    monkeypatch.setattr("server.auth.aliases.canonical_subject", canonical_subject)
+    owner = "alice@example.com"
+
+    async def read_as(live: bool) -> Fresh | FreshUnavailable:
+        auth = AuthInfo(
+            subject="sa:laptop-ab12cd",
+            org="acme",
+            namespaces=("*",),
+            roles=(Role.ADMIN,),
+            is_service_account=True,
+            creator=owner,
+            reads_as_creator=True,
+            live_accounts=live,
+            issued_at=int(time.time()),
+        )
+        token = context.current_auth_var.set(auth)
+        try:
+            with request_work.bind(request_work.begin()):
+                return await _verify(
+                    _mirrored_item(),
+                    subject=auth.subject,
+                    person="",
+                    acting_bot="laptop-ab12cd",
+                    reader=owner,
+                    signed_in_subject="",
+                    live_creator=owner if live else "",
+                )
+        finally:
+            context.current_auth_var.reset(token)
+
+    assert await read_as(False) == FreshUnavailable(reason="not_permitted")
+    assert upstream.calls == 0
+    got = await read_as(True)
+    assert isinstance(got, Fresh) and got.state == "present"
+
+
 async def test_a_paused_connected_source_reads_not_permitted_to_anyone_but_its_owner(
     upstream: _Upstream, registry: dict[str, KnowledgeSource], connected: KnowledgeSource
 ) -> None:
@@ -1220,10 +1302,12 @@ def drive(monkeypatch: pytest.MonkeyPatch, registry: dict[str, KnowledgeSource])
             raise identity
         return identity
 
-    async def group_members(org: str, groups: list[tuple[str, str, str]]) -> list[dict[str, Any]]:
+    async def group_members(
+        org: str, groups: list[tuple[str, str, str]], emails: frozenset[str]
+    ) -> list[dict[str, Any]]:
         if isinstance(world["groups"], Exception):
             raise world["groups"]
-        return world["groups"]
+        return answered(world["groups"], emails)
 
     monkeypatch.setattr(gdrive, "parse_service_account", lambda credential: object())
     monkeypatch.setattr(gdrive, "access_token", access_token)

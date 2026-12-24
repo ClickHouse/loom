@@ -5,7 +5,8 @@
 //   node bench/recall_body.mjs body    {"org", "namespace", "agent", "remote", "session_id", "prompt"}
 //                                      -> {"body", "headers"}, the hook's context.pack request
 //   node bench/recall_body.mjs render  the answer of context.pack
-//                                      -> {"text", "cites"}, what the hook prints of it
+//                                      -> {"text", "cites", "records"}, what the hook prints
+//                                         of it: the text, and each record's citation and line
 //
 // JSON lines on stdin, one JSON line out for each. `remote` is the checkout's git remote. The
 // request leaves out `exclude_keys`: it names the repository's command rows, which a
@@ -42,8 +43,9 @@ function body({ remote, session_id, prompt, ...identity }) {
 }
 
 function render(res) {
-  const { text, seen } = renderRecall(res, [], { maxChars, accepted: acceptedSections(res, minConf), format });
-  return { text, cites: seen };
+  const accepted = acceptedSections(res, minConf);
+  const { text, seen, printed } = renderRecall(res, [], { maxChars, accepted, format });
+  return { text, cites: seen, records: printed };
 }
 
 const answer = { body, render }[process.argv[2]];

@@ -11,7 +11,8 @@ A namespace classified `restricted` is the one exception to
 "additive": every default that widens a read — the org-readable code rule,
 `visibility=public`, a wildcard claim, a service account inheriting its
 creator's grant — is switched off there, and a read needs BOTH a token that
-names the namespace AND a live direct grant. A token that wields
+names the namespace AND a live direct grant, and a token with a creator
+holds `writer` there at most (`restricted_own_role`). A token that wields
 `platform_admin` (`AuthorizationClaims.wielded_roles`) may also read a configured
 repository, subject to the restricted serving kill switch and classification
 availability, and covers every standard namespace of every tenant org but a
@@ -38,7 +39,7 @@ from server.auth.fail_closed import (
     reset,
     unreadable,
 )
-from server.core import request_work
+from server.core import naming, request_work
 from server.core.cell import ORG_FREE
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT
 from server.core.listed_names import quoted_name, quoted_scope
@@ -79,6 +80,22 @@ class _Unknown(Enum):
 
 
 _UNKNOWN_GRANT = _Unknown.GRANT
+
+# The most a delegated token's own role counts for on a restricted namespace.
+DELEGATED_RESTRICTED_CAP = Role.WRITER
+
+
+def restricted_own_role(auth: AuthorizationClaims, role: Role | None) -> Role | None:
+    """`role`, the token's own role on a restricted namespace, as the restricted gate
+    counts it: at most `writer` on a delegated token (one with a `creator`: a consent's or
+    a group consent's, a service account's, a personal token, a session's child), whatever
+    its claim or its bot's roles say, so no such token administers a restricted
+    namespace. A strict trusted caller carries the person as its creator and is capped; a
+    primary token (a sign-in, `loom mint-token`, a trusted caller that is not strict)
+    counts its own."""
+    if role is None or not auth.creator:
+        return role
+    return min(role, DELEGATED_RESTRICTED_CAP)
 
 
 UNWIELDED_NOTE = (
@@ -1048,6 +1065,22 @@ async def _check_creator(
             )
 
 
+async def lists_as_flat_admin(auth: AuthorizationClaims, org: str) -> bool:
+    """Whether a listing counts `auth` a flat admin of `org`, shown what only an admin may
+    find there (a closed namespace, the adopt path): a flat role of admin or above and, on
+    a delegated token, a creator who holds an admin grant on some namespace of the org,
+    the cap `_check_creator` puts on an op that names none, so a token whose creator
+    administers nothing there lists nothing an admin would."""
+    if not auth.has_role(Role.ADMIN):
+        return False
+    if not auth.creator:
+        return True
+    from server.auth.delegation import creator_best_grant
+
+    best = await creator_best_grant(org or auth.org, auth.creator)
+    return best is not None and best.value >= Role.ADMIN.value
+
+
 async def _check_delegated(
     auth: AuthorizationClaims,
     required_role: Role,
@@ -1075,7 +1108,7 @@ async def _check_delegated(
     async def _grant() -> Role | None:
         if known_grant is not _UNKNOWN_GRANT:
             return known_grant
-        return await _creator_grant(org, namespace, auth.creator)
+        return await creator_grant(org, namespace, auth.creator)
 
     def denied() -> str:
         # Built where it is raised, so an admitted call does not build it.
@@ -1158,11 +1191,12 @@ def delegated_role(
     namespace's read (`_is_code_namespace`) needs the creator's grant alone; any other
     read, the claim's read ceiling; writer and admin, its write ceiling too. On a
     restricted namespace, which `LOOM_RESTRICTED_SERVE=false` closes to everyone, the claim
-    must also be of the namespace's org and name it, and the token's own direct grant
-    (`own`) reach the role (`_check_restricted`); nowhere else does the token's own grant
-    count. A `ceiling_bound` token's code read needs the claim's read ceiling too. An
-    org-readable repository's read, which needs no grant, is the listing's to show, and
-    the listing's gate refuses it outside a `ceiling_bound` token's claim."""
+    must also be of the namespace's org and name it, the token's own direct grant (`own`)
+    reach the role, and the role be `writer` at most (`_check_restricted`,
+    `restricted_own_role`); nowhere else does the token's own grant count. A
+    `ceiling_bound` token's code read needs the claim's read ceiling too. An org-readable
+    repository's read, which needs no grant, is the listing's to show, and the listing's
+    gate refuses it outside a `ceiling_bound` token's claim."""
     from server.auth.delegation import ceiling_role
 
     if restricted and not settings.restricted_serve:
@@ -1171,6 +1205,7 @@ def delegated_role(
     if restricted:
         named = auth.org == org and names_namespace(auth, org, namespace)
         role = min(creator, own) if creator is not None and own is not None and named else None
+        role = restricted_own_role(auth, role)
     if role is None:
         return None
     if ceiling_role(auth, org, namespace) is None and (
@@ -1211,7 +1246,7 @@ async def _creator_join_admits_member(auth: AuthorizationClaims, org: str, names
     return await _lookup_grant(org, namespace, auth.subject) is not None
 
 
-async def _creator_grant(org: str, namespace: str, creator: str) -> Role | None:
+async def creator_grant(org: str, namespace: str, creator: str) -> Role | None:
     """`grant_role_for` for a delegated token's creator, read once per request."""
     from server.auth.context import creator_grant_memo
 
@@ -1228,7 +1263,10 @@ async def _creator_grant(org: str, namespace: str, creator: str) -> Role | None:
 async def may_be_restricted(org: str, namespace: str) -> bool:
     """A directory that cannot be read denies: the caller
     treats True as "run the restricted check", and the restricted check
-    itself re-raises the outage as a refusal."""
+    itself re-raises the outage as a refusal. A derived shadow is restricted: its rows
+    came from reads its target's readers need not hold."""
+    if naming.is_shadow(namespace):
+        return True
     try:
         return await directory().is_restricted(org, namespace)
     except ClassificationUnavailable:
@@ -1603,7 +1641,8 @@ async def _check_restricted(
     2. the token names `namespace` (claim or ns_roles; no wildcard), and a
        write also needs it in the token's `ns_write` set when it has one;
     3. the token's own role there — the scoped `ns_roles` entry, else the
-       flat roles it wields (`wielded_roles`) — reaches `required_role`;
+       flat roles it wields (`wielded_roles`), at most `writer` on a delegated token
+       (`restricted_own_role`) — reaches `required_role`;
     4. a live DIRECT grant for the token's subject reaches `required_role`
        (no service-account → creator inheritance).
 
@@ -1665,6 +1704,7 @@ async def _check_restricted(
     own = auth.effective_role(org, namespace) if auth.has_ns_roles() else None
     if own is None and not auth.has_ns_roles():
         own = max(auth.wielded_roles, default=None)
+    own = restricted_own_role(auth, own)
     if own is None or own.value < required_role.value:
         if await _wielding_passes(auth, required_role, org, namespace, grants):
             raise refused(True)
@@ -2155,9 +2195,11 @@ __all__ = [
     "check_authorized",
     "claim_cap",
     "claims_reach",
+    "creator_grant",
     "grant_rank",
     "grant_role",
     "grant_role_for",
+    "lists_as_flat_admin",
     "live_claims",
     "may_be_restricted",
     "names_namespace",

@@ -672,8 +672,9 @@ async def _close_planned(input: Any, plan: tfr.FollowPlan, now: datetime, *, ch:
                 namespace=input.namespace,
                 # The resolver and the projection repair run with no auth context.
                 actor=writer_actor("process:loom"),
-                # The closed fact's text is memory content: its hash and length.
-                subject={"closed": _audit.digest(f"{s} {r} {o}")},
+                # The closed fact's text is memory content, short enough that a hash of
+                # it confirms a guess: its length alone.
+                subject={"closed": {"chars": len(f"{s} {r} {o}")}},
             )
     except Exception as e:  # noqa: BLE001 — the closes are in; the trail is best effort
         log.debug("triples follow rows: audit skipped: %s", error_summary(e))

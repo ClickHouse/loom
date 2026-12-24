@@ -458,10 +458,11 @@ than `namespace`:
 ## Agent-written rows and the shared layer
 
 Inside a namespace, rows in `loom.memory` are keyed by the full tuple: the same
-`memory_key` written by two agents, or for two users, is two rows. That is the per-agent
-("private") layer, and it is what `memory.search` reads by default (`scope="private"`).
-"Private" here means _not promoted_, not _hidden_: every reader of the namespace can read
-these rows unless `read_scope` narrows it.
+`memory_key` written by two agents, or for two users, is two rows. These are the
+namespace's own rows, and they are what `memory.search` reads by default. The value that
+asks for them, `scope="private"`, is not about privacy: every reader of the namespace can
+read these rows unless `read_scope` narrows it. A note the team cannot read is a
+[private note](../features/namespaces-and-sharing.md#private-notes).
 
 The **shared layer**, `loom.shared`, holds one row per `(org, namespace, memory_key)`: a
 namespace-owned, canonical version of a fact that no longer belongs to the agent that

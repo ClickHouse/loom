@@ -20,14 +20,14 @@ import dataclasses
 import logging
 import re
 import time
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
 from server.auth import authz
 from server.auth.context import current_auth, current_caller
 from server.auth.grant_claims import accounts_change, source_change, to_its_end_within_claims
 from server.auth.single_user import acting_subject
-from server.core import governance_journal, pg, pg_registry
+from server.core import governance_journal, naming, pg, pg_registry
 from server.core.datetimes import utc_now
 from server.core.errors import (
     AuthInsufficientError,
@@ -70,7 +70,7 @@ from server.tracker.api.models import (
     TrackerSourceSetMappingOutput,
 )
 from server.tracker.app import contract
-from server.tracker.domain import catalogue, feature_sample
+from server.tracker.domain import catalogue, feature_sample, store_loom
 from server.tracker.domain import contract as record_contract
 from server.tracker.domain.current import CURRENT, VERSION_RULE, rule_text
 from server.tracker.domain.scope import (
@@ -391,6 +391,42 @@ async def _read_again_past_an_unopened(keys: Iterable[str]) -> bool:
     return True
 
 
+def _verdict_view(rep: record_contract.ContractReport) -> dict[str, Any]:
+    """A contract report as a source card shows it, with its templates' readiness."""
+    d = rep.to_dict()
+    rows = template_readiness(rep)
+    return {
+        "ok": d["ok"],
+        "summary": d["summary"],
+        "checked_at": _iso(rep.checked_at),
+        "optional_present": d["optional_present"],
+        "features": d["features"],
+        # the card's templates row: how many are ready, and each one not provided
+        "readiness": {
+            "ready": sum(r.status == "ready" for r in rows),
+            "not_provided": [
+                {"template": r.template, "missing": r.not_provided}
+                for r in rows
+                if r.status == "not_provided"
+            ],
+        },
+    }
+
+
+def _loom_contract_view(name: str, spec: store_loom.StoreSpec | None) -> dict[str, Any]:
+    """A binding on Loom's store's verdict, from its stored spec alone: nothing is read,
+    cached or published, so its card is never unchecked."""
+    if spec is None:
+        return {**_no_verdict(_SPEC_UNPARSED), "ok": False}
+    return _verdict_view(store_loom.report_for(spec, name, checked_at=time.monotonic()))
+
+
+_SPEC_UNPARSED = "store_spec does not parse"
+# The audience check's note for a binding on Loom's store: its containers are read under
+# each caller's own scope, so no admin's check samples them for every reader.
+_LOOM_UNSAMPLED = "containers unchecked: a binding on Loom's store is not sampled"
+
+
 async def _contract_view(
     key: str, name: str, database: str, configured: bool, org: str = ""
 ) -> dict[str, Any]:
@@ -422,24 +458,7 @@ async def _contract_view(
             rep = None
     if rep is None:
         return _no_verdict(CONTRACT_UNCHECKED)
-    d = rep.to_dict()
-    rows = template_readiness(rep)
-    view = {
-        "ok": d["ok"],
-        "summary": d["summary"],
-        "checked_at": _iso(rep.checked_at),
-        "optional_present": d["optional_present"],
-        "features": d["features"],
-        # the card's templates row: how many are ready, and each one not provided
-        "readiness": {
-            "ready": sum(r.status == "ready" for r in rows),
-            "not_provided": [
-                {"template": r.template, "missing": r.not_provided}
-                for r in rows
-                if r.status == "not_provided"
-            ],
-        },
-    }
+    view = _verdict_view(rep)
     if checked_here and org:
         await _publish(org, _source_ns(name), CONTRACT_SNAPSHOT_KEY, view)
     return view
@@ -556,9 +575,10 @@ def _held(
     """`_namespace_view`'s `held_role`: the role the caller holds the namespace with. A
     delegated token's is the role its gate admits it at (`authz.delegated_role`): its
     creator's live grant within the token's own claim, and on a restricted namespace also at
-    most the token's own grant. Any other caller's is its own active grant, else, off a
-    restricted namespace, an inheriting service account's creator's (`authz._lookup_grant`);
-    a restricted namespace's gate also needs the token to name it. "" for none."""
+    most the token's own grant and at most `writer`. Any other caller's is its own active
+    grant, else, off a restricted namespace, an inheriting service account's creator's
+    (`authz._lookup_grant`); a restricted namespace's gate also needs the token to name it.
+    "" for none."""
     from server.identity.app.namespace_classification import is_restricted_cached
 
     own = (grant or {}).get("role", "")
@@ -617,12 +637,15 @@ async def handle_tracker_source_list(input: TrackerSourceListInput) -> TrackerSo
     out: list[dict[str, Any]] = []
     for key in keys:
         name, ep = shown[key], by_key.get(key)
-        configured = ep is not None and sources.credential_configured(key)
         ns_views = [
             _namespace_view(input.org, e, rows.get(ns), grants.get(ns), creator_grants)
             for ns, e in sorted(entries.items())
             if e.source == key
         ]
+        if ep is not None and ep.store == "loom":
+            out.append(_loom_row(name, key, ep, ns_views))
+            continue
+        configured = ep is not None and sources.credential_configured(key)
         fresh_ns = next((v["namespace"] for v in ns_views if v["classification"] == "standard"), "")
         contract_view, freshness = await asyncio.gather(
             _contract_view(key, name, ep.database if ep else "", configured, org=input.org),
@@ -646,6 +669,7 @@ async def handle_tracker_source_list(input: TrackerSourceListInput) -> TrackerSo
                 # mapping (no secret in it: table and column names), or loom's views
                 "mode": "mapping" if (ep is not None and ep.mapping_json) else "views",
                 "mapping": _mapping_view(ep.mapping_json if ep is not None else ""),
+                "store": "external",
                 # The last feed run (None: none was reported); left out when unread.
                 **({} if feeds is None else {"feed": feeds.get(name)}),
             }
@@ -653,6 +677,35 @@ async def handle_tracker_source_list(input: TrackerSourceListInput) -> TrackerSo
     return TrackerSourceListOutput(
         sources=out, self_service=bool(settings.tracker_self_service_enabled)
     )
+
+
+def _loom_row(name: str, key: str, ep: Any, ns_views: list[dict[str, Any]]) -> dict[str, Any]:
+    """A binding on Loom's store as the listing shows it, from its stored spec: configured
+    when the spec parses, a breaker no external client can trip, no freshness (counts over
+    Loom's store depend on the caller's reach, and the listing's are published to every
+    caller) and no feed. Its spec is shown to an admin of every one of its namespaces."""
+    from server.tracker.domain import sources
+
+    spec = store_loom.parse_spec(ep.store_spec_json)
+    admin = current_auth() is None or (
+        bool(ns_views) and all(v["held_role"] == "admin" for v in ns_views)
+    )
+    return {
+        "name": name,
+        "origin": sources.source_origin(key),
+        "host": "",
+        "port": 0,
+        "database": "",
+        "configured": spec is not None,
+        "contract": _loom_contract_view(name, spec),
+        "breaker": {"state": "CLOSED", "consecutive_failures": 0},
+        "freshness": {},
+        "namespaces": ns_views,
+        "mode": "loom",
+        "mapping": None,
+        "store": "loom",
+        **({"store_spec": spec.model_dump(mode="json")} if spec is not None and admin else {}),
+    }
 
 
 @dataclasses.dataclass(frozen=True)
@@ -675,8 +728,9 @@ class CredentialFacts:
 async def credential_facts(
     org: str | None, names: Collection[str] | None = None
 ) -> list[CredentialFacts]:
-    """Each tracker source of `org`, or of every org with None, in (org, name) order; with
-    `names`, only the sources so named, whose feeds alone are read."""
+    """Each tracker source of `org`, or of every org with None, that reads an external
+    database, in (org, name) order; with `names`, only the sources so named, whose feeds
+    alone are read. A binding on Loom's store holds no credential and has no feed."""
     from server.tracker.app import registry_sources
     from server.tracker.domain import sources
 
@@ -684,7 +738,12 @@ async def credential_facts(
     every = sources.endpoints().values() if org is None else sources.endpoints_for(org).values()
     by_org: dict[str, list[Any]] = {}
     for ep in every:
-        if ep.org and (org is None or ep.org == org) and (names is None or ep.name in names):
+        if (
+            ep.org
+            and ep.store != "loom"
+            and (org is None or ep.org == org)
+            and (names is None or ep.name in names)
+        ):
             by_org.setdefault(ep.org, []).append(ep)
     fed: dict[str, list[str]] = {}
     for (entry_org, ns), entry in sources.namespace_entries().items():
@@ -1045,11 +1104,250 @@ def _planned_namespaces(
     return out
 
 
-async def handle_tracker_source_add(input: TrackerSourceAddInput) -> TrackerSourceAddOutput:
+def _require_store_inputs(input: TrackerSourceAddInput) -> None:
+    """Each store takes its own inputs: Loom's store a spec and no endpoint, credential or
+    mapping; an external one its host, database and user."""
+    if input.store == "loom":
+        sent = (input.host, input.database, input.user, input.password)
+        if any(str(v).strip() for v in sent) or input.mapping is not None:
+            raise ValidationError(
+                "store loom takes no host, credential or mapping", code="BAD_INPUT"
+            )
+        if input.store_spec is None:
+            raise ValidationError(store_loom.NEEDS_READ_NAMESPACES, code="BAD_INPUT")
+        return
+    if not all(str(v).strip() for v in (input.host, input.database, input.user)):
+        raise ValidationError(
+            "host, database and user are required for store external", code="BAD_INPUT"
+        )
+    if input.store_spec is not None:
+        raise ValidationError("store_spec applies to store loom only", code="BAD_INPUT")
+
+
+async def _require_store_fleet() -> None:
+    """The fleet gate of adding a binding on Loom's store: an older replica reads every
+    registry row as external, so no such row is added before every live replica reads
+    them. Every other write refuses a binding on Loom's store or keeps its store."""
+    from server.auth import machines
+    from server.core import ch
+
+    await machines.require_fleet(ch.get_client(), store_loom.TRACKER_STORE_MIGRATION)
+
+
+async def _check_store_spec(org: str, spec: store_loom.StoreSpec) -> None:
+    """Refuse a spec this binding may not read: too many read namespaces, a mirror or
+    derived one, one the caller does not administer (or that does not exist, in the same
+    words), a kind that is no source kind or keeps no numbered items, an address outside
+    the kind's, or a relation no read namespace registers."""
+    from server.auth.fail_closed import note_answered_unverified
+    from server.identity.app.namespace_ontology import load_relations_of
+    from server.knowledge.domain import kinds
+
+    names = list(spec.read_namespaces)
+    cap = int(settings.knowledge_search_max_namespaces)
+    if len(names) > cap:
+        raise ValidationError(
+            f"store_spec.read_namespaces names {len(names)} namespaces; the limit is {cap} "
+            "(knowledge_search_max_namespaces)",
+            code="BAD_STORE_SPEC",
+        )
+    for ns in names:
+        if naming.is_mirror_name(ns) or naming.is_shadow(ns):
+            raise ValidationError(
+                f"{quoted_name(ns)} is a mirror or derived namespace; name its target namespace",
+                code="BAD_STORE_SPEC",
+            )
+    verdicts = await asyncio.gather(*(authz.row_reach(org, ns, Role.ADMIN) for ns in names))
+    for ns, ok in zip(names, verdicts, strict=True):
+        if not ok:
+            if ok is None:
+                note_answered_unverified()
+            subject, _ = current_caller()
+            raise AuthInsufficientError(
+                f"principal {quoted_name(subject)} does not administer read namespace"
+                f" {quoted_name(ns)}"
+            )
+    for family, fs in (spec.kinds or {}).items():
+        found = kinds.spec(fs.kind)
+        if found is None:
+            raise ValidationError(
+                f"store_spec.kinds.{family}.kind {fs.kind!r} is not a source kind",
+                code="BAD_STORE_SPEC",
+            )
+        # a family's template reads the number its kind's item addresses end in
+        if found.numbered is None:
+            raise ValidationError(
+                f"store_spec.kinds.{family}.kind {fs.kind!r} keeps no numbered items: "
+                "its item addresses carry no number",
+                code="BAD_STORE_SPEC",
+            )
+        root = found.numbered.root
+        if not fs.address.startswith(root):
+            raise ValidationError(
+                f"store_spec.kinds.{family}.address must start with {root!r}",
+                code="BAD_STORE_SPEC",
+            )
+    wanted = set((spec.relations or {}).values())
+    if wanted:
+        registered = await load_relations_of(org, names)
+        held = {r for ix in registered.values() for r in ix.relations}
+        missing = sorted(wanted - held)
+        if missing:
+            raise ValidationError(
+                f"relation {missing[0]!r} is not registered in any read namespace",
+                code="BAD_STORE_SPEC",
+            )
+        # a rule's links are computed at read: the binding reads stored links only
+        rules = sorted(wanted & {n for ix in registered.values() for n in ix.derived_names})
+        if rules:
+            raise ValidationError(
+                f"relation {rules[0]!r} is a derived rule of a read namespace; a binding "
+                "reads stored links only",
+                code="BAD_STORE_SPEC",
+            )
+
+
+async def _write_source(
+    input: TrackerSourceAddInput,
+    name: str,
+    specs: list[dict[str, Any]],
+    src: DbSource,
+    subject: str,
+    *,
+    password: str | None,
+    after_store: Callable[[], None] | None = None,
+) -> dict[str, dict[str, Any] | None]:
+    """Store an add's source and its namespaces under the account claims sign-up and
+    register hold and the source's claim, checking the names again (the checks before
+    took time): the grants first, then the taken-back names and the row, then the fresh
+    namespaces. `after_store` runs once the registry holds the row. Returns the
+    soft-deleted rows the names were taken back from."""
     from server.tracker.app import registry_sources
+
+    namespaces = [spec["namespace"] for spec in specs]
+    async with accounts_change(input.org, namespaces), source_change(input.org, name):
+        await _read_registry_or_refuse()
+        _require_name_free(input.org, name)
+        taken_back = {spec["namespace"]: await _admit_namespace(input.org, spec) for spec in specs}
+        # The grants first: a replica that has not loaded the source yet sees them in use.
+        if subject:
+            for spec in specs:
+                await _make_admin(input.org, spec["namespace"], subject)
+        # A name taken back before the source: no pass writes its soft-deleted row again.
+        back = [spec for spec in specs if taken_back[spec["namespace"]] is not None]
+        stored = False
+
+        async def _store() -> None:
+            nonlocal stored
+            await _register_namespaces(input.org, back, taken_back)
+            await registry_sources.insert_source(src, password=password)
+            stored = True
+
+        # To its end within the claims: a put-back is sent only once the take-backs ended,
+        # and an add cut short once its source landed keeps the names.
+        try:
+            await to_its_end_within_claims(_store(), name=f"tracker.source.add {name}")
+        except BaseException:
+            if not stored:  # deleted again, so the add can be retried
+                from server.identity.app.registration import put_back
+
+                await put_back(taken_back.values())
+            raise
+        await registry_sources.refresh_db_sources(force=True)
+        if after_store is not None:
+            after_store()
+        fresh = [spec for spec in specs if taken_back[spec["namespace"]] is None]
+        await _register_namespaces(input.org, fresh, taken_back)
+    return taken_back
+
+
+def _stored_namespaces(specs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    return {
+        s["namespace"]: {
+            "repos": s["repos"],
+            "restricted": s["restricted"],
+            "join_policy": s["join_policy"],
+            **({"audience": s["audience"]} if s["audience"] is not None else {}),
+        }
+        for s in specs
+    }
+
+
+def _spelled(spec: store_loom.StoreSpec | None, containers: Iterable[str]) -> list[str]:
+    """`containers` as the binding's addresses spell them (`store_loom.spelled`): a display
+    spelling such as `Acme/Widgets` reads the items of `acme/widgets`. Sorted, each once."""
+    return sorted({store_loom.spelled(spec, c) for c in containers})
+
+
+def _spelled_namespace(spec: store_loom.StoreSpec, ns: dict[str, Any]) -> dict[str, Any]:
+    """A namespace spec of a binding on Loom's store, its repositories and its audience's
+    containers `_spelled`."""
+    audience = ns["audience"]
+    if audience is not None:
+        audience = {**audience, "containers": _spelled(spec, audience["containers"])}
+    return {**ns, "repos": _spelled(spec, ns["repos"]), "audience": audience}
+
+
+async def _add_on_loom(
+    input: TrackerSourceAddInput,
+    name: str,
+    specs: list[dict[str, Any]],
+    taken_back: dict[str, dict[str, Any] | None],
+) -> TrackerSourceAddOutput:
+    """`tracker.source.add` with `store: loom`: the spec filled with its defaults and
+    checked, the namespaces' repositories and audience containers `_spelled`, then the same
+    claims, grants and registration as an external source, with no endpoint, credential or
+    cached report."""
     from server.tracker.domain import sources
 
+    assert input.store_spec is not None
+    await _require_store_fleet()
+    spec = store_loom.filled(input.store_spec)
+    await _check_store_spec(input.org, spec)
+    specs = [_spelled_namespace(spec, s) for s in specs]
+    report = store_loom.report(spec)
+    subject = acting_subject()
+    common: dict[str, Any] = {
+        "name": name,
+        "host": "",
+        "database": "",
+        "contract": _contract_shown(report, name),
+        "my_role": "admin" if subject else "",
+        "store": "loom",
+        "store_spec": spec,
+    }
+    if input.dry_run:
+        return TrackerSourceAddOutput(
+            **common,
+            namespaces=_planned_namespaces(specs, taken_back),
+            dry_run=True,
+            written=False,
+        )
+    src = sources.DbSource(
+        org=input.org,
+        name=name,
+        host="",
+        port=0,
+        secure=True,
+        database="",
+        user="",
+        password="",
+        namespaces=_stored_namespaces(specs),
+        created_by=subject,
+        store="loom",
+        store_spec_json=store_loom.spec_json(spec),
+    )
+    taken_back = await _write_source(input, name, specs, src, subject, password=None)
+    return TrackerSourceAddOutput(**common, namespaces=_planned_namespaces(specs, taken_back))
+
+
+async def handle_tracker_source_add(input: TrackerSourceAddInput) -> TrackerSourceAddOutput:
+    from server.tracker.domain import sources
+
+    _require_store_inputs(input)
     name, specs, taken_back = await _admissible(input)
+    if input.store == "loom":
+        return await _add_on_loom(input, name, specs, taken_back)
     key = sources.registry_key(input.org, name)
     host = sources.host_of(str(input.host))
     dry_run = bool(input.dry_run)
@@ -1093,53 +1391,19 @@ async def handle_tracker_source_add(input: TrackerSourceAddInput) -> TrackerSour
         database=str(input.database),
         user=str(input.user),
         password=str(input.password),
-        namespaces={
-            s["namespace"]: {
-                "repos": s["repos"],
-                "restricted": s["restricted"],
-                "join_policy": s["join_policy"],
-                **({"audience": s["audience"]} if s["audience"] is not None else {}),
-            }
-            for s in specs
-        },
+        namespaces=_stored_namespaces(specs),
         created_by=subject,
         mapping_json=mp.to_json() if mp is not None else "",
     )
-    # Checked again under the account claims sign-up and register hold, and the name under
-    # the source's claim: the probe took time.
-    namespaces = [spec["namespace"] for spec in specs]
-    async with accounts_change(input.org, namespaces), source_change(input.org, name):
-        await _read_registry_or_refuse()
-        _require_name_free(input.org, name)
-        taken_back = {spec["namespace"]: await _admit_namespace(input.org, spec) for spec in specs}
-        # The grants first: a replica that has not loaded the source yet sees them in use.
-        if subject:
-            for spec in specs:
-                await _make_admin(input.org, spec["namespace"], subject)
-        # A name taken back before the source: no pass writes its soft-deleted row again.
-        back = [spec for spec in specs if taken_back[spec["namespace"]] is not None]
-        stored = False
-
-        async def _store() -> None:
-            nonlocal stored
-            await _register_namespaces(input.org, back, taken_back)
-            await registry_sources.insert_source(src, password=src.password)
-            stored = True
-
-        # To its end within the claims: a put-back is sent only once the take-backs ended,
-        # and an add cut short once its source landed keeps the names.
-        try:
-            await to_its_end_within_claims(_store(), name=f"tracker.source.add {name}")
-        except BaseException:
-            if not stored:  # deleted again, so the add can be retried
-                from server.identity.app.registration import put_back
-
-                await put_back(taken_back.values())
-            raise
-        await registry_sources.refresh_db_sources(force=True)
-        contract_reports.remember(key, report)
-        fresh = [spec for spec in specs if taken_back[spec["namespace"]] is None]
-        await _register_namespaces(input.org, fresh, taken_back)
+    taken_back = await _write_source(
+        input,
+        name,
+        specs,
+        src,
+        subject,
+        password=src.password,
+        after_store=lambda: contract_reports.remember(key, report),
+    )
     return TrackerSourceAddOutput(
         name=name,
         host=host,
@@ -1212,7 +1476,13 @@ async def handle_tracker_source_inspect(
     # Before a source name is resolved or a host connected to: a refused entry reaches neither.
     repos = _repos(input.repos, "repos")
     if str(input.name or "").strip():
-        _, src = await _authority(input.org, str(input.name).strip().lower(), "one")
+        name = str(input.name).strip().lower()
+        _, src = await _authority(input.org, name, "one")
+        if src.store == "loom":
+            raise ValidationError(
+                f"{name!r} reads Loom's store; tracker.source.check reports on it",
+                code="NOT_EXTERNAL",
+            )
         host, port, secure, database = src.host, src.port, src.secure, src.database
         user, password = src.user, _stored_password(src)
     else:
@@ -1261,9 +1531,21 @@ async def handle_tracker_source_set_mapping(
     the views case."""
     from server.tracker.app import registry_sources
 
+    for field in ("store", "store_spec"):
+        if getattr(input, field) is not None:
+            raise ValidationError(
+                "this build does not switch a tracker's store; that needs every replica "
+                "upgraded to a release with tracker store switching",
+                reason="store_switch_unsupported",
+                field=field,
+            )
     _require_self_service()
     name = str(input.name).strip().lower()
     key, src = await _authority(input.org, name, "every")
+    if src.store == "loom":
+        raise ValidationError(
+            f"{name!r} reads Loom's store, which takes no mapping", code="NOT_EXTERNAL"
+        )
     mp = _parsed_mapping(input.mapping)
     dry_run = bool(input.dry_run)
     _probe, report = await _probe_or_refuse(
@@ -1306,7 +1588,9 @@ async def handle_tracker_source_set_audience(
     values on a table with no `audience` column. Its findings refuse nothing. A new
     version of the registry row, read again after the check under the source's claim,
     carries every other namespace and the credential as they are stored then.
-    `audience: null` removes it, and the namespace then serves nothing."""
+    `audience: null` removes it, and the namespace then serves nothing. A binding on
+    Loom's store is checked against its stored spec's report, with no external read, and
+    keeps the containers as its addresses spell them (`_spelled`)."""
     from server.tracker.app import registry_sources
 
     _require_self_service()
@@ -1317,9 +1601,19 @@ async def handle_tracker_source_set_audience(
     auth = current_auth()
     if auth is not None:
         await _require_admin(auth, input.org, ns)
-    deadline = time.monotonic() + float(settings.tracker_source_check_timeout_s)
-    report = await _report_within(key, src.database, deadline)
-    check = await audience_check(key, src.database, report, ns, input.audience, deadline=deadline)
+    audience = input.audience
+    if src.store == "loom":
+        stored_spec = store_loom.parse_spec(src.store_spec_json)
+        report = store_loom.report(stored_spec) if stored_spec is not None else None
+        if audience is not None:
+            audience = audience.model_copy(
+                update={"containers": _spelled(stored_spec, audience.containers)}
+            )
+        check = _audience_verdict(report, ns, audience, admin=True, present=_LOOM_UNSAMPLED)
+    else:
+        deadline = time.monotonic() + float(settings.tracker_source_check_timeout_s)
+        report = await _report_within(key, src.database, deadline)
+        check = await audience_check(key, src.database, report, ns, audience, deadline=deadline)
     if not input.dry_run:
         async with source_change(input.org, name):
             # The check can take seconds: a write another admin made meanwhile (another
@@ -1327,8 +1621,8 @@ async def handle_tracker_source_set_audience(
             stored = await _stored(src)
             spec = _restricted_spec(stored, name, ns)
             kept = {k: v for k, v in spec.items() if k != "audience"}
-            if input.audience is not None:
-                kept["audience"] = input.audience.model_dump()
+            if audience is not None:
+                kept["audience"] = audience.model_dump()
             await to_its_end_within_claims(
                 registry_sources.insert_source(
                     dataclasses.replace(stored, namespaces={**stored.namespaces, ns: kept})
@@ -1339,7 +1633,7 @@ async def handle_tracker_source_set_audience(
     return TrackerSourceSetAudienceOutput(
         name=name,
         namespace=ns,
-        audience=input.audience,
+        audience=audience,
         check=check,
         dry_run=bool(input.dry_run),
         written=not input.dry_run,
@@ -1724,8 +2018,10 @@ async def _admits(auth: AuthInfo, org: str, namespace: str, *, flagged: bool) ->
 
 async def _administers_restricted(auth: AuthInfo, org: str, namespace: str) -> bool:
     """`authz._check_restricted` at admin, mirrored rule for rule but the naming
-    rule; the rules and why: docs/architecture/security.md, Restricted namespaces."""
-    from server.auth.delegation import creator_account_active, write_ceiling
+    rule; the rules and why: docs/architecture/security.md, Restricted namespaces. A
+    delegated token's own role there is `writer` at most (`authz.restricted_own_role`), so
+    only a primary token administers one."""
+    from server.auth.delegation import write_ceiling
 
     if not settings.restricted_serve or auth.org != org:
         return False
@@ -1733,16 +2029,10 @@ async def _administers_restricted(auth: AuthInfo, org: str, namespace: str) -> b
     # subject's: it is held to the naming rule the subject's registration lifts.
     if auth.impersonated_by and not authz.names_namespace(auth, org, namespace):
         return False
-    own = write_ceiling(auth, org, namespace)
+    own = authz.restricted_own_role(auth, write_ceiling(auth, org, namespace))
     if own is None or own.value < Role.ADMIN.value:
         return False
-    if not await _holds_admin(org, namespace, auth.subject):
-        return False
-    if auth.creator:
-        if not await creator_account_active(org, auth.creator):
-            return False
-        return await _holds_admin(org, namespace, auth.creator)
-    return True
+    return await _holds_admin(org, namespace, auth.subject)
 
 
 async def _holds_admin(org: str, namespace: str, subject: str) -> bool:
@@ -1798,6 +2088,9 @@ async def _viewable_report(org: str, name: str) -> record_contract.ContractRepor
             break
     if ep is None or not viewable:
         raise unknown
+    if ep.store == "loom":
+        spec = store_loom.parse_spec(ep.store_spec_json)
+        return store_loom.report(spec) if spec is not None else None
     rep = contract_reports.cached(key)
     if rep is not None or not sources.credential_configured(key):
         return rep
@@ -1865,6 +2158,9 @@ async def handle_tracker_source_check(input: TrackerSourceCheckInput) -> Tracker
     if key is not None and await _read_again_past_an_unopened([key]):
         key = sources.key_for(input.org, name)
     ep = sources.endpoint(key) if key is not None else None
+    entries = [e for e in sources.namespace_entries_for(input.org).values() if e.source == key]
+    if ep is not None and ep.store == "loom":
+        return _check_on_loom(name, store_loom.parse_spec(ep.store_spec_json), entries)
     if key is None or ep is None or not sources.credential_configured(key):
         raise ValidationError(
             f"{name!r} is not a configured tracker source (endpoint or credential missing)",
@@ -1876,7 +2172,6 @@ async def handle_tracker_source_check(input: TrackerSourceCheckInput) -> Tracker
         raise SealingUnavailable()
     # One deadline for the contract read and every audience check after it
     deadline = time.monotonic() + float(settings.tracker_source_check_timeout_s)
-    entries = [e for e in sources.namespace_entries_for(input.org).values() if e.source == key]
     admin = await _administered(input.org, entries)
     try:
         rep = await asyncio.wait_for(
@@ -1920,6 +2215,36 @@ async def handle_tracker_source_check(input: TrackerSourceCheckInput) -> Tracker
     )
 
 
+def _check_on_loom(
+    name: str, spec: store_loom.StoreSpec | None, entries: Iterable[NamespaceEntry]
+) -> TrackerSourceCheckOutput:
+    """`tracker.source.check` of a binding on Loom's store: its report from its stored
+    spec and the audience check of each restricted namespace of `entries` against it, with
+    no external client and no credential."""
+    rep = store_loom.report_for(spec, name) if spec is not None else None
+    restricted = sorted((e for e in entries if e.restricted), key=lambda e: e.namespace)
+    # no container is sampled, so no check lists one an admin alone may read
+    audiences = [
+        _audience_verdict(rep, e.namespace, e.audience, admin=False, present=_LOOM_UNSAMPLED)
+        for e in restricted
+    ]
+    if rep is None:
+        return TrackerSourceCheckOutput(
+            name=name,
+            contract={"ok": False, "summary": _SPEC_UNPARSED},
+            audiences=audiences,
+            readiness=template_readiness(None),
+            store="loom",
+        )
+    return TrackerSourceCheckOutput(
+        name=name,
+        contract=_contract_shown(rep, name),
+        audiences=audiences,
+        readiness=template_readiness(rep),
+        store="loom",
+    )
+
+
 async def handle_tracker_source_rotate(
     input: TrackerSourceRotateInput,
 ) -> TrackerSourceRotateOutput:
@@ -1930,6 +2255,10 @@ async def handle_tracker_source_rotate(
     _require_self_service()
     name = str(input.name).strip().lower()
     key, src = await _authority(input.org, name, "every")
+    if src.store == "loom":
+        raise ValidationError(
+            f"{name!r} reads Loom's store and holds no credential", code="NOT_EXTERNAL"
+        )
     _probe, report = await _probe_or_refuse(
         host=src.host,
         port=src.port,

@@ -32,6 +32,7 @@ from server.observability.event_args import IDENTIFIER_KEYS, TEXT_KEYS, project_
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.memory_rows import bulk_located
 
 NOW = datetime(2026, 10, 1)
 THIRTY = {"term": "Active user", "body": "Signed in during the last 30 days."}
@@ -1389,7 +1390,7 @@ async def test_the_read_takes_no_names_a_search_kept_and_keeps_none(
 
 
 async def test_the_read_issues_no_insert_and_no_mutation(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The store functions themselves, on a recording client: five reads and no write."""
+    """The store functions themselves, on a recording client: six reads and no write."""
     heads = [_head("definition/a", THIRTY), _head("definition/b", NINETY)]
     ch = RecordingCH()
     ch.on(
@@ -1398,8 +1399,12 @@ async def test_the_read_issues_no_insert_and_no_mutation(monkeypatch: pytest.Mon
     )
     ch.on("written_term", [_located(h) for h in heads])
     ch.on(
-        "memory_key IN",
+        "(memory_id, version) IN {pairs:",
         [{**h.model_dump(), "value": json.dumps(h.value)} for h in heads],
+    )
+    ch.on(
+        "memory_key IN",
+        [bulk_located(h.model_dump()) for h in heads],
     )
     ch.on("loom.conflict_allowlist", [])
     ch.on("loom.knowledge_reports", [])
@@ -1407,14 +1412,15 @@ async def test_the_read_issues_no_insert_and_no_mutation(monkeypatch: pytest.Mon
     monkeypatch.setattr(disputes, "naive_utc_now", lambda: NOW)
     out = await _read()
     assert len(out.disputes) == 1
-    # The located heads, their names, the claims, the allowed pairs of the dispute's
-    # keys and the open requests on its claims.
-    assert [s.kind for s in ch.calls] == ["query_all"] * 5
+    # The located heads, their names, the claims located and fetched, the allowed pairs
+    # of the dispute's keys and the open requests on its claims.
+    assert [s.kind for s in ch.calls] == ["query_all"] * 6
     assert ch.calls[1].params["heads"] == [(str(h.memory_id), 1) for h in heads]
+    assert ch.calls[3].params["pairs"] == [(str(h.memory_id), 1) for h in heads]
     assert all(s.sql.lstrip().startswith(("SELECT", "WITH")) for s in ch.calls)
-    allowed = ch.calls[3]
+    allowed = ch.calls[4]
     assert "FROM loom.conflict_allowlist FINAL" in allowed.sql
-    assert "FROM loom.knowledge_reports FINAL" in ch.calls[4].sql
+    assert "FROM loom.knowledge_reports FINAL" in ch.calls[5].sql
     assert not out.reports_unread
     assert allowed.params == {
         "org": "o",

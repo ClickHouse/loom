@@ -12,7 +12,7 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 List the credentials the caller answers for, cut to its view, with each one's age and uses and never its value.
 
-`POST /v1/credentials.list` · not served over MCP · role `admin` · idempotent · experimental
+`POST /v1/credentials.list` · not served over MCP · role `admin` · idempotent, no replay · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

@@ -68,13 +68,14 @@ detail, an `isError` tool result); the decisions in between are made here, once:
 - `idempotency_check`: the stored answer of a key, read once the call is admitted, on
   every op but a read-only one or one declared `replays=False`, and on every call but a
   dry run of an op declared `dry_run_replays=False`; a store that cannot answer refuses
-  the call (503 BACKEND_UNAVAILABLE). It is
-  served to a caller who holds each role the answer records its handler was admitted at
-  on a namespace. The answer of a call addressed by a row's id is served to a caller who
-  also holds the op's role on the namespace it records, and leaves that namespace's
-  restricted-access audit row. Any other caller's call runs as one sent with no key. A
-  content answer replayed is recorded as the resend's run's reads first, as `handled`
-  records one.
+  the call (503 BACKEND_UNAVAILABLE). A call that kept a publication proof stores no
+  answer (`post_rows.post_handler_rows`), so its repeat finds none and runs. A stored
+  answer is served to a caller who holds each role the answer records its handler was
+  admitted at on a namespace. The answer of a call addressed by a row's id is served to
+  a caller who also holds the op's role on the namespace it records, and leaves that
+  namespace's restricted-access audit row. Any other caller's call runs as one sent with
+  no key. A content answer replayed is recorded as the resend's run's reads first, as
+  `handled` records one.
 - `policy`: the history policy gate on the authorized identity (raises
   PolicyForbiddenError): the namespace the role gate checked, and none for an op that
   skips that check, with the agent, user and session the call's ledger row is filed
@@ -134,7 +135,7 @@ from server.code.app.common import (
     plane_namespace_for,
     plane_org_for,
 )
-from server.core import fail_open, limiter_errors, per_item_scope, request_work
+from server.core import fail_open, label_scope, limiter_errors, per_item_scope, request_work
 from server.core.errors import (
     AudienceRequiredError,
     AuthInsufficientError,
@@ -817,7 +818,9 @@ async def handled(
     answer changes nothing. After the handler, a read by a bot that can write whose record
     was not stored is refused, and its answer is dropped with its read receipts and the
     writes it leaves, which wait for the record (`read_receipts.holding`); a call that
-    writes (`content_writes.WRITES`) is never refused then."""
+    writes (`content_writes.WRITES`) is never refused then. A reply of a request whose
+    label scopes let in a derived shadow names each such shadow as its target
+    (`label_scope.present_answer`), after the record took the stored names."""
     from server.memory.app import read_receipts, run_reads
 
     namespace = target.namespace if target is not None else None
@@ -840,6 +843,8 @@ async def handled(
             await release()
         finally:
             await _row_admitted(op, auth, target, transport=transport)
+    if served.admitted:
+        result = label_scope.present_answer(result, served.admitted)
     return echoed(op, _with_per_item_entry(result))
 
 

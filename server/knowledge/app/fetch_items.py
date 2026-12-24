@@ -17,6 +17,11 @@ With `links`, one graph walks from every item the caller may read, read or defer
 before the items are read, so they are fitted beside the least graph the answer serves,
 and takes what the budget leaves beside them; those past `knowledge_fetch_max_items` are
 deferred under a `cap` cut, and a call that asks for the graph alone reads no document.
+Each item is masked for the caller's field classes as its read masks it, and the graph
+each node by its own item (`field_masking.mask_graph`). Each item is labelled as its read
+labels it, after one label lookup of every namespace the items name, made before they are
+read (`audience_label.look_up`); an item stored in another namespace, a mirror or a shadow,
+adds a lookup of that namespace when it is read.
 With `fresh` (`fresh_reads`) and no budget, each item is read once with it. Under a
 budget the items are chosen by their reads without it, each holding the room its read
 with it takes, and only those served are read again with it, each under that room: an
@@ -32,7 +37,7 @@ from collections.abc import Awaitable, Callable, Collection, Iterable, Sequence
 from functools import partial
 from typing import Any, Final, NamedTuple
 
-from server.auth import reach
+from server.auth import audience_label, reach
 from server.code.domain import units
 from server.core import request_tail
 from server.core.errors import ReplyBudgetTooSmallError
@@ -55,7 +60,7 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeGetOutput,
 )
 from server.knowledge.api.models_links import Graph
-from server.knowledge.app import fresh_reads, item_links_read
+from server.knowledge.app import field_masking, fresh_reads, item_links_read
 from server.knowledge.app.item_links_read import LinkWalk
 from server.knowledge.domain.fetch_page import PAGE_MARGIN_CHARS
 from server.memory.domain import prompt_fence
@@ -164,7 +169,12 @@ async def handle_items(
             out = KnowledgeGetOutput(found=bool(walk.seeds), source_uri="")
             out._projection = keep
             _set_graph(out, input, walk, budget, graph_only=True)
+            await field_masking.mask_graph(input.org, out)
             return out
+    # One label lookup of every namespace the items name: each item's read labels it
+    # before its page is measured (`item_labels.label_answer`), from this lookup unless the
+    # item is stored in another namespace (a mirror, a shadow).
+    await audience_label.look_up(input.org, readable)
 
     async def one(item: FetchItem, *, fresh: bool = False) -> Read:
         """The item's answer, read from its source too with `fresh`, and what keeps the
@@ -193,6 +203,7 @@ async def handle_items(
     out = _answer(input, [read.answer for read in served], rest, budget, max_items, capped=capped)
     if walk is not None:
         _set_graph(out, input, walk, budget)
+        await field_masking.mask_graph(input.org, out)
     return out
 
 

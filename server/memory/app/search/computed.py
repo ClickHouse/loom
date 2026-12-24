@@ -311,22 +311,20 @@ async def _floor_and_computed_evidence(
         else None
     )
     _clock.mark("computed")
+    # A new list each: `final_hits` can be `ctx.final_hits` itself, whose rows recall credit
+    # names, and a computed row is no memory.
     if temporal_diff and not any(getattr(h, "source", "") == "computed" for h in final_hits):
-        final_hits.insert(
-            0,
+        final_hits = [
             _temporal_diff_evidence_hit(temporal_diff, final_hits, namespace=input.namespace),
-        )
+            *final_hits,
+        ]
     elif derived_aggregate and not any(
         getattr(h, "memory_key", "") == "derived_aggregate" for h in final_hits
     ):
-        final_hits.insert(
-            0,
-            _derived_evidence_hit(
-                derived_aggregate,
-                final_hits,
-                namespace=input.namespace,
-            ),
-        )
+        final_hits = [
+            _derived_evidence_hit(derived_aggregate, final_hits, namespace=input.namespace),
+            *final_hits,
+        ]
     evidence_support_count = 0
     try:
         evidence_support_count = await _evidence_support_count(input, final_hits)

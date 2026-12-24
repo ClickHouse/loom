@@ -10,7 +10,7 @@ import time
 from collections.abc import Awaitable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
 from server.auth import namespace_labels
 from server.auth.aliases import lowered
@@ -88,7 +88,8 @@ async def handle_namespace_join(
     as an absent name does. A restricted one also answers a caller with no grant or
     request there as an absent name does, unless it is a repository (a `code` directory
     row) whose rule resolves to `approval`. A collection and a repository `writer` join are
-    refused. A new request emails the namespace's admins (`invites.tell_admins`). On a
+    refused. A new request emails the namespace's admins (`invites.tell_admins`), on a
+    restricted one saying that only a token whose own role there is admin decides it. On a
     namespace with no admin it waits on the org's admins (`grants.pending_for_me`), and one
     on a restricted namespace with no admin, which no org authority reaches, is refused. The
     join decides over every live row of the caller's, stored under any of their spellings
@@ -112,18 +113,28 @@ async def handle_namespace_join(
     held = sorted(await _caller_rows(input.org, input.namespace, caller), key=_write_order)
     subject = held[0][0] if held else caller
     async with grant_change(input.org, input.namespace, subject):
-        out, filed_kind = await _join(input, subject, [row for _, row in held[1:]])
-    if filed_kind is not None:
+        out, filed = await _join(input, subject, [row for _, row in held[1:]])
+    if filed is not None:
         # After the claim, which a slow mail server must not hold.
         await tell_admins(
             input.org,
             input.namespace,
-            kind=filed_kind,
+            kind=filed.kind,
             requester=subject,
             role=input.role,
             admins=out.pending_admins,
+            restricted=filed.restricted,
         )
     return out
+
+
+class _Filed(NamedTuple):
+    """A new request `_join` filed, whose admins are emailed: the namespace's kind, and
+    whether it is restricted, where only a token whose own role there is admin decides
+    it (`authz._check_restricted`)."""
+
+    kind: str
+    restricted: bool
 
 
 async def _caller_rows(org: str, namespace: str, subject: str) -> list[tuple[str, GrantState]]:
@@ -234,10 +245,10 @@ def _write_order(held: tuple[str, GrantState]) -> tuple[bool, int]:
 
 async def _join(
     input: NamespaceJoinInput, subject: str, others: Sequence[GrantState]
-) -> tuple[NamespaceJoinOutput, str | None]:
+) -> tuple[NamespaceJoinOutput, _Filed | None]:
     """The join of the caller's row stored under `subject`, under its claim, beside their
-    `others` live rows under their other spellings, and the namespace's kind when it filed
-    a new request, whose admins are emailed; else None. It answers with the highest role
+    `others` live rows under their other spellings, and the request it filed, whose admins
+    are emailed (`_Filed`), else None. It answers with the highest role
     the person holds across all of them (`_top_grant`), or, holding none, the one an
     inheriting service account reads through its creator (`_inherited_role`)."""
 
@@ -324,6 +335,11 @@ async def _join(
         )
 
     if gated:
+        # Every admin by grant is counted on a restricted namespace too: each decides there on
+        # a token whose own role is admin, an org or platform admin's sign-in or one an
+        # operator mints in their name, and the server does not store every sign-in that
+        # carries org admin (an org sign-in connection's admin group gives it). Their email
+        # says which token.
         pending_admins = await list_namespace_admins(ch, input.org, input.namespace)
         if restricted and not pending_admins:
             # A request no namespace admin can decide waits on the org's admins, but no org
@@ -368,7 +384,7 @@ async def _join(
                 requested_role=input.role,
                 pending_admins=pending_admins,
                 joined_at=now,
-            ), kind
+            ), _Filed(kind, restricted)
 
         assert top is not None  # `existing` is an active grant among `mine`
         await grants_repo.insert_row(
@@ -394,7 +410,7 @@ async def _join(
             requested_role=input.role,
             pending_admins=pending_admins,
             joined_at=now,
-        ), kind
+        ), _Filed(kind, restricted)
 
     # Ungated path — single row, exact role requested. Of existing rows only a pending one
     # gets here (any held role is at least viewer); its request for more stays on file, and

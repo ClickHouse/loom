@@ -410,10 +410,16 @@ class _Delegated:
         return False  # a viewer token: it saves nowhere
 
     def mint(
-        self, subject: str, *, reads_as_creator: bool = False, capture_origin: str | None = None
+        self,
+        subject: str,
+        *,
+        reads_as_creator: bool = False,
+        live_accounts: bool = False,
+        capture_origin: str | None = None,
     ) -> str:
         assert capture_origin is None
         assert reads_as_creator is False  # Ordinary service accounts do not identify a reader.
+        assert live_accounts is False  # Nor read their creator's connected accounts live.
         return "jwt"
 
     def expires_at(self, now: Any) -> None:

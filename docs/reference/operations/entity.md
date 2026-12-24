@@ -10,9 +10,9 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 ## `entity.decide`
 
-Record that two names are the same entity, that they are not, or that a name is not an entity; or revoke such a decision.
+Record that two names, or two entity addresses, are the same entity, that they are not, or that a name is not an entity; or revoke such a decision.
 
-`POST /v1/entity.decide` · not served over MCP · role `admin` · idempotent · experimental
+`POST /v1/entity.decide` · not served over MCP · role `admin` · idempotent, no replay · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -20,9 +20,9 @@ Record that two names are the same entity, that they are not, or that a name is 
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `decision` | `Literal['same', 'different', 'not_entity', 'revoke']` | required | `same`: `entity` and `other` are one entity; `different`: `entity` leaves the cluster of `other`; `not_entity`: `entity` is hidden from every read; `revoke`: a decision in force is undone, named by `decision_id` or by its names. |
-| `entity` | `str` | `''` | The first name, as stored or as written (it is canonicalised). |
-| `other` | `str` | `''` | The second name of `same` and `different`, and of a revoke by names. |
-| `keep` | `str \| None` | `None` | `same` only: which name the cluster shows, `entity` or `other` (default `other`). |
+| `entity` | `str` | `''` | The first name, as stored or as written (it is canonicalised); or an entity address (`entity:<kind>/<key>`), with `other` one of the same kind. |
+| `other` | `str` | `''` | The second name or entity address of `same` and `different`, and of a revoke by names or addresses. |
+| `keep` | `str \| None` | `None` | `same` only: which name the cluster shows, `entity` or `other` (default `other`); on a name-only mention and a record, the record. |
 | `decision_id` | `str \| None` | `None` | `revoke` only: the decision to revoke, in place of its names. |
 | `reason` | `str` | `''` | Why, 1 to 512 characters; required with `dry_run: false`. |
 | `dry_run` | `bool` | `True` | Preview what the decision changes and write nothing (default); send false to record it. |
@@ -47,12 +47,16 @@ Record that two names are the same entity, that they are not, or that a name is 
 | `rows_not_separated` | `int \| None` | Served memory rows stored under one name of the pair while their text names only the other, which a separation cannot reach; 0 when the decision separates no two names, null when named in `preview_incomplete`. |
 | `type_conflict` | `dict[str, list[str]] \| None` | Each entity type of the two clusters the decision joins (a `same` or a revoked `different`) and the names of that type when their types differ; null when they agree, when it joins none, on a repeat, or when named in `preview_incomplete`. |
 | `preview_incomplete` | `list[Literal['facts_by_name', 'facts_no_longer_current', 'rows_not_separated', 'type_conflict']]` | The preview counts not answered: the slice ended before them, their read failed, or it passed its cap; each named field is null. |
-| `warnings` | `list[Literal['identifier_mismatch', 'unknown_name', 'type_conflict', 'identity_capped']]` | What to read before committing: names that look like different identifiers, a name with no stored rows, two entity types, or clusters too large to read whole. |
+| `warnings` | `list[Literal['identifier_mismatch', 'unknown_name', 'type_conflict', 'identity_capped', 'allow_unknown_ignored', 'allow_identifier_mismatch_ignored']]` | What to read before committing: names that look like different identifiers, a name with no stored rows, two entity types, or clusters too large to read whole; with entity addresses, a name-only flag sent that addresses do not read. |
 | `did_you_mean` | `dict[str, list[str]]` | The nearest stored names of each unknown name, at most 5. |
+| `address_decision` | `AddressDecisionView \| None` | With entity addresses: the decision, as `decision` is for names. |
+| `re_resolved` | `list[ReResolved] \| None` | With entity addresses: at most 50 mention links the caller can read that the decision resolves differently, each before and after it. |
+| `re_resolved_total` | `int \| None` | With entity addresses: the readable mention links among the first 1,001 read that the decision resolves differently, so a lower bound when the read reached them. |
+| `re_resolved_capped` | `bool` | True when the read reached its 1,001 mention links and the caller can read every one: more may follow. |
 
 ## `entity.history`
 
-A name's cluster, the decisions people made and the automatic joins: by name (`entity`), by name prefix (`prefix`) or for the whole namespace.
+A name's cluster, the decisions people made and the automatic joins: by name (`entity`), by name prefix (`prefix`) or for the whole namespace; or the decisions and suggestions of one entity address…
 
 `POST /v1/entity.history` · MCP `loom_entity_history` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
 
@@ -65,7 +69,7 @@ A name's cluster, the decisions people made and the automatic joins: by name (`e
 | `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `entity` | `str \| None` | `None` | The name whose cluster, decisions and joins to list. |
+| `entity` | `str \| None` | `None` | The name whose cluster, decisions and joins to list; or an entity address, whose decisions and suggestions are listed and which takes only `include_revoked`, `limit` and `cursor` besides. |
 | `prefix` | `str \| None` | `None` | The start of a stored name, or of a path segment or word of one, 2 to 64 characters, not with `entity`: lists the matching names (`matches`), and narrows `decisions` and `upgrade_separated` to the ones naming a match. |
 | `decided_by` | `Literal['person', 'automatic', 'all'] \| None` | `None` | Which lists answer, `all` with `entity` and `person` without it by default: `person` the decisions (send it to answer who decided something), `automatic` the automatic joins and `upgrade_separated`, `all` both. |
 | `gate_reason` | `Literal['digit_runs', 'file_paths', 'urls', 'error_names', 'identifiers'] \| None` | `None` | Only `upgrade_separated` entries of this gate reason. |
@@ -87,6 +91,40 @@ A name's cluster, the decisions people made and the automatic joins: by name (`e
 | `automatic_joins_capped` | `bool` | True when the joins listed cover only the namespace's first 100,000 map rows by name. |
 | `upgrade_separated` | `list[UpgradeSeparated] \| None` | The joins the upgrade separated; null when not listed. |
 | `upgrade_separated_counts` | `dict[str, int] \| None` | `upgrade_separated` entries per gate reason under every filter but `gate_reason`. |
+| `address_decisions` | `list[AddressDecisionView] \| None` | With an entity address: its decisions, newest first. |
+| `address_suggestions` | `list[SuggestedPair] \| None` | With an entity address, on the first page: the suggestions naming it, for a namespace admin only; null when the admin check cannot be read, which `degraded` names. |
 | `next_cursor` | `str \| None` | Continues each list that has more, sent with the same filters; null when none has, and with `entity` when identity could not be read, where a continuation answers 503 `identity_unavailable` and the same cursor resumes later. |
+
+## `entity.suggestions`
+
+List a namespace's entity suggestions with their evidence (namespace admin).
+
+`POST /v1/entity.suggestions` · not served over MCP · role `admin` · idempotent, no replay · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `kind` | `str \| None` | `None` | Only suggestions of this entity kind. |
+| `state` | `Literal['open', 'decided', 'dropped']` | `'open'` | `open` (default): waiting for a decision; `decided`: settled by a decision, or held by one in force; `dropped`: over the namespace's cap or outranked. |
+| `limit` | `int` | `50` | At most this many pairs, 1 to 200. |
+| `cursor` | `str \| None` | `None` | The `next_cursor` of the previous page, sent with the same filters. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `coverage` | `Coverage \| None` |  |
+| `applied` | `list[Applied]` | Request options served differently from how they were asked. |
+| `truncated` | `bool` |  |
+| `cut` | `Cut \| None` |  |
+| `ignored_args` | `list[str] \| None` | Request fields this server does not read. |
+| `namespaces_unread_count` | `int \| None` | How many namespaces the request named that the read left out because the caller cannot read them or they do not exist, counted alike and never named. |
+| `set_changed` | `bool \| None` | True when the set a continuation reads changed since its first page. |
+| `pairs` | `list[SuggestedPair]` | The page of suggestions in the requested state, oldest first. |
+| `open_total` | `int` | The namespace's open suggestions no decision in force holds (of `kind` when sent). |
+| `dropped_total` | `int` | The namespace's dropped suggestions (of `kind` when sent). |
+| `next_cursor` | `str \| None` | Continues the list, sent with the same filters; null on its last page. |
 
 <!-- prettier-ignore-end -->

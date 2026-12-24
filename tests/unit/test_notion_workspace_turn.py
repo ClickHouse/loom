@@ -342,6 +342,41 @@ def test_a_generation_over_several_turns_reads_each_page_once_and_an_edit_once_m
     assert world.docs[world.uri(edited_page)]["input"].content.startswith("Edited.")
 
 
+def test_a_copy_with_no_map_is_read_again_by_the_next_generation(world: Workspace) -> None:
+    """Fails when the traversal skips a copy written with no turn map for its unchanged
+    revision: no other read maps its blocks' authors."""
+    _generation(world)
+    # As a build that wrote pages with no turn map left the copy.
+    world.docs[world.uri(ROOT)]["metadata"].pop("source_item_type")
+    world.docs[world.uri(ROOT)]["turn_map"] = None
+    world.now += timedelta(minutes=10)
+    world.ledger.clear()
+    _generation(world, full=True)
+    assert world.block_reads(ROOT) == 1
+    assert world.docs[world.uri(ROOT)]["metadata"]["source_item_type"] == "other_document"
+    assert world.docs[world.uri(ROOT)]["turn_map"] is not None
+    world.ledger.clear()
+    _generation(world, full=True)
+    assert world.block_reads(ROOT) == 0
+
+
+def test_an_edit_whose_copy_has_no_map_is_read_again_by_the_next_round(world: Workspace) -> None:
+    """Fails when the round of edits skips a copy that holds the listed edit but no turn map:
+    the round lists that edit again, and no generation is due to read the page."""
+    _generation(world)
+    world.now += timedelta(minutes=10)
+    world.edit(ROOT, iso_utc_ms(world.now - timedelta(minutes=5)), "Edited page.")
+    _run()
+    world.docs[world.uri(ROOT)]["turn_map"] = None  # its map's write failed after its row
+    world.ledger.clear()
+    _run()
+    assert world.block_reads(ROOT) == 1
+    assert world.docs[world.uri(ROOT)]["turn_map"] is not None
+    world.ledger.clear()
+    _run()
+    assert world.block_reads(ROOT) == 0
+
+
 def test_an_unshared_page_retires_after_the_generation(world: Workspace) -> None:
     gone = oid(9)
     world.add_page(gone, under_page(ROOT))

@@ -716,7 +716,7 @@ def test_a_stored_address_that_spells_a_subject_key_is_not_held(
 
         async def query_one(self, sql: str, params: dict[str, Any], **k: Any) -> dict[str, Any]:
             held = [params["sub"], *pairs[params["sub"]]]  # the subject, then its pair
-            return {"grants": [("team-x", 2)], "spellings": held, "held": held}
+            return {"grants": [("team-x", 2, [])], "spellings": held, "held": held}
 
     monkeypatch.setattr("server.core.ch.get_client", lambda: _CH())
     monkeypatch.setattr(revocation, "_revoked_folded", frozenset({key, "lee@corp.com"}))

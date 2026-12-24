@@ -445,15 +445,17 @@ superseded in the record plane and does not keep the record.
 | --------------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `decision.record`     | writer | Record a decision, its causal edges and the facts it depends on; supersede up to 5 decisions it replaces.                                                      |
 | `decision.precedents` | viewer | Semantic search over past decisions (at most 25), optionally by `category` or `with_outcome_only`, in the call's namespace and up to 10 readable `namespaces`. |
-| `decision.outcome`    | writer | Record `realized_outcome` and `success`; credit or charge the memories the deciding run relied on.                                                             |
+| `decision.outcome`    | writer | Record `realized_outcome` and `success`; credit or charge the memories the deciding run used.                                                                  |
 
 `memory.chain` reads a decision's chain, up to 4 hops over every relation from any row: `why` reaches what the row
 rests on and the evidence about it (what caused a decision and the facts it depends on), `impact` what rests on it
 (what the decision caused and the decisions that depend on it), and `both` walks each. It serves each row with its kind
-and status, and answers a decision's record as `seed_decision`. A question's panel and **Edit and confirm** on the
-dashboard, `loom review correct` and `loom memory chain` read it. Read a decision's chain before changing or reviving
-it: `loom memory chain <key> --impact` prints what rests on it, and without the flag why it holds, one sentence per
-link ([a worked example](../use-cases/development-knowledge.md#5-read-why)).
+and status, and answers a decision's record as `seed_decision`. A row copied from outside Loom names its
+`source_class`, and over MCP its excerpt and type are fenced as data; a link's sentence leaves out the text of a copied
+row and names one of no kind `memory` ([copied text](provenance.md#copied-text-reaching-a-model)). A question's panel
+and **Edit and confirm** on the dashboard, `loom review correct` and `loom memory chain` read it. Read a decision's
+chain before changing or reviving it: `loom memory chain <key> --impact` prints what rests on it, and without the flag
+why it holds, one sentence per link ([a worked example](../use-cases/development-knowledge.md#5-read-why)).
 
 Pass the `run_id` the decision was made under: `decision.outcome` finds the memories to credit through that run's
 `memories_used` ([runs](runs.md)).
@@ -1320,8 +1322,7 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
 - **Model and exit code**: the run refuses before any model call when it would read the document with the fake model,
   whose decisions pass grounding by construction: a keyed provider (`LOOM_LLM_PROVIDER=openai` or `anthropic`)
   with no API key set, or no provider configured at all. `LOOM_LLM_PROVIDER=fake` set explicitly runs on it on purpose.
-  Otherwise a window the fake model answers (a fallback model, `LOOM_LLM_FALLBACK_MODEL`, with no key) is dropped as
-  unread. A run whose every window's model call failed or came back unreadable, or answered nothing and failed when read
+  A run whose every window's model call failed or came back unreadable, or answered nothing and failed when read
   again, reads nothing and retires nothing. The command exits 1 when it could not run on the document (no document, no
   chunks, no usable model, a refusal under **Repository** above, the extractor's own rows unreadable before any model
   call, or in a dry run without their lineage edge yet, no window read), 2 when a write, or a read it needed, was

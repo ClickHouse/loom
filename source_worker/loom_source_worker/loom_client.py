@@ -13,7 +13,7 @@ import asyncio
 import re
 import ssl
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, Protocol
 
 import httpx
@@ -22,6 +22,9 @@ from .budget import WANT_FLOOR
 from .sync_types import ReaderError, ToolResult
 
 _OPS = "knowledge.source.worker."
+# The turn kinds a claim asks for: documents alone, or with a source's users and groups.
+DOCUMENT_TURNS: tuple[str, ...] = ("documents",)
+DOCUMENT_AND_IDENTITY_TURNS: tuple[str, ...] = ("documents", "identities")
 # The longest wait the client sits out; an answer that asks for more ends the turn.
 MAX_RATE_WAIT_S = 60
 # How long `HttpLoom` waits for one answer: a put embeds its document before it answers.
@@ -94,11 +97,15 @@ class LoomOps(Protocol):
     @property
     def org(self) -> str: ...
 
-    async def claim(self, readers: list[str], digests: list[str]) -> dict[str, Any]: ...
+    async def claim(
+        self, readers: list[str], digests: list[str], kinds: Sequence[str] = DOCUMENT_TURNS
+    ) -> dict[str, Any]: ...
 
     async def stored(self, arguments: dict[str, Any]) -> dict[str, Any]: ...
 
     async def put(self, arguments: dict[str, Any]) -> dict[str, Any]: ...
+
+    async def put_identities(self, arguments: dict[str, Any]) -> dict[str, Any]: ...
 
     async def commit(self, arguments: dict[str, Any]) -> dict[str, Any]: ...
 
@@ -131,18 +138,24 @@ class _Ops(ABC):
             waited = True
             await self._sleep(wait)
 
-    async def claim(self, readers: list[str], digests: list[str]) -> dict[str, Any]:
+    async def claim(
+        self, readers: list[str], digests: list[str], kinds: Sequence[str] = DOCUMENT_TURNS
+    ) -> dict[str, Any]:
         # The source, and with it whether its reader is paced, comes with the answer: a
         # claim asks for the least share, and a server without shares ignores the field.
         # `features`: a qualification turn of a mirrored source puts the access probe it
         # names, and a turn may qualify a revision of a spec this worker holds; a server
         # that does not read the field names it ignored.
-        arguments = {
+        arguments: dict[str, Any] = {
             "readers": readers,
             "profile_digests": digests,
             "budget_want_rps": WANT_FLOOR,
             "features": [QUALIFY_CANARY, QUALIFY_REVISION],
         }
+        if tuple(kinds) != DOCUMENT_TURNS:
+            # Sent only by a worker that reads users and groups: a server without
+            # identity turns ignores the field.
+            arguments["kinds"] = list(kinds)
         return await self._call("claim", arguments)
 
     async def stored(self, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -150,6 +163,9 @@ class _Ops(ABC):
 
     async def put(self, arguments: dict[str, Any]) -> dict[str, Any]:
         return await self._call("put", arguments)
+
+    async def put_identities(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        return await self._call("put_identities", arguments)
 
     async def commit(self, arguments: dict[str, Any]) -> dict[str, Any]:
         return await self._call("commit", arguments)

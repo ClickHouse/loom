@@ -151,6 +151,19 @@ describe("text rows", () => {
     expect(storedText(preferred!, held)).toBe("docs, wiki");
     expect(storedText(archived!, held)).toBe("");
   });
+
+  // Fails when a namespace with no stored choice reads as anything but allow, or the
+  // choice is sent other than as picked.
+  it("read the person grouping choice as allow unless deny is stored, and send it as picked", () => {
+    const grouping = SETTING_FIELDS.find((f) => f.name === "facet_person_grouping")!;
+    const info = { ...STORED, active: true, consolidation_enabled: false, conflict_threshold: null };
+    const held = { ...info, created_at: "", updated_at: "" };
+    expect(storedText(grouping, held)).toBe("allow");
+    expect(storedText(grouping, { ...held, facet_person_grouping: null })).toBe("allow");
+    expect(storedText(grouping, { ...held, facet_person_grouping: "deny" })).toBe("deny");
+    expect(sentValue(grouping, "deny")).toEqual({ facet_person_grouping: "deny" });
+    expect(sentValue(grouping, "allow")).toEqual({ facet_person_grouping: "allow" });
+  });
 });
 
 describe("holdsEvery", () => {

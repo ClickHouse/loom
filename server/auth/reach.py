@@ -400,6 +400,8 @@ class _Bound:
     namespaces: asyncio.Future[frozenset[str]] | None = None
     withheld: set[str] = field(default_factory=set)
     unlisted: bool = False
+    # The audience cut rows no read counts (`note_uncounted`).
+    uncounted: bool = False
     served: bool = False
     # The login handle of each spelling the request asked for (`login_handle`).
     login_handles: dict[str, asyncio.Future[str]] = field(default_factory=dict)
@@ -534,41 +536,70 @@ async def audience_allows(
     return names & await audience_namespaces(org, audience)
 
 
+async def audience_reads(org: str, namespaces: Iterable[str], audience: Audience) -> frozenset[str]:
+    """Those of `namespaces` a group, everyone or the public reads, as `audience_allows`
+    answers: each one in the audience's collection and repository reach, or whose trunk
+    is, where the branch takes its trunk's readers. It reads that reach whole but looks up
+    the trunks of `namespaces` alone, where `audience_namespaces` walks every branch of
+    every trunk the audience reads. Raises `ClassificationUnavailable` when the namespace
+    directory could not be read."""
+    from server.auth.directory import directory
+
+    if audience.kind in ("self", "user"):
+        raise ValueError("the caller's and a person's reach are read whole")
+    names = frozenset(namespaces)
+    held = await _reach(org, audience)
+    found = names & held
+    return found | {ns for ns in names - found if await directory().trunk_of(org, ns) in held}
+
+
 async def _namespaces(org: str, audience: Audience) -> frozenset[str]:
-    from server.auth import sharing
     from server.auth.directory import ClassificationUnavailable, directory
 
     if audience.kind == "self":
         raise ValueError("the caller alone reads what the caller reads")
-    with query_tag(_QUERY_TAG):
-        namespaces = directory()
-        try:
-            if audience.kind == "user":
-                found = await _person_reach(org, audience.name)
-            else:
-                principals = audience.principals()
-                found = await sharing.audience_collections(org, principals)
-                # a repository's grants name groups and the public principal, never everyone
-                granted = [p for p in principals if p != EVERYONE]
-                found |= await namespaces.audience_granted(org, granted)
-            if audience.kind != "public":
-                found |= await namespaces.org_readable_code_namespaces(org)
-        except ClassificationUnavailable as e:  # an unknown restriction or grant opens nothing
-            from server.observability.metrics import record_read_audience
+    try:
+        found = await _reach(org, audience)
+    except ClassificationUnavailable as e:  # an unknown restriction or grant opens nothing
+        from server.observability.metrics import record_read_audience
 
-            record_read_audience("unreadable")
-            # The request's first audience decision raises it, before any namespace is
-            # admitted under the audience, so a resend is safe for any op.
-            raise BackendUnavailableError(
-                "the namespace directory could not be read; retry shortly",
-                operation="audience",
-                reason="audience_directory_unread",
-                retryable=True,
-            ) from e
+        record_read_audience("unreadable")
+        # The request's first audience decision raises it, before any namespace is
+        # admitted under the audience, so a resend is safe for any op.
+        raise BackendUnavailableError(
+            "the namespace directory could not be read; retry shortly",
+            operation="audience",
+            reason="audience_directory_unread",
+            retryable=True,
+        ) from e
     # Every trunk at once, from the org's snapshot the restricted reads just renewed (a
     # repository its grants name renews it as well).
-    found.update(*namespaces.inheriting_branches(org, found).values())
+    found.update(*directory().inheriting_branches(org, found).values())
     return frozenset(found)
+
+
+async def _reach(org: str, audience: Audience) -> set[str]:
+    """What a person, a group, everyone or the public reads, but the branches that take a
+    trunk's readers: the person's reach (`_person_reach`), or the collections the
+    audience's principals read and the repositories whose grants name one of them; and,
+    but for the public, the repositories anyone in the org reads. Raises
+    `ClassificationUnavailable` when the namespace directory could not be read."""
+    from server.auth import sharing
+    from server.auth.directory import directory
+
+    namespaces = directory()
+    with query_tag(_QUERY_TAG):
+        if audience.kind == "user":
+            found = await _person_reach(org, audience.name)
+        else:
+            principals = audience.principals()
+            found = await sharing.audience_collections(org, principals)
+            # a repository's grants name groups and the public principal, never everyone
+            granted = [p for p in principals if p != EVERYONE]
+            found |= await namespaces.audience_granted(org, granted)
+        if audience.kind != "public":
+            found |= await namespaces.org_readable_code_namespaces(org)
+    return found
 
 
 async def _person_reach(org: str, handle: str) -> set[str]:
@@ -612,6 +643,20 @@ def note_unlisted() -> None:
         held.unlisted = True
 
 
+def note_uncounted() -> None:
+    """Note that the audience cut rows no read counts: the labelled rows of a label set
+    that names a namespace the caller reads and the audience does not."""
+    held = _BOUND.get()
+    if held is not None:
+        held.uncounted = True
+
+
+def audience_uncounted() -> bool:
+    """Whether the bound request's audience cut rows no read counts (`note_uncounted`)."""
+    held = _BOUND.get()
+    return held is not None and held.uncounted
+
+
 def withheld_namespaces() -> frozenset[str]:
     """The namespaces the bound request's audience cut, each one the caller reads."""
     held = _BOUND.get()
@@ -644,7 +689,9 @@ __all__ = [
     "audience_allows",
     "audience_cut",
     "audience_namespaces",
+    "audience_reads",
     "audience_role",
+    "audience_uncounted",
     "bound",
     "caller_only",
     "coverage_delegation",
@@ -654,6 +701,7 @@ __all__ = [
     "login_handle",
     "narrowed",
     "note_served",
+    "note_uncounted",
     "note_unlisted",
     "note_withheld",
     "parse_audience",

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import functools
 import json
+import math
 from collections.abc import Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
@@ -92,6 +93,18 @@ _RECALL_HIT_FIELDS = (
     "derived_from",
     "event",
 )
+# How far a memory holds. Kept only when set, as most memories have none of them.
+_RECALL_MARK_FIELDS = (
+    "code_changed_since",
+    "upstream_changed",
+    "names_replaced",
+    "contradicted_by_user",
+    "protected",
+    "fact_scope_label",
+    "fact_branch",
+    "fact_scope_ended",
+    "private",
+)
 # Who said a memory and its stage ride only on an undecided one, the one that asks something
 # of the reader, as on MCP (server/transport/lean_results.py).
 _UNDECIDED_HIT_FIELDS = ("said_by", "stage")
@@ -149,7 +162,9 @@ LOOM_TOOL_SPECS: tuple[dict[str, Any], ...] = (
             "retrieval_risk and retrieval_confidence apply only to non-governed hits. "
             "A memory with stage undecided was put forward and never decided: ask the user before acting on it. "
             "A memory with an event names as unfinished a PR or issue that has since merged or closed: "
-            "ask the user before relying on it, and never change one whose event.writer is set."
+            "ask the user before relying on it, and never change one whose event.writer is set. "
+            "A memory with `fact_scope_label` holds only there, and a `private` one is this person's own: "
+            "do not copy it into a team note."
         ),
         "parameters": {
             "type": "object",
@@ -478,15 +493,17 @@ class AgentTools:
             r = await call("memory.search", body)
             return {
                 **{k: r[k] for k in _RECALL_FIELDS if k in r},
+                **_filled(r, ("searched",)),
                 "memories": [
                     {
                         **{k: h[k] for k in _RECALL_HIT_FIELDS if k in h},
+                        **_filled(h, _RECALL_MARK_FIELDS),
                         **_undecided_label(h),
                         "memory_key": h.get("memory_key"),
                         "content": h.get("content_excerpt"),
                         "similarity": round(float(h.get("similarity") or 0.0), 3),
                     }
-                    for h in (r.get("results") or [])
+                    for h in _with_private_notes(r)
                 ],
             }
         if name == "loom_ask":
@@ -550,6 +567,32 @@ def framework_tools(
             "tools carries its own scope and limits"
         )
     return tools
+
+
+def _filled(source: Mapping[str, Any], fields: Iterable[str]) -> dict[str, Any]:
+    """The `fields` of `source` that hold something: not null, false or empty."""
+    return {k: source[k] for k in fields if source.get(k)}
+
+
+def _with_private_notes(r: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The hits of a search in the server's order, with the caller's own private notes among
+    them by similarity: each before the first hit less similar than it. A governed definition
+    keeps its place: the query names its term, whatever its similarity."""
+    hits: list[Mapping[str, Any]] = list(r.get("results") or [])
+    listed = {(h.get("namespace"), h.get("memory_key")) for h in hits}
+    for note in r.get("private_results") or []:
+        row = (note.get("namespace"), note.get("memory_key"))
+        if row in listed:
+            continue
+        listed.add(row)
+        less = (i for i, h in enumerate(hits) if not h.get("governed") and _rank(h) < _rank(note))
+        hits.insert(next(less, len(hits)), {**note, "private": True})
+    return hits
+
+
+def _rank(hit: Mapping[str, Any]) -> float:
+    similarity = hit.get("similarity")
+    return -math.inf if similarity is None else float(similarity)
 
 
 def _undecided_label(hit: Mapping[str, Any]) -> dict[str, Any]:

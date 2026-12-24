@@ -148,6 +148,32 @@ def test_junk_class_keeps_real_rows(key, value, kw):
     assert fq.junk_class(key, value, **kw) is None
 
 
+@pytest.mark.parametrize(
+    ("text", "coding_class"),
+    [
+        ("User opened a bakery downtown in March.", "narration"),
+        ("The user ran a half marathon in Boston in April.", "narration"),
+        ("User found a tumor in March.", "narration"),
+        ("User is currently training for a marathon.", "session_status"),
+        ("User is trying to get pregnant.", "session_status"),
+    ],
+)
+def test_what_a_person_did_is_junk_only_on_a_coding_row(text, coding_class):
+    for tags in (None, [], ["source_role:user"]):
+        assert fq.junk_class("k", text, tags=tags) is None
+    for tags in (
+        ["source:claude-code"],
+        ["source:Codex-CLI"],
+        ["crystallized", "from_observation"],
+    ):
+        assert fq.junk_class("k", text, tags=tags) == coding_class
+
+
+def test_a_status_on_a_chat_row_is_junk_only_when_it_names_work():
+    assert fq.junk_class("k", "User is currently testing server/main.py.") == "session_status"
+    assert fq.junk_class("k", "User is currently debugging the merge scheduler.") is None
+
+
 # ── the pool filter ──────────────────────────────────────────────────────────
 
 
@@ -433,6 +459,43 @@ def test_digest_narration_summary_leaves():
     assert kept == [] and sum(dropped.values()) == 1
 
 
+_DIGEST_FACTS = [
+    "User lives in Lisbon.",
+    "User has two sisters.",
+    "User is allergic to peanuts.",
+    "User plays the cello.",
+]
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ["User opened a bakery downtown in March.", "User's shop has a blue door.", *_DIGEST_FACTS],
+        [*_DIGEST_FACTS[:2], "User's attempt to get a visa was refused in June.", *_DIGEST_FACTS],
+        # a work word in one line says nothing about the line above it
+        [
+            "User opened a bakery downtown in March.",
+            "User keeps her recipe repo tidy.",
+            *_DIGEST_FACTS,
+        ],
+        ["User read lines 1-1000 of server/main.py.", *_DIGEST_FACTS],
+    ],
+    ids=["first-line", "middle-line", "work-word-below", "junk-line"],
+)
+def test_one_line_of_a_digest_hides_no_other(lines):
+    digest = _hit("summary:s1", "\n".join(lines), source="summary")
+    assert fq.drop_junk_and_restatements([digest]) == ([digest], {})
+
+
+def test_a_digest_of_junk_lines_leaves():
+    text = (
+        "On 2026-09-20, the user edited a file located at /Users/l/notes/x.md\n\n"
+        "On 2026-09-20, the user read lines 1-1000 of server/main.py"
+    )
+    digest = _hit("summary:s1", text, source="summary")
+    assert fq.drop_junk_and_restatements([digest]) == ([], {"narration": 1})
+
+
 def test_facts_first_lifts_a_close_fact_over_the_transcript():
     chunk = _hit(
         "chunk:1", "we talked about the renameTempPart race", source="chunk", sim=0.60, rank=0.9
@@ -624,6 +687,29 @@ def test_cleanup_classes_junk_and_names_the_canonical_of_a_restatement():
     assert out["what_i_test"]["class"] == "probe"
     assert out["user_coffee_type"]["canonical"] == "coffee_type"
     assert candidate_line(out["user_coffee_type"]).startswith("[restatement of coffee_type] ")
+
+
+@pytest.mark.asyncio
+async def test_cleanup_finds_what_a_person_did_only_on_a_coding_row():
+    from server.memory.app import activity_trivia_cleanup as atc
+
+    tags = {
+        "plugin": ["source:claude-code"],
+        "replay": ["crystallized", "from_observation"],
+        "chat": [],
+    }
+
+    class _Rows:
+        async def query_all(self, sql, params):
+            if sql is not atc.CANDIDATES_SQL:
+                return []
+            assert "tags" in sql.split("FROM")[0]
+            value = "User opened a bakery downtown in March."
+            return [{"memory_key": k, "value": value, "tags": t} for k, t in tags.items()]
+
+    found = await atc.find(_Rows(), "o", "ns")
+    assert found["scanned"] == 3
+    assert [r["memory_key"] for r in found["candidates"]] == ["plugin", "replay"]
 
 
 def test_cleanup_leaves_a_hint_note_and_the_facts_its_words_contain():

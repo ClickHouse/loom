@@ -12,7 +12,9 @@ since its content is not in the text.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from bisect import bisect_right
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from typing import Any
 
 from server.knowledge.domain import hidden_text
@@ -172,6 +174,10 @@ _CONTAINERS = {"column_list", "column", "synced_block"}
 # Blocks left out without a count: no text of their own, or (a child page) synced as
 # a document of its own.
 _LAYOUT = {"table_of_contents", "breadcrumb", "child_page"}
+# A meeting block: its sections are blocks of their own, which the block points to by id
+# (`notion.page_blocks` reads them into `meeting_sections`), written in this order.
+MEETING_NOTES = "meeting_notes"
+MEETING_SECTIONS = ("summary", "notes", "transcript")
 
 
 def _rich(items: Any) -> str:
@@ -204,8 +210,9 @@ def _rich(items: Any) -> str:
     return "".join(out).strip()
 
 
-def _plain(items: Any) -> str:
-    """A rich text array's text as written, for code."""
+def plain_text(items: Any) -> str:
+    """A rich text array's text as written, with no marks or links: a code block's, a
+    title's or a property's."""
     return "".join(
         str(i.get("plain_text") or "")
         for i in (items if isinstance(items, list) else [])
@@ -213,23 +220,113 @@ def _plain(items: Any) -> str:
     )
 
 
-def _indent(text: str, prefix: str) -> str:
-    return "\n".join(prefix + line if line else line for line in text.split("\n"))
+@dataclass(frozen=True, slots=True)
+class BlockSpan:
+    """The characters of a page's Markdown one block wrote itself, never its children's,
+    which have spans of their own: a list item's marker and text, a quoted or nested
+    block's lines with the prefix each of them took, a table row's line."""
+
+    block_id: str
+    created_by: Mapping[str, Any]  # the block's creator as the store gives it: {id, name?, type?}
+    last_edited_by: Mapping[str, Any]  # who last edited the block, likewise
+    char_start: int
+    char_end: int  # exclusive
+    # `summary` or `transcript` over the whole of a meeting block's section of that name,
+    # whose blocks have no span of their own; '' for any other span.
+    section: str = ""
+
+    def shifted(self, by: int) -> BlockSpan:
+        return replace(self, char_start=self.char_start + by, char_end=self.char_end + by)
 
 
-def _table_markdown(block: dict[str, Any]) -> str:
+# Rendered Markdown and the spans of the blocks that wrote it, offsets into that Markdown.
+_Piece = tuple[str, Sequence[BlockSpan]]
+_EMPTY: _Piece = ("", ())
+
+
+def _user(value: Any) -> Mapping[str, Any]:
+    return value if isinstance(value, Mapping) else {}
+
+
+def _span(block: Mapping[str, Any], start: int, end: int, section: str = "") -> BlockSpan:
+    created, edited = _user(block.get("created_by")), _user(block.get("last_edited_by"))
+    return BlockSpan(str(block.get("id") or ""), created, edited, start, end, section)
+
+
+def _own(block: Mapping[str, Any], text: str) -> _Piece:
+    """`text` as the block's own: one span over it, none for no text."""
+    return (text, (_span(block, 0, len(text)),)) if text else _EMPTY
+
+
+def _concat(pieces: Iterable[tuple[str, _Piece]]) -> _Piece:
+    """Each piece that holds text after the separator paired with it (none before the
+    first), its spans moved to where it now stands."""
+    out: list[str] = []
+    spans: list[BlockSpan] = []
+    at = 0
+    for sep, (text, inner) in pieces:
+        if not text:
+            continue
+        if out:
+            out.append(sep)
+            at += len(sep)
+        spans.extend(s.shifted(at) for s in inner)
+        out.append(text)
+        at += len(text)
+    return "".join(out), spans
+
+
+def _join(pieces: Iterable[_Piece], sep: str = "\n\n") -> _Piece:
+    return _concat((sep, p) for p in pieces)
+
+
+def _prefixed(piece: _Piece, prefix: Callable[[str], str]) -> _Piece:
+    """Each line of `piece` behind `prefix(line)`, each span moved to where its characters
+    now stand; a span that starts a line takes that line's prefix with it."""
+    text, spans = piece
+    lines = text.split("\n")
+    heads = [prefix(line) for line in lines]
+    starts: list[int] = []  # each line's start in `text`
+    moved: list[int] = []  # and where it starts once prefixed
+    at = to = 0
+    for line, head in zip(lines, heads, strict=True):
+        starts.append(at)
+        moved.append(to)
+        at += len(line) + 1
+        to += len(head) + len(line) + 1
+
+    def place(offset: int) -> int:
+        i = bisect_right(starts, offset) - 1
+        column = offset - starts[i]
+        return moved[i] + (len(heads[i]) + column if column else 0)
+
+    out = "\n".join(head + line for head, line in zip(heads, lines, strict=True))
+    return out, [
+        replace(s, char_start=place(s.char_start), char_end=place(s.char_end)) for s in spans
+    ]
+
+
+def _quoted(line: str) -> str:
+    # Every line quoted, a blank one as a bare `>`, so the quote never ends early.
+    return "> " if line else ">"
+
+
+def _table_markdown(block: dict[str, Any]) -> _Piece:
     """A Markdown table: the first row is its header row, as Markdown needs one, and
-    every row has the table's width."""
+    every row has the table's width. Each row is its row block's span, the header
+    separator line the first row's."""
     rows = []
     for row in block.get("children") or []:
         cells = ((row.get("table_row") or {}).get("cells")) or []
-        rows.append([" ".join(_rich(c).split()).replace("|", "\\|") for c in cells])
+        rows.append((row, [" ".join(_rich(c).split()).replace("|", "\\|") for c in cells]))
     if not rows:
-        return ""
-    width = int((block.get("table") or {}).get("table_width") or 0) or max(map(len, rows))
-    lines = ["| " + " | ".join((r + [""] * width)[:width]) + " |" for r in rows]
-    lines.insert(1, "|" + " --- |" * width)
-    return "\n".join(lines)
+        return _EMPTY
+    width = int((block.get("table") or {}).get("table_width") or 0) or max(
+        len(cells) for _, cells in rows
+    )
+    lines = ["| " + " | ".join((cells + [""] * width)[:width]) + " |" for _, cells in rows]
+    lines[0] += "\n|" + " --- |" * width
+    return _join((_own(row, line) for (row, _), line in zip(rows, lines, strict=True)), "\n")
 
 
 def _block_markdown(
@@ -237,62 +334,90 @@ def _block_markdown(
     number: int,
     skipped: dict[str, int],
     layout: frozenset[str] = frozenset(),
-) -> str:
-    """One block and its children; "" when it holds no text. A type in `layout` is left
+) -> _Piece:
+    """One block and its children; no text when it holds none. A type in `layout` is left
     out without a count, as `_LAYOUT`'s are."""
     kind = str(block.get("type") or "")
     found = block.get(kind)
     body: dict[str, Any] = found if isinstance(found, dict) else {}
     if kind == "table":
         return _table_markdown(block)  # its children are its rows
+    if kind == MEETING_NOTES:
+        return _meeting_markdown(block, body, skipped, layout)
     text = _rich(body.get("rich_text"))
     children = _blocks_markdown(block.get("children") or [], skipped, layout)
     if kind in _HEADINGS:
         head = "#" * _HEADINGS[kind] + " " + text if text else ""
-        return "\n\n".join(p for p in (head, children) if p)
+        return _join((_own(block, head), children))
     if kind in _LIST_ITEMS:
         if kind == "to_do":
             marker = "- [x] " if body.get("checked") else "- [ ] "
         else:
             marker = f"{number}. " if kind == "numbered_list_item" else "- "
-        item = marker + text
         # Nested under the item's text: past the number, or two spaces under a dash.
-        indent = len(marker) if kind == "numbered_list_item" else 2
-        return item + ("\n" + _indent(children, " " * indent) if children else "")
+        pad = " " * (len(marker) if kind == "numbered_list_item" else 2)
+        nested = _prefixed(children, lambda line: pad if line else "")
+        return _join((_own(block, marker + text), nested), "\n")
     if kind in ("quote", "callout"):
         icon = body.get("icon") or {}
         if kind == "callout" and icon.get("type") == "emoji" and icon.get("emoji"):
             text = f"{icon['emoji']} {text}".strip()
-        inner = "\n\n".join(p for p in (text, children) if p)
-        # Every line quoted, a blank one as a bare `>`, so the quote never ends early.
-        return (
-            "\n".join(f"> {line}" if line else ">" for line in inner.split("\n")) if inner else ""
-        )
+        inner = _join((_own(block, text), children))
+        return _prefixed(inner, _quoted) if inner[0] else _EMPTY
     if kind == "code":
-        code = _plain(body.get("rich_text")).strip("\n")
+        code = plain_text(body.get("rich_text")).strip("\n")
         lang = str(body.get("language") or "")
-        return _fence(code, "" if lang == "plain text" else lang) if code.strip() else ""
+        return _own(
+            block, _fence(code, "" if lang == "plain text" else lang) if code.strip() else ""
+        )
     if kind == "equation":
         expression = str(body.get("expression") or "").strip()
-        return f"$$\n{expression}\n$$" if expression else ""
+        return _own(block, f"$$\n{expression}\n$$" if expression else "")
     if kind == "divider":
-        return "---"
+        return _own(block, "---")
     if kind in _LINKS:
         url = str(body.get("url") or "")
         if url.startswith("https://"):
-            return f"[{_rich(body.get('caption')) or url}]({url})"
+            return _own(block, f"[{_rich(body.get('caption')) or url}]({url})")
         return _skip(kind, skipped)  # not a web address
     if kind == "synced_block" and block.get("unreadable"):
         return _skip(kind, skipped)  # its original is not shared with the integration
     if kind in ("paragraph", "toggle") or kind in _CONTAINERS:
-        return "\n\n".join(p for p in (text, children) if p)
-    return "" if kind in _LAYOUT or kind in layout else _skip(kind or "unknown", skipped)
+        return _join((_own(block, text), children))
+    return _EMPTY if kind in _LAYOUT or kind in layout else _skip(kind or "unknown", skipped)
 
 
-def _skip(kind: str, skipped: dict[str, int]) -> str:
+def _meeting_markdown(
+    block: dict[str, Any], body: dict[str, Any], skipped: dict[str, int], layout: frozenset[str]
+) -> _Piece:
+    """A meeting block: a heading with its title, then its summary, notes and transcript
+    (`meeting_sections`), each under a heading of its own. A section that holds no text is
+    left out with its heading; one the block does not point to, or the store could not
+    find, is left out too and counted as `meeting_notes.<section>`. The heading line is
+    the block's own span, the summary's and the transcript's text one span each, of their
+    section, and the notes keep their blocks' spans."""
+    title = " ".join(plain_text(body.get("title")).split()) or "Meeting notes"
+    held = block.get("meeting_sections")
+    sections: Mapping[str, Any] = held if isinstance(held, Mapping) else {}
+    parts = [_own(block, f"## {title}")]
+    for name in MEETING_SECTIONS:
+        found = sections.get(name)
+        if not isinstance(found, list):
+            _skip(f"{MEETING_NOTES}.{name}", skipped)
+            continue
+        text, spans = _blocks_markdown(found, skipped, layout)
+        if not text:
+            continue
+        if name != "notes":
+            spans = (_span(block, 0, len(text), name),)
+        parts.append(_join(((f"### {name.capitalize()}", ()), (text, spans))))
+    return _join(parts)
+
+
+def _skip(kind: str, skipped: dict[str, int]) -> _Piece:
     """Count a block left out of the Markdown."""
     skipped[kind] = skipped.get(kind, 0) + 1
-    return ""
+    return _EMPTY
 
 
 def _picture_note(pictures: int) -> str:
@@ -304,40 +429,51 @@ def _picture_marker(pictures: int, captions: list[str]) -> str:
     return "\n\n".join([f"> {_picture_note(pictures)}", *captions])
 
 
+def _picture_run(pictures: int, captions: list[_Piece]) -> _Piece:
+    """`_picture_marker` of a run of picture blocks, each caption its block's span."""
+    return _join([(f"> {_picture_note(pictures)}", ()), *captions])
+
+
 def _blocks_markdown(
     blocks: list[dict[str, Any]], skipped: dict[str, int], layout: frozenset[str] = frozenset()
-) -> str:
+) -> _Piece:
     """Blocks in order; consecutive list items one per line, a run of pictures one
     marker."""
-    parts: list[tuple[str, bool]] = []
-    pictures: list[str] = []
+    parts: list[tuple[str, _Piece]] = []
+    pictures: list[_Piece] = []
     seen_pictures = 0
     number = 0
+    listed = False  # whether the last part is a list item
     for block in blocks:
         if not isinstance(block, dict):
             continue
         kind = str(block.get("type") or "")
         if kind in _BLOCK_PICTURES:
             seen_pictures += 1
-            caption = _rich((block.get(kind) or {}).get("caption"))
-            if caption:
-                pictures.append(caption)
+            pictures.append(_own(block, _rich((block.get(kind) or {}).get("caption"))))
             continue
         if seen_pictures:
-            parts.append((_picture_marker(seen_pictures, pictures), False))
-            seen_pictures, pictures = 0, []
+            parts.append(("\n\n", _picture_run(seen_pictures, pictures)))
+            seen_pictures, pictures, listed = 0, [], False
         number = number + 1 if kind == "numbered_list_item" else 0
-        text = _block_markdown(block, number, skipped, layout)
-        if text:
-            parts.append((text, kind in _LIST_ITEMS))
+        piece = _block_markdown(block, number, skipped, layout)
+        if piece[0]:
+            item = kind in _LIST_ITEMS
+            parts.append(("\n" if item and listed else "\n\n", piece))
+            listed = item
     if seen_pictures:
-        parts.append((_picture_marker(seen_pictures, pictures), False))
-    out = ""
-    for i, (text, listed) in enumerate(parts):
-        if i:
-            out += "\n" if listed and parts[i - 1][1] else "\n\n"
-        out += text
-    return out
+        parts.append(("\n\n", _picture_run(seen_pictures, pictures)))
+    return _concat(parts)
+
+
+def page_markdown_spans(
+    blocks: list[dict[str, Any]], *, layout: frozenset[str] = frozenset()
+) -> tuple[str, list[BlockSpan], dict[str, int]]:
+    """`page_markdown`'s Markdown and left-out blocks, with the span of each block that
+    wrote text of its own, at any depth, in text order (`BlockSpan`)."""
+    skipped: dict[str, int] = {}
+    text, spans = _blocks_markdown(blocks, skipped, layout)
+    return text, list(spans), skipped
 
 
 def page_markdown(
@@ -346,16 +482,28 @@ def page_markdown(
     """A page store's page, its blocks as the blocks API lists them (each block's
     children under `children`), as Markdown one to one: headings, paragraphs, lists,
     to-dos, quotes, callouts, code fenced, tables, equations as `$$` blocks, dividers
-    as `---`, bookmarks, embeds and link previews as links, and toggles, columns and
-    synced blocks with their children inline. A run of pictures says so, since its
-    content is not in the text. Returns the Markdown and the block types left out, by
-    count: child databases, files, links that are not web addresses, synced copies
-    whose original cannot be read and any type not mapped here. A child page is left
-    out without a count: it is a document of its own (`child_page_ids`); so is a block
-    of a type in `layout` (a workspace source reads a child database's rows as their own
-    documents, `child_database_ids`)."""
-    skipped: dict[str, int] = {}
-    return _blocks_markdown(blocks, skipped, layout), skipped
+    as `---`, bookmarks, embeds and link previews as links, toggles, columns and
+    synced blocks with their children inline, and a meeting block as its summary, notes
+    and transcript, each under a heading of its own (`meeting_sections`). A run of
+    pictures says so, since its content is not in the text. Returns the Markdown and the
+    block types left out, by count: child databases, files, links that are not web
+    addresses, synced copies whose original cannot be read, a meeting block's sections it
+    does not point to or the store could not find, and any type not mapped here.
+    A child page is left out without a count: it is a document of its own
+    (`child_page_ids`); so is a block of a type in `layout` (a workspace source reads a
+    child database's rows as their own documents, `child_database_ids`)."""
+    text, _, skipped = page_markdown_spans(blocks, layout=layout)
+    return text, skipped
+
+
+def inner_blocks(block: Mapping[str, Any]) -> list[Any]:
+    """The blocks a block holds: its children, and a meeting block's section blocks."""
+    inner = list(block.get("children") or [])
+    sections = block.get("meeting_sections")
+    for found in sections.values() if isinstance(sections, Mapping) else ():
+        if isinstance(found, list):
+            inner.extend(found)
+    return inner
 
 
 def child_page_ids(blocks: list[dict[str, Any]]) -> list[str]:
@@ -366,7 +514,7 @@ def child_page_ids(blocks: list[dict[str, Any]]) -> list[str]:
             continue
         if block.get("type") == "child_page" and block.get("id"):
             found.append(str(block["id"]))
-        found.extend(child_page_ids(block.get("children") or []))
+        found.extend(child_page_ids(inner_blocks(block)))
     return found
 
 
@@ -378,7 +526,7 @@ def child_database_ids(blocks: list[dict[str, Any]]) -> list[str]:
             continue
         if block.get("type") == "child_database" and block.get("id"):
             found.append(str(block["id"]))
-        found.extend(child_database_ids(block.get("children") or []))
+        found.extend(child_database_ids(inner_blocks(block)))
     return found
 
 
@@ -388,7 +536,7 @@ def unreadable_blocks(blocks: list[dict[str, Any]]) -> bool:
     for block in blocks:
         if not isinstance(block, dict):
             continue
-        if block.get("unreadable") or unreadable_blocks(block.get("children") or []):
+        if block.get("unreadable") or unreadable_blocks(inner_blocks(block)):
             return True
     return False
 
@@ -644,6 +792,9 @@ def description_of(markdown: str) -> str:
 
 
 __all__ = [
+    "MEETING_NOTES",
+    "MEETING_SECTIONS",
+    "BlockSpan",
     "artifact_markdown",
     "child_database_ids",
     "child_page_ids",
@@ -652,7 +803,10 @@ __all__ = [
     "description_of",
     "drop_number_runs",
     "exported_markdown",
+    "inner_blocks",
     "page_markdown",
+    "page_markdown_spans",
+    "plain_text",
     "presentation_markdown",
     "slide_markdown",
     "unreadable_blocks",

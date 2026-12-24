@@ -223,21 +223,21 @@ Nothing else is a call, and each of these reports nothing: another head, a mappi
 | `.claude/skills/loom-debug`                                       | 2              | 0             | 0      | 0          |
 | `.claude/skills/loom-file-issue`                                  | 4              | 0             | 0      | 0          |
 | `integrations/claude-code-plugin/skills/improve-loom-for-my-repo` | 4              | 1             | 0      | 0          |
-| `integrations/claude-code-plugin/skills/loom-code`                | 33             | 0             | 0      | 0          |
-| `integrations/claude-code-plugin/skills/loom-memory`              | 54             | 1             | 0      | 0          |
+| `integrations/claude-code-plugin/skills/loom-code`                | 34             | 0             | 0      | 0          |
+| `integrations/claude-code-plugin/skills/loom-memory`              | 58             | 1             | 0      | 0          |
 | `integrations/claude-code-plugin/skills/loom-mentor`              | 85             | 0             | 0      | 0          |
 | `integrations/claude-code-plugin/skills/loom-optimize`            | 14             | 0             | 0      | 0          |
 | `integrations/claude-code-plugin/skills/loom-runs`                | 4              | 0             | 0      | 0          |
 | `integrations/claude-code-plugin/skills/loom-setup`               | 2              | 0             | 0      | 0          |
 | `integrations/claude-code-plugin/skills/loom-source-spec`         | 2              | 2             | 0      | 0          |
-| `integrations/claude-code-plugin/skills/loom-status`              | 1              | 0             | 0      | 0          |
-| `server/transport/served_skills/loom-code`                        | 34             | 0             | 0      | 0          |
-| `server/transport/served_skills/loom-memory`                      | 54             | 1             | 0      | 0          |
+| `integrations/claude-code-plugin/skills/loom-status`              | 2              | 0             | 0      | 0          |
+| `server/transport/served_skills/loom-code`                        | 35             | 0             | 0      | 0          |
+| `server/transport/served_skills/loom-memory`                      | 58             | 1             | 0      | 0          |
 | `skills/loom`                                                     | 134            | 0             | 0      | 0          |
-| `skills/loom-code`                                                | 35             | 0             | 0      | 0          |
-| `skills/loom-memory`                                              | 55             | 1             | 0      | 0          |
+| `skills/loom-code`                                                | 36             | 0             | 0      | 0          |
+| `skills/loom-memory`                                              | 59             | 1             | 0      | 0          |
 | `skills/loom-status`                                              | 5              | 0             | 0      | 0          |
-| Total                                                             | 523            | 6             | 0      | 0          |
+| Total                                                             | 539            | 6             | 0      | 0          |
 
 31 skill texts are measured; 13 of them name no operation and have no row. 12 more folders are copies that answer the same names as a text above and are counted once.
 
@@ -440,7 +440,7 @@ A repeat of a publish that landed writes nothing and skips the rule when `approv
 
 **What the rule does not cover.** It compares accounts, not people: two accounts of one person that the org's directory does not tie as aliases are independent of each other. A draft that only service accounts saved, with no person behind their tokens, is published by one administrator. A save records the token's subject and the principal that made the token, so an administrator never publishes what a token they minted, or a token minted from that one, saved, also after the token is revoked. The contributors are those of the unpublished text: a draft saved over a published revision carries its own savers alone. The approved hash covers which files were read, not what they do: the reviewer reads the text. Rejecting and archiving need `admin` and no person, because neither serves text. Where the rule is `off`, the server cannot tell a person's CLI or SDK call from one an agent sends with that person's own token, as a coding agent's shell can when the person's `loom login` token is on its machine: such a publish is self-published. A save answered over an agent's tool connection, or on a token that is not the person's own, tells its caller to leave the publish to the person; a namespace that must keep agents from publishing their own text sets `independent`. A server without sign-in cannot turn `independent` on, so there an administrator's token publishes its own drafts unless the namespace kept an `independent` rule stored while sign-in was on.
 
-**The audit row** holds `name`, `revision`, `content_sha256`, `decision`, the revision's `author` and `contributors`, the note as `note_sha256` and `note_chars`, and `self_published: true` for a publish by one of the contributors. The note's text stays on the row in `loom.skills`, which an erasure removes.
+**The audit row** holds `name`, `revision`, `content_sha256`, `decision`, the revision's `author` and `contributors`, the note as `note_chars`, its length alone, and `self_published: true` for a publish by one of the contributors. The note's text stays on the row in `loom.skills`, which an erasure removes.
 
 ### Reading team skills
 
@@ -518,6 +518,25 @@ So the report says "fetched", gives every count as a lower bound, and never says
 The `evidence` of a revision holds identifiers too: a kind, a namespace and an id for each entry, at most 50, and no content of the rows they name. Erasing a namespace an entry names, or a user whose memory an entry names, leaves ids that resolve to nothing: the draft is then refused at a publish until it is saved again without them, and no skill row is deleted.
 
 A draft built from memories holds text: a copy that the namespace the draft is saved to owns, erased with that namespace or by `skill.delete`. The render copies no memory filed under a user and none labelled `high`, so no user's erasure has a copy to reach. Erasing a memory the draft cites blocks the draft through its evidence and removes no text.
+
+### Approval of a draft
+
+`skill.review` is a writer operation for a signed-in person's own HTTP call.
+An approval in `loom.skill_reviews` records the actor and whether they administered
+the namespace when they signed. It carries the skill name, revision and file hash
+and holds no file text. It changes no state in `loom.skills`. A separate table lets
+an older build keep folding the acts it knows during a rolling upgrade. An unknown
+act in that stream would stop the skill being served. Namespace erasure removes
+the reviews with the skills.
+
+The namespace lease serializes reviews, saves and publication. The reviewer must
+be independent of the contributors, including aliases. A peer approval records
+agreement only. With an administrator's approval, a contributor who still has
+write access can use `skill.review` to publish the exact open draft. The server
+checks the author's aliases, revision, file hash, origin and evidence and records
+the author and approving administrator before inserting the ordinary publish act.
+A change of revision invalidates every prior approval. Direct publication,
+rejection and archiving through `skill.decide` retain their administrator gate.
 
 ### Invariants of a decision
 

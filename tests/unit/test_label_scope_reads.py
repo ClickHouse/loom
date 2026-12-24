@@ -129,6 +129,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.identity.store.skills:held_namespace_acts",
             "server.identity.store.skills:held_skill_acts",
             "server.knowledge.store.archive_imports:import_copies",
+            "server.knowledge.store.archive_imports:removed_since",
+            "server.knowledge.store.archive_imports:undo_figures",
             "server.knowledge.store.chunks:_of_live_chunks",
             "server.knowledge.store.chunks:_record_supersessions",
             "server.knowledge.store.chunks:_vectors_sql",
@@ -343,8 +345,13 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.conversations:_recent_unstamped_threads",
             "server.knowledge.store.document_drafts:_effective_open",
             "server.knowledge.store.document_drafts:open_keys_term",
+            "server.knowledge.store.document_facets:admission_sql",
+            "server.knowledge.store.document_facets:counts",
+            "server.knowledge.store.document_facets:mirror_groups",
+            "server.knowledge.store.document_facets:presence",
             "server.knowledge.store.document_parses:_current_of_live",
             "server.knowledge.store.document_parses:_links_of_live",
+            "server.knowledge.store.facet_query:compile_facet_plan",
             "server.knowledge.store.lexical:keys_ranked",
             "server.knowledge.store.lexical:keys_tie_group",
             "server.knowledge.store.lexical:ranked",
@@ -403,6 +410,14 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.session_briefs:_listing_sql",
             "server.memory.store.sql:final_sql",
             "server.memory.store.sql:heads_sql",
+            "server.tracker.domain.store_loom:_derived_projection",
+            "server.tracker.domain.store_loom:_documents",
+            "server.tracker.domain.store_loom:_edges_projection",
+            "server.tracker.domain.store_loom:_item_projection",
+            "server.tracker.domain.store_loom:_projection",
+            "server.tracker.domain.store_loom:projections",
+            "server.tracker.domain.store_loom:rewrite",
+            "server.tracker.store.source.base:_statement",
         ),
         _BUILDER,
     ),
@@ -436,7 +451,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         (
             "server.core.usage_counts:recount",
             "server.insights.store.provider_staging:session_chunks",
-            "server.knowledge.app.restore_reconcile:hold_documents_behind",
+            "server.knowledge.app.restore_reconcile:_newest_versions",
             "server.knowledge.app.state_retention:_visit",
             "server.knowledge.store.blobs:_held_by_clickhouse",
             "server.knowledge.store.blobs:unreferenced",
@@ -602,10 +617,13 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.sources:copies_named",
             "server.knowledge.store.sources:count_assigned_copies",
             "server.knowledge.store.sources:count_documents",
+            "server.knowledge.store.sources:count_items",
             "server.knowledge.store.sources:document_at",
             "server.knowledge.store.sources:page_addresses",
             "server.knowledge.store.sources:revalidation_page",
             "server.knowledge.store.sources:source_documents",
+            "server.knowledge.store.sources:summaries_moved",
+            "server.knowledge.store.sources:summary_orphans",
             "server.knowledge.store.sources:sync_copies",
             "server.knowledge.store.sources:written_by_others",
             "server.knowledge.store.store_check:stored_transcripts",
@@ -721,6 +739,11 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     "server.memory.store.pg_memory:guidance_heads": _SERVED_HEADS,
     "server.memory.store.pg_memory:head_versions_at_keys": _JUDGED_HEADS,
     "server.memory.store.pg_records:kind_heads": _WRITER_TESTED,
+    "server.memory.store.records:key_heads": (
+        "a finding's keyed head read: its record write decides on every row, and the links "
+        "read and the confirmation read none of a namespace whose rows the request's label "
+        "scope may leave out (`LabelScope.leaves_out`)"
+    ),
     "server.knowledge.store.sources:sample_source_uris": _SAMPLED,
     **dict.fromkeys(
         (
@@ -785,6 +808,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
+            "server.knowledge.store.document_purge:purge_revisions",
+            "server.knowledge.store.document_purge:revision_plan",
             "server.knowledge.store.speaker_matches:discussion_namespaces_sql",
             "server.knowledge.store.speaker_matches:label_counts",
             "server.knowledge.store.speaker_matches:matching_by_hash",
@@ -802,6 +827,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         (
             "server.memory.store.history:_delivered_target",
             "server.memory.store.history:_delivered_traces",
+            "server.memory.store.pg_memory:text_left",
             "server.memory.store.redaction:_live_texts",
             "server.memory.store.redaction:key_derivative_scrubs",
             "server.memory.store.redaction:key_versions",

@@ -50,10 +50,11 @@ def test_the_canonical_remote_is_the_one_the_server_hashes(url: str) -> None:
     canonical = _checkout.canonical_remote(url)
     assert canonical == "git.example/acme/api" and "made-up" not in canonical
     assert reference_tag(url) == reference_tag(canonical) == "repo:f838eeb29e"
+    assert _checkout.repo_id(url) == "f838eeb29e"
 
 
 def test_a_reference_with_no_host_has_no_canonical_remote() -> None:
-    assert _checkout.canonical_remote("acme/api") == ""
+    assert _checkout.canonical_remote("acme/api") == _checkout.repo_id("acme/api") == ""
 
 
 def test_a_repo_reference_is_sent_without_a_credential() -> None:
@@ -1064,3 +1065,28 @@ def test_differs_counts_edits_and_local_commits(tmp_path: Path) -> None:
     git(work, "commit", "-am", "local")
     assert _checkout.differs(found, "src/a.py", pushed)
     assert not _checkout.differs(found, "src/a.py", "--output=x")
+
+
+def test_differing_names_each_file_that_differs_and_no_other(tmp_path: Path) -> None:
+    work = _repo(tmp_path)
+    for name in ("src/[id].py", "src/i.py", "src/gone.py", ":(x)y.py"):
+        (work / name).write_text("one\n")
+    git(work, "add", ".")
+    git(work, "commit", "-m", "more")
+    found = _checkout.find(str(work))
+    assert found is not None
+    at = found.head_sha
+    paths = ["src/gone.py", "src/[id].py", "src/a.py", "lib/none.py", ":(x)y.py"]
+    assert _checkout.differing(found, paths, at) == []
+    # `[id]` in a path is no pattern: a change of `i.py` is not one of `[id].py`
+    (work / "src" / "i.py").write_text("two\n")
+    (work / "src" / "gone.py").unlink()
+    (work / "src" / "a.py").write_text("one\nTWO\n")
+    assert _checkout.differing(found, paths, at) == ["src/gone.py", "src/a.py"]
+    (work / "src" / "[id].py").write_text("two\n")
+    (work / ":(x)y.py").write_text("two\n")
+    changed = ["src/gone.py", "src/[id].py", "src/a.py", ":(x)y.py"]
+    assert _checkout.differing(found, paths, at) == changed
+    assert _checkout.differing(found, [], at) == []
+    assert _checkout.differing(found, paths, "f" * 40) == []
+    assert _checkout.differing(found, paths, "--output=x") == []

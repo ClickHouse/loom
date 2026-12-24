@@ -165,6 +165,12 @@ DESCRIPTIONS = {
         "sets, held to this namespace; show the statement its result returns, comment "
         "lines included, else the SQL as sent, in a fenced sql block, which is its citation."
     ),
+    "knowledge.query": (
+        "Count or summarise documents by their facets with a typed plan, no SQL: "
+        "`datasets` holding a facets dataset, then `group_by` and `aggregates`; show the "
+        "statement its result returns in `receipt.sql` in a fenced sql block, which is its "
+        "citation; `truncated` true means more groups matched than were returned."
+    ),
     "namespace.get": (
         "Read this namespace's metadata and settings: its owner, visibility, features "
         "and retention."
@@ -190,7 +196,8 @@ DESCRIPTIONS = {
 }
 # The tools an answer is offered outside corpus mode (`corpus.CORPUS_CARDS`), whatever its
 # question: each described op but `search.query`, which a corpus answer searches through
-# instead (`corpus.ROSTER`). They lead the prompt prefix the provider caches, so they must
-# not depend on what is asked. Only the host's first reads (`initial`) follow the
-# question.
-ROSTER: Final[frozenset[str]] = frozenset(DESCRIPTIONS) - {"search.query"}
+# instead (`corpus.ROSTER`), and `knowledge.query`, which only a corpus answer over
+# sources that declare facets counts with (`corpus.roster`). They lead the prompt prefix
+# the provider caches, so they must not depend on what is asked. Only the host's first
+# reads (`initial`) follow the question.
+ROSTER: Final[frozenset[str]] = frozenset(DESCRIPTIONS) - {"search.query", "knowledge.query"}

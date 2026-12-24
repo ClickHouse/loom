@@ -15,6 +15,7 @@ import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -366,6 +367,32 @@ async def test_a_window_row_whose_upstream_changed_is_named_and_keeps_no_precede
     assert "rests on a memory that changed" not in next(
         ln for ln in window.splitlines() if "[m2]" in ln
     )
+
+
+@pytest.mark.asyncio
+async def test_an_ask_with_run_notes_neither_stores_nor_reuses_a_precedent(
+    prec_env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No precedent's key or evidence names the notes its prompt held. The mid answer
+    cites nothing, so the one served is the escalated one."""
+    import server.llm.client as llm_client
+    import server.memory.app.search as hsearch
+    import server.memory.app.working_memory as working_memory
+    from tests.unit.test_memory_ask import _FakeLLM, _search_output
+
+    found = _search_output(prec_env.hits).model_copy(update={"retrieval_risk": "high"})
+    notes = AsyncMock(return_value="Goal: repaint the door")
+    monkeypatch.setattr(hsearch, "handle_memory_search", AsyncMock(return_value=found))
+    monkeypatch.setattr(working_memory, "render_run_blocks", notes)
+    monkeypatch.setattr(llm_client, "get_llm_client_for_model", lambda model: _FakeLLM("Blue."))
+    mid = {"mid_model": "mid", "mid_routes": "uncertain"}
+
+    noted = await _ask(run_id="run-1", **mid)
+    assert noted.escalated and prec_env.inserts == []
+    plain = await _ask(**mid)
+    assert plain.escalated and len(prec_env.inserts) == 1
+    again = await _ask(run_id="run-1", **mid)
+    assert again.escalated and len(prec_env.inserts) == 1
 
 
 @pytest.mark.asyncio
@@ -805,8 +832,12 @@ async def test_user_erasure_bumps_the_org_wide_mark_before_its_first_step(
     async def stop_here(**kw: Any):
         raise RuntimeError("stop")
 
+    async def no_pin(*a: Any, **kw: Any) -> None:
+        return None
+
     monkeypatch.setattr(marks_repo, "bump", fake_bump)
     monkeypatch.setattr(h, "_do_step", stop_here)
+    monkeypatch.setattr(h, "pin_person_hashes", no_pin)  # no directory to read
     with pytest.raises(RuntimeError):
         await h._saga_user_id("o", "u1", completed=set(), row={})
     assert bumps == [("o", "*", "erasure")]

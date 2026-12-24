@@ -1665,7 +1665,7 @@ class RankedRead:
     ) -> Coverage:
         """What the search covers: its counts are of the hits and of the candidates a
         gap left out, and `shared` is what it holds of the namespace's shared copies.
-        `cut` says private candidates may be missing, `shared_cut` shared copies."""
+        `cut` says own rows may be missing, `shared_cut` shared copies."""
         return _coverage(
             instants,
             namespace,

@@ -434,6 +434,46 @@ def test_a_recording_add_that_reads_people_answers_the_notice_first(
     assert listed.json()["sources"] == []
 
 
+@pytest.fixture(scope="module")
+def mirrored_off_url() -> Iterator[str]:
+    """A server of its own with mirrored sources off, from its environment as
+    `self_service_off_url` has its setting. Auth is off by name: these requests carry no
+    token, and a deployment without sign-in cannot serve a mirrored source either."""
+    env = {"LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED": "false", "LOOM_AUTH_REQUIRED": "false"}
+    with loom_server("ksrc-mirrored-off", env) as url:
+        yield url
+
+
+def test_a_recording_add_for_attendees_alone_needs_mirrored_sources(
+    mirrored_off_url: str,
+) -> None:
+    """A recording add whose copies only each meeting's attendees read is refused before
+    the store is asked, as a dry run and as an add, and stores nothing."""
+    org = unique_org("ksrc")
+    body = {
+        "org": org,
+        "namespace": "notes",
+        "name": "team-calls",
+        "kind": "recording",
+        "config": {
+            "provider": "zoom",
+            "scope": "users",
+            "users": ["ada@example.com"],
+            "audience": "participants",
+            "participants_notified": True,
+        },
+        "credential": "{}",
+    }
+    for dry_run in (True, False):
+        out = _post(mirrored_off_url, "knowledge.source.add", {**body, "dry_run": dry_run})
+        assert out.status_code == 422, out.text
+        detail = out.json()["detail"]
+        assert (detail["code"], detail["reason"]) == ("BAD_CONFIG", "mirrored_sources_off")
+    listed = _post(mirrored_off_url, "knowledge.source.list", {"org": org, "namespace": "notes"})
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["sources"] == []
+
+
 # A token of the bot-token form: every Slack case below is refused before Slack is asked.
 _SLACK_TOKEN = "xoxb-1234567890-0987654321-abcdefghij"
 
@@ -789,8 +829,6 @@ def test_a_name_whose_kept_sync_documents_are_live_is_refused(
 def test_a_removal_for_good_removes_the_sync_copies_before_it_answers(
     control_plane_url: str, ch_client: Any, repository: Any
 ) -> None:
-    from server.erasure.domain.person_hash import person_hash
-
     org, ns = repository.org, repository.ns
     name = repository.name()
     seed_source(ch_client, org, ns, name)
@@ -835,7 +873,8 @@ def test_a_removal_for_good_removes_the_sync_copies_before_it_answers(
 
     subject = wait_until(audited, description="the removal's audit row")
     assert (subject["reason"], subject["documents_pending"]) == ("legal", 0)
-    assert subject["requester_person_sha256"] == person_hash(org, "email", "dpo@example.com")
+    # The address only as a hash keyed by the root secret (`removal_audit.requester_hmac`).
+    assert set(subject["requester"]) == {"hmac"} and len(subject["requester"]["hmac"]) == 64
     assert "example.com" not in json.dumps(subject)
     # Only the source's own copies go; a caller's tagged document is not the source's.
     assert _live(ch_client, org, ns, [synced, own]) == [own]

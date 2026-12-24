@@ -2,6 +2,11 @@
 // chunk holds: only pages and dialogs that load on demand ask.
 import { displaySubject, isServiceSubject } from "./grantSubject";
 
+/** The people who can review work, matching server.core.principals.has_aliases. */
+export function isPersonSubject(subject: string): boolean {
+  return !!subject && subject !== "*" && subject !== "everyone" && !/^(sa|group|agent|user):/.test(subject);
+}
+
 /** A subject as a person reads it: a group, an agent (a service account is one), an end
  *  user by their id ("user bob", apart from a login "bob"), the whole org, else the subject
  *  itself. */

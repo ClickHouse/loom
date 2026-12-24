@@ -4,6 +4,9 @@ client's and its own removal lookup's, which replay a recorded epoch of
 `tests/fixtures/native_conformance/<kind>/`; `NATIVE_PROVEN` names the words each proves
 (`server.knowledge.domain.native_proof`), and `test_native_conformance.py` runs them.
 
+A kind with a live operation (`github`) proves it too: the fresh read of a cited
+document runs over the first epoch.
+
 A kind whose sync reads its whole listing in one call (`notion`, `gdrive`, `repository`)
 is listed here in pages of PAGE_ITEMS, as the worker's sitemap reader pages a sitemap:
 a page's checkpoint `<cursor>|<offset>` resumes the listing after it, and the last
@@ -15,7 +18,9 @@ without importing the worker's package."""
 from __future__ import annotations
 
 import functools
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+import inspect
+import json
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -25,13 +30,18 @@ from typing import Any, ClassVar, Literal
 import httpx
 import pytest
 
-from server.clients import _vendor, gdrive, linear, notion, slack, upstream_draw
+from server.clients import _vendor, gdrive, github_issues, linear, notion, slack, upstream_draw
+from server.clients.github_issues import Installation
 from server.code.app.index import gitrepo, repo_documents
 from server.code.domain.index import repo_documents as repo_docs
 from server.code.domain.index.repos import RepoConfig
+from server.core.datetimes import parse_iso_aware
 from server.knowledge.app import (
+    read_item,
+    read_item_github,
     source_gdrive_items,
     source_sync,
+    source_sync_github,
     source_sync_linear,
     source_sync_mirror,
     source_sync_notion,
@@ -39,12 +49,17 @@ from server.knowledge.app import (
 from server.knowledge.app import source_sync_slack as slack_sync
 from server.knowledge.domain import convert
 from server.knowledge.domain import slack as slack_domain
+from server.knowledge.domain.discussion import DOCUMENT_MAX_BYTES
+from server.knowledge.domain.kinds import github as github_kind
+from server.knowledge.domain.kinds.issues import compose_issue
 from server.knowledge.domain.native_proof import NATIVE_PROVEN, native_digest
 from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.store import sources as source_store
 from server.settings import settings
 
 ADAPTERS: dict[str, str] = {
     "gdrive": "tests.integration.native_conformance:gdrive_subject",
+    "github": "tests.integration.native_conformance:github_subject",
     "linear": "tests.integration.native_conformance:linear_subject",
     "notion": "tests.integration.native_conformance:notion_subject",
     "repository": "tests.integration.native_conformance:repository_subject",
@@ -68,6 +83,12 @@ NOTION_TOKEN = "conformance-fixture-token"
 NOTION_DATABASE = "2b1e7c40-5a3d-4f6e-9c8b-0000000000d1"
 GDRIVE_TOKEN = "conformance-fixture-token"
 GDRIVE_FOLDER = "1AcmeHandbookFolder"
+GITHUB_APP_ID = "12345"
+GITHUB_INSTALLATION = 4242
+GITHUB_REPOSITORY = "acme/handbook"
+GITHUB_REPOSITORY_ID = 1000  # as the recording's installation lists it
+# The installation's permissions, as its token's mint answers them.
+GITHUB_SCOPES = ("issues:read", "metadata:read")
 REPOSITORY = RepoConfig(
     org="acme",
     namespace="handbook",
@@ -459,6 +480,217 @@ class GdriveReader(_ListedItems):
         return "gone" if gone is True else "unknown"
 
 
+@functools.cache
+def _github_credential() -> str:
+    """The App credential a github reader mints its token with: a key made in this process
+    and never stored, since a recording matches no signature."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem = key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    ).decode()
+    return json.dumps(
+        {"app_id": GITHUB_APP_ID, "installation_id": GITHUB_INSTALLATION, "private_key": pem}
+    )
+
+
+class GithubReader(_Replayed):
+    """The issues of one repository, listed as the github turn lists them (`_listing`:
+    oldest change first, each page after the first asked from the second before the
+    newest change of the page before, and an issue that overlap names again passed over),
+    fetched as the turn composes an issue with its comments, and looked up as its
+    retirement looks one up (`_Lookups.gone`). A document's id is its issue number, the
+    segment its lookup's path names, so a fault aimed at an issue reaches its calls. A
+    full listing read from its start names every issue. A page's checkpoint
+    `<stamp>|<count>` resumes the listing after it: the listing is asked again from the
+    same stamp and the issues its pages before named are passed over, since a page asked
+    from a later stamp names that overlap again. The last page's holds the turn's stamp
+    (`_stamp`), where the next listing of changes starts. The reader opens as a turn does:
+    it mints the installation's token and reads the installation's repositories, whose
+    ids its lookups tell a transfer from a rename by."""
+
+    def __init__(self, client: httpx.AsyncClient) -> None:
+        super().__init__(client)
+        self._inst: Installation | None = None
+        self._states: dict[str, dict[str, Any]] = {}
+        self._entries: dict[str, dict[str, Any]] = {}
+
+    @classmethod
+    async def open(cls, client: httpx.AsyncClient) -> GithubReader:
+        reader = cls(client)
+        app = source_sync_github.application(_github_credential())
+        inst = reader._inst = await reader._call(lambda: github_issues.installation(app))
+        found, _ = await reader._call(
+            lambda: github_issues.installed_repositories(inst, [GITHUB_REPOSITORY])
+        )
+        reader._states = {r.full_name: {"repo_id": r.repo_id} for r in found}
+        return reader
+
+    @property
+    def inst(self) -> Installation:
+        assert self._inst is not None, "a github reader is opened before it reads"
+        return self._inst
+
+    async def list_since(
+        self, checkpoint: str | None, *, full: bool, deadline: float
+    ) -> AsyncIterator[Any]:
+        from loom_source_worker.sync_types import Listed, Page
+
+        stamp, at = _resumed(checkpoint)
+        floor = "" if full else stamp
+        since, url, cursor = floor, "", floor
+        reached: datetime | None = None
+        started = datetime.now(UTC)
+        handled: dict[str, str] = {}
+        named = 0  # the issues this listing named, the first `at` passed over
+        while True:
+            page = await self._call(
+                functools.partial(
+                    github_issues.issue_page, self.inst, GITHUB_REPOSITORY, since=since, url=url
+                )
+            )
+            items = []
+            for entry in page.issues:
+                n, revision = str(entry["number"]), github_kind.revision(entry["updated_at"], "")
+                if handled.get(n) == revision:
+                    continue  # named again by the overlap with the page before
+                handled[n], self._entries[n] = revision, entry
+                named += 1
+                if named > at:
+                    title = f"#{n} {entry.get('title') or ''}"
+                    items.append(
+                        Listed(n, revision, entry["updated_at"], title, str(entry.get("html_url")))
+                    )
+            if page.newest:
+                cursor = source_sync_github._stamp(page.newest, started, floor)
+            if not page.next_url:
+                yield Page(items, [], f"{cursor}|0", full and not at, more=False)
+                return
+            if named > at:
+                yield Page(items, [], f"{floor}|{named}", False, more=True)
+            newest = parse_iso_aware(page.newest)
+            if newest is not None and (reached is None or newest > reached):
+                overlap = newest - source_sync_github._PAGE_OVERLAP
+                since, url, reached = source_sync.stamp_of(overlap), "", newest
+            else:
+                url = page.next_url
+
+    async def fetch(self, document_id: str, *, deadline: float) -> Any:
+        from loom_source_worker.sync_types import ReaderError, SyncDocument
+
+        entry = self._entries.get(document_id)
+        if entry is None:
+            raise ReaderError("upstream_unavailable")  # a turn fetches what it listed alone
+        nodes: list[dict[str, Any]] = []
+        if entry.get("comments"):
+            number = int(entry["number"])
+            nodes, _ = await self._call(
+                lambda: github_issues.comments(
+                    self.inst, GITHUB_REPOSITORY, number, max_bytes=DOCUMENT_MAX_BYTES
+                )
+            )
+        record = github_kind.record_of(entry, nodes, GITHUB_REPOSITORY)
+        composed = compose_issue(record, github_kind.ignore_lists(record, {}), store_kind="github")
+        assert composed is not None, "no ignore list leaves an issue out"
+        doc = github_kind.document(entry, composed, GITHUB_REPOSITORY, digest="")
+        return SyncDocument(
+            id=document_id,
+            title=doc.title,
+            text=doc.text,
+            link=doc.link,
+            revision=doc.revision,
+            modified_at=str(entry["updated_at"]),
+            mime_type="text/markdown",
+            created_at=str(entry.get("created_at") or ""),
+            author=doc.author,
+        )
+
+    async def removed(
+        self, document_id: str, *, deadline: float
+    ) -> Literal["gone", "present", "unknown"]:
+        """The turn's own lookup: gone when GitHub answers the issue deleted or moved to
+        another repository, never on a failure or a rename."""
+        from loom_source_worker.sync_types import ReaderError
+
+        file_id = github_kind.file_id(GITHUB_REPOSITORY, int(document_id))
+        turn = source_sync.TurnResult()
+        lookups = source_sync_github._Lookups(self.inst, self._states, turn, {file_id: "lookup"})
+        gone = await self._call(lambda: lookups.gone(file_id))
+        if gone is None:
+            # A rate limit or a refused credential stops the turn, as it stops a reader.
+            limited = turn.status == "rate_limited"
+            raise ReaderError("rate_limited" if limited else "reconnect_required")
+        return "gone" if gone else "unknown"
+
+
+async def _github_states(
+    org: str, namespace: str, sources: Mapping[str, str], **_: Any
+) -> dict[str, dict[str, str]]:
+    """Each source's sync state as a github turn records the public repository it read."""
+    entry = {"repo_id": GITHUB_REPOSITORY_ID, "private": False}
+    detail = {"github_repositories": {GITHUB_REPOSITORY: entry}}
+    return {name: {"state_value": "", "detail": json.dumps(detail)} for name in sources}
+
+
+class GithubIssueRead:
+    """The fresh read of a cited issue (`read_item_github.read_github_item`) over an
+    epoch, under the source's App credential: one lookup, the text not asked for."""
+
+    name = "issue_read"
+    deadline_s = 15.0  # not a setting: one lookup's request bound
+    golden: ClassVar[Mapping[str, Any]] = {"address": f"github://{GITHUB_REPOSITORY}/issues/1"}
+    result_schema: ClassVar[Mapping[str, Any]] = {
+        "type": "object",
+        "required": ["state", "revision", "status", "title"],
+        "properties": {
+            "state": {"enum": ["present", "gone", "moved", "no_access", "unknown"]},
+            "revision": {"type": ["string", "null"]},
+            "status": {"enum": ["open", "closed", "deleted", None]},
+            "title": {"type": ["string", "null"]},
+            "permalink": {"type": ["string", "null"]},
+        },
+        "additionalProperties": False,
+    }
+
+    def binding_read_only(self) -> bool:
+        return True  # a GET of the issue alone
+
+    async def run(
+        self, params: Mapping[str, Any], *, upstream: Any, deadline: float
+    ) -> dict[str, Any]:
+        assert upstream is not None, "CI proves a native kind on its recording alone"
+        src = KnowledgeSource(
+            org="acme",
+            namespace="handbook",
+            name="issues",
+            kind="github",
+            source_id="s-github",
+            items=[
+                {"type": "repository", "id": GITHUB_REPOSITORY, "owner": "acme", "name": "handbook"}
+            ],
+        )
+        opts = read_item.ReadOptions(text=False, deadline=deadline, credential=_github_credential())
+        async with httpx.AsyncClient(transport=upstream.transport()) as client:
+            token = _UPSTREAM.set(client)
+            try:
+                read = await read_item_github.read_github_item(src, params["address"], opts)
+            finally:
+                _UPSTREAM.reset(token)
+        if isinstance(read, read_item.ReadUnavailable):
+            return {"unavailable": read.reason}
+        return {
+            "state": read.state,
+            "revision": read.revision,
+            "status": read.status,
+            "title": read.title,
+            "permalink": read.permalink,
+        }
+
+
 async def _git(name: str, arguments: dict[str, Any]) -> Any:
     """The recorded answer to one git read of the documents leg, by the read's name."""
     caller = _UPSTREAM.get()
@@ -546,10 +778,18 @@ class RepositoryReader(_Replayed):
         return "unknown"
 
 
-def _subject(kind: str, fixtures: Path, make_reader: Any, **closing: Any) -> Any:
+def _subject(
+    kind: str,
+    fixtures: Path,
+    make_reader: Any,
+    *,
+    scopes: tuple[str, ...] = (),
+    live_ops: tuple[Any, ...] = (),
+    **closing: Any,
+) -> Any:
     """The kind as the harness qualifies it: the words its release claims, on its
-    recording in `fixtures`, with a service's credential; `closing` holds the `aclose`
-    of readers that hold something to close."""
+    recording in `fixtures`, with a service's credential granted `scopes`, and its
+    `live_ops`; `closing` holds the `aclose` of readers that hold something to close."""
     from loom_source_worker.conformance.fixtures import fixtures_digest
     from loom_source_worker.conformance.harness import Subject
     from loom_source_worker.conformance.spec import Conformance
@@ -558,8 +798,9 @@ def _subject(kind: str, fixtures: Path, make_reader: Any, **closing: Any) -> Any
         words=tuple(sorted(NATIVE_PROVEN[kind])),
         fixtures=str(fixtures),
         fixtures_sha256=fixtures_digest(fixtures),
+        scopes=scopes,
     )
-    return Subject(native_digest(kind), block, make_reader, "service", **closing)
+    return Subject(native_digest(kind), block, make_reader, "service", live_ops=live_ops, **closing)
 
 
 def _http_subject(
@@ -568,9 +809,11 @@ def _http_subject(
     monkeypatch: pytest.MonkeyPatch,
     client_module: Any,
     reader: Callable[[httpx.AsyncClient], Any],
+    **subject: Any,
 ) -> Any:
     """`_subject` for a kind whose client reads HTTP through `client_module`: each reader
-    gets a client of its own epoch, closed once the harness is done with it."""
+    gets a client of its own epoch, closed once the harness is done with it; a `reader`
+    that opens over its client is awaited."""
     from loom_source_worker.conformance.fake_upstream import Faults, Recorded
 
     monkeypatch.setattr(client_module, "get_client", _routed)
@@ -581,13 +824,14 @@ def _http_subject(
     async def make_reader(upstream: Recorded | None, faults: Faults) -> Any:
         assert upstream is not None, "CI proves a native kind on its recording alone"
         clients.append(client := httpx.AsyncClient(transport=upstream.transport(faults)))
-        return reader(client)
+        made = reader(client)
+        return await made if inspect.isawaitable(made) else made
 
     async def aclose() -> None:
         while clients:
             await clients.pop().aclose()
 
-    return _subject(kind, fixtures, make_reader, aclose=aclose)
+    return _subject(kind, fixtures, make_reader, aclose=aclose, **subject)
 
 
 def linear_subject(fixtures: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
@@ -609,6 +853,22 @@ def gdrive_subject(fixtures: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     """The `gdrive` kind, over the recording in `fixtures`."""
     monkeypatch.setattr(source_sync_mirror, "PERMISSIONS_PACE_S", 0.0)
     return _http_subject("gdrive", fixtures, monkeypatch, gdrive, GdriveReader)
+
+
+def github_subject(fixtures: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The `github` kind, over the recording in `fixtures`: the installation's read-only
+    permissions as its scopes, and the fresh read of a cited issue as its live operation,
+    whose source's sync state names the recorded repository's id."""
+    monkeypatch.setattr(source_store, "read_states", _github_states)
+    return _http_subject(
+        "github",
+        fixtures,
+        monkeypatch,
+        github_issues,
+        GithubReader.open,
+        scopes=GITHUB_SCOPES,
+        live_ops=(GithubIssueRead(),),
+    )
 
 
 def repository_subject(fixtures: Path, monkeypatch: pytest.MonkeyPatch) -> Any:

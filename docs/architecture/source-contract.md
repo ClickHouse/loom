@@ -98,7 +98,7 @@ the fixtures do not hold fails the word `fixture_miss`.
 | `removal_evidence`     | the deleted document reads `gone` in `e1`, and under each transient fault no present document does                                                                                                                                         | a lookup of a document listed now answers, and not `gone`        |
 | `complete_enumeration` | a walk of `e0` ends on a complete page naming the recorded set, and a walk whose second call fails ends on none                                                                                                                            | none                                                             |
 | `document_permissions` | each recorded grant arrives as the fetched document's access list                                                                                                                                                                          | none                                                             |
-| `identities`           | the identity reader lists the recorded users, groups and memberships                                                                                                                                                                       | every membership names a listed user and group                   |
+| `identities`           | the identity reader lists the recorded users, groups and memberships, each member by its verified email                                                                                                                                    | every member is a listed user's verified email                   |
 | `service_auth`         | the credential is a service's and every granted scope reads as read-only                                                                                                                                                                   | the live checks ran on that credential, with no person's session |
 | `live_ops`             | each recorded op's binding is read-only, its golden run ends within its deadline and its result validates against its schema                                                                                                               | the golden runs, against the upstream                            |
 | `relations`            | each document the recording names links for, fetched in `e0`, states exactly its recorded links, each a declared relation to a recorded id or an https link; fetched in `e1`, the edited document no longer states a link its edit removed | none                                                             |
@@ -820,22 +820,26 @@ Each adapter in `tests/integration/native_conformance.py` reads through the call
 kind's sync makes, replaying `tests/fixtures/native_conformance/<kind>/`. A kind whose
 sync reads its whole listing in one call is listed in pages of two. The `repository`
 adapter replays the documents leg's git reads (`head_sha`, `ls_tree_blobs`,
-`show_file`) as calls by those names. A word no adapter proves stays unproven on every
-card:
+`show_file`) as calls by those names. The `github` adapter walks each epoch as a turn
+does, by `updated_at` from the stamp the epoch before left, proves a deletion by the
+issue's own lookup, records the installation's read-only permissions as its granted
+scopes, and replays the fresh read of a cited issue as its live operation. A word no
+adapter proves stays unproven on every card:
 
-- `identities` and `live_ops`: no adapter records an identity reader or a live
-  operation.
-- `service_auth`: no recording holds the granted scopes, from which the criterion reads
-  a read-only credential.
+- `identities`: no adapter records an identity reader.
+- `live_ops`: only the `github` adapter records a live operation.
+- `service_auth`: only the `github` recording holds the granted scopes, from which the
+  criterion reads a read-only credential.
 - `subscriptions`: the word has no criterion.
 
-| Kind         | Proven                                                                             | Also unproven                                                               |
-| ------------ | ---------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| `gdrive`     | `listing`, `list_changes`, `revisions`, `removal_evidence`, `document_permissions` | `complete_enumeration`                                                      |
-| `linear`     | `listing`, `revisions`, `removal_evidence`                                         | `list_changes`, `complete_enumeration`, `document_permissions`              |
-| `notion`     | `listing`, `list_changes`, `revisions`, `removal_evidence`                         | —                                                                           |
-| `repository` | `listing`, `revisions`, `complete_enumeration`                                     | `list_changes`, `removal_evidence`                                          |
-| `slack`      | `listing`, `removal_evidence`                                                      | `revisions`, `list_changes`, `complete_enumeration`, `document_permissions` |
+| Kind         | Proven                                                                                                         | Also unproven                                                               |
+| ------------ | -------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `gdrive`     | `listing`, `list_changes`, `revisions`, `removal_evidence`, `document_permissions`                             | `complete_enumeration`                                                      |
+| `github`     | `listing`, `list_changes`, `revisions`, `removal_evidence`, `complete_enumeration`, `service_auth`, `live_ops` | —                                                                           |
+| `linear`     | `listing`, `revisions`, `removal_evidence`                                                                     | `list_changes`, `complete_enumeration`, `document_permissions`              |
+| `notion`     | `listing`, `list_changes`, `revisions`, `removal_evidence`                                                     | —                                                                           |
+| `repository` | `listing`, `revisions`, `complete_enumeration`                                                                 | `list_changes`, `removal_evidence`                                          |
+| `slack`      | `listing`, `removal_evidence`                                                                                  | `revisions`, `list_changes`, `complete_enumeration`, `document_permissions` |
 
 Why each of those stays unproven:
 

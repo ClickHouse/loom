@@ -634,3 +634,29 @@ async def test_a_failed_facet_read_leaves_the_facets_out(monkeypatch: pytest.Mon
     wire = out.model_dump()
     assert "facets" not in wire and "facet_explain" not in wire
     assert "knowledge.get: facets_unread (ConnectionError)" in degradations.current()
+
+
+async def test_a_block_value_names_its_block_and_author_and_a_dictionary_its_dataset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    block = ItemFacet(
+        "outcome", "fixed", "keyword", "outcome", 3,
+        {"input": "text", "span": [0, 8], "author": "ada@example.com", "block": "verdict@2"},
+    )  # fmt: skip
+    named = ItemFacet(
+        "error_name", "Disk full", "keyword", "names", 3,
+        {"input": "derived", "inputs": ["error_code"], "dataset": "kb://acme/codes.csv#t1",
+         "snapshot": "77"},
+    )  # fmt: skip
+
+    async def item_facets(org: str, ns: str, uri: str, *, limit: int) -> list[ItemFacet]:
+        return [block, named]
+
+    monkeypatch.setattr(item_links_write, "links_open", AsyncMock(return_value=True))
+    monkeypatch.setattr(document_facets, "item_facets", item_facets)
+    monkeypatch.setattr(document_facets, "facets_record", AsyncMock(return_value=None))
+    _, explained = await _item_facets(_row(), explain=True)
+    first, second = explained or []
+    assert (first.block, first.author, first.excerpt) == ("verdict@2", "ada@example.com", TEXT[:8])
+    assert (second.dataset, second.snapshot) == ("kb://acme/codes.csv#t1", "77")
+    assert "block" not in second.model_dump() and "dataset" not in first.model_dump()

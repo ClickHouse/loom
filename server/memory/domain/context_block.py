@@ -41,6 +41,7 @@ from typing import Any
 from server.memory.domain import code_change
 from server.memory.domain.memory_kinds import served_by_its_head
 from server.memory.domain.memory_stage import may_be_undecided
+from server.memory.domain.search_types import hit_row
 from server.memory.domain.transcript_rows import is_hint_key
 
 # Token budget for the verbatim-chunk tail. A module constant, NOT a wire knob —
@@ -420,6 +421,24 @@ def cap_rows_per_key(ranked: list[Any], cap: int, *, settled_only: bool = False)
             held = seats[ident]
             if not any(out[i] is h for i in held):
                 out[held[-1]] = _seated(h, _rank_of(out[held[-1]]))
+    return out
+
+
+def next_rows(ranked: list[Any], block: list[Any], count: int, namespace: str) -> list[Any]:
+    """The first `count` rows of `ranked` that repeat neither the memory (`hit_row`, in a read
+    of `namespace`) nor the text of a row of `block` or of one taken before it."""
+
+    def names(hit: Any) -> set[tuple[str, ...]]:
+        return {hit_row(hit, namespace), (_norm(hit.content_excerpt),)}
+
+    seen = {name for hit in block for name in names(hit)}
+    out: list[Any] = []
+    for h in ranked:
+        if len(out) >= count:
+            break
+        if seen.isdisjoint(names(h)):
+            seen |= names(h)
+            out.append(h)
     return out
 
 

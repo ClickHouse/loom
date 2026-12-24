@@ -127,6 +127,8 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 
+MEMORY_PIN = "memory.pin"
+
 
 # Leaf module (no internal imports) shared with memory.app.retrieval to
 # avoid a circular import.
@@ -437,8 +439,11 @@ async def _held_by_another_user(identity: Any, memory_key: str, *, strong: bool 
     named no user and holds no live row of the key; '' when it named one or no such row lies
     inside its read scope. The read keeps the request's scope and, under the `*` agent, the
     caller's session, so it names no row the caller could not read by naming that user.
+    The hint is read from the row, so the run's record takes the row's label columns as a
+    served row's (`request_work.note_served_row`).
     `strong`: read as the miss it explains did, so a replica's older version is not named."""
     import server.memory.store as memory_repo
+    from server.memory.app.read_receipts import row_label
     from server.observability.otel import traced
 
     if identity.user_id != SENTINEL:
@@ -456,7 +461,10 @@ async def _held_by_another_user(identity: Any, memory_key: str, *, strong: bool 
             scope=request_scope(),
         )
     held = str(getattr(row, "user_id", "") or "") if row is not None else ""
-    return held if held and held != identity.user_id else ""
+    if row is None or not held or held == identity.user_id:
+        return ""
+    request_work.note_served_row(str(row.namespace), **row_label(row))
+    return held
 
 
 def _held_elsewhere(user_id: str, session: str | None = None) -> str:
@@ -1058,11 +1066,17 @@ async def _read_flagged_fields(
         out.shared = copy is not None and copy["tombstoned_at"] is None
 
 
-async def handle_memory_pin(input: MemorySetInput) -> MemorySetOutput:
+async def handle_memory_pin_op(input: MemorySetInput) -> MemorySetOutput:
+    """memory.pin over the wire: its label is computed as memory.set's is
+    (`write.handle_memory_set_op`)."""
+    return await handle_memory_pin(input, labelled=True)
+
+
+async def handle_memory_pin(input: MemorySetInput, *, labelled: bool = False) -> MemorySetOutput:
     """Explicit-save variant. Forces `pinned=True`; otherwise shares the
-    `memory.set` write path."""
+    `memory.set` write path, `labelled` as it takes it."""
     input.pinned = True
-    return await handle_memory_set(input, op="memory.pin", retry_what="the pin")
+    return await handle_memory_set(input, op=MEMORY_PIN, retry_what="the pin", labelled=labelled)
 
 
 async def handle_memory_unpin(input: MemoryUnpinInput) -> MemoryUnpinOutput:
@@ -1171,6 +1185,10 @@ async def handle_memory_delete(
     call's exact identity, 409 when its live head is another version, and only the chunks of
     the removed value that no other served row of the key inside the request's read scope
     holds are retired, as memory.delete_version retires them.
+
+    Every refusal (a 4xx: the head at another version, a lock, a row that is not the
+    caller's, a memory only a person may delete) is raised before the tombstone is sent,
+    so a caller reads one as nothing removed (`pipeline._refused`).
     """
     import server.memory.store as memory_repo
     from server.observability.otel import traced
@@ -2379,26 +2397,13 @@ def _by_id_output(row: Any, *, sha: str, omit_value: bool, **extra: Any) -> Memo
 
 
 async def _history_namespace_of_id(org: str, memory_id: str) -> str | None:
-    """The one namespace whose history holds `memory_id` and that the caller reaches;
-    None when it reaches none or several, or a grant could not be read. An id deleted
-    since has no live head, so a read of the past finds its namespace here and notes
-    it for the call's ledger row (`request_work.note_row_namespace`)."""
-    from server.auth.authz import row_reach
-    from server.auth.fail_closed import note_answered_unverified
+    """The one namespace whose history holds `memory_id` and that the caller reaches, as
+    `id_namespace.one_reached_holder` answers it for a live head. An id deleted since
+    has no live head, so a read of the past finds its namespace here."""
+    from server.memory.app.id_namespace import one_reached_holder
     from server.memory.store import past_time as past_time_store
 
-    reachable: list[str] = []
-    for ns in await past_time_store.namespaces_of_id(org, memory_id):
-        verdict = await row_reach(org, ns)
-        if verdict is None:
-            note_answered_unverified()
-            return None
-        if verdict:
-            reachable.append(ns)
-    if len(reachable) != 1:
-        return None
-    request_work.note_row_namespace(org, reachable[0])
-    return reachable[0]
+    return await one_reached_holder(org, await past_time_store.namespaces_of_id(org, memory_id))
 
 
 async def _memory_get_by_id_at(
@@ -2505,13 +2510,16 @@ def _not_served() -> MemoryGetByIdOutput:
 
 
 async def handle_memory_get_by_id(
-    input: MemoryGetByIdInput, *, to_reader: bool = False
+    input: MemoryGetByIdInput, *, to_reader: bool = False, in_namespace: str | None = None
 ) -> MemoryGetByIdOutput:
     """Resolve an opaque memory_id to the full memory row (latest version,
     non-tombstoned). `to_reader`: with the state of the code it is linked to and what it
-    names that a replaced decision was about. Returns found=False if no row matches."""
+    names that a replaced decision was about. `in_namespace`: the namespace an in-process
+    caller names for the row, read there and in no other holder of the id; a read with a
+    time field resolves by the id alone and takes none. Returns found=False if no row
+    matches."""
     import server.memory.store as memory_repo
-    from server.memory.app.id_namespace import namespace_for_id
+    from server.memory.app.id_namespace import namespace_for_id, namespace_named
 
     instants = past_time.instants_of(
         "memory.get_by_id",
@@ -2520,10 +2528,15 @@ async def handle_memory_get_by_id(
         stated_dates_only=input.stated_dates_only,
     )
     if instants is not None:
+        if in_namespace is not None:
+            raise ValueError("a read at a past time takes no named namespace")
         return await _memory_get_by_id_at(input, instants)
     # Addressed by an org-wide id: the transport had no namespace to bind, so a
     # namespace the caller cannot read is hidden, not refused.
-    namespace = await namespace_for_id(input.org, input.memory_id, strong=False)
+    if in_namespace is None:
+        namespace = await namespace_for_id(input.org, input.memory_id, strong=False)
+    else:
+        namespace = await namespace_named(input.org, in_namespace)
     if namespace is None:
         return MemoryGetByIdOutput(found=False)
     row = await memory_repo.get_by_id(

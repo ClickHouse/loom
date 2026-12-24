@@ -1,0 +1,14 @@
+{
+  "op": "entity.history",
+  "request": {
+    "org": "acme",
+    "namespace": "team",
+    "limit": 5
+  },
+  "answer": {
+    "decisions": [],
+    "automatic_joins_capped": false,
+    "next_cursor": null
+  },
+  "volatile": []
+}

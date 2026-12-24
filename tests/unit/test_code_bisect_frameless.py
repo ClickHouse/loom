@@ -29,6 +29,8 @@ from tests.unit.bisect_world import (
 )
 
 ORG, NS, QA = "clickhouse", "code-clickhouse", "tracker-clickhouse"
+# The issue record's own `repo#number` ref
+ISSUE = "ClickHouse/ClickHouse#106262"
 
 
 # ---- pure helpers -------------------------------------------------------------
@@ -170,6 +172,18 @@ def _inp(**kw: Any) -> CodeBisectCandidatesInput:
     )
 
 
+def _fixes_edge(src_ref: str, pr: int) -> dict[str, Any]:
+    """A `fixes` edge as the read answers it for item `src_ref`: PR `pr` of the issue's
+    repository fixes it."""
+    return {
+        "src_ref": src_ref,
+        "rel_type": "fixes",
+        "direction": "in",
+        "dst_kind": "github_pr",
+        "dst_ref": f"ClickHouse/ClickHouse#{pr}",
+    }
+
+
 @pytest.mark.asyncio
 async def test_frameless_issue_is_bounded_by_patterns_component_and_ranked_by_idf(wired) -> None:
     src = wired(
@@ -217,20 +231,7 @@ async def test_master_only_issue_draws_the_window_after_the_clean_release(wired)
 
 @pytest.mark.asyncio
 async def test_the_records_fix_seeds_the_paths_and_a_backport_never_does(wired) -> None:
-    edges = [
-        {
-            "rel_type": "fixes",
-            "direction": "in",
-            "dst_kind": "github_pr",
-            "dst_ref": "ClickHouse/ClickHouse#800",
-        },
-        {
-            "rel_type": "fixes",
-            "direction": "in",
-            "dst_kind": "github_pr",
-            "dst_ref": "ClickHouse/ClickHouse#801",
-        },
-    ]
+    edges = [_fixes_edge(ISSUE, 800), _fixes_edge(ISSUE, 801)]
     changes = {
         800: {
             "pr_number": 800,
@@ -268,6 +269,28 @@ async def test_the_records_fix_seeds_the_paths_and_a_backport_never_does(wired) 
     assert src.scan is not None and src.scan["paths"] == [SRC]
     # the frames' directory rule still widens: patterns exist
     assert src.scan["dirs"] == ["src/Storages/MergeTree/"] and out.scope == "directory"
+
+
+@pytest.mark.asyncio
+async def test_another_repositorys_item_of_the_issues_number_names_no_fix(wired) -> None:
+    """The edge read takes the item of the issue's number in every repository of the
+    tracker: a `fixes` edge of another repository's item is no fix of this issue, and its
+    files seed no scan."""
+    fix = {"pr_number": 801, "title": "Fix KeyCondition", "is_merged": 1, "files": [SRC]}
+    src = BisectSource(
+        issue_record(primary_component=""),
+        edges=[_fixes_edge("acme/docs#106262", 801)],
+        prs=scan_prs(),
+        changes={801: fix},
+    )
+    src.repos = lambda: ["ClickHouse/ClickHouse", "acme/docs"]  # type: ignore[method-assign]
+    wired(src)
+
+    out = await h.handle_code_bisect_candidates(_inp())
+
+    assert out.fix_candidate is None and "change:801" not in src.calls
+    assert out.paths == [] and out.widened_by == ["patterns"]
+    assert src.scan is not None and src.scan["paths"] == []
 
 
 @pytest.mark.asyncio

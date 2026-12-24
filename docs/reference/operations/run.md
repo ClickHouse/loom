@@ -150,7 +150,7 @@ Close the run when the task ends; a later call keeps that close's status and add
 | `status` | `Literal['completed', 'failed', 'cancelled']` | required | How the run ended: `completed`, `failed` or `cancelled`; also picks the default `outcome`. |
 | `final_response` | `str` | `''` | The agent's final answer; stored on the run row. |
 | `confidence` | `float` | `0.0` | The agent's confidence in the result (0–1), stored on the run; 0 records the session outcome label at full confidence. |
-| `memories_used` | `list[str]` | *(computed)* | memory_keys the agent actually relied on (a subset of what it recalled). |
+| `memories_used` | `list[str]` | *(computed)* | memory_keys the agent actually used in its work (a subset of what it was served). |
 | `memories_misled` | `list[str]` | *(computed)* | memory_keys that sent the agent the wrong way. |
 | `memories_likely_used` | `list[str]` | *(computed)* | memory_keys the session's client judges were used, from what it saw of the session. |
 | `used_versions` | `list[int \| str]` | *(computed)* | The version of each `memories_used` key, in the same order, as memory.ask answered it in `memory_key_versions`; decimal text (a memory version is above 2^53, which a JSON number rounds in some clients) or an integer; 0 for unknown. |
@@ -194,7 +194,7 @@ Close the run when the task ends; a later call keeps that close's status and add
 
 ## `run.get`
 
-Replay one run: goal, status, final response, the memories it relied on, the memory_keys it wrote, how many memories it recalled and observed, and what its model turns cost.
+Replay one run: goal, status, final response, the memories it used, the memory_keys it wrote, how many memories it recalled and observed, and what its model turns cost.
 
 `POST /v1/run.get` · MCP `loom_run_get` · role `viewer` · read · stable
 
@@ -260,7 +260,7 @@ A verdict on a CLOSED run, usually days after it — a maintainer confirmed the 
 | `run_ids` | `list[str]` | Ids of the runs whose grade was written. |
 | `skipped_active` | `int` | Runs of the target left alone because they are still active (not closed). |
 | `unchanged` | `int` | Closed runs that already carried this grade, source, reason and ref. |
-| `memories_counted` | `int` | Distinct memories the graded runs relied on (memories_used). |
+| `memories_counted` | `int` | Distinct memories the graded runs used (memories_used). |
 | `proposals_decided` | `list[RunGradeProposal]` | Proposals the owner-set `auto` policy rejected on this grade, each at `reject_after_fails` failed graded runs; no policy accepts a proposal. |
 
 ## `run.intent`
@@ -318,9 +318,9 @@ A page of a namespace's agent runs and their match count (`total`), filtered and
 | `status` | `Literal['', 'active', 'completed', 'failed', 'cancelled']` | `''` | Only runs in this status; "" lists every status. |
 | `limit` | `int` | `50` | At most this many runs, in `order_by` order; the server caps it at 200. |
 | `offset` | `int` | `0` | Runs to skip before the page (0-100,000); default 0, the first page. |
-| `order_by` | `Literal['started_desc', 'started_asc', 'duration_desc', 'duration_asc', 'relied_on_desc', 'relied_on_asc']` | `'started_desc'` | Sort by start time, duration (0 while active) or memories relied on; default newest first. |
+| `order_by` | `Literal['started_desc', 'started_asc', 'duration_desc', 'duration_asc', 'relied_on_desc', 'relied_on_asc']` | `'started_desc'` | Sort by start time, duration (0 while active) or memories used; default newest first. |
 | `q` | `str` | `''` | Only runs whose goal, run id or agent holds this text, in any case; "" is no filter. |
-| `memory_activity` | `Literal['', 'with', 'without']` | `''` | The Runs page folds closed runs that neither relied on nor wrote a memory, unless they went off the record. |
+| `memory_activity` | `Literal['', 'with', 'without']` | `''` | The Runs page folds closed runs that neither used nor wrote a memory, unless they went off the record. |
 | `grade` | `Literal['', 'ungraded', 'graded', 'pass', 'fail']` | `''` | `ungraded` / `graded` / a verdict (`pass`, `fail`); "" = every run. |
 | `served_key` | `str` | `''` | Only the runs whose read receipts name this item: a memory key, a document's source URI or a skill's name, by `served_kind`. "" is no filter. |
 | `served_kind` | `Literal['memory', 'document', 'skill']` | `'memory'` | What `served_key` names; default `memory`. |
@@ -372,7 +372,7 @@ Record what the run reports: its live state, the checks it ran, the commits it m
 
 ## `run.reliance`
 
-What run `run_id`, or the one request `request_id`, was served, at which revisions, and what the run's client reported relying on.
+What run `run_id`, or the one request `request_id`, was served, at which revisions, and what the run's client reported using.
 
 `POST /v1/run.reliance` · MCP `loom_run_reliance` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
 

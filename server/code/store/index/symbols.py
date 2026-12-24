@@ -342,12 +342,14 @@ class SymbolsMixin(CodeRepoBase):
         return out
 
     async def ids_defined_outside(
-        self, org: str, ns: str, keys: list[tuple[str, str]], paths: Collection[str]
+        self, org: str, ns: str, keys: list[tuple[str, str]], excluded: Collection[str]
     ) -> set[str]:
         """The symbol ids of `keys` ((qualified_name, symbol_id)) that either tier defines in
-        a file not in `paths`. The key is the table's sort key under the tier, so the primary
-        index serves the read; it holds one path a tier for a key, so `paths`, which can be
-        thousands of deleted files, is compared here and never bound."""
+        a file not in `excluded`. The key is the table's sort key under the tier, so the
+        primary index serves the read; it holds one path a tier for a key, so `excluded`,
+        which can be thousands of deleted files, is compared here and never bound. Named
+        `excluded`, not `paths`: `RoundReads` trusts a `paths` parameter to bound the files a
+        read returns."""
         out: set[str] = set()
         for batch in _batched(keys, 500):
             key_match, key_params = _reconcile_key_match(batch)
@@ -361,7 +363,7 @@ class SymbolsMixin(CodeRepoBase):
                 """,
                 {"org": org, "ns": ns, **key_params},
             )
-            out.update(str(r["symbol_id"]) for r in rows if str(r["path"]) not in paths)
+            out.update(str(r["symbol_id"]) for r in rows if str(r["path"]) not in excluded)
         return out
 
     async def name_candidates(self, org: str, ns: str, names: list[str]) -> NameCandidates:

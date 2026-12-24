@@ -36,6 +36,7 @@ import httpx
 import pytest
 import yaml
 
+from server.auth.jwt import mint_token
 from server.core import pg, pg_registry
 from server.core.ch import current_query_tag, get_client, set_query_tag
 from server.core.errors import AuthInsufficientError, OverloadedError
@@ -2152,6 +2153,35 @@ async def _apply_everywhere(space: _Space, ch: Any, owned: dict[str, Any]) -> No
     assert applied.json()["detail"]["code"] == "AUTH_INSUFFICIENT", applied.text[:400]
 
 
+async def _move_to_team(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
+    """A private note that holds `MARK`, sent through the server that requires sign-in:
+    without sign-in no note is private. A service account that is nobody's token keeps
+    no note, so its move finds none. A person's own token for a tool writes as a service
+    account and keeps that person's notes: it saves the note in the person's own
+    namespace, and the commit refuses the row its move would give the namespace."""
+    strict = space.strict
+    # A token a person made is admitted where that person holds a grant.
+    space.call("grants.create", {"subject": ALICE, "role": "admin"}, "alice", base=strict)
+    space.tokens["tool"] = mint_token(
+        "pat:alice",
+        space.org,
+        ["*"],
+        ["writer"],
+        creator=ALICE,
+        reads_as_creator=True,
+        ttl_seconds=600,
+    )
+    note = {"agent": AGENT, "memory_key": "notes/kept", "value": MARK, "private": True}
+    assert space.call("memory.set", note, "tool", base=strict)["private_to"] == NS
+    move = {"memory_key": "notes/kept"}
+    nobodys = space.post("memory.move_to_team", move, "bot", base=strict)
+    answered = (nobodys.status_code, nobodys.json().get("detail", {}).get("code"))
+    assert answered == (404, "RESOURCE_NOT_FOUND"), nobodys.text[:400]
+    # Twice: a refused move retires no note, so the second finds it and is refused alike.
+    for _ in range(2):
+        _review_required(space.post("memory.move_to_team", move, "tool", base=strict))
+
+
 async def _restore(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
     assert space.set("facts/retired", MARK, "alice").status_code == 200
     await asyncio.to_thread(space.serves, "facts/retired", MARK)
@@ -2509,6 +2539,7 @@ CALLS: dict[str, list[dict[str, Any]] | Recipe] = {
         {"agent": AGENT, "entries": [{"memory_key": "events/1", "value": MARK}]}
     ],
     "memory.move": [{"agent": AGENT, "from_key": "facts/owned", "to_key": "facts/renamed"}],
+    "memory.move_to_team": _move_to_team,
     "memory.restore": _restore,
     "memory.copy_to": _copy,
     "memory.cross_promote": _cross_promote,

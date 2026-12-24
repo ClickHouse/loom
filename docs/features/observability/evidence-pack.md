@@ -36,9 +36,10 @@ downloaded pack is outside Loom: no erasure reaches it.
 `sections` selects among `audit`, `reads_summary`, `erasures` and `canaries` (default: all four);
 the files keep the order above whatever order they were sent in. Each line is one row as
 JSON with sorted keys, keeping only the fields its section lists: no stored row hash,
-content hash or digest of an operation's input reaches a pack. Every zip entry carries
-the same timestamp, so two exports of the same rows differ only in the manifest's
-`created_at` and its signature.
+content hash or digest of an operation's input reaches a pack. An `audit.jsonl` row
+carries `mirror`, `false` on each: an org-wide `audit.list` answers no purge in a
+namespace's mirror. Every zip entry carries the same timestamp, so two exports of the
+same rows differ only in the manifest's `created_at` and its signature.
 
 ### Canary rows
 
@@ -96,7 +97,7 @@ The plan and the stream refuse the same way:
   one answers 422 `window_too_wide` with `days` and `max_days`; an empty one,
   `window_invalid`.
 - **One pack at most `compliance_export_max_bytes`** (default 2 GiB): the estimate is the
-  rows each file's read counts times a fixed size per row (`audit` 220 bytes,
+  rows each file's read counts times a fixed size per row (`audit` 235 bytes,
   `reads_summary` 160, `reads` 420, `erasures` 2,048, `canaries` 300), and a larger one answers 422
   `pack_too_large` with each file's estimate in `sections`. A pack that grows past the
   limit while it streams stops there.

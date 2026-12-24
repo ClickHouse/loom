@@ -8,7 +8,11 @@ entry; one whose relation fields are all at their defaults (a memory verb regist
 under a seed name) takes the seed's fields with its own status, description and
 cardinality. A memory verb's aliases count for declared cardinality, for a closure and for
 the ontology warnings, and a closure also accepts its inverse (`relation_map`); the other
-relation fields apply to links only.
+relation fields apply to links only. An entry with a derived rule (`derived`) names links
+computed at read from a path of stored relations, never links stored under its name. A
+reserved seed relation (the decision relations, `relation_seed.RESERVED`) is the one
+exception: no namespace entry replaces it or takes its spellings, and only decision
+lineage writes links under it (`normalise`'s `lineage`).
 
 Pure: `server/identity/app/namespace_ontology.py` reads the rows, and link writers and
 readers call `normalise`, `check_attributes` and `settle_authority` over the index it
@@ -90,10 +94,16 @@ class RelationDef:
     # accepted | pending | tombstoned
     status: str = "accepted"
     origin: Origin = "namespace"
+    # A decision relation of the seed, written only by decision lineage; never read from a
+    # row or taken from a request.
+    reserved: bool = False
     description: str = ""
     # A memory verb's field like `cardinality`, outside the relation fields: A r B and B r
     # C imply A r C when a closure walk follows the relation.
     transitive: bool = False
+    # The stored rule of a relation computed at read (`derived_rules.to_json`); '' for a
+    # relation links are stored under.
+    derived: str = ""
 
     def has_relation_fields(self) -> bool:
         """Any of the seven relation fields away from its default."""
@@ -106,6 +116,11 @@ class RelationDef:
             or self.attributes
             or self.aliases
         )
+
+    def names_links(self) -> bool:
+        """Whether links are read under its spellings: a relation with relation fields or
+        a derived rule. A memory verb's name yields to those that do."""
+        return bool(self.derived) or self.has_relation_fields()
 
     def spellings(self) -> tuple[tuple[str, bool], ...]:
         """(spelling, is_inverse) for the name, the inverse unless the relation is its own,
@@ -122,7 +137,7 @@ class Refusal:
     # relation_unknown | relation_retired | endpoint_type | self_link | attribute_unknown |
     # attribute_type | attribute_missing | relation_name | relation_endpoint |
     # relation_direction | relation_attribute | relation_attributes_max |
-    # relation_alias_conflict
+    # relation_alias_conflict | derived_relation | relation_reserved
     reason: str
     # the request path, such as "aliases[1]"
     field: str = ""
@@ -148,6 +163,9 @@ class RelationIndex:
     # fold(spelling) -> (name, is_inverse); a spelling two namespace entries claim, or one
     # an entry this build cannot read may hold, is absent
     spellings: Mapping[str, tuple[str, bool]]
+    # the names of its derived rules, sorted: a link read reads no row stored under one,
+    # since a relation tombstoned before its name became a rule keeps its rows
+    derived_names: tuple[str, ...] = ()
 
     def get(self, name: str) -> RelationDef | None:
         return self.relations.get(name)
@@ -175,6 +193,46 @@ def _seed_by_name() -> Mapping[str, RelationDef]:
 def seed_entry(name: str) -> RelationDef | None:
     """The seed relation of the name, or None."""
     return _seed_by_name().get(name)
+
+
+@cache
+def _reserved() -> Mapping[str, RelationDef]:
+    return {d.name: d for d in seed() if d.reserved}
+
+
+def is_reserved(name: str) -> bool:
+    """Whether `name` is a decision relation, which only decision lineage writes."""
+    return name in _reserved()
+
+
+@cache
+def reserved_spellings() -> frozenset[str]:
+    """The decision relations' spellings, their names and inverses: a namespace relation
+    named as one is left out of the index (`index`), and a link read serves a row stored
+    under one only from decision lineage, which stores the names alone."""
+    return frozenset(fold(s) for d in _reserved().values() for s, _inverse in d.spellings())
+
+
+def spells_reserved(name: str) -> bool:
+    """Whether `name` is a spelling of a decision relation, its name or its inverse."""
+    return fold(name) in reserved_spellings()
+
+
+def shadowed(rel: RelationDef) -> bool:
+    """Whether a namespace relation loses spellings to a decision relation (`index`): it
+    names links, and its name, its inverse or an alias spells a decision relation. A plain
+    memory verb of such a name is the memory plane's alone and is not shadowed."""
+    return rel.names_links() and any(spells_reserved(s) for s, _inverse in rel.spellings())
+
+
+def _without_reserved(entry: RelationDef) -> RelationDef:
+    """`entry` without the decision relations' spellings it lists as its inverse or an
+    alias, so neither its spellings nor the inverse a link to it reads under take one."""
+    inverse = "" if spells_reserved(entry.inverse) else entry.inverse
+    aliases = tuple(a for a in entry.aliases if not spells_reserved(a))
+    if inverse == entry.inverse and len(aliases) == len(entry.aliases):
+        return entry
+    return replace(entry, inverse=inverse, aliases=aliases)
 
 
 def fold(spelling: str) -> str:
@@ -217,9 +275,21 @@ def check_definition(
     stemmed or long name, or one that another relation spells) keeps registering as it
     did. `attributes_max` None leaves the attribute count unchecked, for a call that keeps
     the stored or seed attributes: a limit lowered since never blocks a retire or an edit
-    of another field."""
+    of another field. A derived rule is checked as a relation with no relation fields: its
+    name, and that no other relation spells it.
+
+    A namespace entry of a decision relation's name is judged first, as sent: before
+    `inherited`, which would give a plain memory verb of the name the seed's fields. It is
+    refused `relation_reserved` when it gives the name relation fields or a derived rule,
+    unless it retires the row, and passes otherwise with no other check. A retire is never
+    refused for a decision relation's spelling either (`_alias_conflict`), so a row an
+    earlier build stored with one can always be retired."""
+    if rel.origin == "namespace" and is_reserved(rel.name):
+        if rel.status == "tombstoned" or not rel.names_links():
+            return None
+        return Refusal("relation_reserved", "name", rel.name)
     rel = inherited(rel)
-    if not rel.has_relation_fields():
+    if not rel.names_links():
         return None
     if not NAME_RE.fullmatch(rel.name):
         return Refusal("relation_name", "name", rel.name)
@@ -279,7 +349,8 @@ def _check_attribute_defs(attributes: tuple[AttributeDef, ...]) -> Refusal | Non
 def _alias_conflict(rel: RelationDef, others: RelationIndex) -> Refusal | None:
     """A spelling of `rel` that another relation of any status already spells, the seed's
     included, or an alias that is `rel`'s own inverse. A memory verb is no other: its name
-    yields to the relations that spell it (`index`)."""
+    yields to the relations that spell it (`index`). A retire is not checked against a
+    decision relation, whose spellings `index` takes from every namespace entry."""
     fields = {fold(rel.name): "name"}
     if rel.inverse and rel.inverse != rel.name:
         fields[fold(rel.inverse)] = "inverse"
@@ -287,8 +358,9 @@ def _alias_conflict(rel: RelationDef, others: RelationIndex) -> Refusal | None:
         at = fields.setdefault(fold(alias), f"aliases[{i}]")
         if at == "inverse":
             return Refusal("relation_alias_conflict", f"aliases[{i}]", alias, rel.name)
+    retired = rel.status == "tombstoned"
     for other in others.relations.values():
-        if other.name == rel.name or not other.has_relation_fields():
+        if other.name == rel.name or not other.names_links() or (retired and other.reserved):
             continue
         for spelling, _inverse in other.spellings():
             if (claimed := fields.get(fold(spelling))) is not None:
@@ -323,6 +395,7 @@ def from_row(row: Mapping[str, Any]) -> RelationDef | None:
         status=str(row.get("status") or "accepted"),
         description=str(row.get("description") or ""),
         transitive=bool(row.get("transitive")),
+        derived=str(row.get("derived_json") or ""),
     )
 
 
@@ -354,11 +427,12 @@ def attributes_json(attributes: Iterable[AttributeDef]) -> str:
 def inherited(entry: RelationDef) -> RelationDef:
     """A namespace entry as the index serves it: one of a seed name with every relation
     field at its default takes the seed's relation fields, keeping its own status,
-    description, cardinality and transitive flag."""
-    if entry.has_relation_fields():
+    description, cardinality and transitive flag. A derived rule is served as stored, and
+    so is an entry of a decision relation's name, which links never read."""
+    if entry.names_links():
         return entry
     base = seed_entry(entry.name)
-    if base is None:
+    if base is None or base.reserved:
         return entry
     return replace(
         base,
@@ -376,14 +450,21 @@ def index(
     """The seed merged under a namespace's entries. A namespace entry replaces the seed
     entry of its name (`inherited`), and its spellings shadow the seed's; a spelling two
     namespace entries claim (a registration race) is dropped, so links under it are
-    refused until an admin removes one claim. A memory verb, an entry with no relation
-    fields once inherited, spells only its name, and only where no relation with fields
-    spells it, so a memory verb `fixed_by` leaves `fixed_by` the inverse of `fixes`.
+    refused until an admin removes one claim. A derived rule claims its name as a relation
+    does, so no other relation takes it. A memory verb, an entry with no relation fields
+    once inherited, spells only its name, and only where no relation with fields spells
+    it, so a memory verb `fixed_by` leaves `fixed_by` the inverse of `fixes`.
 
     `unreadable` names the entries this build cannot parse (`from_row`). What they say is
     unknown, so each one hides the seed entry of its name, and neither its name nor a
     spelling of that seed entry resolves: a link under one is refused, never read with the
-    seed's fields."""
+    seed's fields.
+
+    A decision relation (`reserved`) is the seed's whatever the namespace holds: an entry
+    named as one of its spellings, its name or its inverse, readable or not, is left out
+    with every spelling it lists, and a namespace relation that lists one as its inverse
+    or an alias is served without it, so a link to it reads under its own name. The
+    memory plane still reads such an entry (`namespace_ontology.load_ontology`)."""
     if not namespace_rows and not unreadable:
         return _seed_index()
     return _merged(namespace_rows, unreadable)
@@ -400,17 +481,36 @@ def _merged(namespace_rows: Sequence[RelationDef], unreadable: Collection[str]) 
     relations: dict[str, RelationDef] = {d.name: d for d in seed()}
     refused: set[str] = set()
     for name in unreadable:
+        if spells_reserved(name):
+            continue
         hidden = relations.pop(name, None) or RelationDef(name)
         refused.update(fold(spelling) for spelling, _inverse in hidden.spellings())
+    ignored = trimmed = ""
     for entry in namespace_rows:
-        relations[entry.name] = inherited(entry)
+        if spells_reserved(entry.name):
+            ignored = ignored or (entry.name if entry.names_links() else "")
+            continue
+        kept = _without_reserved(entry)
+        trimmed = trimmed or (entry.name if kept is not entry else "")
+        relations[entry.name] = inherited(kept)
+    if ignored:
+        log.warning(
+            "relation %s spells a decision relation; the link registry ignores the namespace row",
+            ignored,
+        )
+    if trimmed:
+        log.warning(
+            "relation %s lists a decision relation's spelling as its inverse or an alias; "
+            "links under that spelling read the decision relation",
+            trimmed,
+        )
     spellings: dict[str, tuple[str, bool]] = {}
     claimed: dict[str, str] = {}
     dropped: dict[str, tuple[str, str]] = {}
     verbs: list[str] = []
     # Seed spellings first, so a namespace spelling replaces them.
     for rel in sorted(relations.values(), key=lambda d: d.origin != "seed"):
-        if not rel.has_relation_fields():
+        if not rel.names_links():
             verbs.append(rel.name)
             continue
         for spelling, inverse in rel.spellings():
@@ -437,7 +537,8 @@ def _merged(namespace_rows: Sequence[RelationDef], unreadable: Collection[str]) 
             second,
             len(dropped),
         )
-    return RelationIndex(relations=relations, spellings=spellings)
+    derived = tuple(sorted(name for name, rel in relations.items() if rel.derived))
+    return RelationIndex(relations=relations, spellings=spellings, derived_names=derived)
 
 
 def normalise(
@@ -447,15 +548,24 @@ def normalise(
     to_end: str,
     from_address: str,
     to_address: str,
+    *,
+    lineage: bool = False,
 ) -> Normalised | Refusal:
     """A stated link in its stored form. `from_end` and `to_end` are endpoint tokens:
-    `item:<kind>`, `item` when the kind is unknown, or `entity:<kind>`. An inverse
-    spelling swaps the ends, and so does a forward spelling whose ends fit the
-    relation's direction only reversed."""
+    `item:<kind>`, `item` when the kind is unknown, `item:decision` for a decision, or
+    `entity:<kind>`. An inverse spelling swaps the ends, and so does a forward spelling
+    whose ends fit the relation's direction only reversed. A decision relation is
+    refused `relation_reserved` unless decision lineage writes it (`lineage`). A derived
+    rule is computed at read and never stored, so a link under one is refused
+    `derived_relation`."""
     hit = ix.spellings.get(fold(spelling))
     if hit is None:
         return Refusal("relation_unknown", "relation", spelling)
     rel = ix.relations[hit[0]]
+    if rel.reserved and not lineage:
+        return Refusal("relation_reserved", "relation", rel.name)
+    if rel.derived:
+        return Refusal("derived_relation", "relation", rel.name)
     if rel.status == "tombstoned":
         return Refusal("relation_retired", "relation", rel.name)
     if rel.status != "accepted":
@@ -478,17 +588,32 @@ def normalise(
     return Normalised(rel.name, from_address, to_address, swapped, rel)
 
 
-def unknown_text(name: str, ix: RelationIndex) -> str:
+def unknown_text(name: str, ix: RelationIndex, *, writable: bool = False) -> str:
     """The one text of a `relation_unknown` refusal of a name a caller sent: the names the
     namespace reads links under, sorted, the first UNKNOWN_NAMES_LISTED of them, and the
-    op that lists them all. A caller prefixes it with where the name was sent."""
-    names = sorted(n for n, rel in ix.relations.items() if rel.status == "accepted")
+    op that lists them all. A link writer's check (`writable`: a source profile's) leaves
+    out the decision relations, which only decision lineage writes; a link read lists
+    them, since it may name them. A caller prefixes it with where the name was sent."""
+    names = sorted(
+        n
+        for n, rel in ix.relations.items()
+        if rel.status == "accepted" and not (writable and rel.reserved)
+    )
     listed = ", ".join(names[:UNKNOWN_NAMES_LISTED])
     if len(names) > UNKNOWN_NAMES_LISTED:
         listed += f" and {len(names) - UNKNOWN_NAMES_LISTED} more"
     return (
         f"relation {name} is not registered here. Registered: {listed or 'none'} "
         "(namespace.list_ontology)."
+    )
+
+
+def reserved_text(name: str) -> str:
+    """The one text of a `relation_reserved` refusal of a link writer's relation. A caller
+    prefixes it with where the name was sent."""
+    return (
+        f"relation {name} is written only by Loom, from decision lineage; use another "
+        "relation, registered under a name of your own"
     )
 
 

@@ -17,7 +17,9 @@ planned files are written under `--out`. A complete export also removes the
 files an earlier export wrote there that this one no longer writes, so a directory
 exported into again (a git checkout) stays the namespace; files without Loom's
 frontmatter are left alone. Commit the result to a repo the team already
-reviews — memory changes, deletes included, become a diff.
+reviews — memory changes, deletes included, become a diff. With `--own` the bundle is
+planned from the rows no import wrote, after the whole namespace was read: what this
+Loom wrote itself, for machines that exchange memory through a folder each.
 
 Typed edges travel: export pages the namespace's live
 `operator_edges` through `memory.export_evidence kind=edges` and writes them
@@ -52,6 +54,7 @@ import math
 import sys
 from collections import Counter
 from collections.abc import Collection, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -82,13 +85,15 @@ from server.memory.domain import okf_bundle as okf
 from server.memory.domain import okf_evidence as okf_ev
 from server.memory.domain import okf_lint
 from server.memory.domain.conflicts import canonical
+from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.edge_relations import canonical_edge
 from server.memory.domain.files import detect_value_files, normalize_files
 from server.memory.domain.graph_quality import canonical_entities
 from server.memory.domain.procedural_contract import retype_for
-from server.memory.domain.provenance import class_from_trace
+from server.memory.domain.provenance import OKF_TRACE_PREFIX, class_from_trace, is_okf_trace
 from server.memory.domain.record_kinds import is_reserved
 from server.memory.domain.sensitivity import ATTRIBUTE_TAG_PREFIX, SENSITIVITY_TAG_PREFIX, is_high
+from server.memory.domain.set_chunk_session import SESSION_PREFIX
 from server.memory.domain.trust import actor_for
 
 _PAGE = 1000
@@ -96,9 +101,6 @@ _BULK = 500
 _DIGESTS = 2000  # not a setting: the most digests memory.export_evidence serves in one call
 # Listings of a namespace that keeps changing before the export gives up calling it complete.
 _LIST_ATTEMPTS = 3  # not a setting: a CLI's consistency retry while a namespace changes
-# Every concept row the import writes carries this source_trace prefix; --prune deletes
-# nothing else.
-_TRACE_PREFIX = "okf:"
 # The agent of a concept that names none, imported without --agent.
 _NO_AGENT = "okf-import"
 # A target row: (agent, user_id, session_id, memory_key).
@@ -741,6 +743,123 @@ def _write_bundle(
     return created, updated
 
 
+def _import_wrote(row: dict[str, Any]) -> bool:
+    """Whether an import wrote the row, which makes it a copy: its `source_trace` is an
+    import's by the server's own test (`provenance.is_okf_trace`), which reads the mark
+    behind a set-aside prefix and before a move marker, so a copy that was set aside or
+    moved is still a copy, whether the read served its trace with them or without.
+    `--prune` withdraws no row without it, `_home` tells a copy from a concept coming
+    home by it, and `loom export --own` leaves the same rows out. Neither the class nor
+    the agent says it: a curated document's row is `imported` too, a copy can declare
+    `derived`, and an import without `--agent` writes under each row's own agent."""
+    return is_okf_trace(row.get("source_trace"))
+
+
+def _source_row(agent: Any, user_id: Any, session_id: Any, memory_key: str) -> Row:
+    """The row a session digest of this agent, user and session was built from at
+    `memory_key`, and a listed row's own identity, in one spelling."""
+    return (
+        str(agent or SENTINEL),
+        str(user_id or SENTINEL),
+        str(session_id or SENTINEL),
+        memory_key,
+    )
+
+
+@dataclass
+class _Planned:
+    """What a bundle is planned from: the rows, the raw chunks, the session digests and
+    the typed links."""
+
+    entries: list[dict[str, Any]]
+    chunks: list[okf_ev.ChunkRecord]
+    digests: list[okf_ev.DigestRecord]
+    edges: list[dict[str, Any]]
+
+
+def _not_imported(read: _Planned) -> tuple[_Planned, Counter[str]]:
+    """What `loom export --own` plans the bundle from, and how many `rows`, `chunks`,
+    `digests` and `links` it left out. A row stays home when an import wrote it. A raw
+    chunk stays home when an import wrote it (its `source_url` carries the mark) or when
+    memory.set derived it from a row's value (a `memory.set:` session): the target derives
+    those again as it writes the row, for a copy's value as for any other. A session
+    digest repeats the rows it was built from, those under its own agent, user and
+    session at the keys of `derived_from`, so it travels only when each of them is a row
+    this Loom wrote; one that names no row stays home. A typed link stays home when its
+    explanation starts with the mark an import writes. memory.export_evidence serves an
+    edge with the explanation of its newest live row, and an import links only an edge
+    that is not live, so a link that also holds a later row of this Loom's travels."""
+    entries, chunks, digests, edges = read.entries, read.chunks, read.digests, read.edges
+    rows = [e for e in entries if not _import_wrote(e)]
+    wrote = {
+        _source_row(e.get("agent"), e.get("user_id"), e.get("session_id"), e["memory_key"])
+        for e in rows
+    }
+    kept_chunks = [
+        c
+        for c in chunks
+        if not c.source_url.startswith(OKF_TRACE_PREFIX)
+        and not c.session_id.startswith(SESSION_PREFIX)
+    ]
+    kept_digests = [
+        d
+        for d in digests
+        if d.derived_from
+        and all(_source_row(d.agent, d.user_id, d.session_id, k) in wrote for k in d.derived_from)
+    ]
+    kept_edges = [
+        e for e in edges if not str(e.get("explanation") or "").startswith(okf.IMPORT_LINK_MARK)
+    ]
+    left_out = Counter(
+        rows=len(entries) - len(rows),
+        chunks=len(chunks) - len(kept_chunks),
+        digests=len(digests) - len(kept_digests),
+        links=len(edges) - len(kept_edges),
+    )
+    return _Planned(rows, kept_chunks, kept_digests, kept_edges), left_out
+
+
+def _travelling(
+    args: argparse.Namespace, read: _Planned, unreadable: list[str]
+) -> tuple[_Planned, int, Counter[str]]:
+    """What a bundle is planned from, of what the export read; how many raw chunks and
+    session digests this export held home as high; and what `--own` left out
+    (`_not_imported`)."""
+    held: set[str] = set()
+    if not args.include_high:
+        # The rows this export held home, which the server's rule may not cover (a level
+        # it does not know, or a server that holds nothing back). Every row counts, a copy
+        # too: a key held home holds its evidence home, whoever wrote the row.
+        held = {e["memory_key"] for e in read.entries if not okf.is_exportable(e)}
+        held.update(unreadable)  # left out, so their evidence is too
+    plan, left_out = read, Counter[str]()
+    if args.own:
+        plan, left_out = _not_imported(read)
+    held_here = 0
+    if not args.include_high:
+        chunks, digests, held_here = okf_ev.without_high(plan.chunks, plan.digests, held)
+        plan = _Planned(plan.entries, chunks, digests, plan.edges)
+    return plan, held_here, left_out
+
+
+def _copies_note(args: argparse.Namespace, left_out: Counter[str]) -> str:
+    """What an export's summary line ends with under `--own`, '' without it: how many rows
+    it read and left out as copies, none included, so the line shows that the filter ran."""
+    return f", {left_out['rows']} rows left out as copies (--own)" if args.own else ""
+
+
+def _left_home_note(left_out: Counter[str]) -> str:
+    """The line an export prints for the evidence and the links `--own` left out, '' for
+    none."""
+    parts = (
+        (left_out["chunks"], "raw chunk(s) an import wrote or memory.set derived from a value"),
+        (left_out["digests"], "session digest(s) not built from this Loom's own rows alone"),
+        (left_out["links"], "typed link(s) an import wrote"),
+    )
+    said = [f"{count} {what}" for count, what in parts if count]
+    return f"  --own left out {', '.join(said)}" if said else ""
+
+
 async def _export_namespace(
     args: argparse.Namespace, token: str, org: str, namespace: str, out_dir: Path
 ) -> int:
@@ -766,18 +885,18 @@ async def _export_namespace(
             )
         if not args.no_links:
             edges, links_why = await _fetch_edges(client, org, namespace)
-    if not args.include_high:
-        # The rows this export held home, which the server's rule may not cover (a level
-        # it does not know, or a server that holds nothing back).
-        held = {e["memory_key"] for e in entries if not okf.is_exportable(e)}
-        held.update(unreadable)  # left out, so their evidence is too
-        chunks, digests, held_here = okf_ev.without_high(chunks, digests, held)
-        held_evidence += held_here
+    # The listing and its comparison with memory.keys ran over every row, so `--own`
+    # leaves the completeness of the bundle as it is: only what is planned narrows.
+    plan, held_here, left_out = _travelling(
+        args, _Planned(entries, chunks, digests, edges), unreadable
+    )
+    entries, chunks, digests = plan.entries, plan.chunks, plan.digests
+    held_evidence += held_here
     # A bundle that keeps deleted rows says nothing about which keys left the source.
     complete = not why and not capped and not args.include_tombstoned
     files, orphans, skipped_high = _plan_export(
         entries,
-        edges,
+        plan.edges,
         chunks,
         digests,
         namespace=namespace,
@@ -806,7 +925,7 @@ async def _export_namespace(
     if args.dry_run:
         print(
             f"would write {len(files)} files ({n_concepts} concepts{evidence_note}"
-            f"{edge_note}) to {out_dir}"
+            f"{edge_note}) to {out_dir}{_copies_note(args, left_out)}"
         )
         for rel in sorted(files):
             print(f"  {rel}")
@@ -818,7 +937,10 @@ async def _export_namespace(
             f"wrote {n_concepts} concepts{evidence_note}{edge_note} to {out_dir} "
             f"({created} new files, {updated} changed, "
             f"{len(files) - created - updated} unchanged, {len(stale)} removed)"
+            f"{_copies_note(args, left_out)}"
         )
+    if left_home := _left_home_note(left_out):
+        print(left_home)
     if not all_digests:
         print(
             f"  only the first {_DIGESTS} session digests were read: no session digest "
@@ -944,6 +1066,13 @@ def _cmd_export_okf(args: argparse.Namespace) -> int:
     if args.title and not args.namespace:
         print(
             "--title needs --namespace: each namespace's index is titled with its name",
+            file=sys.stderr,
+        )
+        return 2
+    if args.own and args.include_tombstoned:
+        print(
+            "--own does not go with --include-tombstoned: a deleted row carries the trace "
+            "of its removal, so nothing says whether an import wrote it",
             file=sys.stderr,
         )
         return 2
@@ -1111,7 +1240,8 @@ async def _import_evidence(
             "line_start": c.line_start,
             "line_end": c.line_end,
             "created_at": c.created_at,
-            "source_url": c.source_url,
+            # Not the file's `source_url`: the copy would read as a chunk this Loom wrote.
+            "source_url": f"{OKF_TRACE_PREFIX}{c.file}",
         }
 
     def _digest(d: okf_ev.DigestRecord) -> dict[str, Any]:
@@ -1131,7 +1261,6 @@ async def _import_evidence(
         "namespace": args.namespace,
         "agent": args.agent or _NO_AGENT,
         "user_id": args.user_id or SENTINEL,
-        "source_trace": "okf-import",
     }
     # The bundle files of each item, by the id the target names it with: the id names a
     # session, and for a chunk an index, so two files can hold one.
@@ -1240,7 +1369,7 @@ def _concept_payload(c: okf.Concept, org: str, args: argparse.Namespace) -> dict
             "session_id": session_id,
             # The path inside the bundle, not where the bundle sits on disk: a run that
             # exports to a new directory must not look like a change to every row.
-            "source_trace": f"{_TRACE_PREFIX}{c.path}",
+            "source_trace": f"{OKF_TRACE_PREFIX}{c.path}",
         }
     )
     return payload
@@ -1391,7 +1520,7 @@ def _exported_sha256(c: okf.Concept) -> str:
 def _home(row: dict[str, Any]) -> bool:
     """A row no import wrote (its trace is not `okf:`): the concept coming home. A trace the
     read did not return says nothing, so only a read one marks it."""
-    return "source_trace" in row and not str(row["source_trace"] or "").startswith(_TRACE_PREFIX)
+    return "source_trace" in row and not _import_wrote(row)
 
 
 def _moved_on(row: dict[str, Any], c: okf.Concept) -> bool:
@@ -1421,7 +1550,10 @@ def _unchanged(payload: dict[str, Any], row: dict[str, Any], exported_sha256: st
     concept as it is and sends a changed concept to it as a proposal (`_set_body`),
     whoever runs it. A row no import wrote (its trace is not `okf:`) is the concept coming
     home: the import's own marks, its trace, the class that trace implies and the `okf:`
-    tags, are not compared, so an unedited round trip leaves the row as it was."""
+    tags, are not compared, so an unedited round trip leaves the row as it was. A copy's
+    trace is compared as its import stored it (`trace_body`), so a copy that was set aside
+    or moved compares the same on a read that serves its trace with those marks as on one
+    that serves it without."""
     home = _home(row)
     memory_type, sent = _as_stored(payload, row)
     tags = _without_owned_and_marks(sent, home)
@@ -1429,7 +1561,7 @@ def _unchanged(payload: dict[str, Any], row: dict[str, Any], exported_sha256: st
     return (
         _holds_text_and_pin(payload, row, exported_sha256)
         and row.get("memory_type") == memory_type
-        and (home or row.get("source_trace") == payload["source_trace"])
+        and (home or trace_body(row.get("source_trace")) == payload["source_trace"])
         and _comparable_tags(row_tags, tags) == set(tags)
         and math.isclose(float(row.get("confidence") or 0), payload["confidence"], abs_tol=1e-6)
         # A bundle without entities leaves them to the target's extractor.
@@ -1493,7 +1625,7 @@ def _without_owned_and_marks(tags: list[str], home: bool) -> list[str]:
     """`tags` without those that are no difference on either side: a tag the server owns
     (a write drops the payload's and keeps the row's) and, on a row no import wrote
     (`home`), the import's own `okf:` tags."""
-    return [t for t in tags if not (is_reserved(t) or (home and t.startswith(_TRACE_PREFIX)))]
+    return [t for t in tags if not (is_reserved(t) or (home and t.startswith(OKF_TRACE_PREFIX)))]
 
 
 def _comparable_tags(row_tags: list[str], payload_tags: list[str]) -> set[str]:
@@ -1907,11 +2039,7 @@ async def _prune(
     (`_not_withdrawn`). It also returns the keys it deleted a row of (would delete, in a
     dry run) and left no row of outside the bundle: a key with a copy that stays in
     another session, whoever wrote it, is not among them."""
-    gone = sorted(
-        k
-        for k, r in live.items()
-        if k not in keep and str(r.get("source_trace") or "").startswith(_TRACE_PREFIX)
-    )
+    gone = sorted(k for k, r in live.items() if k not in keep and _import_wrote(r))
     n: Counter[str] = Counter()
     deleted: set[Row] = set()
     for row in gone:
@@ -2375,6 +2503,17 @@ def register_okf_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -
         action="store_true",
         help="Concepts only; skip the raw chunks and session digests "
         "(evidence/, digests/) the bundle carries by default.",
+    )
+    p_exp.add_argument(
+        "--own",
+        action="store_true",
+        help="Write only what this Loom wrote itself: leave out the rows an import wrote "
+        "(an okf: source_trace), the raw chunks an import wrote or memory.set derived from "
+        "a row's value, the session digests not built from this Loom's own rows alone, and "
+        "the typed links an import wrote. "
+        "The whole namespace is still read, and the summary line counts the rows left out. "
+        "For machines that exchange memory through a folder each; not with "
+        "--include-tombstoned.",
     )
     p_exp.add_argument(
         "--no-links",
