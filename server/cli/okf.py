@@ -84,7 +84,6 @@ from server.memory.domain import okf_bundle as okf
 from server.memory.domain import okf_evidence as okf_ev
 from server.memory.domain import okf_lint
 from server.memory.domain.conflicts import canonical
-from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.edge_relations import canonical_edge
 from server.memory.domain.files import detect_value_files, normalize_files
 from server.memory.domain.graph_quality import canonical_entities
@@ -747,13 +746,13 @@ def _write_bundle(
 
 
 def _import_wrote(row: dict[str, Any]) -> bool:
-    """Whether an import wrote the row, which makes it a copy: the body of its
-    `source_trace` starts with `okf:`, the test the import knows its own rows by. A copy
-    that was set aside or moved keeps the mark, behind memory.set_aside's prefix and
-    before a move's marker (`trace_body`). Neither the class nor the agent says it: a
-    curated document's row is `imported` too, a copy can declare `derived`, and an
-    import without `--agent` writes under each row's own agent."""
-    return trace_body(str(row.get("source_trace") or "")).startswith(_TRACE_PREFIX)
+    """Whether an import wrote the row, which makes it a copy: its `source_trace` starts
+    with `okf:`, the test the import knows its own rows by (`_home`, `_prune`). A read
+    serves the body of a trace (`delete_marks.trace_body`), so a copy that was set aside
+    or moved still reads `okf:`. Neither the class nor the agent says it: a curated
+    document's row is `imported` too, a copy can declare `derived`, and an import
+    without `--agent` writes under each row's own agent."""
+    return str(row.get("source_trace") or "").startswith(_TRACE_PREFIX)
 
 
 def _source_row(agent: Any, user_id: Any, session_id: Any, memory_key: str) -> Row:

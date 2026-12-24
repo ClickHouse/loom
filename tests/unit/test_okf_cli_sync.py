@@ -25,7 +25,7 @@ from server.memory.app import pin_guard
 from server.memory.domain import okf_bundle as okf
 from server.memory.domain import okf_evidence as okf_ev
 from server.memory.domain import okf_lint
-from server.memory.domain.delete_marks import move_trace, set_aside_trace
+from server.memory.domain.delete_marks import move_trace, set_aside_trace, trace_body
 from server.memory.domain.edge_relations import canonical_edge
 from server.memory.domain.files import files_for_set
 from server.memory.domain.graph_quality import canonical_entities
@@ -1979,8 +1979,7 @@ def test_a_complete_export_removes_the_evidence_of_rows_that_left(
 
 
 def _stored(loom: _FakeLoom, agent: str, key: str, trace: str = "", **over: Any) -> None:
-    """A row of the fake with the `source_trace` its last write left. The fake serves a
-    trace as it is stored; a server serves its body (`delete_marks.trace_body`)."""
+    """A row of the fake with the `source_trace` a read serves for it."""
     session_id = over.pop("session_id", "-")
     value = over.pop("value", f"{key} holds while the queue drains.")
     row = {
@@ -2015,10 +2014,12 @@ def _own_and_copies(loom: _FakeLoom) -> tuple[set[str], set[str]]:
     _stored(loom, "me", "inferred", "memory.consolidate", source_class="derived")
     _stored(loom, "okf-dev-b", "rewritten")
     _stored(loom, "okf-dev-b", "copy", "okf:semantic/copy.md")
-    aside = set_aside_trace("okf:decision/aside.md")
+    # A copy set aside, and one moved to another key: each stores a marked trace, and a
+    # read serves the trace's body, which is the import's mark.
+    aside = trace_body(set_aside_trace("okf:decision/aside.md"))
     _stored(loom, "okf-dev-b", "aside", aside, memory_type="decision", source_class="imported")
     moved = move_trace("okf:semantic/moved.md", "0d2a9d0e-7b56-4d3c-9a58-1f2f5a3f8c11", "moved")
-    _stored(loom, "okf-dev-b", "moved-to", moved, source_class="imported")
+    _stored(loom, "okf-dev-b", "moved-to", trace_body(moved), source_class="imported")
     _stored(loom, "okf-dev-b", "declared", "okf:semantic/declared.md", source_class="derived")
     _stored(loom, "me", "kept-its-agent", "okf:semantic/kept-its-agent.md")
     own = {"stated", "heard", "from-a-document", "inferred", "rewritten"}
