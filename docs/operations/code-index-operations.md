@@ -1325,12 +1325,12 @@ memory the workers process has. The full index of such a tree takes about an hou
   by any field, where a `node_modules/<name>` a member reads leads into it, and one no
   entry leads to, as in `.github/actions/`, counts for nothing. The check does not read a
   subpath import no entry of `exports` names, which the compiler resolves by path: under
-  Node10, which reads no `exports`, under `bundler` with `resolvePackageJsonExports:
-  false`, and for a package with no `exports` under any resolution. A window that adds,
-  deletes or renames a module below such a package, or changes a link below it, can move
-  what such an import takes without counting: one that adds `other.ts` beside the
-  `other.d.ts` an import of `@x/lib/other` takes, or turns `src/util.ts` into
-  `src/util/index.ts`. Reading such imports takes the import specifiers
+  Node10, which reads no `exports`, under `bundler` with
+  `resolvePackageJsonExports: false`, and for a package with no `exports` under any
+  resolution. A window that adds, deletes or renames a module below such a package, or
+  changes a link below it, can move what such an import takes without counting: one that
+  adds `other.ts` beside the `other.d.ts` an import of `@x/lib/other` takes, or turns
+  `src/util.ts` into `src/util/index.ts`. Reading such imports takes the import specifiers
   the members' sources hold. A subpath import a pattern entry takes counts by the entry's
   target alone, not by the package's own path. The rewrite leaves a config whose `extends`
   chain it cannot follow as it is, and patches no project a config references unless it
