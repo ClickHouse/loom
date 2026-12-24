@@ -7,14 +7,19 @@ from __future__ import annotations
 
 import argparse
 import json
+import shlex
+from pathlib import Path
 from typing import Any
 
 import pytest
 
+from server.auth import bot_flags, machines
+from server.cli import bots as bot_cli
 from server.cli import doctor, doctor_rollback
 from server.cli.doctor import FAIL, PASS, WARN
 from server.core import instances, pg
 from server.core.label_scope import LABEL_READER_MIGRATION, LABELLED_TABLES, WRITE_LABELS_MIGRATION
+from server.identity.app import account_admin
 from server.settings import settings
 from tests.unit import clickhouse_local
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl
@@ -136,6 +141,35 @@ def test_the_recreate_command_keeps_every_setting_of_the_registry_row() -> None:
     plain = _bot("x", acting_for="", max_token_s=3600, max_access_token_s=3600, max_agents=1000)
     detail = _lines(BETWEEN, FakeCH(bots=[plain]))["rollback_registered_writers"][1]
     assert "--namespace-role docs=viewer --replace`, and its jobs" in detail
+
+
+# Each flag and attribute a bot that can write may carry, as its registry row stores it.
+_FLAGS: dict[str, dict[str, Any]] = {
+    "require_audience": {"require_audience": 1},
+    "reads_as": {"reads_as": ["eng.wiki", "ops"]},
+    "audience_groups": {"audience_groups": ["group:eng", "group:ops"]},
+    "acting_for": {"acting_for": "strict"},
+    "delegation": {"delegation": "consented", "redirect_uris": ["https://app.example.com/back"]},
+    "companion_writer": {"companion_writer": "y"},
+    "declares_derivation": {"declares_derivation": 1},
+}
+_FLAGS["every flag"] = {k: v for cols in _FLAGS.values() for k, v in cols.items()}
+
+
+@pytest.mark.parametrize("flag", list(_FLAGS))
+def test_the_recreate_command_drops_no_flag_of_the_saved_bot(flag: str, tmp_path: Path) -> None:
+    """Fails when `loom bot create --replace` refuses the printed command over the bot's
+    saved row for a flag it leaves out, which leaves the operator `--clear-flags`: the bot
+    would come back without a flag that narrows it, or without an attribute it uses."""
+    saved = _bot("x", has_key=1, **_FLAGS[flag])
+    key = tmp_path / "x.pub"
+    key.write_bytes(machines.generate_key()[1])
+    parser = argparse.ArgumentParser()
+    bot_cli.register_bot_cli(parser.add_subparsers())
+    words = shlex.split(doctor_rollback._recreate(saved))[1:]  # past `loom`
+    _private, bot = bot_cli._bot_from_args(parser.parse_args([*words, "--public-key", str(key)]))
+    account_admin._refuse_dropping_flags(saved, bot)
+    assert bot_flags.from_row(bot) == bot_flags.from_row(saved)
 
 
 def test_a_platform_admin_is_listed_with_its_flag() -> None:

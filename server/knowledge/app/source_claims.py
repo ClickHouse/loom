@@ -247,18 +247,19 @@ async def served_document(
     """The document at `source_uri` the request is served under `namespace`'s target and
     the target's derived shadow: of the head under each name, read as an own write is,
     side by side, the newest the request's label scope of the target admits
-    (`server.memory.domain.labels.pair_of`). The shadow is read only when the scope admits
-    a label set there, since no other shadow row could be served. `include_superseded`
+    (`server.memory.domain.labels.pair_of`). The shadow is read only when the scope may
+    read a row there (`label_scope.reads_shadows`, a capped shadow included), as a search
+    or a listing reads it, since no other shadow row could be served. `include_superseded`
     keeps a deleted head, as `documents.get_one` does."""
     # served: the caller serves the row returned, which the scope admits
-    target, shadow = naming.key_names(namespace)
+    target = naming.target_of(namespace)
     scope = await label_scope.scope(org, [target])
     found = await asyncio.gather(
         *(
             documents_repo.get_one(
                 org, name, source_uri, include_superseded=include_superseded, own_write=True
             )
-            for name in ((target, shadow) if scope.shadows.get(shadow) else (target,))
+            for name in (target, *label_scope.reads_shadows(scope, [target]))
         )
     )
     return label_rules.pair_of([row for row in found if row is not None], scope).served

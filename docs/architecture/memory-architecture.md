@@ -3909,12 +3909,15 @@ row hash and the checkpoint chain are described in
 [audit](../features/observability/audit.md).
 
 One write leaves no row of its own on ClickHouse: the tombstone a keyed write or delete
-leaves on the key's version under the other name of a target and its derived shadow
-(`handlers.tombstone_unannounced`, `source_trace` `superseded:label` or `deleted:label`).
-A key is one logical row across both names, and the op's own row records its change. A
-row for that version would name one the caller may not be served, as a webhook would.
-Under the Postgres authority the tombstone's commit writes the `memory.revision` row every
-committed version has ([labels](labels.md#one-current-version-per-key)).
+leaves on another live version of the key (`handlers.tombstone_unannounced`,
+`source_trace` `superseded:label` or `deleted:label`). That is the version under the other
+name of a target and its derived shadow and, when `memory.delete` serves none, each
+version its caller is not served under either name. A key is one logical row across both
+names, and the op's own row records its change; a delete that serves none records the
+versions' ids in its governance removal's record. A row for such a version would name one
+the caller may not be served, as a webhook would. Under the Postgres authority the
+tombstone's commit writes the `memory.revision` row every committed version has
+([labels](labels.md#one-current-version-per-key)).
 
 A successful ClickHouse `memory.set` insert requires an acknowledged receipt. Receipt storage
 failure reports that the memory was written and returns `BACKEND_UNAVAILABLE`; safety

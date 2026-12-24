@@ -4,9 +4,11 @@ it is stored, and removes the one under the other name once a document the calle
 served there is judged too; it answers a caller served none as for a missing document, and
 keeps a document a legal hold covers without saying so. A write stored apart from a
 document it replaces is judged as a write over it, and a published write removes an older
-document under the other name and keeps a newer one. The documents live in a dict read
-through `documents.get_one`, under a label scope that serves or hides the shadow's label
-set; `knowledge.delete`'s own steps and the review verdicts run as written."""
+document under the other name and keeps a newer one. A read is served the newest document
+its scope admits under either name, a capped shadow's included. The documents live in a
+dict read through `documents.get_one`, under a label scope that serves or hides the
+shadow's label set; `knowledge.delete`'s own steps and the review verdicts run as
+written."""
 
 from __future__ import annotations
 
@@ -25,7 +27,7 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeDeleteOutput,
     KnowledgeUpsertInput,
 )
-from server.knowledge.app import document_rules, legal_holds, writes
+from server.knowledge.app import document_rules, legal_holds, source_claims, writes
 from server.knowledge.domain.legal_holds import Hold, Target
 from server.knowledge.domain.review_rules import review_rules_of
 from server.knowledge.store import chunks as knowledge_repo
@@ -499,3 +501,26 @@ async def test_a_write_over_a_document_its_caller_is_not_served_answers_as_over_
     stored = store.documents[URI]
     assert stored.superseded_at is None and stored.doc_id == over_hidden.doc_id
     assert (stored.label_set_id, stored.auto_anchors_off) == (0, 0)
+
+
+async def test_a_capped_shadow_serves_the_document_its_request_holds(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the document a request is served at an address skips a shadow whose
+    label sets the loader could not read whole: a search or a listing reads that shadow
+    and judges its rows by the entries the request holds, so `knowledge.get` would answer
+    missing for a document they serve. A shadow document carrying an entry the request
+    does not hold stays unserved."""
+    held = "c#1"
+    world.put(_doc(NS, 1))
+    labelled = _doc(SHADOW, 2).model_copy(update={"input_namespaces": [held]})
+    world.put(labelled)
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        admit = label_scope.AdmitContext(allowed=frozenset({held}))
+        return label_scope.LabelScope(targets=targets, capped=frozenset({SHADOW}), admit=admit)
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    assert await source_claims.served_document(ORG, NS, URI) == labelled
+    world.put(labelled.model_copy(update={"input_namespaces": [held, "other#1"]}))
+    assert await source_claims.served_document(ORG, NS, URI) == world.live[NS]

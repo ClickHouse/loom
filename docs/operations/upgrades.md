@@ -3625,9 +3625,10 @@ Follow its lines:
   ways to stop it: stop the jobs that use it, which needs nothing undone, or
   `loom bot disable`, which revokes its tokens, so the bot is re-created after the
   roll-forward with the command the line prints. That command carries every setting the
-  bot's registry row holds (its roles, CI trust, token limits and flags); a bot that signs
-  in with a key also needs `--public-key` and its public key file. Past 20 bots it counts
-  the rest. When the registry could not be read, it says so and prints no command.
+  bot's registry row holds (its roles, CI trust, token limits, flags, identity labels and
+  audience groups); a bot that signs in with a key also needs `--public-key` and its
+  public key file. Past 20 bots it counts the rest. When the registry could not be read,
+  it says so and prints no command.
 - `rollback_recent_writers` warns with the bots that wrote within `--writers-window-s`
   (default 86,400), or within `--quiet-s` when that is longer: keep them stopped until
   the rollback is done. Both flags are refused without `--rollback-to`.

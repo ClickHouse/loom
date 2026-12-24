@@ -808,7 +808,8 @@ tombstoned one included.
   other name (`source_trace` `deleted:label`), inside one governance removal whose
   record names every version's id under the target; the key's run ledger and kind
   records go once. With nothing served it deletes the hidden versions inside a removal
-  of their own and answers as for a missing key. When that removal's record cannot be
+  of their own, whose record names their ids, with no webhook and, on ClickHouse, no
+  audit row, and answers as for a missing key. When that removal's record cannot be
   written it removes nothing, and when one of its writes fails what it did not remove
   stays; either way it still answers as for a missing key, since an error would say the
   key holds a version. The `agent="*"` fallback runs over served versions alone.

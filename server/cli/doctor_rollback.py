@@ -61,7 +61,14 @@ _CREATE_OPTIONS: tuple[tuple[str, str, str | int], ...] = (
 )
 # The registry columns `_recreate` prints a bot's settings from: never its key.
 _SETTINGS = ", ".join(
-    [*(column for column, _option, _default in _CREATE_OPTIONS), "claims", "redirect_uris"]
+    [
+        *(column for column, _option, _default in _CREATE_OPTIONS),
+        "claims",
+        "redirect_uris",
+        "reads_as",
+        "audience_groups",
+        "require_audience",
+    ]
 )
 # What `_recreate`'s command needs beside it for a bot that signs in with a key.
 _KEY_FILE = " plus `--public-key` and its public key file"
@@ -137,8 +144,10 @@ def _names(names: Sequence[str]) -> str:
 def _recreate(bot: dict[str, Any]) -> str:
     """The `loom bot create` command that restores `bot` after the roll-forward: every
     setting its registry row holds away from the command's default, so the bot comes back
-    with the roles, CI trust, token limits and flags it was made with, and the label flags
-    its writes were stored under. Its public key is a file the registry does not hold."""
+    with the roles, CI trust, token limits, flags, identity labels and audience groups it
+    was made with, and the label flags its writes were stored under, and a replace over
+    its saved row drops none of them (`bot_flags.dropped`). Its public key is a file the
+    registry does not hold."""
     q = shlex.quote
     parts = ["loom bot create", f"--name {q(bot['name'])}", f"--org {q(bot['org'])}"]
     parts += [f"--namespace-role {q(f'{ns}={role}')}" for ns, role in bot.get("ns_roles") or ()]
@@ -150,6 +159,10 @@ def _recreate(bot: dict[str, Any]) -> str:
             parts.append(f"{option} {q(str(value))}")
     parts += [f"--claim {q(f'{k}={v}')}" for k, v in sorted((bot.get("claims") or {}).items())]
     parts += [f"--redirect-uri {q(uri)}" for uri in bot.get("redirect_uris") or ()]
+    parts += [f"--reads-as {q(label)}" for label in bot.get("reads_as") or ()]
+    parts += [f"--audience-groups {q(group)}" for group in bot.get("audience_groups") or ()]
+    if bot.get("require_audience"):
+        parts.append("--require-audience")
     if int(bot.get("declares_derivation") or 0):
         parts.append("--declares-derivation")
     parts.append("--replace")
