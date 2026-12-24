@@ -54,6 +54,7 @@ import { isMemoryNamespace } from "../lib/namespace";
 import { type GatedNamespaceOp, callReason, codeMember, needsLine } from "../lib/callReason";
 import { canCall } from "../lib/canCall";
 import {
+  hasWriterTuple,
   parseSearchQuery,
   type SearchQuery,
   namesWriter,
@@ -701,11 +702,11 @@ function MemoryList({
   // A listed row's tuple is exact, a namespace-wide definition's `-/-/-` included; only a
   // preview that resolved to no row (`namesWriter`'s placeholders) has no writer to act as.
   const actionIdentity = (e: MemoryListEntry) =>
-    e.agent && e.agent !== "*" && e.agent !== "_shared" && e.user_id && e.session_id
+    hasWriterTuple(e) && e.agent !== "_shared"
       ? {
           ...identity,
           namespace: e.namespace || identity.namespace,
-          agent: e.agent ?? "",
+          agent: e.agent,
           user_id: e.user_id,
           session_id: e.session_id,
         }
@@ -1568,7 +1569,8 @@ function MemoryList({
                     const isActive =
                       inspectedKey === e.memory_key &&
                       (e.namespace || identity.namespace) === (inspectedScope?.namespace || identity.namespace) &&
-                      (!inspectedAgent || inspectedAgent === "*" || inspectedAgent === e.agent) &&
+                      (inspectedAgent === e.agent ||
+                        (!inspectedScope?.exact && (!inspectedAgent || inspectedAgent === "*"))) &&
                       (inspectedOwner
                         ? inspectedOwner.user_id === (e.user_id || "-") &&
                           inspectedOwner.session_id === (e.session_id || "-")

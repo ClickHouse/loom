@@ -93,7 +93,7 @@ decisions read back from that history stay, each with the login of the pull requ
 author, so that a person's erasure still finds them. During a rolling upgrade this waits
 until every server runs the new version, and neither the entry's history nor a decision
 from its pull requests is read meanwhile
-([rolling upgrades](../../architecture/rolling-upgrades.md), rule 802).
+([rolling upgrades](../../architecture/rolling-upgrades.md), rule 806).
 
 A description can end with a Loom decisions block: the decisions behind the change,
 between a `<!-- loom:decisions-start` line and a `<!-- loom:decisions-end` comment, one

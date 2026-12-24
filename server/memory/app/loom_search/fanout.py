@@ -68,6 +68,7 @@ from server.knowledge.app.knowledge_search import knowledge_leg, literal_coverag
 from server.knowledge.app.lexical_leg import first_path
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain import mark_notes
+from server.knowledge.domain.conversations import label_turn
 from server.knowledge.domain.hit_folding import CopyRank, canonical_link
 from server.live.app import search_ops
 from server.live.domain.model import LegResult
@@ -80,7 +81,7 @@ from server.memory.api.models_loom_search import (
     SearchInput,
 )
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
-from server.memory.app import private_notes
+from server.memory.app import private_notes, served_reads
 from server.memory.app.agent_rules import request_rule_agent, served_hits
 from server.memory.app.ask.reader_render import (
     READER_EXCERPT_CHARS,
@@ -96,6 +97,7 @@ from server.memory.app.loom_search.answer_first import (
     held_back_of,
 )
 from server.memory.app.loom_search.repo_decisions import memory_with_repo_decisions
+from server.memory.app.loom_search.section_audience import label_sections
 from server.memory.app.loom_search.sections import (
     Deadline,
     Earlier,
@@ -112,6 +114,7 @@ from server.memory.app.loom_search.sections import (
 )
 from server.memory.app.loom_search.tracker_leg import tracker_leg
 from server.memory.app.profile_search import search_profile
+from server.memory.app.search.hit_labels import label_memory_hits
 from server.memory.app.serve_line import drop_off_line_search_hits
 from server.memory.domain import code_change
 from server.memory.domain.assistant_rules import serves_agent
@@ -560,12 +563,14 @@ NOT_SELECTED: dict[str, Any] = {"results": [], "skipped": "sections"}
 
 def _conversations_section(conv: ConversationSearchOutput) -> dict[str, Any]:
     """The thread-history section, bundled so "have we discussed X" lands in the same
-    call: the search's dump with its hits under `results` alone. Its coverage block's
-    leg is the answer's conversations leg (`_ConversationsSection`)."""
+    call: the search's dump with its hits under `results` alone, a turn of a namespace
+    that records no conversations labelled `personal` (`label_turn`). Its coverage
+    block's leg is the answer's conversations leg (`_ConversationsSection`)."""
     conv_dump = conv.model_dump()
-    conv_hits = conv_dump.get("results") or conv_dump.get("hits") or []
     # One list, not the same hits twice under `hits` and `results`.
-    conv_dump.pop("hits", None)
+    conv_hits = conv_dump.pop("hits")
+    for hit, dumped in zip(conv.hits, conv_hits, strict=True):
+        label_turn(dumped, hit._recorded)
     conv_dump.pop("coverage", None)
     return {**conv_dump, "results": conv_hits}
 
@@ -694,8 +699,8 @@ _LEFT_OUT_ALONE: tuple[Kind, ...] = ("documents", "conversations", "tracker")
 async def _memory_at(plan: SearchPlan, instants: Instants) -> SectionResult:
     """The memory section at another time: `memory.search` at `instants` over the
     addressed namespace and every agent, without the memory keys `exclude` names, the
-    namespace's shared copies at that time among its hits. Its past-time block names the
-    kinds it leaves out; the answer's coverage merges it."""
+    namespace's shared copies at that time among its hits, each with its audience label.
+    Its past-time block names the kinds it leaves out; the answer's coverage merges it."""
     from server.memory.app.search.past_time import search_at
 
     left_out = _LEFT_OUT_ALONE if plan.knowledge_at is None else _LEFT_OUT_BESIDE_DOCUMENTS
@@ -717,6 +722,7 @@ async def _memory_at(plan: SearchPlan, instants: Instants) -> SectionResult:
             instants,
             searched=left_out,
         )
+    await label_memory_hits(plan.org, plan.namespace, served_reads.served_hits(found))
     leg = LegCoverage(leg="memory", state="searched")
     return SectionResult("memory", found, leg, past=found.coverage)
 
@@ -773,10 +779,11 @@ def _unseen_turns(found: ConversationSearchOutput, plan: SearchPlan) -> Conversa
 
 
 class _MemorySection:
-    """The memory search plus the scoped repository's decisions. Its value is the
-    search's output, which `search_sections` renders after the answer-first rules. Its
-    leg names the namespaces the fan-out's limit left unread, then those its search left
-    past the scope ceiling, which name the reason when the limit left none."""
+    """The memory search plus the scoped repository's decisions, each hit with its
+    audience label. Its value is the search's output, which `search_sections` renders
+    after the answer-first rules. Its leg names the namespaces the fan-out's limit left
+    unread, then those its search left past the scope ceiling, which name the reason when
+    the limit left none."""
 
     name = "memory"
 
@@ -798,6 +805,7 @@ class _MemorySection:
             await drop_off_line_search_hits(
                 plan.org, memory_home(plan), hits, plan.input.include_scoped
             )
+        await label_memory_hits(plan.org, memory_home(plan), served_reads.served_hits(found))
         fanned = list(plan.namespaces_skipped)
         unread = list(dict.fromkeys([*fanned, *found.namespaces_skipped]))
         result = _searched(self.name, found, unread, "fanout_limit" if fanned else "scope_ceiling")
@@ -1317,6 +1325,8 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
         if "tracker" in payload:
             # After the trimming: only a knowledge hit the answer serves stands for its issue.
             payload["tracker"] = drop_documented_issues(payload["tracker"], payload["knowledge"])
+        # The memory, document, catalogue and tracker hits carry their labels from their legs.
+        await label_sections(plan.org, payload, namespace=plan.namespace)
         read_in = _served_models(payload, models)  # memory.ask's order, not `kinds_first`'s
         # `kinds_first` does not reorder a later page
         page = plan.input.page.strip()

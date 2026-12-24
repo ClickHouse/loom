@@ -1596,7 +1596,9 @@ async def _retain_run_rows(
         mode = "keep"
     if mode == applied:
         return mode, run_retention.Counts()
-    return mode, await _retain(ch, input.org, input.namespace, input.run_id, mode, now)
+    return mode, await _retain(
+        ch, input.org, input.namespace, input.run_id, mode, now, source_operation="run.complete"
+    )
 
 
 async def _retain(
@@ -1608,9 +1610,11 @@ async def _retain(
     now: datetime,
     *,
     memory_ids: list[str] | None = None,
+    source_operation: str,
 ) -> run_retention.Counts:
     """`run_retention.apply` with the deployment's demote factor, floor and expiry
-    grace, on the run's rows or on those of `memory_ids` alone."""
+    grace, on the run's rows or on those of `memory_ids` alone, for the write
+    `source_operation` names."""
     from server.settings import settings
 
     return await run_retention.apply(
@@ -1624,6 +1628,7 @@ async def _retain(
         demote_floor=float(settings.memory_expiry_demote_floor),
         expire_days=int(settings.memory_run_complete_expire_days),
         memory_ids=memory_ids,
+        source_operation=source_operation,
     )
 
 
@@ -1644,15 +1649,30 @@ async def closed_retain(org: str, namespace: str, run_id: str) -> str:
 
 
 async def retain_late_rows(
-    org: str, namespace: str, run_id: str, mode: str, memory_ids: list[str]
+    org: str,
+    namespace: str,
+    run_id: str,
+    mode: str,
+    memory_ids: list[str],
+    *,
+    source_operation: str,
 ) -> None:
     """Apply `mode`, the one `closed_retain` answered before the rows were written, to
     the rows `memory_ids` written under the closed run since, and to no other row of the
     run: a row the close revised is not revised again. Fail-open, as the close's own
-    retention is."""
+    retention is. `source_operation` is the writer of those rows."""
     # Sequential: the rows and their embeddings rows were written a moment ago.
     with sequential_reads():
-        await _retain(get_client(), org, namespace, run_id, mode, _now(), memory_ids=memory_ids)
+        await _retain(
+            get_client(),
+            org,
+            namespace,
+            run_id,
+            mode,
+            _now(),
+            memory_ids=memory_ids,
+            source_operation=source_operation,
+        )
 
 
 async def _record_procedure_runs(
@@ -1894,10 +1914,11 @@ async def fill_summary_from_brief(
     """Add what a session brief saved under the run `run_id` added (`done`, `dropped`, each
     item masked as a close's summary is) to the run's summary when the run has none or
     briefs wrote the one it has (`brief_summary`); True when it wrote one. A summary
-    `run.complete` sent is kept, and another user's run and a curator row are left as a
-    missing one is. The row is written one version above the one read, never at the
-    clock, so a close that landed meanwhile stands with the summary it wrote or kept."""
-    if not (any(done) or any(dropped)) or is_curator_run_id(run_id):
+    `run.complete` sent is kept. Another user's run is left as a missing one is, and a
+    run under an id the server reserves (an MCP session's or a curator's row) is not
+    read. The row is written one version above the one read, never at the clock, so a
+    close that landed meanwhile stands with the summary it wrote or kept."""
+    if not (any(done) or any(dropped)) or is_reserved_run_id(run_id):
         return False
     ch = get_client()
     with sequential_reads():

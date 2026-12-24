@@ -810,6 +810,7 @@ async def _save_logged_turn(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.knowledge.store import chunks as K
+    from server.knowledge.store import document_marks
     from server.knowledge.store import documents as D
     from server.knowledge.store import mirrors as M
 
@@ -864,6 +865,11 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await D.list_with_chunk_counts(ORG, [NS, "n2"], exclude=_WITHHELD.sql, ch=ch)
     # A repository's list of attached documents: the documents made from its files left out.
     await D.list_with_chunk_counts(ORG, [NS], tags_none=["source-kind:repo_file"], ch=ch)
+    # A partial filename filters both document rows and the list ordered by oldest mark.
+    await D.list_with_chunk_counts(ORG, [NS], uri_contains="doc", ch=ch)
+    await document_marks.stale_page(
+        ORG, [NS], repo_id="", after=document_marks.STALE_START, limit=10, uri_contains="doc", ch=ch
+    )
     # A folder of the documents (`knowledge.list` with `delimiter`): the top, and a later
     # page of a folder under the filters a list takes.
     await D.directory_entries(
