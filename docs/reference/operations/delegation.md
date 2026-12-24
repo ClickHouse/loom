@@ -134,7 +134,7 @@ List the live consents that let bots read as people, each cut to the caller's vi
 
 End a consent: the bot no longer reads as the person under it.
 
-`POST /v1/delegation.revoke` · MCP `loom_delegation_revoke` · role `viewer` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+`POST /v1/delegation.revoke` · MCP `loom_delegation_revoke` · role `viewer` · idempotent, no replay · audited · not listed under the MCP `all` toolset · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
