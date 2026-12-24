@@ -60919,6 +60919,7 @@
         "limit",
         "dry_run",
         "no_evidence",
+        "own",
         "no_links",
         "include_high"
        ]
@@ -61106,6 +61107,21 @@
        "type": null,
        "required": false,
        "help": "Concepts only; skip the raw chunks and session digests (evidence/, digests/) the bundle carries by default.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--own"
+       ],
+       "dest": "own",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Write only what this Loom wrote itself: leave out the rows an import wrote (an okf: source_trace), the raw chunks an import wrote or memory.set derived from a row's value, and the session digests not built from this Loom's own rows alone. The whole namespace is still read, and the summary line counts the rows left out. For machines that exchange memory through a folder each; not with --include-tombstoned.",
        "metavar": null
       },
       {

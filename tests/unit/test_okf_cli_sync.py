@@ -25,6 +25,7 @@ from server.memory.app import pin_guard
 from server.memory.domain import okf_bundle as okf
 from server.memory.domain import okf_evidence as okf_ev
 from server.memory.domain import okf_lint
+from server.memory.domain.delete_marks import move_trace, set_aside_trace
 from server.memory.domain.edge_relations import canonical_edge
 from server.memory.domain.files import files_for_set
 from server.memory.domain.graph_quality import canonical_entities
@@ -1972,6 +1973,364 @@ def test_a_complete_export_removes_the_evidence_of_rows_that_left(
     assert (repo / "evidence" / "s2" / "00000.md").exists() and (
         repo / "digests" / "s2.md"
     ).exists()
+
+
+# ---- `loom export --own`: only what this Loom wrote itself ---------------------------
+
+
+def _stored(loom: _FakeLoom, agent: str, key: str, trace: str = "", **over: Any) -> None:
+    """A row of the fake with the `source_trace` its last write left. The fake serves a
+    trace as it is stored; a server serves its body (`delete_marks.trace_body`)."""
+    session_id = over.pop("session_id", "-")
+    value = over.pop("value", f"{key} holds while the queue drains.")
+    row = {
+        "memory_type": "semantic",
+        "value": value,
+        "tags": [],
+        "confidence": 1.0,
+        "status": "active",
+        "namespace": "dst",
+        "source_trace": trace,
+        "source_class": "imported" if trace.startswith("okf:") else "asserted",
+        "content_sha256": sha256_value(value),
+        "verification": "none",
+    }
+    loom.put(agent, key, session_id, **{**row, **over})
+
+
+def _concept_keys(root: Path) -> set[str]:
+    return {c.memory_key for c in cli_okf._walk_bundle(okf_lint.read_bundle(root))}
+
+
+def _own_and_copies(loom: _FakeLoom) -> tuple[set[str], set[str]]:
+    """Rows this Loom wrote and rows an import wrote, as their keys. Neither the class
+    nor the agent tells them apart: a curated document's row is `imported`, a copy can
+    declare `derived`, an import without `--agent` writes under the row's own agent, and
+    a `memory.set` under an import's agent leaves a row no import wrote."""
+    _stored(loom, "me", "stated")
+    _stored(loom, "me", "heard", "conversation:thread-1")
+    _stored(
+        loom, "me", "from-a-document", "curated_doc://handbook#deploys", source_class="imported"
+    )
+    _stored(loom, "me", "inferred", "memory.consolidate", source_class="derived")
+    _stored(loom, "okf-dev-b", "rewritten")
+    _stored(loom, "okf-dev-b", "copy", "okf:semantic/copy.md")
+    aside = set_aside_trace("okf:decision/aside.md")
+    _stored(loom, "okf-dev-b", "aside", aside, memory_type="decision", source_class="imported")
+    moved = move_trace("okf:semantic/moved.md", "0d2a9d0e-7b56-4d3c-9a58-1f2f5a3f8c11", "moved")
+    _stored(loom, "okf-dev-b", "moved-to", moved, source_class="imported")
+    _stored(loom, "okf-dev-b", "declared", "okf:semantic/declared.md", source_class="derived")
+    _stored(loom, "me", "kept-its-agent", "okf:semantic/kept-its-agent.md")
+    own = {"stated", "heard", "from-a-document", "inferred", "rewritten"}
+    return own, {"copy", "aside", "moved-to", "declared", "kept-its-agent"}
+
+
+def test_an_own_export_plans_only_the_rows_no_import_wrote(
+    tmp_path: Path,
+    loom: _FakeLoom,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when an own export writes a copy (a plain one, one set aside, one moved, one
+    that declares `derived`, one under the agent of this Loom's rows), leaves out a row no
+    import wrote (a curated document's, a derived one, one rewritten under the import's
+    agent), reads other than an export of every row reads, does not mark the bundle
+    complete, or does not count the copies it left out on its summary line."""
+    monkeypatch.setattr(cli_okf, "_server_build", lambda _url: "")
+    own, copies = _own_and_copies(loom)
+    whole = tmp_path / "whole"
+    _export(whole)
+    assert _concept_keys(whole) == own | copies
+    reads, loom.calls = loom.calls, []
+    capsys.readouterr()
+
+    repo = tmp_path / "own"
+    pointer = _export(repo, "--own")
+    assert _concept_keys(repo) == own
+    assert loom.calls == reads
+    assert (pointer["complete"], pointer["concepts"]) == (True, len(own))
+    assert pointer["corpus_digest"] == okf_lint.bundle_digest(okf_lint.read_bundle(repo))
+    # Five concept files, their type's index, the root index and the log.
+    assert capsys.readouterr().out.splitlines()[0] == (
+        f"wrote 5 concepts to {repo} (8 new files, 0 changed, 0 unchanged, 0 removed), "
+        "5 rows left out as copies (--own)"
+    )
+
+
+def test_an_own_export_leaves_out_the_chunks_an_import_wrote_and_those_memory_set_derived(
+    tmp_path: Path,
+    loom: _FakeLoom,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when an own export writes a raw chunk that carries an import's mark or a chunk
+    of a `memory.set:` session, an own row's included, or leaves out a chunk this Loom
+    wrote: one whose source its writer named, and one stored with the default source,
+    which reads `okf-import` and is no mark."""
+    monkeypatch.setattr(cli_okf, "_server_build", lambda _url: "")
+    _stored(loom, "me", "plan")
+    sources = {
+        "sess-named": "transcript:sess-named",
+        "sess-default": "okf-import",
+        "sess-copied": "okf:evidence/sess-copied/00000.md",
+        "memory.set:plan": "memory.set:plan",
+    }
+    loom.chunks = [
+        {"session_id": session, "chunk_index": 0, "content": f"{session} text", "source_url": url}
+        for session, url in sources.items()
+    ]
+    repo = tmp_path / "own"
+    _export(repo, "--own", evidence=True)
+    exported, _digests = okf_ev.parse_files(okf_lint.read_bundle(repo))
+    assert {c.session_id: c.source_url for c in exported} == {
+        "sess-named": "transcript:sess-named",
+        "sess-default": "okf-import",
+    }
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].startswith(f"wrote 1 concepts, 2 raw chunks, 0 session digests to {repo} (")
+    assert out[0].endswith(", 0 rows left out as copies (--own)")
+    assert out[1] == (
+        "  --own left out 2 raw chunk(s) an import wrote or memory.set derived from a value"
+    )
+
+
+def test_an_own_export_carries_a_digest_only_when_every_row_it_repeats_is_this_looms_own(
+    tmp_path: Path,
+    loom: _FakeLoom,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A digest repeats the rows under its own agent, user and session at the keys of
+    `derived_from`. Fails when an own export writes a digest built from a copy, from a
+    copy beside a row this Loom wrote, from no row, or from a key that this Loom wrote
+    only under another session, or leaves out the digest built from this Loom's rows
+    because another agent holds a copy under its key."""
+    monkeypatch.setattr(cli_okf, "_server_build", lambda _url: "")
+    _stored(loom, "me", "plan", session_id="s-own")
+    _stored(loom, "okf-dev-b", "plan", "okf:semantic/plan.md", session_id="s-own")
+    _stored(loom, "okf-dev-b", "copy", "okf:semantic/copy.md", session_id="s-copy")
+    _stored(loom, "okf-dev-b", "copy", "okf:semantic/copy.md", session_id="s-mixed")
+    _stored(loom, "okf-dev-b", "rewritten", session_id="s-mixed")
+    built_from = {
+        "s-own": ("me", ["plan"]),
+        "s-copy": ("okf-dev-b", ["copy"]),
+        "s-mixed": ("okf-dev-b", ["rewritten", "copy"]),
+        "s-none": ("me", []),
+        "s-elsewhere": ("me", ["plan"]),
+    }
+    loom.digests = [
+        {
+            "session_id": session,
+            "agent": agent,
+            "user_id": "-",
+            "summary_text": f"{session} digest",
+            "key_facts": [f"{session} fact"] * len(keys),
+            "derived_from": keys,
+        }
+        for session, (agent, keys) in built_from.items()
+    ]
+    repo = tmp_path / "own"
+    _export(repo, "--own", evidence=True)
+    _chunks, exported = okf_ev.parse_files(okf_lint.read_bundle(repo))
+    assert [(d.session_id, d.agent, d.derived_from) for d in exported] == [
+        ("s-own", "me", ["plan"])
+    ]
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].startswith(f"wrote 2 concepts, 0 raw chunks, 1 session digests to {repo} (")
+    assert out[0].endswith(", 3 rows left out as copies (--own)")
+    assert out[1] == (
+        "  --own left out 4 session digest(s) not built from this Loom's own rows alone"
+    )
+
+
+def test_an_own_export_holds_home_the_evidence_linked_to_a_copy_that_is_high(
+    tmp_path: Path,
+    loom: _FakeLoom,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A key held home holds its evidence home, whoever wrote the row. Fails when an own
+    export writes a chunk this Loom wrote that is linked to a key whose row, a copy, is
+    `high`, does not count it as held home, or counts the copy among the high rows."""
+    monkeypatch.setattr(cli_okf, "_server_build", lambda _url: "")
+    _stored(loom, "me", "plan")
+    _stored(loom, "okf-dev-b", "secret", "okf:semantic/secret.md", sensitivity="high")
+    linked = {"plan": "sess-plan", "secret": "sess-secret"}
+    loom.chunks = [
+        {
+            "session_id": session,
+            "chunk_index": 0,
+            "content": f"{session} text",
+            "source_url": f"transcript:{session}",
+            "memory_keys": [key],
+        }
+        for key, session in linked.items()
+    ]
+    repo = tmp_path / "own"
+    _export(repo, "--own", evidence=True)
+    exported, _digests = okf_ev.parse_files(okf_lint.read_bundle(repo))
+    assert [(c.session_id, c.memory_keys) for c in exported] == [("sess-plan", ["plan"])]
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].startswith(f"wrote 1 concepts, 1 raw chunks, 0 session digests to {repo} (")
+    assert out[0].endswith(", 1 rows left out as copies (--own)")
+    assert out[1].startswith("  1 raw chunk(s) or session digest(s) stayed in the database: ")
+    assert not any("sensitivity=high" in line for line in out)
+
+
+def test_own_with_include_tombstoned_is_refused_before_any_read(
+    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A deleted row carries the trace of its removal, so nothing says who wrote it."""
+    parser = argparse.ArgumentParser()
+    cli_okf.register_okf_cli(parser.add_subparsers())
+    out = tmp_path / "own"
+    flags = ["--out", str(out), "--own", "--include-tombstoned"]
+    args = parser.parse_args(["export", "--token", _TOKEN, "--namespace", "dst", *flags])
+    assert int(args.func(args)) == 2
+    assert loom.calls == [] and not out.exists()
+    assert capsys.readouterr().err.startswith("--own does not go with --include-tombstoned: ")
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["written", "dry_run"])
+def test_without_own_an_export_writes_every_row_and_its_lines_say_nothing_of_copies(
+    tmp_path: Path,
+    loom: _FakeLoom,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    dry_run: bool,
+) -> None:
+    """Fails when an export without `--own` leaves out a copy, a marked chunk, a
+    `memory.set:` chunk or a digest built from a copy, or prints a line or a count the
+    flag adds."""
+    monkeypatch.setattr(cli_okf, "_server_build", lambda _url: "")
+    _stored(loom, "me", "plan")
+    _stored(loom, "okf-dev-b", "copy", "okf:semantic/copy.md", session_id="s-copy")
+    sources = {"s-copy": "okf:evidence/s-copy/00000.md", "memory.set:plan": "memory.set:plan"}
+    loom.chunks = [
+        {"session_id": session, "chunk_index": 0, "content": f"{session} text", "source_url": url}
+        for session, url in sources.items()
+    ]
+    digest = {"session_id": "s-copy", "agent": "okf-dev-b", "summary_text": "s-copy digest"}
+    loom.digests = [digest | {"key_facts": ["a fact"], "derived_from": ["copy"]}]
+    repo = tmp_path / "whole"
+    _export(repo, *(["--dry-run"] if dry_run else []), evidence=True)
+    out = capsys.readouterr().out.splitlines()
+    counts = "2 concepts, 2 raw chunks, 1 session digests"
+    # Two concept files, their type's index, the root index, the log, and the evidence.
+    if dry_run:
+        assert out[0] == f"would write 8 files ({counts}) to {repo}"
+        assert not repo.exists()
+    else:
+        assert out[0] == (
+            f"wrote {counts} to {repo} (8 new files, 0 changed, 0 unchanged, 0 removed)"
+        )
+        assert _concept_keys(repo) == {"plan", "copy"}
+        chunks, digests = okf_ev.parse_files(okf_lint.read_bundle(repo))
+        assert {c.session_id for c in chunks} == set(sources)
+        assert [d.session_id for d in digests] == ["s-copy"]
+    assert not any("--own" in line or "left out" in line for line in out)
+
+
+def test_an_own_export_into_the_folder_of_a_whole_export_removes_the_copies_files(
+    tmp_path: Path,
+    loom: _FakeLoom,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A folder that an export of every row wrote holds the copies' files. Fails when an
+    own export into it, which read every row, keeps one, when its dry run removes one or
+    does not list it, or when the dry run's line does not count the copies left out."""
+    monkeypatch.setattr(cli_okf, "_server_build", lambda _url: "")
+    _stored(loom, "me", "plan")
+    _stored(loom, "okf-dev-b", "copy", "okf:semantic/copy.md")
+    repo = tmp_path / "repo"
+    _export(repo)
+    copy = repo / "semantic" / "copy.md"
+    assert copy.exists()
+    capsys.readouterr()
+
+    _export(repo, "--own", "--dry-run")
+    planned = capsys.readouterr().out.splitlines()
+    # One concept file, its type's index, the root index and the log.
+    assert planned[0] == (
+        f"would write 4 files (1 concepts) to {repo}, 1 rows left out as copies (--own)"
+    )
+    assert "  remove semantic/copy.md" in planned and copy.exists()
+
+    pointer = _export(repo, "--own")
+    assert ", 1 removed), 1 rows left out as copies (--own)" in capsys.readouterr().out
+    assert not copy.exists() and _concept_keys(repo) == {"plan"}
+    assert pointer["corpus_digest"] == okf_lint.bundle_digest(okf_lint.read_bundle(repo))
+
+
+def test_two_looms_that_both_write_exchange_their_own_rows_through_a_folder_each(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Each machine imports the other's folder with an agent of that machine's name and
+    `--prune`, then exports its own rows into its folder. Fails when a copy travels back
+    to the machine that wrote its row, when a round with nothing changed writes a row or
+    changes a concept file, when the folder of a machine that holds copies only (an empty
+    bundle) stops the other's import, or when a row deleted by its writer stays on the
+    other machine."""
+    monkeypatch.setattr(cli_okf, "_server_build", lambda _url: "")
+    looms = {"dev-a": _FakeLoom(), "dev-b": _FakeLoom()}
+    repo = tmp_path / "repo"
+
+    def concept_files() -> dict[str, str]:
+        files = okf_lint.read_bundle(repo)
+        return {rel: text for rel, text in files.items() if okf.is_concept_path(rel)}
+
+    def turn(machine: str) -> str:
+        """`machine`'s run; the summary line of its export."""
+        other = "dev-b" if machine == "dev-a" else "dev-a"
+        monkeypatch.setattr(cli_okf, "_Client", lambda *_a: looms[machine])
+        if (repo / other).is_dir():
+            assert _run(repo / other, "--prune", agent=f"okf-{other}") == 0
+        capsys.readouterr()
+        _export(repo / machine / "dst", "--own")
+        return capsys.readouterr().out.splitlines()[0]
+
+    def rows(machine: str) -> dict[tuple[str, str], str]:
+        """(agent, key) of each row `machine` holds → its trace."""
+        held = looms[machine].rows
+        return {(agent, key): row["source_trace"] for (agent, _s, key), row in held.items()}
+
+    _stored(looms["dev-a"], "ana", "a-kept")
+    _stored(looms["dev-a"], "ana", "a-deleted")
+    assert turn("dev-a").endswith(", 0 rows left out as copies (--own)")
+    # dev-b holds copies only: its folder is an empty bundle, which dev-a's import takes.
+    assert turn("dev-b").startswith("wrote 0 concepts to ")
+    assert turn("dev-a").endswith(", 0 rows left out as copies (--own)")
+    assert rows("dev-a") == {("ana", "a-kept"): "", ("ana", "a-deleted"): ""}
+    assert rows("dev-b") == {
+        ("okf-dev-a", "a-kept"): "okf:semantic/a-kept.md",
+        ("okf-dev-a", "a-deleted"): "okf:semantic/a-deleted.md",
+    }
+
+    # A round with nothing changed.
+    files = concept_files()
+    for fake in looms.values():
+        fake.calls.clear()
+    assert turn("dev-b").endswith(", 2 rows left out as copies (--own)")
+    assert turn("dev-a").endswith(", 0 rows left out as copies (--own)")
+    assert [fake.writes() for fake in looms.values()] == [[], []]
+    assert concept_files() == files
+
+    # dev-a deletes a row it wrote, and dev-b writes one of its own.
+    del looms["dev-a"].rows[("ana", "-", "a-deleted")]
+    _stored(looms["dev-b"], "ben", "b-new")
+    turn("dev-a")
+    turn("dev-b")
+    turn("dev-a")
+    assert rows("dev-a") == {("ana", "a-kept"): "", ("okf-dev-b", "b-new"): "okf:semantic/b-new.md"}
+    assert rows("dev-b") == {
+        ("okf-dev-a", "a-kept"): "okf:semantic/a-kept.md",
+        ("ben", "b-new"): "",
+    }
+    assert sorted(concept_files()) == [
+        "dev-a/dst/semantic/a-kept.md",
+        "dev-b/dst/semantic/b-new.md",
+    ]
 
 
 _CALLER_TOKENS = {
