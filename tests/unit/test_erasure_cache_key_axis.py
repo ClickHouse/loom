@@ -454,7 +454,8 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
     monkeypatch.setattr("server.memory.app.link_suggestions.scrub_redacted", _no_suggestions)
     purged: list[tuple[str, str, list[tuple[str, str, str, str]]]] = []
 
-    async def _purge_requests(org, namespace, keys, *, ch=None):
+    async def _purge_requests(org, namespace, keys, *, through=None, kept=None, ch=None):
+        assert through is None and kept is None  # the store's own redaction: every request
         purged.append((org, namespace, list(keys)))
 
     monkeypatch.setattr("server.memory.store.change_requests.purge_keys", _purge_requests)
