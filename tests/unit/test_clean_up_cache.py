@@ -196,3 +196,73 @@ async def test_a_page_under_a_narrowing_audience_lists_and_counts_only_rows_it_m
     assert [(g.group, g.total) for g in out.groups] == [("misleading", 1)]
     assert out.next_cursor is None
     clean_up._kept.clear()
+
+
+@pytest.mark.asyncio
+async def test_a_copied_memorys_row_names_its_class_and_its_source_ref_is_fenced(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each row names the copied class of its memory's head: `imported` and `external` as
+    stored, `imported` for a head that names no class, "" for one written in Loom. Over
+    MCP the fence then wraps a copied row's `source_ref` and leaves the others' as they
+    are. Fails when a row names no class, so a copied memory's trace reaches a model
+    unfenced, or when a head that names no class is read as written in Loom."""
+    from server.memory.domain.prompt_fence import fence_untrusted
+
+    classes = {"imported": "imported", "external": "external", "unnamed": "", "own": "asserted"}
+    heads = {
+        key: memory_head(
+            org="o",
+            namespace="n",
+            memory_key=key,
+            memory_id=f"6f1c0c1e-5d0b-4d5e-9a57-2a1c8a3f7b1{i}",
+            source_trace=f"notes/{key}.md",
+            source_class=stored,
+        )
+        for i, (key, stored) in enumerate(classes.items())
+    }
+    rows = [
+        ReportRow(
+            memory_key=h.memory_key,
+            memory_id=str(h.memory_id),
+            agent=h.agent,
+            user_id=h.user_id,
+            session_id=h.session_id,
+            sha=h.content_sha256,
+            written_on="2026-01-01",
+            misled=3,
+        )
+        for h in heads.values()
+    ]
+
+    async def group_rows(org: str, namespace: str, group: Group, **_: Any) -> Any:
+        return rows, len(rows)
+
+    async def by_keys(keys: Any, **_: Any) -> Any:
+        return {k: heads[k[5]] for k in keys}
+
+    async def no_window(org: str, namespace: str) -> None:
+        return None
+
+    monkeypatch.setattr(clean_up.store, "group_rows", group_rows)
+    monkeypatch.setattr(clean_up, "memory_rows_by_identity_keys", by_keys)
+    monkeypatch.setattr(clean_up.past_time, "window_days", no_window)
+    monkeypatch.setattr(clean_up, "request_scope", lambda: ReadFilters("namespace", None, None))
+    clean_up._kept.clear()
+
+    out = await clean_up.handle_memory_clean_up(
+        MemoryCleanUpInput(org="o", namespace="n", group="misleading")
+    )
+    assert {r.memory_key: r.source_class for r in out.rows} == {
+        "imported": "imported",
+        "external": "external",
+        "unnamed": "imported",
+        "own": "",
+    }
+    fenced, count = fence_untrusted(out.model_dump(mode="json"), "0a1b2c3d")
+    served = {r["memory_key"]: r["source_ref"] for r in fenced["rows"]}
+    assert count == 3
+    for key in ("imported", "external", "unnamed"):
+        assert served[key] == f"<<data source_ref 0a1b2c3d>>\nnotes/{key}.md\n<</data 0a1b2c3d>>"
+    assert served["own"] == "notes/own.md"
+    clean_up._kept.clear()

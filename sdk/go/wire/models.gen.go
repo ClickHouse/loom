@@ -1895,6 +1895,7 @@ type CleanUpRow struct {
 	ServedDays   *int64  `json:"served_days,omitempty"`
 	LastServedOn *string `json:"last_served_on,omitempty"`
 	SourceRef    *string `json:"source_ref,omitempty"`
+	SourceClass  *string `json:"source_class,omitempty"`
 }
 
 // ClockView is a model used by Loom operations.

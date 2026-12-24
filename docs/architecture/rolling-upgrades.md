@@ -19202,7 +19202,7 @@ in ClickHouse as before.
 
 802. **`memory.changes` and `memory.clean_up` are content reads** (no migration;
      `audience` on both ops and `include_per_item` on `memory.clean_up`, the `audience`
-     echo in both answers). N classes as content the free text a writer sent that each
+     echo in both answers, `source_class` on `memory.clean_up`'s rows). N classes as content the free text a writer sent that each
      serves, `memory.changes`' `source_trace` and `memory.clean_up`'s `source_ref`, as
      `memory.get` and `memory.history` class their `source_trace`. So on N each op reads
      for the audience its field, the `X-Loom-Audience` header or the token's
@@ -19228,15 +19228,18 @@ in ClickHouse as before.
      page judge such a key by that head. N-1 judges it by whichever head it read last, and
      under the Postgres authority by the namespace's head alone, so on N-1 a past-time
      read answers a key whose only head is in the shadow as one that never existed.
-     N-1 answers as before: it
-     names the new fields in `ignored_args`, reads neither the header nor the claim, and
-     answers for the caller alone with no echo, which the SDKs and `loom call` read as
-     not applied when they sent an audience; it serves a bot that names no audience,
-     records no run read for the call, and refuses a grants-only bot by the op's name.
+     N's `memory.clean_up` rows name the copied class of their memory's head
+     (`ifc.copied_class(provenance.fenced_class(...))`, from the head the page reads
+     already), so over MCP a copied memory's `source_ref` is fenced; N-1's rows name no
+     class and serve it unfenced. N-1 answers as before: it names the new fields in
+     `ignored_args`, reads neither the header nor the claim, and answers for the caller
+     alone with no echo, which the SDKs and `loom call` read as not applied when they
+     sent an audience; it serves a bot that names no audience, records no run read for
+     the call, and refuses a grants-only bot by the op's name.
      Each replica answers by its own rule, and neither stores anything N-1 cannot read,
      so a rollback needs no step. `tests/unit/test_memory_changes.py`,
      `tests/unit/test_past_time_label_sql.py`, `tests/unit/test_past_time_read.py`,
-     `tests/unit/test_clean_up_cache.py`,
+     `tests/unit/test_clean_up_cache.py`, `tests/unit/test_untrusted_fence.py`,
      `tests/unit/test_returns_content_audience_models.py`,
      `tests/unit/test_applied_fields.py` and
      `tests/integration/test_past_time_heads_pg.py` check N's side; the mixed-version

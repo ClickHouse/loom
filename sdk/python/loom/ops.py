@@ -33683,6 +33683,7 @@ class CleanUpRow(TypedDict, total=False):
     served_days: NotRequired[int]
     last_served_on: NotRequired[str]
     source_ref: NotRequired[str]
+    source_class: NotRequired[str]
 
 
 class MemoryClearInput(TypedDict, total=False):

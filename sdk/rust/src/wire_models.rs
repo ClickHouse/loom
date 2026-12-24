@@ -95375,6 +95375,8 @@ pub struct CleanUpRow {
     pub last_served_on: String,
     #[serde(default = "default_clean_up_row_source_ref")]
     pub source_ref: String,
+    #[serde(default = "default_clean_up_row_source_class")]
+    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -167896,6 +167898,9 @@ fn default_clean_up_row_last_served_on() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_clean_up_row_source_ref() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_clean_up_row_source_class() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_clean_up_output_rows() -> Vec<CleanUpRow> {

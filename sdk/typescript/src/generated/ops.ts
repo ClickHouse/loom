@@ -18242,6 +18242,7 @@ export interface CleanUpRow {
   served_days?: number;
   last_served_on?: string;
   source_ref?: string;
+  source_class?: string;
 }
 
 export interface MemoryCleanUpOutput {

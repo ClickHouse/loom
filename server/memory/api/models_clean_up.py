@@ -65,6 +65,9 @@ class CleanUpRow(BaseModel):
     # What the memory was written from (its `source_trace`, text its writer sent); "" when
     # it names nothing.
     source_ref: Annotated[str, CONTENT] = ""
+    # `imported` or `external` when the memory was copied from outside Loom, `imported`
+    # when it names no class, else "": over MCP a copied row's `source_ref` is fenced.
+    source_class: str = ""
 
 
 class MemoryCleanUpOutput(AudienceEcho):
