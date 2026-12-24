@@ -112,7 +112,6 @@ UNBOUNDED: dict[str, str] = {
     "server/code/app/index/pr_overlay.py::_BINDING": _IN_FLIGHT,
     "server/code/app/index/pr_overlay.py::_RUNNING": _IN_FLIGHT,
     "server/code/app/index_status.py::_ledger_passes_inflight": _IN_FLIGHT,
-    "server/code/app/index_status.py::_status_refreshing": _IN_FLIGHT,
     "server/code/app/search/vector.py::_DEFAULT_VECTOR_MODEL_WARNED": _CODE_KEYED,
     "server/code/domain/index/repos.py::_config_errors_logged": _CODE_KEYED,
     "server/code/domain/index/repos.py::_skipped_logged": _CODE_KEYED,

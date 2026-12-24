@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import json
 import logging
 import math
@@ -54,8 +55,9 @@ from server.code.domain.index.state import (
 )
 from server.code.store.index import CodeRepo, counts_kept_s, parse_shared_counts
 from server.core.background import create_deferred_task
-from server.core.ch import sequential_reads
-from server.core.ttl_cache import ENTRY_LIFE_MAX_S, TtlCache
+from server.core.ch import sequential_reads, shared_context
+from server.core.single_flight import SingleFlight
+from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 from server.settings import settings
 
@@ -67,30 +69,39 @@ logger = logging.getLogger(__name__)
 
 # The status is caller-independent and costly per repository (a state read plus four git
 # subprocesses; a serial listing of ~20 repositories took over a second), so one answer per
-# (org, namespace) serves every caller for `code_status_ttl_s`, and a cold listing computes
-# the misses concurrently under a small semaphore instead of in series. The entry keeps the
-# notes of the reads its status fell back on, and each answer it serves names them again.
-# A stale answer is served while it refreshes, so an entry expires only at the server
-# caches' erasure bound, which each refresh starts again. The cap bounds memory, since a
-# whole status is up to about 235 KiB: a listing of more entries than it holds reads each
-# status once, from the cache, a published row or a computation.
-_status_cache: TtlCache[tuple[str, str], tuple[float, CodeIndexStatusOutput, list[str]]] = TtlCache(
-    ENTRY_LIFE_MAX_S, name="code.repo_status", maxsize=4096
+# (org, namespace) serves every caller for `code_status_ttl_s`, counted from the start of
+# its computation, and none after that: a caller that asks once after a pause would act on
+# a head as old as the pause. Past it the call computes the status, and the callers that
+# arrive while it runs share that computation. A cold listing computes the misses
+# concurrently under a small semaphore instead of in series. The entry keeps the notes of
+# the reads its status fell back on, and each answer it serves names them again. The cap
+# bounds memory, since a whole status is up to about 235 KiB: a listing of more entries
+# than it holds reads each status once, from the cache, a published row or a computation.
+# (when its computation began, the status, the notes of its reads)
+_Kept = tuple[float, CodeIndexStatusOutput, list[str]]
+_status_cache: TtlCache[tuple[str, str], _Kept] = TtlCache(
+    lambda: settings.code_status_ttl_s, name="code.repo_status", maxsize=4096
 )
+_status_computing: SingleFlight[tuple[str, str], _Kept] = SingleFlight()
 _status_sem = asyncio.Semaphore(8)
 
 
+def _kept_status(key: tuple[str, str]) -> _Kept | None:
+    """The kept status of `key` whose computation began less than `code_status_ttl_s` ago.
+    The setting is live and the cache gave the entry the TTL of its put, so a lowered one
+    is checked here."""
+    hit = _status_cache.get(key)
+    if hit is None or time.monotonic() - hit[0] >= settings.code_status_ttl_s:
+        return None
+    return hit
+
+
 async def _repo_status_cached(
-    cfg: Any,
-    *,
-    max_age_s: float | None = None,
-    state: IndexState | None = None,
-    listing: bool = False,
+    cfg: Any, *, state: IndexState | None = None, listing: bool = False
 ) -> CodeIndexStatusOutput:
-    """Fresh within `max_age_s`: the cached answer. Stale: the cached answer NOW, and one
-    background refresh so the next caller gets a fresh one — a listing is never slower than a
-    dict read once the cache is warm (a lapsed 30 s window would otherwise make a page load pay
-    a cold `code.repos`). Missing: compute.
+    """The status kept within `code_status_ttl_s`, else one computed for this call and the
+    calls that arrive while it runs: a page load after a pause waits for the reads of a
+    cold status rather than show the index as it was when the process was last asked.
 
     An entry another Loom instance indexes is never kept: its status is built from the
     state read for this call (`state`, else one read here), which another process's
@@ -100,41 +111,33 @@ async def _repo_status_cached(
             return await (
                 _repo_status(cfg, state=state) if state is not None else _repo_status(cfg)
             )
-    if max_age_s is None:
-        max_age_s = settings.code_status_ttl_s
     key = (cfg.org, cfg.namespace)
-    hit = _status_cache.get(key)
-    now = time.monotonic()
-    if hit is not None:
-        degradations.restore(hit[2])
-        if now - hit[0] < max_age_s:
-            return hit[1]
-        if key not in _status_refreshing:
-            _status_refreshing.add(key)
-            create_deferred_task(_refresh_repo_status(cfg, state=state))
-        return hit[1]
-    # Another process may have computed this status within the TTL and published it; with a
-    # per-process memo alone, a multi-process web tier answers most dashboard calls cold. The
-    # published row is listing-grade (no registry, files or workers) — only the listing reads
-    # it, and it is never memoized, so code.index_status always gets a whole status.
-    if listing:
-        published = published_status_snapshot(state, max_age_s=max_age_s)
-        if published is not None:
-            return published
-    return await _compute_repo_status(cfg, state=state)
+    kept = _kept_status(key)
+    if kept is None:
+        # Another process may have computed this status within the TTL and published it; with
+        # a per-process memo alone, a multi-process web tier answers most dashboard calls
+        # cold. The published row is listing-grade (no registry, files or workers) — only the
+        # listing reads it, and it is never memoized, so code.index_status always gets a
+        # whole status.
+        if listing:
+            published = published_status_snapshot(state)
+            if published is not None:
+                return published
+        # Every caller reads this answer: none of the first one's claims or deadlines.
+        kept = await _status_computing.run(
+            key, functools.partial(_compute_repo_status, cfg, state=state), context=shared_context()
+        )
+    degradations.restore(kept[2])
+    return kept[1]
 
 
 STATUS_SNAPSHOT_KEY = "status_snapshot"
 
 
-def published_status_snapshot(
-    state: IndexState | None, *, max_age_s: float | None = None
-) -> CodeIndexStatusOutput | None:
+def published_status_snapshot(state: IndexState | None) -> CodeIndexStatusOutput | None:
     """The `status_snapshot` state row another
-    process published within `max_age_s`, as the status it holds; None for
+    process published within `code_status_ttl_s`, as the status it holds; None for
     no row, a stale one, or one that does not parse (the caller computes)."""
-    if max_age_s is None:
-        max_age_s = settings.code_status_ttl_s
     if not state:
         return None
     row = state.get(STATUS_SNAPSHOT_KEY)
@@ -144,7 +147,7 @@ def published_status_snapshot(
     if not isinstance(at, datetime):
         return None
     at_utc = at if at.tzinfo else at.replace(tzinfo=UTC)
-    if (datetime.now(UTC) - at_utc).total_seconds() > max_age_s:
+    if (datetime.now(UTC) - at_utc).total_seconds() > settings.code_status_ttl_s:
         return None
 
     try:
@@ -208,46 +211,27 @@ async def _publish_status_snapshot(cfg: Any, st: CodeIndexStatusOutput) -> None:
         )
 
 
-_status_refreshing: set[tuple[str, str]] = set()
-
-
-async def _compute_repo_status(
-    cfg: Any, *, state: IndexState | None = None
-) -> CodeIndexStatusOutput:
-    key = (cfg.org, cfg.namespace)
+async def _compute_repo_status(cfg: Any, *, state: IndexState | None = None) -> _Kept:
+    """One status, computed and kept with the notes of its reads. It runs as the task its
+    callers share (`_status_computing`), so its notes are each caller's to list."""
+    began = time.monotonic()  # before the wait for a slot, which the status's age covers
     async with _status_sem:
-        hit = _status_cache.get(key)
-        if hit is not None and time.monotonic() - hit[0] < settings.code_status_ttl_s:
-            degradations.restore(hit[2])
-            return hit[1]
         # its own notes: a listing computes the other repositories' statuses alongside
-        with degradations.unit():
+        with degradations.scoped():
             # a caller without a prefetched state (code.index_status, tests' fakes)
             # keeps the one-argument call
             st = await (_repo_status(cfg, state=state) if state is not None else _repo_status(cfg))
-            noted, kept = degradations.current(), degradations.keepable()
-        _status_cache.put(key, (time.monotonic(), st, noted))
-        if kept:  # another process's listing would serve the row without its notes
-            create_deferred_task(_publish_status_snapshot(cfg, st))
-        return st
-
-
-async def _refresh_repo_status(cfg: Any, *, state: IndexState | None = None) -> None:
-    # a task of the request that served the stale entry: its notes are no part of that answer
-    degradations.begin()
-    key = (cfg.org, cfg.namespace)
-    try:
-        await _compute_repo_status(cfg, state=state)
-    except Exception as e:  # noqa: BLE001 — a failed refresh keeps the stale answer
-        logger.debug("code.repos: status refresh failed for %s: %s", key, e)
-    finally:
-        _status_refreshing.discard(key)
+            noted, whole = degradations.current(), degradations.keepable()
+    kept = (began, st, noted)
+    _status_cache.put((cfg.org, cfg.namespace), kept, started=began)
+    if whole:  # another process's listing would serve the row without its notes
+        create_deferred_task(_publish_status_snapshot(cfg, st))
+    return kept
 
 
 def reset_repo_status_cache() -> None:
     """Tests, and a refresh that must be seen at once."""
     _status_cache.clear()
-    _status_refreshing.clear()
     _lag_cache.clear()
     _ledger_passes_cache.clear()
     _coverage_cache.clear()
@@ -916,9 +900,8 @@ _NOT_LOOKED_UP: Any = object()
 
 def _fresh_heads(st: CodeIndexStatusOutput, state: IndexState) -> None:
     """The heads a coverage answer is judged against, from this call's state read. The cached
-    status is stale-while-revalidate: a web process not asked for an hour would answer its
-    hour-old `git_head`, so one call could say a commit was covered and the next that it was
-    not."""
+    status is up to `code_status_ttl_s` old: against its `git_head` a commit indexed since
+    would read as not covered, and as covered on the next call."""
     for key in ("git_head", "clone_head"):
         if value := state_value(state, key):
             setattr(st, key, value)

@@ -104,7 +104,6 @@ server/code/app/index/tier_health.py::record::1                                 
 server/code/app/index/tier_health.py::refresh_failing::1                               logged_only_nonanswer  # the registry refresh timer's failing-tier snapshot keeps its last reading
 server/code/app/index_status.py::_commit_missing::1                                    noted_by_caller  # lag_between notes git_mirror: lag_unknown
 server/code/app/index_status.py::_publish_status_snapshot::1                           write
-server/code/app/index_status.py::_refresh_repo_status::1                               logged_only_nonanswer
 server/code/app/index_status.py::_table_summary_cached::2                              write
 server/code/app/index_status.py::published_status_snapshot::1                          cache_fallback
 server/code/app/ingest.py::_one_refresh::1                                            write

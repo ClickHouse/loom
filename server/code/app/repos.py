@@ -19,7 +19,7 @@ from server.code.api.models_repos import (
 from server.code.api.models_status import CodeIndexStatusOutput
 from server.code.app import groups, pr_decisions_state
 from server.code.app.common import require_code_intel
-from server.code.app.index_status import _repo_status_cached, _s, _status_cache
+from server.code.app.index_status import _kept_status, _repo_status_cached, _s
 from server.code.app.spans import set_code_span_attributes
 from server.code.domain.index import repo_documents
 from server.code.domain.index.remote import (
@@ -369,7 +369,7 @@ async def _warm_statuses(entries: list[Any]) -> tuple[_StatusOf, dict[tuple[str,
     from server.code.app import watches
 
     cold = [
-        c for c in entries if externally_indexed(c) or (c.org, c.namespace) not in _status_cache
+        c for c in entries if externally_indexed(c) or _kept_status((c.org, c.namespace)) is None
     ]
     states: dict[tuple[str, str], dict[str, Any]] = {}
     if cold:
