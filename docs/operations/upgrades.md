@@ -1065,8 +1065,8 @@ previous build, move what each holds to a namespace of another name, erase it
 Migration 350 adds the label columns to the head and dependent tables and creates the
 label state tables, and Postgres migration 151 adds their Postgres twins and the
 working-memory columns. While a replica of the previous build serves, it writes version
-rows without the columns; no build writes a label yet, so nothing is lost.
-`ops.capabilities` reports `write_labels: pending`. An op that is not read-only refuses an
+rows without the columns; no labelled row is written before every replica carries them, so
+nothing is lost. An op that is not read-only refuses an
 unknown `dry_run` or `preview_sha256` argument with 422 `UNKNOWN_ARGUMENT` and changes
 nothing, so a dry run sent to a replica that does not know it is never run for real.
 
@@ -1151,6 +1151,23 @@ refuses the reads of every bot that can write, and every `run.begin` whose run i
 recorded, a person's too, since its begin row is that insert; `loom doctor` and
 `/v1/health` say so (`run_reads_durability`). Configure the Postgres authority, or add a
 third replica.
+
+## Labelled writes
+
+`memory.set`, `memory.pin` and `knowledge.upsert` store a write whose label names a
+namespace in the target's derived shadow
+([storing a labelled write](../architecture/labels.md#storing-a-labelled-write)), only
+once every live replica runs migration 358. Until then such a write answers 503
+`OVERLOADED`, reason `rollout_incomplete`, `retry_after_s` 30, and stores nothing; a write
+whose label only removes namespaces waits for migration 332 the same way.
+`ops.capabilities` and `GET /v1/whoami` report `write_labels: pending` until then, and
+`enforced` after. A replica of the previous build serves no shadow row to any read, so a
+labelled row stays hidden from it. A bot whose labelled writes must wait builds its client
+with `require_write_labels`, which holds those three ops until it reads `enforced`; every
+other write of content, such as `knowledge.add` or `memory.bulk_set`, is stored unlabelled
+whatever the option ([headless bots](../guides/headless-bots.md#reads-that-label-writes)).
+Do not roll back below migration 332 once a labelled row is stored: a build before it
+reads a shadow as an ordinary namespace.
 
 ## The speaker erasure request
 

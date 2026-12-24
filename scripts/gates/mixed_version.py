@@ -226,6 +226,16 @@ Then it writes from each build and reads from the other, and checks:
   either build: N-1 refuses a dataset kind it does not serve or a plan it cannot
   read, and N refuses the field with reason `unknown_facet`, as the gate's namespace
   holds no source that declares it;
+- a row stored in a target's derived shadow (`<namespace>~derived`) reaches no read of
+  the target on a base build that admits no shadow row: its `memory.get`, `memory.list`,
+  `memory.search` and `knowledge.search`, an admin's `namespace.snapshot` and
+  `erasure.export` of the target, and a platform admin's org-wide `erasure.export` of the
+  row's user each answer and serve no shadow value and name no shadow, and a write it
+  takes with `labels` stores no row in the shadow (a base that does not know the field
+  names it in `ignored_args`); while a base build without the label-write migration
+  serves, N answers a write whose label names a namespace with a 503
+  `rollout_incomplete` and stores nothing (the reads skipped where N-1 admits shadow
+  rows, the refusal where N-1 carries the migration);
 - a column only a newer schema has (`ALTER ADD` here, as N+1's migration
   would) survives a version write by a build that does not know it
   (server/core/rmt_carry.py);
@@ -1006,12 +1016,14 @@ def mint(
     session_id: str | None = None,
     parents: list[str] | None = None,
     first_party: bool = False,
+    also: tuple[str, ...] = (),
 ) -> str:
     """A token every build verifies; `person`: a person's, which the admin routes that
     make lasting credentials require; `bot_flags`: the flags a bot's row gives its token;
     `session_id`: the sign-in session it comes from, which a person's own ops require;
     `parents`: the ids whose revocation ends it; `first_party`: a sign-in at Loom's own
-    page, which a person's approval of a bot requires."""
+    page, which a person's approval of a bot requires; `also`: namespaces it reaches
+    beside `ns`."""
     os.environ.setdefault("LOOM_JWT_SECRET", JWT_SECRET)
     import jwt
 
@@ -1020,7 +1032,7 @@ def mint(
     raw = mint_token(
         subject=subject,
         org=org,
-        namespaces=[ns],
+        namespaces=[ns, *also],
         roles=[role],
         ttl_seconds=3600,
         secret=JWT_SECRET,
@@ -1145,6 +1157,7 @@ class Scenario:
         self.audience_required_bots_wait_for_the_fleet()
         self.group_consent_across()
         self.consent_audiences_wait_for_the_fleet()
+        self.labelled_rows_across()
         self.workstream_briefs_across()
         self.relation_fields_across()
         self.vocabulary_fields_across()
@@ -3392,6 +3405,112 @@ class Scenario:
             and "parent_run" in (child.get("ignored_args") or [])
             and not child.get("parent_run"),
             "N-1 opens a run sent with parent_run, naming the field in ignored_args",
+        )
+
+    def labelled_rows_across(self) -> None:
+        """A memory row stored in `c`'s derived shadow under a label naming `r1`, seeded
+        to ClickHouse as N stores it, once for no user and once for a user. A base build
+        that admits no shadow row reads the shadow as a namespace nobody names: each read
+        answers, and a reader of `c` and `r1` reads no shadow value and no shadow name
+        through it, nor does an admin of both through a snapshot or an export of `c`, nor
+        a platform admin through an org-wide export of the user. A write it takes with
+        `labels` stores no row in the shadow (a base that does not know the field names it
+        in `ignored_args`). While a base build without the label-write migration serves, N
+        refuses the same write with a 503 `rollout_incomplete` and stores nothing. A base
+        build that admits shadow rows is no such replica."""
+        tree = self.builds["N-1"].tree
+        admission = tree / "server" / "auth" / "namespace_labels.py"
+        if admission.exists() and "def shadow_sets" in admission.read_text():
+            print("  skip  labelled rows: N-1 admits shadow rows")
+            return
+        tag = uuid.uuid4().hex[:6]
+        c, r1 = f"labels-c-{tag}", f"labels-r1-{tag}"
+        token = mint(self.org, c, role="writer", subject=f"sa:labels-{tag}", also=(r1,))
+        value = f"the shadow row {tag}"
+        shadow, user = f"{c}~derived", f"labels-user-{tag}"
+        seed = {"org": self.org, "ns": shadow, "value": value, "entry": f"{r1}#0"}
+        for user_id in ("-", user):
+            sql(
+                self.ch_port,
+                "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id,"
+                " memory_key, memory_type, value, version, memory_id, label_set_id,"
+                " input_namespaces) SELECT {org:String}, {ns:String}, 'gate', {user:String},"
+                " '-', 'summary', 'semantic', {value:String}, 1, generateUUIDv4(), 7,"
+                " [{entry:String}]",
+                {**seed, "user": user_id},
+            )
+        at = {"org": self.org, "namespace": c, "agent": "gate"}
+        admin = mint(self.org, c, role="admin", subject=f"sa:labels-admin-{tag}", also=(r1,))
+        operator = mint(self.org, "*", role="platform_admin")
+        export = {"org": self.org, "requester": "gate"}
+        of_target = [
+            ("memory.get", {**at, "memory_key": "summary"}, token),
+            ("memory.list", at, token),
+            ("memory.search", {**at, "query": "the shadow row"}, token),
+            (
+                "knowledge.search",
+                {"org": self.org, "namespace": c, "query": "the shadow row"},
+                token,
+            ),
+            ("namespace.snapshot", {"org": self.org, "namespace": c}, admin),
+            ("erasure.export", {**export, "scope_type": "namespace", "scope_value": c}, admin),
+        ]
+        reads = [(f"the {op} of the target", op, body, caller) for op, body, caller in of_target]
+        org_wide = {**export, "scope_type": "user_id", "scope_value": user}
+        reads.append(
+            ("the org-wide export of the row's user", "erasure.export", org_wide, operator)
+        )
+        for what, op, body, caller in reads:
+            # A refusal shows nothing about shadow rows: each read must answer.
+            try:
+                text = json.dumps(self.call("N-1", op, body, caller))
+            except AssertionError as e:
+                print(f"  {e}")
+                self.check(False, f"N-1 answers {what}")
+                continue
+            self.check(
+                value not in text and "~derived" not in text,
+                f"N-1 serves no shadow row in {what}",
+            )
+        write = {**at, "memory_key": f"labelled-{tag}", "value": "a summary", "labels": [r1]}
+        try:
+            stored = self.call("N-1", "memory.set", write, token)
+        except AssertionError as e:
+            print(f"  {e}")
+            stored = {}
+        if not (tree / "server" / "memory" / "api" / "models_labels.py").exists():
+            self.check(
+                "labels" in (stored.get("ignored_args") or []),
+                "N-1 names labels in ignored_args",
+            )
+        self.check(
+            self.stored_rows(f"labelled-{tag}", shadow) == "0",
+            "N-1 stores no row of a write sent with labels in the shadow",
+        )
+        if any((tree / "schemas" / "migrations").glob("*_run_reads.sql")):
+            print("  skip  labelled write refusal: N-1 carries the label-write migration")
+            return
+        refused = httpx.post(
+            f"{self.new.url}/v1/memory.set",
+            json={**write, "memory_key": f"refused-{tag}"},
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=CALL_TIMEOUT_S,
+        )
+        self.check(
+            refused.status_code == 503 and "rollout_incomplete" in refused.text,
+            f"while N-1 serves, N refuses a labelled write ({refused.status_code})",
+        )
+        self.check(self.stored_rows(f"refused-{tag}") == "0", "N stores nothing of the write")
+
+    def stored_rows(self, key: str, namespace: str = "") -> str:
+        """How many `loom.memory` rows of the scenario's org hold `key`, in `namespace`
+        when one is named."""
+        where = " AND namespace = {ns:String}" if namespace else ""
+        return sql(
+            self.ch_port,
+            "SELECT count() FROM loom.memory WHERE org = {org:String}"
+            " AND memory_key = {key:String}" + where,
+            {"org": self.org, "key": key, "ns": namespace},
         )
 
     def audience_across(self) -> None:

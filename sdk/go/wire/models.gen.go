@@ -15131,6 +15131,7 @@ type KnowledgeUpsertOutput struct {
 	LastDecision         Optional[LastDecisionOut] `json:"last_decision,omitempty"`
 	LabelChecked         Optional[bool]            `json:"label_checked,omitempty"`
 	LabelUncheckedReason *string                   `json:"label_unchecked_reason,omitempty"`
+	InputNamespaces      *[]string                 `json:"input_namespaces,omitempty"`
 	DocID                string                    `json:"doc_id"`
 	ChunksCreated        int64                     `json:"chunks_created"`
 	ChunksSuperseded     int64                     `json:"chunks_superseded"`
@@ -19745,6 +19746,7 @@ type MemorySetOutput struct {
 	Audience                 Optional[string]   `json:"audience,omitempty"`
 	LabelChecked             Optional[bool]     `json:"label_checked,omitempty"`
 	LabelUncheckedReason     *string            `json:"label_unchecked_reason,omitempty"`
+	InputNamespaces          *[]string          `json:"input_namespaces,omitempty"`
 	Version                  int64              `json:"version"`
 	Pinned                   *bool              `json:"pinned,omitempty"`
 	MemoryID                 *string            `json:"memory_id,omitempty"`

@@ -16167,6 +16167,15 @@ var sessionContentOperations = map[string]bool{
 	"working_memory.set":        true,
 }
 
+// Operations that store content under a label the server computes: a client
+// built with RequireWriteLabels sends one only once the server reports labels
+// enforced.
+var storesContentOperations = map[string]bool{
+	"knowledge.upsert": true,
+	"memory.pin":       true,
+	"memory.set":       true,
+}
+
 // Operations whose answer carries the coverage block: the request fields that ask
 // for another time, and the answer field that holds the block.
 var pastTimeOperations = map[string]pastTimeOperation{

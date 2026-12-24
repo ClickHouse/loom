@@ -526,6 +526,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "erasure.export": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "erasure.list": (
@@ -1670,6 +1671,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "namespace.search_categories": ("sdk_method",),
     "namespace.snapshot": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "namespace.summary": ("sdk_method",),

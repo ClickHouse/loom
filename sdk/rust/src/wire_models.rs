@@ -4342,6 +4342,11 @@ pub(crate) const SESSION_CONTENT_OPS: &[&str] = &[
     "working_memory.set",
 ];
 
+/// The operations that store content under a label the server computes: a client
+/// built with `require_write_labels` sends one only once the server reports labels
+/// enforced.
+pub(crate) const STORES_CONTENT: &[&str] = &["knowledge.upsert", "memory.pin", "memory.set"];
+
 /// The operations that declare `replays` false: the server keeps no answer of a
 /// keyed call, so a resend under the same key runs the operation again.
 pub(crate) const NO_REPLAY_OPS: &[&str] = &[
@@ -14135,6 +14140,8 @@ pub struct MemorySetOutput {
     pub label_checked: Option<bool>,
     #[serde(default = "default_memory_set_output_label_unchecked_reason")]
     pub label_unchecked_reason: String,
+    #[serde(default = "default_memory_set_output_input_namespaces")]
+    pub input_namespaces: Vec<String>,
     pub version: u64,
     #[serde(default = "default_memory_set_output_pinned")]
     pub pinned: bool,
@@ -83927,6 +83934,8 @@ pub struct KnowledgeUpsertOutput {
     pub label_checked: Option<bool>,
     #[serde(default = "default_knowledge_upsert_output_label_unchecked_reason")]
     pub label_unchecked_reason: String,
+    #[serde(default = "default_knowledge_upsert_output_input_namespaces")]
+    pub input_namespaces: Vec<String>,
     pub doc_id: String,
     pub chunks_created: Integer,
     pub chunks_superseded: Integer,
@@ -152525,6 +152534,9 @@ fn default_memory_set_output_label_checked() -> Option<bool> {
 fn default_memory_set_output_label_unchecked_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_memory_set_output_input_namespaces() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_memory_set_output_pinned() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -164111,6 +164123,9 @@ fn default_knowledge_upsert_output_label_checked() -> Option<bool> {
 }
 fn default_knowledge_upsert_output_label_unchecked_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_upsert_output_input_namespaces() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_upsert_output_duplicate_of_uri() -> String {
     serde_json::from_str("\"\"").expect("schema default")

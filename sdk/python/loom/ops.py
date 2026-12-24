@@ -24,6 +24,7 @@ __all__ = [
     "OP_NAMES",
     "PAST_TIME_OPS",
     "REPLY_CHARS_MAX",
+    "STORES_CONTENT",
     "TOOLSET_MAX_CHARS",
     "OpName",
     "OpSpec",
@@ -9862,6 +9863,16 @@ REPLY_CHARS_MAX = 1_000_000
 
 # The longest toolset value a token mint takes.
 TOOLSET_MAX_CHARS = 64
+
+# The writes that store content under a label the server computes: a client built
+# with `require_write_labels` sends one only once the server reports labels enforced.
+STORES_CONTENT: frozenset[str] = frozenset(
+    {
+        "knowledge.upsert",
+        "memory.pin",
+        "memory.set",
+    }
+)
 
 
 def spec(name: str) -> Optional[OpSpec]:
@@ -30708,6 +30719,7 @@ class KnowledgeUpsertOutput(TypedDict, total=False):
     last_decision: NotRequired[Optional["LastDecisionOut"]]
     label_checked: NotRequired[Optional[bool]]
     label_unchecked_reason: NotRequired[str]
+    input_namespaces: NotRequired[list[str]]
     doc_id: Required[str]
     chunks_created: Required[int]
     chunks_superseded: Required[int]
@@ -36402,6 +36414,7 @@ class MemorySetOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     label_checked: NotRequired[Optional[bool]]
     label_unchecked_reason: NotRequired[str]
+    input_namespaces: NotRequired[list[str]]
     version: Required[int]
     pinned: NotRequired[bool]
     memory_id: NotRequired[str]

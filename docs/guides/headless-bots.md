@@ -762,10 +762,21 @@ from elsewhere, the write says so:
 The Python SDK's `agent.memory.set`, `agent.memory.pin` and `agent.knowledge.upsert` take
 `labels` and `derived_from_run`; every field is on `agent.client`.
 
-A write whose label names a namespace that not every reader of the target reads is
-refused 422 `label_too_wide` with `cause: unstored` and the namespaces it names: write
-from content every reader of the target may read.
-[Run reads](../features/runs.md#labelling-a-write-from-its-run) has the full rules.
+A write whose label names a namespace is stored apart from the target's other rows and
+served only to a reader of every namespace it names; its answer lists them in
+`input_namespaces`. While a replica of an older build serves, such a write answers 503
+`OVERLOADED` with reason `rollout_incomplete` and stores nothing: retry after
+`retry_after_s`. A bot whose labelled writes must wait for the label release builds its
+client with `require_write_labels` (`requireWriteLabels` in TypeScript,
+`RequireWriteLabels` in Go): until `ops.capabilities` reads `write_labels: enforced`, the
+client refuses `memory.set`, `memory.pin` and `knowledge.upsert` with its not-applied
+error, naming `write_labels` with nothing stored, and sends nothing. It keeps `enforced`
+for its life and reads `pending` again after 30 s. The option guards only those three ops,
+the writes that compute a label: every other write of content, such as `knowledge.add`,
+`memory.bulk_set`, `memory.update` and `memory.update_by_id`, is stored unlabelled
+whatever the option, so a bot writes derived content through the three.
+[Run reads](../features/runs.md#labelling-a-write-from-its-run) has the full rules, and
+[labels](../architecture/labels.md#storing-a-labelled-write) how the row is stored.
 
 ## 5. Read mirrored documents
 

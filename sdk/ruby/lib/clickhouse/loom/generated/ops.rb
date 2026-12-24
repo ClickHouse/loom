@@ -1058,6 +1058,15 @@ module ClickHouse
         "working_memory.set",
       ].freeze
 
+      # The writes that store content under a label the server computes: a client
+      # built with require_write_labels sends one only once the server reports
+      # labels enforced.
+      STORES_CONTENT = [
+        "knowledge.upsert",
+        "memory.pin",
+        "memory.set",
+      ].freeze
+
       # The reads whose agent defaults to every agent's rows: Client#call sends "*"
       # there, not the bound agent, unless the input names one.
       EVERY_AGENT_OPS = [

@@ -3128,12 +3128,14 @@ async def head_by_key(
     for_write: bool = False,
     include_tombstoned: bool = False,
     include_expired: bool = True,
+    stored_only: bool = False,
 ) -> dict[str, Any] | None:
     """The head of one key, or None. An agent of '*' reads the key under any agent, of a
     named user and session, a served head first and then the newest
     (`WILDCARD_KEY_ORDER`), as `memory_repo.get_by_key` does. A head the request's label
     scope of the key's namespace leaves out is not read; `for_write` reads it whatever
-    the caller may read, as `memory_repo.get_by_key_for_write` does."""
+    the caller may read, as `memory_repo.get_by_key_for_write` does, and `stored_only`
+    leaves out its shadow rows too."""
     org, ns, agent, uid, sid, memory_key = key
     if pg.unstorable(key):
         return None  # Postgres holds no such text, so no such key
@@ -3148,6 +3150,8 @@ async def head_by_key(
                 args.append(value)
                 where += f" AND {column} = ${len(args)}"
     label = label_scope.every_row(ns) if for_write else await label_scope.scope(org, [ns])
+    if stored_only:
+        label = label_scope.without_shadows(label)
     where += " AND " + label_scope.pg_namespaces(label, label_scope.binder(args))
     where += pg_scope_and(scope, args) + _live_sql(include_tombstoned, include_expired)
     row = await pg.fetchrow(

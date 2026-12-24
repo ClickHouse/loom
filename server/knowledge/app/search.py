@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol, TypedDict
 
-from server.core import ch_params, label_scope, leg_work, ttl_cache
+from server.core import ch_params, label_scope, leg_work, naming, ttl_cache
 from server.core.ch import query_step_tag, set_query_tag, stops_when_cut
 from server.core.datetimes import parse_iso_dt
 from server.core.past_time import bound_time
@@ -229,6 +229,10 @@ class ChunkHit:
     # its leg: its distance from the query, which fusion serves (`fuse_rrf`). None for
     # every other leg's, whose `distance` is the query's.
     query_distance: float | None = None
+    # The chunk's label columns, None from a statement that did not select them: what the
+    # read's record of a served hit takes (`note_document`).
+    label_set_id: int | None = None
+    reach_removed: tuple[str, ...] | None = None
 
     @property
     def section(self) -> str:
@@ -363,10 +367,12 @@ async def hybrid_search(
     (`vector_index_read.plan`) are ranked through it, those read through their
     clusters through those, those read through their complete copy through it, and
     every other namespace by the scan of `loom.chunks`, all at once; their lists merge
-    by distance, which each computes exactly from the same stored values. An index,
-    clustered or copy read that fails or cannot fill its page is answered by the scan
-    of its namespaces, and so is a namespace whose coded copy the clustered read found
-    emptied. What ranked the leg is recorded for the request
+    by distance, which each computes exactly from the same stored values. No index,
+    cluster or copy holds a shadow's chunks, so the readable shadows of the namespaces
+    read through them are scanned beside (`_shadow_scan`). An index, clustered or copy
+    read that fails or cannot fill its page is answered by the scan of its namespaces,
+    their shadows included, and so is a namespace whose coded copy the clustered read
+    found emptied. What ranked the leg is recorded for the request
     (`vector_index_read.record`), unless `record` is False, and what its statements read
     (`record_leg`), which names the leg's tier.
 
@@ -448,7 +454,7 @@ async def _merged(
     ch: _CHClient,
     plan: Plan,
     through: Callable[..., Awaitable[list[ChunkHit] | None]],
-    scan: Callable[[HybridSearchQuery, _CHClient], Awaitable[list[ChunkHit]]],
+    scan: Callable[..., Awaitable[list[ChunkHit]]],
     clustered: Callable[..., Awaitable[ClusteredPage]] | None = None,
     copied: Callable[..., Awaitable[list[ChunkHit] | None]] | None = None,
 ) -> tuple[list[ChunkHit], Plan, dict[str, tuple[int, int]]]:
@@ -456,25 +462,28 @@ async def _merged(
     `plan` reads through their index ranked by `through` (`vector_index_read.page`),
     those it reads through their clusters by `clustered` (`vector_index_read.ivf_page`),
     those it reads through their complete copy by `copied`, codes first and at full
-    precision (`vector_index_read.copy_page`), the others by `scan`, all at once, merged
-    by distance; without `clustered` or `copied`, `scan` ranks those namespaces too. An
-    index, clustered or copy read that fails or cannot fill its page is answered by
-    `scan` of its namespaces, and so is a namespace whose coded copy the clustered read
-    found emptied; the plan returned says so (`Plan.failed`, `Plan.ivf_failed`,
-    `Plan.ivf_emptied`, `Plan.copy_failed`), beside the probes asked for and read of
-    each namespace whose clustered read was clamped."""
+    precision (`vector_index_read.copy_page`), the readable shadows of those three by
+    `scan` (`_shadow_scan`), the others by `scan`, all at once, merged by distance;
+    without `clustered` or `copied`, `scan` ranks those namespaces too. An index,
+    clustered or copy read that fails or cannot fill its page is answered by `scan` of
+    its namespaces, their shadows included, and so is a namespace whose coded copy the
+    clustered read found emptied; the plan returned says so (`Plan.failed`,
+    `Plan.ivf_failed`, `Plan.ivf_emptied`, `Plan.copy_failed`), beside the probes asked
+    for and read of each namespace whose clustered read was clamped."""
     if clustered is None:
         plan = plan._replace(ivf=())
     if copied is None:
         plan = plan._replace(copy=(), exact=())
     routed = plan.routed()
     rest = tuple(ns for ns in q.namespaces if ns not in routed)
-    found, read, coded, exact, scanned = await asyncio.gather(
+    through_q = dataclasses.replace(q, namespaces=tuple(ns for ns in q.namespaces if ns in routed))
+    found, read, coded, exact, scanned, apart = await asyncio.gather(
         through(q, plan.indexed, ch, rows=plan.rows) if plan.indexed else _no_hits(),
         clustered(q, plan.ivf, ch) if clustered is not None else _no_page(),
         copied(q, plan.copy, ch, exact=False) if copied is not None and plan.copy else _no_hits(),
         copied(q, plan.exact, ch, exact=True) if copied is not None and plan.exact else _no_hits(),
         scan(dataclasses.replace(q, namespaces=rest), ch) if rest else _no_hits(),
+        _shadow_scan(through_q, ch, scan) if routed else _no_hits(),
     )
     # The namespaces the index, clustered and copy reads left to the scan, scanned together.
     late = read.emptied
@@ -492,6 +501,8 @@ async def _merged(
         late += plan.exact
         plan = plan.copy_failed(exact=True)
     hits = [*(found or ()), *(read.hits or ()), *(coded or ()), *(exact or ()), *scanned]
+    # The scan of a namespace left to it reads its shadows again.
+    hits += [h for h in apart if naming.target_of(h.namespace) not in late]
     if late:
         hits += await scan(dataclasses.replace(q, namespaces=late), ch)
     hits.sort(key=lambda h: (h.distance, h.namespace, h.source_uri, h.chunk_idx, h.doc_version))
@@ -548,10 +559,12 @@ async def _cut_nearest(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit]:
         return hits
 
 
-async def _cut_scan(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit]:
+async def _cut_scan(
+    q: HybridSearchQuery, ch: _CHClient, *, shadows_only: bool = False
+) -> list[ChunkHit]:
     """The scan of `_cut_nearest`: the `q.top_k` chunks of `q.namespaces` nearest the
-    query under `cut_where`."""
-    where, params = await cut_where(q)
+    query under `cut_where`. `shadows_only`: the namespaces' readable shadows alone."""
+    where, params = await cut_where(q, shadows_only=shadows_only)
     sql = f"""
         SELECT
             namespace,
@@ -569,11 +582,14 @@ async def _cut_scan(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit]:
     return [cut_hit(r, float(r["distance"])) for r in rows]
 
 
-async def cut_where(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
+async def cut_where(
+    q: HybridSearchQuery, *, shadows_only: bool = False
+) -> tuple[list[str], dict[str, Any]]:
     """The scope of every statement of `_cut_nearest` over `q.namespaces`, those the
     request's audience cut: the request's scope and filters, whatever the state of their
-    copies, since each row is counted and none served. No copy stamp is read for it."""
-    return await _common_where(q)
+    copies, since each row is counted and none served. No copy stamp is read for it.
+    `shadows_only`: the namespaces' readable shadows alone."""
+    return await _common_where(q, shadows_only=shadows_only)
 
 
 def cut_hit(row: dict[str, Any], distance: float) -> ChunkHit:
@@ -588,6 +604,17 @@ def cut_hit(row: dict[str, Any], distance: float) -> ChunkHit:
         tags=[],
         distance=distance,
     )
+
+
+async def _shadow_scan(
+    q: HybridSearchQuery, ch: _CHClient, scan: Callable[..., Awaitable[list[ChunkHit]]]
+) -> list[ChunkHit]:
+    """`scan` of the readable shadows of `q.namespaces` alone, none of whose chunks an
+    index, cluster or copy holds; no statement when the request reads none."""
+    scope = await label_scope.scope(q.org, q.namespaces)
+    if not label_scope.reads_shadows(scope, q.namespaces):
+        return []
+    return await scan(q, ch, shadows_only=True)
 
 
 async def literal_scan(q: HybridSearchQuery, *, ch: _CHClient | None = None) -> list[ChunkHit]:
@@ -663,12 +690,15 @@ def rewrite_dropped(reason: object = "") -> None:
     lexical_leg.note_rewrite_dropped()
 
 
-async def _scan(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit]:
+async def _scan(
+    q: HybridSearchQuery, ch: _CHClient, *, shadows_only: bool = False
+) -> list[ChunkHit]:
     """One vector-ranked scan over loom.chunks with optional tag + recency
     filters. Returns top-K by cosineDistance ascending. An answer that reports
     coverage counts the copies the scan withheld (`copy_freshness.counted_rows`).
+    `shadows_only`: the namespaces' readable shadows alone (`_shadow_scan`).
     """
-    scope, params, held = await _held_where(q, ch)
+    scope, params, held = await _held_where(q, ch, shadows_only=shadows_only)
     where = _leaving_out(scope, params, held)
     measured, bound = source_candidates.query_distance_column(q.measured_from)
     params.update(bound)
@@ -724,14 +754,21 @@ class _Provenance(TypedDict):
     session_id: str
     source_class: str
     author_kind: str
+    label_set_id: int | None
+    reach_removed: tuple[str, ...] | None
 
 
 def _provenance(row: dict[str, Any]) -> _Provenance:
+    """Who wrote a chunk row and the label it carries, each label column None when the
+    statement did not select it."""
+    removed = row.get("reach_removed")
     return {
         "agent": str(row.get("agent") or "-"),
         "session_id": str(row.get("session_id") or "-"),
         "source_class": str(row.get("source_class") or ""),
         "author_kind": str(row.get("author_kind") or ""),
+        "label_set_id": None if "label_set_id" not in row else int(row["label_set_id"] or 0),
+        "reach_removed": None if removed is None else tuple(str(e) for e in removed),
     }
 
 
@@ -751,17 +788,24 @@ async def _where(
 
 
 async def _held_where(
-    q: HybridSearchQuery, ch: _CHClient, *, other_models: bool = False
+    q: HybridSearchQuery,
+    ch: _CHClient,
+    *,
+    other_models: bool = False,
+    shadows_only: bool = False,
 ) -> tuple[list[str], dict[str, Any], copy_freshness.Withheld]:
     """`_where` before the term that leaves the withheld documents out, and what that
     term leaves out: a ranked statement that counts the withheld rows
     (`copy_freshness.counted_rows`) selects the term's positive form instead. The scope
     also takes in the namespaces the request's audience cut (`q.audience_withheld`),
     whose every row the term leaves out, so a statement serves none of them and a counted
-    one counts them in its own head."""
+    one counts them in its own head. `shadows_only`: the namespaces' readable shadows
+    alone."""
     cut = () if other_models else q.audience_withheld
     scoped = dataclasses.replace(q, namespaces=(*q.namespaces, *cut)) if cut else q
-    where, params = await _common_where(scoped, other_models=other_models)
+    where, params = await _common_where(
+        scoped, other_models=other_models, shadows_only=shadows_only
+    )
     held = await copy_freshness.withheld(q.org, q.namespaces, ch=ch)
     if not cut:
         return where, params, held
@@ -778,15 +822,17 @@ def _leaving_out(
 
 
 async def _common_where(
-    q: HybridSearchQuery, *, other_models: bool = False
+    q: HybridSearchQuery, *, other_models: bool = False, shadows_only: bool = False
 ) -> tuple[list[str], dict[str, Any]]:
     """The scope every leg reads the request's namespaces' chunks in: the namespace
-    condition the label scope builds for them (`label_scope.where`), the model, the live
-    rows, and the request's filters. `nss` stays bound for the statements beside the
-    chunks (retirements, postings), which carry no label column."""
+    condition the label scope builds for them (`label_scope.namespaces_sql`; with
+    `shadows_only`, their readable shadows alone), the model, the live rows, and the
+    request's filters. `nss` binds the names the rows are read in, the readable shadows
+    included, for the retirements beside the chunks, which carry no label column."""
+    scope = await label_scope.scope(q.org, q.namespaces)
     params: dict[str, Any] = {
         "org": q.org,
-        "nss": list(q.namespaces),
+        "nss": label_scope.read_names(scope),
         "model": q.embedding_model,
         "q": q.query_vec,
         "top_k": int(q.top_k),
@@ -806,7 +852,7 @@ async def _common_where(
         }
     where = [
         "org = {org:String}",
-        await label_scope.where(params, org=q.org, targets=q.namespaces),
+        label_scope.namespaces_sql(scope, params, shadows_only=shadows_only),
         f"embedding_model {'!=' if other_models else '='} {{model:String}}",
         "embedding_dim > 0",
         live,

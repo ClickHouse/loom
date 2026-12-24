@@ -195,6 +195,7 @@ from server.memory.store import (
     entity_records,
     history,
     label_heads_by_keys,
+    label_sets,
 )
 from server.memory.store import decision_purge as decision_purge_store
 from server.memory.store import shared as shared_repo
@@ -287,6 +288,12 @@ class _SettingsRecorder:
                 yield chunk
 
         yield body()
+
+
+async def _label_sets_read() -> None:
+    """The loader's read of a shadow's label sets, past this process's copy."""
+    namespace_labels._shadow_sets.clear()
+    await namespace_labels.shadow_sets("acme", ["c~derived"])
 
 
 async def _mirror_check(client: _SettingsRecorder) -> None:
@@ -2203,6 +2210,14 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         {"org": "acme"},
         mirrors=True,
         ch=c,  # type: ignore[arg-type]
+    ),
+    # A shadow's label sets decide which of its rows a read admits.
+    "label sets of a shadow": lambda c: _label_sets_read(),
+    # A labelled write stores its label set unless the shadow holds it live.
+    "label set of a labelled write": lambda c: label_sets.set_live("acme", "c~derived", 1),
+    # A labelled write stores a removal entry again unless the summary holds it live.
+    "removal entries of a labelled write": lambda c: label_sets.removal_entries(
+        "acme", "c", [("e1", 0, "everyone")]
     ),
 }
 
