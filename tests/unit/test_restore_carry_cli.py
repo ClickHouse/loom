@@ -238,6 +238,7 @@ def _store(
         # The store's `memory.redact` call that marked the version ended after it.
         "ended": 1,
         "ended_at": "2000-01-01 00:00:03.000",
+        "asked_through": "",  # the store's own call names no bound of its change requests
         "moved_to": "",
         "moved_at": 0,
         "head_version": 0,
@@ -4028,6 +4029,33 @@ def test_a_held_version_s_redaction_row_names_the_shared_copies_the_record_carri
             assert subject["shared"] == [["s1", 3, 5]]
         else:
             assert "shared_source" not in subject and "shared" not in subject
+
+
+def test_a_record_of_an_applied_copy_bounds_the_change_requests_by_the_store_s_redaction(
+    tmp_path: Path,
+) -> None:
+    """An apply's `memory.redact` row names when the record's last redaction of the key
+    ended, earlier than the row itself: an export of the copy carries that time, and an
+    apply of that record bounds the key's change requests by it rather than by the row's.
+    The store's own row names none, and its end bounds them."""
+    store = "2000-01-01T00:00:02+00:00"
+    ch = _store(redactions=[{"asked_through": store}])
+    out = tmp_path / "carry.jsonl"
+    assert asyncio.run(restore_carry.export(ch, out)) == 0
+    entries = [json.loads(line) for line in out.read_text().splitlines()[1:-1]]
+    (redaction,) = [e for e in entries if e["kind"] == "redaction"]
+    assert (redaction["asked_through"], redaction["ended_at"]) == (
+        store,
+        "2000-01-01T00:00:03+00:00",
+    )
+    key = restore_carry._entry_key(redaction)
+    carried = restore_carry._key_carries(out)["asked_through"]
+    assert carried == {key: datetime(2000, 1, 1, 0, 0, 2)}
+    plain = tmp_path / "store.jsonl"
+    assert asyncio.run(restore_carry.export(_store(), plain)) == 0
+    assert restore_carry._key_carries(plain)["asked_through"] == {
+        key: datetime(2000, 1, 1, 0, 0, 3)
+    }
 
 
 def test_the_export_reads_the_shared_copies_an_apply_s_redaction_row_names() -> None:
