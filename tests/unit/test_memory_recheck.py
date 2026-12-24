@@ -855,7 +855,13 @@ def test_a_batch_restatement_confirms_a_time_a_confirmation_moves() -> None:
     from server.memory.app.bulk_rows import _confirms, _restates_stored_row
 
     entry = SimpleNamespace(
-        memory_key="k", tags=(), sensitivity="", pinned=False, ttl_seconds=None, stage=None
+        memory_key="k",
+        tags=(),
+        sensitivity="",
+        pinned=False,
+        ttl_seconds=None,
+        stage=None,
+        _branch_unknown=False,
     )
 
     def confirms(**over: Any) -> bool:
@@ -890,6 +896,7 @@ def test_a_batch_entry_that_says_another_scope_or_stage_writes_its_own_version()
             ttl_seconds=None,
             stage=None,
             memory_type="semantic",
+            _branch_unknown=False,
         )
         for name, value in over.items():
             setattr(entry, name, value)
