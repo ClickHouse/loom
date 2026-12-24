@@ -556,8 +556,12 @@ An item that every read leaves out is `copy_withheld` and admits nobody: the cop
 source assigned to a worker whose connection nobody verified within the bound, one a
 switch to `access: mirrored` left in the namespace while its retirement waits
 ([copies of a connection nobody verified](document-sources.md#copies-of-a-connection-nobody-verified)),
-or a document of a source set to withhold whose deletion clock is past its bound
-([a source past its deletion bound](document-sources.md#a-source-past-its-deletion-bound)).
+a document of a source set to withhold whose deletion clock is past its bound
+([a source past its deletion bound](document-sources.md#a-source-past-its-deletion-bound)),
+any mirrored copy while sign-in is off, or a connected or crawl source's copy while
+`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is off, as a read leaves it out whatever its
+list and the source's own authority say
+([access follows the source](document-sources.md#access-follows-the-source)).
 Each is judged at the namespace and address that store it, as a read judges it: a copy
 against the stamps a read compares, a source's document by the tags its stored rows carry.
 A mirror holds no stamp and no such withhold, so a mirrored copy is judged by its own list
@@ -584,29 +588,29 @@ access decision:
   state, which `knowledge.source.list` shows a viewer of an assigned source, and the
   catalogue a reader of a source set to withhold, as its deletion clock.
 
-| Code                 | Meaning                                                                                                                          |
-| -------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `item_not_found`     | No such item in the namespace, or one the caller may not explain                                                                 |
-| `namespace_grant`    | A grant gives the person viewer on the namespace, or it is their own                                                             |
-| `org_admin`          | No grant, but the person is an org admin, who reads this namespace                                                               |
-| `platform_admin`     | No grant, but the deployment names the person a platform admin, who reads it                                                     |
-| `no_namespace_grant` | Neither a grant nor an admin role gives the person viewer on the namespace                                                       |
-| `not_a_person`       | A bot, an agent or a group: only a list open to anyone admits it                                                                 |
-| `identity_ambiguous` | The address ties to more than one account, so nothing is judged for it                                                           |
-| `no_verified_email`  | The person has no verified email, so no email, domain or group entry matches                                                     |
-| `copy_withheld`      | Reads leave the item out: its source went unverified, switched to mirrored access, or is set to withhold past its deletion bound |
-| `list_unread`        | The copy has no current access list: nobody reads it                                                                             |
-| `list_stale`         | The copy's list, or its source's listing, is older than the source's bound                                                       |
-| `anyone`             | The list admits anyone                                                                                                           |
-| `listed_owner`       | The person owns the copy                                                                                                         |
-| `listed_email`       | A verified email of the person is on the list                                                                                    |
-| `listed_domain`      | The person's verified domain is on the list                                                                                      |
-| `listed_group`       | The person is in a listed group whose membership was read within the bound                                                       |
-| `membership_stale`   | A listed group holds the person, but its membership was read past the bound                                                      |
-| `group_cap_exceeded` | A listed group holds the person, but they are in more of the source's groups than allowed                                        |
-| `group_cap_unknown`  | A listed group holds the person, but the source's over-cap count is not known for them                                           |
-| `not_listed`         | No entry of the list names the person, or the copy is a worker's for its owner alone                                             |
-| `not_discoverable`   | The list admits the person, but search and listing leave the copy out for them                                                   |
+| Code                 | Meaning                                                                                                                                                                     |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `item_not_found`     | No such item in the namespace, or one the caller may not explain                                                                                                            |
+| `namespace_grant`    | A grant gives the person viewer on the namespace, or it is their own                                                                                                        |
+| `org_admin`          | No grant, but the person is an org admin, who reads this namespace                                                                                                          |
+| `platform_admin`     | No grant, but the deployment names the person a platform admin, who reads it                                                                                                |
+| `no_namespace_grant` | Neither a grant nor an admin role gives the person viewer on the namespace                                                                                                  |
+| `not_a_person`       | A bot, an agent or a group: only a list open to anyone admits it                                                                                                            |
+| `identity_ambiguous` | The address ties to more than one account, so nothing is judged for it                                                                                                      |
+| `no_verified_email`  | The person has no verified email, so no email, domain or group entry matches                                                                                                |
+| `copy_withheld`      | Reads leave the item out: its source went unverified, switched to mirrored access, is set to withhold past its deletion bound, or is a mirrored copy the deployment stopped |
+| `list_unread`        | The copy has no current access list: nobody reads it                                                                                                                        |
+| `list_stale`         | The copy's list, or its source's listing, is older than the source's bound                                                                                                  |
+| `anyone`             | The list admits anyone                                                                                                                                                      |
+| `listed_owner`       | The person owns the copy                                                                                                                                                    |
+| `listed_email`       | A verified email of the person is on the list                                                                                                                               |
+| `listed_domain`      | The person's verified domain is on the list                                                                                                                                 |
+| `listed_group`       | The person is in a listed group whose membership was read within the bound                                                                                                  |
+| `membership_stale`   | A listed group holds the person, but its membership was read past the bound                                                                                                 |
+| `group_cap_exceeded` | A listed group holds the person, but they are in more of the source's groups than allowed                                                                                   |
+| `group_cap_unknown`  | A listed group holds the person, but the source's over-cap count is not known for them                                                                                      |
+| `not_listed`         | No entry of the list names the person, or the copy is a worker's for its owner alone                                                                                        |
+| `not_discoverable`   | The list admits the person, but search and listing leave the copy out for them                                                                                              |
 
 `not_discoverable` follows the rule of [who discovers a copy](#who-discovers-a-copy): the
 copy is org-wide or link-shared, its source does not set `discover_org_wide`, and the
