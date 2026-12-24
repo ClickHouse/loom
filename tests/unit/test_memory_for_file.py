@@ -2662,8 +2662,9 @@ async def test_a_disputed_definition_reads_what_its_search_hit_reads(
 ) -> None:
     """Fails when `memory.for_file` or a file's listing reads another dispute for a
     definition saved for the whole of the addressed namespace than `memory.search` reads
-    for the same revision, names no other claim, or leaves the other claim it carries
-    for a printed row out of the answer's receipt items."""
+    for the same revision, names no other claim, or leaves the other claim a hit's
+    guidance carries out of the answer's receipt items, whether the block prints the
+    hit's row or not."""
     mark_tests._put(namespace, (mark_tests.A, THIRTY))
     mark_tests._put(namespace, (mark_tests.B, NINETY), version=3)
     searched = await mark_tests.searched(namespace, mark_tests.A)
@@ -2687,13 +2688,71 @@ async def test_a_disputed_definition_reads_what_its_search_hit_reads(
         ("n", mark_tests.A, 1),
         ("n", mark_tests.B, 3),
     ]
-    # a row the block does not print adds no claim
+    # `hits` serves the guidance of a row the block does not print, and its other claim
     unprinted = out.model_copy(update={"printed": []})
-    assert read_receipts.for_file_items(asked, unprinted) == []
+    claims = read_receipts.for_file_items(asked, unprinted)
+    assert [(item.namespace, item.key, item.version) for item in claims] == [("n", mark_tests.B, 3)]
 
     [listed], _skipped = await mff.listing_rows(asked)
     assert hit.use_guidance is not None
     assert listed["use_guidance"] == hit.use_guidance.model_dump()
+
+
+@pytest.mark.asyncio
+async def test_a_printed_definition_keeps_its_revision_beside_a_later_claim_of_its_key(
+    namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The file read selects two definitions of one name, and the first is written
+    again before they are compared: the second's guidance carries the first's new head.
+    Fails when the receipt names the first key at the later revision alone, though the
+    block printed the text of the earlier one."""
+    a, b = mark_tests.A, mark_tests.B
+    mark_tests._put(namespace, (a, THIRTY), (b, NINETY))
+    rows = [_definition(namespace, a), _definition(namespace, b)]
+    later = {**THIRTY, "body": "Signed in during the last 45 days."}
+    mark_tests._put(namespace, (a, later), version=2)
+    monkeypatch.setattr(mff, "get_client", lambda: _CH(rows))
+    asked = MemoryForFileInput(org="o", namespace="n", path="src/a.cpp")
+    bag = read_receipts._Bag()
+    token = read_receipts._notes.set(bag)
+    try:
+        out = await mff.handle_memory_for_file(asked)
+    finally:
+        read_receipts._notes.reset(token)
+    assert sorted(row.memory_key for row in out.printed) == [a, b]
+    guidance = {hit.memory_key: hit.use_guidance for hit in out.hits}
+    assert guidance[a] is not None and guidance[a].dispute == "unknown"  # its head moved on
+    assert guidance[b] is not None and guidance[b].definition_dispute is not None
+    carried = guidance[b].definition_dispute.others
+    assert [(other.memory_key, other.version) for other in carried] == [(a, 2)]
+    served = receipts(read_receipts.for_file_items(asked, out), bag.paired())
+    assert sorted((item.key, noted.version) for item, noted in served) == [(a, 1), (a, 2), (b, 1)]
+
+
+@pytest.mark.asyncio
+async def test_the_decisions_of_a_path_compare_no_definition(
+    namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`decisions_for_paths` serves each row's line and text and no guidance. Fails when
+    a definition tagged `decision` among them costs a comparison no answer serves, or
+    when the same row is not compared by a read that serves its guidance."""
+    from server.memory.app import code_link_reads, code_plane_reads
+
+    async def readable(_org: str, asked: set[str]) -> set[str]:
+        return asked
+
+    mark_tests._put(namespace, (mark_tests.A, THIRTY), (mark_tests.B, NINETY))
+    row = _definition(namespace, mark_tests.A, tags=["decision"], namespace="n")
+    monkeypatch.setattr(code_link_reads, "readable_namespaces", readable)
+    monkeypatch.setattr(mff, "get_client", lambda: _CH([dict(row)]))
+    found = await code_plane_reads.decisions_for_paths("o", "n", ["src/a.cpp"], limit=5)
+    assert [r["memory_key"] for r in found.served] == [mark_tests.A]
+    assert namespace["order"] == []
+
+    asked = MemoryForFileInput(org="o", namespace="n", path="src/a.cpp")
+    [listed], _skipped = await mff.listing_rows(asked)
+    assert listed["use_guidance"]["dispute"] == "unresolved"
+    assert namespace["order"] == ["located", "names", "heads", "exceptions"]
 
 
 @pytest.mark.asyncio

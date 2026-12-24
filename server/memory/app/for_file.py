@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from server.code.app.common import repo_relative
 from server.code.domain.anchor import local_name, names_symbol
 from server.code.domain.index.repos import derived_once
-from server.core import label_scope, pg
+from server.core import cut_deadline, label_scope, pg
 from server.core.ch import get_client, statement_timeout, stops_when_cut
 from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.hashing import as_valid_unicode, hash_text
@@ -1719,13 +1719,16 @@ async def guided_file_rows(
     (`names_replaced`), which a listing of standing guidance has no legend for.
     `namespace` is the one the read addresses: a definition saved for the whole of it
     reads its dispute as a search hit does (`dispute_mark.row_marks`), beside the other
-    reads. With none, as for rows read across namespaces, a definition reads `unknown`."""
+    reads. With none, as for rows read across namespaces, a definition reads `unknown`.
+    Under a caller's cut (`cut_deadline`, a code answer's lessons read) the comparison
+    takes at most half of what is left, so one that is late reads `unknown` and the rows
+    are still served."""
     noted = {id(row): _noted(row) for row in rows} if names else {}
     # Nested: `gather` is typed for six awaitables at most.
     (
-        (code_states, source_states, flags, upstream, trust, marked),
+        (code_states, source_states, flags, upstream, trust, replaced),
         _,
-        disputes,
+        marks,
     ) = await asyncio.gather(
         asyncio.gather(
             guidance_code_states(org, rows),
@@ -1738,10 +1741,16 @@ async def guided_file_rows(
             ),
         ),
         _set_procedure_fields(org, rows),
-        dispute_mark.row_marks(org, namespace, rows),
+        dispute_mark.row_marks(
+            org,
+            namespace,
+            rows,
+            # Past the cut the read answers nothing at all; half leaves it time to answer.
+            timeout_s=min(dispute_mark.MARK_TIMEOUT_S, cut_deadline.left_s() / 2),
+        ),
     )
-    for row, state, source_state, flag, (upstream_state, changed), dispute in zip(
-        rows, code_states, source_states, flags, upstream, disputes, strict=True
+    for row, state, source_state, flag, (upstream_state, changed), mark in zip(
+        rows, code_states, source_states, flags, upstream, marks, strict=True
     ):
         if (
             local_code_changes
@@ -1754,7 +1763,7 @@ async def guided_file_rows(
         row["event"] = flag
         row["upstream_change"] = changed
         if named := noted.get(id(row)):
-            row["names_replaced"] = marked.get(named.ref)
+            row["names_replaced"] = replaced.get(named.ref)
         guidance = guidance_for_row(
             row,
             code_state=state,
@@ -1768,7 +1777,7 @@ async def guided_file_rows(
             ),
             discussion=facts_of(trust.get(str(row.get("memory_id")))),
         )
-        row["use_guidance"] = dispute_mark.marked(guidance, dispute)
+        row["use_guidance"] = dispute_mark.marked(guidance, mark)
     return trust
 
 
@@ -1823,8 +1832,10 @@ async def listing_rows(
     is then missing). No undecided, refuted or set-aside row is listed, nor a row kept for
     one session, branch or person. Values are complete so the reader can apply its own
     output budget. `whole_only` keeps decisions and constraints (typed `decision`, or
-    tagged `decision` or `constraint`). `include_source_links` carries private checked link
-    metadata for callers that match the listing to retained source windows."""
+    tagged `decision` or `constraint`), for a reader that prints their lines and serves
+    no guidance: no definition among them is compared, and each reads `unknown`.
+    `include_source_links` carries private checked link metadata for callers that match
+    the listing to retained source windows."""
     path = repo_relative(input.path)
     rows, skipped, _dropped = await _merged_rows(
         input,
@@ -1841,7 +1852,7 @@ async def listing_rows(
         include_source_links=include_source_links,
     )
     rows = [r for r in rows if memory_stage.row_stage(r) != "undecided" and _standing(r)]
-    await guided_file_rows(input.org, rows, namespace=input.namespace)
+    await guided_file_rows(input.org, rows, namespace="" if whole_only else input.namespace)
     # A code answer prints its lessons from these rows: a lesson's receipt takes the
     # revision noted here. Each row carries its namespace.
     note_selected(input.namespace, rows)

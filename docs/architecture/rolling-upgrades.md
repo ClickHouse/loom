@@ -18420,14 +18420,17 @@ in ClickHouse as before.
      `unresolved`, the reason `dispute_unresolved` and the step `clarify_dispute` for a
      disputed one, and `use_guidance.definition_dispute` with the other claims, as
      `memory.search` does on both builds. On those reads N-1 serves `unknown` with the
-     reason `dispute_unknown` and no object. The value is derived on each read and
+     reason `dispute_unknown` and no object, and so does N for a comparison that failed
+     or ended after its bound. The value is derived on each read and
      stored in no row, blob or parked page. While both builds serve, the same revision
      reads `unknown` from N-1 and `none` or `unresolved` from N: N-1's answer is the
      weaker one, which asks for the comparison that N made, and never says `none` where
      N says `unresolved`. The fields and their values are the ones `memory.search`
      serves, so no wire model changes. N's read receipts of `memory.for_file`,
-     `memory.stack` and a code answer's lessons add the other claims the guidance
-     carries; N-1's name the served rows alone, as its answers carry no other claim.
+     `memory.stack`, a code answer's lessons and `context.pack` (the rows it lists with
+     no query and its `memory_stack` section) add the other claims the guidance
+     carries, each at its version, beside the revision the listing read of each row;
+     N-1's name the served rows alone, as its answers carry no other claim.
      Nothing runs after the rollout, and a rollback needs no step.
      `tests/unit/test_dispute_mark.py`, `tests/unit/test_memory_for_file.py`,
      `tests/unit/test_memory_stack.py`, `tests/unit/test_context_pack_startup.py` and

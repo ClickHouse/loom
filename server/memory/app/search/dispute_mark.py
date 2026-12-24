@@ -13,7 +13,9 @@ compared and the namespace's definitions were all located. Every other outcome i
 
 A search that keeps reviewed rows only serves another claim's body only when a person
 other than its writer attested the claim's current content; any other claim is listed
-without its body and the object reads `incomplete`.
+without its body and the object reads `incomplete`. A stack whose recent section
+withholds `medium` rows lists another claim labelled `medium` the same way
+(`without_medium_bodies`).
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from server.identity.app.request_scope import request_scope
@@ -62,8 +64,9 @@ log = logging.getLogger(__name__)
 
 _NAMESPACE_WIDE = ("-", "-", "-")
 # The deadline of a response's guidance reads, the mark among them. A mark that misses
-# it reads `unknown`.
-# not a setting: a share of one search's time, kept well under the search's own deadline
+# it reads `unknown`. A file read under its caller's cut gives the mark less
+# (`for_file.guided_file_rows`).
+# not a setting: a share of one read's time, kept well under a search's own deadline
 MARK_TIMEOUT_S = 0.2
 
 
@@ -160,7 +163,9 @@ async def row_marks(
     another namespace, a definition saved for one agent, user or session and every row
     of a read that addresses no namespace have no mark. As `read_marks`: never raises,
     and no statement runs for a listing with no such row or for a narrowed token. The
-    bodies one response may carry are counted over `rows`."""
+    bodies one comparison may carry are counted over `rows`: an answer made of several
+    comparisons (a pack's two, a code answer's one for each file read) carries as many
+    for each."""
     wanted = {
         # a UInt64 can reach a row as text
         i: _Served(str(row["memory_key"]), None, int(row["version"]))
@@ -209,12 +214,30 @@ async def _marks_of(
 
 def marked(guidance: UseGuidance, mark: Mark | None) -> UseGuidance:
     """`guidance` decided again with `mark`, the other claims it now carries noted as
-    rows this read served; `guidance` as it is for a definition with no mark."""
+    rows this read served, each a revision the answer names by its version: a listed row
+    of the same key keeps the revision its listing read. `guidance` as it is for a
+    definition with no mark."""
     if mark is None:
         return guidance
     for head in mark.heads:
-        read_receipts.note_row(head)
+        read_receipts.note_row(head, by_version=True)
     return with_dispute(guidance, mark.dispute, mark.detail)
+
+
+def without_medium_bodies(mark: Mark | None) -> Mark | None:
+    """`mark` as a listing that withholds `medium` rows serves it: another claim whose
+    head is labelled `medium` stays listed with no body, and the object then reads
+    `incomplete`. `mark` as it is when it carries no such body."""
+    if mark is None or mark.detail is None:
+        return mark
+    others = [
+        other.model_copy(update={"body": None}) if head.sensitivity == "medium" else other
+        for other, head in zip(mark.detail.others, mark.heads, strict=True)
+    ]
+    if others == mark.detail.others:
+        return mark
+    detail = mark.detail.model_copy(update={"others": others, "incomplete": True})
+    return replace(mark, detail=detail)
 
 
 def apply_marks(hits: list[_MemorySearchHit], marks: dict[int, Mark]) -> None:
@@ -229,11 +252,9 @@ def _served_claim(hit: _MemorySearchHit | None, served_version: int | None, clai
     """Whether the revision served is `claim`: a copy `hit` served by the hash of its
     value, a row saved for the namespace (a search hit, or with no `hit` a row a listing
     read) by the version of the head that holds its body."""
-    if hit is None:
-        return served_version is not None and served_version == claim.version
-    if hit.governed:
+    if hit is not None and hit.governed:
         return bool(hit._claim_sha256) and hit._claim_sha256 == claim.content_sha256
-    if is_shared_row(hit):
+    if hit is not None and is_shared_row(hit):
         digest = hit._guidance_content_sha256
         return bool(digest) and digest == claim.content_sha256
     return served_version is not None and served_version == claim.version
@@ -247,9 +268,10 @@ def _mark(
     bodies: int,
     reviewed_only: bool,
 ) -> Mark | None:
-    """The mark of one definition hit, or None for `unknown`. `bodies` is how many more
-    claim bodies the response may carry. Under `reviewed_only` a claim keeps its body
-    only when another person attested its head's current content."""
+    """The mark of one served definition, a search hit or a row a listing read, or None
+    for `unknown`. `bodies` is how many more claim bodies the comparison may carry.
+    Under `reviewed_only` a claim keeps its body only when another person attested its
+    head's current content."""
     entry = found.claims.get(key)
     if key in found.unread or entry is None or not _served_claim(hit, served_version, entry[0]):
         return None

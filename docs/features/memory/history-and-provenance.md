@@ -92,16 +92,20 @@ namespace; a search hit may also be its governed or shared copy. Its `dispute` r
 When another definition holds one of its names with different text, the guidance also
 carries `use_guidance.definition_dispute`:
 
-| Field        | Holds                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `state`      | `suspected`, `alternatives`, `allowed` or `confirmed`, as [`memory.definitions.disputes`](../../concepts/identities-and-namespaces.md#definitions-that-differ) reads it. A definition in several disputes carries the worst of their states.                                                                                                                                                                                                           |
-| `names`      | The names in dispute, folded and sorted, at most eight.                                                                                                                                                                                                                                                                                                                                                                                                |
-| `applies_to` | What the served definition declares it applies to: its team, product, period (`effective_from`, `effective_to`) and `note`.                                                                                                                                                                                                                                                                                                                            |
-| `others`     | At most three other definitions, by key: `memory_key`, `memory_id`, `version`, `content_sha256` (the hash `memory.promote` and `conflicts.resolve` take as an approved hash), `actor` (who wrote it), `term`, `applies_to` and `body`, cut at 600 characters and null when it is not text or when a search that keeps [reviewed rows only](search-and-ask.md#reviewed-rows-only) finds that no person other than its writer attested its current text. |
-| `incomplete` | True when more than three other definitions hold the names, a body was cut or left out (one read carries at most twenty, and a search that keeps reviewed rows only carries none that only its writer attested), the namespace holds more definitions than were compared, or a definition changed while it was read.                                                                                                                                   |
+| Field        | Holds                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `state`      | `suspected`, `alternatives`, `allowed` or `confirmed`, as [`memory.definitions.disputes`](../../concepts/identities-and-namespaces.md#definitions-that-differ) reads it. A definition in several disputes carries the worst of their states.                                                                                                                                                                                                                                                                                                                     |
+| `names`      | The names in dispute, folded and sorted, at most eight.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `applies_to` | What the served definition declares it applies to: its team, product, period (`effective_from`, `effective_to`) and `note`.                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `others`     | At most three other definitions, by key: `memory_key`, `memory_id`, `version`, `content_sha256` (the hash `memory.promote` and `conflicts.resolve` take as an approved hash), `actor` (who wrote it), `term`, `applies_to` and `body`, cut at 600 characters and null when it is not text, when a search that keeps [reviewed rows only](search-and-ask.md#reviewed-rows-only) finds that no person other than its writer attested its current text, or when the definition is labelled `medium` on a stack that leaves `medium` rows out of its recent entries. |
+| `incomplete` | True when more than three other definitions hold the names, a body was cut or left out (one comparison carries at most twenty, a search that keeps reviewed rows only carries none that only its writer attested, and a stack that leaves `medium` rows out of its recent entries carries none of a definition labelled `medium`), the namespace holds more definitions than were compared, or a definition changed while it was read.                                                                                                                           |
 
 The object prefers no definition: a later date does not make one replace another. Each
-definition listed in `others` is recorded as a row the read served.
+definition listed in `others` is recorded as a row the read served. A `memory.stack`
+answer, and the `memory_stack` section of a `context.pack`, lists rows labelled `medium`
+among its recent entries only when the question that seeds it (`seed_query`, or the
+pack's `situation` or `query`) asks for a contact detail or a bank account; on any other
+stack a definition labelled `medium` is listed in `others` with a null `body`.
 
 One revision of a definition reads the same `dispute`, step, reason and object on each
 of these reads:
@@ -129,8 +133,9 @@ A definition reads `unknown`, with no object, on every read:
 - when the revision served is not the one that was compared;
 - when the namespace holds more definitions than one read compares and the definition
   is in no dispute found;
-- when the comparison failed or took longer than 0.2 seconds. The response's `degraded`
-  then names `use_guidance: dispute_mark_unread`.
+- when the comparison failed or took longer than its bound: 0.2 seconds, or half of the
+  time left to a file read that runs under its caller's deadline when that is less. The
+  response's `degraded` then names `use_guidance: dispute_mark_unread`.
 
 `procedure.match` and `knowledge.search` serve no such definition and compare nothing.
 A hit served with another body than its guidance was built on carries no `use_guidance`.
@@ -144,9 +149,10 @@ definitions was written or redacted since: about 2.1 MiB at that size. Where Cli
 is the memory authority it keeps the definitions it compared the same way; under the
 [Postgres authority](../../architecture/storage-authority.md) it reads them from Postgres
 at every comparison. A process keeps these for 256 namespaces, in memory only, so a
-restart or another process reads them once. The pairs recorded as applying together are
-read at every comparison that finds two definitions of one name. Reads of one namespace
-that run at once in one server process share the first locate. On a server too busy to
+restart or another process reads them once. The decisions recorded for pairs of
+definitions are read at every comparison that finds a dispute: two definitions of one
+name with different text. Reads of one namespace that run at once in one server process
+under one read scope and one label scope share the first locate. On a server too busy to
 finish the comparison in its 0.2 seconds the definition reads `unknown`, never `none`.
 `pytest tests/integration/test_dispute_mark_search.py -m slow -s` prints, at that size
 and at one, two, five and fifty searches at once, how many hits read `unknown` and the
@@ -157,7 +163,14 @@ comparison, for all the definitions they serve, beside their other guidance read
 in the stack, after its rows are read: it adds at most 0.2 seconds. A `context.pack`
 makes one for its memory search or its listing and one for its stack section, and a
 code answer one for each read of a file's lessons. Each comparison carries at most
-twenty bodies.
+twenty bodies, so an answer made of several carries as many for each. A file's lessons
+read gives its comparison at most half of the time the read has left: a comparison that
+ends later leaves the file's lessons served with `unknown`. The rows a code answer lists
+as the decisions about its paths (`code.why`, `code.catch_up`, `code.review_brief`)
+carry no guidance and are not compared. With `code_result_lessons_tokens` set, a
+lesson's tokens count its `use_guidance`: the lesson of a disputed definition costs up
+to about 850 tokens more, with three other definitions of 600 characters each, and the
+cap can leave it out.
 
 Under the Postgres authority the comparison locates the definitions in ClickHouse and
 waits for no publication, on every read alike: a definition committed and not yet

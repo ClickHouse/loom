@@ -155,6 +155,35 @@ def test_an_item_without_a_version_takes_what_the_notes_of_its_key_agree_on() ->
     assert revision_of(Item(MEMORY, "n", "other"), one) is None
 
 
+def test_a_row_named_alone_takes_no_revision_the_answer_carries_by_its_version() -> None:
+    """A listed definition whose key another listed definition's guidance carries at a
+    later version. Fails when the receipts name the later revision alone (the listing
+    printed the earlier one), or when the note of a carried revision settles a row named
+    alone that no read of its own noted."""
+    notes = _notes(
+        (MEMORY, "n", "k", Noted(3, SHA)),
+        (MEMORY, "n", "k", Noted(8, OTHER_SHA, by_version=True)),
+    )
+    listed, claim = Item(MEMORY, "n", "k"), Item(MEMORY, "n", "k", 8)
+    assert revision_of(listed, notes) == Noted(3, SHA)
+    assert receipts([listed, claim], notes) == [
+        (listed, Noted(3, SHA)),
+        (claim, Noted(8, OTHER_SHA)),
+    ]
+    # the listing read the revision the guidance carries: one receipt, whichever note
+    # was made first
+    for first, second in itertools.permutations([Noted(8, OTHER_SHA), Noted(8, by_version=True)]):
+        same = _notes((MEMORY, "n", "k", first), (MEMORY, "n", "k", second))
+        assert revision_of(listed, same) == Noted(8, OTHER_SHA)
+        assert receipts([listed, claim], same) == [(listed, Noted(8, OTHER_SHA))]
+    # no read noted the row named alone: its revision is not recorded, and the carried
+    # one is the answer's receipt of the key
+    only = _notes((MEMORY, "n", "k", Noted(8, OTHER_SHA, by_version=True)))
+    assert revision_of(listed, only) == NOT_RECORDED
+    assert receipts([listed, claim], only) == [(claim, Noted(8, OTHER_SHA))]
+    assert every_noted(only) == [(claim, Noted(8, OTHER_SHA))]
+
+
 def test_a_second_note_of_a_version_adds_what_the_first_lacked() -> None:
     notes: Notes = {}
     add_note(notes, MEMORY, "n", "k", Noted(3))

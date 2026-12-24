@@ -143,8 +143,9 @@ class OtherClaim(BaseModel):
     term: Annotated[str, CONTENT]  # as written
     applies_to: Annotated[dict[str, str], CONTENT]
     # The definition's `body`, cut at `OTHER_BODY_CHARS`; null when it is not a string,
-    # when the response already carries `RESPONSE_BODIES` bodies, or when the search
-    # keeps reviewed rows only and no person other than the writer attested the text.
+    # when the comparison that lists it already carries `RESPONSE_BODIES` bodies, when
+    # the search keeps reviewed rows only and no person other than the writer attested
+    # the text, or when a stack that withholds `medium` rows lists a `medium` claim.
     body: str | None
     # How the head's content entered memory, as the row stores it: a reader fences the
     # body of an `imported` or `external` claim as data.
@@ -163,7 +164,9 @@ class DefinitionDisputeDetail(BaseModel):
     incomplete: bool
 
 
-# The bounds of one `DefinitionDisputeDetail`, and of the bodies one response carries.
+# The bounds of one `DefinitionDisputeDetail`, and of the bodies one comparison carries:
+# a search, a file read and a stack make one, a pack two, a code answer one for each
+# file whose lessons it reads.
 OTHER_CLAIMS = 3
 OTHER_BODY_CHARS = 600
 DISPUTE_NAMES = 8

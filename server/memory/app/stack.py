@@ -147,7 +147,7 @@ async def _recall_guidance(
     """`namespace`: the one the listing addresses, whose definitions saved for the whole
     of it read their dispute beside the other reads (`dispute_mark.row_marks`); with
     none, a definition reads `unknown`."""
-    code_states, source_states, flags, upstream, trust, disputes = await asyncio.gather(
+    code_states, source_states, flags, upstream, trust, marks = await asyncio.gather(
         guidance_code_states(org, rows),
         guidance_source_states(org, rows),
         event_read,
@@ -176,10 +176,10 @@ async def _recall_guidance(
                 ),
                 discussion=facts_of(t),
             ),
-            dispute,
+            mark,
         )
-        for row, code, source, status, flag, note, t, dispute in zip(
-            rows, code_states, source_states, statuses, flags, notes, trusted, disputes, strict=True
+        for row, code, source, status, flag, note, t, mark in zip(
+            rows, code_states, source_states, statuses, flags, notes, trusted, marks, strict=True
         )
     ]
     return RecallGuidance(guidance, flags, [note[1] for note in notes], trusted)
@@ -456,9 +456,12 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
 async def _mark_definitions(input: MemoryStackInput, fill: _StackFill) -> None:
     """Decide again, with its dispute, the guidance of each definition among the pinned
     and recent rows the stack serves that is saved for the whole of its namespace. One
-    read for both sections: the stack locates the namespace's definitions once and
-    carries the bodies one response may."""
+    comparison for both sections: the stack locates the namespace's definitions once
+    and carries the bodies one comparison may. A stack whose recent section withholds
+    `medium` rows carries no body of another claim labelled `medium`."""
     marks = await dispute_mark.row_marks(input.org, input.namespace, [row for _, row in fill.rows])
+    if not recent_recall_admits_medium(str(getattr(input, "seed_query", "") or "")):
+        marks = [dispute_mark.without_medium_bodies(mark) for mark in marks]
     for (entry, _row), mark in zip(fill.rows, marks, strict=True):
         if entry.use_guidance is not None:
             entry.use_guidance = dispute_mark.marked(entry.use_guidance, mark)

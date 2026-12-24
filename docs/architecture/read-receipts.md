@@ -95,8 +95,8 @@ guidance
 ([using retrieved guidance](../features/memory/history-and-provenance.md#using-retrieved-guidance)).
 Each one is an item of the answer too, at the version the guidance names for it, noted
 where the read compares the definitions: on a search hit, on an entry of `memory.stack`,
-on a lesson of a code answer, and on a row `memory.for_file` prints, whose hit carries
-the guidance. `memory.brief` serves an evidence entry for each hit and no other
+on a lesson of a code answer, and on a hit of `memory.for_file`, which carries the
+guidance of its row whether the block prints the row or not. `memory.brief` serves an evidence entry for each hit and no other
 definition, so its items are the hits alone. `context.pack` lists the guidance of each
 row it printed beside its text, so its items include the other definitions that
 guidance carries, in the namespace of the row they were listed with.
@@ -242,6 +242,10 @@ session, and one op can read a row through more than one table.
   - Anything else, such as two writers' rows under one key: not recorded (version 0, no
     hash).
   - No note under the key: no receipt.
+  - A note of a revision the answer carries as an item with its version, another
+    definition a served one's guidance lists, is not counted among them unless a read of
+    the row itself noted the same version. A listed row whose key a later definition
+    also holds keeps the revision its listing read, and the receipt names both.
 - **A chunk hit** is filed under its parent row's key. The read held a
   passage, not the row, so its receipt has version 0 and no hash, and it is left out when
   the answer also carries the row itself.
@@ -432,7 +436,8 @@ namespaces ([the op that lists receipts](#the-op-that-lists-receipts)).
   serve items a receipt can name and do not receipt them yet (`code.read`, `code.grep`,
   `knowledge.synthesize`, `memory.recall`, `memory.instructions_plan`,
   `decision.outcome`, `session.brief_get` and `knowledge.source.live` among them) are
-  named there as not receipted yet.
+  named there as not receipted yet: the file lessons such a code read lists get no
+  receipt, nor do the other definitions a disputed lesson's guidance carries.
 - **The parts of a code read beside its units**: the cross-file source
   `code.edit_context` serves (`read_sources`), which carries no unit's id; every block
   of a `code.symbol` or `code.edit_context` answer beside its definitions: the call

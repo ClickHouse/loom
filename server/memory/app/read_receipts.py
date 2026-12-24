@@ -452,11 +452,13 @@ def note_memory(
     sha256: str = "",
     high: bool = False,
     redacted: bool = False,
+    by_version: bool = False,
 ) -> None:
     """Note the revision of a memory row the running op holds. `sha256` is the hash the
     read holds; it is left out for a high-sensitivity row (a short secret's hash names it
     as well as the value does) and a redacted one (its stored hash is the removed
-    text's)."""
+    text's). `by_version`: the answer carries the revision as an item with its version
+    (`Noted.by_version`)."""
     request_work.note_served(namespace)
     notes = _open_notes()
     if notes is not None and namespace and key:
@@ -464,18 +466,20 @@ def note_memory(
             int(version or 0),
             sha256 if is_content_hash(sha256) else "",
             withheld=high or redacted,
+            by_version=by_version,
         )
         add_note(notes, MEMORY, namespace, key, noted)
 
 
 @_never_fails
-def note_row(row: Any, *, high: bool = False) -> None:
+def note_row(row: Any, *, high: bool = False, by_version: bool = False) -> None:
     """Note a `loom.memory` row a read holds, with its content hash as stored: the hash
     an attestation binds to (`row_content_sha256`), the same from every op and table.
     `memory.get` serves a hash of the decoded value, which differs for some objects.
     `high` says the row's key is `high` in another version: a read at another time
     serves a version labelled lower that can hold the same text, and its hash is left
-    out as a `high` row's is."""
+    out as a `high` row's is. `by_version`: the answer carries the row as an item with
+    its version, as the other definitions of a dispute are (`Noted.by_version`)."""
     request_work.note_served(str(row.namespace))
     if _open_notes() is None:
         return
@@ -486,6 +490,7 @@ def note_row(row: Any, *, high: bool = False) -> None:
         sha256=row_content_sha256(row),
         high=high or str(getattr(row, "sensitivity", "") or "") == "high",
         redacted=getattr(row, "redacted_at", None) is not None,
+        by_version=by_version,
     )
 
 
@@ -1335,14 +1340,11 @@ def memory_rows(keys_of: Callable[[Any, Any], Iterable[tuple[str, str]]]) -> Ite
 
 def for_file_items(input: Any, out: Any) -> list[Item]:
     """memory.for_file: the rows its block prints, by key (`printed_rows`), then the
-    other definitions the guidance of each printed row carries."""
-    printed = list(printed_rows(input, out))
-    rows = [Item(MEMORY, namespace, key) for namespace, key in printed]
+    other definitions the guidance of each hit carries: `hits` serves the guidance of
+    every row, whether the block prints the row or not."""
+    rows = [Item(MEMORY, namespace, key) for namespace, key in printed_rows(input, out)]
     return rows + [
-        claim
-        for hit in out.hits
-        if (hit.namespace, hit.memory_key) in printed
-        for claim in other_claims(hit.use_guidance, hit.namespace)
+        claim for hit in out.hits for claim in other_claims(hit.use_guidance, hit.namespace)
     ]
 
 
