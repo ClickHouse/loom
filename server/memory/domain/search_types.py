@@ -285,6 +285,16 @@ RowIdentity = tuple[str, str, str]
 ChunkRef = tuple[str, str, int, str]
 
 
+class RecordParent(NamedTuple):
+    """What a typed record says of the memory it stands for: the id its writer cited (''
+    for none) and that writer, whose agent is '' when the write named none."""
+
+    memory_id: str
+    agent: str
+    user_id: str
+    session_id: str
+
+
 @dataclass(frozen=True)
 class SearchHit:
     """One result row. The handler turns these into the wire Pydantic
@@ -374,6 +384,8 @@ class SearchHit:
     # row's hit or a row lifting its excerpt: what the Postgres authority checks it by.
     # Not on the wire.
     chunk: ChunkRef | None = None
+    # A record hit's memory as the record names it; None on every other plane. Not on the wire.
+    record_parent: RecordParent | None = None
 
 
 def row_identity(row: Mapping[str, Any]) -> RowIdentity | None:

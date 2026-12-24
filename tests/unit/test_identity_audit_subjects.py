@@ -6,9 +6,11 @@ an erasure."""
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import BaseModel
@@ -21,6 +23,11 @@ from server.identity.api.models_aliases import (
 )
 from server.identity.api.models_org_admins import OrgAdminChangeOutput
 from server.identity.api.models_org_domains import OrgDomainRemoveOutput, OrgDomainVerifyOutput
+from server.identity.api.models_org_identity import (
+    OrgIdentitySourceOutput,
+    OrgSetIdentitySourceInput,
+    SourceName,
+)
 from server.identity.api.models_org_issuers import (
     OrgIssuer,
     OrgIssuersDeleteOutput,
@@ -77,8 +84,6 @@ NO_OUTCOME = {
     # Its `verified_at` tells no first claim from a repeat: the router moves the time on each.
     "org.domain.verify",
     "org.scim.issue",
-    # Its answer is the designation as it stands after the call, the same for a repeat.
-    "org.set_identity_source",
     "org.set_model_calls",
     "org.update",
 }
@@ -208,6 +213,37 @@ def _org_admin(is_org_admin: bool, changed: bool) -> OrgAdminChangeOutput:
 
 def _retention(changed: bool) -> OrgRetentionOutput:
     return OrgRetentionOutput(org="acme", retention_days=30, updated_by="lee", changed=changed)
+
+
+DIRECTORY = SourceName("team", "directory")
+OLD_DIRECTORY = SourceName("hr", "people")
+_DESIGNATE = {"namespace": "team", "name": "directory"}
+
+
+def _designating(
+    sent: dict[str, Any], designated: SourceName | None, *ended: SourceName, changed: bool
+) -> OrgSetIdentitySourceInput:
+    """A designation or a clear as its handler left it: what it designated and ended, and
+    whether it changed the designation."""
+    asked = OrgSetIdentitySourceInput(org="acme", **sent)
+    asked._written = designated, ended, changed
+    return asked
+
+
+def _designation(namespace: str | None = None, name: str | None = None) -> OrgIdentitySourceOutput:
+    return OrgIdentitySourceOutput(org="acme", namespace=namespace, name=name)
+
+
+def _designation_row(
+    clear: bool, designated: SourceName | None, *ended: SourceName, changed: bool
+) -> dict[str, Any]:
+    return {
+        "org": "acme",
+        "clear": clear,
+        "designated": None if designated is None else designated._asdict(),
+        "ended": [source._asdict() for source in ended],
+        "changed": changed,
+    }
 
 
 _ISSUER_ROW = {"org": "acme", "issuer": ISSUER, "jwks_url": JWKS, "audiences": ["api", "loom"]}
@@ -506,6 +542,41 @@ CASES = [
         _DAYS | {"changed": False},
         id="an org's default retention set to the days it stored",
     ),
+    pytest.param(
+        "org.set_identity_source",
+        _designating(_DESIGNATE, DIRECTORY, changed=True),
+        _designation(*DIRECTORY),
+        _designation_row(False, DIRECTORY, changed=True),
+        id="an identity source designated where none was",
+    ),
+    pytest.param(
+        "org.set_identity_source",
+        _designating(_DESIGNATE, DIRECTORY, changed=False),
+        _designation(*DIRECTORY),
+        _designation_row(False, DIRECTORY, changed=False),
+        id="the identity source the org already had designated again",
+    ),
+    pytest.param(
+        "org.set_identity_source",
+        _designating(_DESIGNATE, DIRECTORY, OLD_DIRECTORY, changed=True),
+        _designation(*DIRECTORY),
+        _designation_row(False, DIRECTORY, OLD_DIRECTORY, changed=True),
+        id="an identity source designated in another's place",
+    ),
+    pytest.param(
+        "org.set_identity_source",
+        _designating({"clear": True}, None, DIRECTORY, changed=True),
+        _designation(),
+        _designation_row(True, None, DIRECTORY, changed=True),
+        id="the org's identity source cleared",
+    ),
+    pytest.param(
+        "org.set_identity_source",
+        _designating({"clear": True}, None, changed=False),
+        _designation(),
+        _designation_row(True, None, changed=False),
+        id="a clear where no source was designated",
+    ),
 ]
 
 
@@ -537,6 +608,51 @@ def test_a_call_no_handler_ran_on_gives_its_row_no_subject() -> None:
     assert _subject("org.scim.revoke", {"org": "acme", "token_id": TOKEN_BODY}, revoked) == {}
     deleted = OrgSsoDeleteOutput(deleted=True, takes_effect_within_s=30.0)
     assert _subject("org.sso.delete", {"org": "acme", "connection_id": CONNECTION}, deleted) == {}
+    designation = {"org": "acme"} | _DESIGNATE
+    assert _subject("org.set_identity_source", designation, _designation(*DIRECTORY)) == {}
+
+
+# (clear, whether the call ended a designation, changed): a first designation, a repeat, a
+# replacement, a clear that ended one and a clear that ended none.
+_CHANGES = [
+    (False, False, True),
+    (False, False, False),
+    (False, True, True),
+    (True, True, True),
+    (True, False, False),
+]
+
+
+@pytest.mark.parametrize(("clear", "ends", "changed"), _CHANGES)
+async def test_a_designations_row_names_what_its_handler_wrote_not_what_the_answer_reads(
+    monkeypatch: pytest.MonkeyPatch, clear: bool, ends: bool, changed: bool
+) -> None:
+    """Fails when the handler keeps nothing of what the call designated and ended, or of
+    whether it changed the designation, for its row, or when the row names the designation
+    its answer read after the call, which a later call can have changed."""
+    from server.identity.app import org_identity as handlers
+    from server.knowledge.app import org_identity
+    from tests.unit.test_org_identity_turn import SRC
+
+    designated = dataclasses.replace(SRC, namespace="team", name="directory")
+    replaced = dataclasses.replace(SRC, namespace="hr", name="people", source_id="s0")
+    ended = (replaced,) if ends else ()
+    change = org_identity.Change(None if clear else designated, ended, changed=changed)
+    monkeypatch.setattr(handlers, "current_auth", lambda: None)
+    monkeypatch.setattr(handlers, "is_primary_session", lambda _auth: True)
+    monkeypatch.setattr(
+        org_identity, "clear" if clear else "designate", AsyncMock(return_value=change)
+    )
+    # Another call designated a source between this call's write and its answer's read.
+    later = _designation("ops", "accounts")
+    monkeypatch.setattr(handlers, "_answer", AsyncMock(return_value=later))
+    sent = {"clear": True} if clear else _DESIGNATE
+    asked = OrgSetIdentitySourceInput(org="acme", **sent)
+    answer = await handlers.handle_set_identity_source(asked)
+    old = (OLD_DIRECTORY,) if ends else ()
+    assert _subject("org.set_identity_source", asked, answer) == _designation_row(
+        clear, None if clear else DIRECTORY, *old, changed=changed
+    )
 
 
 def test_a_row_holds_no_token_and_no_source_credential() -> None:

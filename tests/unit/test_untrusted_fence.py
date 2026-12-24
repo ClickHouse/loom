@@ -3487,10 +3487,11 @@ def _copied_document(
     people: int | None = None,
     source_uri: str = _MEETING,
     tags: tuple[str, ...] = (),
+    metadata: str = "{}",
 ) -> None:
     """`knowledge.get` of `source_uri` reads a document copied from outside Loom that holds
-    `text` and `tags`, a meeting with `people` participants unless None, its marks,
-    drafts and rules read as none."""
+    `text`, `tags` and `metadata` (stored JSON), a meeting with `people` participants
+    unless None, its marks, drafts and rules read as none."""
     from datetime import UTC, datetime
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
@@ -3507,6 +3508,7 @@ def _copied_document(
         content=text,
         title="Standup",
         tags=list(tags),
+        metadata=metadata,
         version=1,
         revision=1,
         ingested_at=datetime(2026, 1, 5, tzinfo=UTC),
@@ -3576,20 +3578,11 @@ def test_a_copied_meeting_s_page_counts_its_fences_and_names_the_next_page(
     assert _sent_size(page) <= 20_000
 
 
-def test_a_copied_meeting_with_many_participants_is_served_in_pages(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """With 380 participants their fenced names and null `person` fields, which the page
-    planner counts before the transport drops nulls, take most of the transport ceiling
-    (`mcp_reply_max_chars`). Each page left for the text still fits it and names the next,
-    and the pages join to the text."""
-    from server.settings import settings
+def _pages(call: Caller, arguments: dict[str, Any]) -> list[dict[str, Any]]:
+    """The pages of a `loom_fetch` read, each read by the `cut.next` of the one before,
+    until a page names none."""
     from server.transport import mcp_tools
 
-    text = _meeting_text(500)
-    _copied_document(monkeypatch, text, people=380)
-    call = _claude_code(monkeypatch)
-    arguments: dict[str, Any] = {"source_uri": _MEETING, "namespace": "team"}
     pages: list[dict[str, Any]] = []
     try:
         while len(pages) < 20:
@@ -3601,11 +3594,219 @@ def test_a_copied_meeting_with_many_participants_is_served_in_pages(
             arguments = cut["next"]["arguments"]["arguments"]
     finally:
         mcp_tools._INSTRUCTED.clear()
+    return pages
+
+
+def _joined(pages: list[dict[str, Any]]) -> str:
+    """The text the pages serve, each without its fence."""
+    return "".join(prompt_fence.fence_parts(p["structuredContent"]["content"])[1] for p in pages)
+
+
+def test_a_copied_meeting_with_many_participants_is_served_in_pages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With 450 participants their fenced names take most of the transport ceiling
+    (`mcp_reply_max_chars`). The page planner measures the answer as MCP sends it, without
+    each participant's null `email` and `person`, which the reply leaves out; counted with
+    them, the participants leave no room for a page. Each page fits the ceiling as sent and
+    fills it but for the margin a page keeps, names the next, and the pages join to the
+    text."""
+    from server.knowledge.domain.fetch_page import PAGE_MARGIN_CHARS
+    from server.settings import settings
+
+    text = _meeting_text(800)
+    _copied_document(monkeypatch, text, people=450)
+    pages = _pages(_claude_code(monkeypatch), {"source_uri": _MEETING, "namespace": "team"})
+    ceiling = settings.mcp_reply_max_chars
     assert len(pages) > 2
-    served = [prompt_fence.fence_parts(p["structuredContent"]["content"])[1] for p in pages]
-    assert "".join(served) == text
-    assert all(_sent_size(p) <= settings.mcp_reply_max_chars for p in pages)
+    assert "person" not in pages[0]["structuredContent"]["discussion"]["participants"][0]
+    assert _joined(pages) == text
+    assert all(_sent_size(p) <= ceiling for p in pages)
+    assert all(_sent_size(p) > ceiling - 2 * PAGE_MARGIN_CHARS for p in pages[:-1])
     assert pages[-1]["structuredContent"]["complete"] is True
+
+
+def test_a_meeting_page_keeps_its_continuation_beside_what_the_transport_adds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """What the transport adds to a page after the handler is measured beside it or held
+    by the room the page leaves: the `applied` entry of a `reply_chars` the ceiling
+    clamped, the request's `degraded` notes, `ignored_args` with `did_you_mean`,
+    `namespace_defaulted` and the continuation as the listing names it are measured, and a
+    mentor's hint as long as one can be fits the room. With 450 participants on the first
+    page, each page of the read keeps its `cut.next` and fits the ceiling as sent, and the
+    pages join to the text."""
+    from server.insights.app.mentor_rules import HINT_CHARS
+    from server.knowledge.app import document_reads
+    from server.observability import degradations
+    from server.settings import settings
+    from server.transport import mcp_call
+
+    text = _meeting_text(800)
+    _copied_document(monkeypatch, text, people=450)
+    discussion = document_reads._discussion
+
+    async def noted(*args: Any, **kwargs: Any) -> Any:
+        for leg in ("turn_map", "person_lookup", "source_evidence", "review_rules"):
+            degradations.partial("knowledge.get", f"{leg}_unread", "a reason of some length")
+        return await discussion(*args, **kwargs)
+
+    monkeypatch.setattr(document_reads, "_discussion", noted)
+    hint = ("knowledge_" + "h" * 30, ("Read the turns with include_turns. " * 7)[:HINT_CHARS])
+    monkeypatch.setattr(mcp_call, "_mentor_hint", lambda *_args: hint)
+    call = _claude_code(monkeypatch)
+    unknown = {"include_turn": True, "not_an_argument": 1, "another_unknown_argument": "x"}
+    pages = _pages(call, {"source_uri": _MEETING, "reply_chars": 60_000, **unknown})
+    first = pages[0]["structuredContent"]
+    assert first["applied"][-1]["setting"] == "mcp_reply_max_chars"
+    assert first["hint"] == hint[1] and len(first["degraded"]) >= 4
+    assert set(unknown) <= set(first["ignored_args"]) and first["did_you_mean"]
+    assert first["namespace_defaulted"]
+    assert len(pages) > 2
+    for page in pages[:-1]:
+        assert page["structuredContent"]["cut"]["next"]["arguments"]["op"] == "knowledge.get"
+    assert all(_sent_size(p) <= settings.mcp_reply_max_chars for p in pages)
+    assert _joined(pages) == text
+
+
+def test_a_meeting_page_read_for_an_audience_keeps_its_continuation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The audience a read is served for, which the transport echoes after the handler
+    (`gates.echoed`), and the `include_per_item` entry it adds to `applied`
+    (`gates._with_per_item_entry`) are measured beside the page: an audience of the longest
+    address a person audience takes, in letters the reply writes escaped, beside the
+    per-item entry and a mentor's hint as long as one can be, leaves each page of a
+    meeting with 450 participants its `cut.next` and within the ceiling as sent."""
+    from unittest.mock import AsyncMock
+
+    from server.auth import aliases
+    from server.auth import reach as auth_reach
+    from server.core import per_item_scope
+    from server.insights.app.mentor_rules import HINT_CHARS
+    from server.knowledge.app import document_reads
+    from server.settings import settings
+    from server.transport import mcp_call
+
+    text = _meeting_text(800)
+    _copied_document(monkeypatch, text, people=450)
+    discussion = document_reads._discussion
+
+    async def counted(*args: Any, **kwargs: Any) -> Any:
+        per_item_scope.note_left_out(["copy-1", "copy-2"])  # a read that counts
+        return await discussion(*args, **kwargs)
+
+    async def namespaces(_org: str, _audience: Any) -> frozenset[str]:
+        return frozenset({"team"})
+
+    monkeypatch.setattr(document_reads, "_discussion", counted)
+    monkeypatch.setattr(auth_reach, "_namespaces", namespaces)
+    monkeypatch.setattr(auth_reach, "state", AsyncMock(return_value="enforced"))
+    monkeypatch.setattr(aliases, "verified_owner", AsyncMock(return_value="pat"))
+    hint = ("knowledge_" + "h" * 30, ("Read the turns with include_turns. " * 7)[:HINT_CHARS])
+    monkeypatch.setattr(mcp_call, "_mentor_hint", lambda *_args: hint)
+    audience = "user:" + "\u00e9" * 200 + "@" + "x" * 49 + ".org"  # a 254-character address
+    call = _claude_code(monkeypatch)
+    arguments = {"source_uri": _MEETING, "audience": audience, "include_per_item": False}
+    pages = _pages(call, arguments)
+    first = pages[0]["structuredContent"]
+    assert first["audience"] == audience and first["hint"] == hint[1]
+    assert [a["field"] for a in first["applied"]] == ["include_per_item"]
+    assert len(pages) > 2
+    for page in pages[:-1]:
+        assert page["structuredContent"]["cut"]["next"]["arguments"]["op"] == "knowledge.get"
+    assert all(_sent_size(p) <= settings.mcp_reply_max_chars for p in pages)
+    assert _joined(pages) == text
+
+
+def test_a_page_of_a_copied_document_read_at_a_past_time_counts_its_coverage_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The text block of a read at another time writes the answer's coverage sentence on a
+    line before the JSON (`lean_results.tool_text`), beside the line on the fence markers,
+    and the page counts both: each page of an exact read at a past time of a document
+    copied from outside Loom, with a long coverage sentence and a mentor's hint as long as
+    one can be, fits the ceiling as sent and keeps its `cut.next`, and the pages join."""
+    from datetime import UTC, datetime
+    from unittest.mock import AsyncMock
+
+    from server.core.read_envelope import Coverage
+    from server.insights.app.mentor_rules import HINT_CHARS
+    from server.knowledge.app import past_time
+    from server.knowledge.store import documents
+    from server.settings import settings
+    from server.transport import mcp_call
+
+    text = _meeting_text(3000)
+    _copied_document(monkeypatch, text)
+    summary = " ".join(["Read as recorded then; the retention window may have removed some."] * 10)
+    block = Coverage(complete=False, summary=summary)
+
+    async def get_past(input: Any) -> Any:
+        row = await documents.get_one(input.org, input.namespace, input.source_uri)
+        return await past_time._exact(input, row, past_time._now())
+
+    monkeypatch.setattr(past_time, "_fenced", AsyncMock(return_value=False))
+    monkeypatch.setattr(past_time, "_coverage", AsyncMock(return_value=block))
+    monkeypatch.setattr(past_time, "get_past", get_past)
+    hint = ("knowledge_" + "h" * 30, ("Read the turns with include_turns. " * 7)[:HINT_CHARS])
+    monkeypatch.setattr(mcp_call, "_mentor_hint", lambda *_args: hint)
+    call = _claude_code(monkeypatch)
+    at = datetime(2026, 2, 1, tzinfo=UTC).isoformat()
+    pages = _pages(call, {"source_uri": _MEETING, "known_as_of": at})
+    first = pages[0]
+    assert first["structuredContent"]["as_recorded"] == "exact"
+    assert summary in first["content"][0]["text"].split("\n")
+    assert len(pages) > 2
+    for page in pages[:-1]:
+        assert page["structuredContent"]["cut"]["next"]["arguments"]["op"] == "knowledge.get"
+    assert all(_sent_size(p) <= settings.mcp_reply_max_chars for p in pages)
+    assert _joined(pages) == text
+
+
+def test_a_copied_meeting_cut_for_its_depth_is_planned_with_its_nulls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A copied meeting whose stored metadata nests deeper than the encoder writes is sent
+    cut for its depth (`arg_check.served`), with every null kept: its pages are planned
+    with those nulls counted (`lean_results.answer_as_sent`), so each page of 300
+    participants fits the ceiling as sent and names the next, and the pages join to the
+    text."""
+    from server.settings import settings
+
+    deep: list[Any] = []
+    for _ in range(240):
+        deep = [deep]
+    text = _meeting_text(800)
+    _copied_document(monkeypatch, text, people=300, metadata=json.dumps({"a": deep}))
+    pages = _pages(_claude_code(monkeypatch), {"source_uri": _MEETING, "namespace": "team"})
+    assert len(pages) > 2
+    for page in pages:
+        sent = page["structuredContent"]
+        assert "answer: nesting_cut" in sent["degraded"]
+        assert sent["discussion"]["participants"][0]["person"] is None
+        assert _sent_size(page) <= settings.mcp_reply_max_chars
+    assert _joined(pages) == text
+
+
+def test_an_explained_read_of_a_copied_meeting_is_planned_with_its_nulls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A call that asks to explain is sent every field, nulls included
+    (`lean_results._explained`): its page is planned with those nulls counted, so the first
+    page of a 300-participant meeting fits the ceiling as sent and names the next. Its
+    `cut.next` asks for no explanation, and the pages join to the text, each within the
+    ceiling."""
+    from server.settings import settings
+
+    text = _meeting_text(1_200)
+    _copied_document(monkeypatch, text, people=300)
+    arguments = {"source_uri": _MEETING, "namespace": "team", "explain": "facets"}
+    pages = _pages(_claude_code(monkeypatch), arguments)
+    assert len(pages) > 2
+    assert pages[0]["structuredContent"]["discussion"]["participants"][0]["person"] is None
+    assert all(_sent_size(p) <= settings.mcp_reply_max_chars for p in pages)
+    assert _joined(pages) == text
 
 
 def test_a_copied_document_s_frontmatter_keys_reach_claude_code_fenced(
@@ -3744,7 +3945,7 @@ def test_a_mirrored_repository_document_s_notes_name_its_path_over_http(
 def test_a_copied_meeting_past_the_transport_ceiling_names_the_budget_that_serves_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """With 600 participants the fenced fields of a copied meeting are past the transport
+    """With 720 participants the fenced fields of a copied meeting are past the transport
     ceiling (`mcp_reply_max_chars`) before any text: the read is refused as the ceiling's,
     naming the least budget a page needs. Once an operator raises the ceiling, a read at
     that budget is served within it and names the next page."""
@@ -3752,7 +3953,7 @@ def test_a_copied_meeting_past_the_transport_ceiling_names_the_budget_that_serve
     from server.transport import mcp_tools
 
     text = _meeting_text(200)
-    _copied_document(monkeypatch, text, people=600)
+    _copied_document(monkeypatch, text, people=720)
     call = _claude_code(monkeypatch)
     arguments: dict[str, Any] = {"source_uri": _MEETING, "namespace": "team"}
     ceiling = settings.mcp_reply_max_chars
@@ -3770,7 +3971,7 @@ def test_a_copied_meeting_past_the_transport_ceiling_names_the_budget_that_serve
     assert least > ceiling
     assert not page.get("isError")
     sent = page["structuredContent"]
-    assert len(sent["discussion"]["participants"]) == 600
+    assert len(sent["discussion"]["participants"]) == 720
     served = prompt_fence.fence_parts(sent["content"])[1]
     assert served and text.startswith(served)
     assert sent["cut"]["next"]["arguments"]["arguments"]["reply_offset"] == len(served)
@@ -3780,10 +3981,11 @@ def test_a_copied_meeting_past_the_transport_ceiling_names_the_budget_that_serve
 def test_a_copied_meeting_over_http_is_planned_as_http_sends_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """HTTP sends a copied document as it is, with no fence and no note, so `knowledge.get`
-    plans its page unfenced there (`ReplyBudget.fences_copied_text`): a meeting of 600 participants
-    that MCP refuses at a `reply_chars` its fenced fields are past is served over HTTP at
-    the same `reply_chars`, in a page within the unfenced measure that names the next."""
+    """HTTP sends a copied document as it is, with no fence, no note and every null, so
+    `knowledge.get` plans its page there unfenced (`ReplyBudget.fences_copied_text`) and
+    with its nulls (`ReplyBudget.as_sent`): a meeting of 720 participants that MCP refuses
+    at a `reply_chars` its fenced fields are past is served over HTTP at the same
+    `reply_chars`, in a page within the measure of its dump that names the next."""
     import asyncio
 
     from server.code.domain.units import reply_chars
@@ -3794,7 +3996,7 @@ def test_a_copied_meeting_over_http_is_planned_as_http_sends_it(
     from server.transport.reply_budget import reply_budget
 
     text, budget = _meeting_text(1_000), 48_000
-    _copied_document(monkeypatch, text, people=600)
+    _copied_document(monkeypatch, text, people=720)
     arguments = {"source_uri": _MEETING, "namespace": "team", "reply_chars": budget}
     call = _claude_code(monkeypatch)
     try:
@@ -3810,7 +4012,7 @@ def test_a_copied_meeting_over_http_is_planned_as_http_sends_it(
     page = asyncio.run(over_http())
     assert refused["isError"] is True
     assert refused["structuredContent"]["reason"] == "reply_budget_too_small"
-    assert page.discussion is not None and len(page.discussion.participants) == 600
+    assert page.discussion is not None and len(page.discussion.participants) == 720
     assert page.content and text.startswith(page.content)
     assert page.cut is not None and page.cut.next is not None
     assert page.cut.next.arguments["reply_offset"] == len(page.content)
