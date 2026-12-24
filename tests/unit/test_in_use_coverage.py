@@ -173,8 +173,8 @@ EXEMPT: dict[str, str] = {
     "loom.retention_backfills": "a retention backfill's progress per table; holds no content",
     "loom.machine_identities": "a bot's roles, written only for a registered name, whose row stays",
     "loom.delegation_consents": (
-        "which bot reads as which person on a name, only within the bot's role there and "
-        "through the person's live grant, which the check reads; the name's erasure deletes it"
+        "consent alone grants no access. The check covers live grants and configured "
+        "repositories. Erasing the namespace removes the consent."
     ),
     "loom.service_accounts": "its authority on a name is its creator's or its own live grant",
     "loom.oauth_state": "flows, clients and refresh tokens for names a registered row holds",
