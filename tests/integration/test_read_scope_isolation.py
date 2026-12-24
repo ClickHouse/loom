@@ -89,7 +89,7 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     # `modes` is a map of data sets, left unset.
     "modes": {list: ["live"]},
     # delegation.admin_consent.set: when the group consent ends, as a time its model
-    # accepts; the gate refuses the call before the handler checks the consent's bound.
+    # accepts; the walk's token is no org admin, so the role check refuses the call first.
     "expires_at": {datetime: "2099-01-01T00:00:00+00:00"},
     # knowledge.suites.publish: the gate refuses it before any rule on the document.
     "memory_key_prefixes": {list: []},
