@@ -319,8 +319,10 @@ async def test_the_boot_copy_stores_each_removal_entry_as_clickhouse_holds_it(
         for r in HELD_REMOVALS
     ]
     async with _own_postgres(monkeypatch) as admin:
-        removals = (label_state_boot.REMOVALS, "loom.label_removals")
-        assert await _copy(monkeypatch, HELD_REMOVALS, *removals) == 2
+        inserted = await _copy(
+            monkeypatch, HELD_REMOVALS, name=label_state_boot.REMOVALS, table="loom.label_removals"
+        )
+        assert inserted == 2
         assert [dict(r) for r in await admin.fetch(read)] == copied
 
         changed = [{**r, "est_rows": 1, "cleared": 1 - r["cleared"]} for r in HELD_REMOVALS]

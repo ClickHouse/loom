@@ -2601,9 +2601,11 @@ knows, whose org they would otherwise hide whole, and the boot stops until the r
 corrected: the boot makes every open step before it runs one, so no other step has copied or
 cleared a row of that org. A session scope they cannot read reaches no block or pair.
 `heads_copied:working_memory` also leaves out, counted in the log, a block whose key
-Postgres cannot store, which no request can address, and one whose label it cannot store:
-its copy's statement refuses such a label, and a block copied without its removal entries
-would reach the readers those entries exclude.
+Postgres cannot store, which no request can address, and one whose label entries or removal
+entries it cannot store: its copy's statement refuses them, and a block copied without its
+removal entries would reach the readers those entries exclude. The name of the run a block
+was derived in decides no read, so it is copied with U+FFFD for what Postgres cannot store,
+as the block's text is.
 `heads_copied:label_sets` and `heads_copied:label_removals` leave `loom.label_sets` and
 `loom.label_removals` frozen, whose rows the sagas' ClickHouse steps and an org's deletion
 still delete. They copy every row, a removed set and a cleared entry too, so an entry stored

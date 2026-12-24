@@ -7,10 +7,11 @@ moves".
 
 A tombstone is not copied: no Postgres reader needs the text it keeps. A block whose key
 Postgres cannot store is left out, since no request under the Postgres authority can
-address it. So is a block whose label Postgres cannot store, which the copy's statement
-refuses: the block cannot be copied with the label ClickHouse holds, and a block copied
-without its removal entries would reach the readers those entries exclude. A text Postgres
-cannot store is copied with U+FFFD in its place.
+address it. So is a block whose label entries or removal entries Postgres cannot store,
+which the copy's statement refuses: the block cannot be copied with the label ClickHouse
+holds, and a block copied without its removal entries would reach the readers those entries
+exclude. A text Postgres cannot store is copied with U+FFFD in its place: the block's, and
+the name of the run it was derived in, which decides no read.
 """
 
 from __future__ import annotations
@@ -32,11 +33,18 @@ def _copied(row: dict[str, Any]) -> dict[str, Any]:
     return {
         **row,
         "content": boot_copies.storable_text(str(row["content"])),
+        "derived_from_run": boot_copies.storable_text(str(row.get("derived_from_run", ""))),
         "char_limit": min(limit, MAX_CHAR_LIMIT),
         # A block copied at version 0, the placeholder's (`pg_working_memory`), would read
         # as missing.
         "version": max(int(row["version"]), 1),
     }
+
+
+def _label_storable(row: dict[str, Any]) -> bool:
+    """Whether Postgres can store the entries of the block's label that decide who reads it."""
+    label = label_scope.carried(row)
+    return not pg.unstorable([label["input_namespaces"], label["reach_removed"]])
 
 
 def mode_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
@@ -60,8 +68,7 @@ def mode_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
         storable = [
             r
             for r in kept
-            if not pg_working_memory.unstorable_key(r, r["block_key"])
-            and not pg.unstorable(label_scope.carried(r))
+            if not pg_working_memory.unstorable_key(r, r["block_key"]) and _label_storable(r)
         ]
         if len(storable) < len(kept):
             log.warning(
@@ -69,7 +76,8 @@ def mode_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
                 "left out",
                 len(kept) - len(storable),
             )
-        if replaced := sum(1 for r in storable if pg.unstorable(str(r["content"]))):
+        texts = [[str(r["content"]), str(r.get("derived_from_run", ""))] for r in storable]
+        if replaced := sum(1 for t in texts if pg.unstorable(t)):
             log.warning(
                 "working-memory copy: %d block(s) copied with U+FFFD for text Postgres "
                 "cannot store",

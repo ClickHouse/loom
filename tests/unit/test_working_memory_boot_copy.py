@@ -213,8 +213,8 @@ def test_a_block_keeps_its_label(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_a_block_whose_label_postgres_cannot_store_is_left_out(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    # The copy's statement refuses each of these: the `::jsonb` cast of a label list, the
-    # `text[]` of `derived_from_run`.
+    # The `::jsonb` cast of a label list refuses these. The run a block was derived in
+    # decides no read, so its name is mended as the block's text is.
     rows = [
         _block(block_key="nul", input_namespaces=["user:a\x00b"]),
         _block(block_key="surrogate", reach_removed=["e\udc80#0:everyone"]),
@@ -222,8 +222,12 @@ def test_a_block_whose_label_postgres_cannot_store_is_left_out(
         _block(block_key="kept", input_namespaces=["r1#0", "user:jos\u00e9"]),
     ]
     inserted, _ = _page(monkeypatch, rows, [])
-    assert [(r[6], json.loads(r[12])) for r in inserted] == [("kept", ["r1#0", "user:jos\u00e9"])]
-    assert "3 block(s) whose key or label Postgres cannot store left out" in caplog.text
+    assert [(r[6], json.loads(r[12]), r[15]) for r in inserted] == [
+        ("run", [], "run\ufffd"),
+        ("kept", ["r1#0", "user:jos\u00e9"], ""),
+    ]
+    assert "2 block(s) whose key or label Postgres cannot store left out" in caplog.text
+    assert "1 block(s) copied with U+FFFD" in caplog.text
 
 
 def test_the_step_keeps_the_clickhouse_rows() -> None:
