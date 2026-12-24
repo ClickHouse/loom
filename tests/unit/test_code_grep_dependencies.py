@@ -6,15 +6,31 @@ import pytest
 
 from server.code.api.models_grep import CodeGrepInput, GrepDependency, RelatedGrepEvidence
 from server.code.app import grep, grep_dependencies
-from server.code.app.grep_dependencies import _allowed, _one_helper
+from server.code.app.grep_dependencies import _one_helper, _path_filter
 from server.code.domain.search_scope import build_scope
 
 
 def test_related_definition_uses_grep_glob_semantics_for_newline_paths() -> None:
     path = "pkg/lib\nhi.py"
     args = CodeGrepInput(pattern="call(obj.attr)")
-    assert _allowed(path, args, build_scope(path_globs=["pkg/**"]))
-    assert not _allowed(path, args, build_scope(exclude_globs=["pkg/**"]))
+    assert _path_filter(args, build_scope(path_globs=["pkg/**"]))(path)
+    assert not _path_filter(args, build_scope(exclude_globs=["pkg/**"]))(path)
+
+
+def test_a_requests_globs_compile_once_for_every_path_held_against_them(monkeypatch) -> None:
+    compiled: list[str] = []
+    compile_one = grep_dependencies.compile_caller_regex
+
+    def record(pattern: str, **options: Any) -> Any:
+        compiled.append(pattern)
+        return compile_one(pattern, **options)
+
+    monkeypatch.setattr(grep_dependencies, "compile_caller_regex", record)
+    scope = build_scope(path_globs=["pkg/**", "lib/**"], exclude_globs=["**/test_*.py"])
+    allowed = _path_filter(CodeGrepInput(pattern="call(obj.attr)"), scope)
+    paths = ["pkg/a.py", "lib/b.py", "pkg/test_a.py", "other/c.py", "pkg/a.txt"]
+    assert [allowed(path) for path in paths] == [True, True, False, False, False]
+    assert compiled == [*scope.path_globs_re, *scope.exclude_globs_re]
 
 
 @pytest.mark.asyncio

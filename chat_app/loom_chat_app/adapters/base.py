@@ -13,6 +13,10 @@ from loom_chat_app.renderer import ir
 # marked out of its copies, so this is the value Loom's chat source reads.
 POST_TYPE: Final = "loom_answer"
 
+# A one-to-one conversation with the app, one with several people and the app, a channel
+# anyone in the workspace may join, or one only its members see.
+ConversationKind = Literal["direct", "group_direct", "public", "private"]
+
 
 @dataclass(frozen=True)
 class MessageRef:
@@ -24,6 +28,22 @@ class MessageRef:
 class ThreadRef:
     conversation: str
     thread_key: str
+
+
+@dataclass(frozen=True)
+class ConversationRef:
+    workspace: str
+    conversation: str
+
+
+@dataclass(frozen=True)
+class ConversationInfo:
+    """A conversation as the admission check reads it."""
+
+    kind: ConversationKind
+    # Shared with, or pending to, another organisation; for a direct conversation, one
+    # with a person of another organisation.
+    external: bool
 
 
 @dataclass(frozen=True)
@@ -66,6 +86,7 @@ class PlatformEvent:
     # reply also sent to the conversation; any other value is a system message.
     subtype: str
     delivery_tag: str  # what `ack` needs
+    bot_id: str = ""  # the posting bot's id when `from_bot`
 
     @property
     def ref(self) -> MessageRef:
@@ -85,6 +106,10 @@ class Person:
     deactivated: bool
     external: bool  # a member of another organisation
     display_name: str
+    workspace: str = ""  # the workspace the person belongs to, when the platform says
+    # The organisation of several workspaces the person belongs to, when the platform
+    # groups workspaces into one.
+    organisation: str = ""
 
 
 @dataclass(frozen=True)
@@ -107,7 +132,17 @@ class PlatformError(Exception):
 class Adapter(Protocol):
     name: str
 
-    def scopes_used(self) -> frozenset[str]: ...
+    def scopes_used(self) -> frozenset[str]:
+        """The platform permissions the adapter's calls and events need."""
+
+    async def granted_scopes(self) -> frozenset[str]:
+        """The permissions the platform granted the app's credential;
+        `PlatformError` when the platform does not say."""
+
+    def down_for(self) -> float:
+        """Seconds the event connection has been down: since `events()` started, or
+        since the last open connection closed. 0 while one is open, and before `events()`
+        starts, so a replica that has not opened it yet is not down."""
 
     def events(self) -> AsyncIterator[PlatformEvent]:
         """The platform's events, for as long as the replica runs: the iterator never
@@ -123,6 +158,10 @@ class Adapter(Protocol):
     async def person(self, user_id: str) -> Person:
         """The platform user; `PlatformError` when the lookup fails."""
 
+    async def conversation(self, ref: ConversationRef) -> ConversationInfo:
+        """The conversation's kind and whether it reaches another organisation;
+        `PlatformError` when the lookup fails."""
+
     def render(self, doc: ir.Document) -> ir.Payload:
         """The platform payload of a document. Only `inventory.render` calls it, and seals
         what it returns."""
@@ -132,6 +171,15 @@ class Adapter(Protocol):
     ) -> Posted:
         """Post an inventory payload, carrying `metadata` with the post. A payload whose
         entry the inventory lacks is refused."""
+
+    async def post_private(self, target: Target, user_id: str, payload: ir.Rendered) -> None:
+        """Post an inventory payload that only `user_id` sees, in the target's
+        conversation and thread. It carries no metadata and is not kept: a later read of
+        the conversation never returns it."""
+
+    async def mark(self, ref: MessageRef, mark: str) -> None:
+        """Mark the message with the platform mark `mark`, such as a reaction; a mark
+        the app already placed is kept."""
 
     async def find_post(self, target: Target, turn_id: str) -> list[FoundPost]:
         """The app's posts in the target's conversation whose metadata names this turn

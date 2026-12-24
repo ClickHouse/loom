@@ -18,7 +18,7 @@ the code its section describes:
 | Field                | What it holds                                                                                                                                                                                               |
 | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `code_state`         | The worst state of the section's code: `fresh`, `moved`, `changed`, `unresolved`, `missing`, or `unknown` when Loom could not check its repository or read its marks; empty when the section tracks no code |
-| `code_changed_since` | The commit that put `code_state` at `changed`, `unresolved` or `missing`                                                                                                                                    |
+| `code_changed_since` | The newest commit that changed or removed the code, when `code_state` is `changed`, `unresolved` or `missing`; for code that changes again while marked, the newest commit that changed its file            |
 | `code_rev`           | The commit the worst anchor was anchored at                                                                                                                                                                 |
 | `code_moved`         | The anchors whose code is now at another path or name                                                                                                                                                       |
 | `stale_anchors`      | Every anchor of the section that left fresh: `declared`, `channel`, `state`, `change_kind` (`signature` or `body`), commits, author, and where the code is now (`place`)                                    |
@@ -275,6 +275,8 @@ its state and reason alone.
   frontmatter names them, each in its state ([the Rests on list](#the-rests-on-list)).
   Empty when it names none, null when its marks or its links were not read (the answer's
   `degraded` names `marks_unread` or `links_unread`) or Loom has not parsed its text yet.
+  When the text the answer serves leaves part of the frontmatter out, only the decisions
+  the rest of it names, as for [`properties`](knowledge.md#frontmatter-properties).
 
 These fields are null on a read with `known_as_of` or `revision`: they describe the
 document now.
@@ -871,7 +873,9 @@ replaces it:
   ```
 
 - `knowledge.get` answers `replaced_by`, and `replaces`: each document this one replaces,
-  who declared it (`field` or `frontmatter`) and whether it is still `live`.
+  who declared it (`field` or `frontmatter`) and whether it is still `live`. When the text
+  it serves leaves part of the frontmatter out, `replaces` lists the `field` ones and the
+  `frontmatter` ones the rest of it names.
 - A `knowledge.list` row carries `replaced_by`; `exclude_replaced: true` leaves those rows
   out.
 
@@ -973,7 +977,8 @@ only by a glob with no literal directory, such as `**/*.ts` (`glob_without_prefi
 
 `memory.for_file` with `include_documents: true` also answers the sections that cover the
 file, in the repository the request names (the trunk of an `extra_namespaces` entry, else
-the first `repo:` tag), and `rendered` ends with them after a blank line:
+the first `repo:` tag, else the `namespace` itself when it is a code namespace), and
+`rendered` ends with them after a blank line:
 
 ```text
 Docs covering src/auth/token.ts (Loom):

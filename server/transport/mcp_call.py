@@ -17,12 +17,13 @@ from typing import TYPE_CHECKING, Any, Final
 
 from pydantic import BaseModel, ValidationError
 
-from server.auth import bot_flags, reach
+from server.auth import bot_flags, reach, tenancy
 from server.auth.context import caller_org
 from server.code.api.models_search import CodeSearchInput
 from server.code.api.models_symbol import CodeSymbolInput
 from server.code.app.common import schedule_code_trace_validation_failure
 from server.code.app.repo_scope import session_repo_tag
+from server.code.app.symbol.not_found import SymbolNotFoundError
 from server.code.domain.scope import apply_code_scope, current_code_scope
 from server.core import (
     idempotency,
@@ -56,7 +57,7 @@ from server.identity.app.caller_home import first_home, home_namespace, search_h
 from server.identity.app.namespace_autoregister import NewNameRefused
 from server.knowledge.api.models_knowledge import KnowledgeGetInput
 from server.memory.api.models_loom_search import SearchInput
-from server.memory.app import read_receipts
+from server.memory.app import private_notes, read_receipts
 from server.memory.app.receipt_commit import ReceiptsUnavailable
 from server.observability import capture_consent, genai, invocation, otel
 from server.observability.assistant_call import answer_run, assistant_call, set_assistant_call
@@ -67,7 +68,13 @@ from server.observability.consumer import (
     startup_recall,
 )
 from server.observability.ledger import acting_party, required_call_exit, run_id_of
-from server.observability.run_context import claimed_run
+from server.observability.run_context import (
+    RUN_ID_NAMES_RUN_READ,
+    claimed_run,
+    clean_run_id,
+    set_claim_stamped,
+    set_ledger_run,
+)
 from server.operations.base import Operation
 from server.operations.toolsets import (
     ASSISTANT_DROPPED_ARGS,
@@ -78,7 +85,7 @@ from server.operations.toolsets import (
 )
 from server.tasks.app.run_resolve import claimed_active_run
 from server.transport import access_refusal as ar
-from server.transport import gates
+from server.transport import code_answers, gates
 from server.transport import mcp_runs as _mcp_runs
 from server.transport._common import (
     begin_call,
@@ -90,7 +97,7 @@ from server.transport._common import (
 )
 from server.transport._common import validation_errors as _validation_errors
 from server.transport.arg_check import (
-    asks_namespace,
+    fills_namespace,
     named_argument_error,
     served_cut,
 )
@@ -157,6 +164,7 @@ from server.transport.mcp_tools import (
     assistant_connection,
     hint_naming,
 )
+from server.transport.namespace_resolve import UNKNOWN_NAMESPACE
 from server.transport.next_render import (
     Listing,
     continuation_places,
@@ -166,6 +174,7 @@ from server.transport.next_render import (
 from server.transport.reply_budget import connection_chars, parked_refs, reply_budget
 
 if TYPE_CHECKING:
+    from server.code.app.source import CodeSource
     from server.core.idempotency import Scope
     from server.core.ratelimit import CheckResult
 
@@ -320,7 +329,6 @@ async def _address_away(arguments: dict[str, Any], auth: Any, request_id: str) -
     a refused subject answers the gate's refusal, a server fault answers as raised, any
     error that is not Loom's a 503, and the caller's own (an org another cell holds, one
     its registry refuses, a name past the limit) a tool error, as the gate's."""
-    from server.auth import tenancy
     from server.auth.fanout import resolve_fanout
 
     org = present(arguments.get("org")) or ""
@@ -371,8 +379,8 @@ def _takes_default_namespace(
     the caller's own org, whose namespace that is (the org it names is none or the
     defaults'; any, with no token on a single-user server). That namespace never names a
     code or tracker index, as over HTTP: a code call's comes from the connection's code
-    scope or the code plane, and a tracker call names its own (`asks_namespace`)."""
-    if asks_namespace(op.name) or op.name.startswith("code."):
+    scope or the code plane, and a tracker call names its own (`fills_namespace`)."""
+    if not fills_namespace(op.name):
         return False
     org = present(arguments.get("org"))
     return auth is None or org in (None, (defaults or {}).get("org"))
@@ -452,19 +460,25 @@ async def _call_tool(
     schema_profile: str | None = None,
 ) -> dict[str, Any]:
     """One MCP `tools/call`, in phases (each below this function, in order):
-    resolve the tool → session-content admission → bind the caller's identity → stamp
-    the session run's id → argument refusal + validation → the audience, and where it
-    narrows the call an unaddressed search's namespace → authorization → the org's
-    slot for a call whose token names no org → admission (traffic class,
-    namespace rate tier, audit row and registration, read scope, policy) → the session
-    run begins → a decision takes the caller's claimed run in its place → stamp admitted
-    trace identity → idempotency replay (as `gates.idempotency_check` admits) → capture
-    consent (so a replay skips its lookup) → the handler → success telemetry → the
-    response. The early rate charge and an org token's in-flight slot come before all of
-    these (`mcp._charged_call`). Every phase that can end the call returns its response
-    and this function returns it at once, so no gate runs after a refusal. After the
-    handler nothing refuses: `gates.handled` writes the restricted-access audit row of
-    the namespace the handler's own check admitted the caller on."""
+    resolve the tool → session-content admission → bind the caller's identity → address a
+    private save to the person's own namespace → bind the repository a code read that names
+    none reads (one no index holds ends the call) → stamp the session run's id, or the
+    claimed run's into a report that names none → argument refusal + validation → the
+    audience, and where it narrows the call an unaddressed search's namespace →
+    authorization → the org's slot for a call whose token names no org → admission (traffic
+    class, namespace rate tier, audit row and registration, read scope, policy) → the run
+    the call is filed under: the claimed run for a decision or an SDK connection's call
+    whose claim holds, else the session run, which begins here → stamp admitted trace
+    identity → idempotency replay (as `gates.idempotency_check` admits) → capture consent
+    (so a replay skips its lookup) → the handler → success telemetry → the response. The
+    early rate charge and an org token's in-flight slot come before all of these
+    (`mcp._charged_call`). Every phase that can end the call returns its response and this
+    function returns it at once, so no gate runs after a refusal. Around the handler,
+    `gates.handled` records a content reply's namespaces as its run's reads: what refuses a
+    call whatever its answer is decided before the handler, and after it only a read by a
+    bot that can write whose record was not stored is refused. It then writes the
+    restricted-access audit row of the namespace the handler's own check admitted the
+    caller on."""
     name, arguments = params.get("name"), params.get("arguments") or {}
 
     if not name or not isinstance(name, str):
@@ -474,22 +488,20 @@ async def _call_tool(
 
     begin_call()
 
-    tool = await _resolve_connection_tool(
+    op = await _resolve_connection_tool(
         req_id, name, arguments, auth, client_name, toolset, schema_profile
     )
-    if isinstance(tool, dict):
-        return tool  # loom_activate's answer, or the not-available refusal
-    op = tool
+    if isinstance(op, dict):
+        return op  # loom_activate's answer, or the not-available refusal
 
-    if (refused := await _session_content_refusal(req_id, op, auth)) is not None:
-        return refused
-
-    refused = await _another_cells_org(req_id, op, arguments, auth)
+    refused = await _session_content_refusal(
+        req_id, op, auth, arguments
+    ) or await _another_cells_org(req_id, op, arguments, auth)
     if refused is not None:
         return refused
     # A scope the call names, which a retry example (made of the rest) would drop.
     explicit_identity = not filled_identity_keys(op).isdisjoint(arguments)
-    addressed = present(arguments.get("namespace")) is not None
+    named_ns = present(arguments.get("namespace")) or ""
     try:
         request_id, defaults = await _bind_caller_identity(op, arguments, auth, client_name)
     except (
@@ -507,11 +519,19 @@ async def _call_tool(
             else refusal_result(e),
         )
 
+    source = await _address_private(req_id, op, arguments, auth, request_id) or (
+        await _bind_code_source(req_id, op, arguments, auth, request_id, named=named_ns)
+    )
+    if isinstance(source, dict):
+        # A private save not kept here, or a checkout whose repository no index holds.
+        return source
+
     run_caller, stamped_run = _stamp_session_run(op, arguments, defaults, mcp_session_id)
+    _stamp_claimed_run(op, arguments, defaults)
 
     client_idem_key = _pop_idempotency_key(op, arguments)
 
-    validated = await _named_input(
+    input_obj = await _named_input(
         req_id,
         op,
         arguments,
@@ -520,18 +540,21 @@ async def _call_tool(
         toolset=toolset,
         include_example=not explicit_identity,
     )
-    if isinstance(validated, dict):
-        return validated  # misspelled-argument refusal, or VALIDATION_FAILED
-    input_obj = validated
+    if isinstance(input_obj, dict):
+        return input_obj  # misspelled-argument refusal, or VALIDATION_FAILED
 
     bound = await _call_reach(req_id, op, input_obj, arguments, auth, request_id)
     if isinstance(bound, dict):
-        return bound  # VALIDATION_FAILED or AUTH_INSUFFICIENT for the audience
+        # VALIDATION_FAILED or AUTH_INSUFFICIENT for the audience, or the 503 of a bot
+        # row that cannot be read
+        return bound
+    resolved, delegation = bound
     with ExitStack() as slots:
         slots.callback(request_work.drop_policy_call)  # the call ends with this block
-        slots.enter_context(reach.bound(bound))  # from the gate to the response
+        # From the gate to the response, with what its coverage says of the consent.
+        slots.enter_context(reach.bound(resolved, delegation=delegation))
         validated = await _address_for_audience(
-            req_id, input_obj, arguments, auth, request_id, addressed=addressed
+            req_id, input_obj, arguments, auth, request_id, addressed=bool(named_ns)
         )
         if isinstance(validated, dict):
             return validated  # nothing both the caller and the audience read to search
@@ -562,6 +585,7 @@ async def _call_tool(
             toolset,
             schema_profile,
             fenced_structured=_client_name_to_agent(client_name) in STRUCTURED_READERS,
+            source=source,
         )
         refused = _hold_tenant_slot(call, slots) or await _admission_refusal(call)
         if refused is not None:
@@ -624,7 +648,8 @@ async def _handled_within_budget(
     (`_handler_failed`); a success's telemetry and ledger row follow the fit, so a refused
     reply counts in no search metric, as over HTTP, and the row records the cut. Either
     row's time counts the commit of the receipts the call held (`held_commit_ms`), as a
-    direct read's counts the commit inside its handler. A built success response is noted
+    direct read's counts the commit inside its handler. A symbol no index holds is an
+    answer, not a failure (`code_answers.symbol_not_found`). A built success response is noted
     served for the bound reach (`reach.note_served`), as over HTTP."""
     op, arguments, auth, request_id = call.op, call.arguments, call.auth, call.request_id
 
@@ -656,11 +681,19 @@ async def _handled_within_budget(
                 hint_naming(call.toolset, call.schema_profile) as namer,
             ):
                 result = await gates.handled(op, auth, call.target, input_obj, transport="mcp")
+            if op.name == "code.symbol_history":
+                result = await code_answers.with_near_names(
+                    result, call.rl_org, call.rl_ns, input_obj
+                )
+        except SymbolNotFoundError as e:
+            result = gates.echoed(op, await code_answers.symbol_not_found(op.name, e))
         except Exception as e:  # noqa: BLE001 — any handler error becomes a refusal or RPC error
-            return failed(await gates.handler_refusal(op, e, auth), request_work.ms_since(began))
+            refusal = await gates.handler_refusal(op, e, auth, transport="mcp")
+            return failed(refusal, request_work.ms_since(began))
         _with_argument_clamps(result)
         elapsed_ms = request_work.ms_since(began)
-        mentor_hint = _mentor_hint(op.name, arguments, result, call.mcp_session_id, namer)
+        hinted = private_notes.team_part(result)  # its code is in the ledger row
+        mentor_hint = _mentor_hint(op.name, arguments, hinted, call.mcp_session_id, namer)
         try:
             response = await _success_response(call, result, elapsed_ms, idem, mentor_hint)
         except (ReplyBudgetTooSmallError, ReceiptsUnavailable) as e:
@@ -706,25 +739,44 @@ def _handler_starts(op: Operation, input_obj: Any) -> Iterator[None]:
     yield
 
 
-def gate_unavailable(req_id: Any, op_name: str, error: BackendUnavailableError) -> dict[str, Any]:
+def gate_unavailable(req_id: Any, op_name: str, error: LoomServerError) -> dict[str, Any]:
     """A gate's 503 before the handler ran (an unread proof, a failed rate limiter, an
-    unread bot spend): the named JSON-RPC error a 5xx gets. No handler ran, so it stays
-    retryable on an op that is not idempotent."""
+    unread bot spend, a private save during an update): the named JSON-RPC error a 5xx
+    gets. No handler ran, so it stays retryable on an op that is not idempotent."""
     failure = server_failure(error)
-    assert failure is not None  # a 503 that carries its code
+    assert failure is not None  # a 5xx that carries its code
+    wait = failure.get("retry_after_s")
     return _err(
         req_id,
         TOOL_EXEC_FAILED,
-        f"{op_name} did not run. {refusal_text(failure)} "
-        f"(retry after {failure['retry_after_s']} s)",
+        f"{op_name} did not run. {refusal_text(failure)}"
+        + (f" (retry after {wait} s)" if wait else ""),
         data={**failure, "op": op_name},
     )
 
 
-async def _session_content_refusal(req_id: Any, op: Operation, auth: Any) -> dict[str, Any] | None:
+async def _address_private(
+    req_id: Any, op: Operation, arguments: dict[str, Any], auth: Any, request_id: str
+) -> dict[str, Any] | None:
+    """A private save addressed to the person's own namespace, in `arguments`
+    (`private_notes.address`), or its refusal: a tool result, and for a server's failure
+    the error a gate's 503 gets."""
+    try:
+        await private_notes.address(op.name, arguments, auth)
+    except LoomServerError as e:
+        _emit_refused(op.name, arguments, error_code=e.code, request_id=request_id, error=e)
+        if e.status_code < 500:
+            return _ok(req_id, refusal_result(e))
+        return gate_unavailable(req_id, op.name, e)
+    return None
+
+
+async def _session_content_refusal(
+    req_id: Any, op: Operation, auth: Any, arguments: dict[str, Any]
+) -> dict[str, Any] | None:
     """Refuse session content before identity, validation, replay or implicit writes."""
     try:
-        await gates.session_content(op, auth)
+        await gates.session_content(op, auth, arguments)
     except SessionProtectionRequiredError as error:
         return _ok(req_id, refusal_result(error))
     except BackendUnavailableError as error:
@@ -771,16 +823,46 @@ def _stamp_session_run(
         return None, False
 
 
+def _stamp_claimed_run(
+    op: Operation, arguments: dict[str, Any], defaults: dict[str, str] | None
+) -> None:
+    """Give a report that names no run (`_mcp_runs.CLAIM_RUN_OPS`) the run the connection's
+    X-Loom-Run-Id header claims, before validation, which requires one. With no claim, or
+    in a call addressed to another namespace than the connection's, where the claimed run
+    is not, validation refuses it. The handler answers a claim it cannot find as it does
+    an id the caller sent, and the replay hash holds it: each run's report is its own. It
+    leaves the run open whoever began it, so the handler is told (`set_claim_stamped`)."""
+    if op.name not in _mcp_runs.CLAIM_RUN_OPS or named(str(arguments.get("run_id") or "")):
+        return
+    claim = claimed_run()
+    if claim and defaults and _mcp_runs.addressed_home(arguments, defaults):
+        arguments["run_id"] = claim
+        set_claim_stamped(True)
+
+
 async def _input_with_session_run(
     call: _AdmittedCall, defaults: dict[str, str] | None, run_caller: _mcp_runs.Caller | None
 ) -> BaseModel:
-    """The input the handler gets, with the run it carries. The session run begins for
-    the admitted call (`_bind_session_run`); a stamped run the handler reads stays only
-    once the run's row is written (`_input_with_readable_run`); a decision takes the
-    caller's claimed run in place of the session's (`_input_with_claimed_run`)."""
-    await _bind_session_run(call.op, defaults, call.mcp_session_id, run_caller)
-    call.input_obj = await _input_with_readable_run(call)
-    return await _input_with_claimed_run(call, defaults)
+    """The input the handler gets, with the run it carries. A decision, and every call of
+    an SDK connection, takes the run the caller claims when the claim holds
+    (`_held_claim`): the call is filed under it, a decision or a write the session run was
+    stamped into carries it, and no session run begins, since the session run exists for
+    the calls that fall back to it. Any other call begins the session run once admitted
+    (`_bind_session_run`), and a stamped run the handler reads stays only once the run's
+    row is written (`_input_with_readable_run`). A read's input is left as it is, since
+    its `run_id` filters, and so is the input of a call that named the claimed run."""
+    claim = await _held_claim(call, defaults)
+    await _bind_session_run(call.op, defaults, call.mcp_session_id, None if claim else run_caller)
+    if not claim:
+        return await _input_with_readable_run(call)
+    set_ledger_run(claim)
+    first_or_stamped = call.op.name in CLAIM_FIRST_OPS or call.stamped_run
+    if first_or_stamped and clean_run_id(call.arguments.get("run_id")) != claim:
+        call.arguments["run_id"] = claim
+        call.input_obj = call.input_obj.model_copy(update={"run_id": claim})
+        # Not the caller's argument: the replay hash leaves it out, as a session stamp.
+        call.stamped_run = True
+    return call.input_obj
 
 
 async def _input_with_readable_run(call: _AdmittedCall) -> BaseModel:
@@ -800,49 +882,64 @@ async def _input_with_readable_run(call: _AdmittedCall) -> BaseModel:
 
 # Ops that take the run the X-Loom-Run-Id header claims in place of the session's: a
 # decision is listed with the plugin's run (run.get, the runs linked to its PR) only
-# under that run's id (decisions_for_runs matches run ids exactly). Every other op keeps
-# the session run.
+# under that run's id (decisions_for_runs matches run ids exactly).
 CLAIM_FIRST_OPS: Final = frozenset({"decision.record"})
-# (the caller's MCP session, org, namespace, claimed run) → the run was the caller's
-# active run when checked. A session id is the client's choice, so the caller is part
-# of the key: another caller sending the same id is checked on its own.
+# The claims that were the caller's active run when checked, keyed by the caller's MCP
+# session, org, namespace and claimed run: a session id is the client's choice, so the
+# caller is part of the key, and another caller sending the same id is checked on its own.
 _CLAIMED: TtlCache[tuple[_mcp_runs.CallerSession, str, str, str], bool] = TtlCache(
     _mcp_runs.CHECK_INTERVAL_S, name="transport.mcp_claimed_runs", maxsize=_mcp_runs.SESSION_RUN_CAP
 )
+# The claims that were not, kept apart and fewer: any connection may declare itself an SDK
+# and claim a fresh run on each call, which fills only this cache and never drops another
+# caller's active runs from `_CLAIMED`.
+_UNCLAIMED: TtlCache[tuple[_mcp_runs.CallerSession, str, str, str], bool] = TtlCache(
+    _mcp_runs.CHECK_INTERVAL_S,
+    name="transport.mcp_unclaimed_runs",
+    maxsize=_mcp_runs.SESSION_RUN_CAP // 4,
+)
 
 
-async def _input_with_claimed_run(
-    call: _AdmittedCall, defaults: dict[str, str] | None
-) -> BaseModel:
-    """The admitted input of a CLAIM_FIRST_OPS call that named no run: it takes the run
-    the header claims, in place of the session run stamped into it or of none, when that
-    run is an active run of the caller in the connection's default namespace. A positive
-    check is kept CHECK_INTERVAL_S for the caller's MCP session; a negative one is never
-    kept, so a run begun a moment later is found on the next call."""
-    if call.op.name not in CLAIM_FIRST_OPS or not defaults:
-        return call.input_obj
-    # A run the caller named is kept. The session stamp may have left none: a begin that
-    # failed a moment ago, or a request with no Mcp-Session-Id.
-    if not call.stamped_run and named(str(call.arguments.get("run_id") or "")):
-        return call.input_obj
+async def _held_claim(call: _AdmittedCall, defaults: dict[str, str] | None) -> str:
+    """The run the header claims for a CLAIM_FIRST_OPS call that names no run, or a call
+    of an SDK_CALLER connection that names no run of its own (`RUN_ID_NAMES_RUN_READ`) or
+    names that one, when that run is an active run of the caller in the connection's
+    default namespace; '' otherwise. A check's answer is kept CHECK_INTERVAL_S for the
+    caller's MCP session, so a connection that claims its run on every call reads the run
+    once an interval. A CLAIM_FIRST_OPS call checks a negative answer again, so a run
+    begun a moment ago is found; a failed check is never kept."""
+    first = call.op.name in CLAIM_FIRST_OPS
+    # An SDK's toolset helper sends the run its Agent works under, as the same call over
+    # HTTP labels it; a coding-agent plugin's connection and a client that declares no type
+    # keep the session run.
+    labels = invocation.declared("caller_type") == invocation.SDK_CALLER
+    if not (first or labels) or not defaults:
+        return ""
     claimed = claimed_run()
     if not claimed:
-        return call.input_obj
+        return ""
+    # A run the caller named is kept, but for an SDK call that names the run it claims, as
+    # the toolset helpers stamp it into a write: that call takes the claim. The session
+    # stamp may have left none: a begin that failed a moment ago, or a request with no
+    # Mcp-Session-Id. The `run_id` of an op that reads the run it names is no run of the
+    # caller's, so such a call takes the claim as one that names none.
+    unnamed = call.stamped_run or call.op.name in RUN_ID_NAMES_RUN_READ
+    own = "" if unnamed else named(str(call.arguments.get("run_id") or ""))
+    if own and not (labels and clean_run_id(own) == claimed):
+        return ""
     org, ns = defaults.get("org", ""), defaults.get("namespace", "")
     key = (_mcp_runs.caller_session(call.auth, call.mcp_session_id), org, ns, claimed)
-    if key not in _CLAIMED:
-        try:
-            if not await claimed_active_run(org, ns, claimed):
-                return call.input_obj
-        except Exception as e:  # noqa: BLE001 — a failed check keeps the session run, never fails the call
-            log.debug("claimed run check failed for %s: %s", call.op.name, e)
-            return call.input_obj
-        _CLAIMED.put(key, True)
-    call.arguments["run_id"] = claimed
-    call.input_obj = call.input_obj.model_copy(update={"run_id": claimed})
-    # Not the caller's argument: the replay hash leaves it out, as a session stamp.
-    call.stamped_run = True
-    return call.input_obj
+    if key in _CLAIMED:
+        return claimed
+    if not first and key in _UNCLAIMED:
+        return ""
+    try:
+        active = await claimed_active_run(org, ns, claimed)
+    except Exception as e:  # noqa: BLE001 — a failed check keeps the session run, never fails the call
+        log.debug("claimed run check failed for %s: %s", call.op.name, e)
+        return ""
+    (_CLAIMED if active else _UNCLAIMED).put(key, True)
+    return claimed if active else ""
 
 
 async def _bind_session_run(
@@ -860,7 +957,7 @@ async def _bind_session_run(
     try:
         from server.auth.context import current_auth
         from server.identity.domain.read_scope import pinned_user
-        from server.observability.run_context import set_ledger_run, set_session_run
+        from server.observability.run_context import set_session_run
 
         if caller is not None:
             run = await _mcp_runs.ensure(mcp_session_id, defaults, caller)
@@ -960,6 +1057,9 @@ async def _resolve_tool(
     if name == _LOOM_ACTIVATE_TOOL_NAME:
         if audience_bound(auth):
             return _ok(req_id, refusal_result(audience_refusal()))
+        # Its primer's rows are filed before the call's own consumer is bound
+        # (`_bind_caller_identity`): they name the token's, as the `loom` prompt's do.
+        bind_current_consumer(None, auth)
         op_name = ACTIVATE_WITHOUT_PROFILE_OP if profile_withheld(auth) else "loom_activate"
         primer = await _render_primer_and_emit(auth, client_name, op_name, toolset, schema_profile)
         return _ok(
@@ -1012,8 +1112,6 @@ async def _another_cells_org(
 
     if auth is None or not settings.cell:
         return None
-    from server.auth import tenancy
-
     org = acting_org(op, arguments, auth)
     if not org or org != caller_org(auth):
         return None
@@ -1035,6 +1133,27 @@ async def _another_cells_org(
         emit_token_refusal(op.name, auth, error_code=e.code, org=org, server_fault=True)
         raise
     return None
+
+
+async def _bind_code_source(
+    req_id: Any, op: Operation, arguments: dict[str, Any], auth: Any, request_id: str, *, named: str
+) -> CodeSource | dict[str, Any] | None:
+    """The repository a code read reads whose caller named `named` ("" for none), left in
+    `arguments` for the gate (`code_answers.bind_source`), or the response where no index
+    holds the checkout's repository and no other stands in. A caller the gate refuses
+    whatever it names (its subject or its org) goes on to that refusal, the one it gets from
+    an indexed checkout."""
+    source = await code_answers.bind_source(op, arguments, auth, named)
+    if source is None or source.basis != "none" or not source.unindexed:
+        return source
+    try:
+        await tenancy.acted_for_and_held(
+            gates.org_for_op(op.name, arguments.get("org"), auth), auth
+        )
+    except (PermissionError, LoomServerError):
+        return source  # the gate makes the same check, and words and counts the refusal
+    _emit_refused(op.name, arguments, error_code=UNKNOWN_NAMESPACE, request_id=request_id)
+    return _ok(req_id, code_answers.not_indexed())
 
 
 async def _bind_caller_identity(
@@ -1382,14 +1501,14 @@ async def _call_reach(
     arguments: dict[str, Any],
     auth: Any,
     request_id: str,
-) -> reach.Reach | dict[str, Any]:
-    """The call's reach (`gates.audience`): its `audience` argument or the token's claim.
-    A connection that sends the header was refused before any call
-    (`mcp_auth._audience_header_refused`), so no argument conflicts with one. Returns the
-    reach, or the refusal as a tool result: VALIDATION_FAILED (`audience_unresolved`, and
-    `audience_required` for a bot that must name an audience and named none) or
-    AUTH_INSUFFICIENT (`audience_bound`, or `audience_user_rows` for a token pinned to one
-    user's rows)."""
+) -> tuple[reach.Reach, str | None] | dict[str, Any]:
+    """The call's reach and its coverage's `delegation` (`gates.audience`): its
+    `audience` argument or the token's claim. A connection that sends the header was
+    refused before any call (`mcp_auth._audience_header_refused`), so no argument
+    conflicts with one. Returns both, or the refusal as a tool result: VALIDATION_FAILED
+    (`audience_unresolved`, and `audience_required` for a bot that must name an audience
+    and named none), AUTH_INSUFFICIENT (`audience_bound`, or `audience_user_rows` for a
+    token pinned to one user's rows), or the 503 of a bot row that cannot be read."""
     try:
         return await gates.audience(op, auth, input_obj, None, transport="mcp")
     except LoomServerError as e:
@@ -1520,6 +1639,7 @@ async def _authorize_call(
             org=getattr(input_obj, "org", None),
             namespace=getattr(input_obj, "namespace", None),
             auth=auth,
+            payload=input_obj,
         )
         await gates.authorize(op, auth, target, transport="mcp")
     except PermissionError as e:
@@ -1624,6 +1744,8 @@ class _AdmittedCall:
     # The client hands its model `structuredContent` (`lean_results.STRUCTURED_READERS`),
     # which `fence_structured` fences after the fit: the fit measures that half fenced.
     fenced_structured: bool = False
+    # The repository a code read that names none reads, and why (`code_answers.bind_source`).
+    source: CodeSource | None = None
 
     def listing(self) -> Listing:
         """What the call's connection can call: the continuations of its result name

@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from server.core import governance_journal, pg
+from server.core import governance_journal, label_scope, pg
 from server.core.ch import caller_shaped, sequential_reads
 from server.core.datetimes import as_aware_utc
 from server.core.leases import key_exists
@@ -28,7 +28,12 @@ from server.observability import degradations
 from server.observability.store.event_reads import MASKED_EVENTS
 from server.tasks.domain.reliance import Reported, Served
 from server.tasks.domain.revision_outcomes import RUNS_NARROW
-from server.tasks.domain.session_runs import PASS_VERSION_BASE, pass_run_id, request_run_id
+from server.tasks.domain.session_runs import (
+    PASS_VERSION_BASE,
+    SESSION_RUN_ID_SQL,
+    pass_run_id,
+    request_run_id,
+)
 from server.tasks.store import pg_run_claims
 from server.tasks.store.rows import RunLedgerRow
 
@@ -645,14 +650,16 @@ async def recent_run_heads(
 async def written_keys(ch: Any, org: str, ns: str, run_id: str, *, scope: ReadFilters) -> list[str]:
     """memory_keys written under this run_id inside `scope`. Episodic observations
     are counted separately and the run's own reflection is reported as
-    `reflection_key`: neither is a fact the run produced."""
-    params: dict[str, Any] = {"org": org, "ns": ns, "rid": run_id, "lim": DERIVED_LIMIT}
+    `reflection_key`: neither is a fact the run produced. Only rows the request's label
+    condition admits."""
+    params: dict[str, Any] = {"org": org, "rid": run_id, "lim": DERIVED_LIMIT}
     in_scope = scope_and(scope, params)
+    names = await label_scope.where(params, org=org, targets=[ns])
     rows = await ch.query_all(
         f"""
         SELECT DISTINCT memory_key
         FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+        WHERE org = {{org:String}} AND {names}
           AND run_id = {{rid:String}}
           AND memory_type NOT IN ('episodic', 'reflection')
           AND tombstoned_at IS NULL{in_scope}
@@ -665,12 +672,15 @@ async def written_keys(ch: Any, org: str, ns: str, run_id: str, *, scope: ReadFi
 
 
 async def observation_count(ch: Any, org: str, ns: str, run_id: str, *, scope: ReadFilters) -> int:
-    params: dict[str, Any] = {"org": org, "ns": ns, "rid": run_id}
+    """The run's live observations inside `scope` that the request's label condition
+    admits."""
+    params: dict[str, Any] = {"org": org, "rid": run_id}
     in_scope = scope_and(scope, params)
+    names = await label_scope.where(params, org=org, targets=[ns])
     row = await ch.query_one(
         f"""
         SELECT count() AS n FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+        WHERE org = {{org:String}} AND {names}
           AND run_id = {{rid:String}} AND memory_type = 'episodic'
           AND tombstoned_at IS NULL{in_scope}
         """,
@@ -720,6 +730,55 @@ async def run_sessions(ch: Any, org: str, run_id: str) -> list[RunSession]:
     ]
 
 
+# The runs of one session a read of it takes; past it the read says it is cut.
+SESSION_RUNS = 256  # not a setting: a session begins a few
+
+
+async def session_runs(ch: Any, org: str, session_id: str) -> list[RunLedgerRow]:
+    """The runs begun in the session, at most SESSION_RUNS + 1, each with the newest row
+    that names the session; an MCP connection's implicit run is none of them. In every
+    namespace of the org, since where a session worked is the question: the caller checks
+    each. A run a later `run.begin` moved to another session is still among them
+    (`still_in_session`)."""
+    rows: list[RunLedgerRow] = await ch.query_all(
+        """
+        SELECT namespace, run_id, started_at, completed_at, metadata
+        FROM loom.agent_runs
+        WHERE org = {org:String} AND session_id = {sid:String}
+          AND NOT match(run_id, {session_form:String})
+        ORDER BY version DESC
+        LIMIT 1 BY namespace, run_id
+        LIMIT {lim:UInt32}
+        """,
+        params={
+            "org": org,
+            "sid": session_id,
+            "session_form": SESSION_RUN_ID_SQL,
+            "lim": SESSION_RUNS + 1,
+        },
+    )
+    return rows
+
+
+async def still_in_session(
+    ch: Any, org: str, session_id: str, runs: Sequence[tuple[str, str]]
+) -> set[tuple[str, str]]:
+    """The `(namespace, run_id)` pairs among `runs` whose newest row names the session."""
+    rows = await query_all_sliced(
+        ch,
+        """
+        SELECT namespace, run_id FROM loom.agent_runs
+        WHERE org = {org:String} AND (namespace, run_id) IN {pairs:Array(Tuple(String, String))}
+        GROUP BY namespace, run_id
+        HAVING argMax(session_id, version) = {sid:String}
+        LIMIT {lim:UInt32}
+        """,
+        {"org": org, "sid": session_id, "pairs": list(runs), "lim": SESSION_RUNS + 1},
+        "pairs",
+    )
+    return {(str(r["namespace"]), str(r["run_id"])) for r in rows}
+
+
 async def active_runs_by_id(ch: Any, org: str, run_id: str) -> list[RunLedgerRow]:
     """The active MCP session runs under `run_id` in `org`, oldest first: one, or
     one per namespace when the subject's tokens default to different ones."""
@@ -750,10 +809,11 @@ async def idle_session_runs(ch: Any, *, idle_seconds: int, limit: int) -> list[R
               AND match(run_id, '^mcp-[0-9a-f]{40}$')
         ),
         -- Calls by run and token; a run that records no subject (no auth) stays
-        -- busy while any call reaches it.
+        -- busy while any call reaches it. A worker's row for what it spent is no call.
         recent AS (
             SELECT org, run_id, subject FROM {masked_events}
             WHERE ts >= now64(3) - INTERVAL {idle:UInt32} SECOND AND run_id IN candidates
+              AND kind != 'worker'
         )
         SELECT org, namespace, run_id FROM loom.agent_runs FINAL
         WHERE run_id IN candidates
@@ -786,7 +846,7 @@ async def busy_lately(
             """
         SELECT
             (SELECT count() FROM {masked_events}
-             WHERE org = {org:String} AND run_id = {rid:String}
+             WHERE org = {org:String} AND run_id = {rid:String} AND kind != 'worker'
                AND ts >= now64(3) - INTERVAL {idle:UInt32} SECOND
                AND ({subject:String} = '' OR subject = {subject:String})) > 0
             OR (SELECT max(version) FROM loom.agent_runs
@@ -841,6 +901,7 @@ async def last_request_at(ch: Any, org: str, run_id: str, since: datetime) -> da
             """
         SELECT maxOrNull(ts) AS last FROM {masked_events}
         WHERE org = {org:String} AND run_id = {rid:String} AND ts >= {since:DateTime64(3)}
+          AND kind != 'worker'
         """
         ).replace("{masked_events}", MASKED_EVENTS),
         params={"org": org, "rid": run_id, "since": since},
@@ -1125,32 +1186,6 @@ async def run_cost(
     return turns, unpriced, round(float(row.get("cost") or 0.0), 6)
 
 
-async def live_memories_by_key(
-    ch: Any, org: str, ns: str, keys: list[str], *, scope: ReadFilters
-) -> list[dict[str, Any]]:
-    """One row per live memory_key of `keys` inside `scope`: its newest memory_id
-    (as `memory_id`), memory_type, agent, user_id and session_id. A key is shared
-    by every session's copy of the fact, and a run's credit is one use."""
-    params: dict[str, Any] = {"org": org, "ns": ns, "keys": keys}
-    in_scope = scope_and(scope, params)
-    rows: list[dict[str, Any]] = await ch.query_all(
-        f"""
-        SELECT argMax(toString(memory_id), updated_at) AS mid, memory_key,
-               any(memory_type) AS memory_type, any(agent) AS agent,
-               any(user_id) AS user_id, any(session_id) AS session_id
-        FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL{in_scope}
-        GROUP BY memory_key
-        """,
-        params=params,
-    )
-    # `AS mid`, not `AS memory_id`: a same-named alias shadows the column in WHERE.
-    for r in rows:
-        r["memory_id"] = str(r.get("mid") or r.get("memory_id") or "")
-    return rows
-
-
 __all__ = [
     "ACTIVE_HEAD_COLUMNS",
     "DERIVED_LIMIT",
@@ -1173,7 +1208,6 @@ __all__ = [
     "insert_runs",
     "last_request_at",
     "list_runs",
-    "live_memories_by_key",
     "observation_count",
     "receipted_items",
     "receipted_passages",

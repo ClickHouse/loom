@@ -112,6 +112,7 @@ OPEN_ENUMS = frozenset(
         "CheckFlagOutCategory",
         "CheckFlagOutField",
         "ConfirmationState",
+        "DryRunWarningCode",
         "KindAssessmentOutcome",
         "KindAssessmentSource",
         "KindStateKind",
@@ -119,9 +120,11 @@ OPEN_ENUMS = frozenset(
         "KnowledgeSearchHitEvidence",
         "KnowledgeSearchHitMatchedByItem",
         "KnowledgeSourceRateState",
+        "KnowledgeSourceRepositoryStateStatus",
         "LiveSourceOutcomeStatus",
         "OpsIncidentKind",
         "ProbeOutStatus",
+        "ScopeWarningCode",
         "SessionBriefCloseOutputState",
         "SetAsideReason",
         "SettledNoteChange",
@@ -182,6 +185,8 @@ def rust_string(value: str) -> str:
 def factory_defaults() -> dict[tuple[str, str], object]:
     """Read constants without invoking model factories or validators."""
     from server.code.api.models_navigation import OUTLINE_DEFAULT_KINDS
+    from server.insights.domain.compliance import Section
+    from server.knowledge.domain.reference_rules import TextField
     from server.memory.domain.webhook_events import EVENT_TYPES
     from server.tasks.api.models_task import Disclosure
 
@@ -197,6 +202,8 @@ def factory_defaults() -> dict[tuple[str, str], object]:
         ("CostSummaryInput", "group_by"): ["operation"],
         ("InboxRegisterInput", "accept_disclosure"): list(get_args(Disclosure)),
         ("NamespaceTuneInput", "sources"): ["memories"],
+        ("ComplianceExportInput", "sections"): list(get_args(Section)),
+        ("AppliesTo", "fields"): list(get_args(TextField)),
     }
 
 
@@ -347,7 +354,10 @@ class Emitter:
         return True
 
     def wire_type(self, schema: dict[str, Any], hint: str) -> str:
-        if any(k in schema for k in ("oneOf", "allOf", "if", "then", "else", "not")):
+        models = schema.get("oneOf")
+        if any(k in schema for k in ("allOf", "if", "then", "else", "not")) or (
+            models is not None and not all(set(m) == {"$ref"} for m in models)
+        ):
             raise ValueError(f"{hint}: unsupported composition")
         if "$ref" in schema:
             ref = schema["$ref"]
@@ -369,7 +379,9 @@ class Emitter:
         base, nullable = split_nullable(schema)
         if nullable and base != schema:
             return f"Option<{self.wire_type(base, hint)}>"
-        choices = schema.get("anyOf")
+        # A union of models (`oneOf`, each branch a `$ref`) reads as any other union: its
+        # branches tried in order.
+        choices = schema.get("anyOf") or models
         if choices:
             types = {c.get("type") for c in choices}
             if types == {"object", "array", "string", "integer", "number", "boolean"} and all(

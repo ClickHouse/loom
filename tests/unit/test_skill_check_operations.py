@@ -254,7 +254,7 @@ def test_the_op_is_a_read_a_token_bounded_below_the_namespace_cannot_call() -> N
     assert not honours_read_scope("skill.check")
 
 
-def test_the_ledger_keeps_the_name_and_hash_and_no_file() -> None:
+def test_the_ledger_keeps_the_name_and_no_hash_or_file() -> None:
     from server.observability.event_args import project_args, project_result
 
     body = {"org": "o", "namespace": "n", "files": [{"path": "SKILL.md", "text": FRONT}]}
@@ -262,11 +262,12 @@ def test_the_ledger_keeps_the_name_and_hash_and_no_file() -> None:
     assert set(args) == {"_sha256"} and "deploy-notes" not in str(args)
     answer = _check(body["files"])  # type: ignore[arg-type]
     kept = project_result(answer, op_name="skill.check")
-    assert kept == {"out_name": "deploy-notes", "out_content_sha256": answer["content_sha256"]}
+    # The answer's hash is kept on a `skill.get` row alone (`event_args.project_result`).
+    assert kept == {"out_name": "deploy-notes"}
     # A name the rules refuse is not answered, so the ledger keeps none of its text.
     front = "---\nname: Deploy notes password=hunter2xyz\ndescription: Use when deploying.\n---\n"
     refused = _check([{"path": "SKILL.md", "text": front}])
     assert {r["code"] for r in refused["refusals"]} == {"name_invalid", "secret"}
     assert refused["name"] == "" and refused["description"] == "Use when deploying."
     kept = project_result(refused, op_name="skill.check")
-    assert kept == {"out_name": "", "out_content_sha256": refused["content_sha256"]}
+    assert kept == {"out_name": ""}

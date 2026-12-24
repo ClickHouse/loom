@@ -50,7 +50,7 @@ from server.identity.api.models_members_in import IdentityMembersInInput
 from server.knowledge.api.models_reports import RemovalTarget
 from server.knowledge.api.models_suites import SuiteCaseDraft
 from server.memory.api.models_apply import ApplyTarget, MemoryApplyInput
-from server.memory.api.models_crud import MemoryDeleteVersionInput
+from server.memory.api.models_crud import MemoryDeleteVersionInput, MemorySetInput
 from server.memory.api.models_kinds import MemorySetAsideInput
 from server.memory.api.models_suggestions import MemorySuggestionDecideInput
 from server.memory.domain.copy_rules import CopyRuleConditions
@@ -225,6 +225,9 @@ _MODEL_FIELDS: dict[type, dict[str, Any]] = {
     # identity.members_in names its group as a grant does, where the consent ops' `group` is
     # the bare id, and the conversation's members it checks.
     IdentityMembersInInput: {"group": "group:canary", "persons": [f"{V}@example.com"]},
+    # A bot's memory.pin that declares nothing after reading nothing is refused: the walk's
+    # canary value is content from outside Loom (memory.set takes the same model).
+    MemorySetInput: {"labels": []},
 }
 
 
@@ -1547,14 +1550,15 @@ def test_a_deferred_extraction_replays_inside_the_writers_scope(
     earlier row.
     """
     ns = f"rs-defer-{uuid.uuid4().hex[:8]}"
-    ns_tok = _mint(seed.org, ns)
+    owner = f"sa:read-scope-{uuid.uuid4().hex[:6]}"
+    ns_tok = _mint(seed.org, ns, subject=owner)
     w_tok = _mint(seed.org, ns, read_scope="own_user", read_user_id=W)
     base = {"org": seed.org, "namespace": ns, "agent": "a"}
     _write(
         control_plane_url,
         ns_tok,
         "namespace.register",
-        {**base, "owner_email": "rs@example.com", "default_conflict_policy": "newest_wins"},
+        {**base, "owner_email": owner, "default_conflict_policy": "newest_wins"},
     )
 
     def say(badge: str) -> list[dict[str, str]]:
@@ -1649,9 +1653,7 @@ def test_a_pinned_token_reads_only_its_users_deferred_batches(
         for user in (U, V)
     }
     base = {"org": seed.org, "namespace": ns, "agent": "a"}
-    _write(
-        control_plane_url, whole, "namespace.register", {**base, "owner_email": "rs@example.com"}
-    )
+    _write(control_plane_url, whole, "namespace.register", {**base, "owner_email": subject})
     queued: dict[str, str] = {}
     for user, tok in pinned.items():
         out = _write(
@@ -1863,13 +1865,14 @@ def test_automatic_retirements_list_only_the_callers_users(
     row. memory.auto_retirements names the key to a token narrowed to V, never to one
     narrowed to U."""
     ns = f"rs-retire-{uuid.uuid4().hex[:8]}"
-    ns_tok = _mint(seed.org, ns)
+    owner = f"sa:read-scope-{uuid.uuid4().hex[:6]}"
+    ns_tok = _mint(seed.org, ns, subject=owner)
     base = {"org": seed.org, "namespace": ns, "agent": "a"}
     _write(
         control_plane_url,
         ns_tok,
         "namespace.register",
-        {**base, "owner_email": "rs@example.com", "default_conflict_policy": "newest_wins"},
+        {**base, "owner_email": owner, "default_conflict_policy": "newest_wins"},
     )
     key = f"canary/retired-{seed.nonce_v}"
     for session, city in (("sess-1", "Paris"), ("sess-2", "Rome")):

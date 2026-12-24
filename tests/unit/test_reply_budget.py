@@ -18,14 +18,19 @@ from server.core.read_envelope import (
     bind_budget,
     budget_share,
     current_budget,
+    value_at,
+    with_values,
 )
 from server.knowledge.api.models_knowledge import KnowledgeListOutput
 from server.knowledge.app.document_reads import list_resume
 from server.memory.api.models_context_offload import ContextFetchOutput
+from server.memory.api.models_search import MemorySearchOutput
 from server.memory.app.context_offload import fetch_resume
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.operations.reply_shape import ReplyShape
 from server.settings import settings
+from server.transport import reply_budget as reply_budgets
+from server.transport.mcp_outcome import _kept_hits
 from server.transport.reply_budget import (
     CLIP_MARKER,
     CUT_NEXT_DROPPED,
@@ -36,9 +41,11 @@ from server.transport.reply_budget import (
     InvalidConnectionParam,
     Measure,
     connection_reply_chars,
+    fit_answer,
     fit_reply,
     ledger_cut,
     reply_budget,
+    without,
 )
 
 MCP_MEASURE = Measure(whole=reply_chars, ascii=True)
@@ -456,6 +463,40 @@ async def test_a_reply_within_its_budget_names_the_rest_its_parker_names():
     assert (await _fit(payload, 10_000, ITEMS, park=done)).payload is payload
 
 
+def _shed_extra(_args: Any, item: Any, _render: Any) -> Any | None:
+    """An item without its `extra`, which it carries beside its own fields."""
+    if "extra" not in item:
+        return None
+    return {k: v for k, v in item.items() if k != "extra"}
+
+
+async def test_a_reply_that_fits_once_shed_names_the_rest_its_parker_names() -> None:
+    """A reply that fits once its items shed what they carry is served uncut only as any
+    reply that fits is: when no parker names the rest of the answer. Else it is cut as
+    shed, every item kept, with the rest its parker names."""
+    shape = dataclasses.replace(ITEMS, shed=_shed_extra)
+    lean = {"results": _hits(3, 100)}
+    payload = {"results": [{**hit, "extra": "y" * 300} for hit in lean["results"]]}
+    chars = HTTP_MEASURE.whole(lean) + 200
+
+    async def park(dropped: list[Any], kept: int) -> NextCall | None:
+        return NextCall(op="knowledge.search", arguments={"page": "page/k@7"})
+
+    async def done(dropped: list[Any], kept: int) -> NextCall | None:
+        return None
+
+    cut = await _fit(payload, chars, shape, park=park, op="knowledge.search")
+    served = await _fit(payload, chars, shape, park=done, op="knowledge.search")
+
+    assert cut.payload["results"] == lean["results"] and cut.dropped == []
+    assert cut.payload["cut"] == {
+        "reason": "reply_budget",
+        "dropped": 0,
+        "next": {"op": "knowledge.search", "arguments": {"page": "page/k@7"}},
+    }
+    assert served.payload == lean
+
+
 async def _refused(dropped: list[Any], kept: int) -> NextCall | None:
     raise RuntimeError("insert refused")
 
@@ -573,6 +614,93 @@ async def test_a_page_within_its_budget_that_names_its_rest_is_no_counted_cut(mo
     cut = await fitted(2_000)
     assert cut.cut is not None and cut.cut.dropped
     assert counted == ["reply_budget"]
+
+
+# --------------------------------------------- what an answer holds for this caller alone
+
+NOTES = [{"key": f"n{i}", "content": "y" * 300, "private": True} for i in range(3)]
+_LISTED = {"private_total": 3, "private_namespace": "personal-ada"}
+# Per op whose answer carries the caller's private notes: the answer without them, and them.
+BESIDE = {
+    "memory.search": ({"results": _hits(20)}, {"private_results": NOTES}),
+    "search.query": ({"memory": {"results": _hits(20)}}, {"memory.private_results": NOTES}),
+    "memory.list": ({"entries": _hits(20)}, {"private_entries": NOTES, **_LISTED}),
+}
+
+
+async def _answered(name: str, payload: dict[str, Any], chars: int, result: Any = None) -> Any:
+    op = OPERATIONS_BY_NAME[name]
+    more = {"agent": "a"} if name == "memory.list" else {"query": "plan"}
+    asked = op.input_model.model_validate({"org": "acme", "namespace": "team", **more})
+    with bind_budget(ReplyBudget(chars, "call")):
+        return await fit_answer(
+            op, result, payload, input_obj=asked, auth=None, measure=HTTP_MEASURE
+        )
+
+
+@pytest.mark.parametrize("name", list(BESIDE))
+async def test_private_notes_never_cost_a_reply_a_row(name, monkeypatch):
+    """A reply holds the rows it would hold with no note, over its budget and within it, and
+    of the notes what the budget has room for."""
+    monkeypatch.setattr(reply_budgets, "PARKERS", {})
+    team, notes = BESIDE[name]
+    path, *about = notes
+    both = with_values(team, notes)
+    size = HTTP_MEASURE.whole(team)
+
+    for chars in (1_500, size - 1, size):
+        alone = await _answered(name, team, chars)
+        fitted = await _answered(name, both, chars)
+        assert without(fitted.payload, [*notes, "degraded"]) == alone.payload, chars
+        assert fitted.kept == {**alone.kept, path: (0, 0, 3)}
+        assert HTTP_MEASURE.whole(fitted.payload) <= chars
+
+    # Room for one note, and for the word that the others are missing.
+    some = await _answered(name, both, size + 700)
+    assert value_at(some.payload, path) == NOTES[:1] and some.kept == {path: (0, 1, 3)}
+    assert {k: some.payload[k] for k in about} == {k: notes[k] for k in about}
+    assert some.payload["degraded"] == [f"{name}: private_notes_unread"] and some.cut is None
+    assert HTTP_MEASURE.whole(some.payload) <= size + 700
+
+    every = await _answered(name, both, HTTP_MEASURE.whole(both))
+    assert every.payload == both and every.kept == {}
+
+
+async def test_the_ledgers_cut_counts_no_private_note(monkeypatch):
+    """An `all_mine` search ranks the caller's notes among the team's rows: the ledger row,
+    filed in the team, counts the rows of the team its reply carried and left out."""
+    from server.core import request_work
+
+    monkeypatch.setattr(reply_budgets, "PARKERS", {})
+    noted: dict[str, Any] = {}
+    monkeypatch.setattr(request_work, "note_reply", lambda chars, cut="": noted.update(cut=cut))
+    monkeypatch.setattr(
+        request_work, "narrow_reply_carried", lambda op, carried: noted.update(carried=carried)
+    )
+    rows = _hits(6)
+    for i in (1, 4, 5):
+        rows[i] |= {"private": True, "namespace": "personal-ada"}
+    out = MemorySearchOutput(results=[], embedding_model="m")
+    out._team_part = out.model_copy()
+
+    async def cut_at(kept: int) -> dict[str, Any]:
+        room = HTTP_MEASURE.whole({"results": rows[:kept]}) + 200
+        fitted = await _answered("memory.search", {"results": rows}, room, out)
+        assert len(fitted.payload["results"]) == kept
+        return noted
+
+    assert await cut_at(2) == {"cut": "reply_budget:2:0", "carried": {"results": (0, 1, 3)}}
+    # None of the team's rows was left out: to the team the reply is not cut.
+    assert await cut_at(4) == {"cut": "", "carried": {"results": (0, 3, 3)}}
+
+
+def test_a_text_summary_prints_the_notes_its_reply_holds():
+    full = {"memory": {"results": _hits(1), "private_results": NOTES}}
+    note = {"degraded": ["search.query: private_notes_unread"]}
+    sent = {"memory": {"results": _hits(1), "private_results": NOTES[:1]}, **note}
+    shape = OPERATIONS_BY_NAME["search.query"].reply_shape
+    assert _kept_hits(full, sent, shape) == (sent, None)
+    assert _kept_hits(full, full, shape) == (full, None)
 
 
 async def test_a_step_back_to_the_last_item_clips_it_rather_than_serve_none():

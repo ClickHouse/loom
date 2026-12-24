@@ -106,7 +106,10 @@ class ReaderEntry:
 
 
 READERS: dict[str, ReaderEntry] = {}
-_READER_MODULES: tuple[str, ...] = ("server.knowledge.app.read_item_native",)
+_READER_MODULES: tuple[str, ...] = (
+    "server.knowledge.app.read_item_native",
+    "server.knowledge.app.read_item_github",
+)
 
 
 def register(

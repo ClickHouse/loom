@@ -14,7 +14,16 @@ from server.code.app.index.ingest_stats import FileIngestStats
 from server.code.domain.extract.edges_treesitter import Edge
 from server.code.domain.extract.lang_sql_dialect import CONF_FOLDER, FACET_DIALECT
 from server.code.domain.extract.lang_sql_model import SQL_LANG
+from server.code.domain.extract.registrations import (
+    FACTS_VERSION,
+    FILE_ROLE,
+    MAX_SOURCE_BYTES,
+    UNREAD,
+    Registration,
+    registrations,
+)
 from server.code.domain.extract.treesitter import ParsedFile
+from server.code.domain.git_blob import blob_sha
 from server.code.domain.index.blame_range import sha_text
 from server.code.store.index import CodeRepo, build_row
 
@@ -254,6 +263,98 @@ def _folder_inherited(key: tuple[str, str, int], row: dict[str, Any], parse_deci
         and not parse_decided
         and abs(float(row["confidence"]) - CONF_FOLDER) < 1e-6
     )
+
+
+async def _reconcile_registrations(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    pf: ParsedFile,
+    path: str,
+    source: bytes,
+    commit_sha: str,
+    *,
+    parsed: bool,
+) -> None:
+    """Key-diff the registration facts of `path`, whose bytes are `source`, against its live
+    rows. The facts follow from the bytes and the rules, so a path read at this blob is
+    neither parsed for them nor written again."""
+    blob = blob_sha(source)  # not of `pf.source`, which for a notebook is the lifted cells
+    live = await repo.live_registrations_for_path(org, ns, path)
+    if _facts_read(live, blob):
+        return
+    facts, version = await read_registrations(pf, path, len(source), parsed=parsed)
+    rows = registration_rows(org, ns, path, pf.lang, facts, live, blob, commit_sha, version)
+    await repo.insert_rows("code_registrations", rows)
+
+
+async def read_registrations(
+    pf: ParsedFile, path: str, size: int, *, parsed: bool
+) -> tuple[list[Registration], int]:
+    """The facts of `path`, a file of `size` bytes, and the version of the rules they were
+    read under: none for one over `MAX_SOURCE_BYTES`; none and `UNREAD` when the parse
+    (`parsed` False) or the extraction failed, so the blob is not recorded as read and a
+    later try writes its facts."""
+    if size > MAX_SOURCE_BYTES:
+        return [], FACTS_VERSION
+    if not parsed:
+        return [], UNREAD
+    try:
+        facts = await _with_deep_recursion(lambda: off_loop(registrations, pf, path))
+    except Exception as e:  # noqa: BLE001 — facts must not fail the file's ingest
+        logger.warning("code ingest: registration facts failed for %s: %r", path, e)
+        return [], UNREAD
+    return facts, FACTS_VERSION
+
+
+def _facts_read(live: Sequence[dict[str, Any]], blob: str) -> bool:
+    """Whether the path's `file` row says its facts were read from `blob` under these rules
+    or a later build's: two builds that serve side by side then never write each other's
+    rows again."""
+    return any(
+        r["role"] == FILE_ROLE and r["symbol"] == blob and int(r["facts_version"]) >= FACTS_VERSION
+        for r in live
+    )
+
+
+def registration_rows(
+    org: str,
+    ns: str,
+    path: str,
+    lang: str,
+    facts: Sequence[Registration],
+    live: Sequence[dict[str, Any]],
+    blob: str,
+    commit_sha: str,
+    facts_version: int,
+) -> list[dict[str, Any]]:
+    """The rows that make `facts`, read from `blob`, the live rows of `path`: the new and
+    the changed ones, a tombstone for each that vanished and the path's `file` row, which
+    share one insert so the `file` row never stands for facts that were not written."""
+    held = {(r["key"], r["role"], int(r["line"]), int(r["ordinal"])): r for r in live}
+    rows: list[dict[str, Any]] = []
+    for f in (*facts, Registration(FILE_ROLE, "", 0, symbol=blob)):
+        row = held.pop((f.key, f.role, f.line, f.ordinal), None)
+        values = {"symbol": f.symbol, "container": f.container, "receiver": f.receiver}
+        if row is None or f.role == FILE_ROLE or any(row[k] != v for k, v in values.items()):
+            rows.append(
+                build_row(
+                    "code_registrations",
+                    org=org,
+                    namespace=ns,
+                    key=f.key,
+                    role=f.role,
+                    path=path,
+                    line=f.line,
+                    ordinal=f.ordinal,
+                    lang=lang,
+                    facts_version=facts_version,
+                    indexed_commit=commit_sha,
+                    **values,
+                )
+            )
+    rows.extend(CodeRepo.tombstone_of("code_registrations", row) for row in held.values())
+    return rows
 
 
 async def _reconcile_edges_and_misses(

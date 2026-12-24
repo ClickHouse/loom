@@ -293,12 +293,17 @@ async def test_a_plain_git_job_to_an_unlisted_remote_is_refused_before_it_starts
     assert len(spawned) == 1
 
 
+# A port of more digits than the interpreter converts to a number in one call.
+LONG_PORT = "https://git.example:" + "1" * 4301 + "/acme/api.git"
+
 # Network remotes `code.repo.add` does not take. One has a port written with a digit
-# outside ASCII, and two read as the name of an entry added by path. The last fifteen
-# hold user info: three `https://` URLs the parser also refuses, for a query, for their
-# path or for such a name, nine whose user info holds, written or percent-encoded, a
-# character no job starts for (a `/`, an `@`, a second `@`, a space, a `?`, a `#`, a
-# square bracket, a backslash, a control character), two whose scheme is written in
+# outside ASCII, one a port of 4,301 digits, and two read as the name of an entry added
+# by path. The last eighteen hold user info: three `https://` URLs the parser refuses
+# for a user name, or a user name and a token, alone (the user name of the third holds a
+# percent-encoded percent sign before `2F`), three it also refuses for a query, for
+# their path or for the name of an entry added by path, nine whose user info holds,
+# written or percent-encoded, a `/`, an `@`, a second `@`, a space, a `?`, a `#`, a
+# square bracket, a backslash or a control character, two whose scheme is written in
 # upper case or stands after white space, and an SSH URL with a password.
 NOT_TAKEN = [
     "ssh://v1.made-up%2Fteam@git.example/acme/api.git",
@@ -309,8 +314,12 @@ NOT_TAKEN = [
     "git+ssh://git@git.example/acme/api.git",
     "git.example:acme/api.git",
     "https://git.example:\u00b2/acme/api.git",
+    pytest.param(LONG_PORT, id="a port of 4,301 digits"),
     "https://local/0123456789/api.git",
     "git@local:0123456789/api.git",
+    "https://ci@git.example/acme/api.git",
+    "https://ci:made-up@git.example:8443/acme/api.git",
+    "https://ci%252Fteam@git.example/acme/api.git",
     "https://ci@git.example/acme/api.git?ref=main",
     "https://ci@git.example/acme/[team]/api.git",
     "https://ci@local/0123456789/api.git",
@@ -327,25 +336,40 @@ NOT_TAKEN = [
     " https://ci@git.example/acme/api.git",
     "ssh://git:made-up@git.example/acme/api.git",
 ]
-# `https://` URLs `code.repo.add` refuses for their user info alone, which an operator's
-# entry may hold: a job starts for each. The user name of the last holds a
-# percent-encoded percent sign before `2F`: decoded once it holds a percent sign and no
-# `/`.
-USER_INFO = [
-    "https://ci@git.example/acme/api.git",
-    "https://ci:made-up@git.example:8443/acme/api.git",
-    "https://ci%252Fteam@git.example/acme/api.git",
+# Network remotes that hold a character that does not print: a tab, DEL and another
+# control character, a character that renders as nothing, a separator other than the
+# ASCII space, a private-use code point. Git is handed a remote as the entry holds it.
+NOT_PRINTING = [
+    pytest.param("https:\t//git.example/acme/api.git", id="a tab after the scheme"),
+    pytest.param("https:/\t/git.example/acme/api.git", id="a tab between the slashes"),
+    pytest.param(
+        "https:\t//[2001:db8::1]:8443/acme/api.git", id="a tab before an address and a port"
+    ),
+    pytest.param("ssh:\t//git@git.example/acme/api.git", id="a tab after the ssh scheme"),
+    pytest.param("ssh://git@git.example/acme/\tapi.git", id="a tab in the path of an SSH URL"),
+    pytest.param("git@git.example:acme/a\u200bpi.git", id="a zero-width space in the path"),
+    pytest.param("git@git.example:acme/api\x7f.git", id="DEL in the path"),
+    pytest.param("https://ci@git.example/acme/a\tpi.git", id="a tab in the path after user info"),
+    pytest.param("https://git.example/acme/api.git\u00a0", id="a no-break space at the end"),
+    pytest.param("\x01https://git.example/acme/api.git", id="a control character at the start"),
+    pytest.param("ssh://git@git.example:\t2222/acme/api.git", id="a tab before the port"),
+    pytest.param("git@git.example:acme/api\ue000.git", id="a private-use code point in the path"),
+    pytest.param("https://git.example/acme/api.git\u2028", id="a line separator at the end"),
+]
+# Network remotes of printing characters alone that a job starts for: an ASCII space in
+# the path, a letter outside ASCII, a port written with leading zeros.
+PRINTING = [
+    "ssh://git@git.example/acme/my repo.git",
+    "git@git.example:acme/caf\u00e9.git",
+    "https://git.example:008443/acme/api.git",
 ]
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("remote", NOT_TAKEN)
-async def test_no_job_starts_for_a_network_remote_code_repo_add_does_not_take(
+async def _no_job_starts(
     remote: str, spawned: list[list[str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a job starts for a network remote `code.repo.add` does not take, when
-    the refusal is another text than the one fixed sentence, or when the outbound host
-    check is asked about such a remote, with the check off and under enforce."""
+    """A job for `remote` is refused with the one fixed sentence and starts nothing,
+    and the outbound host check is not asked, with the check off and under enforce."""
     from server.code.domain.index.state import UNREAD_REMOTE_REFUSAL
 
     asked: list[str] = []
@@ -368,13 +392,38 @@ async def test_no_job_starts_for_a_network_remote_code_repo_add_does_not_take(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("remote", USER_INFO)
-async def test_a_job_starts_for_an_https_remote_refused_for_its_user_info_alone(
+@pytest.mark.parametrize("remote", NOT_TAKEN)
+async def test_no_job_starts_for_a_network_remote_code_repo_add_does_not_take(
+    remote: str, spawned: list[list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a job starts for a network remote `code.repo.add` does not take, when
+    the refusal is another text than the one fixed sentence, or when the outbound host
+    check is asked about such a remote, with the check off and under enforce."""
+    await _no_job_starts(remote, spawned, monkeypatch)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("remote", NOT_PRINTING)
+async def test_no_job_starts_for_a_network_remote_that_holds_a_character_that_does_not_print(
+    remote: str, spawned: list[list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a job starts for a network remote that holds a character that does not
+    print, anywhere in the text as the entry holds it, when the refusal is another text
+    than the one fixed sentence, or when the outbound host check is asked about such a
+    remote, with the check off and under enforce."""
+    await _no_job_starts(remote, spawned, monkeypatch)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("remote", PRINTING)
+async def test_a_job_starts_for_a_network_remote_of_printing_characters(
     remote: str, spawned: list[list[str]]
 ) -> None:
-    """Fails when no job starts for an `https://` URL that `code.repo.add` refuses for a
-    user name, or a user name and a token, alone, or when git is handed another text
-    than the entry's own."""
+    """Fails when no job starts for a network remote `code.repo.add` takes that holds an
+    ASCII space, a letter outside ASCII or a port written with leading zeros, or when git
+    is handed another text than the entry's own: a remote is refused for a character
+    that does not print, not for every white space character or every character outside
+    ASCII."""
     await _git_job(remote)
     assert [argv[-1] for argv in spawned] == [remote]
 
@@ -593,8 +642,115 @@ async def test_a_clone_of_a_remote_code_repo_add_does_not_take_answers_the_fixed
 
 
 @pytest.mark.asyncio
+async def test_loom_code_init_names_the_entry_it_clones_by_its_org_and_namespace(
+    spawned: list[list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Any,
+) -> None:
+    """Fails when `loom code init`, for an operator's entry whose network remote no job
+    starts for, prints a part of the remote, names the entry it clones by another text
+    than its org and namespace, exits with another code than 1, prints another reason
+    than the fixed sentence or starts a job."""
+    import argparse
+
+    from server.cli import code_maintenance
+    from server.code.domain.index.state import UNREAD_REMOTE_REFUSAL
+    from tests.unit.code_fixtures import repo_config
+
+    cfg = repo_config(
+        org="org-a",
+        namespace="code-api",
+        git_dir=str(tmp_path / "clone.git"),
+        git_remote=NOT_TAKEN[-1],
+    )
+    monkeypatch.setattr(code_maintenance, "_repo_cfg", lambda args: cfg)
+    assert await code_maintenance._init(argparse.Namespace()) == 1
+    printed = capsys.readouterr()
+    (line,) = printed.out.splitlines()
+    assert line.startswith(f"cloning org-a/code-api -> {cfg.git_dir} (bare; ")
+    assert printed.err == UNREAD_REMOTE_REFUSAL + "\n"
+    for part in ("git.example", "made-up", "acme", "ssh://"):
+        assert part not in printed.out and part not in printed.err
+    assert spawned == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("written", "source"),
+    [
+        pytest.param(
+            "https://local/{digest}/api.git", "registry", id="a path's name, a remote read as it"
+        ),
+        pytest.param(
+            "https://git.example/acme/api.git",
+            "registry",
+            id="a path's name, a remote an add takes",
+        ),
+        pytest.param("acme/api", "config", id="an operator's two-part name"),
+    ],
+)
+async def test_an_entry_is_cloned_and_fetched_by_its_remote_whatever_its_name(
+    written: str,
+    source: str,
+    spawned: list[list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+) -> None:
+    """Fails when the clone or the fetch of a row of the registry named as an entry
+    added by path starts a job for a network remote that reads as such a name, or
+    starts none, or hands git another text, for a network remote `code.repo.add` takes;
+    or when an operator's entry whose remote is a two-part name is read as anything but
+    a path on the server: git is handed the absolute path and the job has no network."""
+    import os
+
+    from server.code.app.index import bootstrap, gitrepo
+    from server.code.domain.index.remote import path_repo_name
+    from server.code.domain.index.state import UNREAD_REMOTE_REFUSAL
+    from tests.unit.code_fixtures import repo_config
+
+    monkeypatch.chdir(tmp_path)
+    name = path_repo_name("/srv/git/api")
+    cfg = repo_config(
+        org="org-a",
+        namespace="code-api",
+        repo=name if source == "registry" else "acme/api",
+        git_dir=str(tmp_path / "clone.git"),
+        git_remote=written.format(digest=name.split("/")[1]),
+        git_branch="main",
+        source=source,
+    )
+    assert not gitrepo.is_path_entry(cfg)
+    reason = await bootstrap.clone_mirror(cfg)
+    if "{digest}" in written:
+        assert reason == UNREAD_REMOTE_REFUSAL
+        with pytest.raises(gitrepo.GitError) as refused:
+            await gitrepo.fetch(cfg.git_dir, cfg.git_remote, "main")
+        assert str(refused.value) == UNREAD_REMOTE_REFUSAL and spawned == []
+        return
+    assert reason == ""
+    await gitrepo.fetch(cfg.git_dir, cfg.git_remote, "main")
+    handed = gitrepo.job_remote(cfg.git_remote)
+    assert [argv.count(handed) for argv in spawned] == [1, 1]
+    if source == "registry":
+        assert handed == cfg.git_remote
+        return
+    assert handed == os.path.join(os.getcwd(), "acme", "api")
+    assert all("acme/api" not in argv for argv in spawned)
+    assert set(gitrepo.remote_access(handed)) == {"readonly"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "remote",
+    [
+        pytest.param(NOT_TAKEN[-1], id="an SSH URL with a password"),
+        pytest.param(LONG_PORT, id="a port of 4,301 digits"),
+    ],
+)
 @pytest.mark.parametrize("indexed", [False, True], ids=["not indexed yet", "indexed"])
 async def test_the_clone_step_of_a_pass_writes_no_part_of_a_remote_no_job_starts_for(
+    remote: str,
     indexed: bool,
     spawned: list[list[str]],
     monkeypatch: pytest.MonkeyPatch,
@@ -630,7 +786,7 @@ async def test_the_clone_step_of_a_pass_writes_no_part_of_a_remote_no_job_starts
         org="org-a",
         namespace="code-api",
         git_dir=str(tmp_path / "clone.git"),
-        git_remote=NOT_TAKEN[-1],
+        git_remote=remote,
     )
     with caplog.at_level(logging.DEBUG, logger="loom.code_index"):
         await bootstrap.clone_in_background(cfg, _State())

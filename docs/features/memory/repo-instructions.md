@@ -13,7 +13,7 @@ that already state a rule to mark. The op writes nothing. The client applies the
 own copy of the file, and a person reviews it like any other change.
 
 A rule in the file reaches every agent and every person who opens the repository, with or
-without Loom. A memory reaches only the sessions that recall it. Once the default branch
+without Loom. A memory reaches only the sessions it is served to. Once the default branch
 holds a rule, a request that names the repository and its client (`X-Loom-Repo`,
 `X-Loom-Client`) no longer receives that memory: the session already reads it from the file.
 The Claude Code and Codex plugins do both: [they edit the file and sync the default
@@ -42,8 +42,10 @@ when all of these hold:
 | The first 12 hex digits of its id name no other memory the plan reads                                  | `id_prefix_collision`                                    |
 | Not [out of date](#out-of-date-memories): no PR or issue it waits on merged or closed since            | `out_of_date`                                            |
 
-The plan ranks the rules by the days they were served in the last two weeks, then by
-reinforcement, then by recency, and adds at most `limit` of them (5 by default, 20 at most).
+The plan ranks the rules by how much they helped (reported use, citations and evidence, less
+harm; a pinned one by the count it was written with), then by recency, and adds at most
+`limit` of them (5 by default, 20 at most). Being served ranks no rule higher: `served_days`
+says on how many of the last 14 days a listed one was.
 `memory_ids` names memories to add whatever their rank and `limit`, by full id or by the
 first 12 hex digits of the id; a named memory that fails a check is listed in `refused` with
 its reason.
@@ -143,7 +145,7 @@ the caller reads, is never touched.
 ## Out-of-date memories
 
 A memory that calls a PR or issue unfinished ("until #812 lands") is
-[out of date](../../concepts/memory.md#memories-made-stale-by-a-pr-or-issue) once the item
+[out of date](../../concepts/memory.md#memories-a-pr-or-issue-made-out-of-date) once the item
 merges or closes after the text was written. The plan never adds such a memory: a named one
 is refused `out_of_date` with the label as its `detail`, `out of date: PR #812 merged
 2026-12-09`. A line Loom wrote earlier for one is removed with the same label as its

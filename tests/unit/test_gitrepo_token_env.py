@@ -137,6 +137,23 @@ def test_remote_port_names_the_port_the_egress_proxy_must_allow() -> None:
     assert gitrepo.remote_port("/srv/mirror.git") is None
 
 
+def test_remote_port_reads_at_most_five_digits_after_the_leading_zeros() -> None:
+    """Fails when `remote_port` raises for a port of any length, reads a run of more
+    than five digits after its leading zeros as a port, or reads another number than
+    the one written for a port with leading zeros, a port of one to five digits or an
+    address in brackets."""
+    long = "1" * 4301
+    assert gitrepo.remote_port(f"https://git.example:{long}/acme/api.git") == 443
+    assert gitrepo.remote_port(f"ssh://git@git.example:{long}/acme/api.git") == 22
+    assert gitrepo.remote_port(f"https://git.example:{'0' * 5000}8443/acme/api.git") == 8443
+    assert gitrepo.remote_port("https://git.example:123456/acme/api.git") == 443
+    assert gitrepo.remote_port("https://git.example:008443/acme/api.git") == 8443
+    assert gitrepo.remote_port("https://git.example:0/acme/api.git") == 0
+    assert gitrepo.remote_port("https://git.example:99999/acme/api.git") == 99999
+    assert gitrepo.remote_port("https://[2001:db8::1]:8443/acme/api.git") == 8443
+    assert gitrepo.remote_port("https://[2001:db8::1]/acme/api.git") == 443
+
+
 def test_fetch_passes_the_token_to_the_environment_not_argv(monkeypatch) -> None:
     seen = {}
 

@@ -10,13 +10,19 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from server.core.ifc import PROVENANCE_MIGRATION
+from server.core.ifc import HOLD_COLUMNS_MIGRATION, PROVENANCE_MIGRATION
 from server.core.schema.partition_layout import TENANT_PARTITIONED
 from server.identity.domain.vocabulary import CODE_REFS_MIGRATION, VOCABULARY_MIGRATION
+from server.insights.domain.audit_chain import AUDIT_CHAIN_MIGRATION
+from server.knowledge.domain.link_checks import LINK_CHECKS_MIGRATION
 from server.knowledge.domain.recording_scope import RECORDING_SCOPE_MIGRATION
 from server.knowledge.store.catalog import INDEX_MIGRATION
 from server.live.domain.cards import CATALOG_LINES_MIGRATION
-from server.memory.domain.entity_kinds import ENTITY_RECORDS_MIGRATION
+from server.memory.app.private_notes import PRIVATE_NOTES_MIGRATION
+from server.memory.domain.change_requests import CHANGE_REQUESTS_MIGRATION
+from server.memory.domain.entity_kinds import ENTITY_PAIRS_MIGRATION, ENTITY_RECORDS_MIGRATION
+from server.memory.domain.protection import MEMORY_PROTECTION_MIGRATION
+from server.memory.domain.usage_score import USAGE_FORMULA_MIGRATION
 from tests.unit.schema_ddl import ddl, objects, schema_text, tables, ttl, views
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
@@ -64,6 +70,7 @@ TRANSIENT_TABLES = {
     "run_state": "a run's live state, rewritten on every report; the run row keeps its record",
     "run_intents": "advisory intents of active runs, expire 30 days after last seen",
     "memory_suggestion_jobs": "the suggestion pass's queue of captures (ids only)",
+    "run_reads": "a run older than run_reads_retention_days can no longer be cited",
     "memory_suggestions": (
         "advisory suggestions; every state ages out by retain_until, and a refusal stays in"
         " memory_suggestion_rejections"
@@ -428,17 +435,55 @@ def test_the_journal_files() -> None:
         "350_label_state.sql",
         "351_group_consents.sql",
         "352_slack_name_rules_gate.sql",
+        "353_read_receipts_reserved_names.sql",
+        "354_repo_audience.sql",
+        "355_audit_chain_receipts.sql",
+        "356_source_recheck_age_gate.sql",
+        "357_consent_audiences.sql",
+        "358_compliance_exports.sql",
+        "359_slack_mining_notice_gate.sql",
+        "360_sql_views_leave_out_shadows.sql",
+        "361_chunk_ivf.sql",
+        "362_security_canaries.sql",
+        "363_vector_centroids.sql",
+        "364_context_plane_columns.sql",
+        "365_source_pause_gate.sql",
+        "366_usage_formula_gate.sql",
+        "367_backup_points.sql",
+        "368_delete_check_refuse_value.sql",
+        "369_code_registrations.sql",
+        "370_copy_backfill_gate.sql",
+        "371_speaker_mirror_versions_gate.sql",
+        "372_memory_protection_gate.sql",
+        "373_run_reads.sql",
+        "374_receipt_coverage_gate.sql",
+        "375_memory_change_requests.sql",
+        "376_github_retention_gate.sql",
+        "377_private_notes_gate.sql",
+        "378_notion_workspace_gate.sql",
+        "379_entity_pairs.sql",
+        "380_speaker_scope_versions_gate.sql",
+        "381_link_target_checks.sql",
+        "382_code_registrations_created_at.sql",
     ]
 
 
 def test_the_gate_constants_name_their_files() -> None:
-    """A write of a vocabulary or provenance field waits for the fleet at the constant's
-    migration, so a renumber that misses the constant would wait on another file."""
+    """A write of a vocabulary or provenance field, and the usage fold's one pass over every
+    total, wait for the fleet at the constant's migration, so a renumber that misses the
+    constant would wait on another file."""
     assert (MIGRATIONS / f"{VOCABULARY_MIGRATION}_ontology_vocabulary.sql").is_file()
+    assert (MIGRATIONS / f"{CHANGE_REQUESTS_MIGRATION}_memory_change_requests.sql").is_file()
     assert (MIGRATIONS / f"{CODE_REFS_MIGRATION}_ontology_code_refs.sql").is_file()
     assert (MIGRATIONS / f"{ENTITY_RECORDS_MIGRATION}_entity_records.sql").is_file()
+    assert (MIGRATIONS / f"{ENTITY_PAIRS_MIGRATION}_entity_pairs.sql").is_file()
+    assert (MIGRATIONS / f"{LINK_CHECKS_MIGRATION}_link_target_checks.sql").is_file()
     assert (MIGRATIONS / f"{PROVENANCE_MIGRATION}_provenance_columns.sql").is_file()
+    assert (MIGRATIONS / f"{HOLD_COLUMNS_MIGRATION}_context_plane_columns.sql").is_file()
+    assert (MIGRATIONS / f"{MEMORY_PROTECTION_MIGRATION}_memory_protection_gate.sql").is_file()
+    assert (MIGRATIONS / f"{PRIVATE_NOTES_MIGRATION}_private_notes_gate.sql").is_file()
     assert (MIGRATIONS / f"{RECORDING_SCOPE_MIGRATION}_recording_scope_gate.sql").is_file()
+    assert (MIGRATIONS / f"{USAGE_FORMULA_MIGRATION}_usage_formula_gate.sql").is_file()
 
 
 def test_the_catalogue_index_constant_names_its_file() -> None:
@@ -452,6 +497,17 @@ def test_the_live_catalog_lines_constant_names_its_file() -> None:
     migration, so a renumber that misses the constant would open the gate on another
     file."""
     assert (MIGRATIONS / f"{CATALOG_LINES_MIGRATION}_live_catalog_lines_gate.sql").is_file()
+
+
+def test_no_baseline_replaces_the_audit_chain_migration() -> None:
+    """The receipt stream starts at the audit chain migration's ledger row
+    (`audit_chain.RECEIPTS_FROM_SQL`). A database built from a baseline that replaced the
+    file holds no such row, and every receipt delete would then refuse, so a baseline
+    that covers it must make that lookup read the baseline's row as well."""
+    from server.core.schema.journal import baseline_map
+
+    covers = baseline_map(MIGRATIONS.glob("*.sql"))
+    assert all(n < AUDIT_CHAIN_MIGRATION for n in covers.values()), covers
 
 
 def test_the_baseline_covers_every_file_before_it() -> None:
@@ -521,18 +577,63 @@ def test_memory_content_tables_carry_no_ttl_unless_transient() -> None:
 # whatever the number of tenants, so a namespace's rows share parts with other tenants'
 # and a mutation walks a fixed number of partitions.
 TENANT_BUCKETED = {"chunk_terms": "cityHash64(org, namespace) % 16"}
+# Tables partitioned by a column whose default places the tenant: a tenant shares one of
+# a fixed number of hashed buckets until it is given a band of its own, which owns a fixed
+# number of partitions. The partitions follow the bands given, never the tenants.
+TENANT_BANDED = {"chunk_ivf": "if(band = 0, cityHash64(org, namespace) % 64, band + (cid % 8))"}
+_BAND_RULE = re.compile(
+    r"if\(band = 0, cityHash64\(org, namespace\) % (\d+), band \+ \(cid % (\d+)\)\)"
+)
+_TENANT = re.compile(r"\b(org|namespace)\b")
+
+
+def _tenant_partitions(ddls: dict[str, str]) -> tuple[dict[str, str], dict[str, str]]:
+    """Of these tables' DDL: those partitioned by an expression that names the tenant, and
+    those partitioned by one column whose default names it, with that default."""
+    by_expression, by_column = {}, {}
+    for name, text in ddls.items():
+        m = re.search(r"^PARTITION BY (.+)$", text, re.M)
+        if m is None:
+            continue
+        if _TENANT.search(m.group(1)):
+            by_expression[name] = m.group(1)
+        elif column := re.fullmatch(r"`?(\w+)`?", m.group(1)):
+            default = re.search(
+                rf"^\s*`{column.group(1)}` .+? (?:DEFAULT|MATERIALIZED|ALIAS) (.+?),?$", text, re.M
+            )
+            if default and _TENANT.search(default.group(1)):
+                by_column[name] = default.group(1)
+    return by_expression, by_column
+
+
+def _bounded_band(rule: str) -> bool:
+    """A band rule of at most 100 shared buckets and 8 partitions a band."""
+    m = _BAND_RULE.fullmatch(rule)
+    return m is not None and int(m.group(1)) <= 100 and int(m.group(2)) <= 8
 
 
 def test_no_table_gains_a_partition_per_tenant() -> None:
-    partitioned = {}
-    for name in tables():
-        m = re.search(r"^PARTITION BY (.+)$", ddl(name), re.M)
-        if m and re.search(r"\b(org|namespace)\b", m.group(1)):
-            partitioned[name] = m.group(1)
-    assert partitioned == TENANT_PARTITIONED | TENANT_BUCKETED
+    by_expression, by_column = _tenant_partitions({name: ddl(name) for name in tables()})
+    assert by_expression == TENANT_PARTITIONED | TENANT_BUCKETED
     for name, by in TENANT_BUCKETED.items():
         buckets = re.fullmatch(r"cityHash64\([\w, ]+\) % (\d+)", by)
         assert buckets and int(buckets.group(1)) <= 100, (name, by)
+    assert by_column == TENANT_BANDED
+    assert all(_bounded_band(rule) for rule in TENANT_BANDED.values())
+
+
+def test_the_partition_guard_finds_a_column_that_places_the_tenant() -> None:
+    """A table partitioned by another column whose default names the tenant is found, and
+    a band of more than 8 partitions is refused."""
+    table = (
+        "CREATE TABLE IF NOT EXISTS loom.t\n(\n    `org` String,\n"
+        "    `p` UInt64 DEFAULT cityHash64(org),\n    `kind` String\n)\n"
+        "ENGINE = MergeTree\nPARTITION BY {by}\nORDER BY org"
+    )
+    assert _tenant_partitions({"t": table.format(by="p")}) == ({}, {"t": "cityHash64(org)"})
+    assert _tenant_partitions({"t": table.format(by="kind")}) == ({}, {})
+    assert not _bounded_band("if(band = 0, cityHash64(org, namespace) % 64, band + (cid % 64))")
+    assert not _bounded_band("cityHash64(org, namespace)")
 
 
 def test_vector_indexes_are_declared_only_on_index_tables() -> None:

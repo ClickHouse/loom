@@ -28,7 +28,7 @@ from server.auth.delegation import Delegated, ceiling_role, delegate
 from server.auth.jwt import CAPTURE_ORIGINS, AuthInfo
 from server.auth.public_url import own_origin
 from server.auth.self_signup import AGENT_NAME_PREFIX
-from server.auth.service_accounts import hand_down_lineage, revoked_row
+from server.auth.service_accounts import PERSONAL_AGENT_KIND, hand_down_lineage, revoked_row
 from server.code.domain.index.repos import derived_once
 from server.core import governance_journal, pg
 from server.core.datetimes import naive_utc_now_seconds
@@ -266,7 +266,7 @@ async def save_token(
         "expires_at": delegated.expires_at(now),
         "revoked_at": None,
         "revoked_by": "",
-        "kind": "personal_agent" if personal else "service_account",
+        "kind": PERSONAL_AGENT_KIND if personal else "service_account",
         "client": client,
         # The gate and the namespace listings read this flag: a token
         # reads through its creator's live grants (server/auth/service_accounts.py).

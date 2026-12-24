@@ -10,7 +10,9 @@ timeout, the time and coverage fields of an op that answers for another time, an
 the request fields a client checks were applied with their proof fields), and an
 `OpMap` type that binds the two so `client.call("memory.search", input)` is typed
 end to end. The TypeScript client never hand-maintains a shape: what the server
-serves is what the SDK types.
+serves is what the SDK types. Beside them go the tables the toolset helper shares with
+the Python SDK: the status of each code Python maps to its class by code, and the
+writes Python stamps a run into.
 
     python scripts/codegen/sdk_ts_gen.py           # write the file
     python scripts/codegen/sdk_ts_gen.py --check   # exit 1 when the file is stale (CI)
@@ -32,17 +34,19 @@ a name never depends on which op sorts first.
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import re
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
-if str(ROOT) not in sys.path:  # run as a file
-    sys.path.insert(0, str(ROOT))
+for path in (ROOT, ROOT / "sdk" / "python"):  # run as a file; the SDK from this checkout
+    if str(path) not in sys.path:
+        sys.path.insert(0, str(path))
 
 from scripts.codegen.common import (  # noqa: E402
     GeneratedFile,
@@ -50,8 +54,15 @@ from scripts.codegen.common import (  # noqa: E402
     applied_fields,
     generator_main,
     ident,
+    loom_op_help,
+    mcp_agent_aliases,
+    mcp_agent_max_chars,
+    mcp_tool_ops,
+    no_default_namespace_ops,
     pascal,
     past_time_ops,
+    reply_chars_max,
+    toolset_max_chars,
 )
 
 COMMAND = "python scripts/codegen/sdk_ts_gen.py"
@@ -193,6 +204,80 @@ def _ts_bool(value: bool) -> str:
     return "true" if value else "false"
 
 
+def _literal(node: ast.expr | None) -> Any:
+    return node.value if isinstance(node, ast.Constant) else None
+
+
+def _answered(node: ast.AST) -> tuple[Any, Any]:
+    """The code and the status `node` answers with: an error class's `code` and
+    `status_code`, or an `HTTPException`'s `status_code` and the `"code"` of its `detail`
+    dict; Nones for any other node."""
+    if isinstance(node, ast.ClassDef):
+        bound: dict[str, Any] = {}
+        value: ast.expr | None
+        for stmt in node.body:
+            if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
+                target, value = stmt.targets[0], stmt.value
+            elif isinstance(stmt, ast.AnnAssign):
+                target, value = stmt.target, stmt.value
+            else:
+                continue
+            if isinstance(target, ast.Name):
+                bound[target.id] = _literal(value)
+        return bound.get("code"), bound.get("status_code")
+    if not isinstance(node, ast.Call):
+        return None, None
+    func = node.func
+    called = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
+    if called != "HTTPException":
+        return None, None
+    given = {k.arg: k.value for k in node.keywords}
+    detail = given.get("detail")
+    entries = zip(detail.keys, detail.values, strict=True) if isinstance(detail, ast.Dict) else ()
+    code = next((_literal(v) for k, v in entries if _literal(k) == "code"), None)
+    return code, _literal(given.get("status_code"))
+
+
+def code_statuses() -> dict[str, int]:
+    """The status the server answers each code with that the Python SDK maps to its class
+    by code (`loom.errors.ERROR_CODES`), sorted by code. An MCP refusal names a code and
+    no status: read at this status, it gets the class Python raises. Read from the source
+    under server/, so no module needs importing: the `status_code` of the error class that
+    declares the code, else the status of each `HTTPException` whose `detail` names it. A
+    code answered at no status, or by no class and at two, fails the build."""
+    from loom.errors import ERROR_CODES
+
+    by_class: defaultdict[str, set[int]] = defaultdict(set)
+    by_exception: defaultdict[str, set[int]] = defaultdict(set)
+    named = re.compile("|".join(re.escape(json.dumps(code)) for code in ERROR_CODES))
+    for path in sorted((ROOT / "server").rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        if not named.search(text):  # server/ is large: only a module naming a code is parsed
+            continue
+        for node in ast.walk(ast.parse(text)):
+            code, status = _answered(node)
+            if code in ERROR_CODES and isinstance(status, int):
+                (by_class if isinstance(node, ast.ClassDef) else by_exception)[code].add(status)
+    statuses: dict[str, int] = {}
+    for code in sorted(ERROR_CODES):
+        answered = by_class.get(code) or by_exception.get(code) or set()
+        if len(answered) != 1:
+            raise SystemExit(
+                f"CODE_STATUS: the server answers {code} at {sorted(answered) or 'no status'}; "
+                "an error class that declares the code and its status_code names the one"
+            )
+        (statuses[code],) = answered
+    return statuses
+
+
+def run_write_ops() -> list[str]:
+    """The writes the Python SDK stamps a run into when their body names none
+    (`loom.run.AMBIENT_WRITE_PATHS`), sorted."""
+    from loom.run import AMBIENT_WRITE_PATHS
+
+    return sorted(path.removeprefix("/v1/") for path in AMBIENT_WRITE_PATHS)
+
+
 def build() -> str:
     from server.operations.registry import ALL_OPERATIONS
 
@@ -298,6 +383,52 @@ def build() -> str:
         # The table's length, not a written number: every new op would rewrite that line,
         # so two changes that each add one would merge cleanly into a count one short.
         "export const GENERATED_OP_COUNT = OPS.length;",
+        "",
+        "/** Each tool an MCP listing may carry, with the op it calls (`loom_op` names its op per call). */",  # noqa: E501
+        "export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {",
+        *[f"  {json.dumps(tool)}: {json.dumps(op)}," for tool, op in mcp_tool_ops().items()],
+        "};",
+        "",
+        "/** The `op` values a `loom_op` call reads as a help call, which runs no op. */",
+        f"export const LOOM_OP_HELP: ReadonlySet<string> = new Set({json.dumps(loom_op_help())});",
+        "",
+        "/**",
+        " * The ops an MCP call that names no namespace is given none for: a code op's comes from",
+        " * the connection's code scope, a tracker op names its index, and a search reads the",
+        " * caller's home and own namespaces.",
+        " */",
+        "export const NO_DEFAULT_NAMESPACE_OPS: ReadonlySet<string> = new Set([",
+        *[f"  {json.dumps(name)}," for name in no_default_namespace_ops()],
+        "]);",
+        "",
+        "/** The MCP client names the server takes as another agent id, with that id. */",
+        "export const MCP_AGENT_ALIASES: ReadonlyMap<string, string> = new Map([",
+        *[
+            f"  [{json.dumps(name)}, {json.dumps(agent)}],"
+            for name, agent in mcp_agent_aliases().items()
+        ],
+        "]);",
+        "",
+        "/** The longest agent id the server makes of an MCP client name. */",
+        f"export const MCP_AGENT_MAX_CHARS = {mcp_agent_max_chars()};",
+        "",
+        "/** The largest `reply_chars` a call or an MCP connection may send. */",
+        f"export const REPLY_CHARS_MAX = {reply_chars_max():_};",
+        "",
+        "/** The longest toolset value a token mint takes. */",
+        f"export const TOOLSET_MAX_CHARS = {toolset_max_chars()};",
+        "",
+        "/**",
+        " * The HTTP status of each code the Python SDK maps to its class by code, as the server",
+        " * answers it: an answer that names a code and no status, as an MCP refusal does, read",
+        " * at this status gets the class Python raises.",
+        " */",
+        "export const CODE_STATUS: ReadonlyMap<string, number> = new Map([",
+        *[f"  [{json.dumps(code)}, {status}]," for code, status in code_statuses().items()],
+        "]);",
+        "",
+        "/** The writes whose body takes the call's run when it names none, as the Python SDK stamps them. */",  # noqa: E501
+        f"export const RUN_WRITE_OPS: ReadonlySet<OpName> = new Set<OpName>({json.dumps(run_write_ops())});",  # noqa: E501
         "",
     ]
     return "\n".join(lines)

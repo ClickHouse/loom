@@ -6,10 +6,11 @@ row of every org it minted when the session ends, straight from ClickHouse
 across every MergeTree table with an `org` column, then counts again to prove
 nothing is left. Only ids of the minted shape are ever purged, so a shared
 dev stack keeps every other tenant's rows. `memory_rows` reads a tenant's
-memory rows for a check that an op wrote nothing. `minted_identity` gives a test a
-fresh org and a writer token for it. `remove_worker_sources` deletes the source
-registry rows a test wrote for a source worker, which the restore drills would verify,
-remove or refuse, and `worker_history_orgs` names the orgs that hold one. `past_rate_limit`
+memory rows for a check that an op wrote nothing, and `settled_audit_rows` its audit
+rows. `minted_identity` gives a test a fresh org and a writer token for it.
+`remove_worker_sources` deletes the source registry rows a test wrote for a source
+worker, which the restore drills would verify, remove or refuse, and
+`worker_history_orgs` names the orgs that hold one. `past_rate_limit`
 sends a call again after a rate limit refuses it, the namespace's, the org's or the
 credential's, and `past_rate_limit_sync` does so for a blocking client.
 `past_admission_contention` sends a write again after a 503 `ADMISSION_CONTENDED`
@@ -429,6 +430,31 @@ def memory_rows(client: Any, org: str) -> list[tuple[Any, ...]]:
     ]
 
 
+def _audit_rows(client: Any, org: str) -> list[tuple[str, str]]:
+    """The org's loom.audit_log rows as `(event_type, request_id)`, in order, for a "wrote
+    nothing" check that compares two of these."""
+    rows = client.query(
+        "SELECT event_type, request_id FROM loom.audit_log WHERE org = {org:String}"
+        " ORDER BY event_type, request_id",
+        parameters={"org": org},
+    ).result_rows
+    return [(str(e), str(r)) for e, r in rows]
+
+
+async def settled_audit_rows(client: Any, org: str) -> list[tuple[str, str]]:
+    """`_audit_rows` once two reads a second apart agree: a row lands after the answer of
+    the call that wrote it."""
+    from tests.integration._eventually import eventually
+
+    async def settled() -> tuple[list[tuple[str, str]]] | None:
+        first = _audit_rows(client, org)
+        await asyncio.sleep(1)
+        return (first,) if first == _audit_rows(client, org) else None
+
+    (rows,) = await eventually(settled, max_wait=30, description="the audit rows settle")
+    return rows
+
+
 _REFRESH_TARGET = r"\bREFRESH\b[^(]*?\bTO\s+`?\w+`?\.`?(\w+)"
 _REFRESH_APPEND = r"\bREFRESH\b[^(]*\bAPPEND\b"
 
@@ -623,29 +649,41 @@ def decides_as_single_user(base_url: str) -> bool:
 def require_independent_review(client: Any, org: str, namespace: str) -> None:
     """Store `review_policy = 'independent'` for a namespace, as a person's turn-on stores
     it on a server that requires sign-in; a server without sign-in, as CI's main pass
-    runs, refuses the turn-on itself. A namespace with no record gets one that holds the
-    rule and nothing else, so no grant is made. Under the Postgres authority the stored
-    row goes to the registry's head too, which the review gate reads uncached
-    (`server.memory.store.review_gate.read`). `client` is the sync `ch_client`."""
-    params = {"org": org, "ns": namespace}
+    runs, refuses the turn-on itself. Its readers see it as `_store_rule` says."""
+    _store_rule(client, org, namespace, "review_policy", "independent")
+
+
+def protect_from_agents(client: Any, org: str, namespace: str, *, on: bool = True) -> None:
+    """Store `memory_protection = 'people'` for a namespace, or '' (not `on`): only a person
+    changes the memories a person pinned or verified. Its readers see it as `_store_rule`
+    says."""
+    _store_rule(client, org, namespace, "memory_protection", "people" if on else "")
+
+
+def _store_rule(client: Any, org: str, namespace: str, column: str, value: str) -> None:
+    """Store a namespace's rule on its registry row. A namespace with no record gets one that
+    holds the rule and nothing else, so no grant is made. Under the Postgres authority the
+    stored row goes to the registry's head too, which the commit's read of the rules reads
+    uncached (`server.memory.store.review_gate.read`). `client` is the sync `ch_client`."""
+    params = {"org": org, "ns": namespace, "value": value}
     where = "WHERE org = {org:String} AND namespace = {ns:String}"
     [(registered,)] = client.query(
         f"SELECT count() FROM loom.namespaces FINAL {where}", parameters=params
     ).result_rows
     if registered:
         client.command(
-            "INSERT INTO loom.namespaces SELECT * REPLACE ('independent' AS review_policy, "
+            f"INSERT INTO loom.namespaces SELECT * REPLACE ({{value:String}} AS {column}, "
             f"updated_at + INTERVAL 1 SECOND AS updated_at) FROM loom.namespaces FINAL {where}",
             parameters=params,
         )
     else:
         client.command(
-            "INSERT INTO loom.namespaces (org, namespace, owner_email, review_policy) "
-            "VALUES ({org:String}, {ns:String}, '', 'independent')",
+            f"INSERT INTO loom.namespaces (org, namespace, owner_email, {column}) "
+            "VALUES ({org:String}, {ns:String}, '', {value:String})",
             parameters=params,
         )
     stored = client.query(
-        f"SELECT toString(review_policy) FROM loom.namespaces FINAL {where}", parameters=params
+        f"SELECT toString({column}) FROM loom.namespaces FINAL {where}", parameters=params
     ).result_rows
-    assert stored == [("independent",)], stored
+    assert stored == [(value,)], stored
     _copy_to_heads(client, {(org, namespace)})

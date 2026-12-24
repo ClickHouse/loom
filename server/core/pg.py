@@ -33,7 +33,7 @@ import weakref
 from asyncio import sleep
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager, suppress
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Protocol
 from uuid import UUID
 
@@ -1948,6 +1948,16 @@ def insert_bound_s() -> float:
     from server.core import rmt_carry
 
     return rmt_carry.send_bound_s()
+
+
+def write_margin() -> timedelta:
+    """How far before a point a write may have drawn its time and still committed or landed
+    after it: the longest lease a sender holds (a publication lane's or a writer's that
+    sends rows of its own, both `pg_publish_lease_seconds`, or the delivery worker's) plus
+    the bound on an insert sent under it. A restore's reconcile reads that far back, and the
+    governance journal's drainer holds back that far behind its watermark."""
+    lease = max(settings.pg_publish_lease_seconds, settings.pg_delivery_lease_seconds)
+    return timedelta(seconds=lease + insert_bound_s())
 
 
 async def wait_out(leases_left_s: list[float]) -> None:

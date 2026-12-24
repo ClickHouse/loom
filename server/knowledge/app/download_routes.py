@@ -23,8 +23,9 @@ from server.auth.context import set_current_auth
 from server.auth.gateway import effective_auth, personal_namespace
 from server.auth.jwt import AuthInfo
 from server.auth.single_user import bind_http_peer
-from server.core import per_item_scope, ratelimit, tenant_slots
+from server.core import label_scope, per_item_scope, ratelimit, tenant_slots
 from server.core.ch import sequential_reads
+from server.core.content_disposition import content_disposition
 from server.core.errors import AudienceRequiredError, AuthInsufficientError
 from server.identity.app.per_item_facts import request_facts
 from server.identity.app.restricted_access import note_restricted_access
@@ -203,6 +204,8 @@ async def _download(org: str, namespace: str, source_uri: str, *, inline: bool) 
         if await copy_freshness.hidden(org, namespace, source_uri)
         else await documents_repo.get_one(org, namespace, source_uri)
     )
+    if doc is not None and not await label_scope.admits_row(org, namespace, doc):
+        doc = None
     if doc is None and plan.marked:
         checked = await source_documents.get(plan, namespace, source_uri)
         if checked is not None:
@@ -335,9 +338,8 @@ def _headers(
     anything else is an attachment of `application/octet-stream`. A plain
     download keeps its type only when it is one of those passive types. The
     file name is reduced to printable ASCII without quotes or backslashes
-    so it cannot break out of the Content-Disposition header.
+    (`content_disposition`) so it cannot break out of the header.
     """
-    safe_name = "".join(c if 32 <= ord(c) < 127 and c not in '"\\' else "_" for c in filename)
     passive = preview_type(content_type, head)
     if inline and passive:
         disposition, media_type = "inline", passive
@@ -346,7 +348,7 @@ def _headers(
     else:
         disposition, media_type = "attachment", "application/octet-stream"
     return media_type, {
-        "Content-Disposition": f'{disposition}; filename="{safe_name}"',
+        "Content-Disposition": content_disposition(disposition, filename),
         "Content-Length": str(size),
         # no-store: the row can be repointed at new bytes.
         "Cache-Control": "no-store",

@@ -63,6 +63,7 @@ from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clock_fake import ManualClock
+from tests.unit.conftest import AuditRetirements
 from tests.unit.schema_ddl import column_names
 from tests.unit.single_user import serve
 
@@ -162,10 +163,8 @@ class _Store:
         details = {
             n: json.loads(s["detail"]) for n, s in (await self.read_states(org, ns, names)).items()
         }
-        return {
-            n: {m: d.get(m) or {} for m in ("slack_channels", "follow_confirmed", "slack_config")}
-            for n, d in details.items()
-        }
+        # The members the store answers, as its Postgres path takes them from `detail`.
+        return {n: store._follow_members(d) for n, d in details.items()}
 
     async def write_state(
         self, org: str, ns: str, name: str, *, source_id: str, state_value: str, detail: Any
@@ -367,6 +366,24 @@ def test_a_page_store_source_stores_its_ids_in_one_form(fake: _Store) -> None:
         "database_ids": ["fedcba98-7654-3210-fedc-ba9876543210"],
     }
     assert fake.probes[-1][0] == "notion"
+
+
+def test_list_and_inspect_answer_the_blocks_a_page_store_s_last_turn_left_out(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = {"page_ids": ["01234567-89ab-cdef-0123-456789abcdef"]}
+    asyncio.run(app.handle_knowledge_source_add(_add(kind="notion", config=config)))
+    # As a turn stores them: summed over the pages it wrote, by block type.
+    left_out = {"audio": 1, "child_database": 2}
+    detail = {"status": "ok", "skipped_blocks": left_out}
+    fake.states["design-decks"] = {"state_value": "stamp", "detail": json.dumps(detail)}
+    monkeypatch.setattr(settings, "knowledge_source_sync_enabled", True)
+    listed = asyncio.run(
+        app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
+    )
+    assert listed.sources[0].sync.skipped_blocks == left_out
+    body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
+    assert asyncio.run(app.handle_knowledge_source_inspect(body)).sync.skipped_blocks == left_out
 
 
 def test_a_dry_run_probes_and_writes_nothing(fake: _Store) -> None:
@@ -624,8 +641,9 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     # Derived from the setting when shown, never stored; empty with no revoked token. A
     # recording source read by scope shows its window from its stored cursor.
     derived = {"revoked_purge_at", "window_phase", "window_end"}
-    # A github source's, from each repository's state; empty for any other kind.
-    derived.add("repositories")
+    # A github source's, from each repository's state; empty for any other kind. A page
+    # store workspace source's traversal, from its stored state; null for any other.
+    derived |= {"repositories", "traversal"}
     # Counted by the list from the source's held values, and when read from its waits;
     # never stored.
     counted = {"held_now", "failed_counts"}
@@ -718,6 +736,7 @@ def test_every_source_answer_states_its_access_rule(
             "limits": [],
             "permission_lag_bound_s": None,  # only a mirrored source has a bound
             "capped": False,
+            "recheck_after_s": None,  # only a source read per item takes one
         }
     # A worker row states no rule, and nothing that follows from its items.
     key = (ORG, NS, "design-decks")
@@ -1126,10 +1145,10 @@ def test_a_source_without_meeting_or_chat_documents_answers_no_counts(fake: _Sto
     seen = asyncio.run(app.handle_knowledge_source_inspect(body))
     assert seen.time_precision_counts == {}
     assert [d.time_precision for d in seen.documents] == [""]
-    # A kind whose sync writes no meeting or chat is not read at all.
+    # A kind whose maps inspect does not count (`domain.turn_mapped`) is not read at all.
     fake.turn_reads.clear()
     key = (ORG, NS, "design-decks")
-    fake.rows[key] = dataclasses.replace(fake.rows[key], kind="notion")
+    fake.rows[key] = dataclasses.replace(fake.rows[key], kind="github")
     seen = asyncio.run(app.handle_knowledge_source_inspect(body))
     assert seen.time_precision_counts == {} and fake.turn_reads == []
     # The item time is the document's own, read with no turn map.
@@ -1201,6 +1220,101 @@ def test_list_and_inspect_answer_a_mirrored_source_without_its_config(fake: _Sto
     assert listed.sources[0].config == {} and seen.config == {}
     # A mirror's turn maps are counted for nobody: its documents are the checked sample.
     assert seen.time_precision_counts == {} and fake.turn_reads == []
+
+
+def test_list_names_each_source_s_extractors_with_counts_only_where_served(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The extractors of each listed source come from its stored profile, with the counts
+    its sync state holds for a source it serves and zero for a mirror; every answer names
+    the shipped defaults, that of a namespace with no source too."""
+    from server.knowledge.app import source_profile
+    from server.knowledge.domain import reference_rules
+    from server.knowledge.domain import source_profile as profiles
+    from server.knowledge.store import source_rules as rules_store
+
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    rule = {
+        "id": "deck_refs",
+        "pattern": r"\bDECK-(?P<number>[0-9]{1,6})\b",
+        "address": {"template": "https://decks.example.com/{number}", "context": "none"},
+        "output": [{"type": "link", "relation": "references"}],
+    }
+    profile = profiles.SourceProfile.model_validate(
+        {"extractors": [rule, {"default": "url_references"}]}
+    )
+
+    at = datetime(2026, 1, 1, tzinfo=UTC)
+
+    async def rows(org: str, namespace: str, names: list[str]) -> dict[str, list[Any]]:
+        src = fake.rows[key]
+        return {
+            "design-decks": [
+                rules_store.profile_row(
+                    src, kind, rule_id, value, created_by="ops@acme.com", created_at=at, version=1
+                )
+                for kind, rule_id, value in profiles.encode(profile, 1, extra={})
+            ]
+        }
+
+    monkeypatch.setattr(source_profile, "read_profile_rows", rows)
+    counts = {
+        "deployment/deck_refs@1": {
+            "matched": 5,
+            "linked": 4,
+            "dropped": {"x": 1},
+            "read_in_part": 2,
+        }
+    }
+    fake.states["design-decks"] = {
+        "state_value": "",
+        "detail": json.dumps({"status": "ok", "extractor_counts": counts}),
+    }
+    shipped = sorted(reference_rules.default_rules(), key=lambda r: r.id)
+    defaults = [{"id": r.id, "version": r.version} for r in shipped]
+    url = reference_rules.default_rule("url_references")
+
+    def listed(namespace: str = NS) -> Any:
+        body = KnowledgeSourceListInput(org=ORG, namespace=namespace)
+        return asyncio.run(app.handle_knowledge_source_list(body))
+
+    served = listed()
+    # No version of the source has an audit to show.
+    unaudited = {"serving": None, "labels": None, "lower_bound": None, "labels_to_pass": None}
+    assert [d.model_dump() for d in served.extractor_defaults or []] == defaults
+    assert [e.model_dump() for e in served.sources[0].extractors] == [
+        {
+            "id": "deck_refs",
+            "version": 1,
+            "origin": "deployment",
+            "matched": 5,
+            "linked": 4,
+            "dropped": {"x": 1},
+            "read_in_part": 2,
+            **unaudited,
+        },
+        {
+            "id": "url_references",
+            "version": url.version,
+            "origin": "default",
+            "matched": 0,
+            "linked": 0,
+            "dropped": {},
+            "read_in_part": 0,
+            **unaudited,
+        },
+    ]
+    fake.rows[key] = dataclasses.replace(fake.rows[key], access=domain.MIRRORED_ACCESS)
+    mirrored = listed().sources[0].extractors
+    assert [(e.id, e.origin) for e in mirrored] == [
+        ("deck_refs", "deployment"),
+        ("url_references", "default"),
+    ]
+    assert [(e.matched, e.linked, e.dropped) for e in mirrored] == [(0, 0, {}), (0, 0, {})]
+    empty = listed("other")
+    assert empty.sources == []
+    assert [d.model_dump() for d in empty.extractor_defaults or []] == defaults
 
 
 def test_list_and_inspect_show_a_mirrored_source_s_sync_without_its_counts(
@@ -1879,7 +1993,9 @@ def test_add_checks_the_namespace_again_after_its_probe(
     assert fake.rows == {}
 
 
-def test_a_name_added_again_starts_with_a_fresh_sync_state(fake: _Store) -> None:
+def test_a_name_added_again_starts_with_a_fresh_sync_state(
+    fake: _Store, audit_retirements: AuditRetirements
+) -> None:
     asyncio.run(app.handle_knowledge_source_add(_add()))
     fake.states["design-decks"] = {
         "state_value": "old-stamp",
@@ -1889,6 +2005,8 @@ def test_a_name_added_again_starts_with_a_fresh_sync_state(fake: _Store) -> None
         org=ORG, namespace=NS, name="design-decks", confirm="design-decks"
     )
     asyncio.run(app.handle_knowledge_source_remove(body))
+    # Its extractor audits go with it, so the next source of the name starts from none.
+    assert audit_retirements.calls == [(ORG, NS, ("design-decks",))]
     real_insert = fake.insert_source
 
     async def _insert_after_reset(src: KnowledgeSource) -> None:
@@ -2900,6 +3018,34 @@ def test_parse_links_answers_each_link_and_reads_no_store(fake: _Store) -> None:
         ("", {}, True),
     ]
     assert fake.rows == {} and fake.probes == []
+
+
+@pytest.mark.parametrize(
+    ("given", "found"),
+    [
+        ("01234567-89ab-cdef-0123-456789abcdef", "01234567-89ab-cdef-0123-456789abcdef"),
+        ("0123456789ABCDEF0123456789abcdef", "01234567-89ab-cdef-0123-456789abcdef"),
+        (
+            "https://www.notion.so/acme/Plan-0123456789abcdef0123456789abcdef",
+            "01234567-89ab-cdef-0123-456789abcdef",
+        ),
+        (
+            "https://www.notion.so/acme/0123456789abcdef0123456789abcdef?v=fedcba9876543210fedcba9876543210",
+            "01234567-89ab-cdef-0123-456789abcdef",
+        ),
+        (
+            "https://acme.notion.site/Rows-fedcba9876543210fedcba9876543210?p=0123456789abcdef0123456789abcdef",
+            "01234567-89ab-cdef-0123-456789abcdef",
+        ),
+        ("https://example.com/Plan-0123456789abcdef0123456789abcdef", ""),
+        ("the planning rows", ""),
+    ],
+    ids=["dashed", "bare", "page-link", "view-link", "peeked", "other-host", "no-id"],
+)
+def test_notion_id_reads_an_id_or_a_page_store_link(given: str, found: str) -> None:
+    from server.knowledge.domain.source_links import notion_id
+
+    assert notion_id(given) == found
 
 
 def test_list_and_inspect_answer_items_and_id_list_config(fake: _Store, fleet: Any) -> None:
@@ -4629,7 +4775,7 @@ def test_removing_a_source_before_its_new_check_ran_cancels_the_check_it_replace
 
 
 def test_retiring_a_namespace_s_sources_leaves_their_ids_to_governance(
-    fake: _Store, governed: _Governed
+    fake: _Store, governed: _Governed, audit_retirements: AuditRetirements
 ) -> None:
     for name in ("calls", "decks", "notes"):
         asyncio.run(app.handle_knowledge_source_add(_add(name=name)))
@@ -4640,6 +4786,7 @@ def test_retiring_a_namespace_s_sources_leaves_their_ids_to_governance(
     for name in ("calls", "decks", "notes"):
         assert governed.states[name][1]["unsettled"] == [f"pc_{name}"]
     assert governed.cancelled == []  # governance's next pass settles them
+    assert audit_retirements.calls == [(ORG, NS, ("calls", "decks", "notes"))]
 
 
 # What `_drop_governance` sends while the sources lease is held, one term per change:

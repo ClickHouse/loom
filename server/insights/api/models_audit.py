@@ -17,6 +17,7 @@ from typing import Annotated
 
 from pydantic import BaseModel, Field
 
+from server.identity.api.models_namespace_catalog import OntologyKind
 from server.operations.read_projection import ProjectedRow
 from server.operations.reply_shape import ReplyResume
 
@@ -41,6 +42,7 @@ class AuditListInput(ReplyResume):
         " unset: every actor.",
     )
     since: datetime | None = None  # only rows ts >= since
+    until: datetime | None = None  # only rows ts < until
     # At most this many rows per page, newest first; 1 to 500.
     limit: int = Field(default=_DEFAULT_LIMIT, ge=1, le=_MAX_LIMIT)
     cursor: str | None = None  # opaque token from prior page
@@ -67,6 +69,24 @@ class AuditListInput(ReplyResume):
         None,
         description="The UTC day document_source's documents started on, YYYY-MM-DD; default none.",
     )
+    # Two fields, not one `kind/name`: an entity type's name may hold a `/`.
+    term_kind: OntologyKind | None = Field(
+        None, description="Only ontology audit rows of terms of this kind; default every row."
+    )
+    term_name: str | None = Field(
+        None,
+        min_length=1,
+        max_length=200,
+        description=(
+            "Only ontology audit rows of the term with this exact name; needs term_kind;"
+            " default every term of term_kind."
+        ),
+    )
+    mirror_purges: bool = Field(
+        False,
+        description="Also the `knowledge.document.purged` rows of the namespace's mirrors,"
+        " under it with `mirror: true`; needs `namespace` and a platform admin; default false.",
+    )
 
 
 class AuditListRow(ProjectedRow):
@@ -80,10 +100,14 @@ class AuditListRow(ProjectedRow):
     # cut to the step and the error's kind. A `memory.copy_rule.run` row's counts of
     # the rule's source namespace are withheld from a caller who does not read that
     # source, and the subject then carries `source_counts: "withheld"`. `row_hash`
-    # covers the stored subject, not the returned one.
+    # covers the stored row, not the returned one: the stored subject, and for a
+    # `mirror` row the mirror's own name, which no answer carries.
     subject: str
     request_id: str
     row_hash: str
+    # True for a row `mirror_purges` added: a purge in one of the namespace's mirrors,
+    # answered under `namespace`, the namespace that mirror holds documents of.
+    mirror: bool = False
 
 
 class AuditListOutput(BaseModel):

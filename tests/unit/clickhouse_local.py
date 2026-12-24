@@ -11,7 +11,8 @@ import json
 import re
 import shutil
 import subprocess
-from contextlib import nullcontext
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -124,6 +125,10 @@ def _output(
                 "--path",
                 data_path,
                 *binds,
+                # Custom settings under `SQL_`, as a server's default config takes them:
+                # the analysis views read their signed scope from such settings.
+                "--",
+                "--custom_settings_prefixes=SQL_",
             ],
             input=f"{script} FORMAT {fmt}",
             capture_output=True,
@@ -157,6 +162,9 @@ def rows_read(
     return [line["row"] for line in lines if "row" in line], read
 
 
+# The bytes of each chunk `KeptCH.raw_stream` hands over: a prime, so a row of any
+# fixed width ends inside some chunk.
+STREAM_CHUNK_BYTES = 4093
 # one embedding at the codec's declared width, and the setup its table needs
 VECTOR = "[" + ",".join(["0.1"] * 3072) + "]"
 EMBEDDINGS = ("SET enable_quantized_codec = 1", ddl("memory_embeddings"))
@@ -244,9 +252,11 @@ class KeptCH:
         *,
         settings: Any = None,
         dedup: bool = True,
+        form_params: bool = False,
     ) -> int:
         """Run `sql`; 0 rows written, as clickhouse-local answers no summary. Each run is
-        one attempt, so `dedup` changes nothing here."""
+        one attempt, so `dedup` changes nothing here, and every parameter is inlined, so
+        `form_params` does not either."""
         # A local process cannot keep mutating after it exits. Await the mutation here;
         # the store's next poll still reads its real system.mutations receipt.
         sql = re.sub(
@@ -314,9 +324,28 @@ class KeptCH:
         `raw_bytes` answers a RowBinary or RawBLOB read)."""
         return _raw(sql, params, path=self.path)
 
-    def rows_read(self, sql: str, params: dict[str, Any] | None = None) -> int:
-        """The rows ClickHouse read to answer `sql`, subqueries included."""
-        lines = _output([], sql, params, path=self.path, fmt="JSONEachRowWithProgress")
+    @asynccontextmanager
+    async def raw_stream(
+        self, sql: str, params: dict[str, Any] | None = None, *, settings: Any = None
+    ) -> AsyncIterator[AsyncIterator[bytes]]:
+        """What `sql` prints in the FORMAT it names, in chunks cut at odd places, as the
+        server's `raw_stream` hands a response over."""
+        body = _raw(sql, params, path=self.path)
+
+        async def chunks() -> AsyncIterator[bytes]:
+            for at in range(0, len(body), STREAM_CHUNK_BYTES):
+                yield body[at : at + STREAM_CHUNK_BYTES]
+
+        yield chunks()
+
+    def rows_read(
+        self, sql: str, params: dict[str, Any] | None = None, *, settings: Any = None
+    ) -> int:
+        """The rows ClickHouse read to answer `sql` under `settings`, subqueries
+        included."""
+        lines = _output(
+            [], sql, params, path=self.path, fmt="JSONEachRowWithProgress", settings=settings
+        )
         return int([line for line in lines if "progress" in line][-1]["progress"]["read_rows"])
 
 

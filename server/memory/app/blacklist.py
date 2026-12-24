@@ -193,6 +193,7 @@ async def add(input: BlacklistAddInput, pattern_id: str) -> BlacklistAddOutput:
         swept=res.tombstoned,
         swept_truncated=res.truncated,
         sweep_error=res.error,
+        skipped_protected=res.protected,
     )
 
 
@@ -253,6 +254,7 @@ async def handle_blacklist_sweep(input: BlacklistSweepInput) -> BlacklistSweepOu
         tombstoned=res.tombstoned,
         truncated=res.truncated,
         error=res.error,
+        skipped_protected=res.protected,
     )
 
 

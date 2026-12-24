@@ -19,7 +19,7 @@ from server.memory.api.models_common import IdentityName
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
-from server.operations.base import MCP_HIDDEN
+from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
 from server.operations.reply_shape import ReplyChars, ReplyResume
 
 
@@ -33,21 +33,23 @@ class ProcedureAddInput(BaseModel):
     # Procedure name; the memory key is `procedure_<slug of name>`, so the same name rewrites it.
     name: str = Field(min_length=1, max_length=128)
     # When the procedure applies (its precondition); this text drives `procedure.match`.
-    situation: str = Field(min_length=1, max_length=2048)
+    # It, the steps, the metadata and the graph are written into the procedure's memory
+    # value, so the ledger row keeps only their lengths.
+    situation: Annotated[str, LEDGER_WITHHELD] = Field(min_length=1, max_length=2048)
     # Two at least: a single step is a lesson, not a procedure (the miner
     # holds the same line).
-    steps: list[str] = Field(min_length=2, max_length=64)
+    steps: Annotated[list[str], LEDGER_WITHHELD] = Field(min_length=2, max_length=64)
     # Caller tags stored on the procedure; the row also gets the tag `procedure`.
     tags: list[str] = Field(default_factory=list, max_length=16)
     # Optional structured metadata (preconditions as key-value, expected
     # outputs, ...). Stored verbatim on the procedure record so callers
     # can attach their own conventions without us prescribing a schema.
-    metadata: dict[str, Any] = Field(default_factory=dict)
+    metadata: Annotated[dict[str, Any], LEDGER_WITHHELD] = Field(default_factory=dict)
     # Optional executable graph (nodes = steps / memory / consolidation /
     # decision, edges = dep / dataflow / branch). When omitted, a linear graph
     # is synthesised from `steps` so every procedure has a graph substrate that
     # record_run and evolve operate on uniformly. See memory.domain.procedure_graph.
-    graph: dict[str, Any] | None = None
+    graph: Annotated[dict[str, Any] | None, LEDGER_WITHHELD] = None
 
 
 class ProcedureAddOutput(BaseModel):
@@ -109,8 +111,12 @@ class ProcedureMatchInput(ReplyChars, PerItemInput, AudienceInput):
     page: str = Field(default="", max_length=120, json_schema_extra=MCP_HIDDEN)
     # Not on the wire: the line of work context.pack or memory.stack serves
     # (`serve_line.current_serve_line`); a procedure kept for one session, branch or person
-    # off it is not matched. None (procedure.match itself) matches every one.
+    # off it, or nobody decided, is not matched. None (procedure.match itself) matches
+    # every one.
     _serve_line: ServeLine | None = PrivateAttr(default=None)
+    # Not on the wire either: the `repo:` tags of the checkout they serve
+    # (`MemorySearchInput._repo_tags`).
+    _repo_tags: tuple[str, ...] = PrivateAttr(default=())
 
 
 ProcedureStatus = Literal["template", "exercised", "authored", "candidate", "quarantined"]
@@ -350,10 +356,11 @@ class ProcedureReviseInput(PerItemInput, AudienceInput):
     # Key of the procedure to revise (`procedure_<slug>`).
     memory_key: str = Field(min_length=1)
     # The proposed topology (full graph; nodes keep their ids where unchanged
-    # so their statistics carry over).
-    graph: dict[str, Any]
+    # so their statistics carry over). It and the reason are written into the procedure's
+    # memory value, so the ledger row keeps only their lengths.
+    graph: Annotated[dict[str, Any], LEDGER_WITHHELD]
     # Why: what the failed runs showed and what this edit changes.
-    reason: str = Field(default="", max_length=1024)
+    reason: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=1024)
     # Propose a topology the gate already rejected anyway.
     force: bool = False
     # Not on the wire: the `source_trace` of the row version this revision writes, set
@@ -405,8 +412,9 @@ class ProcedureForkInput(PerItemInput, AudienceInput):
     memory_key: str = Field(min_length=1)
     # Rename on the way in (the memory key derives from the name).
     new_name: str = Field(default="", max_length=128)
-    # Why the procedure was adopted; kept in `forked_from`.
-    reason: str = Field(default="", max_length=1024)
+    # Why the procedure was adopted; kept in `forked_from`. It is written into the
+    # procedure's memory value, so the ledger row keeps only its length.
+    reason: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=1024)
 
 
 class ProcedureForkOutput(AudienceEcho):

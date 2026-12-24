@@ -472,6 +472,14 @@ body {
     border-color: transparent;
     color: var(--click-button-iconButton-color-disabled-text-default);
   }
+  /* A ButtonGroup option (the Audit log's time window under a term): Click UI's button-group
+     disabled look, with no border, as the group's buttons have none. */
+  [data-unavailable="button-group"]:not(:disabled) {
+    background: var(--click-button-group-color-background-disabled);
+    border-color: transparent;
+    color: var(--click-button-group-color-text-disabled);
+    font: var(--click-button-group-typography-label-disabled);
+  }
   /* A row's open button (.list-row-open) that is unavailable is still the row's name, which
      the reader reads: it keeps its text look, and the reason is its tooltip. */
   .list-row-open[data-unavailable]:not(:disabled) {
@@ -1842,7 +1850,7 @@ textarea[aria-invalid="true"]:focus-visible {
     background: var(--click-table-row-color-barChart-hover);
   }
 
-  /* Runs: a numeric column's header (Relied on, Took) sits right, over its numbers, with
+  /* Runs: a numeric column's header (Used, Took) sits right, over its numbers, with
      Click UI's sort arrow before the label. The header's content is its first child, a
      button when the column sorts. */
   .runs-numeric-header > :first-child {

@@ -78,12 +78,15 @@ WithheldReason = Literal[
     "label",
     "changed_since_page",
     "unplaceable",
+    "recheck_unavailable",
 ]
 TrimmedReason = Literal["answer_first", "below_floor", "no_created_at", "archived"]
 HeldBackReason = Literal[
     "home_fact_leads", "tracker_verdict_leads", "loom_output", "below_precision_floor"
 ]
 CutReason = Literal["deadline", "cap", "limit", "hub", "nodes", "reply_budget", "transport_ceiling"]
+# The reasons a cut to the reply budget names (`ReplyBudget.cut_reason`).
+BudgetCutReason = Literal["reply_budget", "transport_ceiling"]
 CoverageView = Literal["summary", "full"]
 # Why a source in scope served the caller nothing: the caller must connect and present
 # an account to read it, or an admin has not acknowledged what it exposes.
@@ -107,6 +110,10 @@ LEG_WORDS: Final = {
     "catalog": "the catalogue",
     "skills": "skills",
     "live": "live sources",
+    # The linked items a search's `expand` adds to its hits.
+    "links_expand": "linked items",
+    # A search's facet value counts over every item that passes its filters.
+    "facet_counts": "facet counts",
     # The sections of a context pack that no search names otherwise.
     "other_namespaces": "other namespaces",
     "working_memory": "working memory",
@@ -150,6 +157,7 @@ REASON_WORDS: Final = {
     "owner": "a connected account read only in its owner's own session",
     "kind": "its kind is not searched live",
     "source_limit": "past the live source limit",
+    "access_lists": "too many access lists to check",
 }
 # The leg reasons: a new one is a new entry of `REASON_WORDS`, so every reason has words.
 LEG_REASONS: Final[frozenset[str]] = frozenset(REASON_WORDS)
@@ -177,6 +185,7 @@ _WITHHELD_WORDS: Final = {
     "label": "labelled for other readers",
     "changed_since_page": "changed since the page was made",
     "unplaceable": "outside their source's scope",
+    "recheck_unavailable": "whose access could not be rechecked live",
 }
 _TRIMMED_WORDS: Final = {
     "answer_first": "held back by a leading answer",
@@ -210,9 +219,9 @@ class NextCall(BaseModel):
 class Applied(BaseModel):
     """A request option the read served differently from how it was asked."""
 
-    # The input field.
+    # The input field, or the read parameter derived from the request, that was limited.
     field: str
-    # The value the request sent.
+    # The value the request sent, or the value derived for the read parameter.
     requested: Any
     # The value the read used.
     served: Any
@@ -320,7 +329,9 @@ class HeldBack(BaseModel):
 class LegCoverage(_NullsLeftOut):
     """One corpus or source a read searched: its state and why."""
 
-    # memory, knowledge, profile, conversations, tracker, catalog, live, or live:<name>.
+    # memory, knowledge, profile, conversations, tracker, catalog, skills, code, live,
+    # live:<name>, links_expand (the linked items a search added to its hits), a
+    # context.pack section's name, or facet_counts (a search's facet value counts).
     leg: str = Field(min_length=1, max_length=LEG_CHARS)
     state: LegState
     # A `LEG_REASONS` value, or the error code of a leg that failed.
@@ -1004,7 +1015,7 @@ class ReplyBudget:
     fences_copied_text: bool = False
 
     @property
-    def cut_reason(self) -> CutReason:
+    def cut_reason(self) -> BudgetCutReason:
         """The reason a reply cut to this budget names: the transport's ceiling, or a
         bound the call or its connection set."""
         return "transport_ceiling" if self.bound_by == "transport_ceiling" else "reply_budget"

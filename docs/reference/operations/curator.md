@@ -59,7 +59,7 @@ Report what in a namespace needs a person and what its sessions start with.
 | `mirrored_source` | `bool` | Whether the namespace has an active mirrored document source, or the registration could not be read. |
 | `mirrored_source_note` | `str` | Which searches count in a namespace with a mirrored source, in words every surface prints as sent; "" when `mirrored_source` is false. |
 | `proposals` | `CuratorProposals \| None` | The proposal queue in counts: how many wait, how long the oldest has waited, and how many were filed and decided in the last 7 days. |
-| `flagged` | `CuratorFlagged \| None` | Accepted facts with an open `incorrect` or `outdated` report, most open reports first, then those with a harm report, most reports first, then those that runs graded `fail` relied on, most failed runs first. |
+| `flagged` | `CuratorFlagged \| None` | Accepted facts with an open `incorrect` or `outdated` report, most open reports first, then those with a harm report, most reports first, then those that runs graded `fail` used, most failed runs first. |
 | `stale` | `CuratorFindings \| None` | Served facts with a stale code link, newest check first, then those tagged `source-changed`, newest write first, then those whose cited document changed or is gone, newest write first. |
 | `primer` | `CuratorPrimer \| None` | The tokens the guide and the pinned facts spend of the startup context's budgets. |
 | `pin` | `CuratorFindings \| None` | Served facts that are not pinned and were served on at least 3 of the last 7 days, or to at least 3 readers in them: most days first, then most readers. |

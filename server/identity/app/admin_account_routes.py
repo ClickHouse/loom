@@ -107,10 +107,10 @@ _BOT_ACTS_IN_EVERY_ORG = (
     "for: register it as a person every org admits, or run `loom bot create --platform-admin` "
     "on the host"
 )
-_REVOCATION_HOLDS_IN_EVERY_ORG = (
-    "a subject's revocation holds in every org, and an org refuses the subject this token "
-    "acts for: send it as a caller every org admits, or run `loom revoke-token --subject` "
-    "on the host"
+_REVOKING_ASKS_EVERY_ORG = (
+    "a subject's revocation also refuses its tokens that act in every org, so every org must "
+    "admit the caller, and an org refuses the subject this token acts for: send it as a "
+    "caller every org admits, or run `loom revoke-token --subject --org` on the host"
 )
 
 
@@ -290,6 +290,12 @@ class BotInput(_Input):
     reads_as: list[str] = Field([], max_length=READS_AS_MAX_LABELS)
     # The groups whose membership it may check with identity.members_in, as `group:<id>`.
     audience_groups: list[str] = Field([], max_length=account_admin.MAX_AUDIENCE_GROUPS)
+    # Save nothing: answer what `reads_as` would read as (`_reads_as_dry_run`).
+    dry_run: bool = False
+    # The bot that writes what this one reads: a read-only bot's reads are then recorded.
+    companion_writer: str = Field("", max_length=128)
+    # The bot declares what each of its writes derives from.
+    declares_derivation: bool = False
     replace: bool = False
     # Over a saved bot (replace, or a disabled one of the name): drop the flags and
     # attributes it carries that this body leaves out, which a save over it otherwise
@@ -330,9 +336,19 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
     answers 422. A save answers 422 while people's consents to the bot are not ended in
     an org it changes: the org of a delegating bot it moves, creates again after a
     disable or saves without delegation, and the org it turns delegation on in. A
-    disable there revokes them."""
+    disable there revokes them.
+
+    A bot with `companion_writer` or `declares_derivation` is registered once every
+    replica records a run's reads, and answers 503 `OVERLOADED`, reason
+    `rollout_incomplete`, before; a `companion_writer` that names no other active bot of
+    the org answers 422.
+
+    With `dry_run` nothing is saved and no other field is checked: the answer is what the
+    `reads_as` labels would read as (`_reads_as_dry_run`)."""
     set_query_tag("admin.bots_create")  # this route is not under the transports
     await admit_org(info, input.org, "register a bot in")
+    if input.dry_run:
+        return await _reads_as_dry_run(info, input)
     if input.platform_admin:
         # A token that carries platform_admin must not mint itself a lasting
         # successor: a leaked token would become a permanent one.
@@ -365,6 +381,8 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
             redirect_uris=input.redirect_uris,
             reads_as=input.reads_as,
             audience_groups=input.audience_groups,
+            companion_writer=input.companion_writer,
+            declares_derivation=input.declares_derivation,
         )
     except ValueError as e:
         raise _invalid(e) from None
@@ -407,6 +425,32 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
             f"the bot {state}: send this again with replace, or use the key it carries"
         )
     return answer
+
+
+async def _reads_as_dry_run(info: AuthInfo | None, input: BotInput) -> dict[str, Any]:
+    """Each of the bot's `reads_as` labels, in its order, with each source within the
+    caller's org-wide view that maps it, and there each principal it maps to with how many
+    of the source's copies hold an access list naming it (`source_reads_as.preview`); a
+    principal Loom knows as a person, or could not look up, is marked `refused`, as it
+    admits nothing. `reads_as_complete` is false when more sources map the labels than the
+    answer lists, as `bots.list` tells it.
+    Labels that are no identity labels answer 422, and nothing is saved either way."""
+    try:
+        labels = account_admin.labels_checked(input.reads_as)
+    except ValueError as e:
+        raise _invalid(e) from None
+    set_current_auth(info)  # the org-wide view reads the bound caller
+    view = await bot_view.view_for(info, input.org)
+    hidden, scope, scope_params = bot_view.cut_of(view)
+    mapped, complete = await source_reads_as.preview(
+        input.org, labels, hidden=hidden, scope=scope, scope_params=scope_params
+    )
+    return {
+        "client_id": input.name,
+        "dry_run": True,
+        "reads_as": mapped,
+        "reads_as_complete": complete,
+    }
 
 
 class BotsListInput(_Input):
@@ -640,8 +684,14 @@ class RevokeSubjectInput(_Input):
 
 @router.post("/v1/admin/revoke_subject")
 async def revoke_subject(input: RevokeSubjectInput, info: Admin) -> dict[str, Any]:
-    """Revoke every token and sign-in session of a subject, in every org and for
-    good, and list the tokens it made revoked (see `loom revoke-token --subject`).
+    """Revoke every token and sign-in session of a subject in `org`, for good, and list the
+    tokens it made there revoked (see `loom revoke-token --subject`). A subject name is
+    unique only within an org, so the same name's account in another org keeps working:
+    revoking a person in every org is one request per org. A token of no one org (`*`) is
+    refused by its subject's revocation in any org. An `sa:` subject (a bot, its agents, a
+    token's own) is unique in the deployment and is revoked by its name alone. An `org` of
+    `-` or one this deployment does not know answers 422, since a revocation there would
+    refuse no token (`subject_revocation.unknown_org_refusal`).
 
     Outright by default; with `issued_before`, only those issued before it on any
     replica (to its next second, plus the clock skew replicas may have; an
@@ -654,13 +704,12 @@ async def revoke_subject(input: RevokeSubjectInput, info: Admin) -> dict[str, An
     name it. `sessions` and `tokens` count the sign-in sessions and the tokens made
     by those subjects that the revocation ends, so a repeat answers the same.
 
-    A subject's own revocation and its cutoff name no org, so they are written with
-    auth off, or for a caller every org admits (`every_org_admits`); any other caller
-    answers 403 `AUTH_INSUFFICIENT`, the same for every subject and `issued_before` that
-    are valid (422 otherwise), in a body whose org is active here and admits the caller,
-    and the orgs or a decision that cannot be read answer 503. An end user's key names
-    its org, so it is decided in that org alone and revoked alone, with no spelling of
-    the directory.
+    A subject is revoked with auth off, or for a caller every org admits
+    (`every_org_admits`); any other caller answers 403 `AUTH_INSUFFICIENT`, the same for
+    every subject and `issued_before` that are valid (422 otherwise), in a body whose org
+    is active here and admits the caller, and the orgs or a decision that cannot be read
+    answer 503. An end user's key names its org, so it is decided in that org alone and
+    revoked alone, with no spelling of the directory.
     """
     set_query_tag("admin.revoke_subject")  # this route is not under the transports
     org, subject = input.org, input.subject.strip()
@@ -677,7 +726,9 @@ async def revoke_subject(input: RevokeSubjectInput, info: Admin) -> dict[str, An
     if problem:
         raise _invalid(ValueError(problem))
     if not end_user_org:
-        await _in_every_org(info, _REVOCATION_HOLDS_IN_EVERY_ORG)
+        await _in_every_org(info, _REVOKING_ASKS_EVERY_ORG)
+        if problem := await subject_revocation.unknown_org_refusal(org, subject):
+            raise _invalid(ValueError(problem))
     # Taken once: an instant ahead of the server is clamped to its clock.
     at = None if input.issued_before is None else subject_revocation.cutoff(input.issued_before)
     if end_user_org:
@@ -720,11 +771,12 @@ async def revocations(
 ) -> dict[str, Any]:
     """The unexpired revocations the caller may read, newest first, at most `limit`
     (1000 by default); `?subject=` narrows them to one subject's own row, an operator
-    cutoff's, SCIM's, and its org admin removals and org SCIM revocations, `?since=` to
-    those written since (see `loom revoke-token --list`).
+    cutoff's, SCIM's, and its revocations and cutoffs in one org, org admin removals and
+    org SCIM revocations, `?since=` to those written since (see `loom revoke-token --list`).
 
-    A row that names an org (an org admin removal there, an org's own SCIM revocation, or
-    a revocation of one of its end users, `<org>/user:<id>`) is left out when the subject
+    A row that names an org (a revocation or cutoff in that org alone, an org admin removal
+    there, an org's own SCIM revocation, or a revocation of one of its end users,
+    `<org>/user:<id>`) is left out when the subject
     the token acts for is refused in that org, before `limit` is applied. So is a row of a
     registered bot (`sa:<name>`) or of one of its agents (`sa:<name>:<agent>`), under its
     own key, an operator cutoff's or SCIM's, and a row such a bot or agent revoked (its

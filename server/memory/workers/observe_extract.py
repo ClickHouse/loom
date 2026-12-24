@@ -4,7 +4,8 @@
 with no LLM/embedding. `observe.crystallize` tags a session's observations
 READY (`crystallize:ready`). This worker picks up READY rows per session,
 replays their narratives through `memory.set_from_messages` (LLM extraction
-+ embedding + conflict-surfacing + blacklist), and rewrites each source row
++ embedding + conflict-surfacing + blacklist), less what each repeats of a private
+note of the person whose session it is, and rewrites each source row
 `crystallize:done` so the next pass skips it — idempotent. A row deleted or
 given new text during the replay is left as it now is.
 
@@ -15,27 +16,38 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any, NamedTuple
 
 from server.core import ch_params, org_registry
 from server.core.error_summary import error_summary
-from server.core.errors import BACKEND_NOT_NOW
+from server.core.errors import BACKEND_NOT_NOW, LLMDisabledError
 from server.core.pg import PostgresUnavailableError
 from server.llm import customer
+from server.memory.app import private_echo
 from server.memory.app.observe_replay import _extract_replay, replay_messages
 from server.memory.domain.observation_tags import (
     CRYSTALLIZE_DONE_TAG,
     CRYSTALLIZE_READY_TAG,
     OBSERVATION_TAG,
 )
+from server.memory.domain.provenance import pipeline_actor
 from server.memory.domain.sensitivity import value_reads_high
-from server.memory.domain.trust import subject_of
+from server.memory.domain.trust import HUMAN_PREFIX, subject_of
 from server.memory.store.pg_memory import AdmissionContendedError
-from server.memory.store.rows import MemoryRow, identity_key, next_version, version_over
+from server.memory.store.rows import (
+    MemoryRow,
+    identity_key,
+    next_version,
+    read_memory_value,
+    version_over,
+)
+from server.observability import cost_accumulator
 from server.settings import settings
+from server.workers.cost_event import emit_worker_cost_event_for, one_value
 from server.workers.holds import hold_seconds
 from server.workers.status import record_pass
 
@@ -314,6 +326,26 @@ def _writer(observations: list[Any]) -> str:
     return ""
 
 
+async def _unechoed(
+    session: dict[str, Any], rows: Sequence[tuple[str, Any]]
+) -> tuple[list[str], list[Any]]:
+    """Of each of `rows`, the actor and the value of an observation of the session: the
+    person whose call it records, '' for a program's, and its value less what repeats a
+    private note of theirs, which may have been saved after the call. Raises while the notes
+    cannot be read, which leaves the session ready."""
+    org, team = str(session["org"]), str(session["namespace"])
+    actors = {actor for actor, _ in rows}
+    known = {a: await private_echo.person_of(org, subject_of(a)) for a in actors}
+    people = [known[actor] for actor, _ in rows]
+    values = [value for _, value in rows]
+    for person in set(people):
+        own = [i for i, whose in enumerate(people) if whose == person]
+        cut = await private_echo.unechoed(org, team, tuple(values[i] for i in own), person)
+        for i, value in zip(own, cut, strict=True):
+            values[i] = value
+    return people, values
+
+
 async def _distill_session(
     session: dict[str, Any],
     observations: list[Any],
@@ -327,7 +359,8 @@ async def _distill_session(
     # capture writes it unlabelled and only the sweep labels it later. It is still marked
     # DONE below.
     readable = [o for o in observations if _sendable(o.sensitivity, o.value)]
-    msgs = replay_messages(readable, agent=str(session.get("agent") or ""))
+    people, values = await _unechoed(session, [(o.actor, o.value) for o in readable])
+    readable = [o.model_copy(update={"value": v}) for o, v in zip(readable, values, strict=True)]
     # observation_date anchor: use the newest valid_at the capture path
     # stamped, if any, so relative time refs resolve.
     observation_date = ""
@@ -336,16 +369,29 @@ async def _distill_session(
         if va is not None:
             observation_date = va.date().isoformat()
 
-    written = await _extract_replay(session, msgs, observation_date)
+    # No replay starts under none: the session stays ready for an LLM.
+    if settings.llm_disabled():
+        raise LLMDisabledError("LOOM_LLM_PROVIDER=none: the session waits for an LLM")
+    # Before a replay: while the private notes cannot be read it raises, and a pass that
+    # raises after one is paid for again and stores again each fact the model words anew.
+    context = await _load_session_context(session, ch=get_client_for_context())
+    # One replay a person: its turns are theirs, and a fact that puts a note of theirs
+    # together again is dropped. A session that names no id can hold several people's.
+    written = 0
+    for person in dict.fromkeys(people):
+        own = [o for o, whose in zip(readable, people, strict=True) if whose == person]
+        msgs = replay_messages(own, agent=str(session.get("agent") or ""))
+        with pipeline_actor("", session_owner=f"{HUMAN_PREFIX}{person}" if person else ""):
+            written += await _extract_replay(session, msgs, observation_date)
     # The transition events and the two session notes, from the same observations,
     # before they are marked DONE. Fail-open: the facts are already written, and a
-    # failed note is a count, not a lost pass.
+    # failed note is a count, not a lost pass. A note none keeps from its model is such
+    # a failure (`_distill_extras` records the LLMDisabledError).
     # A call the switch holds (`customer.HOLDS`: switched off since the session was
     # picked, or a copy too old to read) propagates instead: the sources stay
     # un-DONE and the whole session is distilled again once the org is back on.
-    # Its events and hints are keyed by the session and its facts deduplicated by
-    # hash, so the rerun replaces them rather than adding copies.
-    context = await _load_session_context(session, ch=get_client_for_context())
+    # Its events and hints are keyed by the session, so the rerun replaces them; its
+    # facts are extracted again, and only one worded as before is dropped by its hash.
     extras = await _distill_extras(session, readable, context=context)
 
     # Mark sources DONE from the head as it is now: a key deleted or rewritten during the
@@ -404,8 +450,9 @@ async def _load_session_context(session: dict[str, Any], *, ch: Any) -> list[Any
     already distilled and the ones this pass is about to — as
     `trajectory_notes.Observation`s, oldest first, bounded, with no skipped, redacted or
     high row; under Postgres only those the authority still serves (`served_rows`,
-    keeping ClickHouse's row under a newer head `_same_observation` accepts). [] when the
-    read fails; the caller then falls back to this pass's rows."""
+    keeping ClickHouse's row under a newer head `_same_observation` accepts), each less what
+    it repeats of a private note (`_unechoed`). [] when the read fails; the caller then
+    falls back to this pass's rows."""
     import server.memory.store as memory_repo
     from server.memory.app import trajectory_notes as tn
 
@@ -414,7 +461,7 @@ async def _load_session_context(session: dict[str, Any], *, ch: Any) -> list[Any
             """
             SELECT toString(memory_id) AS memory_id, org, namespace, agent, user_id,
                    session_id, memory_key, value, created_at, valid_at, version, redacted_at,
-                   toString(content_sha256) AS content_sha256
+                   toString(content_sha256) AS content_sha256, actor
             FROM loom.memory FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
               AND agent = {agent:String} AND user_id = {uid:String}
@@ -440,10 +487,13 @@ async def _load_session_context(session: dict[str, Any], *, ch: Any) -> list[Any
     except Exception as e:  # noqa: BLE001 — the session distills without context
         log.debug("session context read skipped: %s", error_summary(e))
         return []
+    rows = [r for r in rows if not value_reads_high(r["value"])]
+    _, values = await _unechoed(
+        session, [(r["actor"], read_memory_value(r["value"])) for r in rows]
+    )
     return [
-        tn.observation_from_row(SimpleNamespace(**r))  # it reads attributes, not keys
-        for r in rows
-        if not value_reads_high(r.get("value"))
+        tn.observation_from_row(SimpleNamespace(**{**r, "value": v}))  # it reads attributes
+        for r, v in zip(rows, values, strict=True)
     ]
 
 
@@ -510,6 +560,27 @@ async def _distill_extras(
     return res
 
 
+@contextmanager
+def _billed_to(session: dict[str, Any], observations: list[Any]) -> Iterator[None]:
+    """Write what one session's distillation spent as a ledger row under its identity, and
+    its run when its observations name one, however the distillation ends."""
+    started = time.monotonic()
+    with cost_accumulator.isolated_op():
+        try:
+            yield
+        finally:
+            emit_worker_cost_event_for(
+                org=str(session["org"]),
+                namespace=str(session["namespace"]),
+                agent=str(session.get("agent") or "-"),
+                user_id=str(session.get("user_id") or "-"),
+                session_id=str(session["session_id"]),
+                run_id=one_value(str(o.run_id) for o in observations),
+                operation="worker.observe_extract",
+                started=started,
+            )
+
+
 async def run_pass(
     cfg: ObserveExtractConfig | None = None,
 ) -> ObserveExtractResult:
@@ -531,7 +602,9 @@ async def run_pass(
         # flight that half to finish: a cut session is distilled again from the start.
         stop_at = time.monotonic() + pass_deadline_seconds("observe_extract") / 2
         for session in sessions:
-            if time.monotonic() >= stop_at:
+            # LOOM_LLM_PROVIDER=none reached mid-pass: no session is taken for a model
+            # that will not answer.
+            if time.monotonic() >= stop_at or settings.llm_disabled():
                 break
             if not org_registry.takes_work(str(session["org"]), refused):
                 continue
@@ -540,11 +613,14 @@ async def run_pass(
                 if not observations:
                     _note_failure(session)  # listed, but every head is done (a mark not delivered)
                     continue
-                with customer.for_org(
-                    str(session["org"]),
-                    namespace=str(session["namespace"]),
-                    subject=_writer(observations),
-                    user_id=str(session.get("user_id") or ""),
+                with (
+                    _billed_to(session, observations),
+                    customer.for_org(
+                        str(session["org"]),
+                        namespace=str(session["namespace"]),
+                        subject=_writer(observations),
+                        user_id=str(session.get("user_id") or ""),
+                    ),
                 ):
                     distilled = await _distill_session(session, observations)
                 _backoff.pop(_session_key(session), None)
@@ -553,6 +629,8 @@ async def run_pass(
                 result.observations_consumed += distilled.observations
                 result.events_written += distilled.events
                 result.failures.extend(distilled.extra_failures)
+            except LLMDisabledError:
+                break  # no failure and no wait: no observation is marked done
             except Exception as e:
                 log.exception(
                     "observe_extract failed for %s/%s/%s",

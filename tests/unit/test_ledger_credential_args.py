@@ -157,8 +157,8 @@ def test_an_argument_that_is_no_credential_stays_in_the_map(
     stored: Callable[[str, dict[str, Any]], dict[str, str]],
 ) -> None:
     """Fails when the row of an op that takes a credential loses a key the transports
-    read, or when the digest of an op that takes none stops covering an argument it does
-    not declare whose name marks no credential."""
+    read, or when the digest of an op that takes none and marks no field `LEDGER_HIDDEN`
+    stops covering an argument it does not declare whose name marks no credential."""
     rest = {"org": "acme", "namespace": "team", "name": "db"}
     assert stored("live.source.add", {**rest, "consumer": "sdk"})["consumer"] == "sdk"
     # A switch, a number and nothing under a key the transports read stay in the digest too.
@@ -170,7 +170,9 @@ def test_an_argument_that_is_no_credential_stays_in_the_map(
         ("explain", None),
     ):
         assert stored("live.source.add", {**rest, key: value})["_sha256"] != plain
-    red, blue = (stored("knowledge.source.update", {**rest, "colour": c}) for c in ("red", "blue"))
+    red, blue = (
+        stored("knowledge.source.sync_now", {**rest, "colour": c}) for c in ("red", "blue")
+    )
     assert red["_sha256"] != blue["_sha256"]
 
 

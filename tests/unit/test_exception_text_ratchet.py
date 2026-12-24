@@ -86,11 +86,15 @@ BASELINE = {
     "server/code/app/index/tier_checkout.py": 1,
     "server/code/app/memory_links.py": 1,
     "server/code/app/repo_admin.py": 7,
+    # parse's AudienceGrantsError: Loom-written, it quotes only the caller's own grant.
+    "server/code/app/repo_audience.py": 1,
     "server/code/app/search/handler.py": 1,
     # _compiled_globs' reason a glob of the operator's code_search_generated_globs is
     # refused: kept in a list that is only logged
     "server/code/app/search/priors.py": 1,
     "server/code/domain/index/instruction_sync.py": 2,
+    # an operator entry's AudienceGrantsError: only its reason, a fixed word, is kept.
+    "server/code/domain/index/repos.py": 1,
     "server/code/workers/backport_gaps.py": 2,
     "server/code/workers/coverage_import.py": 1,
     "server/code/workers/crossref.py": 1,
@@ -102,6 +106,9 @@ BASELINE = {
     "server/core/caller_regex.py": 1,
     "server/core/ch.py": 1,
     "server/core/deployment_config.py": 1,
+    # plan: NotReplayable's Loom-written reason, which names a column type, field or table
+    # and quotes no value.
+    "server/core/governance_replay.py": 1,
     "server/core/runtime_files.py": 1,
     "server/core/schema/migrate.py": 5,
     "server/core/schema/table_rebuild.py": 3,
@@ -158,15 +165,21 @@ BASELINE = {
     "server/knowledge/app/source_sync.py": 5,
     # PermissionRefused.names, the installation's permissions beyond read, which the turn's
     # failure names: each a name of the client's checked shape (any other reads
-    # `unrecognised_permission`) and at most 16 characters of its level, the whole cut to
-    # 200 characters, and none of the answer's other text.
-    "server/knowledge/app/source_sync_github.py": 1,
+    # `unrecognised_permission`) and a level of its checked shape (any other reads
+    # `unrecognised_level`), the whole cut to 200 characters, and none of the answer's
+    # other text. A comment page's `comments_stuck` wait: page_step.PageStuck's text,
+    # Loom-written (the page, its size, its tries and its last status), with nothing of
+    # the answer.
+    "server/knowledge/app/source_sync_github.py": 2,
     "server/knowledge/app/source_sync_notion.py": 1,
     "server/knowledge/app/source_sync_recording.py": 3,
     "server/knowledge/app/sources.py": 5,
     "server/knowledge/app/upload_routes.py": 3,
     "server/knowledge/app/writes.py": 1,
     "server/knowledge/domain/datasets.py": 2,
+    # a string check: `_target`'s ValueError is one of two Loom-written words, and the
+    # word only picks the counter a dropped value is counted under.
+    "server/knowledge/domain/declared_links.py": 1,
     # TranscriptInvalid's text: Loom-written, a field's path and what it must be, never its value
     "server/knowledge/domain/media.py": 2,
     "server/knowledge/domain/query.py": 1,
@@ -179,6 +192,12 @@ BASELINE = {
     "server/live/domain/promql.py": 2,
     "server/memory/app/apply.py": 1,
     "server/memory/app/blacklist.py": 1,
+    # MemoryProtectedError's `memory_key`: a key of the caller's own batch, added to the
+    # keys the next pass skips.
+    "server/memory/app/bulk_set.py": 1,
+    # A leg's failure in the pass's error list (`PassResult.failed`): the link worker and
+    # `code.refresh` only log the list, and the pass's outcome holds its length alone.
+    "server/memory/app/code_link_deps.py": 1,
     "server/memory/app/code_link_policy.py": 2,
     "server/memory/app/code_link_recheck.py": 1,
     "server/memory/app/code_links.py": 2,
@@ -201,6 +220,9 @@ BASELINE = {
     # around RE2's fragment of that pattern
     "server/memory/domain/entity_kinds.py": 1,
     "server/memory/domain/record_constraints.py": 1,
+    # MemoryProtectedError's `refused_action`: one of the action words Loom names a
+    # refused change by, as a metric's label.
+    "server/memory/store/protection_gate.py": 1,
     "server/memory/workers/code_links.py": 1,
     "server/memory/workers/conflict_resolver.py": 3,
     "server/memory/workers/embedding.py": 1,
@@ -226,10 +248,15 @@ BASELINE = {
     "server/tracker/workers/embed.py": 2,
     "server/tracker/workers/links.py": 2,
     "server/tracker/workers/test_daily.py": 2,
+    # IdentityIncompleteError's own message, Loom-written, raised again with the remedy
+    # and the code namespaces the token reads: the text the refusal answers anyway.
+    "server/transport/gates.py": 1,
     "server/transport/http.py": 1,
     # AuthUnavailable's wait, an integer, and BotFlagsPending's Loom-written text, which
     # names the bot's flags this server does not enforce.
     "server/transport/tenancy_gate.py": 2,
+    # run_pass: AuditKeyGone's text is the audit key's id, which Loom wrote.
+    "server/workers/governance_journal_drainer.py": 1,
 }
 
 

@@ -1,7 +1,7 @@
 {
   "name": "clickhouse-loom",
   "displayName": "ClickHouse Loom",
-  "version": "1.2.633",
+  "version": "1.2.716",
   "description": "ClickHouse Loom: memory for coding agents, linked to your code. Shared long-term memory and a code index for Claude Code, self-hosted on ClickHouse. MCP tools to save and recall decisions, preferences and corrections across sessions and teammates; lifecycle hooks that capture each session with no model call; a code index that answers where-is, who-calls and blast-radius questions with line-accurate units instead of whole-file reads.",
   "author": {
     "name": "ClickHouse"
@@ -59,13 +59,25 @@
     "prompt_recall": {
       "type": "string",
       "title": "Memory recall with a prompt",
-      "description": "`first` (default): the first qualifying prompt of a session is searched in Loom's memory, and what is found is added to the request. `on`: every qualifying prompt. With either, so is each subagent's task at its start. `off`: none, as is any other value except `true`, `yes` and `1`, which read as `on` (LOOM_PROMPT_RECALL does the same). Not used in `code` mode.",
+      "description": "`first` (default): the first qualifying prompt of a session is searched in Loom's memory, and what is found is added to the request. `topic`: the first prompt and each change of topic, at most 4 more recalls that add something; a follow-up is not searched. `on`: every qualifying prompt. With any of them, so is each subagent's task at its start. `off`: none, as is any other value except `true`, `yes` and `1`, which read as `on` (LOOM_PROMPT_RECALL does the same). Not used in `code` mode.",
       "default": "first"
+    },
+    "error_recall": {
+      "type": "string",
+      "title": "Memory recall after a failed command",
+      "description": "`on`: a shell command that fails with an environment error (a port in use, a missing package or variable, a refused connection) is searched once in Loom's memory, and one note that names the same port, package, variable or error code, or the same command and error, is added to its result. At most five a session; a subagent's are counted apart. Empty (default): off. Off as well with `prompt_context` off, and with `prompt_recall` off unless this is `on` (LOOM_ERROR_RECALL does the same). Not used in `code` mode.",
+      "default": ""
+    },
+    "no_recall_agents": {
+      "type": "string",
+      "title": "Subagents without memory",
+      "description": "Subagent types that get no memory from Loom, separated by commas, for example `code-reviewer,verifier`; `all` for every subagent. Empty (default): subagents follow `prompt_recall`. Holds at the subagent's start, on its file reads and edits, after a failed command and after its `gh pr create` or `gh pr edit` (LOOM_NO_RECALL_AGENTS does the same). A subagent can still call Loom itself unless its `tools:` list leaves Loom out.",
+      "default": ""
     },
     "prompt_context": {
       "type": "boolean",
       "title": "Add Loom's context to a prompt",
-      "description": "On by default. Off: the plugin adds nothing to a prompt or a subagent's start and sends their text to no lookup, whatever `prompt_pack` and `prompt_recall` say: no code pointers, no test cost, command conventions or command cost line, no memory recall and no team vocabulary. For a session whose prompt already carries Loom's answer, such as a pipeline that calls Loom through the SDK and builds the prompt itself (LOOM_PROMPT_CONTEXT=off does the same for one session).",
+      "description": "On by default. Off: the plugin adds nothing to a prompt, a subagent's start or a failed command and sends their text to no lookup, whatever `prompt_pack`, `prompt_recall` and `error_recall` say: no code pointers, no test cost, command conventions or command cost line, no memory recall and no team vocabulary. For a session whose prompt already carries Loom's answer, such as a pipeline that calls Loom through the SDK and builds the prompt itself (LOOM_PROMPT_CONTEXT=off does the same for one session).",
       "default": true
     },
     "vocabulary": {
@@ -121,6 +133,12 @@
       "title": "Decisions block offers",
       "description": "On by default. After a `gh pr create` or `gh pr edit` of a PR in the session's repository, the agent is offered the PR's Loom decisions block: the current decisions of the runs behind the PR, added at the end of its description by a command the agent runs on a private repository and shows you first on a public repository or one whose visibility gh does not report. Off: no offers. LOOM_PR_DECISIONS=off, or \"pr_decisions\": \"off\" in ~/.loom/config.json, does the same and comes first.",
       "default": true
+    },
+    "working_tree": {
+      "type": "string",
+      "title": "Code answers checked against your edited files",
+      "description": "Sends the text of the source files you changed to the Loom server this plugin is configured with, each time the agent asks a code question they affect. Up to 20 files and 1 MB. Files with a detected secret are skipped; that check is best effort. The server keeps the text in memory for up to an hour and writes none of it to its database. Answers that name your changed functions become part of the session, like any other answer. Only the word `send` turns it on: with `note` (default) or any other word nothing is sent, and a line names the files an answer is older than. Only your own setting counts: while a file tracked in the repository names it, nothing is sent (LOOM_WORKING_TREE does the same).",
+      "default": "note"
     },
     "code_repo": {
       "type": "string",

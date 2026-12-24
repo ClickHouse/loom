@@ -19,6 +19,7 @@ from server.core.naming import SENTINEL
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_common import IdentityName
 from server.operations.arguments import PerItemInput
+from server.operations.base import LEDGER_WITHHELD
 
 
 class ObserveRecordInput(PerItemInput, AudienceInput):
@@ -32,13 +33,17 @@ class ObserveRecordInput(PerItemInput, AudienceInput):
     # Name of the tool that ran; it picks the observation `kind` by substring match.
     tool_name: str = Field(min_length=1, max_length=256)
     # Arbitrary JSON forwarded by the hook; stringified + truncated, never executed.
-    tool_input: dict[str, Any] | list[Any] | str | int | float | bool | None = None
+    tool_input: Annotated[
+        dict[str, Any] | list[Any] | str | int | float | bool | None, LEDGER_WITHHELD
+    ] = None
     # What the tool returned; stringified and cut to 800 characters in the narrative.
-    tool_output: dict[str, Any] | list[Any] | str | int | float | bool | None = None
+    tool_output: Annotated[
+        dict[str, Any] | list[Any] | str | int | float | bool | None, LEDGER_WITHHELD
+    ] = None
     # Merged with paths sniffed from the input/narrative.
     file_paths: list[str] = Field(default_factory=list, max_length=64)
     # Present iff the call failed; reclassifies the observation kind to `error`.
-    error: str | None = None
+    error: Annotated[str | None, LEDGER_WITHHELD] = None
     # Extra tags added after the server's own (`observation`, the kind, file basenames);
     # at most 32 tags are kept in all.
     tags: list[str] = Field(default_factory=list, max_length=16)
@@ -53,7 +58,7 @@ class ObserveRecordInput(PerItemInput, AudienceInput):
     # A key of the wrong kind or size is left out, and every other key is not stored.
     # A string a blacklist pattern of the namespace matches is refused as the narrative
     # is: the row keeps the step, with none of the call fields.
-    metadata: dict[str, Any] = Field(default_factory=dict)
+    metadata: Annotated[dict[str, Any], LEDGER_WITHHELD] = Field(default_factory=dict)
     # The moment the tool ran, so a capture posted later is dated when it
     # happened. Read only when `observation_date` is absent.
     observed_at: str = Field(default="", max_length=64)
@@ -101,6 +106,8 @@ class ObserveCrystallizeInput(BaseModel):
 
 class ObserveCrystallizeOutput(BaseModel):
     # How many observations were marked `crystallize:ready` for the extraction worker;
-    # 0 when the session had none pending.
+    # 0 when the session had none pending, and under LOOM_LLM_PROVIDER=none, which marks
+    # none and leaves them for a crystallize once an LLM is in force. `degraded` then says
+    # why.
     enqueued: int = 0
     session_id: str = ""

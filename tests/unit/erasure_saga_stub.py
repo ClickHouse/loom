@@ -16,7 +16,7 @@ from server.erasure.app import saga
 from server.erasure.store import census as erasure_census
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store import steps_memory
-from server.knowledge.domain import item_links, marks
+from server.knowledge.domain import item_links, link_checks, marks
 
 _STEP: contextvars.ContextVar[str] = contextvars.ContextVar("step", default="")
 _ALTER = re.compile(r"ALTER TABLE\s+(\S+)\s+(UPDATE|DELETE|DROP PARTITION)\b")
@@ -27,6 +27,7 @@ _KEY_READ = re.compile(r" AS k FROM (\S+) ")
 _KEYS = {
     item_links.LINK_TABLE: item_links.LINK_KEY,
     item_links.ENDS_TABLE: item_links.LINK_KEY,
+    link_checks.TABLE: item_links.LINK_KEY,
     item_links.ALIAS_TABLE: item_links.ALIAS_KEY,
     item_links.ALIAS_OWNERS_TABLE: item_links.ALIAS_KEY,
     item_links.FACET_TABLE: item_links.FACET_KEY,
@@ -82,12 +83,18 @@ class _TraceCH:
     async def query_one(self, sql: str, params: Any = None, **kw: Any) -> Any:
         if "system.tables" in sql:
             return {"engine": "KeeperMap"}
+        if "loom._migrations" in sql:  # the receipt stream's start, which the markers need
+            return {"applied_at": datetime(2026, 1, 1)}
+        if " AS unmarked " in sql:  # every receipt the step deletes is marked
+            return {"unmarked": 0}
         if "groupArray((token, started_at, finished))" in sql:  # no graph projection in flight
             return {"now": datetime(2026, 12, 1), "keys": []}
         if " AS keys" in sql:
             return {"keys": ["k"]}
         if "location != ''" in sql:  # originals in an object store: none here
             return {"stored": 0, "elsewhere": 0}
+        if " AS v" in sql and "count()" not in sql:  # a step's cut, the server's clock
+            return {"v": 1}
         if "count()" not in sql:
             return None
         # The count after the postings step's delete of term rows: the delete is done at
@@ -141,9 +148,28 @@ class _TraceCH:
         if sql.startswith("SELECT DISTINCT namespace, source_uri FROM loom.documents"):
             rewrote = any(" UPDATE published_by = if(" in done for done in self.executed)
             return [] if rewrote else [_AnyRow()]
+        # The history of the memories naming the user: one another writer holds, of which
+        # the user wrote a version and settled a conflict, so the principal step rewrites
+        # its writer and its marker.
+        if "AS mid, min(version) AS first" in sql:
+            return [
+                {
+                    "ns": "a",
+                    "mid": "00000000-0000-0000-0000-0000000000a1",
+                    "first": 1,
+                    "by_first": False,
+                    "by_head": False,
+                    "wrote": True,
+                    "wrote_at": datetime(2026, 1, 1),
+                    "resolved": True,
+                    "resolved_at": datetime(2026, 1, 1),
+                }
+            ]
         if (m := _KEY_READ.search(sql)) and m.group(1) in _KEYS:
             key = _KEYS[m.group(1)]
             return [{"k": [1 if t.startswith("UInt") else "x" for t in key.types]}]
+        if "toStartOfHour(ts) AS h" in sql:  # one hour holds the receipts to mark
+            return [{"h": datetime(2026, 12, 1), "n": 1}]
         if sql.startswith(("SELECT DISTINCT", "SELECT namespace,", "SELECT cityHash64")):
             return [_AnyRow()]
         if sql.startswith("SELECT _partition_id"):  # one partition holds the scope's rows
@@ -160,7 +186,8 @@ class _TraceCH:
             self.versions += rows
             self.trace.setdefault(_STEP.get(), []).append(("INSERT", table))
 
-    async def execute(self, sql: str, params: Any = None, **kw: Any) -> None:
+    async def execute(self, sql: str, params: Any = None, **kw: Any) -> int:
+        """The rows written: one for a rewrite, as one row lives per count."""
         if m := _ALTER.search(sql):
             entry = (m.group(2), m.group(1))
             # An update in place (`run_mutation`'s form) is done at the first poll: the rows
@@ -180,6 +207,7 @@ class _TraceCH:
                 self.rewritten.add((_STEP.get(), sql.split()[2], where))
         self.trace.setdefault(_STEP.get(), []).append(entry)
         self.executed.append(sql)
+        return int(sql.startswith("INSERT INTO ") and " SELECT " in sql)
 
 
 def saga_runner(monkeypatch: pytest.MonkeyPatch) -> Any:

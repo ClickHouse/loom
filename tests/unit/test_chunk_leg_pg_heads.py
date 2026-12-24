@@ -17,6 +17,7 @@ from typing import Any, NamedTuple
 import pytest
 
 from server.core import pg
+from server.core.label_scope import LabelScope
 from server.memory.domain.search_types import RowKey
 from server.memory.store import pg_memory
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
@@ -593,22 +594,29 @@ async def test_clickhouse_usage_rows_keep_their_statement(monkeypatch: pytest.Mo
 async def test_postgres_set_chunk_values_come_from_the_heads(
     postgres: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A set chunk's value is its row's Postgres head's. Fails when a head the read's label
+    scope leaves out gives one, which the ClickHouse statement's condition would not."""
     from server.memory.app.retrieval.pool import _row_values
 
     asked: list[Any] = []
+    entry = "finance#0:default_label"
+
+    def head(session_id: str, removed: list[str]) -> dict[str, Any]:
+        return {
+            "namespace": "ns",
+            "agent": "bot",
+            "user_id": "u",
+            "session_id": session_id,
+            "memory_key": "k",
+            "value": "long value",
+            "memory_type": "semantic",
+            "reach_removed": removed,
+        }
 
     async def heads_by_keys(keys: Any, **kwargs: Any) -> Any:
         asked.append(sorted(keys))
-        return {
-            ("o", "ns", "bot", "u", "s1", "k"): {
-                "agent": "bot",
-                "user_id": "u",
-                "session_id": "s1",
-                "memory_key": "k",
-                "value": "long value",
-                "memory_type": "semantic",
-            }
-        }
+        # The second head carries a removal the read's label scope leaves out.
+        return {k: head(k[4], [] if k[4] == "s1" else [entry]) for k in keys}
 
     monkeypatch.setattr(pg_memory, "heads_by_keys", heads_by_keys)
     ch = StubCH()
@@ -616,7 +624,8 @@ async def test_postgres_set_chunk_values_come_from_the_heads(
         {"agent": "bot", "user_id": "u", "session_id": "s1", "memory_key": "k"},
         {"agent": "bot", "user_id": "u", "session_id": "s2", "memory_key": "k"},
     ]
-    values = await _row_values(ch, _q(org="o"), rows)
+    hiding = LabelScope(targets=("ns",), unheld={"ns": (entry,)})
+    values = await _row_values(ch, _q(org="o", label=hiding), rows)
 
     assert ch.query_all_calls == []
     assert asked == [[("o", "ns", "bot", "u", "s1", "k"), ("o", "ns", "bot", "u", "s2", "k")]]

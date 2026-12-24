@@ -16,7 +16,6 @@ row is written before the store.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import logging
 import uuid
@@ -319,7 +318,7 @@ class DraftBatch:
         if self._counts is None:
             with sequential_reads():
                 waiting = await store.open_counts(
-                    self.org, [self.namespace], actor=self.stamp["actor"]
+                    self.org, [self.namespace], actor=self.stamp["actor"], scoped=False
                 )
             counted = waiting.get(self.namespace)
             self._counts = DraftCounts(
@@ -890,8 +889,9 @@ async def get_reads(
     """knowledge.get's reads of the document's drafts for the caller (`GetReads`), named
     as its writes stamp the drafts it authors (`document_rules.review_actor`). A
     withheld document, a copy of an assigned source nobody verified within the bound or a
-    native source's past its deletion bound, has none of its drafts read: its address
-    answers as one that holds none. A writer check that could not be read leaves
+    native source's past its deletion bound, and a document whose newest row the label
+    condition leaves out (`documents.label_hidden`), have none of their drafts read: the
+    address answers as one that holds none. A writer check that could not be read leaves
     out what a writer alone reads of the drafts: the other authors' drafts, the marks an
     open draft clears and what publishing the named draft does. It marks the request the
     server's where it alone withholds the draft `draft_id` names. Another author's code
@@ -900,7 +900,8 @@ async def get_reads(
     (closed), the server's too."""
     now = naive_utc_now_ms()
     actor = document_rules.review_actor()
-    if await copy_freshness.hidden(org, namespace, source_uri):
+    withheld = await copy_freshness.hidden(org, namespace, source_uri)
+    if withheld or await documents_repo.label_hidden(org, namespace, [source_uri], own_write=True):
         writer = await authz.row_reach(org, namespace, authz.Role.WRITER)
         return GetReads(actor, bool(writer), [], None, [], now)
     with own_write_reads():  # a get right after a write held as a draft must see it
@@ -929,14 +930,18 @@ async def _none() -> None:
 
 
 async def _lives(org: str, rows: Sequence[DraftRow]) -> dict[tuple[str, str], Live]:
-    """The live head of each listed draft's document, read without its text."""
+    """The live head of each listed draft's document, read without its text. A document
+    whose newest row the label condition leaves out (`documents.label_hidden`) has no
+    entry: its drafts are not served, as `get_reads` serves none of them."""
     by_ns: dict[str, set[str]] = {}
     for r in rows:
         by_ns.setdefault(r.namespace, set()).add(r.source_uri)
     lives: dict[tuple[str, str], Live] = {}
     for ns, uris in by_ns.items():
-        heads = await documents_repo.revision_heads(org, ns, sorted(uris))
-        for uri in uris:
+        hidden = await documents_repo.label_hidden(org, ns, sorted(uris))
+        shown = sorted(uris - hidden)
+        heads = await documents_repo.revision_heads(org, ns, shown, hidden=hidden)
+        for uri in shown:
             head = heads.get(uri)
             lives[(ns, uri)] = Live(head is not None, head.revision if head is not None else 0)
     return lives
@@ -954,8 +959,9 @@ async def listed(
     author's drafts in `writer_namespaces` (`has_open_draft`), changed within the keep
     window or still open; effective-open first, then the newest, at most
     DRAFTS_LISTED_MAX. None at a withheld document, a copy of an assigned source nobody
-    verified within the bound or a native source's past its deletion bound, as the list
-    leaves it out."""
+    verified within the bound or a native source's past its deletion bound, nor at a
+    document the label condition leaves out (`_lives`), as the list leaves the document
+    out."""
     since = naive_utc_now_ms() - _KEEP
     limit = drafts.DRAFTS_LISTED_MAX
     held = await copy_freshness.withheld(org, sorted({*mine, *writer_namespaces}))
@@ -982,7 +988,8 @@ async def listed(
         ):
             rows[r.draft_id] = r
     lives = await _lives(org, list(rows.values()))
-    ordered = _ordered(list(rows.values()), lives)[:limit]
+    served = [r for r in rows.values() if (r.namespace, r.source_uri) in lives]
+    ordered = _ordered(served, lives)[:limit]
     return [draft_out(r, lives[(r.namespace, r.source_uri)]) for r in ordered]
 
 
@@ -1399,7 +1406,8 @@ async def _record(
     input: KnowledgeDraftDecideInput, draft: DraftRow, publisher: str, channel: str
 ) -> None:
     """The decision's audit row, written before the store: a decision without its record
-    does not happen. Names, numbers and hashes: the note as its hash and length."""
+    does not happen. Names, numbers and the draft's hash: the note as its length alone,
+    since a hash of a short note confirms a guess of it."""
     await audit.emit_strict(
         "knowledge.draft_decide",
         org=input.org,
@@ -1415,7 +1423,6 @@ async def _record(
             "author_session": draft.session_id,
             "token_creator": draft.token_creator,
             "channel": channel,
-            "note_sha256": hashlib.sha256(input.note.encode()).hexdigest() if input.note else "",
             "note_chars": len(input.note),
             "single_user": bool(single_user_person()),
         },

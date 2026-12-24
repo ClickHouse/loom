@@ -53,6 +53,7 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeUpsertOutput,
 )
 from server.knowledge.api.models_query import KnowledgeQueryInput, KnowledgeQueryOutput
+from server.knowledge.app import links_expand
 from server.knowledge.app.datasets import (
     handle_knowledge_dataset_approve,
     handle_knowledge_dataset_get,
@@ -83,7 +84,7 @@ from server.knowledge.app.writes import (
     handle_knowledge_bulk_delete,
     handle_knowledge_delete,
     handle_knowledge_update_metadata,
-    handle_knowledge_upsert,
+    handle_knowledge_upsert_op,
 )
 from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S, Operation, Role
 from server.operations.reply_shape import OFFSET, ReplyShape
@@ -103,7 +104,7 @@ knowledge_upsert = Operation(
     maturity="experimental",
     input_model=KnowledgeUpsertInput,
     output_model=KnowledgeUpsertOutput,
-    handler=handle_knowledge_upsert,
+    handler=handle_knowledge_upsert_op,
     idempotent=True,
     required_role=Role.WRITER,
     audit=False,
@@ -128,6 +129,7 @@ knowledge_search = Operation(
         # counts those of the hits it serves.
         derived=(("results", ("dedupe_collapsed",)),),
         live_paths=("live.results",),
+        shed=links_expand.shed_linked,
     ),
 )
 

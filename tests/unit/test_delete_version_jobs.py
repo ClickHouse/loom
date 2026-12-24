@@ -7,6 +7,9 @@ retry finds an open job, and the worker claims each job and runs it under the jo
 failing a run that outlasted it. ClickHouse-only records each check in
 loom.delete_version_checks before its tombstone and reads the owed ones from there. The
 statements run against Postgres in tests/integration/test_delete_version_jobs_pg.py.
+
+Either record holds the caller's choice, `refuse_value`: false for a withdrawal
+(`withdraw_version`), and a record without it is a refusing delete's.
 """
 
 from __future__ import annotations
@@ -15,6 +18,7 @@ import contextlib
 import time
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
@@ -66,13 +70,20 @@ def _check(**over: Any) -> dict[str, Any]:
         "checked": 10,
         "tombstone": 20,
         "checked_state_sha256": delete_checks.checked_state_sha256(_head()),
+        "refuse_value": True,
     }
     return {**check, **over}
 
 
-def _delete() -> MemoryDeleteVersionInput:
+def _delete(**fields: Any) -> MemoryDeleteVersionInput:
     return MemoryDeleteVersionInput(
-        org="org", namespace="ns", agent="agent", user_id="u1", memory_key="key", version=10
+        org="org",
+        namespace="ns",
+        agent="agent",
+        user_id="u1",
+        memory_key="key",
+        version=10,
+        **fields,
     )
 
 
@@ -286,9 +297,14 @@ async def test_a_refused_tombstone_owes_its_job_to_the_replacement_tombstone(
 
 @pytest.mark.usefixtures("postgres")
 @pytest.mark.parametrize("found", [True, False])
+@pytest.mark.parametrize("withdraw", [False, True], ids=["a_delete", "a_withdrawal"])
 async def test_a_retry_runs_the_check_of_an_open_job(
-    monkeypatch: pytest.MonkeyPatch, ch: RecordingCH, found: bool
+    monkeypatch: pytest.MonkeyPatch, ch: RecordingCH, found: bool, withdraw: bool
 ) -> None:
+    """The lookup binds the name of the call's own choice. Fails when a retry looks its
+    check up under a name that holds no choice: it would run, or answer for, the open
+    check of the other choice's removal of the version."""
+    own = _check(refuse_value=not withdraw)
     looked: list[tuple[Any, ...]] = []
     ran: list[dict[str, Any]] = []
 
@@ -297,7 +313,7 @@ async def test_a_retry_runs_the_check_of_an_open_job(
 
     async def fetchrow(sql: str, *args: Any) -> Any:
         looked.append((sql, *args))
-        spec = pg_delete_checks.job(_check())
+        spec = pg_delete_checks.job(own)
         return {"namespace": "ns", "payload": spec.payload} if found else None
 
     async def rerun(check: dict[str, Any], **kw: Any) -> Any:
@@ -307,12 +323,13 @@ async def test_a_retry_runs_the_check_of_an_open_job(
     monkeypatch.setattr(memory_repo, "get_by_key", gone)
     monkeypatch.setattr(pg, "fetchrow", fetchrow)
     monkeypatch.setattr(handlers, "rerun_delete_check", rerun)
-    out = await handlers._delete_version_locked(_delete(), _identity())
+    out = await handlers._delete_version_locked(_delete(withdraw_version=withdraw), _identity())
     ((sql, *args),) = looked
-    assert args == ["org", pg_delete_checks.dedup_key(_check()), "ns"]
+    assert args == ["org", pg_delete_checks.dedup_key(own), "ns"]
+    assert args[1] != pg_delete_checks.dedup_key(_check(refuse_value=withdraw))
     assert "state IN ('ready', 'running')" in sql and "ORDER BY created_at, id LIMIT 1" in sql
     if found:
-        assert out == STANDS and ran == [{**_check(), "done": 0}]
+        assert out == STANDS and ran == [{**own, "done": 0}]
     else:
         assert out == MemoryDeleteVersionOutput(tombstoned=False, found=False) and ran == []
     assert ch.calls == []
@@ -323,8 +340,8 @@ async def test_a_key_postgres_cannot_store_has_no_open_job(monkeypatch: pytest.M
         raise AssertionError("no statement for a key Postgres cannot store")
 
     monkeypatch.setattr(pg, "fetchrow", fetchrow)
-    found = await pg_delete_checks.find_open("org", "ns", "a", "u1", "-", "k\x00", checked=1)
-    assert found is None
+    ident = ("org", "ns", "a", "u1", "-", "k\x00")
+    assert await pg_delete_checks.find_open(*ident, checked=1, refuse_value=True) is None
 
 
 # --------------------------------------------------------------------- the statements
@@ -348,11 +365,52 @@ async def test_the_close_binds_the_insert_bound_where_quiet_reads_it(
     assert "j.dedup_key = $3 AND j.state = 'ready'" in sql
 
 
-def test_a_checks_name_is_its_key_version_and_identity() -> None:
+# What the function gives for `_check()` on a build that does not read a check's choice.
+_NAME_WITHOUT_A_CHOICE = "67ee2ade8c209523874b65ef6e6037fcf0b75f369bbc0d63ad9b9c1c9079a671"
+
+
+def test_a_checks_name_is_its_key_version_identity_and_a_withdrawals_choice() -> None:
+    """A refusing delete's name is the one a build that does not read the choice computes,
+    so both builds find and close the same job, and a check that holds no choice has it
+    too. Fails when that name drifts, and when a withdrawal shares it: the removal that
+    loses to the other choice would close the job of the one that won."""
     key = pg_delete_checks.dedup_key(_check())
+    assert key == _NAME_WITHOUT_A_CHOICE
+    no_choice = {k: v for k, v in _check().items() if k != "refuse_value"}
+    assert pg_delete_checks.dedup_key(no_choice) == key
     assert key == pg_delete_checks.dedup_key(_check(tombstone=99))
     for other in ({"checked": 11}, {"user_id": "u2"}, {"namespace": "n2"}, {"session_id": "s"}):
         assert pg_delete_checks.dedup_key(_check(**other)) != key
+    withdrawn = pg_delete_checks.dedup_key(_check(refuse_value=False))
+    assert withdrawn != key
+    # The stored choice reads back as a boolean or as the column's 0.
+    assert withdrawn == pg_delete_checks.dedup_key(_check(refuse_value=0, tombstone=99))
+    assert pg_delete_checks.job(_check(refuse_value=False)).dedup_key == withdrawn
+
+
+@pytest.mark.parametrize(
+    ("choice", "refusing"),
+    [
+        ({}, True),
+        ({"refuse_value": None}, True),
+        ({"refuse_value": 1}, True),
+        ({"refuse_value": True}, True),
+        ({"refuse_value": 0}, False),
+        ({"refuse_value": False}, False),
+    ],
+    ids=["absent", "null", "one", "true", "zero", "false"],
+)
+def test_a_check_refuses_unless_its_choice_is_a_withdrawals(
+    choice: dict[str, Any], refusing: bool
+) -> None:
+    """Fails when a check whose choice is missing or null reads as a withdrawal, the
+    weaker promise, and when a ClickHouse row's 0 or a job's false reads as a delete. The
+    job's name and the choice its payload holds follow the same reading."""
+    check = {**{k: v for k, v in _check().items() if k != "refuse_value"}, **choice}
+    assert delete_checks.refuses(check) is refusing
+    spec = pg_delete_checks.job(check)
+    assert spec.payload["users"]["u1"]["refuse_value"] is refusing
+    assert (spec.dedup_key == _NAME_WITHOUT_A_CHOICE) is refusing
 
 
 def test_a_jobs_payload_reads_back_as_its_check() -> None:
@@ -360,12 +418,92 @@ def test_a_jobs_payload_reads_back_as_its_check() -> None:
     assert pg_delete_checks.check_of("org", "ns", spec.payload) == {**_check(), "done": 0}
 
 
+@pytest.mark.usefixtures("postgres")
+async def test_a_withdrawals_job_carries_its_choice(
+    monkeypatch: pytest.MonkeyPatch, tombstones: list[list[jobs.Spec]]
+) -> None:
+    """Fails when the job a withdrawal's tombstone commits does not say it refuses nothing:
+    the worker, a retry and the recovery read the choice from the job, and one without it
+    is finished as a refusing delete."""
+
+    async def finish(existing: Any, check: dict[str, Any], **_: Any) -> Any:
+        return STANDS
+
+    monkeypatch.setattr(handlers, "finish_delete_check", finish)
+    assert await handlers._delete_version_locked(_delete(), _identity()) == STANDS
+    withdrawn = _delete(withdraw_version=True)
+    assert await handlers._delete_version_locked(withdrawn, _identity()) == STANDS
+    (deleted,), (withdrawal,) = tombstones
+    # A JSON boolean in the payload, not the row's 0 or 1 and not a string.
+    assert deleted.payload["users"]["u1"]["refuse_value"] is True
+    assert withdrawal.payload["users"]["u1"]["refuse_value"] is False
+    read = pg_delete_checks.check_of("org", "ns", withdrawal.payload)
+    assert read["refuse_value"] is False and not delete_checks.refuses(read)
+
+    def choice(check: dict[str, Any]) -> Any:
+        return pg_delete_checks.job(check).payload["users"]["u1"]["refuse_value"]
+
+    # A check read from ClickHouse holds 0 or 1, and one an older build recorded holds no
+    # choice: its job is a refusing delete's, and so is a job whose payload holds none.
+    assert choice(_check(refuse_value=0)) is False and choice(_check(refuse_value=1)) is True
+    no_choice = {k: v for k, v in _check().items() if k != "refuse_value"}
+    assert choice(no_choice) is True
+    older = {k: v for k, v in deleted.payload["users"]["u1"].items() if k != "refuse_value"}
+    assert delete_checks.refuses(pg_delete_checks.check_of("org", "ns", {"users": {"u1": older}}))
+
+
+async def test_clickhouse_only_records_a_withdrawals_choice_and_reads_it_back(
+    monkeypatch: pytest.MonkeyPatch, ch: RecordingCH, tombstones: list[list[jobs.Spec]]
+) -> None:
+    """Fails when the row of a withdrawal's check does not hold `refuse_value = 0`, on
+    its `done = 0` row and on the `done = 1` row that replaces it, when a delete's row
+    holds another value than 1, or when a read that feeds a recovery (a retry's, the
+    worker's, the boot carry's) leaves the column out."""
+
+    async def finish(existing: Any, check: dict[str, Any], **_: Any) -> Any:
+        await handlers._close_check(check)
+        return STANDS
+
+    monkeypatch.setattr(handlers, "finish_delete_check", finish)
+    withdrawn = _delete(withdraw_version=True)
+    assert await handlers._delete_version_locked(withdrawn, _identity()) == STANDS
+    assert await handlers._delete_version_locked(_delete(), _identity()) == STANDS
+    written = [(r["done"], r["refuse_value"]) for r in ch.inserted(delete_checks.TABLE)]
+    assert written == [(0, 0), (1, 0), (0, 1), (1, 1)]
+    ch.calls.clear()
+    ident = ("org", "ns", "agent", "u1", "-", "key")
+    await memory_repo.find_delete_check(*ident, checked=10, refuse_value=False)
+    await memory_repo.pending_delete_checks(older_than_seconds=60, limit=5)
+    await delete_checks.owed_after(None, limit=5, ch=ch)
+    reads = ch.statements(delete_checks.TABLE)
+    assert len(reads) == 3
+    for read in reads:
+        assert "refuse_value" in read.sql.split("FROM", 1)[0]
+    # A retry's lookup reads the checks of its own choice alone.
+    assert "AND refuse_value = {refuses:UInt8}" in reads[0].sql
+    assert reads[0].params["refuses"] == 0
+
+
+def test_the_withdrawal_gate_names_the_migration_that_adds_the_choice() -> None:
+    """Fails when the gate waits for another schema version than the one whose migration
+    adds the column, as a renumbered file would leave it: a withdrawal would then be taken
+    while a replica that does not read the choice still serves."""
+    migrations = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
+    [gate] = migrations.glob(f"{delete_checks.WITHDRAWAL_MIGRATION:03d}_*.sql")
+    statement = " ".join(gate.read_text().split())
+    assert "ALTER TABLE loom.delete_version_checks ADD COLUMN IF NOT EXISTS refuse_value" in (
+        statement
+    )
+    assert "refuse_value UInt8 DEFAULT 1;" in statement  # a row without it refuses
+
+
 async def test_clickhouse_only_closes_with_its_done_row_and_reads_with_final(
     ch: RecordingCH,
 ) -> None:
     await handlers._close_check(_check())
     assert [r["done"] for r in ch.inserted(delete_checks.TABLE)] == [1]
-    await memory_repo.find_delete_check("org", "ns", "agent", "u1", "-", "key", checked=10)
+    ident = ("org", "ns", "agent", "u1", "-", "key")
+    await memory_repo.find_delete_check(*ident, checked=10, refuse_value=True)
     await memory_repo.pending_delete_checks(older_than_seconds=60, limit=5)
     reads = ch.statements(delete_checks.TABLE)
     assert len(reads) == 2 and all(f"{delete_checks.TABLE} FINAL" in s.sql for s in reads)

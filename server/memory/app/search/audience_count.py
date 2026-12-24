@@ -2,15 +2,16 @@
 namespaces the audience cut, counted for the answer's coverage and served nowhere.
 
 `launch` sends the main vector search of each such namespace (`_SearchRun.audience_cut`)
-beside the home legs, its fact leg alone, with the request's query and filters, under a
-query tag of its own and without the counters of the search, so the work the answer
-reports is the home search's. The leg is scored in the home search's mode, so its scores
-and the pool's are on one scale: the planes that decide the mode stay in its mask
-(`_side_planes`). A mode that fuses no lexical rank into the fact statement sends the
-lexical recall statement beside it too. `count` joins those reads once the main pool is
-ranked and counts under `audience`, in the open tally, each memory that ranks at or above
-the pool's `top_k`-th hit, or every one when the pool holds fewer. Their rows never enter
-the pool, so the page the search serves is a whole page of rows the audience reads.
+beside the home legs, its fact leg alone, with the request's query and filters, under the
+request's query tag with a step of its own (`query_step_tag`) and without the counters of
+the search, so the work the answer reports is the home search's. The leg is scored in the
+home search's mode, so its scores and the pool's are on one scale: the planes that decide
+the mode stay in its mask (`_side_planes`). A mode that fuses no lexical rank into the
+fact statement sends the lexical recall statement beside it too. `count` joins those
+reads once the main pool is ranked and counts under `audience`, in the open tally, each
+memory that ranks at or above the pool's `top_k`-th hit, or every one when the pool holds
+fewer. Their rows never enter the pool, so the page the search serves is a whole page of
+rows the audience reads.
 
 An audience also costs the search the rows of each user (`user_id` other than `-`) of
 every namespace it reads, cut or not: a read for an audience serves the rows of no user.
@@ -42,7 +43,7 @@ from typing import Any, NamedTuple
 from server.auth import reach
 from server.auth.fanout import AudienceCut
 from server.core.background import create_deferred_task, gather_or_cancel
-from server.core.ch import pool_has_room, set_query_tag, stops_when_cut
+from server.core.ch import pool_has_room, query_step_tag, stops_when_cut
 from server.knowledge.app import coverage_tally
 from server.memory.app import retrieval
 from server.memory.app.search import vector_legs
@@ -139,8 +140,8 @@ async def _reads(nested: SearchContext, namespaces: list[str], cut: tuple[str, .
     the main vector search of each of `cut` under `nested`'s plan, at once. Their notes
     are their own: one means part of them failed open, so what they hold cannot be
     counted, and they fail as a whole. Their statements stop when the task is cancelled
-    (`stops_when_cut`)."""
-    set_query_tag("memory.search.audience_count")
+    (`stops_when_cut`). They run under the request's query tag with a step of their own,
+    so the request's work counts them (`query_step_tag`)."""
     input = nested.input
     statuses = served_statuses(
         include_duplicates=input.include_duplicates,
@@ -151,7 +152,7 @@ async def _reads(nested: SearchContext, namespaces: list[str], cut: tuple[str, .
         embeddings.holds_user_rows(input.org, namespaces, statuses),
         *(_read(nested, ns) for ns in cut),
     )
-    with degradations.scoped(), stops_when_cut():
+    with query_step_tag("audience_count"), degradations.scoped(), stops_when_cut():
         user_rows, *found = await gather_or_cancel(*parts)
         noted = degradations.current()
     if noted:

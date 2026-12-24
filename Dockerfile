@@ -9,6 +9,8 @@ COPY --from=ghcr.io/astral-sh/uv:0.12.2@sha256:069a51314a7bb6031777a9273205fe1b0
 WORKDIR /build
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
+    libjpeg62-turbo-dev \
+    zlib1g-dev \
     && rm -rf /var/lib/apt/lists/*
 COPY pyproject.toml uv.lock README.md hatch_build.py ./
 COPY server ./server
@@ -162,25 +164,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && rm -rf /var/lib/apt/lists/* \
     && bash /tmp/jvm/install-jvm-toolchain.sh --prefix /opt/loom-jvm --arch "${TARGETARCH:-amd64}"
 
-# pg_repack's client: under the Postgres authority an erasure rewrites a content key
-# partition with it (docs/architecture/storage-authority.md, "Content keys"), and it must
-# be the version of the extension on the database. Its package needs a Postgres server's,
-# so the binary alone is taken out of it; the runtime installs libpq. The build comes from
-# the PGDG archive, which keeps every build, unlike the live repository, which keeps the
-# last few. PG_REPACK_VERSION is also what CI installs (tests/unit/test_content_key_writes.py).
-FROM python:3.12-slim@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0bb1784edc11b1 AS pg-repack-builder
-ARG PG_REPACK_VERSION=1.5.3-3
-# The PGDG signing key, fingerprint B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8, pinned by hash.
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
-    && keys=/usr/share/postgresql-common/pgdg && install -d "$keys" \
-    && curl -fsSL --connect-timeout 20 --retry 5 --retry-all-errors --retry-delay 3 https://www.postgresql.org/media/keys/ACCC4CF8.asc -o "$keys/apt.postgresql.org.asc" \
-    && echo "0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76  $keys/apt.postgresql.org.asc" | sha256sum -c - \
-    && echo "deb [signed-by=$keys/apt.postgresql.org.asc] https://apt-archive.postgresql.org/pub/repos/apt trixie-pgdg-archive main" >/etc/apt/sources.list.d/pgdg.list \
-    && apt-get update && cd /tmp && apt-get download "postgresql-17-repack=${PG_REPACK_VERSION}.pgdg13+1" \
-    && dpkg-deb -x postgresql-*-repack_*.deb /tmp/repack \
-    && install -D -m 0755 /tmp/repack/usr/lib/postgresql/*/bin/pg_repack /out/bin/pg_repack \
-    && rm -rf /var/lib/apt/lists/*
-
 FROM python:3.12-slim@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0bb1784edc11b1
 # git: the code_ingest worker and async code.refresh maintain the bare
 # repo mirror (fetch + cat-file) by shelling out to git. Mounted repos are
@@ -201,7 +184,7 @@ RUN echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/trixi
     clang-22 \
     cmake \
     git \
-    libpq5 \
+    libjpeg62-turbo \
     lld-22 \
     llvm-22 \
     ninja-build \
@@ -209,8 +192,6 @@ RUN echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/trixi
     && rm -rf /var/lib/apt/lists/* \
     && git config --system safe.directory '*'
 COPY --from=cpp-builder /out/bin/ /usr/local/bin/
-COPY --from=pg-repack-builder /out/bin/pg_repack /usr/local/bin/pg_repack
-RUN pg_repack --version
 WORKDIR /app
 # Deployed commit, stamped in at build time and surfaced in /v1/health. Placed
 # after the dependency layers so re-stamping a new commit doesn't bust the
@@ -251,9 +232,9 @@ COPY skills/loom ./skills/loom
 # help.search and help.get read the documentation from here (its Markdown; the
 # screenshots under docs/images/ stay out of the build context, .dockerignore).
 COPY docs ./docs
-# Dev tooling — loom_init.py, loom_ingest.py, verify_audit_chain.py, backup
-# and restore. Migrations run in the server's startup lifespan; these ship for
-# `docker exec` operational tasks (token mint, knowledge ingest, audit verification).
+# Dev tooling — loom_init.py, loom_ingest.py, backup and restore. Migrations run in
+# the server's startup lifespan; these ship for `docker exec` operational tasks
+# (token mint, knowledge ingest).
 COPY dev ./dev
 # Built React/Vite dashboard. Served at / (index.html) and /assets/*.
 # If this layer is missing, dashboard pages return 503 — admin endpoints

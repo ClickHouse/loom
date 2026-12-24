@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -13,9 +14,12 @@ import pytest
 from server.core import usage_counters
 from server.memory.api.models_lifecycle import MemoryStackInput
 from server.memory.app import for_file, stack
+from server.memory.domain.request_repo import set_request_repo, set_request_repos
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.event_ref_fakes import MERGED_AT, WIDGETS_TAG, pr_12_merged
 
 _INPUT = MemoryStackInput(org="o", namespace="n", agent="a")
+_STACK_TABLES = ("memory", "memory_usage_totals", "memory_reinforcement")
 
 
 def _row(key: str, text: str, **over: Any) -> dict[str, Any]:
@@ -57,7 +61,7 @@ class _Mirror:
         return [{c: r[c] for c in columns if c in r} for r in rows]
 
 
-async def _fill(monkeypatch: pytest.MonkeyPatch, mirror: _Mirror) -> stack._StackFill:
+async def _fill(monkeypatch: pytest.MonkeyPatch, mirror: _Mirror | KeptCH) -> stack._StackFill:
     """The stack as its pinned and recent readers fill it from `mirror`."""
 
     async def unknown(_org: str, rows: list[dict[str, Any]]) -> list[str]:
@@ -72,7 +76,9 @@ async def _fill(monkeypatch: pytest.MonkeyPatch, mirror: _Mirror) -> stack._Stac
     return fill
 
 
-async def _entries(monkeypatch: pytest.MonkeyPatch, mirror: _Mirror) -> list[dict[str, Any]]:
+async def _entries(
+    monkeypatch: pytest.MonkeyPatch, mirror: _Mirror | KeptCH
+) -> list[dict[str, Any]]:
     return stack._render(await _fill(monkeypatch, mirror), []).model_dump()["entries"]
 
 
@@ -117,3 +123,33 @@ async def test_a_pinned_and_a_recent_entry_hold_the_id_of_their_row(
     ]
     served = json.dumps(stack._render(fill, []).model_dump(mode="json")["entries"])
     assert "id-auth" not in served and "id-login" not in served
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_stack_leaves_out_another_repositorys_rows(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Pinned or recent, a row tagged only with a repository the request does not name
+    leaves before the limit; a request that names none keeps them all."""
+    here, there = "repo:0123456789", "repo:ffffffffff"
+    kept = KeptCH(tmp_path, *(ddl(t) for t in _STACK_TABLES))
+    rows = [("untagged", []), ("here", [here]), ("fork", [there, here]), ("there", [there])]
+    values = ", ".join(
+        f"('o', 'n', 'a', '-', '-', '{key}_{pinned}', '\"x\"', {tags}, 1, {pinned}, 1)"
+        for key, tags in rows
+        for pinned in (0, 1)
+    )
+    await kept.execute(
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        f"value, tags, version, pinned, recall_count) VALUES {values}"
+    )
+
+    async def served() -> set[str]:
+        return {e["memory_key"] for e in await _entries(monkeypatch, kept)}
+
+    everything = {f"{key}_{pinned}" for key, _ in rows for pinned in (0, 1)}
+    set_request_repo(here)  # names the line of work alone
+    assert await served() == everything
+    set_request_repos(here)
+    assert await served() == everything - {"there_0", "there_1"}

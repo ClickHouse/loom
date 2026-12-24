@@ -24,6 +24,7 @@ from server.memory.app import restore as _restore_mod
 from server.memory.app import set_commit as set_commit
 from server.memory.app import stack as _stack_mod
 from server.memory.app import write as write_mod
+from server.memory.app.bulk_verdicts import _stamp_result
 from server.memory.domain.conflicts import ConflictPeer, ConflictResult
 from server.memory.store import MemoryRow
 from server.memory.store import reads as memory_reads
@@ -151,6 +152,7 @@ def _wire(
         return raised
 
     monkeypatch.setattr("server.memory.store.get_by_key", _none)
+    monkeypatch.setattr("server.memory.store.get_by_key_for_write", _none)
     monkeypatch.setattr("server.memory.store.get_by_id", _by_id)
 
     async def _check(**kw: Any) -> ConflictResult:
@@ -236,7 +238,26 @@ async def test_dry_run_against_a_pinned_peer_answers_rejected_not_409(monkeypatc
     out = await write_mod.handle_memory_set(_input(dry_run=True))
     assert ch.inserts == []
     assert out.conflict_verdict == "rejected" and out.noop is True
-    assert "pinned" in out.next and "memory.update(memory_key='deploy_day'" in out.next
+    assert "`deploy_day`, which is pinned" in out.next and "memory.update" not in out.next
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("listed", [True, False])
+async def test_a_rejection_names_the_pinned_peer_not_the_closest(monkeypatch, listed) -> None:
+    closest = _peer(memory_id="22222222-2222-2222-2222-222222222222", memory_key="deploy_note")
+    # A verdict does not list the pinned row of another user among its peers.
+    peers = [closest, _peer(similarity=0.88, pinned=True)] if listed else [closest]
+    verdict = ConflictResult(verdict="rejected", peers=peers, pinned_blocker_id=_PEER_ID)
+    _wire(monkeypatch, verdict)
+    out = await write_mod.handle_memory_set(_input(dry_run=True))
+    assert out.peers[0].memory_key == "deploy_note"
+    named = "`deploy_day`, which is pinned" if listed else "a pinned memory"
+    assert f"close to {named}. " in out.next and "deploy_note" not in out.next
+    refusal: Any = set_commit.pinned_peer_refusal(verdict).detail
+    assert out.next == f"verdict=rejected: {refusal['message']}"
+    result = NS()
+    _stamp_result(result, verdict, "rejected")
+    assert (result.next, result.pinned_blocker_id) == (out.next, _PEER_ID)
 
 
 @pytest.mark.asyncio
@@ -658,6 +679,7 @@ def _revise(monkeypatch: pytest.MonkeyPatch, **cfg: Any) -> tuple[_CountingEmbed
         return head
 
     monkeypatch.setattr("server.memory.store.get_by_key", by_key)
+    monkeypatch.setattr("server.memory.store.get_by_key_for_write", by_key)
     embedder = _CountingEmbedder()
     monkeypatch.setattr(mem_handlers, "get_embedder", lambda: embedder)
     monkeypatch.setattr(set_commit, "get_embedder", lambda: embedder)
@@ -706,6 +728,7 @@ async def test_a_new_key_dry_run_or_proposal_embeds_no_replaced_value(
             return None
 
         monkeypatch.setattr("server.memory.store.get_by_key", no_head)
+        monkeypatch.setattr("server.memory.store.get_by_key_for_write", no_head)
     await write_mod.handle_memory_set(
         _input(dry_run=case == "dry_run", proposed=case == "proposal")
     )

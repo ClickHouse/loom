@@ -85,6 +85,17 @@ def utc_minute(value: object) -> str:
     return at.strftime("%Y-%m-%d %H:%M UTC")
 
 
+def subject_of(row: Mapping[str, Any]) -> dict[str, Any]:
+    """An audit row's subject as a dict: the wire's JSON text parsed; {} for anything else."""
+    raw = row.get("subject")
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return {}
+    return raw if isinstance(raw, dict) else {}
+
+
 def option(flag: str, value: str) -> list[str]:
     """An option and its value as a printed command carries them: one word when the
     value begins with `-`, which as a word of its own a parser reads as an option."""
@@ -308,16 +319,21 @@ def report(cmd: str, e: Exception) -> None:
         print(hint, file=sys.stderr)
 
 
+def op_not_served(e: LoomError) -> bool:
+    """Whether `e` is the answer of a server without the op: its 404 names no code, or
+    `UNKNOWN_OP` from a server that answers a route it lacks itself."""
+    return isinstance(e, NotFound) and e.detail.get("code") in (None, "", UNKNOWN_OP)
+
+
 def refused_call(
     command: str, op: str, e: LoomError, *, what: str, json_out: bool, lines: Sequence[str] = ()
 ) -> int:
-    """A refused call of `op`, and 1. A server without the op gets the line that says it
-    does not serve it, `what` naming whether the call read or changed: its 404 names no
-    code, or `UNKNOWN_OP` from a server that answers a route it lacks itself, which for
-    the one op the command sends can only be that op. Otherwise standard output gets,
-    with --json, the error's code and the server's detail, else `lines`; then standard
+    """A refused call of `op`, and 1. When the server does not serve it (`op_not_served`;
+    the command sends one op, so the 404 is about that one), standard error gets the line
+    that says so, `what` naming whether the call read or changed. Otherwise standard output
+    gets, with --json, the error's code and the server's detail, else `lines`; then standard
     error gets the server's words and each field the refusal names (`refused_lines`)."""
-    if isinstance(e, NotFound) and e.detail.get("code") in (None, "", UNKNOWN_OP):
+    if op_not_served(e):
         not_served = CLI_TEXT["cli.not_supported"].format(field=op, what=what)
         print(f"{command}: {not_served}", file=sys.stderr)
         return 1

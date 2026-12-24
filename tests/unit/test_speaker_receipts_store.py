@@ -25,7 +25,8 @@ from server.erasure.domain.person_hash import person_hash
 from server.erasure.domain.scopes import ERASED
 from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import steps_ledgers, steps_memory
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from server.insights.domain.audit_chain import AUDIT_CHAIN_MIGRATION
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, migration
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 
@@ -46,15 +47,35 @@ def _receipt(table: str, key: str, namespace: str, **cols: str) -> str:
     return f"INSERT INTO loom.{table} ({names}) VALUES ({values})"
 
 
-def _event(table: str, key: str, namespace: str, user_id: str, subject: str, *more: str) -> str:
-    """A ledger row; `more` is its (impersonated_by, audience, kind)."""
+def _event(
+    table: str,
+    key: str,
+    namespace: str,
+    user_id: str,
+    subject: str,
+    *more: str,
+    args: dict[str, str] | None = None,
+) -> str:
+    """A ledger row; `more` is its (impersonated_by, audience, kind), `args` its map."""
     by, audience, kind = (*more, "", "", "request")[:3]
+    held = ", ".join(f"'{k}', '{v}'" for k, v in (args or {}).items())
     return (
         f"INSERT INTO loom.{table} (org, namespace, agent, operation, memory_key, user_id,"
-        " subject, impersonated_by, audience, kind) VALUES ('acme',"
+        f" subject, impersonated_by, audience, kind{', args' if held else ''}) VALUES ('acme',"
         f" '{namespace}', '-', 'memory.search', '{key}', '{user_id}', '{subject}', '{by}',"
-        f" '{audience}', '{kind}')"
+        f" '{audience}', '{kind}'{f', map({held})' if held else ''})"
     )
+
+
+# What a call on the key `f` holds in its map: the key on the request side and the result
+# side, a count, and two entries that are empty under names the scrub lists.
+ARGS = {
+    "memory_key": "f",
+    "out_memory_key": "f",
+    "top_k": "5",
+    "out_duplicate_of": "",
+    "thread_id": "",
+}
 
 
 TABLES = (
@@ -80,8 +101,16 @@ def _spend(*rows: tuple[str, str, str]) -> str:
 
 @pytest.fixture
 def ch(tmp_path: Path) -> KeptCH:
-    client = KeptCH(tmp_path, *(ddl(t) for t in TABLES))
+    # The receipt step marks what it deletes for the audit chain, from the stream's start.
+    client = KeptCH(
+        tmp_path,
+        *(ddl(t) for t in TABLES),
+        ddl("audit_removal_markers"),
+        *migration("000_migrations.sql"),
+    )
     client.create(
+        "INSERT INTO loom._migrations (filename, checksum, applied_at) VALUES "
+        f"('{AUDIT_CHAIN_MIGRATION}_audit_chain_receipts.sql', '{'0' * 64}', '2020-01-01')",
         _receipt("read_receipts", "f", "a", person="unmapped:U0ACME42", actor="tc"),
         # A trusted caller's call acting for Fay: its receipt names her as the subject only.
         _receipt("read_receipts", "f-acted-for", "a", actor="FAY@example.com"),
@@ -92,9 +121,9 @@ def ch(tmp_path: Path) -> KeptCH:
         _receipt("read_receipts_private", "f", "m-7f3a", audience="['user:unmapped:U0ACME42']"),
         _receipt("read_receipts", "other", "a", person="unmapped:U0OTHER", actor="tc"),
         _receipt("read_receipts", "named", "a", audience="['user:dee@example.com']"),
-        _event("agent_events", "f", "a", "unmapped:U0ACME42", "tc"),
+        _event("agent_events", "f", "a", "unmapped:U0ACME42", "tc", args=ARGS),
         _event("agent_events_private", "f", "m-7f3a", "unmapped:U0ACME42", "tc"),
-        _event("agent_events", "f-elsewhere", "b", "unmapped:U0ACME42", "tc"),
+        _event("agent_events", "f-elsewhere", "b", "unmapped:U0ACME42", "tc", args=ARGS),
         _event("agent_events", "user", "a", "u-123", "human:ana"),
         # A trusted caller acting for Fay, its deferred verdict, and a digest that reached her.
         _event("agent_events", "acting-for", "a", "-", "Fay@Example.com", "tc"),
@@ -156,6 +185,8 @@ async def test_the_step_takes_the_persons_rows_of_its_namespaces_only(
         "loom.agent_spend_hourly": 1,
     }
     assert await steps_ledgers.delete_speaker_receipts("acme", ns, SP, ch=ch) == 4  # type: ignore[arg-type]
+    marked = await ch.query_all("SELECT count() AS n FROM loom.audit_removal_markers")
+    assert marked == [{"n": 4}]
     assert await steps_memory.scrub_speaker_events("acme", ns, SP, ch=ch) == 6  # type: ignore[arg-type]
     assert await steps_ledgers.count_speaker_rows("acme", ns, SP, ch=ch) == {}  # type: ignore[arg-type]
     kept = await ch.query_all("SELECT item_key FROM loom.read_receipts ORDER BY item_key")
@@ -173,6 +204,16 @@ async def test_the_step_takes_the_persons_rows_of_its_namespaces_only(
         (ERASED, ERASED, "tc", ""),
         ("f-elsewhere", "unmapped:U0ACME42", "tc", ""),
         ("user", "u-123", "human:ana", ""),
+    ]
+    maps = await ch.query_all(
+        "SELECT namespace, args FROM loom.agent_events WHERE notEmpty(args) ORDER BY namespace"
+    )
+    # The map of the person's row loses the key its call addressed on both sides and keeps
+    # its count and its empty entries; the same map on the row outside the namespaces is as
+    # written.
+    assert [(r["namespace"], r["args"]) for r in maps] == [
+        ("a", {**ARGS, "memory_key": ERASED, "out_memory_key": ERASED}),
+        ("b", ARGS),
     ]
     spend = await ch.query_all("SELECT namespace FROM loom.agent_spend_hourly")
     assert [r["namespace"] for r in spend] == ["b"]

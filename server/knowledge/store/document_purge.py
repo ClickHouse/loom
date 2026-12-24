@@ -45,7 +45,7 @@ from datetime import datetime
 from types import MappingProxyType
 from typing import Any, Final, Literal
 
-from server.core import authority_copy, ch_params, key_rewrite, pg
+from server.core import authority_copy, ch_params, pg
 from server.core.ch import sequential_reads
 from server.core.key_range import key_range_where
 from server.core.logging_config import log_value
@@ -70,6 +70,7 @@ from server.knowledge.domain.item_links import (
     link_ends,
 )
 from server.knowledge.domain.legal_holds import HELD_DOCUMENTS_SQL
+from server.knowledge.domain.link_checks import TABLE as CHECKS_TABLE
 from server.knowledge.domain.removals import PURGE_ACTOR, record_doc_id
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import blobs, chunks, documents, held_items, legal_holds, pg_documents
@@ -169,6 +170,7 @@ PURGED_TABLES: Final = (
     "pg:loom.knowledge_jobs",
     "pg:loom.knowledge_datasets",
     "loom.chunks",
+    "loom.chunk_ivf",
     "loom.chunk_terms",
     "loom.chunk_supersessions",
     "loom.chunk_vectors",
@@ -187,6 +189,7 @@ PURGED_TABLES: Final = (
     "loom.document_drafts",
     "loom.decision_proposals",
     "loom.item_link_ends",
+    "loom.link_target_checks",
     "loom.item_links",
     "loom.address_aliases",
     "loom.address_alias_owners",
@@ -248,6 +251,7 @@ WHOLE_ONLY: Final = (
     "loom.document_drafts",
     "loom.decision_proposals",
     ENDS_TABLE,
+    CHECKS_TABLE,
     LINK_TABLE,
     ALIAS_TABLE,
     ALIAS_OWNERS_TABLE,
@@ -255,10 +259,12 @@ WHOLE_ONLY: Final = (
     FACET_ITEMS_TABLE,
     DERIVATION_TABLE,
 )
-# The column naming a WHOLE_ONLY table's owner document where it is not source_uri: a link
-# or alias row belongs to the item that asserts it.
+# The column naming a WHOLE_ONLY table's owner document where it is not source_uri: a
+# link, its target check or an alias row belongs to the item that asserts it.
 _OWNER_COLUMN: Final[Mapping[str, str]] = MappingProxyType(
-    dict.fromkeys((ENDS_TABLE, LINK_TABLE, ALIAS_OWNERS_TABLE, ALIAS_TABLE), "owner_uri")
+    dict.fromkeys(
+        (ENDS_TABLE, CHECKS_TABLE, LINK_TABLE, ALIAS_OWNERS_TABLE, ALIAS_TABLE), "owner_uri"
+    )
 )
 # The tables of WHOLE_ONLY a new write at an address reaches before any `loom.documents`
 # row (a queued ingestion, a draft of a document not yet published): a whole purge takes
@@ -279,6 +285,7 @@ _QUOTING_SCOPE: Final = (
 _FLOORED: Final = (
     ("loom.documents", "revs", REV),
     ("loom.chunks", "vers", VER),
+    ("loom.chunk_ivf", "vers", VER),
     ("loom.chunk_supersessions", "vers", VER),
     ("loom.document_parses", "revs", REV),
     ("loom.discussion_turns", "revs", REV),
@@ -315,9 +322,10 @@ class _Owned:
 # and no read of an earlier time. A live key stays: the live text states it. Each pair is
 # read from its owner-keyed table, which is deleted last, after its partners, so a run
 # that stopped between two deletes reads the keys again. A link tombstone is therefore no
-# durable change event.
+# durable change event. A check row's version is that of the link it was written for, so
+# the link's bound is its check's too.
 RETRACTED_BELOW: Final = (
-    _Owned(LINK_TABLE, LINK_KEY, "owner_uri", ((ENDS_TABLE, END_AS_LINK),)),
+    _Owned(LINK_TABLE, LINK_KEY, "owner_uri", ((ENDS_TABLE, END_AS_LINK), (CHECKS_TABLE, ""))),
     _Owned(ALIAS_OWNERS_TABLE, ALIAS_KEY, "owner_uri", ((ALIAS_TABLE, ""),)),
     _Owned(FACET_ITEMS_TABLE, FACET_KEY, "source_uri", ((FACET_TABLE, ""),)),
 )
@@ -331,6 +339,7 @@ _RECORD_BEHIND: Final = (
 # the caller sent its own unwaited postings delete.
 _MUTATED: Final = (
     "chunks",
+    "chunk_ivf",
     "chunk_supersessions",
     "document_parses",
     "discussion_turns",
@@ -347,6 +356,7 @@ _MUTATED: Final = (
     "document_drafts",
     "decision_proposals",
     "item_link_ends",
+    "link_target_checks",
     "item_links",
     "address_alias_owners",
     "address_aliases",
@@ -570,8 +580,8 @@ async def purge_documents(
     removed_at: Mapping[str, datetime] | None = None,
     vectors: Literal["now", "window"],
     due_by: datetime | None = None,
-    rewrite_keys: bool = True,
     ch: _CHClient | None = None,
+    sagas: Sequence[str] = (),
 ) -> PurgeResult:
     """Purge these addresses of one namespace, at most `MAX_ADDRESSES`. With
     `below_revision`, every version below each address's floor, which is below `FULL`
@@ -579,20 +589,16 @@ async def purge_documents(
     which needs, for every address, `removed_doc_ids`, the doc_ids the removal recorded, and
     `removed_at`, when it removed them (naive UTC, as a ClickHouse time reads): an ingestion
     or a draft written since stays. `vectors`: `window` joins the namespace's purge window,
-    closed no later than `due_by`; `now` asks for the rebuild at the next audit. Each delete
-    names literal keys or a floor read before the first, so a repeat is a no-op. Below a
-    floor that keeps the document, a held value's released or purged row is stored again
-    at the floor first, without the purged revisions' text: the decision outlives the
-    versions it was made on (`held_items.carry_decisions`). An exception propagates; the
-    deletes sent before it stand. Under the Postgres authority, a call that named an address
-    rewrites the org's content key partition after its deletes (`key_rewrite.rewrite`), so a
-    source key it deleted is out of the partition's file before it answers; a rewrite that
-    fails raises, and the next call rewrites. With `rewrite_keys=False` the caller rewrites
-    it before it reports an address done, once for many calls (the `knowledge_document_purge`
-    worker, for an org's batches). Under the ClickHouse authority, every call that named an
-    address, a retry and one that then raised too, takes the namespace out of a `loom
-    authority migrate` pre-copy after its deletes; a stopped pass leaves that to its next
-    walk, which purges the batch again."""
+    closed no later than `due_by`; `now` asks for the rebuild at the next audit. `sagas`:
+    the erasures whose receipts count the content keys the purge deletes. Each delete names
+    literal keys or a floor read before the first, so a repeat is a no-op. Below a floor
+    that keeps the document, a held value's released or purged row is stored again at the
+    floor first, without the purged revisions' text: the decision outlives the versions it
+    was made on (`held_items.carry_decisions`). An exception propagates; the deletes sent
+    before it stand. Under the ClickHouse authority, every call that named an address, a
+    retry and one that then raised too, takes the namespace out of a `loom authority
+    migrate` pre-copy after its deletes; a stopped pass leaves that to its next walk, which
+    purges the batch again."""
     if vectors not in ("now", "window"):
         raise ValueError(f"vectors is 'now' or 'window', not {vectors!r}")
     wanted = _checked(uris, below_revision, removed_doc_ids, removed_at)
@@ -609,13 +615,16 @@ async def purge_documents(
             if plan.uris:
                 named = True
                 result.statements += await _purge_slice(
-                    org, namespace, plan, removed_at or {}, client, vectors=vectors, due_by=due_by
+                    org,
+                    namespace,
+                    plan,
+                    removed_at or {},
+                    client,
+                    vectors=vectors,
+                    due_by=due_by,
+                    sagas=sagas,
                 )
                 result.done += plan.uris
-        if named and rewrite_keys and pg.enabled():
-            # The content keys the purge deleted, in this call or one cut off before its
-            # rewrite, leave their partition's file before any address is reported done.
-            await key_rewrite.rewrite(org)
     except Exception:
         # The slice that raised and every slice before it may have sent deletes.
         if named:
@@ -652,6 +661,7 @@ async def _purge_slice(
     *,
     vectors: Literal["now", "window"],
     due_by: datetime | None,
+    sagas: Sequence[str],
 ) -> int:
     """Steps 1-10 for one slice, in order: the authority first, `loom.documents` last.
     Answers the statements sent."""
@@ -689,6 +699,7 @@ async def _purge_slice(
             floor_versions=plan.vers,
             whole=plan.whole_flags(),
             removed_at=[removed_at.get(u) for u in plan.uris],
+            sagas=sagas,
         )
         sent += 1
         # an address step 0 found nothing of that the head lock finds written: no
@@ -699,7 +710,8 @@ async def _purge_slice(
     dataset_ids = sorted({i for _, i in datasets})
     scope = {"org": org, "ns": namespace}
     for part in ch_params.chunks(versions):
-        # 2: the chunk rows, then their postings (chunks.delete_versions sends both)
+        # 2: the chunk rows, then their vector copies and their postings
+        # (chunks.delete_versions sends them all)
         await chunks.delete_versions(org, namespace, part, ch=ch)
         # 3: after the chunks: a supersession removed first makes its chunks live
         await ch.execute(
@@ -707,8 +719,8 @@ async def _purge_slice(
             f" AND (source_uri, doc_version) IN {{rows:Array(Tuple(String, UInt64))}}{_SYNC}",
             {**scope, "rows": part},
         )
-        sent += 6  # chunks; the postings: ids, delete, count, delete; supersessions
-    # 4: a vector copy leaves only at a rebuild's partition drop
+        sent += 7  # chunks; copies; the postings: ids, delete, count, delete; supersessions
+    # 4: an index row leaves only at a rebuild's partition drop
     if vectors == "window":
         await index_state.request_purge_within(
             DOCUMENT_INDEX, org, namespace, actor=PURGE_ACTOR, due_by=due_by, ch=ch
@@ -870,8 +882,9 @@ async def residue_by_uri(
     with no revision column count for whole purges only, an ingestion or a draft only
     when written before the removal. Read with sequential consistency; under the Postgres
     authority its heads, deliveries and jobs count too, and under the ClickHouse authority a
-    `loom authority migrate` pre-copy's rows of the addresses. The vector copies leave at a
-    rebuild and are not counted. An address with nothing left is absent."""
+    `loom authority migrate` pre-copy's rows of the addresses. The index rows
+    (`loom.chunk_vectors`) leave at a rebuild and are not counted. An address with nothing
+    left is absent."""
     wanted = _checked(uris, below_revision, removed_doc_ids, removed_at)
     client = ch or _default_client()
     times = removed_at or {}

@@ -5,8 +5,10 @@ The sync pass publishes it from the sync states it already read and decoded: eac
 source's last successful turn (`sync_health.last_success`) and its freshness bound, the
 one bound coverage and the catalogue card read (`sync_health.health_rows`). A source that
 never succeeded counts from its registration. A source its admin paused, and one with no
-bound (a status this build does not know), are left out, so a paused source raises
-nothing. No budget pause is read: a source a budget pause keeps past its bound is behind.
+bound (a status this build does not know), are left out of the gauges. A paused source's
+deletion clock still runs, so a namespace source whose last complete listing grows too
+old still raises the `deletion_lag` contract incident (`catalog.contract_incidents`). No
+budget pause is read: a source a budget pause keeps past its bound is behind.
 The gauges compute ages at scrape, so a pass that stops publishing still lets them grow.
 """
 

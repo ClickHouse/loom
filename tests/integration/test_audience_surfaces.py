@@ -3,9 +3,10 @@ server that requires a bearer: raw HTTP by field and by header, MCP, the Python 
 `Agent(audience=...)`, `loom call --audience` and the TypeScript SDK's
 `LoomClient({ audience })` serve the same collections, echo the same audience and count
 the same `coverage.withheld.audience`. `loom_search` says in its text who the answer was
-kept for. A bot registered to require an audience is refused a call that answers content
-and names none, over HTTP and MCP alike, before anything is read, and served one that
-names an audience.
+kept for, and the SDK's toolset helper sends the Agent's audience as the argument MCP
+takes. A bot registered to require an audience is refused a call that answers content
+and names none, over HTTP, MCP and the toolset helper alike, before anything is read, and
+served one that names an audience.
 
 The org is `_audience_world`'s: the caller `ana` reads the collections K, S, P and J; the
 group `g` reads K, and everyone reads P.
@@ -205,3 +206,54 @@ def test_a_bot_that_must_name_an_audience_is_refused_without_one(world: World) -
     mcp = _mcp(world, token, "loom_op", {"op": "search.query", "arguments": body})
     assert mcp["isError"] is True
     assert mcp["structuredContent"]["reason"] == "audience_required", mcp
+
+
+def _searched(world: World, token: str, namespace: str, audience: str, **kw: Any) -> str:
+    """`loom_search` for the phrase through `agent.tools(toolset="context")`, run as an
+    Agent of `token` in `namespace` whose audience is `audience`: the text the helper
+    returns."""
+    from loom import Agent
+
+    async def search() -> str:
+        async with (
+            Agent(
+                world.org, namespace, "a", base_url=world.base, api_key=token, audience=audience
+            ) as agent,
+            agent.tools(toolset="context", **kw) as tools,
+        ):
+            return await tools.execute("loom_search", {"query": PHRASE})
+
+    return asyncio.run(search())
+
+
+def test_the_sdk_toolset_helper_reads_for_the_agents_audience(world: World) -> None:
+    """Fails when `agent.tools(toolset=...)` drops the Agent's audience, which MCP takes as
+    a tool call's argument alone, so the search reads for `ana` and serves collections
+    the group does not read; the helper raises when the answer does not echo it."""
+    audience = f"group:{world.group}"
+    text = _searched(world, world.token, world.k, audience)
+    assert f"audience: {audience}" in text.splitlines()
+    assert world.words[world.s] not in text and world.words[world.j] not in text
+
+
+def test_a_bot_that_must_name_an_audience_is_refused_through_the_toolset_helper(
+    world: World,
+) -> None:
+    """Fails when the toolset helper of a bot registered to require an audience is served a
+    content read with no audience, or is not served one under the Agent's audience."""
+    from loom.errors import ValidationError
+
+    from server.auth.jwt import mint_token
+
+    token = mint_token(
+        subject=f"sa:audience-{uuid.uuid4().hex[:6]}",
+        org=world.org,
+        namespaces=[world.p],
+        roles=["viewer"],
+        ttl_seconds=600,
+        bot_flags={"require_audience": True},
+    )
+    with pytest.raises(ValidationError) as refused:
+        _searched(world, token, world.p, "", raise_errors=True)
+    assert refused.value.detail["reason"] == "audience_required"
+    assert "audience: everyone" in _searched(world, token, world.p, "everyone").splitlines()

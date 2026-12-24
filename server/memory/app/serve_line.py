@@ -8,11 +8,14 @@ search hits. A hit whose row tags were not read is left out and noted as a parti
 (`fact_scope_unverified`): a scoped row is never served for want of its tags. A branch row
 written before its branch merged is off the line (`scope_ended.branch_merged_at`). The
 explicit reads serve every row, labelled.
+
+Every automatic surface but `loom_search` also leaves out an undecided memory and one
+tagged only with repositories the request does not name (`drop_unsettled`).
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 from server.core.datetimes import parse_iso_dt
@@ -20,7 +23,7 @@ from server.memory.api.models_search import _MemorySearchHit
 from server.memory.app import scope_ended
 from server.memory.app.provenance import session_owner
 from server.memory.app.search_tag_filter import stored_row
-from server.memory.domain import fact_scope, served_label
+from server.memory.domain import fact_scope, memory_stage, served_label
 from server.memory.domain.context_block import is_tier0
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.request_repo import (
@@ -30,6 +33,13 @@ from server.memory.domain.request_repo import (
 )
 from server.observability import degradations
 from server.observability.metrics import record_memory_drop
+
+# The hits a pack's search is asked for beyond its limit, so the ones dropped after the cut
+# do not leave it short: the undecided ones, and at session start the refuted and set-aside
+# ones.
+UNSETTLED_SLACK = 5  # not a setting: a few more rows scored by the same search
+# And for the ones off the request's line. A read that drops both after its cut asks for both.
+OUT_OF_LINE_SLACK = 5  # not a setting: room for scoped hits a pack drops
 
 
 def _person(org: str) -> str:
@@ -91,17 +101,43 @@ def drop_out_of_line(hits: list[Any], line: ServeLine, *, op: str, surface: str)
     return dropped
 
 
+def settled(hit: Any, repo_tags: Collection[str]) -> bool:
+    """Whether `hit` is decided, or needs no decision, and holds for the repositories
+    `repo_tags`. A row (a dict) is judged by its columns, a search hit by its `stage`."""
+    stage = memory_stage.row_stage(hit) if isinstance(hit, Mapping) else _get(hit, "stage")
+    stored = stored_row(hit)
+    tags = (stored[0] if stored else None) or ()
+    return stage != "undecided" and fact_scope.same_repository(tags, repo_tags)
+
+
+def drop_unsettled(hits: list[Any], repo_tags: Collection[str], *, surface: str) -> None:
+    """Remove from `hits`, in place, the undecided memories and the ones tagged only with
+    repositories other than `repo_tags`, counted as `drop_out_of_line` counts its own."""
+    kept = [hit for hit in hits if settled(hit, repo_tags)]
+    if dropped := len(hits) - len(kept):
+        hits[:] = kept
+        record_memory_drop(stage=fact_scope.DROP_STAGE, reason=surface, n=dropped)
+
+
 def pack_hits(
-    found: list[Any], taken_up: list[Any], line: ServeLine, *, top_k: int
+    found: list[Any],
+    taken_up: list[Any],
+    line: ServeLine,
+    *,
+    repo_tags: Collection[str],
+    top_k: int,
 ) -> tuple[list[Any], list[Any]]:
-    """context.pack's memory hits on `line`. The search asked for a few more, so the hits
-    left out do not leave the pack short, and the home hits are cut back to `top_k`, in
-    order. A computed, derived or observation row is not counted (`is_tier0`): the search
-    serves those on top of its `top_k` rows. The search judged the taken-up hits on
-    `line` before it cut them (`MemorySearchInput._serve_line`); they are judged again
-    here, as the home hits are."""
-    drop_out_of_line(found, line, op="context.pack", surface="context_pack")
-    drop_out_of_line(taken_up, line, op="context.pack", surface="context_pack")
+    """context.pack's memory hits on `line`, decided and of the repositories `repo_tags`.
+    The search asked for a few more, so the hits left out do not leave the pack short, and
+    the home hits are cut back to `top_k`, in order. A computed or derived row is not
+    counted (`is_tier0`): the search serves those on top of its `top_k` rows. The
+    search dropped the undecided home hits before its verdict, judged the taken-up hits
+    before it cut them (`MemorySearchInput._serve_line`), and every hit's repository in its
+    statements (`_repo_tags`); they are judged again here, on the tags the head read
+    gave."""
+    for hits in (found, taken_up):
+        drop_out_of_line(hits, line, op="context.pack", surface="context_pack")
+        drop_unsettled(hits, repo_tags, surface="context_pack")
     kept: list[Any] = []
     ranked = 0
     for hit in found:
@@ -156,34 +192,37 @@ def person_label(org: str, tags: Sequence[str], actor: str) -> str:
 
 
 def mark_hits(org: str, hits: Sequence[_MemorySearchHit], line: ServeLine) -> None:
-    """Set the scope label each scoped search hit of `org` prints (`fact_scope_label`), on
-    `line`. The transports print hits as dicts, so the label is computed here, where the
-    line is known. Reads nothing: the label is judged on the stored tags `fact_scope` came
-    from (`_scope_tags`), never the wire `tags`, and another person's row is named by the
-    writer its head read gave (`_row_actor`, `_owner_label`), reading `(applies to one
-    person)` when no head was read."""
+    """Set the scope label each scoped or private search hit of `org` prints
+    (`fact_scope_label`), on `line`. The transports print hits as dicts, so the label is
+    computed here, where the line is known. Reads nothing: the label is judged on the stored
+    tags `fact_scope` came from (`_scope_tags`), never the wire `tags`, and another person's
+    row is named by the writer its head read gave (`_row_actor`, `_owner_label`), reading
+    `(applies to one person)` when no head was read."""
     for hit in hits:
         tags = hit._scope_tags
-        if hit.fact_scope == "everywhere" or tags is None:
+        if tags is None:
             continue
+        label = ""
         if hit.fact_scope == "person":
-            hit.fact_scope_label = _owner_label(org, tags, hit._row_actor or "", line.person)
-            continue
-        session = hit._row_identity[2] if hit._row_identity else hit.session_id
-        hit.fact_scope_label = served_label.scope_label(
-            hit.fact_scope,
-            here=fact_scope.in_line(tags, session, line),
-            branch=hit.fact_branch,
-            written=served_label.written_day(parse_iso_dt(hit.created_at)),
-        )
+            label = _owner_label(org, tags, hit._row_actor or "", line.person)
+        elif hit.fact_scope != "everywhere":
+            session = hit._row_identity[2] if hit._row_identity else hit.session_id
+            label = served_label.scope_label(
+                hit.fact_scope,
+                here=fact_scope.in_line(tags, session, line),
+                branch=hit.fact_branch,
+                written=served_label.written_day(parse_iso_dt(hit.created_at)),
+            )
+        hit.fact_scope_label = served_label.note_label(label, private=hit.private)
 
 
 def line_scope_label(tags: Sequence[str]) -> str:
     """The scope label a line of an automatic surface prints for a row with `tags`. An
     automatic surface serves only rows on the request's line, so a session row is this
-    session's and a person row the caller's."""
+    session's and a person row the caller's; a private note's label ends in `private`."""
     scope, branch = fact_scope.wire_of(tags)
-    return served_label.scope_label(scope, here=True, branch=branch, owner_is_caller=True)
+    label = served_label.scope_label(scope, here=True, branch=branch, owner_is_caller=True)
+    return served_label.note_label(label, private=bool(fact_scope.private_to(tags)))
 
 
 def printed_scope_label(hit: Any) -> str:

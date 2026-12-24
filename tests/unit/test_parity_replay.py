@@ -21,6 +21,7 @@ import httpx
 import pytest
 from loom.parity import replay
 from loom.parity.recording import read_id_map, read_recording
+from loom.parity.signals import CHECK_OPS
 
 from tests.unit.parity_fake import COVERAGE, FIXTURES, TOKENS, ParityServer
 
@@ -85,7 +86,13 @@ def srv(monkeypatch: pytest.MonkeyPatch) -> ParityServer:
 
 def queries() -> list[dict[str, Any]]:
     lines = (FIXTURES / "recording.jsonl").read_text().splitlines()
-    return [json.loads(line) for line in lines]
+    return [q for q in map(json.loads, lines) if q.get("kind") != "check"]
+
+
+def phase_reads(srv: ParityServer) -> list[tuple[str, dict[str, Any]]]:
+    """The `knowledge.get` and `knowledge.search` requests that carry a time: all but the
+    links check's, which reads an item's links as they stand now."""
+    return [(p, b) for p, b, _ in srv.requests if p in (GET, SEARCH) and "links" not in b]
 
 
 def cell(report: dict[str, Any], phase: str, principal: str, cls: str) -> dict[str, Any]:
@@ -168,7 +175,7 @@ async def test_the_verdict_follows_the_classes_and_the_identifier_gate(
 async def test_every_read_carries_the_recorded_time(srv: ParityServer, tmp_path: Path) -> None:
     await run(tmp_path)
     s3 = next(q["query"] for q in queries() if q["query_id"] == "s3")
-    reads = [(p, b) for p, b, _ in srv.requests if p in (GET, SEARCH)]
+    reads = phase_reads(srv)
     assert reads
     for path, body in reads:
         own = body["source_uri"].startswith("doc:s3-") if path == GET else body["query"] == s3
@@ -177,7 +184,7 @@ async def test_every_read_carries_the_recorded_time(srv: ParityServer, tmp_path:
 
 async def test_as_of_replays_every_read_at_that_time(srv: ParityServer, tmp_path: Path) -> None:
     await run(tmp_path, "--as-of", "2026-11-03T00:00:00+02:00")
-    times = {b["known_as_of"] for p, b, _ in srv.requests if p in (GET, SEARCH)}
+    times = {b["known_as_of"] for _, b in phase_reads(srv)}
     assert times == {"2026-11-02T22:00:00.000Z"}
 
 
@@ -227,11 +234,15 @@ async def test_the_replay_sends_reads_alone_with_no_model_option(
     srv: ParityServer, tmp_path: Path
 ) -> None:
     await run(tmp_path)
-    assert set(srv.paths()) <= {WHOAMI, GET, SEARCH}
+    checks = {f"/v1/{op}" for op in CHECK_OPS}
+    assert set(srv.paths()) <= {WHOAMI, GET, SEARCH, "/v1/ops.capabilities", *checks}
+    recorded = {q["query"] for q in queries()}
     for body in srv.sent(SEARCH):
-        assert body["rerank"] == "none" and body["namespace_scope"] == "this"
-        assert body["top_k"] == 9
+        assert body["rerank"] == "none"
         assert not {"narrow_spans", "glossary", "live_sources", "synthesize", "answer"} & set(body)
+        # A check's search sends the arguments it recorded.
+        if body["query"] in recorded:
+            assert (body["namespace_scope"], body["top_k"]) == ("this", 9)
     for path, body, headers in srv.requests:
         if path != WHOAMI:
             assert body["consumer"] == "parity-replay"
@@ -279,12 +290,14 @@ async def test_a_search_query_replay_reads_at_the_present_time(
     report, markdown = written(tmp_path)
     d = json.loads(report)
     assert "; searched through search.query at the present time;" in markdown
-    assert set(srv.paths()) == {WHOAMI, GET, QUERY}
-    for body in srv.sent(QUERY):
+    # The checks follow phase 2, from `ops.capabilities` on.
+    phases = [(p, b) for p, b, _ in srv.requests[: srv.paths().index("/v1/ops.capabilities")]]
+    assert {p for p, _ in phases} == {WHOAMI, GET, QUERY}
+    for body in (b for p, b in phases if p == QUERY):
         sent = (body["sections"], body["namespace_scope"], body["top_k"], body["coverage"])
         assert (*sent, body["dedupe"]) == (["knowledge"], "this", 9, "full", False)
         assert not {"known_as_of", "rerank", "literal"} & set(body)
-    assert not [b for b in srv.sent(GET) if "known_as_of" in b]
+    assert not [b for p, b in phases if p == GET and "known_as_of" in b]
     assert d["inputs"] == {**by_time["inputs"], "op": "search.query"}
     for key in ("phase1", "phase2", "identifiers", "reach", "gates"):
         assert d[key] == by_time[key], key
@@ -298,19 +311,34 @@ async def test_a_search_query_replay_refuses_a_time_before_any_request(
     assert "a search.query replay reads at the present time" in capsys.readouterr().err
 
 
-async def test_a_filter_search_query_does_not_take_is_not_comparable_unsent(
-    srv: ParityServer, tmp_path: Path
+@pytest.mark.parametrize(
+    "filters",
+    [{"source_classes": ["asserted"]}, {"formats": ["pdf"]}, {"block_types": ["code"]}],
+)
+async def test_a_search_query_replay_sends_the_document_filters_as_recorded(
+    srv: ParityServer, tmp_path: Path, filters: dict[str, list[str]]
 ) -> None:
+    """Fails when a `search.query` replay leaves out a query that recorded a document
+    filter the op passes to its knowledge section, or sends that filter otherwise than
+    recorded. A filter outside the replay's list (f3's `owner`) stays not comparable,
+    unsent."""
     recorded = queries()
     f2 = next(q for q in recorded if q["query_id"] == "f2")
-    f2["filters"] = {"formats": ["pdf"]}
+    f2["filters"] = filters
     path = tmp_path / "recording.jsonl"
     path.write_text("".join(json.dumps(q) + "\n" for q in recorded))
     args = parse(tmp_path, *MAPPED, "--op", "search.query", recording=path)
     assert await replay.run(args, base_url=BASE, default_token=None) == 1
-    row = next(q for q in json.loads(written(tmp_path)[0])["queries"] if q["query_id"] == "f2")
-    assert (row["outcome"], row["request_ids"]) == ("not_comparable:filter_unsupported", [])
-    assert f2["query"] not in {b["query"] for b in srv.sent(QUERY)}
+    rows = {q["query_id"]: q for q in json.loads(written(tmp_path)[0])["queries"]}
+    assert (rows["f2"]["outcome"], len(rows["f2"]["request_ids"])) == ("measured", 1)
+    [sent] = [b for b in srv.sent(QUERY) if b["query"] == f2["query"]]
+    assert {k: sent[k] for k in filters} == filters
+    assert (rows["f3"]["outcome"], rows["f3"]["request_ids"]) == (
+        "not_comparable:filter_unsupported",
+        [],
+    )
+    f3 = next(q["query"] for q in recorded if q["query_id"] == "f3")
+    assert f3 not in {b["query"] for b in srv.sent(QUERY)}
 
 
 @pytest.mark.parametrize(
@@ -580,6 +608,7 @@ async def test_progress_goes_to_standard_error_and_json_to_standard_output(
     printed = capsys.readouterr()
     assert "parity: phase 1: 24 of 24 queries" in printed.err
     assert "parity: phase 2: 24 of 24 queries" in printed.err
+    assert "parity: checks: 6 of 6 checks" in printed.err
     assert not [q["query"] for q in queries() if q["query"] in printed.err]
     assert json.loads(printed.out) == json.loads(written(tmp_path)[0])
 
@@ -664,7 +693,9 @@ async def test_labels_that_share_a_token_read_each_address_once(
 ) -> None:
     shared = (*MAPPED[:4], "--principal-token", "reference=env:PERSON_TOKEN")
     assert await run(tmp_path, *shared, mapped=False) == 1
-    reads = [(b["namespace"], b["source_uri"], b["known_as_of"]) for b in srv.sent(GET)]
+    reads = [
+        (b["namespace"], b["source_uri"], b["known_as_of"]) for p, b in phase_reads(srv) if p == GET
+    ]
     assert len(reads) == len(set(reads))
     phase1 = cell(json.loads(written(tmp_path)[0]), "phase1", "person", "filter_heavy")
     assert phase1["missing"] == {"not_found": 1}

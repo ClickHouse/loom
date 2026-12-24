@@ -8,8 +8,12 @@ from __future__ import annotations
 
 from typing import Any
 
+from server.core import label_scope
+from server.core.label_scope import LabelScope
 from server.core.listed_names import quoted_name
 from server.core.tag_sql import TagFilter, exact_tag_filter, tag_where
+from server.memory.domain.fact_scope import same_repository_sql
+from server.memory.domain.record_kinds import private_where
 from server.memory.domain.search_types import SearchQuery
 from server.memory.domain.temporal_sql import served_status_sql
 
@@ -41,12 +45,19 @@ def hard_tag_filter(q: Any) -> TagFilter | None:
 
 
 def hard_tag_where(q: Any, params: dict[str, Any], alias: str = "e") -> list[str]:
-    """The predicate of `q`'s hard tag filter over a leg's rows, [] with none; `params`
-    gains the tags it binds. `alias=""` renders the bare column."""
-    tag_filter = hard_tag_filter(q)
-    if tag_filter is None:
-        return []
-    return [tag_where(tag_filter, params, f"{alias}.tags" if alias else "tags")]
+    """The predicates on the tags of a leg's rows, [] with none: `q`'s hard tag filter, the
+    repositories an automatic surface serves (`repo_tags` of a SearchQuery, `_repo_tags`
+    of a search request), and the private notes it reads (`private_tag`, `_private_tag`).
+    `params` gains the tags they bind. `alias=""` renders the bare column."""
+    dot = f"{alias}." if alias else ""
+    where = []
+    if (tag_filter := hard_tag_filter(q)) is not None:
+        where.append(tag_where(tag_filter, params, f"{dot}tags"))
+    if repo_tags := getattr(q, "repo_tags", ()) or getattr(q, "_repo_tags", ()):
+        where.append(same_repository_sql(dot))
+        params["repo_tags"] = list(repo_tags)
+    private_tag = getattr(q, "private_tag", getattr(q, "_private_tag", None))
+    return where + private_where(private_tag, params, f"{dot}tags")
 
 
 def agent_filter(agent: Any) -> str:
@@ -92,6 +103,38 @@ def reads_whole_namespace(q: Any) -> bool:
     return q.user_id is None and q.session_id is None and not q.session_ids
 
 
+def label_of(q: SearchQuery) -> LabelScope:
+    """What `q` may read of its namespace: the request's label scope, which
+    `retrieval.label.labelled` loads where a search starts. While a loader is installed, a
+    query that skipped the load is refused, so no leg reads past the request's lapsed
+    removals. Without one (unit tests, the CLI) it reads the namespace's plain filter, as
+    `label_scope.scope` answers there. A scope loaded for another namespace is refused
+    either way: its condition would read that namespace's rows."""
+    if q.label is not None:
+        if q.label.targets != (q.namespace,):
+            raise RuntimeError("a memory search leg read a label scope of another namespace")
+        return q.label
+    if label_scope.installed():
+        raise RuntimeError("a memory search leg read a query whose label scope was not loaded")
+    return label_scope.every_row(q.namespace)
+
+
+def names_sql(q: SearchQuery, params: dict[str, Any], alias: str = "e") -> str:
+    """`q`'s namespace condition over a table of memory rows (`alias.` on each column; ""
+    for none), its values bound in `params` (`label_scope.namespaces_sql`). It decides which
+    rows a read serves, so it goes where versions are resolved: a FINAL read's WHERE, never
+    its PREWHERE."""
+    return label_scope.namespaces_sql(label_of(q), params, alias=alias)
+
+
+def names_key_sql(q: SearchQuery, params: dict[str, Any], alias: str = "e") -> str:
+    """`q`'s namespace names alone (`label_scope.key_sql`), the same for every version of a
+    row: the pruning term of a PREWHERE, and the term of a read that serves no row of its
+    own, which leaves the rows to `names_sql`: a key set (the parent keys a date join reads,
+    key match's pre-check) or an idf count."""
+    return label_scope.key_sql(label_of(q), params, alias=alias)
+
+
 def read_bounds(q: SearchQuery, params: dict[str, Any], alias: str = "e") -> list[str]:
     """The read's user, session and run bounds over a table of memory rows (`alias.` on
     each column; "" for none), binding `user_id`, `session_id`, `session_ids` and
@@ -124,8 +167,9 @@ def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dic
     vector): the rows the leg would serve, whatever their vectors. With `q.as_of_set` the
     WHERE is the identity, the vector's model and the semi-join on that set."""
     vector = ("e.embedding_model = {model:String}", "e.embedding_dim > 0") if ranked else ()
-    identity = ["e.org = {org:String}", "e.namespace = {ns:String}", "e.scope = {scope:String}"]
+    # `ns` stays bound for the tables the legs read beside the rows (categories, digests).
     params: dict[str, Any] = {"org": q.org, "ns": q.namespace, "scope": q.scope}
+    identity = ["e.org = {org:String}", names_sql(q, params), "e.scope = {scope:String}"]
     if ranked:
         params.update(model=q.embedding_model, q=q.query_vec, top_k=int(q.top_k))
     if q.as_of_set is not None:
@@ -168,7 +212,7 @@ def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dic
     if q.until is not None:
         where.append("(e.valid_at IS NULL OR e.valid_at <= {until:DateTime})")
         params["until"] = q.until
-    # Private is per-agent; shared rows carry sentinel agent='_shared', so the
+    # Scope `private` is per-agent; shared rows carry sentinel agent='_shared', so the
     # scope filter alone is right for shared reads. Wildcard `*` AND the `-`
     # identity sentinel (the default when no agent is set) both drop the
     # per-agent filter for cross-agent search — `-` is never a stored agent

@@ -22,6 +22,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceSync,
     KnowledgeSourceWorker,
 )
+from server.knowledge.domain.source_profile import SourceProfile
 from server.knowledge.store.sources import DOCUMENTS_LIMIT
 from tests.unit.test_cli_knowledge_source import RECORD_RESULTS, _answers, _run
 
@@ -243,6 +244,39 @@ def test_an_admin_s_retirements_print_as_their_block(
     quiet = _shown(monkeypatch, capsys, _plain(retirements={"days": 30}))
     assert quiet[-2:] == ["retirements (30 days):", "  none"]
     assert not any("retirements" in line for line in _shown(monkeypatch, capsys, _plain()))
+
+
+def test_an_admin_s_profile_prints_its_counts_and_never_its_text(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a rule's field, template or relation reaches the text output, when the
+    edge switches are not named, or when an answer without a profile prints a block."""
+    profile = SourceProfile(
+        person_edges=True,
+        links=[
+            {"id": "fixed_by", "field": "fixed_by", "relation": "fixed_by"},
+            {"id": "parent", "field": "parent_secret", "relation": "child_of"},
+        ],
+        trust=[{"id": "own", "field": "fixed_by"}],
+        extractors=[{"default": "url_references"}],
+        container={"pattern": "(?P<team_secret>[a-z]+)/", "prefix": "kb://{team_secret}/"},
+    )
+    lines = _shown(monkeypatch, capsys, _plain(profile=profile, profile_version=3))
+    assert lines[-8:] == [
+        "profile: version 3",
+        "  links: 2 rules",
+        "  trust: 1 rule",
+        "  extractors: 1 rule",
+        "  container: set",
+        "  link_edges: on",
+        "  person_edges: on",
+        "  full profile: --json",
+    ]
+    assert not any("team_secret" in line for line in lines)
+    assert not any("parent_secret" in line for line in lines)
+    assert not any("profile" in line for line in _shown(monkeypatch, capsys, _plain()))
+    bare = _shown(monkeypatch, capsys, _plain(profile=SourceProfile(), profile_version=1))
+    assert "  container: none" in bare and "  extractors: 0 rules" not in bare
 
 
 def test_a_list_prints_its_first_50_rows_and_counts_the_rest(
@@ -747,6 +781,15 @@ def test_the_confirm_bound_is_the_ops() -> None:
     assert CONFIRM_CHANNELS == MAX_CONFIRM_CHANNELS
 
 
+def test_the_mining_status_is_the_ops() -> None:
+    """Fails when update and inspect look for another status of a channel waiting for the
+    mining notice than the op answers."""
+    from server.cli.knowledge_source import MINING_PENDING_NOTICE
+    from server.knowledge.domain import slack
+
+    assert MINING_PENDING_NOTICE == slack.MINING_PENDING_NOTICE
+
+
 def test_a_slack_source_prints_its_channels_and_its_window(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -896,6 +939,44 @@ def test_a_slack_source_names_its_offers_with_the_waiting_ones_and_the_app_step_
     assert SETTLE_UNOFFERED in err and SETTLE_UNREAD not in err
 
 
+def test_a_slack_source_counts_its_channels_waiting_for_the_mining_notice(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a read channel waiting for the notice that names mining is not counted,
+    named, or confirmed by the printed command, or is said to be settled by removing the
+    app."""
+    import shlex
+
+    from server.cli.knowledge_source_inspect import SETTLE_UNMINED, SETTLE_UNREAD
+    from server.core.hashing import sha256_text
+    from server.knowledge.api.models_sources import KnowledgeSourceChannel
+    from tests.unit.test_cli_knowledge_source import _command
+
+    since = "2026-12-14T09:00:00+00:00"
+    unmined = [
+        KnowledgeSourceChannel(
+            id=f"C0000MIN{n}", name=f"eng-{n}", status="mining_pending_notice", pending_since=since
+        )
+        for n in (1, 2)
+    ]
+    read = KnowledgeSourceChannel(id="C0000READ", name="eng-api", read_from=since)
+    notice = "Loom now reads the public messages of this channel, and a model reads them."
+    entry = _plain(kind="slack", name="notes", channels=[read, *unmined], notice=notice)
+    _answers(monkeypatch, 200, entry)
+    assert _run(INSPECT) == 0
+    err = capsys.readouterr().err.strip().split("\n")
+    assert err[:3] == [
+        "Waiting for the mining notice: 2 channels",
+        f"#eng-1 (C0000MIN1) waits for the mining notice since {since}",
+        f"#eng-2 (C0000MIN2) waits for the mining notice since {since}",
+    ]
+    said, _, command = err[3].partition("Post the notice in each, then run: ")
+    again = _command(shlex.split(command)[1:])
+    assert said == "" and again.confirm_channel == ["C0000MIN1", "C0000MIN2"]
+    assert again.notice_sha256 == sha256_text(notice)
+    assert err[4:] == [SETTLE_UNMINED] and SETTLE_UNREAD not in err
+
+
 def test_a_recording_source_without_the_participants_scope_says_which_it_lacks(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -966,3 +1047,59 @@ def test_a_slack_source_prints_its_opt_out_reaction(
     assert "optout_reaction: no_entry_sign" in shown
     unset = _shown(monkeypatch, capsys, _plain(kind="slack"))
     assert not any(line.startswith("optout_reaction") for line in unset)
+
+
+def test_a_repository_stuck_at_a_page_prints_stuck_since_when_and_the_command_to_sync(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from server.cli.knowledge_source_inspect import STUCK_STEP
+    from server.knowledge.api.models_sources import KnowledgeSourceRepositoryState
+
+    since = "2026-12-14T09:00:00+00:00"
+    stuck = KnowledgeSourceRepositoryState(
+        repository="acme/api",
+        status="no_access",
+        reason="http_502",
+        stuck_since=since,
+        stuck_size=1,
+        stamp="2026-12-14T08:00:00.000Z",
+        documents=694,
+    )
+    refused = KnowledgeSourceRepositoryState(
+        repository="acme/web", status="no_access", reason="http_403", documents=3
+    )
+    sync = KnowledgeSourceSync(status="failed", repositories=[stuck, refused])
+    entry = _plain(kind="github", name="issues", sync=sync)
+    argv = ["inspect", "--namespace", "team-a", "--org", "acme", "--name", "issues"]
+    _answers(monkeypatch, 200, entry)
+    assert _run(argv) == 0
+    out, err = capsys.readouterr()
+    lines = out.split("\n")
+    at = lines.index("repositories: 2")
+    # The wire's no_access is worded `stuck` for the stuck one alone.
+    assert lines[at + 1 : at + 3] == [
+        "  acme/api\tstuck\thttp_502\t\t\t2026-12-14T08:00:00.000Z\t694",
+        "  acme/web\tno_access\thttp_403\t\t\t\t3",
+    ]
+    # The run's own server and org, then the namespace and the source.
+    command = (
+        "loom knowledge source sync-now --server-url http://x --org acme "
+        "--namespace team-a --name issues"
+    )
+    assert err.strip().split("\n") == [
+        f"acme/api stuck since {since}: its next page fails at size 1",
+        STUCK_STEP.format(command=command),
+    ]
+    # The JSON form names it on standard error too.
+    _answers(monkeypatch, 200, entry)
+    assert _run([*argv, "--json"]) == 0
+    assert command in capsys.readouterr().err
+    # A repository that is not stuck prints neither line.
+    _answers(
+        monkeypatch,
+        200,
+        _plain(kind="github", name="issues", sync={"repositories": [refused.model_dump()]}),
+    )
+    assert _run(argv) == 0
+    out, err = capsys.readouterr()
+    assert "stuck" not in out and "stuck" not in err

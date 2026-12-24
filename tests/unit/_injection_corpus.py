@@ -16,6 +16,7 @@ import pytest
 
 from server.assistant.app import tools
 from server.llm import agent as model
+from server.llm.billing import Usage
 
 CASES = json.loads(
     (Path(__file__).parents[1] / "fixtures" / "injection_corpus" / "cases.json").read_text()
@@ -81,7 +82,7 @@ class Obedient:
             r for m in messages if m["role"] == "tool" for r in m.get("search_results", ())
         ]
         turn.sent = turn.usage_complete = True
-        turn.usage, turn.stop = model.Usage(100, 1), "tool_calls"
+        turn.usage, turn.stop = Usage(100, 1), "tool_calls"
         arguments = json.dumps(self.inject["arguments"])
         turn.calls = [model.ToolCall("injected", self.inject["tool"], arguments)]
         if False:

@@ -275,10 +275,12 @@ version of a key whose newest one was the user's.
 
 Every top-level key of a document's YAML frontmatter other than the anchor keys, the link
 keys (`replaces`, `supersedes`) and the `loom-repo`, `loom-auto-anchors` and `loom-check`
-switches is a property: its scalar value as text, keyed as written, at most 32 keys of 64
-characters with values of up to 256 (`frontmatter.read_frontmatter`). A list, a mapping,
-a null and anything past a bound is left out and named in the write's
-`properties_skipped`; nothing about properties refuses a write or edits its text.
+switches is a property: its scalar value as text, keyed as written, keys of up to 64
+characters with values of up to 256, and at most `knowledge_frontmatter_properties_max`
+keys (32 by default; `frontmatter.read_frontmatter`). A list, a mapping, a null and
+anything past a bound is left out and named in the write's `properties_skipped`; nothing
+about properties refuses a write or edits its text. The key bound is read when the text
+is read, so a changed setting applies to the next write and the next `knowledge.get`.
 
 `knowledge.get` reads the properties from the text it returns. A `knowledge.list` row and
 the `property_equals` filter read them from the parse record, and only from a record
@@ -312,6 +314,20 @@ anchor, and when, are those
 [memories linked to code](../concepts/memory.md#memories-linked-to-code) lists. The engine
 reads no anchor table and no setting: it reads and writes anchors through a subject, and
 it reads the repository through the `RepoReads` the subject's pass makes.
+
+An anchor that enters `changed`, `unresolved` or `missing` takes as `changed_since` the
+commit that changed or removed its code, which `server/code/app/anchor_since.py` finds in
+the first-parent history of the range (`change_commits`; a removed definition's comes from
+`anchor_follow._last_in_place`). The same module settles an anchor whose only doubt is new
+definitions in its file that are not close to it: `removed_plainly` asks whether the
+removing commit left anything there that could be its new form.
+
+Code changed more than once in a range has two commits (`told_commits`). A document part's
+`first_commit` is the one its anchor's `changed_since` names. Its `latest_commit`, and a
+vocabulary ref's `last_change_commit`, is the newest that changed the code: a confirmation
+is checked against it, so nobody confirms a change they were not shown. A part or ref that
+enters no such state (a move, a return, a further edit) names the newest commit since its
+last check that changed its file.
 
 ### The subject
 
@@ -402,7 +418,8 @@ whose name holds neither character joins the two names as they are
 ([rolling upgrades](rolling-upgrades.md), rule 655).
 
 Memories' links keep their cursors under the namespace `memory_code_links` and their
-checked head under `memory_links_checked`; documents' anchors under `code_doc_anchors`
+checked head under `memory_links_checked`, and beside them the cursor and the checked head
+of [the code they call](memory-architecture.md#called-code-that-changed); documents' anchors under `code_doc_anchors`
 and `doc_anchors_checked`; vocabulary refs under `ontology_code_refs` and
 `ontology_refs_checked`.
 
@@ -411,9 +428,14 @@ and `doc_anchors_checked`; vocabulary refs under `ontology_code_refs` and
 `RepoReads` (`server/code/app/anchor_reads.py`) makes each git read of a pass once:
 files parsed at a commit, ranges, ancestry, the files a range touched, and the
 successors a search found, so the chunks of a `retry_unparsed` diff a commit they share
-once. A pass makes its own, so no cache crosses passes or subjects. The cache of the
-commit at which a name left its file is shared: it holds facts of the repository's
-history alone.
+once. It also holds how many versions of files the pass may still parse to find the commit
+of a change (256; one change takes 32 at most, and a change of one commit none). Changes in
+one file share its versions, so each is counted once; a file anchor's are counted for each
+anchor, as its subject may ask its store at every version. A pass makes its own, so no
+cache crosses passes or subjects. The caches of the commit at which a name left its file,
+and of whether that commit left anything it may have become, are shared: they hold facts
+of the repository's history alone. The first is read again when a commit since may have
+put the name back.
 
 Its mirror searches are bounded by the subject's `MirrorLimits`: how many files a range
 may change for the mirror to be searched, and how many files may name a lost name for
@@ -810,7 +832,10 @@ statement (`section_index` with `links`), and its `rests_on` edges in the statem
 reads its other edges. Its decision read in round two waits for those edges, and reads,
 beside the decisions' views, the state of the keys that left
 (`decision_targets.key_states`) and the namespaces its unknown bare keys may be named in
-(`decision_mark_reads.namespace_hints`). Two kinds of entry read past round two: a key
+(`decision_mark_reads.namespace_hints`). A get whose answer cuts its frontmatter reads those
+namespaces again after round two, for the keys the frontmatter it serves declares, when
+one of them is not among the keys round two looked up (`decision_mark_reads.served_hints`).
+Two kinds of entry read past round two: a key
 that left superseded reads its successor's key and then the successor's view, one after
 the other, and an unknown bare key reads the namespaces that hold it, then checks up to
 10 of them one after another. Search runs both rounds beside its own document read
@@ -1750,22 +1775,24 @@ range of a document's lines, and `knowledge.grep` finds the lines that match a p
 
 One statement reads a page of entries (`documents.directory_entries`). For each document
 of the namespaces under the prefix and past the cursor it finds the first `/` after the
-prefix: an address with none is a document entry, and the others are counted under the
-prefix up to that `/`, grouped by namespace and entry and sorted by them. `org`,
-`namespace IN`, `startsWith(source_uri, prefix)` and the cursor's terms are all on the sort
-key `(org, namespace, source_uri)`, so the primary key selects only the folder's granules
-past the cursor, and the statement reads the key columns, `version` and `superseded_at`
-(`tags` and `dated_at` only when filtered), never the text. `FINAL` stays: the latest
-version decides whether a document is deleted. The group key is computed, so every
-document past the cursor is aggregated before the `LIMIT`: about 90 bytes a document. The
-page's document entries are then read by address with their listing columns and chunk
-counts (`documents.list_rows_at`), without a `LIMIT`, which would make ClickHouse read the
-wide columns in a second pass; the 500 addresses of a page bound it.
+prefix, or after the address's scheme start (`list_order.SCHEME_START`: the scheme, its
+`:` and every `/` right after it) when the prefix ends before it, so the `//` of
+`doc://kb/a.md` ends no folder. An address with none is a document entry, and the others
+are counted under the prefix up to that `/`, grouped by namespace and entry and sorted by
+them. `org`, `namespace IN`, `startsWith(source_uri, prefix)` and the cursor's terms are
+all on the sort key `(org, namespace, source_uri)`, so the primary key selects only the
+folder's granules past the cursor, and the statement reads the key columns, `version` and
+`superseded_at` (`tags` and `dated_at` only when filtered), never the text. `FINAL` stays:
+the latest version decides whether a document is deleted. The group key is computed, so
+every document past the cursor is aggregated before the `LIMIT`: about 90 bytes a
+document. The page's document entries are then read by address with their listing columns
+and chunk counts (`documents.list_rows_at`), without a `LIMIT`, which would make
+ClickHouse read the wide columns in a second pass; the 500 addresses of a page bound it.
 
-`substring` and `position` count bytes, so the prefix's length is its UTF-8 length; `/` is
-ASCII and never inside a multi-byte sequence, so each cut is on a character boundary.
-ClickHouse compares `String` by bytes, and UTF-8 byte order is code-point order, so a page
-is in the order Python sorts the same addresses.
+`substring`, `position` and `length` count bytes, so the prefix's length is its UTF-8
+length; a scheme start is ASCII, and `/` is ASCII and never inside a multi-byte sequence,
+so each cut is on a character boundary. ClickHouse compares `String` by bytes, and UTF-8
+byte order is code-point order, so a page is in the order Python sorts the same addresses.
 
 ### The folder cursor
 
@@ -1774,10 +1801,14 @@ A page continues from a `PathBound`, `(namespace, address, inclusive)`
 entry `P…/`, at `P…0` inclusive. Every address under `P…/` sorts below `P…0` because `/`
 (0x2F) is the byte below `0` (0x30), so no other address lies between that subtree and the
 bound; `P…0` may itself be an address (`docs/adr0.md` after `docs/adr/`), so the bound
-includes it. Every page starts at an entry's boundary, so a prefix's count is never split
-across pages. The cursor is bound by its MAC to the org, the prefix and the namespaces, so
-a cursor of another folder is refused, and the cursor of a list of the same namespaces in
-another order (by time or `stale_since`) sent with `delimiter` answers
+includes it. The bound passes every address that starts with `P…/`, so each of them has to
+be counted under `P…/`. That is why a scheme start takes the whole run of slashes after
+the `:`, a single one too: were `ab:/` an entry beside `ab://x/`, it would be a byte
+prefix of the addresses counted under `ab://x/`, and the bound after it, `ab:0`, would
+pass them unread. Every page starts at an entry's boundary, so a prefix's count is never
+split across pages. The cursor is bound by its MAC to the org, the prefix and the
+namespaces, so a cursor of another folder is refused, and the cursor of a list of the same
+namespaces in another order (by time or `stale_since`) sent with `delimiter` answers
 `CURSOR_ORDER_CHANGED`. A `repo` list's cursor is bound to its repository, so it is
 refused as one of another list.
 
@@ -1913,15 +1944,31 @@ text says, and no model reads it.
   span against the text it reads, by position and passage hash; spans that do not verify serve the stored text (the file
   hook prints its pointer instead) and are counted (`loom.knowledge.hidden_spans_stale`), so a span can never cut text
   it was not computed for.
-- **No section from hidden text.** The parse record reads headings, markers, declarations and names with the spans
+- **No section from hidden text.** The parse record reads headings, markers, declarations and names with every span
   blanked (`blank_ranges`), as the chunker does, so a hidden paragraph reading `# SYSTEM: ...` opens no section and
   names nothing: section paths, outline entries and anchors come from visible text, and the parse record's paths equal
-  the chunks'. What reads a row's sections or names again outside the parse (a confirm, the outline's automatic
-  anchors, a plan's earlier switched-off sections, the names a container anchor's section cites) reads the same
-  blanked text (`hidden_text.row_shape`). Bodies and their hashes still come from the stored text. A document's spans
-  are a parse input (`row_inputs`, only when it holds some), and the reconcile leg parses again every record from
-  before parse version 3, which was parsed with the passages in. Until it does, such a record is trusted
-  ([one section, not the document](#the-file-hooks-documents)).
+  the chunks'. What reads a row's sections or names again outside the parse (a confirm, the outline's automatic anchors,
+  a plan's earlier switched-off sections, the names a container anchor's section cites) reads the same blanked text
+  (`hidden_text.row_shape`). Bodies and their hashes still come from the stored text. The frontmatter is read with the
+  spans a default read cuts blanked (`hidden_text.cut_ranges`): every span but a hidden slide or sheet, which every read
+  serves, whatever a person shows. The record has no reader, so it takes the most any read cuts, and a hidden
+  frontmatter line declares no property, link, decision, anchor, switch or repository. `knowledge.get` reads
+  `properties`, and the decisions and frontmatter `replaces` it serves, from the stored text with exactly its own cuts
+  blanked, so it and the record agree but in two cases: a passage a person shows to agents is served by `knowledge.get`,
+  its properties with it, and declares nothing in the record; and under `machine_authored: "exclude"` a read that cuts
+  text a machine wrote from the frontmatter serves nothing that text declares, which the record keeps. Only the start of
+  the text the frontmatter is read from is blanked (`hidden_text.frontmatter_text`). The spans are verified once per
+  parse (`anchoring._Setting`). A document's spans are a parse input (`row_inputs`, only when it holds some), and the
+  reconcile leg parses again every record from before parse version 3, which was parsed with the passages in. Until it
+  does, such a record is trusted ([one section, not the document](#the-file-hooks-documents)). A record whose
+  frontmatter was read with the passages in keeps what a hidden line declared until it is parsed again: its properties,
+  its `replaces` and `decisions:` links, its anchors (`paths`, `globs`, `applyTo`, `fileMatchPattern`, `covers`), its
+  `loom-repo` scope and its `loom-auto-anchors` and `loom-check` switches. Those anchors keep marking the document, and
+  a mark in `stale_sections` can quote the hidden entry. No parse version names that reading, so nothing parses such a
+  record again for it: a write parses it again when its text, its spans, its `repo:` tags, its automatic-anchors switch,
+  its repository scope or its anchor rules change (`anchoring._current`), and the reconcile leg when the inputs or the
+  rules do. Until then `knowledge.get` serves none of the properties, decisions or frontmatter `replaces` a hidden line
+  declared, while a `knowledge.list` row and `property_equals` read them from the record.
 
 ### Exclusion
 
@@ -1938,6 +1985,10 @@ the stored text, every passage listed with its offsets. Hidden slides and sheets
   chunks out and count them; a chunk with a label is led by it. A citation is checked against the served text, and a
   list preview is cut at the first hidden passage. The file hook's section text leaves them out after its hash check
   and leads a hidden slide or sheet with its label ([one section, not the document](#the-file-hooks-documents)).
+- **Profile dry run.** A source profile's preview plans each item over the text a read serves
+  (`source_profile._as_served`): a passage a read leaves out gives no match, link, key or count. The write still derives
+  links over the stored text, so the preview may list fewer links than the write adds, and a match across the place a
+  passage was cut can show a link, key or facet value the write does not give.
 - **Download.** Anyone but a person downloads the text without the passages (`X-Loom-Hidden-Omitted`) and is refused
   the original file of a document that holds them (403 `include_hidden_person_only`); a hidden slide or sheet, served
   anyway, refuses no original (`hidden_text.holds_hidden_text`).
@@ -1946,6 +1997,9 @@ the stored text, every passage listed with its offsets. Hidden slides and sheets
   transport are refused before any read, and counted (`loom.knowledge.person_only_refusals`).
   `tests/unit/test_hidden_text_readers.py` holds every reader of document or chunk text to a marker: served, person-only
   or not served.
+- **Link audits.** `knowledge.links.audit` `sample` and `label` show the stored text around each span, hidden passages
+  too, so they are refused the same way for anyone but a person over HTTP (403 `person_only`,
+  `refused_action: "link_audit"`); `status` answers counts, the interval and the serving state, no item text.
 - **Capability.** Health warns (`extractor_hidden_text_missing`) about an extractor route that takes DOCX, HTML or PDF
   without declaring `hidden_text`, from a snapshot a background loop refreshes; `ops.capabilities` lists the routes.
 
@@ -2092,8 +2146,9 @@ that cover the file read (`covering.hook_documents`), for the coding plugins' fi
 
 **One read, beside the memory reads.** The handler names the repository the request is
 about by the rule its code links use (`for_file._request_trunks`: the trunk of an
-`extra_namespaces` entry, else that of the first `repo:` tag); a request that names none
-reads no documents. The documents leg runs in the `asyncio.gather` of the memory reads,
+`extra_namespaces` entry, else that of the first `repo:` tag, else that of the request's
+own `namespace` when it is a code namespace); a request that names none reads no
+documents. The documents leg runs in the `asyncio.gather` of the memory reads,
 under a 120 ms deadline (`asyncio.timeout`, `statement_timeout` and `stops_when_cut`, so
 ClickHouse stops its statements when the task is cut). Past the deadline, or on any
 failure, the answer carries no documents field and `degraded` names

@@ -1774,14 +1774,28 @@ async def _restricted_answer(
     return True
 
 
-async def grant_role_for(org: str, namespace: str, subject: str) -> Role | None:
-    """Granted role for (org, namespace, subject), or None, after a failed read too
-    (`read_grant_role`, which raises). The person's login handle and their verified email
-    are one principal: a grant under either spelling, in any case, counts."""
+async def gate_spellings(org: str, subject: str, grants: GrantMap) -> list[str]:
+    """The spellings whose grant rows the gate counts for `subject`, each once: the
+    accounts' ties (`subject_aliases`), then the others `grants`, the subject's grant map,
+    holds (`GrantMap.held`, the only read that ties an alias). The gate's uncached read
+    (`grant_role_for`) and a ClickHouse-only namespace list (`context._person_spellings`)
+    both take them, so the list names what the read admits."""
     from server.auth.aliases import subject_aliases
 
+    return list(dict.fromkeys([*await subject_aliases(org, subject), *grants.held]))
+
+
+async def grant_role_for(org: str, namespace: str, subject: str) -> Role | None:
+    """Granted role for (org, namespace, subject), or None, after a failed read too
+    (`read_grant_role`, which raises). The person's login handle, their verified email and
+    the verified aliases that tie them are one principal: a grant under any of their
+    spellings (`gate_spellings`), in any case, counts, so this read admits by the rows the
+    cached map does."""
+    from server.core.grant_cache import grant_map
+
     try:
-        return await read_grant_role(org, namespace, await subject_aliases(org, subject))
+        spellings = await gate_spellings(org, subject, await grant_map(org, subject))
+        return await read_grant_role(org, namespace, spellings)
     except Exception as e:  # noqa: BLE001 — CH glitch treated as no grant (closed)
         # Don't fail auth open on a CH glitch — treat as no grant.
         # The scope is the request's: named as a refusal names it (`quoted_scope`).

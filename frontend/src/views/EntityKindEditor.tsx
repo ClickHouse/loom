@@ -2,8 +2,10 @@
  * Settings → Structure → an entity type's entity kind: the form over its identity spec
  * (`EntitySpec`), empty for a type without one or filled from the stored spec. A save
  * registers the type again with `entity` and nothing else changed. A 422 shows each of its
- * `refusals` at its field; any other failure, a 503 while the servers finish an upgrade
- * included, shows one line under the form, which keeps its values and resends nothing.
+ * `refusals` at its field; a 409 for a type changed since the list was read closes the
+ * form and the list is read again; any other failure, a 503 while the servers finish an
+ * upgrade included, shows one line under the form, which keeps its values and resends
+ * nothing.
  */
 import { useId, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
@@ -11,6 +13,7 @@ import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import {
   registerOntologyTerm,
+  termMoved,
   type EntityMatchKey,
   type EntitySpec,
   type EntitySpecRefusal,
@@ -23,6 +26,7 @@ import { toast } from "../components/Toast";
 import { docsText } from "../lib/docsText";
 import { errorLine } from "../lib/errorWords";
 import { ApiError } from "../lib/errors";
+import { movedWords } from "./structure/MovedNotice";
 
 /** The fields a refusal is shown under: the spec's top-level fields, and the tie rule's
  *  window, which has a field of its own. */
@@ -166,10 +170,19 @@ export function EntityKindEditor({
     setBusy(true);
     setRefused({});
     try {
-      await registerOntologyTerm(scope, term, { entity: read.spec });
-      toast(docsText("ui.structure.saved", { name: term.name }), "ok");
+      const answer = await registerOntologyTerm(scope, term, { entity: read.spec });
+      // `written: false`: the type already held this spec, and nothing was stored.
+      if (answer.written === false) toast(docsText("ui.structure.unchanged", { name: term.name }), "info");
+      else toast(docsText("ui.structure.saved", { name: term.name }), "ok");
       onClose(true);
     } catch (e) {
+      // The term changed after the list was read: the save would send its old description
+      // back, so the editor closes and the list is read again.
+      const moved = termMoved(e);
+      if (moved) {
+        toast(movedWords("ui.structure.moved_row", moved, term.name), "info");
+        return onClose(true);
+      }
       const at = refusalsOf(e);
       if (at) setRefused(at);
       else setFailed(errorLine(e));

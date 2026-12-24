@@ -184,6 +184,76 @@ def _entry_model(op: Operation) -> type[BaseModel]:
     raise ValueError(f"APPLIED_FIELDS: {op.name} has no `entries` list of models")
 
 
+def mcp_tool_ops() -> dict[str, str]:
+    """Each tool name a deployment's MCP listing may carry, with the op it calls, sorted by
+    tool name: every op that is not hidden from MCP, the code upload tools included,
+    which a deployment may serve. `loom_op` names its op per call and `loom_activate`
+    calls none, so neither has an entry. The SDK tool helpers read it to check a call's
+    applied fields."""
+    from server.operations.registry import ALL_OPERATIONS
+    from server.operations.toolsets import hidden_from_mcp
+
+    return dict(
+        sorted(
+            (op.mcp_tool_name, op.name)
+            for op in ALL_OPERATIONS
+            if not hidden_from_mcp(op.name, code_upload_tools=True)
+        )
+    )
+
+
+def loom_op_help() -> list[str]:
+    """The `op` values a `loom_op` call reads as a help call, which runs no op, sorted. The
+    SDK tool helpers add no scope to such a call and check nothing it answers."""
+    from server.transport.mcp_op import LOOM_OP_HELP_NAMES
+
+    return sorted(LOOM_OP_HELP_NAMES)
+
+
+def no_default_namespace_ops() -> list[str]:
+    """The ops an MCP call that names no namespace is given none for, sorted: those MCP
+    fills no default namespace into (`arg_check.fills_namespace`), and the op `loom_search`
+    runs, which reads the caller's home and own namespaces and drops one a call names
+    (`mcp_auth._screen_tool_call`). The SDK tool helpers add the Agent's namespace to a call
+    of any other op they know: a newer op's fill is the server's to decide."""
+    from server.operations.registry import ALL_OPERATIONS
+    from server.transport.arg_check import fills_namespace
+    from server.transport.mcp_call import SEARCH_OP
+
+    unfilled = {op.name for op in ALL_OPERATIONS if not fills_namespace(op.name)}
+    return sorted(unfilled | {SEARCH_OP})
+
+
+def mcp_agent_aliases() -> dict[str, str]:
+    """The MCP client names the server takes as another agent id, each with that id,
+    sorted (`mcp_identity.CLIENT_AGENT_ALIASES`). The SDK tool helpers fold an Agent's
+    name with it as the server folds the connection's client name."""
+    from server.transport.mcp_identity import CLIENT_AGENT_ALIASES
+
+    return dict(sorted(CLIENT_AGENT_ALIASES.items()))
+
+
+def mcp_agent_max_chars() -> int:
+    """The longest agent id the server makes of an MCP client name."""
+    from server.transport.mcp_identity import AGENT_MAX_CHARS
+
+    return AGENT_MAX_CHARS
+
+
+def toolset_max_chars() -> int:
+    """The longest toolset value a token mint takes."""
+    from server.operations.toolsets import TOOLSET_MAX_CHARS
+
+    return TOOLSET_MAX_CHARS
+
+
+def reply_chars_max() -> int:
+    """The largest `reply_chars` a call or an MCP connection may send."""
+    from server.operations.reply_shape import REPLY_CHARS_WIRE_MAX
+
+    return REPLY_CHARS_WIRE_MAX
+
+
 def applied_fields() -> dict[str, dict[str, str]]:
     """`server.operations.applied_fields.APPLIED_FIELDS`, checked against the registry:
     each op is served, each field is one of its input's (`entries[].f` one of each

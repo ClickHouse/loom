@@ -6,7 +6,8 @@ of the op's input is on the tool's hidden list, and so is each item field
 `CONTEXT_HIDDEN_ITEM_FIELDS` names, documented in docs/reference/mcp.md, and served when
 sent. The schemas are built from the op's input model alone, so the listing
 is the same for every caller, namespace and source (`tests/unit/test_context_fixed_sets.py`
-holds every option to one list). Pure, no I/O.
+holds every option to one list). An object option of `CONTEXT_BARE_OBJECTS` is listed as an
+object alone, its description naming its options. Pure, no I/O.
 """
 
 from __future__ import annotations
@@ -20,13 +21,13 @@ from server.operations.toolsets import _MCP_CONTEXT_OPS, CONTEXT_TOOLSET, toolse
 from server.transport.mcp_descriptions import CONTEXT_FIELD_DESCRIPTIONS
 from server.transport.mcp_op import LOOM_OP_TOOL_NAME
 from server.transport.mcp_schemas import (
+    _nested_unmarked,
     _without_unused_defs,
     shaped_input_schema,
     strip_model_docstring,
 )
 
-# Each typed tool's listed options on a `context` listing, in listed order. A name the
-# op's input does not hold yet is in CONTEXT_RESERVED and listed once the input holds it.
+# Each typed tool's listed options on a `context` listing, in listed order.
 CONTEXT_FIXED_SETS: Mapping[str, tuple[str, ...]] = {
     "loom_search": (
         "query",
@@ -111,6 +112,8 @@ CONTEXT_HIDDEN: Mapping[str, frozenset[str]] = {
             "include_per_item",
             "recheck_permissions",
             "audience",
+            "expand",
+            "facet_values",
         }
     ),
     "loom_fetch": frozenset(
@@ -130,6 +133,7 @@ CONTEXT_HIDDEN: Mapping[str, frozenset[str]] = {
             "draft_id",
             "include_per_item",
             "audience",
+            "explain",
         }
     ),
     "loom_query": frozenset(
@@ -151,10 +155,17 @@ CONTEXT_HIDDEN_ITEM_FIELDS: Mapping[str, Mapping[str, frozenset[str]]] = {
     "loom_query": {"calls": frozenset({"source", "sql"})},
 }
 
-# Fixed-set options no op input holds yet: the listing keeps their place and budget, and
-# lists each once its op takes it.
-CONTEXT_RESERVED: frozenset[str] = frozenset(
-    {"linked_to", "not_linked", "facets", "facet_counts", "links"}
+# The listed object options a `context` listing shows as an object alone: the option's
+# description names the nested options a caller picks, every nested option is served when
+# sent, and docs/reference/mcp.md documents them. Each nested schema would cost the
+# listing more than its sentence does.
+CONTEXT_BARE_OBJECTS: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("loom_search", "linked_to"),
+        ("loom_search", "not_linked"),
+        ("loom_search", "facets"),
+        ("loom_fetch", "links"),
+    }
 )
 
 # The order a `context` listing shows its tools in: the typed tools in the roster's order,
@@ -177,26 +188,29 @@ def context_alone(toolset: str) -> bool:
 
 def context_input_schema(op: Operation) -> dict[str, Any]:
     """The input schema of ``op``'s tool on a `context` listing: the options of its fixed
-    set the op's input holds, in that order, each with its context description and
+    set, in that order, each with its context description and
     without the hidden mark another listing drops it by (`revision`, `reply_chars`), the
     required ones among them, and the definitions they reference, without the model
-    docstrings the options' descriptions already say and the item fields the tool hides
-    (`CONTEXT_HIDDEN_ITEM_FIELDS`)."""
+    docstrings the options' descriptions already say, the fields a nested model marks
+    `MCP_HIDDEN` and the item fields the tool hides (`CONTEXT_HIDDEN_ITEM_FIELDS`)."""
     tool = op.mcp_tool_name
     full = shaped_input_schema(op)
     props = full["properties"]
     listed = {
         name: {
-            **{k: v for k, v in props[name].items() if k != "x-mcp-hidden"},
+            **(
+                {"type": "object"}
+                if (tool, name) in CONTEXT_BARE_OBJECTS
+                else {k: v for k, v in props[name].items() if k != "x-mcp-hidden"}
+            ),
             "description": CONTEXT_FIELD_DESCRIPTIONS[(tool, name)],
         }
         for name in CONTEXT_FIXED_SETS[tool]
-        if name in props
     }
     schema: dict[str, Any] = {"type": "object", "properties": listed}
     if required := [name for name in full.get("required", ()) if name in listed]:
         schema["required"] = required
-    if defs := full.get("$defs"):
+    if defs := _nested_unmarked(full).get("$defs"):
         schema["$defs"] = {name: strip_model_docstring(body) for name, body in defs.items()}
     for option, hidden in CONTEXT_HIDDEN_ITEM_FIELDS.get(tool, {}).items():
         _hide_item_fields(schema, option, hidden)

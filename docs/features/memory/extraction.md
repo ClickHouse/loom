@@ -80,7 +80,10 @@ on the queue extracting a session's windows in order, which a retry breaks: a wi
 whose extraction failed is claimed again after its backoff, while the session's later
 windows go on, so a request to forget in one of those retires nothing the failed window
 stores on its retry. A request with no session, or with agent `*` or `-`, retires
-nothing. Its window's own facts under the key stay out of the write either way.
+nothing. Its window's own facts under the key stay out of the write either way. The
+request, and what the user said instead, are read from the user's own turns, not from the
+extractor's output, so a server with no server-side LLM (`LOOM_LLM_PROVIDER=none`), which
+extracts nothing, still retires the target and stores the replacement.
 
 **A stored fact said again** by a later coding capture is dropped when the verifier
 finds the memory that states it. `loom.verify_durable` reads the stored memories nearest
@@ -198,6 +201,8 @@ assistant turn states as its premise, what its turns ask to forget, and its turn
 evidence and verbatim chunks. An embedding is not one of these calls: the capture's turns
 are still embedded to read the memories near them, and what it stores is embedded as it
 is written. Other captures (a conversation, a trajectory replay) are extracted as before.
+A server with no server-side LLM (`LOOM_LLM_PROVIDER=none`) reads every session capture
+this way; any other capture keeps the same writes except the fix record.
 
 ### A user's decision adopts a stored idea
 
@@ -510,11 +515,11 @@ trajectory replay, is judged like every fact. The record is written through
 
 #### The record without a model
 
-On a deployment with `LOOM_MEMORY_EXTRACT_SESSION_CAPTURES=false` no extractor is asked
-for the record, and on any deployment the extractor may leave none. When the capture's
-client named the definitions the change is in (the `definitions` of its `changed_files`),
-the record is then stated from them, at most six files and four names of each, and from
-the commands that passed:
+On a deployment with `LOOM_MEMORY_EXTRACT_SESSION_CAPTURES=false` or
+`LOOM_LLM_PROVIDER=none` no extractor is asked for the record, and on any deployment the
+extractor may leave none. When the capture's client named the definitions the change is in
+(the `definitions` of its `changed_files`), the record is then stated from them, at most
+six files and four names of each, and from the commands that passed:
 
 ```text
 Fixed in `parse_header` and `Parser` in http/parse.py. Tests passed after the change:
@@ -843,6 +848,16 @@ back as a new fact. A coding capture's fact that a stored memory already states 
 by `loom.verify_durable`, which reinforces that memory.
 See [Claude Code](../integrations/claude-code.md).
 
+A session that saved or read a [private note](../namespaces-and-sharing.md#private-notes)
+repeats it too. In any namespace but the person's own, the sentences of `messages`,
+`last_messages` and `session_values` that restate one of the person's notes, and their keys
+in `served_keys`, are cut before the turns are stored as evidence or queued, and a fact that
+still restates one is not written. A capture whose every turn is cut writes nothing. The
+facts distilled from observed steps (`observe.record`) leave out the notes of the person who
+wrote each step, one saved after the step included. While the notes cannot be read, the call
+answers 503 `OVERLOADED` with `reason: "private_notes_unread"`, and a queued capture or a
+session of observed steps waits.
+
 ## Fact quality on the read side
 
 A deterministic classifier (`server/memory/domain/fact_quality.py`) runs on agent-facing reads
@@ -854,7 +869,7 @@ observe distiller writes (environment facts and pitfalls from one session), it k
 from the vector legs, the closest: sessions in one place write
 hints that restate each other in other words. Nothing is deleted.
 
-To clean stored rows, `loom demote-activity-narration` demotes (confidence × 0.25) or
+To clean stored rows, `loom demote-activity-narration` lowers their confidence (× 0.25) or
 labels them through `memory.apply`. It is a dry run without `--apply`;
 `--classifier fact_quality` applies every junk class; keys an agent read by name in the
 last `--days` are left alone. It never deletes.
@@ -891,8 +906,10 @@ only that user's batches. Until a batch runs, `memory.search` and `memory.ask` r
 `pending_extraction`. With the worker off, deferred saves stay `pending`.
 
 Model spend is recorded as one `worker.extraction_queue` ledger row for each replay that
-spent, under the request's namespace, agent, user and session, whether the replay
-finished, failed or was cut short. It counts toward the namespace's and the user's
+spent, under the request's namespace, agent, user, session and run, whether the replay
+finished, failed or was cut short. The `observe_extract` worker writes one
+`worker.observe_extract` row the same way for each session it distils, under the run its
+observations share. Both count toward the namespace's and the user's
 [daily spend caps](../observability/cost-and-usage.md#daily-spend-caps).
 
 Through the `anthropic` provider, a replay's calls ask for their cached system prompt
@@ -1170,20 +1187,18 @@ attestation. Nothing new is stored.
   `decision` row is `decided`, and every other row is `""`. A pinned row is always
   `decided`: a pin is a person standing behind it.
 
-A line printed for an agent (the `context.pack` sections, `loom_search`, the reader block,
-the pre-edit block) carries one label before an undecided memory's text, `(undecided)` or
-`(undecided, said=assistant)`, and its section opens with one legend line naming each
-label it printed:
+A line `loom_search` or the reader block prints for an agent carries one label before an
+undecided memory's text, `(undecided)` or `(undecided, said=assistant)`, and its section
+opens with one legend line naming each label it printed:
 
 ```text
 undecided: put forward, never decided; said=assistant: said by the assistant, adopted by no user turn; lines marked undecided are not rules: ask the user before acting on one.
 ```
 
 Where a line names its writer (`by=`), the said part adds "(by names whose session saved
-it, not who said it)". A raw `context.pack` reply prints each legend part once. A
-labelled line has no `[use: …]` tail, and `use_guidance.reasons` carries
-`stage_undecided`. The `memory.ask` window marks the row in its type parenthesis,
-`(decision; undecided, not a rule)`.
+it, not who said it)". A labelled line has no `[use: …]` tail, and
+`use_guidance.reasons` carries `stage_undecided`. The `memory.ask` window marks the row in
+its type parenthesis, `(decision; undecided, not a rule)`.
 
 A capture stores a floated idea as the option, then the hedge: "Move CI caching to a
 Redis sidecar — floated by the assistant; the user said maybe later". A decided row
@@ -1191,9 +1206,9 @@ prints the option alone, so a pinned idea loses the hedge on every line, and an
 undecided decision record's statement prints without its "Proposed" verb. The JSON
 `value` stays the stored text; `stage` says how to read it.
 
-No undecided memory reaches the session-start primer (its pinned and recent listings and
-its search), the memory stack, the profile, a symbol's lessons, the review brief's
-decision listing or the memory excerpts of `code.ask`. A search still finds it,
+No undecided memory reaches `context.pack` in any mode, the memory stack,
+`memory.for_file` (the pre-edit block), the profile, a symbol's lessons, the review
+brief's decision listing or the memory excerpts of `code.ask`. A search still finds it,
 labelled, and `memory.list undecided_only=true` lists every one, as the dashboard's
 Memories page does under Status → Undecided. An agent that meets an undecided line asks
 the user before acting on it and never rewrites it as decided; the user decides it by
@@ -1207,10 +1222,11 @@ then reads decided whether or not it is pinned
 ### Why a memory no longer appears at session start
 
 A memory a coding session stored from an option nobody decided (an assistant's
-suggestion, or a user's "maybe") reads `stage=undecided`. Loom leaves it out of the
-session-start primer, the profile and the memory stack, and a search still finds it,
-labelled `(undecided)` or `(undecided, said=assistant)`. Older memories said by the
-assistant alone are read the same way. To make one standing context, decide it: say so
+suggestion, or a user's "maybe") reads `stage=undecided`. Loom leaves it out of every
+`context.pack` (session start and prompts), the block before an edit, the profile and the
+memory stack, and a search still finds it, labelled `(undecided)` or
+`(undecided, said=assistant)`. Older memories said by the assistant alone are read the same
+way. To make one standing context, decide it: say so
 in a session ("yes, move CI caching to the Redis sidecar"), and the session's capture
 adopts it; or pin it, or edit it on the dashboard. To see them all, filter the
 dashboard's Memories by Status → Undecided. A capture held in capture review, when that
@@ -1343,7 +1359,7 @@ Field lists: [operations reference](../../reference/operations.md#memory),
 | `observation_date`             | `YYYY-MM-DD` anchor for relative dates. Unset: `LOOM_MEMORY_EXTRACT_OBSERVATION_DATE_DEFAULT` (`request_time`, today UTC).                                                                                                                                                                                                                                                                                                     |
 | `extra_tags`                   | Added to every extracted fact. `source:<client>` marks a coding capture.                                                                                                                                                                                                                                                                                                                                                       |
 | `extraction_instructions`      | A prompt suffix (up to 4,096 characters). The [operator's policy](#operator-extraction-policy) outranks it.                                                                                                                                                                                                                                                                                                                    |
-| `record_schema` + `memory_key` | Extract one typed record ([typed records](./writing.md#typed-records)). Never deferred by the allowlist.                                                                                                                                                                                                                                                                                                                       |
+| `record_schema` + `memory_key` | Extract one typed record ([typed records](./writing.md#typed-records)). Never deferred by the allowlist. Under `LOOM_LLM_PROVIDER=none` the turns are kept as evidence and no record is written.                                                                                                                                                                                                                               |
 | `valid_at`                     | Fallback validity time for facts the extractor did not anchor; not taken by a fact that ended on or before it.                                                                                                                                                                                                                                                                                                                 |
 | `defer`                        | `true` queues instead of extracting inline; `false` extracts inline even for an agent on `LOOM_EXTRACTION_DEFER_AGENTS`.                                                                                                                                                                                                                                                                                                       |
 | `agent_learnings`              | `false` stops filing the assistant's rules for this call ([above](#rules-the-assistant-states-about-itself)); only the setting turns it on.                                                                                                                                                                                                                                                                                    |
@@ -1372,6 +1388,8 @@ Field lists: [operations reference](../../reference/operations.md#memory),
 - `learning_candidates`: rules that wrote a new candidate or this session's support of one.
 - `adopted`: stored undecided memories this capture's user turns decided, each revised
   into a new version ([adoption](#a-users-decision-adopts-a-stored-idea)).
+- `dropped_private`: facts not written because they restate one of the caller's private
+  notes ([echoes](#echoes-session_values)); told only to the person who owns the notes.
 - `ignored_args`: request fields not applied: unknown keys, `agent_learnings=true`
   while the setting is off, and `proposed` and `expire_offered_before` in a namespace that
   is not the caller's own.

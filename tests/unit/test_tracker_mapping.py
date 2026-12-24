@@ -163,6 +163,19 @@ def test_identifiers_are_checked_and_literals_quoted() -> None:
         m.render({"cast": ["title", "Array(String)); DROP"]}, cols)
 
 
+@pytest.mark.parametrize("name", ["title\n", "acme\n"])
+def test_a_name_with_a_final_newline_is_refused(name: str) -> None:
+    # `$` alone matches before a final newline; the name would land between backticks with it.
+    with pytest.raises(m.MappingError, match="is not a column name"):
+        m.quote_ident(name)
+    with pytest.raises(m.MappingError, match="is not a table name"):
+        m.TableMap(source=name).ref("tracker")
+    with pytest.raises(m.MappingError, match="is not a table name"):
+        m.TableMap(source=f"acme.{name}").ref("tracker")
+    with pytest.raises(m.MappingError, match="is not a column name"):
+        m.TableMap(source="issues").ref(name)
+
+
 # ---- rendering a mapped table ------------------------------------------------------
 
 
@@ -404,6 +417,10 @@ async def test_a_source_row_carries_its_mapping(monkeypatch) -> None:
     inserted: list[dict] = []
 
     class _Ch:
+        async def query_one(self, sql: str, params: dict | None = None) -> dict:
+            assert "max(version) + 1" in sql and "FROM loom.qa_sources" in sql
+            return {"v": 10 * (len(inserted) + 1)}  # `next_version`'s read
+
         async def insert(self, table: str, rows: list[dict], *a: Any, **k: Any) -> None:
             inserted.extend(rows)
 
@@ -416,6 +433,7 @@ async def test_a_source_row_carries_its_mapping(monkeypatch) -> None:
         sources.DbSource(**{**src.__dict__, "mapping_json": '{"x":1}'}), password="p", ch=_Ch()
     )
     assert inserted[0]["mapping_json"] == "" and inserted[1]["mapping_json"] == '{"x":1}'
+    assert [row["version"] for row in inserted] == [11, 21]  # one past each read
 
 
 def test_checks_follow_the_tracker_then_the_deployment(monkeypatch) -> None:

@@ -361,6 +361,7 @@ EXEMPT: dict[str, str] = {
             "knowledge.source.set_rules",
             "knowledge.synthesize",
             "memory.assign_category",
+            "memory.clean_up",
             "memory.consolidate",
             "memory.consolidate_apply",
             "memory.dedup_collapse",
@@ -370,6 +371,9 @@ EXEMPT: dict[str, str] = {
             "memory.outcome_run",
             "memory.reindex",
             "memory.resolve_orphan_duplicates",
+            # It reads the heads of the memories its rows name, and the test's ClickHouse
+            # holds no such row.
+            "memory.change_requests",
             # Its ids name suggestions, which the test's ClickHouse does not hold.
             "memory.suggestion_decide",
             "memory.sweep_expired",
@@ -395,6 +399,7 @@ EXEMPT: dict[str, str] = {
             "knowledge.suites.publish",
             # Its kinds gate reads the test's ClickHouse, which holds no live replica.
             "memory.set_aside",
+            "memory.suggest_change",
         ),
         _ROLLOUT,
     ),
@@ -414,6 +419,8 @@ EXEMPT: dict[str, str] = {
             "knowledge.source.worker_register",
             "knowledge.source.worker_resources",
             "knowledge.source.worker_unlink",
+            "memory.change_request_decide",
+            "memory.move_to_team",
             "memory.proposal_decide",
         ),
         _SIGNED_IN,
@@ -445,6 +452,7 @@ _DOCUMENT = {
     "hit": 1,
     "hidden_json": "",
     "hidden_visible": [],
+    "source_class": "asserted",
     "content": "a document",
 }
 _OFFERS = [

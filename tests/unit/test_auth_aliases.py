@@ -287,7 +287,8 @@ _LIST_TIES = (
 )
 # The list's own statement: its accounts and the verified aliases at its addresses.
 _LIST_TIES_AND_ALIASES = (
-    f"{_LIST_TIES} UNION ALL SELECT d.address, a.person, a.address, true"
+    f"{_LIST_TIES} UNION ALL SELECT d.address AS tie_key, a.person AS owner_email,"
+    " a.address AS contact_email, true AS alias"
     " FROM unnest($3::text[]) AS d(address)"
     " CROSS JOIN LATERAL (SELECT person, address FROM loom.person_aliases"
     " WHERE org = $1 AND state = 'verified' AND address = d.address LIMIT 8) AS a"

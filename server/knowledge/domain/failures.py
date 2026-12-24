@@ -15,7 +15,7 @@ imports neither the clients nor the stores.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, Literal, get_args
+from typing import Any, Literal, TypeGuard, get_args
 
 FailureClass = Literal["item", "dependency"]
 Dependency = Literal["embedder", "extractor", "store", "upstream"]
@@ -47,6 +47,8 @@ DEPENDENCY_BY_NAME: Mapping[str, Dependency] = {
     "ProviderUnavailableError": "embedder",
     "EmbedTimeoutError": "embedder",
     "RetryBudgetExhaustedError": "embedder",
+    "EmbedderKeyMissing": "embedder",
+    "EmbedderExtraMissing": "embedder",
     "BackendUnavailableError": "store",
     "BackendTimeoutError": "store",
     "PostgresUnavailableError": "store",
@@ -125,6 +127,11 @@ def wait_passes(entry: Any) -> int | None:
     if isinstance(entry, list) and len(entry) == 3 and isinstance(entry[1], int):
         return entry[1]
     return None
+
+
+def given_up(entry: Any) -> TypeGuard[list[Any]]:
+    """Whether a `file_waits` entry waited all its passes (GIVE_UP_PASSES)."""
+    return (wait_passes(entry) or 0) >= GIVE_UP_PASSES
 
 
 def failed_counts(waits: Mapping[str, Any]) -> dict[str, int]:

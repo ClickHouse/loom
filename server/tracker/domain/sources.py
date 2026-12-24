@@ -335,7 +335,7 @@ def _endpoint_from_json(key: str, name: str, org: str, raw: Any) -> TrackerEndpo
     )
 
 
-_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 def _column_renames(key: str, raw: Any) -> tuple[tuple[str, str, str], ...]:
@@ -350,7 +350,7 @@ def _column_renames(key: str, raw: Any) -> tuple[tuple[str, str, str], ...]:
     for table, renames in raw.items():
         for col, live in (renames or {}).items() if isinstance(renames, dict) else ():
             triple = (str(table), str(col), str(live))
-            if all(_IDENT_RE.match(x) for x in triple):
+            if all(_IDENT_RE.fullmatch(x) for x in triple):
                 out.append(triple)
             else:
                 _warn_once(

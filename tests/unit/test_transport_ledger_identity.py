@@ -12,7 +12,9 @@ published identity is the one the gate authorized. The budget row of a call name
 ledger row's agent. On an MCP connection that has an agent default the ledger row of a
 call that names no agent, or the connection's, is filed under the connection's agent for
 every op, and the spans and the read receipt of an op whose input has no agent field
-carry it.
+carry it. A call that names no session is filed, published and receipted under the
+conversation its client declared; without one, an MCP call's spans and receipt carry its
+connection's id.
 """
 
 from __future__ import annotations
@@ -27,12 +29,14 @@ from fastapi.testclient import TestClient
 
 from server.llm import customer
 from server.memory.app import read_receipts
-from server.observability import genai, otel
+from server.observability import genai, invocation, otel
 from server.operations.registry import OPERATIONS_BY_NAME
+from server.tasks.domain.session_runs import session_run_id
 from server.transport import http as http_mod
 from server.transport import mcp_call, post_rows
 from server.transport._common import ledger_identity
 from tests.unit.mcp_probe import serve_probe
+from tests.unit.principals import acting_as
 
 TENANT = {"org": "acme", "namespace": "n"}
 DOCUMENT = {**TENANT, "source_uri": "doc://a"}
@@ -56,6 +60,10 @@ class _Served:
     receipt_agents: list[str] = dataclasses.field(default_factory=list)
     # Per handler run: the user and the person the read receipt of the request names.
     receipt_users: list[tuple[str, str]] = dataclasses.field(default_factory=list)
+    # Per handler run: the session of the ledger row, the published one, the receipt's.
+    sessions: list[tuple[str, str, str]] = dataclasses.field(default_factory=list)
+    # Per handler run: the run the read receipt of the request names.
+    receipt_runs: list[str] = dataclasses.field(default_factory=list)
     sent: dict[str, Any] = dataclasses.field(default_factory=dict)
 
     def over_http(self, body: dict[str, Any], **headers: str) -> None:
@@ -67,16 +75,15 @@ class _Served:
         )
         assert answered.status_code == 200, answered.text
 
-    def over_mcp(self, body: dict[str, Any]) -> None:
+    def over_mcp(self, body: dict[str, Any], **declared: str) -> None:
+        """One tool call, whose `_meta.loom` holds `declared`."""
         self.sent = dict(body)
-        out = asyncio.run(
-            mcp_call._call_tool(
-                1,
-                {"name": self.op.mcp_tool_name, "arguments": self.sent},
-                auth=self.tokens["alice"],
-                mcp_session_id="conn-9",
+        params = {"name": self.op.mcp_tool_name, "arguments": self.sent}
+        meta = {"_meta": {"loom": declared}}
+        with invocation.mcp_call(meta, {}, self.op.name, toolset="coding"):
+            out = asyncio.run(
+                mcp_call._call_tool(1, params, auth=self.tokens["alice"], mcp_session_id="conn-9")
             )
-        )
         assert out["result"]["isError"] is False, out
 
 
@@ -94,7 +101,11 @@ def _serve(monkeypatch: pytest.MonkeyPatch, name: str, **token: Any) -> _Served:
                 ledger_identity(served.op.name, served.sent)["user_id"],
             )
         )
+        filed = ledger_identity(served.op.name, served.sent)["session_id"]
         reader = read_receipts.receipt_reader(input)
+        published = genai.admitted_identity().get("session_id", "")
+        served.sessions.append((filed, published, reader.session_id))
+        served.receipt_runs.append(reader.run_id)
         served.receipt_agents.append(reader.agent)
         served.receipt_users.append((reader.user_id, reader.person))
         return base.output_model.model_construct()
@@ -305,3 +316,56 @@ def test_an_unmapped_person_a_trusted_caller_names_is_the_calls_user(
     assert served.users == [(person, person, person)]
     assert _tenant_and_user(served.stamps[-1]) == ("acme", "n", person)
     assert served.receipt_users == [(person, person)]
+
+
+_DECLARED = "conv-7"
+_READS = [
+    pytest.param("knowledge.get", DOCUMENT, id="input-has-no-session"),
+    pytest.param("memory.get", MEMORY, id="input-has-a-session"),
+    pytest.param("memory.get", {**MEMORY, "session_id": ""}, id="an-empty-session"),
+]
+
+
+@pytest.mark.parametrize(("name", "body"), _READS)
+def test_a_call_without_a_session_is_filed_under_the_declared_one(
+    monkeypatch: pytest.MonkeyPatch, name: str, body: dict[str, Any]
+) -> None:
+    """Fails when the ledger row, the spans or the read receipt of a call that names no
+    session names another than the conversation its client declared, over either transport."""
+    served = _serve(monkeypatch, name)
+    served.over_http(body, **{"X-Loom-Conversation-Id": _DECLARED})
+    served.over_mcp(body, conversation_id=_DECLARED)
+    assert served.sessions == [(_DECLARED,) * 3] * 2
+
+
+@pytest.mark.parametrize("read_scope", ["namespace", "own_session"])
+def test_an_argument_and_a_pin_win_over_the_label(
+    monkeypatch: pytest.MonkeyPatch, read_scope: str
+) -> None:
+    """Fails when the declared conversation replaces the session a call names, which a
+    token narrowed to a session also reads as."""
+    served = _serve(monkeypatch, "memory.get", read_scope=read_scope, read_user_id="u-1")
+    named = {**MEMORY, "session_id": "s-1"}
+    served.over_http(named, **{"X-Loom-Conversation-Id": _DECLARED})
+    served.over_mcp(named, conversation_id=_DECLARED)
+    assert served.sessions == [("s-1",) * 3] * 2
+
+
+def test_a_row_with_no_org_takes_no_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a row under no org holds the declared conversation: such a row holds no
+    agent, user or session of the call."""
+    auth = _serve(monkeypatch, "memory.get").tokens["orgless"]
+    with invocation.bind({"conversation_id": _DECLARED}), acting_as(auth):
+        filed = ledger_identity("memory.get", {"memory_key": "k"}, failed=True)
+    assert (filed["org"], filed["session_id"]) == ("-", "-")
+
+
+def test_an_undeclared_call_keeps_its_connections_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when an MCP call whose client declares no conversation (the plugin with
+    `LOOM_SHUNT_REPORT=off`, Codex always) is filed under a session, or its spans and
+    receipt under another id than its connection's or another run than the connection's."""
+    served = _serve(monkeypatch, "knowledge.get")
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _cli_defaults)
+    served.over_mcp(DOCUMENT)
+    assert served.sessions == [("-", "conn-9", "conn-9")]
+    assert served.receipt_runs == [session_run_id("acme", "svc-pinned", "conn-9")]

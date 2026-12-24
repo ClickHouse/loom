@@ -17,9 +17,10 @@ import {
   listLearnings,
   reviewLearning,
   listAutoResolved,
+  autoResolvedNow,
   listUnsuperseded,
   auditInstant,
-  restoreMemory,
+  CLEAN_UP_REASONS,
   isSingleUser,
   openConflicts,
   autoResolveReasonText,
@@ -43,6 +44,7 @@ import {
 import { curatorStatus, type CuratorDraft } from "../../api/curator";
 import { settles, type KindCount, type ReviewWork } from "../../api/reviewWork";
 import { countSuggestions, SUGGESTION_KIND } from "../../api/suggestionCount";
+import { countEntitySuggestions, ENTITY_SUGGESTION_KIND } from "../../api/entitySuggestionCount";
 import { CuratorPanel } from "./Curator";
 import {
   ACCEPTED_AND_RESOLVED,
@@ -77,6 +79,7 @@ import { BusyButton } from "../../components/ui/BusyButton";
 import { ScopeBadge } from "../../components/ScopeBadge";
 import { toast, toastError } from "../../components/Toast";
 import { confirmAction } from "../../components/ConfirmDialog";
+import { bringBack } from "../../lib/bringBack";
 import { fmtInt, formatValue, truncate, SENSITIVE_READ_BY_KEY } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
 import { useNamespaceRoleRead, type NamespaceRole } from "../../lib/namespaceRole";
@@ -114,7 +117,7 @@ function sharedReviewCount(id: { org: string; namespace: string }, fresh = false
   return shared(key, 25_000, () => countReview({ org: id.org, namespace: id.namespace }, { fresh }));
 }
 
-/** The namespace's pending suggestions (`countSuggestions`), which the page's worklist
+/** The kinds and links Loom suggested (`countSuggestions`), which the page's worklist
  *  read leaves out (`REVIEW_KINDS`), once per 25 s for every asker; null when the worklist
  *  did not count them. Its key starts as the worklist's does, so the decision that forgets
  *  those counts (`invalidateReviewWork`) forgets it too, and the first count after it is
@@ -122,6 +125,14 @@ function sharedReviewCount(id: { org: string; namespace: string }, fresh = false
 function sharedSuggestionCount(id: { org: string; namespace: string }): Promise<number | null> {
   const key = `review_work:suggestions:${id.org}/${id.namespace}`;
   return shared(key, 25_000, () => readAfterDecision(key, (fresh) => countSuggestions(id, fresh)));
+}
+
+/** The namespace's open entity suggestions (`countEntitySuggestions`), counted for a
+ *  namespace admin, the one role the kind is shown to, as the pending suggestions are
+ *  (`sharedSuggestionCount`). */
+function sharedEntitySuggestionCount(id: { org: string; namespace: string }): Promise<number | null> {
+  const key = `review_work:entity_suggestions:${id.org}/${id.namespace}`;
+  return shared(key, 25_000, () => readAfterDecision(key, (fresh) => countEntitySuggestions(id, fresh)));
 }
 
 const DiscussionReviewTab = lazy(() => import("./DiscussionReview").then((m) => ({ default: m.DiscussionReviewTab })));
@@ -145,24 +156,30 @@ const UpstreamChangesPanel = lazy(() =>
   import("./UpstreamChangesTab").then((m) => ({ default: m.UpstreamChangesPanel })),
 );
 
+// The Entity suggestions tab's code loads the same way, with the entity client.
+const EntitySuggestionsPanel = lazy(() =>
+  import("./EntitySuggestionsTab").then((m) => ({ default: m.EntitySuggestionsPanel })),
+);
 // The Suggestions tab's code loads the same way, with its client.
 const SuggestionsPanel = lazy(() => import("./SuggestionsTab").then((m) => ({ default: m.SuggestionsPanel })));
 // The Other tab's code loads the same way, with the worklist card's sections it shows.
 const OtherDecisionsPanel = lazy(() => import("./OtherDecisions").then((m) => ({ default: m.OtherDecisionsPanel })));
+const LinkAuditsPanel = lazy(() => import("./LinkAudits").then((m) => ({ default: m.LinkAuditsPanel })));
 
 /**
  * Review queue — what waits for a person in a namespace, in two groups.
  *
  * To decide: a tab per queue, with its count, shown while something waits in it, while it is
  * open, or when the address asks for it. The counts are the namespace.worklist counts
- * (`sharedReviewWork`) the sidebar's badge sums, and the pending suggestions, a worklist
- * count of their own (`sharedSuggestionCount`), since those counts and the badge leave them
- * out. A queue whose kinds the caller's role is not shown is left out, and one
+ * (`sharedReviewWork`) the sidebar's badge sums, and the kinds and links Loom suggested, a
+ * worklist count of their own (`sharedSuggestionCount`), since those counts and the badge
+ * leave them out. A queue whose kinds the caller's role is not shown is left out, and one
  * the role reads but does not settle says who does.
  *   - Conflicts:   pairs of memories that disagree on a value
  *   - Proposals:   facts on trial, accepted or rejected by hand
- *   - Suggestions: the kinds and links Loom suggested from coding sessions, accepted or
- *                  rejected by a writer
+ *   - Suggestions: what agents ask a person to change on pinned and protected memories,
+ *                  then the kinds and links Loom suggested from coding sessions, each
+ *                  decided by a writer
  *   - Skills:      the skill drafts that wait, each opened on its skill's page, where it is
  *                  decided
  *   - Document drafts: agents' edits of the namespace's documents held under Agent drafts,
@@ -176,8 +193,12 @@ const OtherDecisionsPanel = lazy(() => import("./OtherDecisions").then((m) => ({
  *                  place of the list with its stages, evidence and cost
  *   - Upstream changes: the memories that rest on a memory that changed, one group per
  *                  changed upstream, each settled by edge
+ *   - Entity suggestions: the pairs of entity addresses that may name one entity, each
+ *                  with its evidence, decided by a namespace admin after a dry run
  *   - Meetings and chat: the meeting and Slack decisions no person confirmed yet, newest
  *                  meeting first, and those marked wrong
+ *   - Link audits: samples of a source extractor's links, labelled correct or incorrect by
+ *                  an admin until the extractor's links may be read as strong
  *   - Learnings:   the candidates the seeders proposed for promotion, with the curator's
  *                  drafted answers
  *   - Other:       what else waits for a decision, by kind, each row opening where it is
@@ -212,6 +233,8 @@ type QueueTab =
   | "curator"
   | "corrections"
   | "upstream"
+  | "link_audits"
+  | "entity_suggestions"
   | "other";
 // One name per tab, for its trigger and the document title.
 const QUEUE_TABS: Record<QueueTab, string> = {
@@ -232,12 +255,15 @@ const QUEUE_TABS: Record<QueueTab, string> = {
   curator: "Curator",
   corrections: "Corrections",
   upstream: UPSTREAM_TAB,
+  link_audits: "Link audits",
+  entity_suggestions: "Entity suggestions",
   other: "Other",
 };
 
 /** The worklist kinds with no tab of their own, which the Other tab lists. */
 export const OTHER_KINDS = [
   "user_contradicted",
+  "misleading_memory",
   "evidence_changed",
   "stale_section",
   "stale_term",
@@ -248,9 +274,9 @@ export const OTHER_KINDS = [
   "question",
 ];
 
-/** The worklist's counts with the pending suggestions', which its read leaves out
- *  (`REVIEW_KINDS`); a writer decides those. Null until both are read; a suggestions count
- *  that could not be read is not known. */
+/** The worklist's counts with that of the kinds and links Loom suggested, which its read
+ *  leaves out (`REVIEW_KINDS`); a writer decides those. Null until both are read; that count
+ *  is not known when it could not be read. */
 function withSuggestions(work: ReviewWork | "failed" | undefined, n: number | null | undefined): Work {
   if (work === undefined) return null;
   if (work === "failed" || n === null) return work;
@@ -259,29 +285,52 @@ function withSuggestions(work: ReviewWork | "failed" | undefined, n: number | nu
     : { ...work, counts: { ...work.counts, [SUGGESTION_KIND]: { n, capped: false, settleRole: "writer" } } };
 }
 
+/** The worklist's counts with the open entity suggestions', counted for a namespace admin
+ *  alone (`admin`): to any other role the kind is not shown. Null until the count is read;
+ *  a count that could not be read is not known. */
+function withEntitySuggestions(work: Work, admin: boolean, n: number | null | undefined): Work {
+  if (work === null || work === "failed") return work;
+  if (!admin) return { ...work, hidden: [...work.hidden, ENTITY_SUGGESTION_KIND] };
+  if (n === undefined) return null;
+  if (n === null) return work;
+  return {
+    ...work,
+    counts: { ...work.counts, [ENTITY_SUGGESTION_KIND]: { n, capped: false, settleRole: "admin" } },
+  };
+}
+
 /** The To decide tabs in order, each with the worklist kinds it lists. `own`: the op with
  *  which a caller below the settling role may still decide some of them (a writer its own
  *  session memories, an opener its correction, a participant a meeting's decisions). */
 const DECIDE: readonly { tab: QueueTab; kinds: readonly string[]; icon: IconName; own?: GatedNamespaceOp }[] = [
   { tab: "conflicts", kinds: ["conflict"], icon: "warning" },
   { tab: "proposals", kinds: ["proposal"], icon: "question", own: "memory.proposal_decide" },
-  { tab: "suggestions", kinds: [SUGGESTION_KIND], icon: "share-network" },
+  { tab: "suggestions", kinds: ["change_request", SUGGESTION_KIND], icon: "share-network" },
   { tab: "skills", kinds: ["skill_draft"], icon: "puzzle-piece" },
   { tab: "document_drafts", kinds: ["document_draft"], icon: "document" },
   { tab: "duplicates", kinds: ["duplicate"], icon: "copy" },
   { tab: "definitions", kinds: ["definition_dispute"], icon: "book" },
   { tab: "reports", kinds: ["report"], icon: "flag" },
   { tab: "corrections", kinds: ["correction"], icon: "pencil", own: "knowledge.corrections.cancel" },
-  { tab: "upstream", kinds: ["upstream_changed"], icon: "tree-structure" },
+  { tab: "upstream", kinds: ["upstream_changed", "names_replaced"], icon: "tree-structure" },
+  { tab: "entity_suggestions", kinds: [ENTITY_SUGGESTION_KIND], icon: "connect" },
   { tab: "meetings_chat", kinds: ["discussion_decision"], icon: "chat", own: "decision.review" },
   { tab: "learnings", kinds: ["learning", "curator_draft"], icon: "sparkle" },
+  { tab: "link_audits", kinds: ["extractor_audit_due"], icon: "check-in-circle" },
   { tab: "other", kinds: OTHER_KINDS, icon: "list-bulleted" },
 ];
 /** The To decide tabs that hold more than what waits (the Duplicates tab's repairs and merges,
  *  the Definitions list, the Reports history, the Corrections history, the decisions marked
- *  wrong): with nothing waiting they are under Browse, with no count. Meetings and chat is
- *  there once a decision is marked wrong, or while it is open. */
-const ALSO_BROWSED: readonly QueueTab[] = ["duplicates", "definitions", "reports", "corrections", "meetings_chat"];
+ *  wrong, every extractor's audit): with nothing waiting they are under Browse, with no
+ *  count. Meetings and chat is there once a decision is marked wrong, or while it is open. */
+const ALSO_BROWSED: readonly QueueTab[] = [
+  "duplicates",
+  "definitions",
+  "reports",
+  "corrections",
+  "meetings_chat",
+  "link_audits",
+];
 /** The Browse tabs in order. */
 const BROWSE: readonly { tab: QueueTab; icon: IconName }[] = [
   { tab: "auto", icon: "flash" },
@@ -361,10 +410,10 @@ export function ReviewQueue() {
   // knows: it is not asked, nor are the suggestions counted, and every tab shows with no
   // count. The suggestions' panel reads within the token's scope.
   const wholeNamespace = !memoryReadLimits(storedToken(), whoami).readScope;
-  // The pending suggestions: the namespace counted, and its count, null when it could not be
-  // read. Read again with each worklist answer (`held`), so the count moves with the other
-  // tabs' on the sidebar's five-minute read as after a decision; the 25 s share keeps the
-  // page load and a decision to one count each.
+  // The kinds and links Loom suggested: the namespace counted, and its count, null when it
+  // could not be read. Read again with each worklist answer (`held`), so the count moves with
+  // the other tabs' on the sidebar's five-minute read as after a decision; the 25 s share
+  // keeps the page load and a decision to one count each.
   const [suggested, setSuggested] = useState<{ scope: string; n: number | null } | null>(null);
   useAbortableEffect(
     (_signal, live) => {
@@ -378,9 +427,27 @@ export function ReviewQueue() {
     [identity.org, identity.namespace, decisions, wholeNamespace, held],
   );
   const suggestedHere = suggested?.scope === scopeKey ? suggested.n : undefined;
+  // The open entity suggestions, counted as the pending suggestions are, for a namespace
+  // admin only: to any other role the kind is not shown.
+  const entityReason = callReason("entity.suggestions", queueRole, whoami, identity.namespace);
+  const entityAdmin = entityReason === null;
+  const [entitySuggested, setEntitySuggested] = useState<{ scope: string; n: number | null } | null>(null);
+  useAbortableEffect(
+    (_signal, live) => {
+      if (!wholeNamespace || !entityAdmin) return;
+      const scope = `${identity.org}/${identity.namespace}`;
+      sharedEntitySuggestionCount(identity).then(
+        (n) => live() && setEntitySuggested({ scope, n }),
+        () => live() && setEntitySuggested({ scope, n: null }),
+      );
+    },
+    [identity.org, identity.namespace, decisions, wholeNamespace, held, entityAdmin],
+  );
+  const entityHere = entitySuggested?.scope === scopeKey ? entitySuggested.n : undefined;
   const work: Work = useMemo(
-    () => (wholeNamespace ? withSuggestions(held, suggestedHere) : "failed"),
-    [wholeNamespace, held, suggestedHere],
+    () =>
+      wholeNamespace ? withEntitySuggestions(withSuggestions(held, suggestedHere), entityAdmin, entityHere) : "failed",
+    [wholeNamespace, held, suggestedHere, entityAdmin, entityHere],
   );
   // The namespace whose counts this visit read: the tab the page opens on is picked from
   // them, not from an answer held from an earlier visit.
@@ -407,6 +474,8 @@ export function ReviewQueue() {
     callReason("memory.dedup_list", queueRole, whoami, identity.namespace) ??
     callReason("knowledge.dedup_list", queueRole, whoami, identity.namespace);
   const proposalsReason = callReason("memory.proposals", queueRole, whoami, identity.namespace);
+  // A role below admin sees what the audits need, and nothing is read.
+  const linkAuditsReason = callReason("knowledge.links.audit", queueRole, whoami, identity.namespace);
   // One below admin sees what the shared list needs, and the list is not read; the panel
   // reads the names whose definitions differ for a viewer and up.
   const definitionsReason = callReason("memory.definitions.list", queueRole, whoami, identity.namespace);
@@ -423,6 +492,8 @@ export function ReviewQueue() {
     reports: callReason("knowledge.reports.list", queueRole, whoami, identity.namespace) === null,
     corrections: callReason("knowledge.corrections.list", queueRole, whoami, identity.namespace) === null,
     meetings_chat: callReason("decision.review_queue", queueRole, whoami, identity.namespace) === null,
+    link_audits: linkAuditsReason === null,
+    entity_suggestions: entityAdmin,
   };
   // The name the Definitions tab's differing names are filtered to (`?term=`). Clearing it
   // rewrites the address in place, which draws nothing: the count draws the page again.
@@ -470,7 +541,7 @@ export function ReviewQueue() {
     setReadFor(null);
     setMoved("");
     setAutoOpened(false);
-    for (const key of ["tab", "check_state", "upstream"]) setViewParam(key, null);
+    for (const key of ["tab", "check_state", "upstream", "audit_source", "audit_extractor"]) setViewParam(key, null);
   }, [scopeKey]);
 
   // Whether a decision was marked wrong, which Meetings and chat lists: read once nothing
@@ -590,6 +661,8 @@ export function ReviewQueue() {
     if (t !== "schema_checks") setViewParam("check_state", null);
     // The upstream shown alone belongs to Upstream changes.
     if (t !== "upstream") setViewParam("upstream", null);
+    // The extractor picked belongs to Link audits.
+    if (t !== "link_audits") for (const key of ["audit_source", "audit_extractor"]) setViewParam(key, null);
   };
   const decides = tab ? DECIDE.find((d) => d.tab === tab && d.tab !== "other") : undefined;
   const decidesOwn =
@@ -784,6 +857,23 @@ export function ReviewQueue() {
                 time the tab opens. */}
             <Suspense fallback={<TableSkeleton label={UPSTREAM_LOADING} />}>
               <UpstreamChangesPanel key={scopeKey} />
+            </Suspense>
+          </Tabs.Content>
+          <Tabs.Content value="link_audits" aria-describedby={describedBy}>
+            {/* Keyed by namespace: another namespace's extractors are a new panel. */}
+            {linkAuditsReason ? (
+              <p className="m-0 text-sm text-text-muted">{linkAuditsReason}</p>
+            ) : (
+              <Suspense fallback={<TableSkeleton label="Loading link audits" />}>
+                <LinkAuditsPanel key={scopeKey} />
+              </Suspense>
+            )}
+          </Tabs.Content>
+          <Tabs.Content value="entity_suggestions" aria-describedby={describedBy}>
+            {/* Keyed by namespace: another namespace's pairs are a new panel. The panel lists
+                for a namespace admin, and tells any other role what it needs. */}
+            <Suspense fallback={<TableSkeleton label="Loading entity suggestions" />}>
+              <EntitySuggestionsPanel key={scopeKey} />
             </Suspense>
           </Tabs.Content>
           <Tabs.Content value="other">
@@ -2220,9 +2310,26 @@ function LearningsPanel({
 
 // ─── Auto-resolved panel ───────────────────────────────────────────────
 
-/** What became of a row after the Undo: restored, or `memory.restore` found it no longer
- *  retired behind that memory (restored, deleted or retired behind another since). */
-type UndoOutcome = "restored" | "gone";
+/** What became of a row after the Undo: restored, no longer retired as its record says
+ *  (restored, deleted or retired behind another since), or deleted too long ago. */
+type UndoOutcome = "restored" | "gone" | "too_late";
+
+/** How long a deleted memory can be restored. */
+const RESTORE_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
+
+/** What a memory the automatic clean-up expired shows, by its state now: nothing retired it,
+ *  so no Undo record tells. "undo" only while it stands as the clean-up left it, since an Undo
+ *  would also clear an expiry, or reverse a delete, of someone since. Null when not known. */
+function cleanUpState(r: AutoResolvedRow): UndoOutcome | "undo" | null {
+  if (!r.current) return null;
+  const { status, expired, as_cleaned_up } = r.current;
+  if (expired || status === "deleted") {
+    if (as_cleaned_up === undefined) return null;
+    if (!as_cleaned_up) return "gone";
+    return expired || Date.now() - auditInstant(r.ts) < RESTORE_WINDOW_MS ? "undo" : "too_late";
+  }
+  return status === "active" || status === "conflicted" ? "restored" : "gone";
+}
 
 // One retirement record: a memory retired twice shows up once per record.
 const entryKey = (r: AutoResolvedRow) => `${r.memory_id}@${r.ts}>${r.superseded_by}`;
@@ -2363,23 +2470,45 @@ function AutoResolvedPanel() {
       return next;
     });
 
+  // The server holds a replaced row to its record. A cleaned-up one has none to be held to, so
+  // its state is read again first.
+  const runUndo = async (r: AutoResolvedRow): Promise<UndoOutcome> => {
+    const { org, namespace } = identity;
+    let pastExpiry = false;
+    if (CLEAN_UP_REASONS.includes(r.reason)) {
+      const [now] = await autoResolvedNow({ org, namespace }, [r]);
+      const state = cleanUpState(now);
+      if (state === null) throw new Error("Couldn't read whether it changed since.");
+      if (state !== "undo") return state;
+      pastExpiry = !!now.current?.expired;
+    }
+    const { restored } = await bringBack(
+      { org, namespace, agent: r.agent },
+      r.memory_key,
+      { user_id: r.user_id, session_id: r.session_id, if_superseded_by: r.superseded_by || undefined },
+      pastExpiry,
+    );
+    return restored ? "restored" : "gone";
+  };
+
   const undo = async (r: AutoResolvedRow) => {
     const k = entryKey(r);
     if (busy.has(k)) return;
     setBusyFor(k, true);
     try {
-      const out = await restoreMemory(
-        { org: identity.org, namespace: identity.namespace, agent: r.agent },
-        r.memory_key,
-        { user_id: r.user_id, session_id: r.session_id, if_superseded_by: r.superseded_by },
-      );
+      const became = await runUndo(r);
       if (!mounted.current) return;
-      setOutcome((m) => new Map(m).set(k, out.restored ? "restored" : "gone"));
-      const said = out.restored ? `Restored ${r.memory_key}` : `${r.memory_key} changed since; nothing undone`;
+      const restored = became === "restored";
+      setOutcome((m) => new Map(m).set(k, became));
+      const said = restored
+        ? `Restored ${r.memory_key}`
+        : became === "too_late"
+          ? `${r.memory_key} can no longer be restored`
+          : `${r.memory_key} changed since; nothing undone`;
       // A screen reader repeats nothing when the text does not change: a trailing non-breaking
       // space makes a second Undo of the same key read again.
       setAnnouncement((prev) => (prev === said ? `${said}\u00a0` : said));
-      if (out.restored) toast("Restored", "ok");
+      if (restored) toast("Restored", "ok");
     } catch (e) {
       if (mounted.current) toastError("Failed", e);
     } finally {
@@ -2388,9 +2517,13 @@ function AutoResolvedPanel() {
   };
 
   const status = (r: AutoResolvedRow) => {
-    const o = outcome.get(entryKey(r));
+    const cleanedUp = CLEAN_UP_REASONS.includes(r.reason);
+    const o = outcome.get(entryKey(r)) ?? (cleanedUp ? cleanUpState(r) : undefined);
     if (o === "gone") {
       return <span className="text-sm text-text-muted">Changed since</span>;
+    }
+    if (o === "too_late") {
+      return <span className="text-sm text-text-muted">Can no longer be restored</span>;
     }
     if (o === "restored" || undoneBefore(r)) {
       return (
@@ -2399,10 +2532,10 @@ function AutoResolvedPanel() {
         </span>
       );
     }
-    // Without the row it retired behind, an Undo could only be an unguarded restore.
-    if (!r.superseded_by) return null;
-    if (!known(r)) {
-      return <span className="text-sm text-text-muted">Checking…</span>;
+    if (o !== "undo") {
+      // Without the row it retired behind, an Undo could only be an unguarded restore.
+      if (!r.superseded_by) return null;
+      if (!known(r)) return <span className="text-sm text-text-muted">Checking…</span>;
     }
     return (
       <Unavailable reason={restoreReason}>
@@ -2439,7 +2572,7 @@ function AutoResolvedPanel() {
     <div>
       <p className="text-sm text-text-muted mb-3 max-w-2xl">
         Memories Loom retired on its own in the last 30 days. They no longer come back in recall, but history keeps
-        them. Undo brings one back.
+        them. Undo brings one back. An expired memory can be brought back for 14 days.
       </p>
       <p className="sr-only" aria-live="polite">
         {announcement}
@@ -2465,13 +2598,15 @@ function AutoResolvedPanel() {
               {
                 label: (
                   <span className="text-sm">
-                    {autoResolveReasonText(r.reason) ?? "Retired automatically"}
+                    {r.detail ?? autoResolveReasonText(r.reason) ?? "Retired automatically"}
                     {r.unconfirmed ? <span className="text-text-muted"> · may not have taken effect</span> : null}
                   </span>
                 ),
               },
               {
-                label: (
+                label: CLEAN_UP_REASONS.includes(r.reason) ? (
+                  <span className="text-sm text-text-muted">Nothing replaced it</span>
+                ) : (
                   <span className="block min-w-0 truncate font-mono text-xs">
                     {r.superseded_by_key || r.superseded_by || "—"}
                   </span>

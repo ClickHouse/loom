@@ -61,6 +61,7 @@ import {
   canReadAgain,
   channelName,
   channelStatusWords,
+  miningPending,
   slackChannelsOf,
   slackErrorShown,
   slackFollowLine,
@@ -91,6 +92,8 @@ import {
   unconvertedDetail,
   withheldSourcesWords,
   workerKind,
+  extractorListing,
+  type ExtractorDefault,
   type KnowledgeSource,
   type PendingChange,
   type PlaceNoun,
@@ -210,6 +213,8 @@ type State =
   | {
       kind: "ready";
       sources: KnowledgeSource[];
+      /** The reference extractors the server ships; absent from an older server. */
+      extractorDefaults?: ExtractorDefault[] | null;
       enabled: boolean;
       accepts: boolean;
       selfService: boolean;
@@ -329,7 +334,7 @@ function SourceRow({
   // than 26 hours late. The follow times themselves are in its details.
   const limit = privateSync ? "" : rateLimitLine(s.sync);
   const slack = s.kind === "slack" && !privateSync;
-  const stoppedChannels = slack ? slackChannelsOf(s).filter((c) => c.status !== "ok") : [];
+  const stoppedChannels = slack ? slackChannelsOf(s).filter((c) => c.status !== "ok" && !miningPending(c)) : [];
   const channelLine = stoppedChannels.length
     ? `${channelStatusWords(stoppedChannels[0].status, channelName(stoppedChannels[0]))}${stoppedChannels.length > 1 ? ` +${stoppedChannels.length - 1} more` : ""}`
     : "";
@@ -378,7 +383,7 @@ function SourceRow({
           {/* Channels the follow item found that wait for their notice, apart from the
               sync badge, which keeps its status. */}
           {waiting && <Badge text={waiting} state="warning" size="sm" />}
-          {/* Every reader of the place is answered whether a worker source is paused. */}
+          {/* Every reader of the place is answered whether a source is paused. */}
           {s.paused === true && <Badge text="Paused" state="neutral" size="sm" />}
           {/* Some copies may hold what the earlier field profile let leave until a full pass. */}
           {assigned && s.sync.profile_changed === true && <Badge text={PROFILE_CHANGED} state="info" size="sm" />}
@@ -716,10 +721,11 @@ function ScopedSourcesList({
   useEffect(() => {
     if (connection) requestAnimationFrame(() => connectionNote.current?.querySelector("a")?.focus());
   }, [connection]);
-  // Details is a read: any reader may open it. `channels`: opened from "Read a channel
-  // again…", with the focus on the Channels heading.
+  // Details is a read: any reader may open it. Where its focus goes: `channels`, opened
+  // from "Read a channel again…", on the Channels heading; `waiting`, opened from the
+  // mining switch's answer, on the channels waiting for the mining notice.
   const [details, setDetails] = useState<string | null>(null);
-  const [detailsChannels, setDetailsChannels] = useState(false);
+  const [detailsFocus, setDetailsFocus] = useState<"" | "channels" | "waiting">("");
   // The person's own worker accounts, in the Library's section: the entry shows once the
   // server answered `ok` to a one-row read, whatever the caller may add here, since the
   // server decides who may hold an account. A refusal, a deployment with no source worker,
@@ -737,6 +743,13 @@ function ScopedSourcesList({
     setConnection(null);
     setReading(true);
     setNonce((n) => n + 1);
+  };
+  // Edit items closed: the list is read again, as its save may have changed the items.
+  const closeEdit = () => {
+    setActing(null);
+    setReloadingItems(true);
+    setItemsStale(true);
+    reload();
   };
 
   // Signing in again after an ended session reads the list again, so a read the session's
@@ -757,6 +770,7 @@ function ScopedSourcesList({
         setState({
           kind: "ready",
           sources: r.sources,
+          extractorDefaults: r.extractor_defaults,
           enabled: r.enabled,
           accepts: r.accepts_sources !== false,
           selfService: r.self_service !== false,
@@ -934,7 +948,7 @@ function ScopedSourcesList({
         label: "Read a channel again…",
         icon: "refresh",
         onSelect: () => {
-          setDetailsChannels(true);
+          setDetailsFocus("channels");
           setDetails(s.name);
         },
       });
@@ -1116,7 +1130,7 @@ function ScopedSourcesList({
               admin={manageable}
               idle={!blocked}
               onOpen={() => {
-                setDetailsChannels(false);
+                setDetailsFocus("");
                 setDetails(s.name);
               }}
               onMenu={askPlacement}
@@ -1170,15 +1184,21 @@ function ScopedSourcesList({
             noun={place.noun}
             caller={caller}
             holdFacts={holdFacts}
-            // The row is read again for its count, and the page that lists the place's
-            // documents is told: an exclusion retired a copy it may show.
+            // The row is read again for its count and its extractors, and the page that
+            // lists the place's documents is told: an exclusion retired a copy it may show.
             onChanged={() => {
               reload();
               onExclusionsChanged?.();
             }}
             onShowDocuments={onShowDocuments}
-            focusChannels={detailsChannels}
+            focusChannels={detailsFocus === "channels"}
+            focusWaiting={detailsFocus === "waiting"}
             siblings={state.kind === "ready" ? state.sources.map((s) => s.name) : []}
+            listed={
+              state.kind === "ready"
+                ? extractorListing({ sources: state.sources, extractor_defaults: state.extractorDefaults }, details)
+                : undefined
+            }
             onClose={() => setDetails(null)}
           />
         </Suspense>
@@ -1253,14 +1273,14 @@ function ScopedSourcesList({
                 event.preventDefault();
                 listFocus.current?.focus();
               }}
-              onClose={() => {
-                setActing(null);
-                setReloadingItems(true);
-                setItemsStale(true);
-                reload();
-              }}
+              onClose={closeEdit}
               onUpdated={() => {
                 toast(`Updated ${acting.source.name}`, "ok");
+              }}
+              onShowWaiting={() => {
+                closeEdit();
+                setDetailsFocus("waiting");
+                setDetails(acting.source.name);
               }}
             />
           )}

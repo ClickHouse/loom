@@ -1,17 +1,25 @@
-"""What the audit rows of the org's identity ops and of a live source's removal record:
-the configuration the call changed, in clear; the call's outcome; never a secret; a person
-and an address only as a digest; a name the call sent that matched nothing stored as null,
-with no hash and no length. `loom.audit_log` outlives an erasure."""
+"""What the audit rows of the org's identity ops, of its default retention and of a live
+source's removal record: the configuration the call changed, in clear; the call's outcome;
+never a secret; an alias's person and address only as keyed hashes; a name the call sent
+that matched nothing stored as null, with no hash and no length. `loom.audit_log` outlives
+an erasure."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import Any
 
 import pytest
 from pydantic import BaseModel
 
-from server.identity.api.models_aliases import AliasAddOutput, AliasRemoveOutput, PersonAlias
+from server.identity.api.models_aliases import (
+    AliasAddOutput,
+    AliasRemoveInput,
+    AliasRemoveOutput,
+    PersonAlias,
+)
+from server.identity.api.models_org_admins import OrgAdminChangeOutput
 from server.identity.api.models_org_domains import OrgDomainRemoveOutput, OrgDomainVerifyOutput
 from server.identity.api.models_org_issuers import (
     OrgIssuer,
@@ -19,6 +27,7 @@ from server.identity.api.models_org_issuers import (
     OrgIssuersOutput,
     OrgIssuersSetInput,
 )
+from server.identity.api.models_org_retention import OrgRetentionOutput
 from server.identity.api.models_org_scim import (
     OrgScimIssueOutput,
     OrgScimRevokeInput,
@@ -31,9 +40,11 @@ from server.identity.api.models_org_sso import (
     OrgSsoSetInput,
     OrgSsoSetOutput,
 )
+from server.identity.app import org_sso, person_aliases
 from server.live.api.models_sources import LiveSourceRemoveOutput
 from server.observability import audit
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
+from server.settings import settings
 from server.transport import post_rows
 
 ISSUER = "https://tokens.acme.example/users"
@@ -44,8 +55,12 @@ CONNECTION = "0b0e5d0e-58a5-4bb3-9a55-0d5b1c5f6f10"
 TOKEN_ID = "ab" * 32
 SECRET = "s3cret-value-never-audited"
 PERSON = "robin.person"
+# An email of PERSON's account, which a removal may name them by.
+PERSON_EMAIL = "robin@acme.example"
 ADDRESS = "robin@other.example"
 VERIFIED_AT = "2030-01-02T03:04:05+00:00"
+# An account's subject: a principal, which a row names in clear as it names its actor.
+ACCOUNT = "sam"
 # Text a delete's caller typed where the name of something stored goes: a pasted token.
 TYPED = f"pasted-{SECRET}"
 # A SCIM token's secret body, which reads as a token id.
@@ -57,15 +72,12 @@ OUTCOME = {"changed", "created", "deleted", "removed", "revoked"}
 # The audited ops of the `org` and `person` groups whose row records no outcome: their
 # answer holds no field named in `OUTCOME`. An op leaves the list when its row records one.
 NO_OUTCOME = {
-    "org.admin.add",
-    "org.admin.remove",
     "org.create",
     "org.delete",
     # Its `verified_at` tells no first claim from a repeat: the router moves the time on each.
     "org.domain.verify",
     "org.scim.issue",
     "org.set_model_calls",
-    "org.set_retention",
     "org.update",
 }
 
@@ -91,6 +103,14 @@ def _cut(text: str) -> dict[str, Any]:
     its digest."""
     kept = text if len(text) <= audit.NAMED_CHARS else text[: audit.NAMED_CHARS - 1] + "…"
     return {"text": kept, **audit.digest(text)}
+
+
+def _removing(person: str, address: str) -> AliasRemoveInput:
+    """A removal's input as its handler leaves it once the store removed the alias of
+    `PERSON`, whom the call named as `person`."""
+    asked = AliasRemoveInput(org="acme", person=person, address=address)
+    asked._holder = PERSON
+    return asked
 
 
 def _deleting(issuer: str, client_id: str, typed: str = CONNECTION) -> OrgSsoDeleteInput:
@@ -178,16 +198,29 @@ def _removal(**answered: Any) -> LiveSourceRemoveOutput:
     return LiveSourceRemoveOutput(name="events", summary="said", **answered)
 
 
+def _org_admin(is_org_admin: bool, changed: bool) -> OrgAdminChangeOutput:
+    return OrgAdminChangeOutput(
+        org="acme", subject=ACCOUNT, is_org_admin=is_org_admin, changed=changed
+    )
+
+
+def _retention(changed: bool) -> OrgRetentionOutput:
+    return OrgRetentionOutput(org="acme", retention_days=30, updated_by="lee", changed=changed)
+
+
 _ISSUER_ROW = {"org": "acme", "issuer": ISSUER, "jwks_url": JWKS, "audiences": ["api", "loom"]}
 # The row of a set that created the issuer.
 _CREATED_ROW = _ISSUER_ROW | {"enabled": True, "version": 1, "created": True}
-_PERSON_ROW = {"org": "acme", "person": audit.digest(PERSON), "address": audit.digest(ADDRESS)}
+_PERSON_ROW = {"org": "acme", "person": {"hmac": person_aliases.person_hmac("acme", PERSON)}}
+_PERSON_ROW["address"] = {"hmac": person_aliases.address_hmac("acme", ADDRESS)}
 _SOURCE = {"org": "acme", "namespace": "team", "name": "events"}
 # What a removal answers, and its row records: of a source it removed, and of a name no
 # source holds with no card left under it.
 _REMOVED = {"removed": True, "dry_run": False, "operations": 2, "cards_retired": 3, "cards_kept": 1}
 _NOTHING = _REMOVED | {"removed": False, "operations": 0, "cards_retired": 0, "cards_kept": 0}
 _ALIAS = {"org": "acme", "person": PERSON, "address": ADDRESS}
+_ORG_ADMIN = {"org": "acme", "subject": ACCOUNT}
+_DAYS = {"org": "acme", "retention_days": 30}
 # A key URL with a credential in its userinfo and in its query, and what the row names of it.
 KEYED_JWKS = f"https://reader:{SECRET}@keys.acme.example/jwks.json?subscription-key={SECRET}"
 _KEYED_ROW = {"jwks_url": _cut("https://keys.acme.example/jwks.json")}
@@ -195,8 +228,8 @@ _KEYED_ROW = {"jwks_url": _cut("https://keys.acme.example/jwks.json")}
 # with a trailing dot and one not in its ASCII form, which the row keeps as stored, an
 # address and text that is no domain.
 LISTED = ["acme.example", "acme.example.", "bücher.example", ADDRESS, "d" * 300]
-_LISTED_ROW = ["acme.example", "acme.example.", "bücher.example", audit.digest(ADDRESS)]
-_LISTED_ROW.append(audit.digest("d" * 300))
+_LISTED_ROW: list[Any] = ["acme.example", "acme.example.", "bücher.example"]
+_LISTED_ROW += [{"hmac": org_sso.entry_hmac("acme", text)} for text in (ADDRESS, "d" * 300)]
 # What a call that creates a connection sends, and the row of a set that created it.
 _CONNECT = {"issuer": IDP, "client_id": CLIENT, "client_secret": SECRET}
 _CONNECT |= {"admin_group": "loom-admins"}
@@ -354,10 +387,10 @@ CASES = [
     ),
     pytest.param(
         "person.alias_remove",
-        _ALIAS | {"address": ADDRESS.title()},
+        _removing(PERSON_EMAIL, ADDRESS.title()),
         AliasRemoveOutput(removed=True),
         _PERSON_ROW | {"removed": True},
-        id="an alias removed under another spelling of its address",
+        id="an alias removed under other spellings of its person and its address",
     ),
     pytest.param(
         "person.alias_remove",
@@ -429,6 +462,48 @@ CASES = [
         {"org": "acme", "token_id": "", "revoked": 0},
         id="every token of an org that holds none",
     ),
+    pytest.param(
+        "org.admin.add",
+        _ORG_ADMIN,
+        _org_admin(True, changed=True),
+        _ORG_ADMIN | {"changed": True},
+        id="an org admin made",
+    ),
+    pytest.param(
+        "org.admin.add",
+        _ORG_ADMIN,
+        _org_admin(True, changed=False),
+        _ORG_ADMIN | {"changed": False},
+        id="an account that already was an org admin",
+    ),
+    pytest.param(
+        "org.admin.remove",
+        _ORG_ADMIN,
+        _org_admin(False, changed=True),
+        _ORG_ADMIN | {"changed": True},
+        id="an org admin removed",
+    ),
+    pytest.param(
+        "org.admin.remove",
+        _ORG_ADMIN,
+        _org_admin(False, changed=False),
+        _ORG_ADMIN | {"changed": False},
+        id="an org admin an earlier call removed",
+    ),
+    pytest.param(
+        "org.set_retention",
+        _DAYS,
+        _retention(changed=True),
+        _DAYS | {"changed": True},
+        id="an org's default retention changed",
+    ),
+    pytest.param(
+        "org.set_retention",
+        _DAYS,
+        _retention(changed=False),
+        _DAYS | {"changed": False},
+        id="an org's default retention set to the days it stored",
+    ),
 ]
 
 
@@ -444,7 +519,9 @@ def test_no_row_holds_a_secret_a_person_or_an_address_in_clear(
     name: str, sent: Sent, answer: BaseModel, stored: dict[str, Any]
 ) -> None:
     text = json.dumps(_subject(name, sent, answer)).lower()
-    assert not [held for held in (SECRET, PERSON, ADDRESS, TOKEN_BODY) if held.lower() in text]
+    assert not [
+        held for held in (SECRET, PERSON, PERSON_EMAIL, ADDRESS, TOKEN_BODY) if held.lower() in text
+    ]
 
 
 def test_a_call_no_handler_ran_on_gives_its_row_no_subject() -> None:
@@ -604,3 +681,56 @@ def test_every_audited_org_and_person_op_records_an_outcome() -> None:
     for name, sent, answer, _stored in cases:
         recorded = OUTCOME & _subject(name, sent, answer).keys()
         assert bool(recorded) == (name not in NO_OUTCOME), name
+
+
+# A root secret, and the keyed hashes in the org `acme` under it that an alias's rows
+# store of `ADDRESS` and of `PERSON` and an org.sso.set row of `ADDRESS`: the rows already
+# stored hold these values.
+_PINNED_SECRET = "pinned-root-secret-for-the-identity-audit-hashes"
+_PINNED_ALIAS = "8d022d741d5b3e3ad5142c47e29d0a677ea57a97a90471afa912d7caa7533863"
+_PINNED_PERSON = "367dfc9d197d0f5f488e8bfb0f3b4b29c31fae5d1e43fe7ed1cc5606d2a4987e"
+_PINNED_SSO_ENTRY = "a4984dccd298b97b8fc68aaf0119cef15470947627a04590197987d954102ca4"
+
+
+def _address_rows() -> list[dict[str, Any]]:
+    """The rows that hold `ADDRESS`: an alias's add, its removal under other spellings of
+    the address and the person, and a set that typed it into a connection's email
+    domains."""
+    listed = {"connection_id": CONNECTION, "email_domains": [ADDRESS]}
+    connected = _connecting(listed, email_domains=[ADDRESS], version=3)
+    answer = _connections(_connection(email_domains=[ADDRESS], version=3))
+    return [
+        _subject("person.alias_add", _ALIAS, _alias(True)),
+        _subject(
+            "person.alias_remove",
+            _removing(PERSON_EMAIL, ADDRESS.title()),
+            AliasRemoveOutput(removed=True),
+        ),
+        _subject("org.sso.set", connected, answer),
+    ]
+
+
+def test_an_address_or_a_person_is_held_as_a_hash_keyed_by_the_root_secret_and_bound_to_the_org(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a row holds a hash of an address or a person a reader computes without
+    the root secret, when a value hashed in one org or under one label gives the value of
+    another, or when the label, the hashed value or the secret's use changes: the rows
+    already stored hold the pinned values, so a change would part them from every new
+    row, and an add from its removal."""
+    monkeypatch.setattr(settings, "jwt_secret", _PINNED_SECRET)
+    added, removed, connected = _address_rows()
+    written = json.dumps([added, removed, connected])
+    spelled = (ADDRESS, ADDRESS.lower(), PERSON, PERSON_EMAIL)
+    unkeyed = [hashlib.sha256(a.encode()).hexdigest() for a in spelled]
+    assert not [h for h in unkeyed if h in written]
+    assert added["address"] == removed["address"] == {"hmac": _PINNED_ALIAS}
+    assert added["person"] == removed["person"] == {"hmac": _PINNED_PERSON}
+    assert connected["email_domains"] == [{"hmac": _PINNED_SSO_ENTRY}]
+    assert person_aliases.address_hmac("other", ADDRESS) != _PINNED_ALIAS
+    assert person_aliases.person_hmac("other", PERSON) != _PINNED_PERSON
+    assert person_aliases.address_hmac("acme", PERSON) != _PINNED_PERSON
+    assert org_sso.entry_hmac("other", ADDRESS) != _PINNED_SSO_ENTRY
+    monkeypatch.setattr(settings, "jwt_secret", _PINNED_SECRET + "-rotated")
+    assert person_aliases.address_hmac("acme", ADDRESS) != _PINNED_ALIAS
+    assert person_aliases.person_hmac("acme", PERSON) != _PINNED_PERSON

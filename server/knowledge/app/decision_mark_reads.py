@@ -33,7 +33,12 @@ from server.knowledge.domain.decision_links import (
     parse_ref,
     split_address,
 )
-from server.knowledge.domain.document_links import UNVERIFIED, LinkWarning, decode_link_warnings
+from server.knowledge.domain.document_links import (
+    UNVERIFIED,
+    LinkWarning,
+    declared_refs,
+    decode_link_warnings,
+)
 from server.knowledge.domain.mark_notes import (
     UNREAD_DECISION,
     UNREADABLE_DECISION,
@@ -250,6 +255,34 @@ class RestsOnRead:
                 named.setdefault(join_address(*ref), w)
         return {a: named.get(a) for a in [*self.addresses, *named]}
 
+    def served(self, entries: Sequence[str], doc_namespace: str) -> RestsOnRead:
+        """The list as far as `entries` declare it: the `decisions:` of the frontmatter an
+        answer serves, read with the text it leaves out blanked. The record's addresses,
+        edges and warnings naming an address are kept for the addresses `entries` name,
+        each warning quoting the entry as `entries` write it, not as the record does;
+        `not_a_key` and `limit_exceeded` come from `entries` alone (`declared_refs`), so
+        what the record took from text the answer leaves out is neither served nor
+        counted."""
+        refs = declared_refs(entries, doc_namespace)
+        written = {ref.address: entry for entry, ref in refs.refs}
+
+        def as_served(w: LinkWarning) -> LinkWarning | None:
+            ref = parse_ref(w.declared, doc_namespace)
+            if w.code not in _NAMING or ref is None or ref.address not in written:
+                return None
+            return replace(w, declared=written[ref.address])
+
+        kept = [s for w in self.warnings if (s := as_served(w)) is not None]
+        return RestsOnRead(
+            [
+                e
+                for e in self.edges
+                if join_address(e["target_namespace"], e["target_uri"]) in written
+            ],
+            [a for a in self.addresses if a in written],
+            [*kept, *(w for _, w in refs.warnings)],
+        )
+
     def departed(self, mark: Mark | None, doc_namespace: str) -> list[Ref]:
         """The decisions whose state the list words: those a `not_live` warning names,
         and those of edges a confirm kept after their decision left (no open part of
@@ -279,17 +312,23 @@ def reads_namespace(org: str) -> Callable[[str], Awaitable[bool]]:
     return lambda ns: row_in_scope(org, ns, Role.VIEWER, hides_answer=False)
 
 
+def _hinted(warnings: Iterable[LinkWarning]) -> list[str]:
+    """The keys a namespace hint is read for: the first HINTED_KEYS_MAX unknown bare keys
+    `warnings` name."""
+    return [
+        key
+        for w in warnings
+        if w.code == "unknown" and w.detail != UNVERIFIED and (key := _bare(w.declared))
+    ][:HINTED_KEYS_MAX]
+
+
 async def namespace_hints(
     org: str, warnings: Iterable[LinkWarning], *, doc_namespace: str
 ) -> Hints | None:
     """The namespaces the reader may name each of the first HINTED_KEYS_MAX unknown bare
     keys `warnings` name in (`decision_targets.namespace_hints`); None, after a
     degradation note, when they could not be read."""
-    keys = [
-        key
-        for w in warnings
-        if w.code == "unknown" and w.detail != UNVERIFIED and (key := _bare(w.declared))
-    ][:HINTED_KEYS_MAX]
+    keys = _hinted(warnings)
     if not keys:
         return {}
     try:
@@ -299,6 +338,20 @@ async def namespace_hints(
     except Exception as e:  # noqa: BLE001 — a hint read failure leaves the generic hint, never the get
         degradations.partial("knowledge", "decision_hints_unread", error_summary(e))
         return None
+
+
+async def served_hints(
+    org: str, read: RestsOnRead, entries: Sequence[str], hints: Hints | None, *, doc_namespace: str
+) -> Hints | None:
+    """The namespace hints of `read` as far as `entries` declare it (`RestsOnRead.served`),
+    given `hints`, those read for the whole record's warnings: read again for the keys the
+    list serves when one of them is not among the keys `hints` were read for, as when an
+    entry it leaves out took one of the HINTED_KEYS_MAX; else `hints`, and None when that
+    read failed, which noted it."""
+    served = read.served(entries, doc_namespace).warnings
+    if hints is None or set(_hinted(served)) <= set(_hinted(read.warnings)):
+        return hints
+    return await namespace_hints(org, served, doc_namespace=doc_namespace)
 
 
 def rests_on_out(

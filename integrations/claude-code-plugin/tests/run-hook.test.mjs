@@ -20,6 +20,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { OFF_GOAL, offAllows } from "../lib/off-record-gate.mjs";
+import { pluginVersion } from "../lib/server-version.mjs";
+import { withEnv } from "./host-env.mjs";
 
 const scope = { org: "o", namespace: "coding", agent: "claude-code", project: "loom", tags: ["project:loom"] };
 
@@ -63,6 +65,26 @@ test("completeBody carries store_writes", () => {
   // A session that ever went off sends none.
   const once = { off: false, everOff: true, spans: [[1, 2]] };
   assert.equal("store_writes" in completeBody(scope, end, "x", {}, [], once, counts).metadata, false);
+});
+
+test("a run's metadata says what the session recalls under, and at its close what its recall did", () => {
+  const begin = withEnv({ LOOM_PROMPT_RECALL: "on", LOOM_RECALL_HOLDOUT: "100" }, () =>
+    beginBody(scope, { session_id: "s1" }, "fix the parser"),
+  );
+  const { plugin_version, recall_mode, recall_arm } = begin.metadata;
+  assert.deepEqual([plugin_version, recall_mode, recall_arm], [pluginVersion(), "on", "holdout"]);
+  const recall = { recall_gate: { v: 1, since: 1 }, subagents: null };
+  const close = (view) =>
+    completeBody(scope, { session_id: "s1", reason: "exit" }, "x", {}, [], view, null, { commits: [], recall });
+  const { metadata, ...body } = close(null);
+  assert.deepEqual(metadata, { session_end_reason: "exit", ...recall });
+  assert.deepEqual([body.commits, "recall" in body], [[], false]);
+  // Neither for a session that is or was off the record.
+  for (const view of [offNow, wasOff]) {
+    const off = close(view);
+    assert.deepEqual(Object.keys(off.metadata), ["session_end_reason", "off_record", "off_record_spans"]);
+    assert.equal("recall" in off, false);
+  }
 });
 
 test("lastAssistantText picks the final non-sidechain text block", () => {
@@ -137,6 +159,24 @@ test("servedMemoryKeys reads a loom_search payload, a memory.get result, or a ba
   assert.deepEqual(servedMemoryKeys({ found: false }), []);
   assert.deepEqual(servedMemoryKeys({ results: [{ memory_key: "a" }, { memory_key: "b" }] }), ["a", "b"]);
   assert.deepEqual(servedMemoryKeys(null), []);
+  // The run never names a private note.
+  const own = { memory_key: "rent", private: true };
+  const beside = { memory: { results: [{ memory_key: "a" }], private_results: [own] } };
+  assert.deepEqual(servedMemoryKeys({ structuredContent: beside }), ["a"]);
+  assert.deepEqual(servedMemoryKeys({ ...own, found: true }), []);
+});
+
+test("the close carries the likely used keys only when there are some, and none while off", () => {
+  const end = { session_id: "s1", reason: "exit" };
+  const close = (view, extras) => completeBody(scope, end, "x", {}, [], view, null, extras);
+  assert.deepEqual(close(null, { memories_likely_used: ["ch-port"] }).memories_likely_used, ["ch-port"]);
+  assert.equal("memories_likely_used" in close(null, {}), false);
+  const off = close(offNow, { memories_likely_used: ["ch-port"] });
+  assert.equal("memories_likely_used" in off, false);
+  assert.ok(offAllows("run.complete", off));
+  for (const field of ["memories_likely_used", "memories_misled"]) {
+    assert.equal(offAllows("run.complete", { ...off, [field]: ["ch-port"] }), false, field);
+  }
 });
 
 test("the recalled stash accumulates per session and reads back deduped", () => {

@@ -3,9 +3,10 @@
 words kept (docs/features/namespaces-and-sharing.md, Attribution opt-out).
 
 The list is stored on the namespace's registry row as JSON (`encode`, `decode`): per
-person the keyed hash of their email and of each display name given with it
-(`person_hash`), a masked hint an admin recognizes them by, and who added them when.
-No address is held in clear. Pure: no I/O.
+person the hash of their email and of each display name given with it (`person_hash`, a
+SHA-256 salted by the org with no secret, as a speaker erasure stores one), a masked hint
+an admin recognizes them by, and who added them when. No address is held in clear. Pure:
+no I/O.
 """
 
 from __future__ import annotations

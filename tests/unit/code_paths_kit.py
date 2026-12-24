@@ -370,6 +370,7 @@ _KEYS: dict[str, tuple[str, ...]] = {
     "code_caller_guards": ("from_symbol_id", "path"),
     "code_test_facets": ("path", "facet_kind", "name", "ordinal"),
     "code_contract_facets": ("facet_kind", "name", "path", "ordinal"),
+    "code_registrations": ("key", "role", "path", "line", "ordinal"),
 }
 # The FixedString columns and their widths: ClickHouse hands them back as padded bytes.
 _FIXED = {"indexed_commit": 40, "blob_sha": 40, "content_hash": 64}
@@ -513,6 +514,12 @@ class MemoryStore:
 
     async def live_contracts_for_paths(self, org: str, ns: str, paths: list[str]) -> Any:
         return self._by_path("code_contract_facets", org, ns, paths)
+
+    async def live_registrations_for_path(self, org: str, ns: str, path: str) -> Any:
+        return self._read("code_registrations", org, ns, path=path)
+
+    async def live_registrations_for_paths(self, org: str, ns: str, paths: list[str]) -> Any:
+        return self._by_path("code_registrations", org, ns, paths)
 
     async def live_files_for_path(self, org: str, ns: str, path: str) -> Any:
         return self._read("code_files", org, ns, path=path)

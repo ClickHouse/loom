@@ -1450,8 +1450,8 @@ async def test_a_replayed_capture_reads_the_observations_its_session_stored(
     async def _no_policy(org: str, namespace: str) -> str:
         return ""
 
-    async def _no_ontology(org: str, namespace: str) -> dict[str, Any]:
-        return {}
+    async def _no_ontology(org: str, namespace: str, **_: Any) -> None:
+        return None  # the vocabulary unread: no notes, no fold
 
     monkeypatch.setattr(observe, "insert_memory_versions", _insert)
     monkeypatch.setattr(observe, "get_client", lambda: ch)
@@ -1496,7 +1496,7 @@ async def test_a_replayed_capture_reads_the_observations_its_session_stored(
     monkeypatch.setattr(handler, "get_client", lambda: ch)
     monkeypatch.setattr(extraction_policy, "effective", _no_policy)
     monkeypatch.setattr(pipeline, "run_pipeline", _pipeline)
-    monkeypatch.setattr(ontology, "load_namespace_ontology", _no_ontology)
+    monkeypatch.setattr(ontology, "snapshot_or_none", _no_ontology)
     monkeypatch.setattr(handler, "_write_source_evidence", _no_rows)
     for write in ("_link_written_memories_to_evidence", "write_memory_chunks"):
         monkeypatch.setattr(handler, write, _none)

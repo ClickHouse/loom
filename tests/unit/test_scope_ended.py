@@ -63,8 +63,8 @@ def _run(
 
 
 def _head(sql: str) -> str:
-    """A rows read's statement up to where the read scope goes in."""
-    return sql.split("{scope}")[0]
+    """A rows read's statement up to where the label condition or the read scope goes in."""
+    return sql.split("/*label*/")[0].split("{scope}")[0]
 
 
 class World(NS):
@@ -684,7 +684,7 @@ async def test_search_op_labels_ended(world: World, monkeypatch: pytest.MonkeyPa
     assert memory_list.handler.__wrapped__ is query.handle_memory_list_op  # type: ignore[attr-defined]
     then = entry.model_copy(update={"verdict": "value"})
 
-    async def listed_by(_input: MemoryListInput) -> MemoryListOutput:
+    async def listed_by(_input: MemoryListInput, *, code_states: bool) -> MemoryListOutput:
         return MemoryListOutput(entries=[entry, then], truncated=False)
 
     monkeypatch.setattr(query, "handle_memory_list", listed_by)
@@ -697,7 +697,7 @@ async def test_search_op_labels_ended(world: World, monkeypatch: pytest.MonkeyPa
     other = entry.model_copy(update={"memory_key": "other_session", "session_id": "s-other"})
     calls = len(world.ch.calls)
 
-    async def ended_only(_input: MemoryListInput) -> MemoryListOutput:
+    async def ended_only(_input: MemoryListInput, *, code_states: bool) -> MemoryListOutput:
         return MemoryListOutput(entries=[other], truncated=False)
 
     monkeypatch.setattr(query, "handle_memory_list", ended_only)
@@ -729,7 +729,7 @@ async def test_search_op_reader_block_says_ended(
         found = MemorySearchOutput(results=hits, embedding_model="fake")
         found._reader_rows = tuple(hits)
         found._settled_input = settled
-        found.reader_block, _ = output._reader_block(hits, settled)
+        output._render_reader_block(found, settled)
         assert "(branch feat/x only)" in found.reader_block
         return found
 

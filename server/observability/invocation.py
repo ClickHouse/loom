@@ -11,12 +11,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
-from collections.abc import Iterator, Mapping
-from typing import Any, Literal, NamedTuple, cast
+from collections.abc import Callable, Iterator, Mapping
+from typing import Any, Final, Literal, NamedTuple, cast
 
 from server.core.diagnostics import codes_only
 from server.core.errors import TIMEOUT_CODES, LoomServerError, error_class
 from server.core.naming import declared_id, org_or_sentinel
+from server.core.recall_labels import cause_text, trigger_word
 from server.operations.toolsets import named_toolset
 
 Transport = Literal["", "http", "mcp"]
@@ -53,11 +54,21 @@ _ATTRIBUTES = {
 _DECLARED = tuple(key for key in _ATTRIBUTES if key not in ("origin", "transport", "caller_type"))
 # The declared keys read as ids; a toolset is read as a listing name, whose `+` no id takes.
 _IDS = tuple(key for key in _DECLARED if key != "toolset")
+# Declared for the ledger row alone and stamped on no span: a cause can name a file, and
+# spans are exported.
+_LEDGER_LABELS: Final[Mapping[str, Callable[[Any], str]]] = {
+    "recall_trigger": trigger_word,
+    "recall_cause": cause_text,
+}
 # What a nested bind keeps from the call it runs in.
 _INHERITED = ("transport", "prompt_id", "tool_call_id")
 # A caller cannot claim to be a worker: the server binds that origin itself.
 _ORIGINS = {"tool", "hook", "unknown"}
-_CALLERS = {"plugin", "sdk", "cli", "agent"}
+# The caller type the SDKs' toolset helpers declare. Over MCP such a call is filed under the
+# run it claims (`mcp_call._held_claim`), keeps its result text (`lean_results.single_channel`)
+# and its connection's `initialize` makes no startup recall (`mcp._with_startup_recall`).
+SDK_CALLER: Final = "sdk"
+_CALLERS = {"plugin", SDK_CALLER, "cli", "agent"}
 # Requests Loom declined; a deployment that cannot serve (`configuration`) is an error.
 _REFUSALS = {"input", "auth", "capacity"}
 _TOOL_OBSERVATION = {"langfuse.observation.type": "tool"}
@@ -68,6 +79,7 @@ def parse(value: Any) -> dict[str, str]:
     source = value if isinstance(value, dict) else {}
     parsed = {key: declared_id(source.get(key)) for key in _IDS}
     parsed["toolset"] = named_toolset(source.get("toolset"))
+    parsed.update({key: read(source.get(key)) for key, read in _LEDGER_LABELS.items()})
     caller = source.get("caller_type")
     if isinstance(caller, str) and caller in _CALLERS:
         parsed["caller_type"] = caller
@@ -78,7 +90,7 @@ def parse(value: Any) -> dict[str, str]:
 
 def _header_values(headers: Mapping[str, str]) -> dict[str, Any]:
     values: dict[str, Any] = {
-        key: headers.get("x-loom-" + key.replace("_", "-")) for key in _DECLARED
+        key: headers.get("x-loom-" + key.replace("_", "-")) for key in (*_DECLARED, *_LEDGER_LABELS)
     }
     values["caller_type"] = headers.get("x-loom-caller-type")
     values["origin"] = headers.get("x-loom-call-origin")
@@ -104,8 +116,8 @@ def bind(values: Mapping[str, str]) -> Iterator[None]:
 
 
 def declared(key: str) -> str:
-    """The value this request declared for `key` (any `_ATTRIBUTES` key, `origin` and
-    `transport` included); '' when absent."""
+    """The value this request declared for `key` (any key of `_ATTRIBUTES`, `origin` and
+    `transport` included, or of `_LEDGER_LABELS`); '' when absent."""
     return (_declared.get() or {}).get(key, "")
 
 
@@ -119,6 +131,8 @@ def call_transport() -> Transport:
 def stamp(span: Any) -> None:
     values = _declared.get() or {}
     for key, value in values.items():
+        if key in _LEDGER_LABELS:
+            continue
         span.set_attribute(_ATTRIBUTES[key], value)
         span.set_attribute("langfuse.trace.metadata.loom_" + key, value)
     if conversation := values.get("conversation_id"):

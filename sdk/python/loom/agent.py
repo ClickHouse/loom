@@ -14,7 +14,7 @@ import sys
 import time
 from collections.abc import Mapping, Sequence
 from types import TracebackType
-from typing import Any, Literal, TypeVar
+from typing import Any, Literal, TypeVar, overload
 
 from loom._address import op_path
 from loom._logging import logger
@@ -25,6 +25,7 @@ from loom.audience import (
     AudienceCoverage,
     AudienceScope,
     MembershipCheck,
+    configured_audience,
 )
 from loom.audit import AuditClient
 from loom.blacklist import BlacklistClient
@@ -33,6 +34,7 @@ from loom.calibration import CalibrationClient
 from loom.capabilities import Capabilities, read_every_op
 from loom.client import OpsClient
 from loom.code import CodeClient
+from loom.compliance import ComplianceClient
 from loom.conflicts import ConflictsClient
 from loom.context import ContextClient
 from loom.conversations import ConversationsClient
@@ -42,6 +44,7 @@ from loom.decision import DecisionClient
 from loom.delegation import DelegationClient
 from loom.deployment import DeploymentClient
 from loom.erasure import ErasureClient
+from loom.errors import LoomError
 from loom.facts import FactsClient
 from loom.grants import GrantsClient
 from loom.instance import InstanceClient
@@ -62,7 +65,8 @@ from loom.run import AmbientRun, RunClient, current_run_id, stamp_write
 from loom.session import Session
 from loom.session_protection import SessionProtection
 from loom.tasks import TasksClient
-from loom.tools import AgentTools
+from loom.tools import DEFAULT_MAX_RESULT_CHARS, AgentTools
+from loom.toolset_tools import DEFAULT_CLIENT, ToolsetTools
 from loom.tracker import TrackerClient
 from loom.transport import CallResult, Transport, resolve_credential
 from loom.working_memory import WorkingMemoryClient
@@ -178,7 +182,7 @@ class Agent:
             session_protection=session_protection,
             declare_session_protection=declare_session_protection,
             key_source=source,
-            audience=os.environ.get("LOOM_AUDIENCE", "") if audience is None else audience,
+            audience=configured_audience(audience),
         )
         #: The consumer label as the transport stamps it ('' = none).
         self.consumer: str = self.transport.consumer
@@ -221,6 +225,8 @@ class Agent:
         self.instance: InstanceClient = InstanceClient(self)
         self.cost: CostClient = CostClient(self)
         self.audit: AuditClient = AuditClient(self)
+        # An org's evidence pack: a.compliance.plan / export.
+        self.compliance: ComplianceClient = ComplianceClient(self)
         self.facts: FactsClient = FactsClient(self)
         # `namespaces` (plural) is the registry client; `namespace` (singular)
         # remains this Agent's bound namespace string.
@@ -533,6 +539,7 @@ class Agent:
         or lists another revision of it: see `loom.publication.published_only`."""
         return await _published_only(self, hits, namespace=namespace)
 
+    @overload
     def tools(
         self,
         *,
@@ -540,18 +547,66 @@ class Agent:
         session_id: str | None = None,
         run_id: str | None = None,
         only: list[str] | None = None,
-        max_result_chars: int = 8_000,
+        max_result_chars: int = DEFAULT_MAX_RESULT_CHARS,
         code_namespace: str | None = None,
-    ) -> AgentTools:
-        """Loom's verbs as the model's tools, bound to a scope: see `AgentTools`."""
-        return AgentTools(
+    ) -> AgentTools: ...
+
+    @overload
+    def tools(
+        self,
+        *,
+        toolset: str,
+        user_id: str | None = None,
+        session_id: str | None = None,
+        run_id: str | None = None,
+        raise_errors: bool = False,
+        reply_chars: int | None = None,
+        client: str = DEFAULT_CLIENT,
+    ) -> ToolsetTools: ...
+
+    def tools(
+        self,
+        *,
+        toolset: str | None = None,
+        user_id: str | None = None,
+        session_id: str | None = None,
+        run_id: str | None = None,
+        only: list[str] | None = None,
+        max_result_chars: int | None = None,
+        code_namespace: str | None = None,
+        raise_errors: bool = False,
+        reply_chars: int | None = None,
+        client: str | None = None,
+    ) -> AgentTools | ToolsetTools:
+        """Loom's verbs as the model's tools, bound to a scope: see `AgentTools`. With
+        `toolset`, the tools the server's MCP listing carries on that toolset, run over
+        MCP: see `ToolsetTools`, which `load()` reads the listing for."""
+        if toolset is None:
+            if raise_errors or reply_chars is not None or client is not None:
+                raise LoomError("raise_errors, reply_chars and client apply to a toolset's tools")
+            return AgentTools(
+                self,
+                user_id=user_id,
+                session_id=session_id,
+                run_id=run_id,
+                only=only,
+                max_result_chars=max_result_chars,
+                code_namespace=code_namespace,
+            )
+        if only is not None or code_namespace is not None or max_result_chars is not None:
+            raise LoomError(
+                "only, max_result_chars and code_namespace apply to Loom's verbs; a toolset "
+                "lists the server's tools whole"
+            )
+        return ToolsetTools(
             self,
+            toolset=toolset,
             user_id=user_id,
             session_id=session_id,
             run_id=run_id,
-            only=only,
-            max_result_chars=max_result_chars,
-            code_namespace=code_namespace,
+            raise_errors=raise_errors,
+            reply_chars=reply_chars,
+            client=DEFAULT_CLIENT if client is None else client,
         )
 
     async def probe(

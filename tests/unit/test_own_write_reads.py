@@ -20,6 +20,7 @@ from server.core.ch import (
     sequential_reads,
     sequential_reads_active,
 )
+from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 
 # ---- the scope itself -------------------------------------------------------
@@ -183,7 +184,7 @@ def test_memory_get_and_list_read_consistently(monkeypatch: pytest.MonkeyPatch) 
         seen.append(sequential_reads_active())
         return MemoryGetOutput(found=False)
 
-    async def _list(inp: Any) -> Any:
+    async def _list(inp: Any, *, code_states: bool) -> Any:
         seen.append(sequential_reads_active())
         return MemoryListOutput(entries=[], truncated=False)
 
@@ -265,7 +266,6 @@ def test_a_section_written_a_moment_ago_is_scored_from_its_own_text(
         "session_id": "-",
         "memory_key": "drinks",
         "value": '"likes tea"',
-        "text_hash": 7,
     }
     emb = _Emb({q: [1.0, 0.0], ps.profile_embed_text("drinks", '"likes tea"'): [0.8, 0.6]})
     queued: list[Any] = []
@@ -275,7 +275,9 @@ def test_a_section_written_a_moment_ago_is_scored_from_its_own_text(
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
             return []  # no vector row yet
 
-    sims = asyncio.run(ps._similarities(_CH(), "o", [row], q, embedder=emb))
+    sims = asyncio.run(
+        ps._similarities(_CH(), "o", [row], q, LabelScope(targets=("n",)), embedder=emb)
+    )
     assert sims == {ps._ident(row): pytest.approx(0.8)}
     assert emb.batches == [[ps.profile_embed_text("drinks", '"likes tea"')]]
     assert queued, "the stale section is still queued for its stored re-embed"
@@ -291,7 +293,6 @@ def test_a_current_vector_is_not_re_embedded(monkeypatch: pytest.MonkeyPatch) ->
         "session_id": "-",
         "memory_key": "drinks",
         "value": '"likes tea"',
-        "text_hash": 7,
     }
     emb = _Emb({"q": [1.0, 0.0]})
 
@@ -304,13 +305,15 @@ def test_a_current_vector_is_not_re_embedded(monkeypatch: pytest.MonkeyPatch) ->
                         for k in ("namespace", "agent", "user_id", "session_id", "memory_key")
                     },
                     "scope": "private",
-                    "excerpt_hash": 7,
+                    "content_excerpt": ps.profile_embed_text("drinks", '"likes tea"'),
                     "embedding_dim": 2,
                     "similarity": 0.9,
                 }
             ]
 
-    sims = asyncio.run(ps._similarities(_CH(), "o", [row], "q", embedder=emb))
+    sims = asyncio.run(
+        ps._similarities(_CH(), "o", [row], "q", LabelScope(targets=("n",)), embedder=emb)
+    )
     assert sims == {ps._ident(row): 0.9} and emb.batches == []
 
 
@@ -324,3 +327,30 @@ def test_the_leg_reads_consistently(monkeypatch: pytest.MonkeyPatch) -> None:
         )
     )
     assert out == [] and ch.seen == [True]
+
+
+# ---- the centroids of a clustered copy ------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "read",
+    ["read_generation", "latest_generation", "has_generation", "generation_span"],
+)
+def test_a_centroid_read_sees_a_generation_written_just_before(read: str) -> None:
+    """A re-centre, a split and a build read and number generations another holder of
+    the clusters lease wrote just before: a read that missed one would keep centroids an
+    erasure replaces, or write a second generation under its number."""
+    from server.knowledge.store import vector_centroids
+
+    ch = _RecCH()
+    scope = ("o", "n", "documents", "")
+    calls = {
+        "read_generation": lambda: vector_centroids.read_generation(
+            *scope, model="m", generation=2, ch=ch
+        ),
+        "latest_generation": lambda: vector_centroids.latest_generation(*scope, ch=ch),
+        "has_generation": lambda: vector_centroids.has_generation(*scope, 2, ch=ch),
+        "generation_span": lambda: vector_centroids.generation_span(*scope, ch=ch),
+    }
+    asyncio.run(calls[read]())
+    assert ch.seen == [True]

@@ -50,8 +50,10 @@ from server.auth.scim_routes import (
     audience_refused,
     int_param,
     lowered,
+    org_of_token,
     patch_operations,
     read_body,
+    unchecked,
 )
 from server.core import governance_journal, grant_cache, pg, pg_groups
 from server.core.ch import get_client, own_write_reads, set_query_tag
@@ -100,12 +102,12 @@ async def _caller(request: Request) -> _Caller:
     try:
         provider = scim.authorized(token)
     except AuthUnavailable as e:
-        raise ScimError(503, "SCIM tokens cannot be checked yet; retry") from e
+        raise unchecked(e) from e
     except TokenError as e:
         record_auth_refusal(e, transport="scim")
         raise ScimError(401, message) from None
     if provider or token.startswith(org_scim_tokens.PREFIX):
-        if not provider and await org_scim_tokens.org_of(token) is None:
+        if not provider and await org_of_token(token) is None:
             record_auth_refusal(TokenError(reason="invalid"), transport="scim")
             raise ScimError(401, message)
         if header_names_audience(request.headers):

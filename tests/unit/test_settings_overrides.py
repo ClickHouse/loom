@@ -15,6 +15,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from server.core import runtime_overrides as ro
+from server.core import settings_display
 from server.core import settings_overrides as so
 from server.core.errors import ValidationError, register_exception_handler
 from server.settings import settings
@@ -124,6 +125,18 @@ async def test_reset_removes_a_stored_row_of_a_setting_read_at_startup(stored: d
     before, after = await so.change("ch_host", clear=True, expected=host)
     assert stored == {} and settings.ch_host == host
     assert before is not None and after is not None and before["value"] == after["value"]
+
+
+def test_as_started_reads_each_field_with_no_override_in_force(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """What a boot step that runs before the overrides apply reads. Fails when an override
+    in force shows through, or when the view is `settings` itself."""
+    monkeypatch.setattr(settings, LIVE, 0.3)  # as this process's env set it
+    so.adopt({so.KIND: {(LIVE,): 0.9}})
+    started = so.as_started()
+    assert started is not settings and getattr(started, LIVE) == 0.3
+    assert getattr(settings, LIVE) == 0.9
 
 
 def test_adopt_lays_the_table_over_this_process_and_restores_what_left_it(
@@ -443,7 +456,7 @@ async def test_a_live_url_carries_no_credential(stored: dict, no_assistant: None
     ],
 )
 def test_a_url_is_starred_at_least_up_to_an_at_after_its_slashes(value: str, shown: str) -> None:
-    assert so._redacted(value) == shown
+    assert settings_display.redacted(value) == shown
 
 
 @pytest.mark.parametrize(
@@ -460,8 +473,8 @@ def test_redaction_takes_linear_time(unit: str, shown: str) -> None:
     def cost(size: int) -> float:
         count = size // len(unit)
         started = time.process_time()
-        assert so._redacted(unit * count) == shown * count
-        assert so._has_url_at(unit * count) == (shown != unit)
+        assert settings_display.redacted(unit * count) == shown * count
+        assert settings_display.has_url_at(unit * count) == (shown != unit)
         return time.process_time() - started
 
     assert_linear(cost, 25_000, 100_000, floor=0.05)

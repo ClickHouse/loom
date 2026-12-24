@@ -1001,6 +1001,75 @@ describe("StructureTab team vocabulary", () => {
     );
   });
 
+  // Fails if a row action or its Undo lands over a change made since the list was read, or
+  // is said as a failure with no way on.
+  it("says who changed a term a row action or its Undo was refused over, and reads the list again", async () => {
+    const customer = term("entity_type", "Customer", { sha256: "a".repeat(64) });
+    listed(customer);
+    signIn("admin");
+    const moved = new ApiError({
+      status: 409,
+      code: "PRECONDITION_FAILED",
+      message: "Customer changed since it was read",
+      detail: {
+        reason: "ontology_entry_moved",
+        current_sha256: "c".repeat(64),
+        changed_by: "ann@acme.com",
+        changed_at: new Date(Date.now() - 3 * 60_000 - 5_000).toISOString(),
+      },
+    });
+    vi.mocked(api.registerOntologyTerm).mockRejectedValueOnce(moved);
+    render(<StructureTab />);
+    const retire = await screen.findByRole("button", { name: "Retire Customer" });
+    const reads = vi.mocked(api.listOntology).mock.calls.length;
+    await userEvent.click(retire);
+    const said = "ann@acme.com changed Customer 3m ago, after this list was read; try again on the updated row.";
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(said, "info"));
+    expect(api.registerOntologyTerm).toHaveBeenCalledWith(expect.objectContaining(scope), customer, {
+      status: "tombstoned",
+    });
+    await waitFor(() => expect(vi.mocked(api.listOntology).mock.calls.length).toBeGreaterThan(reads));
+    expect(toastError).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Retire Customer" })).toHaveFocus();
+    // The retry lands, and its Undo goes only over the term as the retire left it.
+    vi.mocked(api.registerOntologyTerm)
+      .mockResolvedValueOnce({ registered: true, sha256: "b".repeat(64) })
+      .mockRejectedValueOnce(moved);
+    await userEvent.click(screen.getByRole("button", { name: "Retire Customer" }));
+    toastAction("Retired Customer.").run();
+    await waitFor(() =>
+      expect(api.registerOntologyTerm).toHaveBeenLastCalledWith(
+        expect.objectContaining(scope),
+        expect.objectContaining({ name: "Customer", sha256: "b".repeat(64) }),
+        { status: "accepted" },
+      ),
+    );
+    await waitFor(() => expect(vi.mocked(toast).mock.calls.filter((c) => c[0] === said)).toHaveLength(2));
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  // Fails if a retire that wrote nothing, because another change had already retired the
+  // term, offers an Undo: that Undo would restore the term over the other change.
+  it("says a row action the term already stood as changed nothing, with no Undo", async () => {
+    const customer = term("entity_type", "Customer", { sha256: "a".repeat(64) });
+    listed(customer);
+    signIn("admin");
+    vi.mocked(api.registerOntologyTerm).mockResolvedValueOnce({
+      registered: true,
+      sha256: "b".repeat(64),
+      written: false,
+    });
+    render(<StructureTab />);
+    const reads = vi.mocked(api.listOntology).mock.calls.length;
+    await userEvent.click(await screen.findByRole("button", { name: "Retire Customer" }));
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith("Customer is already stored this way; nothing changed.", "info"),
+    );
+    expect(vi.mocked(toast).mock.calls.filter((c) => c[2] !== undefined)).toEqual([]);
+    expect(api.registerOntologyTerm).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(vi.mocked(api.listOntology).mock.calls.length).toBeGreaterThan(reads));
+  });
+
   // A pending term accepted before is retired by a Reject, not rejected: the toast and the
   // row follow the answer.
   it.each([
@@ -1154,6 +1223,49 @@ describe("StructureTab team vocabulary", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Open Old" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Restore Old" })).toHaveFocus());
     expect(screen.getByRole("radio", { name: "Retired and rejected" })).toBeChecked();
+  });
+
+  // Fails if Reload draws the row from the list as first read: a term retired since is not
+  // listed under Retired, so the focus falls to the heading.
+  it("reloads a term retired after the list was read at its Restore, and reads the list again", async () => {
+    const customer = term("entity_type", "Customer", { sha256: "a".repeat(64) });
+    const retired = { ...customer, status: "tombstoned" as const, sha256: "b".repeat(64) };
+    listed(customer);
+    vi.mocked(api.registerOntologyTerm).mockRejectedValueOnce(
+      new ApiError({
+        status: 409,
+        code: "PRECONDITION_FAILED",
+        message: "Customer changed since it was read",
+        detail: {
+          reason: "ontology_entry_moved",
+          current_sha256: retired.sha256,
+          changed_by: "ann@acme.com",
+          changed_at: new Date(Date.now() - 60_000).toISOString(),
+        },
+      }),
+    );
+    vi.mocked(api.listOntologyNames).mockResolvedValueOnce([retired]);
+    signIn("admin");
+    render(<StructureTab />);
+    await userEvent.click(await openButton("Customer"));
+    const dialog = await screen.findByRole("dialog", { name: "Entity type Customer" });
+    await userEvent.type(within(dialog).getByLabelText("Description"), "A paying account.");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    const reload = await within(dialog).findByRole("button", { name: "Reload" });
+    await waitFor(() => expect(reload).toBeEnabled());
+    // The list read again answers only once the row has taken the focus.
+    let reread: (list: ReturnType<typeof vocabulary>) => void = () => {};
+    vi.mocked(api.listOntology).mockReturnValueOnce(new Promise((resolve) => (reread = resolve)));
+    const reads = vi.mocked(api.listOntology).mock.calls.length;
+    await userEvent.click(reload);
+    // The row is drawn as the dialog read it.
+    await waitFor(() => expect(screen.getByRole("button", { name: "Restore Customer" })).toHaveFocus());
+    expect(screen.getByRole("radio", { name: "Retired and rejected" })).toBeChecked();
+    expect(api.listOntology).toHaveBeenCalledTimes(reads + 1);
+    // The list read again keeps the row, and the focus on it.
+    reread(vocabulary(retired, term("entity_type", "Old", { status: "tombstoned" })));
+    expect(await screen.findByRole("button", { name: "Restore Old" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Restore Customer" })).toHaveFocus();
   });
 
   // Fails if the accepted term's row is not drawn when the dialog closes: its dialog opens
@@ -1547,6 +1659,19 @@ describe("StructureTab team vocabulary", () => {
       await waitFor(() => expect(screen.getByRole("button", { name: "Edit Beta" })).toHaveFocus());
       await userEvent.click(screen.getByRole("button", { name: "Retire Beta" }));
       await waitFor(() => expect(screen.getByRole("radio", { name: "Possibly stale (0)" })).toHaveFocus());
+    });
+
+    it("opens only the linked term under the default filter and keeps a manual close", async () => {
+      listed(stale("Customer"), stale("Order"));
+      window.history.replaceState(null, "", "/?tab=structure&term=entity_type%2FCustomer");
+      signIn("admin");
+      render(<StructureTab />);
+      await waitFor(() => expect(whatChanged("Customer")).toHaveAttribute("aria-expanded", "true"));
+      expect(whatChanged("Order")).toHaveAttribute("aria-expanded", "false");
+      await userEvent.click(whatChanged("Customer"));
+      await pick("Possibly stale (2)");
+      expect(whatChanged("Customer")).toHaveAttribute("aria-expanded", "false");
+      expect(whatChanged("Order")).toHaveAttribute("aria-expanded", "true");
     });
 
     // Fails if a worklist link lands on a term past Show more without drawing it, or a reload

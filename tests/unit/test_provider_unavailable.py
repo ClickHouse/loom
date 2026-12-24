@@ -388,7 +388,9 @@ async def test_the_mcp_transport_answers_a_refusal_as_http_does(
     provider(how)
     with pytest.raises(httpx.HTTPStatusError) as raised:
         await _embedder().embed_many(["a text"])
-    answered = await gates.handler_refusal(OPERATIONS_BY_NAME["memory.set"], raised.value, None)
+    answered = await gates.handler_refusal(
+        OPERATIONS_BY_NAME["memory.set"], raised.value, None, transport="mcp"
+    )
     assert isinstance(answered, ProviderRefusedError)
     failure = server_failure(answered)
     assert failure is not None

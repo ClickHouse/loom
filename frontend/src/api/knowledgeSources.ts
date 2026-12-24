@@ -39,6 +39,9 @@ import type {
 import type { RuleInput } from "../lib/sourceRules";
 import type { RungView, SourceCardSummary } from "./catalog";
 import { sourceAddBody } from "../lib/knowledgeSources";
+import { requireApplied } from "../lib/notApplied";
+import type { ProfileAnswer, ProfilePreview, SourceProfile } from "../lib/sourceProfile";
+import type { SourceDerivation } from "../lib/sourceDerivation";
 
 // Namespace-scoped requests; the server authorizes each source-management action.
 
@@ -122,6 +125,9 @@ export interface KnowledgeSourceUpdateChanges {
    *  for posts whose metadata event type is `loom_answer`; [] keeps everyone. Replaces the
    *  stored list. */
   exclude_authors?: string[];
+  /** A namespace admin's recheck age in seconds, sent with no other change, on a shared or
+   *  connected source whose copies are read per item; 0 turns it off. */
+  recheck_after_s?: number;
 }
 
 /** What a source's document writes do with a credential-shaped value; "" follows the
@@ -142,6 +148,9 @@ export interface KnowledgeSourceUpdateResult {
   backfill_days?: number | null;
   read_floor_days?: number | null;
   notice?: string;
+  /** A slack source whose mining this call turned on while read channels wait for the
+   *  notice that names it: the step left; "" or absent otherwise. */
+  hint?: string;
   /** A recording source: its recording links as now in force. */
   recording_links?: boolean;
   /** A shared source of a native kind: its options and author-tagged types as stored. */
@@ -171,6 +180,67 @@ export function updateKnowledgeSource(
   opts: RequestOpts = {},
 ): Promise<KnowledgeSourceUpdateResult> {
   return post("/v1/knowledge.source.update", { ...changes, org: id.org, namespace: id.namespace, name }, opts.signal);
+}
+
+interface ProfileUpdateResult {
+  preview?: ProfilePreview | null;
+  profile?: ProfileAnswer | null;
+  ignored_args?: string[] | null;
+}
+
+const UPDATE_OP = "knowledge.source.update";
+
+function sendProfile(id: Ns, name: string, profile: Partial<SourceProfile>, dryRun: boolean, opts: RequestOpts) {
+  const body = { org: id.org, namespace: id.namespace, name, profile, ...(dryRun ? { dry_run: true } : {}) };
+  return post<ProfileUpdateResult>(`/v1/${UPDATE_OP}`, body, opts.signal);
+}
+
+/** What a change of the source's link profile would do, with nothing written: `profile`
+ *  holds only the keys changed. A server that ignores `profile` or `dry_run` throws
+ *  NotAppliedError. A writer may preview; an apply needs a namespace admin. */
+export async function previewSourceProfile(
+  id: Ns,
+  name: string,
+  profile: Partial<SourceProfile>,
+  opts: RequestOpts = {},
+): Promise<ProfilePreview> {
+  const answer = requireApplied(UPDATE_OP, await sendProfile(id, name, profile, true, opts), ["profile", "dry_run"]);
+  if (!answer.preview) throw new Error("The server answered no preview of the profile change.");
+  return answer.preview;
+}
+
+/** Apply a change of the source's link profile: a key left out keeps what is stored, and
+ *  [] clears a list. */
+export async function setSourceProfile(
+  id: Ns,
+  name: string,
+  profile: Partial<SourceProfile>,
+  opts: RequestOpts = {},
+): Promise<ProfileAnswer> {
+  const answer = requireApplied(UPDATE_OP, await sendProfile(id, name, profile, false, opts), ["profile"]);
+  if (!answer.profile) throw new Error("The server answered no stored profile.");
+  return answer.profile;
+}
+
+/** Cancel the running backfill of a source's items, or resume a cancelled one: a namespace
+ *  admin's, sent with no other change. The backfill as the server answers it, the change
+ *  applied; a server that ignores `derivation` throws NotAppliedError, and one with no
+ *  backfill to cancel or resume answers 409. */
+export async function setSourceDerivation(
+  id: Ns,
+  name: string,
+  action: "cancel" | "resume",
+  opts: RequestOpts = {},
+): Promise<SourceDerivation> {
+  const body = { org: id.org, namespace: id.namespace, name, derivation: action };
+  const sent = await post<{ derivation?: SourceDerivation | null; ignored_args?: string[] | null }>(
+    `/v1/${UPDATE_OP}`,
+    body,
+    opts.signal,
+  );
+  const answer = requireApplied(UPDATE_OP, sent, ["derivation"]);
+  if (!answer.derivation) throw new Error("The server answered no backfill state.");
+  return answer.derivation;
 }
 
 /** Pause or resume a worker source: `paused` is the one change the request names, since

@@ -55,6 +55,8 @@ class _FakeCH:
         self.calls.append(("all", sql, params or {}))
         if "FROM loom.run_intents" in sql:
             return []  # nor intents
+        if "FROM loom.memory_usage_events" in sql:
+            return []  # nor labels an earlier report left
         return self.all.pop(0) if self.all else []
 
     async def insert(self, table, rows, settings=None):
@@ -253,6 +255,22 @@ def test_a_client_cannot_set_session_run(env) -> None:
     assert _stored_metadata(fake) == {"session_run": SESSION_RUN, "note": "x", "retain": "keep"}
 
 
+@pytest.mark.parametrize("sent", ["my-note-on-retries", {"key": "my-note-on-retries"}])
+def test_recalled_keys_that_are_no_list_are_left_out(env, sent: Any) -> None:
+    """Nothing reads a key from them, and their text may name a private note: neither the
+    run's row nor the input, which the audit row is made from, keeps them."""
+    fake, _, h = env
+    told = {"recalled_keys": sent, "pr": 7}
+    begin = RunBeginInput(org="o", namespace="n", agent="claude", goal="fix CI", metadata=told)
+    asyncio.run(h.handle_run_begin(begin))
+    assert begin.metadata == _stored_metadata(fake) == {"pr": 7}
+
+    fake.one.append(_run_row())
+    close = RunCompleteInput(org="o", namespace="n", run_id="r1", status="completed", metadata=told)
+    asyncio.run(h.handle_run_complete(close))
+    assert close.metadata == {"pr": 7} and "recalled_keys" not in _stored_metadata(fake)
+
+
 def _closed_with(env, row: dict[str, Any], **fields: Any) -> dict[str, Any]:
     """The metadata a `run.complete` of `row` with `fields` stores."""
     fake, _, h = env
@@ -409,6 +427,33 @@ def test_truncated_metadata_keeps_the_session_run(env) -> None:
     other_form = {"session_run": "r-of-another-run"}
     cut = json.loads(h._metadata_json({**other_form, "notes": "x" * h._METADATA_LIMIT}))
     assert set(cut) == {"_truncated", "_bytes"}
+
+
+def test_a_cut_metadata_keeps_the_recall_labels(env) -> None:
+    """A close that names many recalled keys passes the limit. What a session's receipt
+    reads of the plugin's own recall stays, in the shapes the plugin sends and no other."""
+    h = env[2]
+
+    def cut(**meta: Any) -> dict[str, Any]:
+        kept = json.loads(h._metadata_json({**meta, "notes": "x" * h._METADATA_LIMIT}))
+        assert kept.pop("_truncated") is True and kept.pop("_bytes") > h._METADATA_LIMIT
+        return kept
+
+    said = {"plugin_version": "1.10.0", "recall_mode": "first", "recall_arm": "on"}
+    gate = {"v": 1, "since": 1_790_000_000_000, "silent": {"same_topic": 9, "limit": 1}}
+    lists = {"pauses": [[1, 2]] * 20, "calls": 5}
+    assert cut(**said, recall_gate={**gate, **lists}, subagents=2) == {
+        **said,
+        "recall_gate": gate,
+        "subagents": 2,
+    }
+    # null is a value: the client does not know how many it started
+    assert cut(subagents=None) == {"subagents": None}
+    refused = {"plugin_version": "one two", "recall_mode": "always", "recall_arm": 1}
+    assert cut(**refused, recall_gate=[gate], subagents=True) == {}
+    assert cut(recall_gate={"v": True, "since": "now"}, subagents=-1) == {
+        "recall_gate": {"silent": {}}
+    }
 
 
 def test_truncated_metadata_keeps_the_off_record_mark(env) -> None:
@@ -1682,7 +1727,12 @@ def test_a_close_after_the_clients_keeps_its_account_and_adds_the_rest(env) -> N
             metadata='{"k": 1, "retain": "keep"}',
         )
     )
-    fake.all.append([{"memory_id": "id-b", "memory_key": "ci:flaky"}])
+    fake.all.append(
+        [
+            {"memory_id": "id-a", "memory_key": "auth.login.timeout"},
+            {"memory_id": "id-b", "memory_key": "ci:flaky"},
+        ]
+    )
     out = asyncio.run(
         h.handle_run_complete(
             RunCompleteInput(
@@ -1702,8 +1752,6 @@ def test_a_close_after_the_clients_keeps_its_account_and_adds_the_rest(env) -> N
     assert (out.status, out.retain) == ("completed", "demote") and out.duration_ms > 5
     # Only the memory no close reported is credited, as used: the first close said how
     # the run ended. This close ends the run, its live state with it.
-    (credit,) = [p for _, sql, p in fake.calls if "memory_key IN" in sql]
-    assert "auth.login.timeout" not in str(credit) and "ci:flaky" in str(credit)
     assert [(e["memory_id"], e["event_type"]) for e in events] == [("id-b", "used")]
     assert [sql for _, sql, _ in fake.calls if "FROM loom.run_state" in sql]
     written = [rows[0] for table, rows in fake.inserted if table == "loom.agent_runs"][-1]
@@ -1769,6 +1817,7 @@ def test_a_close_sent_again_credits_nothing(env) -> None:
             metadata='{"k": 1, "retain": "keep"}',
         )
     )
+    fake.all.append([{"memory_id": "id-a", "memory_key": "auth.login.timeout"}])
     out = asyncio.run(
         h.handle_run_complete(
             RunCompleteInput(
@@ -1781,7 +1830,7 @@ def test_a_close_sent_again_credits_nothing(env) -> None:
         )
     )
     assert out.already_closed is True and (out.used_applied, out.evidence_applied) == (0, 0)
-    assert events == [] and not [sql for _, sql, _ in fake.calls if "memory_key IN" in sql]
+    assert events == []
     written = [rows[0] for table, rows in fake.inserted if table == "loom.agent_runs"][-1]
     assert (written["status"], written["memories_used"]) == ("completed", ["auth.login.timeout"])
 
@@ -1819,18 +1868,15 @@ def test_a_later_close_keeps_each_version_with_its_key() -> None:
     from server.tasks.app import run as h
 
     def credit(keys: list[str], versions: list[int]) -> Any:
-        return h._UsageCredit(used_keys=keys, id_rows=[], used_versions=versions)
+        counts = h.run_feedback.ReportCounts(used_keys=keys)
+        return h._UsageCredit(counts=counts, used_versions=versions)
 
-    held = ["a", "b"]
-    assert h._with_held({"used_versions": []}, held, credit(["c"], [9])) == (
-        ["a", "b", "c"],
-        [0, 0, 9],
-    )
-    assert h._with_held({"used_versions": [7, 8]}, held, credit(["c"], [])) == (
-        ["a", "b", "c"],
-        [7, 8, 0],
-    )
-    assert h._with_held({"used_versions": []}, held, credit(["c"], [])) == (["a", "b", "c"], [])
+    for stored, sent, versions in (([], [9], [0, 0, 9]), ([7, 8], [], [7, 8, 0]), ([], [], [])):
+        held = {"memories_used": ["a", "b"], "used_versions": stored}
+        assert h._used_columns(held, credit(["c"], sent)) == {
+            "memories_used": ["a", "b", "c"],
+            "used_versions": versions,
+        }
 
 
 def test_a_later_close_applies_no_retain_the_first_applied(env, monkeypatch) -> None:
