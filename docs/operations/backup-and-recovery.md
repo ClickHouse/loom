@@ -44,12 +44,12 @@ groups, each on its own schedule, and records every attempt in `loom.backup_poin
 `server/core/backup_groups.py` lists the first two groups. The KeeperMap tables (leases,
 heartbeats, latches) and the migration runner's `_` tables hold coordination state that a
 restored deployment writes again, and are not backed up. Nor are a rebuild's copies of a
-table, the twin `loom.<table>_rebuild` and the rollback copy `loom.<table>_pre_rebuild`
-that the rebuild tools keep until `--drop-pre-rebuild`: each is a second copy of the rows
-of a table the backup takes, and a restore brings back only the tables the migrations
-create. A group's recovery point is the most data a restore of its newest backup loses;
-each group is backed up at half of it or more often, so one failed 30-minute backup stays
-inside the hour.
+table, the twin `loom.<table>_rebuild` and the rollback copy `loom.<table>_pre_rebuild`: a
+restore brings back only the tables the migrations create, and the rollback copy is the
+rebuild tool's to keep, roll back (`--rollback`) or drop (`--drop-pre-rebuild`). A change
+only the rollback copy holds is in no backup. A group's recovery point is the most data a
+restore of its newest backup loses; each group is backed up at half of it or more often,
+so one failed 30-minute backup stays inside the hour.
 
 `backup_destination` (`LOOM_BACKUP_DESTINATION`) names where backups go:
 `s3:<collection>` for a named collection on a bucket, or `disk:<disk>` for a backup disk of

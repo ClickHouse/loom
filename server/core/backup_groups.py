@@ -8,8 +8,8 @@ so a new one is backed up the day it lands) once a day. A restore takes one path
 all of one migration head (`restorable_set`). KeeperMap tables and the migration runner's
 `_` tables hold coordination state no restore brings back (`NOT_BACKED_UP`). A rebuild's
 twin `<t>_rebuild` and rollback copy `<t>_pre_rebuild` (`server/core/schema/table_rebuild.py`)
-are left out too: each is a second copy of `loom.<t>`'s rows, and a restore restores only the
-tables the migrations create.
+are left out too: a restore restores only the tables the migrations create, and the rollback
+copy is the rebuild tool's to keep or drop.
 
 The retention ledgers (`loom.retention_restamps`, `loom.retention_backfills`,
 `loom.retention_tables`) are content tables that record writes to the tables of every
@@ -166,8 +166,8 @@ def tables_of(group: Group, existing: Iterable[str]) -> list[str]:
     """The tables of `group` among `existing`, the schema's MergeTree-family tables
     (`system.tables`, as `loom.<name>`), in name order. Content is every table in neither
     list: a new table is backed up the day it lands. A rebuild's twin `<t>_rebuild` and
-    rollback copy `<t>_pre_rebuild` are not: every twin a rebuild fills and exchanges in ends
-    with one of these suffixes, and no migration creates a table under either
+    rollback copy `<t>_pre_rebuild` are in no group: every twin a rebuild fills and exchanges
+    in ends with one of these suffixes, and no migration creates a table under either
     (`tests/unit/test_backup_groups.py`). A provider change's copies start with `loom._`."""
     return sorted(
         t
