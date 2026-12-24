@@ -29,10 +29,11 @@ from server.core.errors import OverloadedError, ValidationError
 from server.core.listed_names import quoted_name
 from server.core.naming import is_reserved_name
 from server.identity.app.namespace_ontology import entity_kind
-from server.knowledge.app import item_links_write
+from server.knowledge.app import item_links_write, suppression
 from server.knowledge.domain.item_links import AliasAssertion, AliasReason, Writer, passing
 from server.memory.app import entity_key
 from server.memory.domain.entity_kinds import (
+    ENTITY_PERSON_MIGRATION,
     ENTITY_RECORDS_MIGRATION,
     ORIGIN_RE,
     PUT_ROWS_MAX,
@@ -63,8 +64,9 @@ class PutResult:
     refused_foreign_origin: tuple[str, ...]
     # records refused, by reason: `spec_mismatch` for one the kind's spec does not take or
     # that is not in the form `record_input` builds, a contact in clear included
-    # (`fits_spec`), `duplicate_key` for a key given again in one write, `foreign_origin`
-    # for every key another live origin owns
+    # (`fits_spec`), `person_excluded` for one holding a contact of a person an erasure
+    # keeps out of the namespace, `duplicate_key` for a key given again in one write,
+    # `foreign_origin` for every key another live origin owns
     refused: Mapping[str, int]
     # values `record_input` left out of the records, by reason (`contact`, `address_invalid`)
     dropped: Mapping[str, int]
@@ -82,15 +84,19 @@ async def put_records(
 ) -> PutResult:
     """Store `origin`'s records of `kind` in `namespace` that are new or changed. A record
     the kind's stored spec does not take is refused, whatever spec built it, and so is one
-    holding a contact in clear or a match or person key that is no keyed hash; a key another
+    holding a contact in clear or a match or person key that is no keyed hash, and one
+    holding a contact of a person an erasure keeps out of the namespace; a key another
     origin owns live is refused and named; a retired one is taken over and keeps its first
     sighting. Raises OverloadedError (`rollout_incomplete`) until every live replica
-    stores entity records and links, and while another write of the kind in the namespace
-    keeps its lease; ValidationError for a mirror's or a code store's namespace, a kind
-    with no spec, a person kind, an origin of another form, an actor that is no pipeline's
-    own (`provenance.is_pipeline_actor`: no user axis covers a record, so a principal
-    stored on one would outlive its person's erasure) or more than PUT_ROWS_MAX rows; and
-    EntityKeyUnavailable while the entity hash key cannot load."""
+    stores entity records and links, and for a person kind until every one erases them,
+    while another write of the kind in the namespace keeps its lease, and while the
+    namespace's keep-out entries cannot be read or when they change during the write;
+    ValidationError for a mirror's or a code store's namespace, a kind with no spec, an
+    origin of another form, an actor that is no pipeline's own
+    (`provenance.is_pipeline_actor`: an erasure finds a record by its person keys, never by
+    its actor, so a principal stored on one would outlive its person's erasure) or more
+    than PUT_ROWS_MAX rows; and EntityKeyUnavailable while the entity hash key cannot
+    load."""
     if not (
         await machines.fleet_at_cached(ENTITY_RECORDS_MIGRATION)
         and await item_links_write.links_open()
@@ -111,10 +117,10 @@ async def put_records(
             reason="kind_unknown",
             field="kind",
         )
-    if spec.person:
-        raise ValidationError(
-            "person kinds are written once person erasure covers them",
-            reason="kind_needs_person_erasure",
+    if spec.person and not await machines.fleet_at_cached(ENTITY_PERSON_MIGRATION):
+        # A replica without the person erasure's entity step would leave such a record.
+        raise OverloadedError(
+            machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
         )
     if not ORIGIN_RE.fullmatch(origin):
         raise ValidationError(
@@ -130,6 +136,8 @@ async def put_records(
         raise ValidationError(
             f"a write takes at most {PUT_ROWS_MAX} records", reason="limit", limit=PUT_ROWS_MAX
         )
+    kept = await _kept_out(org, namespace) if any(r.keep_out_hashes for r in rows) else None
+    kept_out = {h for e in kept.entries for h in e.person.emails} if kept else set()
     refused: Counter[str] = Counter()
     dropped: Counter[str] = Counter()
     distinct: dict[str, RecordInput] = {}
@@ -137,6 +145,8 @@ async def put_records(
         dropped.update(r.dropped)
         if not fits_spec(kind, spec, r):
             refused["spec_mismatch"] += 1
+        elif kept_out.intersection(r.keep_out_hashes):
+            refused["person_excluded"] += 1
         elif r.key in distinct:
             refused["duplicate_key"] += 1
         else:
@@ -152,6 +162,7 @@ async def put_records(
                 origin,
                 distinct,
                 Writer(actor=actor, source_class=source_class),
+                applied=None if kept is None else suppression.applied_ids(kept),
             )
     except leases.LeaseBusy:
         raise OverloadedError(
@@ -180,6 +191,40 @@ async def put_records(
     return result
 
 
+_KEEP_OUT_UNREAD: Final = "the namespace's erasure keep-out list could not be read"
+
+
+async def _kept_out(org: str, namespace: str) -> suppression.Suppressor:
+    """The namespace's active keep-out entries, each naming the email hashes
+    (`person_hash`) of a person an erasure keeps out of its later writes. OverloadedError
+    when they cannot be read, so nothing is written past an entry."""
+    try:
+        return await suppression.suppressor(org, namespace)
+    except suppression.SuppressionUnreadable:
+        raise OverloadedError(
+            f"{_KEEP_OUT_UNREAD}; nothing was written, retry", retry_after_s=60
+        ) from None
+
+
+async def _keep_out_unchanged(org: str, namespace: str, applied: frozenset[str]) -> None:
+    """Under the lease, before a chunk is stored: OverloadedError when the namespace's
+    keep-out entries are no longer the `applied` ones the records were refused by, or
+    cannot be read. An erasure that wrote an entry since may have erased the person's
+    records already, and a chunk stored after it would bring one back."""
+    try:
+        now = await suppression.entry_ids(org, namespace)
+    except suppression.SuppressionUnreadable:
+        raise OverloadedError(
+            f"{_KEEP_OUT_UNREAD}; nothing more was written, retry", retry_after_s=60
+        ) from None
+    if now != applied:
+        raise OverloadedError(
+            "a person erasure started in this namespace while these records were written; "
+            "nothing more was written, retry",
+            retry_after_s=30,
+        )
+
+
 def lease_name(org: str, namespace: str, kind: str) -> str:
     """The lease every write of `kind`'s records in `namespace` holds."""
     return "entity-records:" + json.dumps([org, namespace, kind])
@@ -192,10 +237,13 @@ async def _write(
     origin: str,
     records: Mapping[str, RecordInput],
     writer: Writer,
+    *,
+    applied: frozenset[str] | None,
 ) -> tuple[int, int, list[str]]:
     """Store the new and changed ones of `records` (by key), each chunk's aliases before
     its rows: (written, unchanged, the keys another live origin owns). The caller holds
-    the kind's lease."""
+    the kind's lease. With `applied`, the ids of the keep-out entries the records were
+    refused by, each chunk is stored only while they are still the namespace's."""
     held = await store.owners(org, namespace, kind, list(records))
     foreign: list[str] = []
     unchanged = 0
@@ -209,6 +257,8 @@ async def _write(
         else:
             changed.append((r, d))
     for part in batched(changed, CHUNK_RECORDS):
+        if applied is not None:
+            await _keep_out_unchanged(org, namespace, applied)
         owned = {address_of(kind, r.key): _aliases(kind, r) for r, _ in part}
         await item_links_write.assert_aliases(
             org, namespace, owned, writer=writer, reasons=_RECORD_REASONS, source_name=origin

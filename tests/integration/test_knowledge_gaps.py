@@ -241,10 +241,14 @@ async def test_a_user_erasure_matches_a_mixed_case_subject() -> None:
     # The asker is another spelling, so only the lower-cased `user_id` can match.
     row = {**_miss(org, "a.smith@x.io", "what is arr"), "user_id": "ASmith"}
     await get_client().insert("loom.search_misses", [row])
-    before = await census.table_residue(org, "user_id", "ASmith", spellings=["asmith"])
+    before = await census.table_residue(
+        org, "user_id", "ASmith", contact_keys=[], spellings=["asmith"]
+    )
     assert before["loom.search_misses"] == 1
     assert await steps_ledgers.delete_search_misses_by_user(org, ["asmith"]) == 1
-    after = await census.table_residue(org, "user_id", "ASmith", spellings=["asmith"])
+    after = await census.table_residue(
+        org, "user_id", "ASmith", contact_keys=[], spellings=["asmith"]
+    )
     assert after["loom.search_misses"] == 0
 
 
