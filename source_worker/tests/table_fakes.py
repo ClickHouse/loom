@@ -271,7 +271,7 @@ class Table(httpx.AsyncBaseTransport):
             return "roles"
         if "system.columns" in statement:
             return "columns"
-        if " AS ok, " in statement:
+        if " AS ok FROM " in statement:
             return "clock"
         if "uniqExact(" in statement:
             return "unique"
@@ -328,7 +328,7 @@ class Table(httpx.AsyncBaseTransport):
 
     def _clock(self, statement: str, values: dict[str, str]) -> list[dict[str, Any]]:
         assert values["skew"] == "300", values
-        return [{"ok": int(not self.ahead), "newest": "2026-01-05 00:00:00.000"}]
+        return [{"ok": int(not self.ahead)}]
 
     def _unique(self, statement: str, values: dict[str, str]) -> list[dict[str, Any]]:
         inside = self._inside(values)

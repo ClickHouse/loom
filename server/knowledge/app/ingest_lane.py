@@ -207,9 +207,10 @@ class _Lane:
         return self._wanted
 
     def output(self) -> KnowledgeSourceWorkerPutBatchOutput:
-        """One result an entry. An answered entry counts its declared links and facet
-        values not kept; one that failed or was not attempted is sent again, and counts
-        them then."""
+        """One result an entry. An entry answered once its upload was checked counts its
+        declared links and facet values not kept, and one answered before (such as
+        `access_missing`) counts none; one that failed or was not attempted is sent
+        again, and counts them then."""
         results = []
         for i, r in enumerate(self.results):
             if r is None or i > self.stop:

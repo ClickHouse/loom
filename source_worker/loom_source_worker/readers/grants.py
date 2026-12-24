@@ -73,6 +73,8 @@ class GrantRefusal:
             )
         if self.privilege == ADMIN_OPTION:
             return f"the user holds role {self.target} {ADMIN_OPTION}; {_READS}"
+        if self.privilege == GRANT_OPTION:
+            return f"the user holds a grant on {self.target} {GRANT_OPTION}; {_READS}"
         if self.privilege == UNREADABLE:
             return f"the user holds a grant this check cannot read; {_READS}"
         return f"the user holds {self.privilege} ON {self.target}; {_READS}"

@@ -17,9 +17,11 @@ the rules below hold for every statement; no claim, setting or variable relaxes 
   profile's table; a mapped column that is missing or of a type the contract does not
   admit ends it `mapping_changed`, and a row whose `updated_at` is ahead of the table
   server's clock `protocol`. A full listing first checks that no two rows share an id.
-- Every statement after that one is a `SELECT` built from the profile's names alone,
-  with a time limit and bounds on its result that throw. A value is a parameter the
-  ClickHouse server parses, never a part of the statement.
+- After that read, the session sends `SHOW GRANTS` and `SHOW GRANTS FINAL` and fixed
+  reads of `system.enabled_roles` and `system.columns`; every other statement is a
+  `SELECT` built from the profile's names alone. Each has a time limit and bounds on its
+  result that throw. A value is a parameter the ClickHouse server parses, never a part
+  of the statement.
 - The password is read from its file at each turn and sent in a header.
 
 A row marked deleted, or marked private while the profile does not allow private rows,
@@ -43,7 +45,8 @@ counted against that row alone.
 A row's `links`, when the profile maps them, are a JSON array of link objects as text,
 and its `facets` a map of field names to their values: both are sent with the copy, which
 the server checks. A `links` text that is no JSON array, or longer than LINKS_TEXT_BYTES,
-is sent as no link and counted `links_invalid`.
+is sent as no link and counted `links_invalid`, and so is each link object JSON cannot
+send; a facet value the put cannot keep is counted `facets_invalid`.
 
 A profile with `fields` reads a row as a record of the columns its keep paths name, and
 no other, through the field profile (`field_profile`): the copy's title, link, tags and
@@ -61,6 +64,7 @@ import base64
 import contextlib
 import dataclasses
 import ipaddress
+import itertools
 import json
 import logging
 import re
@@ -77,7 +81,7 @@ from pydantic import Field, StringConstraints, ValidationError, model_validator
 from .. import budget
 from .._mcp_transport import AddressResolutionError, _is_public, resolve_public_address
 from .._startup import Strict, read_token
-from .._syntax import ProfileRefused, utf8_size, visible_ascii
+from .._syntax import ProfileRefused, canonical, utf8_size, visible_ascii
 from ..field_profile import FieldCounts, FieldsSpec, NonFinite, TooLarge, Unappliable, render
 from ..sync_binding import SyncBinding
 from ..sync_types import Listed, Page, ReaderError, SourceReader, SyncDocument
@@ -137,9 +141,13 @@ RESERVED_TAG_PREFIXES = ("source:", "source-id:", "source-kind:")
 REQUEST_TIMEOUT_S = 30.0
 # The longest `links` text a row's links are read from, in bytes.
 LINKS_TEXT_BYTES = 65_536
-# The put's bounds on one copy's links, and on its facet fields: the rest are counted.
+# The put's bounds on one copy's links, on its facet fields, on a field's values and on
+# the characters of a field's name and of a value: the rest are counted.
 MAX_LINKS = 200
 MAX_FACETS = 32
+MAX_FACET_VALUES = 50
+MAX_FACET_NAME_CHARS = 64
+MAX_FACET_VALUE_CHARS = 256
 # The rows a grant statement, and the columns statement, may answer.
 GRANT_ROWS = 1000
 COLUMN_ROWS = 10_000
@@ -429,8 +437,8 @@ class _Statements:
             "WHERE database = {db:String} AND table = {t:String} FORMAT JSON"
         )
         self.clock = (
-            f"SELECT max({at}) <= now64(3) + toIntervalSecond({{skew:UInt32}}) AS ok, "
-            f"toString(max({at})) AS newest FROM {source}{where} FORMAT JSON"
+            f"SELECT max({at}) <= now64(3) + toIntervalSecond({{skew:UInt32}}) AS ok "
+            f"FROM {source}{where} FORMAT JSON"
         )
         self.unique = (
             f"SELECT count() AS n, uniqExact(sipHash128({key})) AS u FROM {table}{where} "
@@ -782,14 +790,25 @@ def kept_tags(values: object) -> tuple[tuple[str, ...], int]:
     return tuple(kept), len(found) - strings + len(tags) - len(kept)
 
 
+def _sendable(entry: dict[str, Any]) -> bool:
+    """Whether a link object can ride a put: JSON has no NaN or infinity, which a
+    `links` text may spell, and UTF-8 cannot write half of a surrogate pair, which a
+    `\\ud800` escape reads as."""
+    try:
+        canonical(entry)
+    except (ValueError, RecursionError):  # UnicodeEncodeError is a ValueError
+        return False
+    return True
+
+
 def entry_links(value: object) -> tuple[tuple[dict[str, Any], ...], int]:
     """A row's `links` text as the link objects a put carries, at most MAX_LINKS, and how
-    many were counted invalid: an element that is no object, one past the bound, or 1
-    for a text that is no JSON array or is longer than LINKS_TEXT_BYTES. NULL and ''
-    are no links. The server checks each object."""
+    many were counted invalid: an element that is no object or that JSON cannot send,
+    one past the bound, or 1 for a text that is no JSON array, is no UTF-8 or is longer
+    than LINKS_TEXT_BYTES. NULL and '' are no links. The server checks each object."""
     if value is None or value == "":
         return (), 0
-    if not isinstance(value, str) or (utf8_size(value) or 0) > LINKS_TEXT_BYTES:
+    if not isinstance(value, str) or (size := utf8_size(value)) is None or size > LINKS_TEXT_BYTES:
         return (), 1
     try:
         found = json.loads(value)
@@ -797,15 +816,24 @@ def entry_links(value: object) -> tuple[tuple[dict[str, Any], ...], int]:
         return (), 1
     if not isinstance(found, list):
         return (), 1
-    objects = [entry for entry in found if isinstance(entry, dict)]
-    return tuple(objects[:MAX_LINKS]), len(found) - len(objects[:MAX_LINKS])
+    sent = (entry for entry in found if isinstance(entry, dict) and _sendable(entry))
+    kept = tuple(itertools.islice(sent, MAX_LINKS))
+    return kept, len(found) - len(kept)
+
+
+def _keepable(value: object, most: int) -> bool:
+    """Whether a facet name or value is text the put can keep: UTF-8, of at most `most`
+    characters."""
+    return isinstance(value, str) and len(value) <= most and utf8_size(value) is not None
 
 
 def entry_facets(value: object) -> tuple[dict[str, tuple[str, ...]], int]:
-    """A row's `facets` map as a put carries it, at most MAX_FACETS fields of string
-    values, and how many values were counted invalid: one that is no string, those of a
-    field past the bound or whose values are no array (at least 1 a field), or 1 for a
-    value that is no map. NULL is no facet. The server checks each value."""
+    """A row's `facets` map as a put carries it, and how many values were counted
+    invalid. It keeps at most MAX_FACETS fields and MAX_FACET_VALUES distinct values a
+    field, each name and value UTF-8 within the put's length; a value named twice is
+    sent once, as the put keeps it. Counted: each value left out, every value of a field
+    left out (at least 1 a field), and 1 for a value that is no map. NULL is no facet.
+    The server checks each value."""
     if value is None:
         return {}, 0
     if not isinstance(value, dict):
@@ -813,12 +841,15 @@ def entry_facets(value: object) -> tuple[dict[str, tuple[str, ...]], int]:
     kept: dict[str, tuple[str, ...]] = {}
     invalid = 0
     for name, values in value.items():
-        if len(kept) == MAX_FACETS or not isinstance(name, str) or not isinstance(values, list):
-            invalid += max(1, len(values) if isinstance(values, list) else 1)
-            continue
-        strings = tuple(one for one in values if isinstance(one, str))
-        invalid += len(values) - len(strings)
-        kept[name] = strings
+        if not isinstance(values, list):
+            invalid += 1
+        elif len(kept) == MAX_FACETS or not _keepable(name, MAX_FACET_NAME_CHARS):
+            invalid += max(1, len(values))
+        else:
+            texts = [one for one in values if _keepable(one, MAX_FACET_VALUE_CHARS)]
+            distinct = tuple(dict.fromkeys(texts))
+            invalid += len(values) - len(texts) + max(0, len(distinct) - MAX_FACET_VALUES)
+            kept[name] = distinct[:MAX_FACET_VALUES]
     return kept, invalid
 
 

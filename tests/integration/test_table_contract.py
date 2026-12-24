@@ -3,7 +3,9 @@ table that marks its deletions in a column keeps the copy of a row it no longer 
 and retires the copy of a row it marks; a snapshot table's copy of a row it no longer
 holds is retired at the end of a whole listing, unless the share guard holds the loss
 until it is accepted; and a per-document table's row is read only by the people its own
-list names, while that list is fresh.
+list names, while that list is fresh. The source's row shows the contract its turn
+checked, and a user granted more than reading blocks the source, with the refused grant
+shown to a namespace admin alone.
 
 Who reads a per-document copy is checked where the server requires sign-in, so that
 case skips elsewhere and runs in CI's auth-on step. That no other principal sees a
@@ -297,6 +299,107 @@ async def test_a_per_document_row_is_read_only_by_whom_its_fresh_list_names(
             assert (entry["sync"]["status"], entry["access_missing"]) == ("ok", 1)
             assert stored_checked_at(1) == read_before
             assert readers(1) == [READER.name]
+        finally:
+            await loom.aclose()
+            await backend.aclose()
+    finally:
+        records.drop()
+
+
+# What the profile of `_Records` declares, as the source's row answers it.
+_DECLARED = {
+    "contract": 1,
+    "kind": "table",
+    "access": "namespace",
+    "deletion_mode": "snapshot",
+    "permission_lag_s": None,
+}
+
+
+async def test_the_contract_a_turn_checked_and_a_refused_grant_reach_the_source_row(
+    control_plane_url: str,
+    mint_test_token: Any,
+    worker_source_org: Any,
+    ch_client: Any,
+    tmp_path: Path,
+) -> None:
+    """Fails when, after a turn on the approved digest, list or inspect does not answer
+    the contract the profile declares and that its checks passed; when a user granted
+    INSERT is read rather than blocking the source with `tool_not_allowed`; when the
+    failed check and its detail reach a viewer, or do not name the grant for an admin;
+    or when a principal of another namespace is answered any of it."""
+    base = control_plane_url
+    org = worker_source_org(unique_org("table-kit"))
+    records = _Records(ch_client, tmp_path)
+    try:
+        for number, word in enumerate(_WORDS[:3], start=1):
+            records.write(number, f"The {word} pump is primed before each shift.", minute=number)
+        profile = parse_profile(json.dumps(records.profile()).encode())
+        backend = ServiceBackend([profile])
+        administrator = mint_test_token(org=org, namespaces=[DOCS], roles=["admin"], subject=HOST)
+        _assign(base, administrator, org, profile)
+        loom = _service(base, mint_test_token, org, tmp_path)
+        viewer = mint_test_token(org=org, namespaces=[DOCS], roles=["viewer"], subject="vera")
+        writer = mint_test_token(org=org, namespaces=[DOCS], roles=["writer"], subject="wes")
+        other = mint_test_token(org=org, namespaces=["elsewhere"], roles=["admin"], subject="otto")
+        at = {"org": org, "namespace": DOCS}
+
+        def shown(who: str) -> list[dict[str, Any]]:
+            """The source's entry as list answers it to `who`, then its inspection."""
+            listed = _post(base, who, "knowledge.source.list", at)
+            inspected = _post(base, who, "knowledge.source.inspect", {**at, "name": NAME})
+            assert listed.status_code == 200, listed.text[:300]
+            assert inspected.status_code == 200, inspected.text[:300]
+            (entry,) = listed.json()["sources"]
+            return [entry, inspected.json()]
+
+        def kits(who: str) -> set[tuple[Any, ...]]:
+            """What list and inspect answer `who` of the last turn's checks, once each
+            answers the declared contract with the time it was checked."""
+            found = set()
+            for answer in shown(who):
+                contract = answer["table_contract"]
+                assert {key: contract.get(key) for key in _DECLARED} == _DECLARED, contract
+                assert contract["checked_at"], contract
+                found.add(
+                    (
+                        contract.get("kit_passed"),
+                        contract.get("kit_check", ""),
+                        contract.get("kit_detail", ""),
+                    )
+                )
+            return found
+
+        try:
+            await _until_idle(loom, backend)
+            assert shown(viewer)[0]["sync"]["status"] == "ok"
+            for who in (viewer, administrator):
+                assert kits(who) == {(True, "", "")}
+
+            # The reader's user is granted INSERT: the next turn ends at its grant check,
+            # and only an admin is shown which grant it refused.
+            ch_client.command(f"GRANT INSERT ON {records.table} TO `{records.user}`")
+            asked = _post(base, writer, "knowledge.source.sync_now", {**at, "name": NAME})
+            assert asked.status_code == 200, asked.text[:300]
+            await _until_idle(loom, backend)
+            sync = shown(viewer)[0]["sync"]
+            assert (sync["status"], sync["reason"]) == ("blocked", "tool_not_allowed")
+            assert kits(viewer) == {(False, "", "")}
+            ((passed, check, detail),) = kits(administrator)
+            assert (passed, check) == (False, "grants")
+            assert f"INSERT ON {records.database}.records" in detail, detail
+
+            # A principal of another namespace is answered none of it.
+            elsewhere = {"org": org, "namespace": "elsewhere"}
+            listed = _post(base, other, "knowledge.source.list", elsewhere)
+            assert listed.status_code == 200 and listed.json()["sources"] == [], listed.text[:300]
+            for op, more in (
+                ("knowledge.source.list", {}),
+                ("knowledge.source.inspect", {"name": NAME}),
+            ):
+                refused = _post(base, other, op, {**at, **more})
+                assert refused.status_code in (403, 404), refused.text[:300]
+                assert "table_contract" not in refused.text and "INSERT" not in refused.text
         finally:
             await loom.aclose()
             await backend.aclose()

@@ -1068,7 +1068,7 @@ PASS readonly: the session's readonly is 2
 PASS grants: the user and its roles hold read grants only
 FAIL columns: acl_checked_at (acl_checked_at) is String; admitted: Nullable(DateTime64(3)), DateTime64(3)
 PASS access_columns: each row carries its own access list
-PASS clock: the newest updated_at 2026-01-05 00:00:00.000 is within 300 s of the table server's clock
+PASS clock: the newest updated_at is within 300 s of the table server's clock
 PASS unique_id: 1200 rows, each with an id of its own
 PASS snapshot_count: the listing's count and count() agree: 1200
 INFO access_freshness: 3 rows have no check time and 0 are past 3600 s; they are served to nobody
@@ -1105,10 +1105,11 @@ A table may give each row the links its document declares and its facets, in the
 `links` and `facets` columns. A link names a `relation`, a `target` the row writes as
 it likes, such as an address or another document's id, and optional string
 `attributes`. A put keeps at most 200 links and 32 facet fields of 50 values each; the
-copy holds them with its metadata. A link without a relation or a target, a value that
-is no string, text past its bound and a `links` value that is not a JSON array are left
-out, and each is counted: `links_invalid` and `facets_invalid` in the turn's counts. The
-row is still uploaded with what was kept. A revision must change when a row's links or
+copy holds them with its metadata. A link without a relation or a target, a link
+holding `NaN`, `Infinity` or an escaped half of a surrogate pair, a value that is no
+string, text past its bound and a `links` value that is not a JSON array are left out,
+and each is counted: `links_invalid` and `facets_invalid` in the turn's counts. The row
+is still uploaded with what was kept. A revision must change when a row's links or
 facets do, or the change is not read until the text changes.
 
 A server of the release before this one stores neither: it names `links` and `facets`

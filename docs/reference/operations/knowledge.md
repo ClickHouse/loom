@@ -2644,8 +2644,8 @@ Upload one document of a claimed source: its text becomes the source's copy of `
 | `status` | `str` | `stored`, `unchanged`, `too_large`, `over_cap`, `over_budget` or `access_missing`. |
 | `source_uri` | `str` | With `stored` and `unchanged`: the copy's address in the namespace, or in its mirror. |
 | `reason` | `str` | With `access_missing`: `absent`, `too_many_entries` or `checked_at`. |
-| `links_invalid` | `int` | The upload's declared links and facet values not kept: malformed, or over a bound. |
-| `facets_invalid` | `int` |  |
+| `links_invalid` | `int` | The upload's declared links not kept: malformed, or over a bound. |
+| `facets_invalid` | `int` | The upload's declared facet values not kept: malformed, or over a bound. |
 | `budget` | `KnowledgeSourceWorkerBudget \| None` | With `budget_want_rps`: the turn's renewed share. |
 
 ## `knowledge.source.worker.put_batch`

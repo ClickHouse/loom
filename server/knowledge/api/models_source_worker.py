@@ -1011,8 +1011,9 @@ class KnowledgeSourceWorkerPutOutput(BaseModel):
     # With `access_missing`: `absent`, `too_many_entries` or `checked_at`. Left out of
     # every other answer, so a worker that sends no list reads the answer it read before.
     reason: str = Field(default="", exclude_if=lambda reason: not reason)
-    # The upload's declared links and facet values not kept: malformed, or over a bound.
+    # The upload's declared links not kept: malformed, or over a bound.
     links_invalid: int = 0
+    # The upload's declared facet values not kept: malformed, or over a bound.
     facets_invalid: int = 0
     # With `budget_want_rps`: the turn's renewed share.
     budget: KnowledgeSourceWorkerBudget | None = _share()
@@ -1124,8 +1125,9 @@ class KnowledgeSourceWorkerBatchResult(BaseModel):
     error_code: str = ""
     # With `failed`: seconds to wait before sending the entry again; 0 for no wait.
     retry_after_s: int = 0
-    # The entry's declared links and facet values not kept: malformed, or over a bound.
+    # The entry's declared links not kept: malformed, or over a bound.
     links_invalid: int = 0
+    # The entry's declared facet values not kept: malformed, or over a bound.
     facets_invalid: int = 0
 
 

@@ -2344,9 +2344,11 @@ class KnowledgeSourceTableContract(BaseModel):
     checked_at: str = ""
     # Whether the turn's contract checks passed; None when they did not run.
     kit_passed: bool | None = None
-    # The check that failed and what it found, naming a column, a type or a grant: to a
-    # namespace admin alone, '' for anyone else.
+    # The check that failed, such as `grants`: to a namespace admin alone, '' for anyone
+    # else and when every check passed.
     kit_check: str = ""
+    # What the failed check found, naming a column, a type or a grant and never a value:
+    # to a namespace admin alone, '' for anyone else and when every check passed.
     kit_detail: str = ""
 
 

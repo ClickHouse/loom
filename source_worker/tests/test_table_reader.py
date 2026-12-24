@@ -299,6 +299,51 @@ def test_a_rows_links_and_facets_are_read_as_a_put_carries_them() -> None:
     wide = {f"f{n}": ["a", "b"] for n in range(table_reader.MAX_FACETS + 1)}
     kept, invalid = table_reader.entry_facets(wide)
     assert (len(kept), invalid) == (table_reader.MAX_FACETS, 2)
+    most = table_reader.MAX_FACET_VALUES
+    values = [f"v{n}" for n in range(most + 3)]
+    assert table_reader.entry_facets({"team": ["v0", *values]}) == (
+        {"team": tuple(values[:most])},
+        3,
+    )
+    long = "x" * (table_reader.MAX_FACET_VALUE_CHARS + 1)
+    named = "n" * (table_reader.MAX_FACET_NAME_CHARS + 1)
+    assert table_reader.entry_facets({"team": ["core", long], named: ["a", "b"]}) == (
+        {"team": ("core",)},
+        3,
+    )
+
+
+async def test_what_a_put_cannot_send_costs_a_count_and_never_the_turn(password: Path) -> None:
+    """Fails when a link holding NaN, an infinity or an escaped half of a surrogate pair,
+    a `links` text or a facet name or value UTF-8 cannot write, or a column type UTF-8
+    cannot write, reaches a put or a commit, whose JSON cannot hold it, or when what was
+    left out is not counted."""
+    link = {"relation": "cites", "target": "https://acme.example.com/a", "attributes": {}}
+    unsendable = (
+        '{"relation": "cites", "target": "a", "w": NaN}',
+        '{"relation": "cites", "target": "a", "w": -Infinity}',
+        '{"relation": "cites", "target": "a", "w": 1e999}',
+        r'{"relation": "cites", "target": "\ud800"}',
+    )
+    rows = _rows(2)
+    rows[0].links = f"[{json.dumps(link)}, {', '.join(unsendable)}]"
+    rows[0].facets = {"team": ["core", "\ud800"], "\udc00": ["x"]}
+    rows[1].links = "[\ud800]"
+    table, loom = Table(rows), _Held()
+    report = await _turn(loom, table, profile(password, "links", "facets"), http=True)
+    assert (report.error, report.counts["uploaded"]) == ("", 2)
+    sent = {put["document_id"]: put for put in loom.sent("put")}
+    assert (sent["row-1"]["links"], sent["row-1"]["facets"]) == ([link], {"team": ["core"]})
+    assert "links" not in sent["row-2"]
+    assert (report.counts["links_invalid"], report.counts["facets_invalid"]) == (5, 2)
+
+    # A failed check's text holds the type the origin answered, escaped.
+    table, loom = Table(_rows(1)), _Held()
+    table.described = {"item_id": "String", "title": "Enum8('\x1b\ud800' = 1)"}
+    report = await _turn(loom, table, profile(password), http=True)
+    assert report.error == "mapping_changed"
+    kit = loom.sent("commit")[-1]["table_contract"]["kit"]
+    assert kit["detail"].startswith("title (title) is Enum8('\\x1b\\ud800' = 1); admitted:")
 
 
 async def test_a_turn_sends_each_rows_links_and_facets_and_counts_what_it_left_out(

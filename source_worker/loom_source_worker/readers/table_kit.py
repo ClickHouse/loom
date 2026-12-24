@@ -31,6 +31,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, Literal, NamedTuple
 
+from .._syntax import escaped_for_terminal
 from ..sync_types import ReaderCode
 from .grants import review_grants
 from .table_contract import ACCESS_COLUMNS, row_mime
@@ -90,19 +91,21 @@ _ENUM_LABEL = re.compile(r"'((?:[^'\\]|\\.)*)'\s*=\s*-?\d+")
 
 class Finding(NamedTuple):
     """One check's verdict: `text` says what was found, naming a column, a type or a
-    grant and never a value."""
+    grant and never a value. A type or a grant is the origin's text, so each place that
+    shows `text` escapes it (`escaped_for_terminal`)."""
 
     check: str
     status: Status
     text: str
 
     def line(self) -> str:
-        return f"{self.status} {self.check}: {self.text}"
+        return f"{self.status} {self.check}: {escaped_for_terminal(self.text)}"
 
 
 @dataclass(frozen=True)
 class KitResult:
-    """What a turn's checks found: passed, or the check that failed and its text."""
+    """What a turn's checks found: passed, or the check that failed and its text, which
+    a commit can always send."""
 
     passed: bool
     check: str = ""
@@ -110,7 +113,7 @@ class KitResult:
 
     @staticmethod
     def failed(found: Finding) -> KitResult:
-        return KitResult(False, found.check, found.text[:DETAIL_CHARS])
+        return KitResult(False, found.check, escaped_for_terminal(found.text)[:DETAIL_CHARS])
 
 
 def normalised(found: str) -> str:
@@ -222,27 +225,19 @@ def judge_access_columns(access: str, acl_columns: str, described: Mapping[str, 
     return Finding("access_columns", "PASS", text)
 
 
-def _time_text(value: object) -> str:
-    """A time a statement answered as text, '' for anything else."""
-    return value if isinstance(value, str) and len(value) <= 40 else ""
-
-
 def judge_clock(rows: Sequence[Mapping[str, Any]]) -> Finding:
     if len(rows) != 1:
         return Finding("clock", "FAIL", "the newest updated_at could not be read")
-    newest = _time_text(rows[0].get("newest"))
     if rows[0].get("ok") in (1, True):
         return Finding(
             "clock",
             "PASS",
-            f"the newest updated_at {newest} is within {CLOCK_SKEW_S} s of the table "
-            "server's clock",
+            f"the newest updated_at is within {CLOCK_SKEW_S} s of the table server's clock",
         )
     return Finding(
         "clock",
         "FAIL",
-        f"the newest updated_at {newest} is ahead of the table server's clock by more than "
-        f"{CLOCK_SKEW_S} s",
+        f"the newest updated_at is ahead of the table server's clock by more than {CLOCK_SKEW_S} s",
     )
 
 

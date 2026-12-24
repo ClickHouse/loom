@@ -2112,15 +2112,15 @@ def checked_upload(input: KnowledgeSourceWorkerDocument) -> Upload:
     links, links_invalid = entry_links.clean_links(input.links)
     facets, facets_invalid = entry_links.clean_facets(input.facets)
     return Upload(
-        link,
-        date,
-        input.created_at,
-        input.source_author,
-        title,
-        links,
-        facets,
-        links_invalid,
-        facets_invalid,
+        link=link,
+        date=date,
+        created=input.created_at,
+        author=input.source_author,
+        title=title,
+        links=links,
+        facets=facets,
+        links_invalid=links_invalid,
+        facets_invalid=facets_invalid,
     )
 
 
@@ -2241,7 +2241,8 @@ async def _put(turn: Turn, input: KnowledgeSourceWorkerPutInput) -> KnowledgeSou
     upload = checked_upload(input)
     async with mirror_scope(turn.src, home):
         answer = await _store_upload(turn, input, upload, text, permissions, home, now, declared)
-    # Every answer counts the declared links and facet values its copy does not keep.
+    # An answer the upload was checked for counts the declared links and facet values its
+    # copy does not keep; `access_missing` and `too_large`, answered before, count none.
     answer.links_invalid, answer.facets_invalid = upload.links_invalid, upload.facets_invalid
     return answer
 

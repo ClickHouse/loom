@@ -11,13 +11,13 @@
       "param_skew": "300",
       "param_item": "space"
     },
-    "body": "SELECT max(`feed`.`documents`.`changed_at`) <= now64(3) + toIntervalSecond({skew:UInt32}) AS ok, toString(max(`feed`.`documents`.`changed_at`)) AS newest FROM `feed`.`documents` WHERE `feed`.`documents`.`space_id` = {item:String} FORMAT JSON"
+    "body": "SELECT max(`feed`.`documents`.`changed_at`) <= now64(3) + toIntervalSecond({skew:UInt32}) AS ok FROM `feed`.`documents` WHERE `feed`.`documents`.`space_id` = {item:String} FORMAT JSON"
   },
   "response": {
     "status": 200,
     "headers": {
       "content-type": "application/json"
     },
-    "body": "{\"meta\":[],\"data\":[{\"ok\":1,\"newest\":\"2026-01-05 00:00:00.000\"}],\"rows\":1}"
+    "body": "{\"meta\":[],\"data\":[{\"ok\":1}],\"rows\":1}"
   }
 }

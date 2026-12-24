@@ -1136,20 +1136,22 @@ def _participants(detail: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _table_contract(
-    src: KnowledgeSource, detail: dict[str, Any], viewer: _WorkerViewer
+    src: KnowledgeSource,
+    assignment: AssignedSourceConfig | None,
+    detail: dict[str, Any],
+    viewer: _WorkerViewer,
 ) -> KnowledgeSourceTableContract | None:
     """The table contract the source's last turn reported, from its sync-state `detail`,
-    while the source is assigned on the profile that turn ran: None for any other source,
-    for a report of an earlier profile and before the first. A failed check and its
-    detail name the owner's columns and grants, so only a namespace admin is shown them."""
+    while the source is assigned (`assignment`, `_assignment`) on the profile that turn
+    ran: None for any other source, for a report of an earlier profile and before the
+    first. A failed check and its detail name the owner's columns and grants, so only a
+    namespace admin is shown them."""
     stored = detail.get("table_contract")
-    if not isinstance(stored, dict) or not domain.is_assigned(src):
-        return None
-    try:
-        config, _items = decode_assigned_source(src)
-    except AssignedSourceRefused:
-        return None
-    if stored.get("profile_digest") != config.profile_digest:
+    if (
+        assignment is None
+        or not isinstance(stored, dict)
+        or stored.get("profile_digest") != assignment.profile_digest
+    ):
         return None
     kit = stored.get("kit")
     kit = kit if isinstance(kit, dict) else {}
@@ -1963,7 +1965,7 @@ async def handle_knowledge_source_list(
                 excluded=len(_shown_exclusions(s, excluded)),
                 card=cards.summaries.get(s.name),
                 contract=contracts.get(s.name),
-                table_contract=await _table_contract(s, detail, viewer),
+                table_contract=await _table_contract(s, assignment, detail, viewer),
                 **_participants(detail),
                 **shown,
             )
@@ -2409,7 +2411,7 @@ async def handle_knowledge_source_inspect(
             ],
             card=cards.summaries.get(src.name),
             contract=contracts.get(src.name),
-            table_contract=await _table_contract(src, detail, viewer),
+            table_contract=await _table_contract(src, assignment, detail, viewer),
             **_participants(detail),
             **shown,
         )

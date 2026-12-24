@@ -99,8 +99,7 @@ def test_a_conforming_per_document_snapshot_table_passes_and_reports_its_freshne
         *_PASSED_START,
         "PASS columns: 10 mapped columns have admitted types",
         "PASS access_columns: each row carries its own access list",
-        "PASS clock: the newest updated_at 2026-01-05 00:00:00.000 is within 300 s of the "
-        "table server's clock",
+        "PASS clock: the newest updated_at is within 300 s of the table server's clock",
         "PASS unique_id: 3 rows, each with an id of its own",
         "PASS snapshot_count: the listing's count and count() agree: 3",
         "INFO access_freshness: 1 rows have no check time and 1 are past 3600 s; they are "
@@ -119,6 +118,12 @@ def test_a_conforming_per_document_snapshot_table_passes_and_reports_its_freshne
             "String",
             "acl_checked_at (acl_checked_at) is String; admitted: Nullable(DateTime64(3)), "
             "DateTime64(3)",
+        ),
+        # A type is the origin's text: a control or half of a surrogate pair is escaped.
+        (
+            "Enum8('\x1b[2J\ud800' = 1)",
+            "acl_checked_at (acl_checked_at) is Enum8('\\x1b[2J\\ud800' = 1); admitted: "
+            "Nullable(DateTime64(3)), DateTime64(3)",
         ),
     ],
 )
@@ -156,8 +161,8 @@ def test_a_mapped_column_missing_or_of_another_type_fails_and_the_checks_go_on(
             ["GRANT SELECT ON feed.documents TO reader WITH GRANT OPTION"],
             ["GRANT SELECT ON feed.documents TO reader WITH GRANT OPTION"],
             [],
-            "the user holds WITH GRANT OPTION ON feed.documents; a table source reads with "
-            "SELECT only",
+            "the user holds a grant on feed.documents WITH GRANT OPTION; a table source "
+            "reads with SELECT only",
         ),
         (
             [READ_GRANT, "GRANT writers TO reader"],
@@ -234,8 +239,7 @@ def test_a_row_ahead_of_the_clock_and_an_id_held_twice_each_fail(
     code, lines, _ = _check(monkeypatch, capsys, table, document(password))
     assert code == 1
     assert lines[6:] == [
-        "FAIL clock: the newest updated_at 2026-01-05 00:00:00.000 is ahead of the table "
-        "server's clock by more than 300 s",
+        "FAIL clock: the newest updated_at is ahead of the table server's clock by more than 300 s",
         "FAIL unique_id: 1 of 3 current rows repeat an id",
         "PASS snapshot_count: the listing's count and count() agree: 3",
         "table-check: 7 passed, 2 failed",
