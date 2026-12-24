@@ -727,16 +727,15 @@ async def _measure_words_hits(
     left `words` has no measured similarity, which the precision floor reads
     (`answer_first.similarity_unmeasured`). One read of each kind, of the served hits
     alone, a form field's worth of them per statement."""
-    words = [h for h in hits if h.matched_on == "words"]
+    words = {
+        (*h._row_identity, h.memory_key): h
+        for h in hits
+        if h.matched_on == "words" and h._row_identity is not None
+    }
     if vector is None or not words:
         return
-    shared = [h for h in words if h._row_identity == store.SHARED_IDENTITY]
-    held = [
-        ((*h._row_identity, h.memory_key), h._row_content_sha256)
-        for h in words
-        if h._row_identity is not None and h._row_identity != store.SHARED_IDENTITY
-    ]
-    pairs = [(h.memory_key, h.version) for h in shared]
+    held = [(key, h._row_content_sha256) for key, h in words.items() if not _is_shared(key)]
+    pairs = [(h.memory_key, h.version) for key, h in words.items() if _is_shared(key)]
     org = input.org
     label = await label_scope.scope(org, [input.namespace])
     found: list[Candidate] = []
@@ -746,9 +745,8 @@ async def _measure_words_hits(
         if pairs:
             found += await store.shared_stored_distances(org, model, vector, pairs, label=label)
     distances = {c.key: c.measure for c in found}
-    for h in words:
-        distance = distances.get((*(h._row_identity or ()), h.memory_key))
-        if distance is not None:
+    for key, h in words.items():
+        if (distance := distances.get(key)) is not None:
             h.distance, h.similarity = distance, max(0.0, 1.0 - distance)
             h.matched_on = "vector"
 
