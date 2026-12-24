@@ -1662,6 +1662,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.namespace_calibration_result": "calibrated thresholds per namespace; numbers only.",
     "loom.categories": "namespace taxonomy (name, description, summary) authored by the operator",
     "loom.memory_schemas": "admin-authored record schemas.",
+    "loom.knowledge_composites": (
+        "admin-authored composite read declarations; no person: who set, approved or "
+        "removed one is in the audit log."
+    ),
     "loom.memory_schema_fields": "fields of the admin-authored record schemas.",
     "loom.profile_schemas": (
         "admin-authored profile schemas: property names and descriptions; each user's "

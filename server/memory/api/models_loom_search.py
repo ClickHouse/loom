@@ -647,8 +647,8 @@ class CatalogSearchHit(BaseModel):
     card under its type, such as `catalog://<namespace>/registration/<live source>`); an
     item's fetches its source's card, and an operation's calls it."""
 
-    # source, item, registration (a live source) or operation (one of its approved
-    # operations).
+    # source, item, registration (a live source), operation (one of its approved
+    # operations) or composite (an approved composite read).
     type: IndexCardType
     name: str
     namespace: str

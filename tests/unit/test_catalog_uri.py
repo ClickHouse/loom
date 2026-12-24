@@ -76,7 +76,7 @@ def test_an_address_round_trips_any_name(namespace: str, card: str) -> None:
         "catalog://support/team/notes",  # a '/' in the card is spelled %2F
         "catalog://support/team%2fnotes",  # not the spelling Loom serves
         "catalog://support/source/handbook",  # a source's card is addressed bare
-        "catalog://support/composite/handbook",  # no card has the type
+        "catalog://support/widget/handbook",  # no card has the type
         "catalog://support/repository_set/api",  # no reader serves the card at an address
         "catalog://support/registration/a/b",
         "catalog://support/registration/",

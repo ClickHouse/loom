@@ -627,3 +627,26 @@ async def test_the_history_of_an_address_pages_its_decisions_in_the_read(shelf: 
         if cursor is None:
             break
     assert seen == ids[::-1]
+
+
+async def test_an_unread_admin_check_leaves_the_suggestions_out_and_marks_the_request(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.auth.fail_closed import answered_unverified
+    from server.core import request_work
+    from server.memory.app import entity_address_decide
+
+    await shelf.decide("entity:service/n1", BILLING, "00000000-0000-4000-8000-000000000021")
+    await shelf.suggest("entity:service/n9", BILLING)
+
+    async def unread(*_a: object, **_k: object) -> None:
+        return None
+
+    monkeypatch.setattr(entity_address_decide, "row_reach", unread)
+    with request_work.bind(request_work.RequestWork()):
+        got = await entity_history.handle_entity_history(
+            EntityHistoryInput(org=ORG, namespace=NS, entity=BILLING, limit=5)
+        )
+        assert answered_unverified()
+    assert len(got.address_decisions or []) == 1
+    assert not got.address_suggestions

@@ -477,6 +477,79 @@ async def test_a_failed_hint_read_leaves_the_generic_hint(monkeypatch: pytest.Mo
     assert await decision_mark_reads.namespace_hints("acme", qualified, doc_namespace=DOC_NS) == {}
 
 
+async def test_a_cut_frontmatter_takes_its_hints_by_the_entries_it_serves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The record names one unknown bare key more than a hint is read for, and only text
+    an answer cuts declares the first: the key past the record's hints is read, and the
+    answer serves a hint for each key it declares, the cut key taking none of them. A cut
+    of the last key keeps the record's, and so does a record whose hint read failed."""
+    keys = [f"decision:{c * 16}" for c in "0abcde"]
+    assert len(keys) == decision_mark_reads.HINTED_KEYS_MAX + 1
+    read = RestsOnRead([], [], [warn("unknown", k) for k in keys])
+    asked: list[list[str]] = []
+
+    async def hints(_org: str, wanted: Any, **_: Any) -> dict[str, tuple[str, ...]]:
+        asked.append(list(wanted))
+        return {k: ("code-shop",) for k in wanted}
+
+    monkeypatch.setattr(decision_targets, "namespace_hints", hints)
+    record = {k: ("code-shop",) for k in keys[:-1]}
+    served = await decision_mark_reads.served_hints(
+        "acme", read, keys[1:], record, doc_namespace=DOC_NS
+    )
+    assert asked == [keys[-1:]] and served == {k: ("code-shop",) for k in keys[1:]}
+    kept = await decision_mark_reads.served_hints(
+        "acme", read, keys[:-1], record, doc_namespace=DOC_NS
+    )
+    assert kept is record and len(asked) == 1
+    # A hint read that failed was noted: it is not read again, and serves the generic hint.
+    unread = await decision_mark_reads.served_hints(
+        "acme", read, keys[1:], None, doc_namespace=DOC_NS
+    )
+    assert unread is None and len(asked) == 1
+
+
+async def test_a_cut_frontmatter_reads_hints_only_for_the_keys_the_record_did_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The answer serves two keys the record's hints were read for and two past them: the
+    second read is asked for those two alone, and each served key takes the hint of the
+    read that asked for it. A second read that fails serves the generic hint, noted."""
+    keys = [f"decision:{c * 16}" for c in "0abcdef"]
+    read = RestsOnRead([], [], [warn("unknown", k) for k in keys])
+    record = {k: ("code-shop",) for k in keys[: decision_mark_reads.HINTED_KEYS_MAX]}
+    asked: list[list[str]] = []
+
+    async def hints(_org: str, wanted: Any, **_: Any) -> dict[str, tuple[str, ...]]:
+        asked.append(list(wanted))
+        return {k: ("ops-shop",) for k in wanted}
+
+    monkeypatch.setattr(decision_targets, "namespace_hints", hints)
+    entries = [keys[1], keys[3], keys[5], keys[6]]
+    served = await decision_mark_reads.served_hints(
+        "acme", read, entries, record, doc_namespace=DOC_NS
+    )
+    assert asked == [keys[5:]]
+    assert served == {
+        keys[1]: ("code-shop",),
+        keys[3]: ("code-shop",),
+        keys[5]: ("ops-shop",),
+        keys[6]: ("ops-shop",),
+    }
+
+    async def fails(*_a: Any, **_k: Any) -> Any:
+        raise ConnectionError("clickhouse is away")
+
+    monkeypatch.setattr(decision_targets, "namespace_hints", fails)
+    degradations.begin()
+    unread = await decision_mark_reads.served_hints(
+        "acme", read, entries, record, doc_namespace=DOC_NS
+    )
+    assert unread is None
+    assert degradations.current() == ["knowledge: decision_hints_unread (ConnectionError)"]
+
+
 def test_rests_on_entries_are_the_records_decisions_pairs_and_warnings() -> None:
     """Fails when the list takes a replaces link or warning of the record for a decision."""
     replaced = {"code": "replaces_unknown", "key": "replaces", "declared": "old.md", "detail": ""}

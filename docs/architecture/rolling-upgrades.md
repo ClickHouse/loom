@@ -17692,7 +17692,32 @@ in ClickHouse as before.
      search as on N-1. Rollback: nothing stored. The mixed-version gate does not check this
      rule.
 
-754. **A proved alias leaves no hash of its address in its audit row or its ledger row** (no
+754. **Composite reads** (`383_knowledge_composites.sql`: the table
+     `loom.knowledge_composites`; `composites.COMPOSITES_MIGRATION`): N serves
+     `knowledge.composite.set`, `.list`, `.approve` and `.remove`, and a catalogue provider
+     of each namespace's approved composite reads. N-1 serves none of the four ops and
+     answers one routed to it as an unknown operation, so while it serves, the dashboard's
+     Composite reads list and its approve can fail on an N-1 replica and succeed on a
+     retry that reaches N. N writes no row until `machines.fleet_at` says every live
+     replica runs migration 383: until then `knowledge.composite.set` answers 503
+     `OVERLOADED` (`reason: "rollout_incomplete"`, `retry_after_s` 30), a dry run excepted,
+     which writes nothing, and approve and remove find no row. The provider adds a
+     `composite` line to `loom.knowledge_catalog_index` only once
+     `machines.fleet_state_cached` says every live process runs migration 383, and a
+     refresh that cannot read the fleet keeps the lines it has, since an index refresh N-1
+     runs turns each line its build did not produce into a tombstone (rule 640). N answers
+     `knowledge.get` of `catalog://<namespace>/composite/<name>` with the card when the
+     reader is shown it; N-1 reads that address as a document's and answers
+     `found: false`, and its `knowledge.catalog` lists no composite card. The rows name no
+     person and hold no memory content, so no erasure step reads them; an org deletion
+     N-1 runs reaches the table through its `org` column (`org_scope.org_tables`). A
+     rollback below 383 leaves the rows unread and N-1's next index refresh turns the
+     composite lines into tombstones; once N serves again, the next approve or remove in a
+     namespace writes them back, as does the namespace's next refresh.
+     `tests/unit/test_composite_ops.py` and `tests/unit/test_composite_cards.py` check the
+     gates; the mixed-version gate does not check this rule.
+
+755. **A proved alias leaves no hash of its address in its audit row or its ledger row** (no
      migration, no statement; the stored forms are the `subject` of an
      `auth.alias_verified` row of `loom.audit_log` and the `args` map of a
      `person.alias_confirm` row of `loom.agent_events`, its `_sha256`): N's
@@ -17700,16 +17725,18 @@ in ClickHouse as before.
      `alias_id`, the alias's id, an unkeyed SHA-256 of the org, the person and the address.
      N builds the map of a `person.alias_confirm` call and its digest without `alias_id`,
      which the input marks `LEDGER_HIDDEN` as it does rule 712's fields, so the row keeps
-     its identity alone and has no `_sha256`; N-1 digests the id. No server, dashboard, CLI
-     or SDK reader reads either value, and a history rule whose leaf names `_sha256` in
-     `args_equal` does not hold for a `person.alias_confirm` call N judges
-     (`skipped: args reference unresolved`). Each build writes its own rows and no build
-     rewrites one, so a row N-1 wrote keeps the id or its digest, from which a reader who
-     knows the org and the person (the row's actor, or the ledger row's subject) tests a
-     guessed address: an audit row for as long as `LOOM_RETENTION_AUDIT_LOG_DAYS` keeps
-     it, forever at its default of 0, and a ledger row for the window of rule 712. Rolled
-     back, N-1 writes both again. `tests/unit/test_alias_proof.py` and `tests/unit/test_ledger_keyed_args.py`
-     check N's side; the mixed-version gate does not check this rule.
+     its identity and a key the transports read, such as the dashboard's `consumer`; N-1
+     digests the id. No server, dashboard, CLI or SDK reader reads either value. To a
+     history rule whose leaf names `_sha256` in `args_equal`, N's confirms of two aliases
+     with the same transport keys are one call, and one with none has no `_sha256`, for
+     which the leaf does not hold (`skipped: args reference unresolved`), as rule 712 says.
+     Each build writes its own rows and no build rewrites one, so a row N-1 wrote keeps the
+     id or its digest, from which a reader who knows the org and the person (the row's
+     actor, or the ledger row's subject) tests a guessed address: an audit row for as long
+     as `LOOM_RETENTION_AUDIT_LOG_DAYS` keeps it, forever at its default of 0, and a ledger
+     row for the window of rule 712. Rolled back, N-1 writes both again.
+     `tests/unit/test_alias_proof.py` and `tests/unit/test_ledger_keyed_args.py` check N's
+     side; the mixed-version gate does not check this rule.
 
 ## What checks them
 
@@ -18000,6 +18027,11 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   stops, this build stores the schemes, and the base build, started again, reads the
   source (`link_target_checks_across`, rule 751; skipped where the base build has the
   table or applies no profile);
+- `knowledge.source.list` with `unresolved` answers this build's namespace admin each
+  source's unresolved-reference report with an empty `applied`, and a writer no report
+  with the field named in `applied`; a base build without the field answers the plain
+  list and names `unresolved` in `ignored_args`, which the Python SDK raises as
+  `NotAppliedError` (`unresolved_report_across`);
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build
   (rule 9);

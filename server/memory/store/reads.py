@@ -72,6 +72,7 @@ from server.memory.store.sql import (
     _MEMORY_FINAL_PROJECTION,
     _SEQUENTIAL,
     PINNED_KEYS_CAP,
+    PROCEDURE_GUIDANCE_FIELDS,
     SERVED_VALUE,
     _is_full_row,
     attested_sql,
@@ -942,16 +943,33 @@ async def _head_columns(keys: Sequence[IdentityKey], columns: str) -> list[dict[
 
 
 async def guidance_heads(keys: Sequence[IdentityKey]) -> dict[IdentityKey, dict[str, Any]]:
-    """Current guidance metadata and procedure lifecycle fields."""
-    from server.memory.store.sql import PROCEDURE_GUIDANCE_FIELDS
-
+    """Current guidance metadata. The heads Postgres serves also carry the procedure
+    lifecycle fields; from ClickHouse a reader that decides a procedure's guidance reads
+    them apart (`procedure_fields`)."""
     if not keys:
         return {}
     if pg.enabled():
         return await pg_memory.guidance_heads(keys, _GUIDANCE_COLUMNS)
-    columns = ", ".join(_GUIDANCE_COLUMNS)
-    rows = await _head_columns(keys, f"{columns}, {PROCEDURE_GUIDANCE_FIELDS}")
+    rows = await _head_columns(keys, ", ".join(_GUIDANCE_COLUMNS))
     return {identity_key(r): r for r in rows}
+
+
+async def procedure_fields(versions: Mapping[IdentityKey, int]) -> dict[IdentityKey, str]:
+    """Each key's `procedure_fields` (`sql.PROCEDURE_GUIDANCE_FIELDS`, '' for a head that is
+    no procedure) from ClickHouse, read only for the keys a caller found procedural: the
+    expression reads `value_json`, and reading that JSON column reads every dynamic path
+    stored in each granule it touches, whatever the row holds. A key whose head is no longer
+    the version `versions` names is left out: its fields are another revision's. Postgres
+    serves them with the head (`pg_memory.guidance_heads`)."""
+    if not versions:
+        return {}
+    rows = await _head_columns(list(versions), f"version, {PROCEDURE_GUIDANCE_FIELDS}")
+    fields: dict[IdentityKey, str] = {}
+    for r in rows:
+        key = identity_key(r)
+        if int(r["version"]) == versions.get(key):
+            fields[key] = r["procedure_fields"]
+    return fields
 
 
 # What a row is dated by: when it happened, as its writer stated it, else its write time.

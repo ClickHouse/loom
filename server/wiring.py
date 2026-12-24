@@ -41,6 +41,7 @@ def wire() -> None:
     from server.identity.app import retention_stamp, reviewers
     from server.identity.app.directory import IdentityDirectory
     from server.knowledge.app import anchor_lag, catalog, hold_release
+    from server.knowledge.app.composites import CompositeCards
     from server.knowledge.domain.live_chunks import live_chunk_sql
     from server.live.app.cards import LiveCards
     from server.memory.app import (
@@ -78,6 +79,7 @@ def wire() -> None:
         pg_code_repos.register_mirror()
     set_row_stamper(retention_stamp.stamp_rows)
     catalog.register_provider(LiveCards())
+    catalog.register_provider(CompositeCards())
     use_directory(IdentityDirectory())
     use_private_notes(private_notes.availability)
     use_observer(schedule)

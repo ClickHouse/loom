@@ -58,6 +58,7 @@ parity! {
     "knowledge.access.explain" => knowledge_access_explain(KnowledgeAccessExplainInput),
     "knowledge.catalog" => knowledge_catalog(KnowledgeCatalogInput),
     "knowledge.citations.check" => knowledge_citations_check(KnowledgeCitationsCheckInput),
+    "knowledge.composite.list" => knowledge_composite_list(CompositeListInput),
     "knowledge.get" => knowledge_get(KnowledgeGetInput),
     "knowledge.list" => knowledge_list(KnowledgeListInput),
     "knowledge.query" => knowledge_query(KnowledgeQueryInput),

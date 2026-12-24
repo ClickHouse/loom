@@ -105,6 +105,7 @@ FIELD_NAMES = {
 OPEN_ENUMS = frozenset(
     {
         "CatalogCardState",
+        "CatalogCardType",
         "CatalogSearchHitState",
         "CatalogSearchHitType",
         "ChainNodeDirection",
