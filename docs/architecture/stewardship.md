@@ -199,10 +199,14 @@ appends a row and updates none, so a reassignment keeps every review.
   that instead of serving a cut list as whole.
 - **A dry run** (`dry_run: true`) passes the same checks and appends nothing. It answers
   the refusal the call would get, or `changed` and the item derived with the row the
-  call would append as the target's newest assignment. `dry_run: true` in the answer
-  says nothing was written, and the audit row of a dry run carries the field.
-  `loom stewardship assign` without `--apply` sends one, so the command holds none of
-  the checks: it prints the stored assignment beside the answered one, or the refusal.
+  call would append as the target's newest assignment. The write answers that item
+  too: it is built before the insert, the call's last statement, so a call whose read
+  fails appends no row. `dry_run: true` in the answer says nothing was written, and the
+  audit row of a dry run carries the field. `loom stewardship assign` without `--apply`
+  sends one, so the command holds none of the checks: it prints the stored assignment
+  beside the answered one, or the refusal. It sends one only to a server whose
+  `ops.capabilities` lists `dry_run` among the op's request fields
+  ([rolling upgrades](#rolling-upgrades)).
 
 Two calls on one target at once each append a row, and the later one is the
 assignment. When each sends a different single field, the later row carries the stored
@@ -593,6 +597,16 @@ rows a newer replica wrote out of its list and its counts, so it serves no docum
 under a memory's name; the same rule says what an operator sees meanwhile. After a
 rollback, an erasure the older build runs leaves the rows; the
 [rollback note](../operations/upgrades.md#rollback) says what to run again.
+
+A build that serves `stewardship.assign` without `dry_run` refuses the field with 422
+`UNKNOWN_ARGUMENT` and stores nothing, and one without that refusal stores the
+assignment a dry run asks it to judge. `loom stewardship assign` without `--apply`
+reads `ops.capabilities` first and sends the dry run only to a server that lists the
+field; to any other it sends nothing and says so. When a replica of an older build
+answers in that server's place, the refusal is printed as the server's own, with no
+word on `--apply`, and a stored assignment raises the SDKs' not-applied error
+(`stewardship.assign` in `server/operations/applied_fields.py`), which the command
+reports as an assignment a server of an older build made (rule 87).
 
 A build without the `target_revision` column writes a review that stores no revision
 and serves an item without `rewritten_since_review`; such a review never carries the

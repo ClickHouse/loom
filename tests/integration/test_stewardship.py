@@ -1050,6 +1050,68 @@ def test_a_document_takes_a_steward_and_a_review_of_its_stored_hash(
     assert len(_review_rows(ch_client, team.org)) == 2
 
 
+def test_a_dry_run_of_a_document_and_of_the_fallback_steward_stores_no_row(
+    control_plane_url: str, mint_test_token, ch_client
+) -> None:
+    """A dry run of a document's assignment and of the namespace's fallback steward
+    passes the checks of the write: it answers the write's refusal for a document that
+    does not exist and for a group named the fallback, else the item the write then
+    answers and the reads serve, and the table holds no row until the write."""
+    team = _Team(control_plane_url, mint_test_token, "steward-dry-kinds")
+    library = _Library(team)
+    uri = "handbook/refunds.md"
+    library.write(uri, "Refunds", f"A refund is paid within 30 days. Case note {uuid.uuid4().hex}.")
+    team.grant("ana@example.com")
+
+    absent = library.assign("handbook/absent.md", dry_run=True)
+    assert absent.status_code == 404, absent.text
+    judged = library.assign(uri, dry_run=True)
+    assert judged.status_code == 200, judged.text
+    assert (judged.json()["changed"], judged.json()["dry_run"]) == (True, True)
+    assert _rows(ch_client, team.org) == []
+    assert team.call("stewardship.get", **library.target(uri))["found"] is False
+    written = library.assign(uri)
+    assert written.status_code == 200, written.text
+    assert (written.json()["changed"], written.json()["dry_run"]) == (True, False)
+    item = written.json()["item"]
+    assert (item["target_kind"], item["target_key"], item["agent"]) == ("document", uri, "-")
+    assert (item["steward"], item["review_every_days"]) == ("ana@example.com", 90)
+    # The two items differ in the time of the row alone, and the list serves the write's.
+    stamp = {"assigned_at": item["assigned_at"]}
+    assert {**judged.json()["item"], **stamp} == item
+    assert library.item(uri) == item
+
+    fallback = {"target_kind": "namespace"}
+    group = team.refused("stewardship.assign", **fallback, steward="group:platform", dry_run=True)
+    assert group.status_code == 422 and "the fallback steward is a person" in group.text
+    judged_fallback = team.call(
+        "stewardship.assign", **fallback, steward="Ana@Example.com", dry_run=True
+    )
+    assert (judged_fallback["changed"], judged_fallback["dry_run"]) == (True, True)
+    assert team.call("stewardship.get", **fallback)["found"] is False
+    assert team.call("stewardship.list")["fallback_steward"] == ""
+    named = team.call("stewardship.assign", **fallback, steward="ana@example.com")
+    assert (named["changed"], named["dry_run"]) == (True, False)
+    assert (named["item"]["target_kind"], named["item"]["steward"]) == (
+        "namespace",
+        "ana@example.com",
+    )
+    stamp = {"assigned_at": named["item"]["assigned_at"]}
+    assert {**judged_fallback["item"], **stamp} == named["item"]
+    assert team.call("stewardship.get", **fallback)["item"] == named["item"]
+    assert team.call("stewardship.list")["fallback_steward"] == "ana@example.com"
+
+    # A dry run of each stored assignment writes nothing, and one row a write stands.
+    same = library.assign(uri, dry_run=True)
+    assert (same.json()["changed"], same.json()["dry_run"]) == (False, True)
+    ended = library.assign(uri, steward=None, review_every_days=0, dry_run=True)
+    assert (ended.json()["changed"], ended.json()["item"]["review_every_days"]) == (True, 0)
+    assert [(r[1], r[2], r[4], r[5]) for r in _rows(ch_client, team.org)] == [
+        ("document", uri, "ana@example.com", 90),
+        ("namespace", "", "ana@example.com", 0),
+    ]
+
+
 def test_a_users_document_answers_as_a_missing_one(
     control_plane_url: str, mint_test_token, ch_client
 ) -> None:

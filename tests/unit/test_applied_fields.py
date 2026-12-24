@@ -200,3 +200,12 @@ def test_a_recording_source_s_new_config_is_checked() -> None:
     stay as they were while the caller reads the change as applied."""
     assert "config" in table.APPLIED_FIELDS["knowledge.source.update"]
     assert "config" in SDK_APPLIED_FIELDS["knowledge.source.update"]
+
+
+def test_a_dry_run_of_an_assignment_is_checked() -> None:
+    """A server without `dry_run` on `stewardship.assign` stores the assignment a dry run
+    asks it to judge: every SDK must raise rather than report it as one that was not
+    stored. `dry_run` in the answer is the proof, which only a server that read the
+    field sends."""
+    assert table.APPLIED_FIELDS["stewardship.assign"] == {"dry_run": "dry_run"}
+    assert SDK_APPLIED_FIELDS["stewardship.assign"]["dry_run"] == "dry_run"

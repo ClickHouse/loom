@@ -52,7 +52,11 @@ or admin grant on the namespace, or `group:<id>`. The interval is 30 to 730 days
 `--every 0 --steward ''` ends stewardship of an item and removes its steward. Without
 `--apply` it stores nothing: the server judges the assignment by the checks of the write,
 and the command prints the change beside what is stored, or the refusal `--apply` would
-get.
+get. A server that does not list `dry_run` among the fields of `stewardship.assign`
+(`ops.capabilities`) does not judge an assignment without storing it, so the command
+sends it nothing and says so. During a rolling upgrade a replica of an older build can
+answer the dry run: one refuses the field and stores nothing, another makes the
+assignment, and the command says which.
 
 A review is a loop: `list --mine`, then `show`, then the command `show` printed. A
 review binds the hash served with the content: `show` and `review` without `--apply`
@@ -80,7 +84,9 @@ or was already stored, and when a review was recorded. Exit 1 for `show` of a ta
 that was never assigned, for `assign` without `--apply` when the server would refuse the
 assignment, for `review` without `--apply` when there is nothing to review, for content
 that changed after it was read, and when the server refused the call or the call failed.
-Exit 2 for a usage error, before any request.
+Exit 2 for a usage error, before any request, and for `assign` without `--apply` when
+the server does not judge an assignment without storing it, or a server of an older
+build made it.
 """
 
 from __future__ import annotations
@@ -93,12 +99,12 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any
 
 from loom import cli_fields, cli_output
-from loom.cli_apply import APPLY_HINT, add_apply_flags
+from loom.cli_apply import add_apply_flags
 from loom.cli_curator import _WAITING_STATES, _line, _plural, _session, _session_options
 from loom.cli_proposals import _age
 from loom.cli_reports import _given, _scope, _table
 from loom.cli_skill import _refusal_status, _text
-from loom.errors import LoomError, PreconditionFailed
+from loom.errors import LoomError, NotAppliedError, PreconditionFailed
 
 LIST_OP = "stewardship.list"
 GET_OP = "stewardship.get"
@@ -145,7 +151,19 @@ _CHANGED = (
     "the content changed after it was read, so no review was recorded. Read it again and "
     "review what it says now:"
 )
+# The last line of a dry run the server judged: the call was sent, and stored nothing.
+_STORE_HINT = "dry run: nothing was stored; re-run with --apply to store it"
 _WOULD_REFUSE = "nothing was stored, and --apply would be refused:"
+_NOT_JUDGED = (
+    "this server does not judge an assignment before it is stored, so nothing was sent. "
+    "Run the command with --apply to store it; to read what is stored first, run:"
+)
+_MADE = (
+    "a server of an older build made the assignment instead of judging it. To read what "
+    "is stored, run:"
+)
+# The code of the 422 a server answers for a field its operation does not take.
+_UNKNOWN_ARGUMENT = "UNKNOWN_ARGUMENT"
 
 
 def _action(
@@ -549,12 +567,12 @@ def _print(
     return 0
 
 
-def _refuse(args: argparse.Namespace, *lines: str) -> int:
-    """Say on standard error why nothing was printed; exit 1."""
+def _refuse(args: argparse.Namespace, *lines: str, code: int = 1) -> int:
+    """Say on standard error why nothing was printed; exit `code`."""
     print(f"loom stewardship {args.action}: {lines[0]}", file=sys.stderr)
     for line in lines[1:]:
         print(line, file=sys.stderr)
-    return 1
+    return code
 
 
 async def _list(args: argparse.Namespace, agent: Any) -> int:
@@ -640,21 +658,33 @@ async def _assign(args: argparse.Namespace, agent: Any) -> int:
 async def _assign_preview(args: argparse.Namespace, agent: Any) -> int:
     """What `assign --apply` would change. The server judges the write's own call, sent
     with `dry_run`, by the checks of the write and stores nothing: this command holds
-    none of those checks. A refusal the write would get is said to be one and raised;
-    else the assignment stored is printed beside the one the server answered."""
+    none of those checks. A server that does not apply `dry_run` would store the
+    assignment, so the call goes only to one whose capabilities list the field. A
+    refusal the write would get is said to be one and raised; else the assignment stored
+    is printed beside the one the server answered."""
+    caps = await agent.capabilities()
+    if not caps.has(ASSIGN_OP):
+        return _refuse(args, f"this server does not serve {ASSIGN_OP}", code=2)
+    if "dry_run" not in (caps.ops[ASSIGN_OP].get("request_fields") or ()):
+        return _refuse(args, _NOT_JUDGED, _command(args, "show"), code=2)
     try:
         judged: dict[str, Any] = await agent.call(
             ASSIGN_OP, {**_assignment(args), "dry_run": True}, retry=_ONCE
         )
+    except NotAppliedError:
+        # A replica of an older build answered: it ignored `dry_run` and made the write.
+        return _refuse(args, _MADE, _command(args, "show"), code=2)
     except LoomError as e:
-        if _refusal_status(e.status):
+        # A refusal of `dry_run` itself is of the field, and says nothing of `--apply`.
+        if _refusal_status(e.status) and e.code != _UNKNOWN_ARGUMENT:
             # The error is reported as any refused call's; this line says what it is of.
             print(f"loom stewardship assign: {_WOULD_REFUSE}", file=sys.stderr)
         raise
     if args.json:
-        return _print(args, judged, [], [], after=[APPLY_HINT])
+        return _print(args, judged, [], [], after=[_STORE_HINT])
     got: dict[str, Any] = await agent.call(GET_OP, _target_fields(args))
-    held, left = got.get("item") if got.get("found") else None, judged.get("item")
+    held = got.get("item") if got.get("found") else None
+    left = judged.get("item")
     stored = held if isinstance(held, Mapping) else {}
     after = left if isinstance(left, Mapping) else {}
     lines = [f"would assign {_name(args)}"]
@@ -667,7 +697,7 @@ async def _assign_preview(args: argparse.Namespace, agent: Any) -> int:
         was = f"every {days} days" if days else "none"
         new = f"every {every} days" if every else "none: stewardship of the item ends"
         lines.append(_fact("interval", _change(was, new, kept=every == days)))
-    return _print(args, judged, lines, [judged, got], after=[APPLY_HINT])
+    return _print(args, judged, lines, [judged, got], after=[_STORE_HINT])
 
 
 async def _review(args: argparse.Namespace, agent: Any) -> int:

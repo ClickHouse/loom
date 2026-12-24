@@ -1662,14 +1662,23 @@ in ClickHouse as before.
     address a memory of that key and write nothing to the document's item; reload the
     page once the roll ends. After a rollback the document items stay stored and
     unlisted, and both erasure steps still cover them, since neither selects by kind.
+    A build that serves `stewardship.assign` without `dry_run` refuses the field with
+    422 `UNKNOWN_ARGUMENT` and stores nothing (rule 12), and one without that refusal
+    stores the assignment a dry run asks it to judge and answers without `dry_run`. So
+    a client sends `stewardship.assign` with `dry_run` only to a server whose
+    `ops.capabilities` lists the field, as `loom stewardship assign` without `--apply`
+    does: it sends nothing to any other server and exits 2, and when a replica of an
+    older build stores the assignment in its place, the SDKs raise their not-applied
+    error on that answer (`stewardship.assign` in `APPLIED_FIELDS`) and the command says
+    that a server of an older build made the assignment.
     No row exists before the fleet is on N,
     so a roll forward leaves nothing for N-1's erasure to miss. After a rollback, an
     erasure N-1 runs leaves the namespace's rows, or the user as steward and actor on
     them; request it again once N serves alone
     ([stewardship](stewardship.md#rolling-upgrades), the
     [rollback note](../operations/upgrades.md#rollback)).
-    `tests/unit/test_stewardship_assign.py` checks the gate; the mixed-version gate does
-    not.
+    `tests/unit/test_stewardship_assign.py` checks the gate and
+    `tests/unit/test_cli_stewardship.py` the command; the mixed-version gate does not.
 
 88. **An unknown key inside `memory.apply`'s `target` or an action block** (no
     migration): N refuses it at validation with 422 `VALIDATION_FAILED` naming the

@@ -521,7 +521,7 @@ async def _read_target(
 ) -> StewardshipGetOutput:
     """One target's item and newest reviews, from the target's own rows and the
     namespace row, read by their key prefixes. `assumed` stands as the target's newest
-    assignment: the row a dry run of an assign does not append."""
+    assignment: the row an assign appends after this read, and its dry run does not."""
     with own_write_reads():
         rows = await store.target_events(org, namespace, *target, rules.REVIEWS_SHOWN)
     own = [r for r in rows if r["target_kind"] == target[0]]
@@ -582,9 +582,10 @@ async def handle_stewardship_assign(input: StewardshipAssignInput) -> Stewardshi
     """Append the assignment when it differs from the stored one. Only a steward that
     differs from the stored one is checked, so an admin can change the interval of an
     item whose steward has a problem; only an item put under stewardship needs a live
-    target, so an item whose memory is gone can be ended. A dry run passes the same
-    checks and appends nothing, so it answers the refusal the write would get, or the
-    item as the row would leave it."""
+    target, so an item whose memory is gone can be ended. The item answered is built
+    before the insert, from what the call read and the row it writes. A dry run passes
+    the same checks and appends nothing, so it answers the refusal the write would get,
+    or that item."""
     target = _target(input)
     _refuse_malformed(input)
     await require_fleet()
@@ -617,22 +618,23 @@ async def handle_stewardship_assign(input: StewardshipAssignInput) -> Stewardshi
         actor=label_actor(),
         at=rules.next_at(_now_ms(), stored.at if stored else None),
     )
-    if input.dry_run:
-        # Nothing is appended: the item is derived with the row as its newest assignment.
-        read = await _read_target(org, ns, target, assumed=assignment)
-        return _assigned(input, read, changed=True)
-    await store.insert_event(
-        store.assign_row(
-            org,
-            ns,
-            target,
-            at=assignment.at,
-            steward=steward,
-            review_every_days=days,
-            actor=assignment.actor,
+    # The item is derived once, with the row as the target's newest assignment, so a dry
+    # run and the write answer alike. The insert is the call's last statement: a read
+    # that fails leaves no row behind an answer that says the call failed.
+    read = await _read_target(org, ns, target, assumed=assignment)
+    if not input.dry_run:
+        await store.insert_event(
+            store.assign_row(
+                org,
+                ns,
+                target,
+                at=assignment.at,
+                steward=steward,
+                review_every_days=days,
+                actor=assignment.actor,
+            )
         )
-    )
-    return _assigned(input, await _read_target(org, ns, target), changed=True)
+    return _assigned(input, read, changed=True)
 
 
 def _assigned(
