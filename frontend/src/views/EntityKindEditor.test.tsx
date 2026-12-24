@@ -49,6 +49,8 @@ function term(entity: EntitySpec | null = null): OntologyEntry {
     code_refs_unread: false,
     transitive: false,
     rejected: false,
+    reserved: false,
+    shadowed: false,
     entity,
   };
 }

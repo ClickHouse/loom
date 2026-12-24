@@ -484,9 +484,9 @@ def _init_memory_instruments(meter: Any) -> None:
     )
 
     # Links refused at write; `reason` is a closed enum (`self_link`, the relation
-    # registry's `relation_unknown`, `relation_retired`, `endpoint_type` and
-    # `derived_relation`, and `source_unknown`: a mirrored copy no registered source
-    # names, not derived).
+    # registry's `relation_unknown`, `relation_retired`, `endpoint_type`,
+    # `derived_relation` and `relation_reserved` (written only by decision lineage), and
+    # `source_unknown`: a mirrored copy no registered source names, not derived).
     _links_refused = meter.create_counter(
         name="loom.links.refused",
         description="Links refused at write, by reason",

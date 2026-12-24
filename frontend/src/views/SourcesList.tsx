@@ -1211,7 +1211,12 @@ function ScopedSourcesList({
         <Suspense fallback={null}>
           <AddSourceToDestination
             org={org}
-            opened={{ namespace, label: place.label, noun: place.noun }}
+            opened={{
+              namespace,
+              label: place.label,
+              noun: place.noun,
+              teamMembers: state.kind === "ready" && state.linearPrivateTeamMembers,
+            }}
             admin={manageable}
             destinations={destinations}
             onOpenChange={(v) => {
