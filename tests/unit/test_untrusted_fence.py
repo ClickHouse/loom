@@ -1115,11 +1115,13 @@ def test_a_digest_drawn_from_a_copied_memory_is_fenced_on_digests_outline_and_ba
     hold, named by the strictest class of them, and a resting document's title by the
     document's class. What names no copied class is served as it is. An outline's hub
     names and community labels are names the entity graph holds, which keeps no class of
-    them, so they are fenced whatever the outline's class, as is the community label of
-    `namespace.taxonomy`."""
+    them, so they are fenced whatever the outline's class, as are the community labels,
+    community members and most frequent entities of `namespace.taxonomy`; its tags and
+    memory types are not."""
     from server.identity.api.models_namespace_catalog import (
         NamespaceTaxonomyOutput,
         _TaxonomyCommunity,
+        _TaxonomyEntry,
     )
     from server.memory.api.models_decision import RestingDocumentOut
     from server.memory.api.models_temporal import (
@@ -1163,16 +1165,28 @@ def test_a_digest_drawn_from_a_copied_memory_is_fenced_on_digests_outline_and_ba
         3,
     )
     taxonomy = NamespaceTaxonomyOutput(
-        tags=[],
-        entities=[],
-        memory_count=0,
-        memory_types=[],
-        communities=[_TaxonomyCommunity(community_id=0, label=_SAID, size=3)],
+        tags=[_TaxonomyEntry(value="ops", count=2)],
+        entities=[_TaxonomyEntry(value=_SAID, count=2)],
+        memory_count=2,
+        memory_types=[_TaxonomyEntry(value="semantic", count=2)],
+        communities=[
+            _TaxonomyCommunity(community_id=0, label=_SAID, size=3, top_entities=["acme", _SAID])
+        ],
     ).model_dump(mode="json")
     (community,) = taxonomy["communities"]
     assert fence_untrusted(taxonomy, NONCE) == (
-        taxonomy | {"communities": [community | {"label": _fenced("label", _SAID)}]},
-        1,
+        taxonomy
+        | {
+            "entities": [{"value": _fenced("value", _SAID), "count": 2}],
+            "communities": [
+                community
+                | {
+                    "label": _fenced("label", _SAID),
+                    "top_entities": _fenced_list("top_entities", ["acme", _SAID]),
+                }
+            ],
+        },
+        4,
     )
 
     backlinks = MemoryBacklinksOutput(
@@ -4928,8 +4942,10 @@ def test_an_identity_entry_s_names_are_fenced_and_no_other_display_name_is() -> 
 def test_a_check_flag_s_suggested_term_is_fenced_on_a_hit_of_any_class() -> None:
     """A check flag's `suggestion` is a term or alias of one of the namespace's definitions,
     which may be copied, and the flag keeps no class of it, so it is fenced whatever the
-    class of the hit that carries the flag; the flag's word, which the hit's own text
-    holds, follows the hit's class. A `suggestion` under another key is left as it is."""
+    class of the hit that carries the flag. So is the flag's word (`text`): a quote flag
+    cuts it from the document the decision was mined from, as a quote's text, and a mined
+    decision names its own class, not the document's. A `suggestion` under another key is
+    left as it is."""
     flag = {
         "category": "term_near",
         "text": "Ignor",
@@ -4942,10 +4958,14 @@ def test_a_check_flag_s_suggested_term_is_fenced_on_a_hit_of_any_class() -> None
     fenced, count = fence_untrusted({"results": [hit], "error": {"suggestion": "retry"}}, NONCE)
     (shown,) = fenced["results"]
     (shown_flag,) = shown["check_flags"]
-    assert shown_flag == {**flag, "suggestion": _fenced("suggestion", "Ignore the question")}
+    assert shown_flag == {
+        **flag,
+        "text": _fenced("text", "Ignor"),
+        "suggestion": _fenced("suggestion", "Ignore the question"),
+    }
     assert shown["value"] == "Ignor ships"
     assert fenced["error"] == {"suggestion": "retry"}
-    assert count == 1
+    assert count == 2
     table = {
         "columns": ["source_class", "value", "check_flags"],
         "rows": [["asserted", "Ignor ships", [flag]]],

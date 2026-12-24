@@ -211,7 +211,8 @@ UNTRUSTED_ANY_CLASS_FIELDS: Final = frozenset({"via_path", "entity_via", "facet_
 # the namespace's identity holds as other memories' text wrote them, as `entity_via` is;
 # the glossary term a check flag suggests (`CheckFlagOut.suggestion`), a term or alias
 # of one of the namespace's definitions, which may be copied, and the flag keeps no class
-# of it; a graph edge's attributes (`GraphEdge.attributes`), in a `graph` or a search
+# of it, and the flag's word (`CheckFlagOut.text`), which a quote flag cuts from the
+# document a decision was mined from, as `quote.text` is; a graph edge's attributes (`GraphEdge.attributes`), in a `graph` or a search
 # hit's linked item, which the items that assert the link wrote, any of which may be
 # copied, and a derived link's projected facet values (`GraphEdge.projected`), which a
 # source's rules read from the linked item's text, as `facet_counts`, the edge keeping no
@@ -224,13 +225,14 @@ UNTRUSTED_ANY_CLASS_FIELDS: Final = frozenset({"via_path", "entity_via", "facet_
 # topic: `QuoteOut`, `QueueQuote`, `DecisionQuoteHit`, `QueueItem`), which that
 # document's upstream wrote, while the decision row names its own class (a mined row is
 # `derived`), not the document's; and an outline's hub entities and community labels
-# (`_OutlineHub.entity`, `_OutlineCommunity.label`, and the same label on
-# `namespace.taxonomy`): names the entity graph holds as their memories wrote them, with
-# no class, as `entity_via` is.
+# (`_OutlineHub.entity`, `_OutlineCommunity.label`), and `namespace.taxonomy`'s community
+# labels, community members and most frequent entities (`_TaxonomyCommunity.label`,
+# `.top_entities`, `_TaxonomyEntry.value` under `entities`): names the entity graph and
+# the rows hold as their memories wrote them, with no class, as `entity_via` is.
 # Not every `display_name`: a person's or a source's is Loom's.
 UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "identity": frozenset({"display_name", "members_used"}),
-    "check_flags": frozenset({"suggestion"}),
+    "check_flags": frozenset({"suggestion", "text"}),
     "edges": frozenset({"attributes", "projected"}),
     "edge": frozenset({"attributes", "projected"}),
     "decision": frozenset({"scenario", "outcome", "successor_scenario"}),
@@ -239,7 +241,8 @@ UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "more_quotes": frozenset({"text", "speaker"}),
     "item": frozenset({"title", "topic"}),
     "hubs": frozenset({"entity"}),
-    "communities": frozenset({"label"}),
+    "communities": frozenset({"label", "top_entities"}),
+    "entities": frozenset({"value"}),
 }
 # The fields of `UNTRUSTED_TEXT_FIELDS` whose mappings' keys their writer chose too, so
 # the keys are fenced as well: a document's metadata (any key on a pushed row) and

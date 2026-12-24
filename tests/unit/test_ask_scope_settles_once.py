@@ -55,7 +55,7 @@ async def test_the_widening_searches_read_the_scope_the_first_search_settled(
     assert scopes == sent
 
 
-CHAIN = "Which country does the current CEO of Twitter hold citizenship of?"
+CHAIN = "Which office does the manager of the example.com data team work from?"
 
 
 @pytest.mark.parametrize(
@@ -83,7 +83,7 @@ async def test_the_entity_follow_search_names_the_class_of_the_pool_it_was_drawn
         return []
 
     monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search)
-    monkeypatch.setattr(pool, "bridge_entities", lambda *_a, **_k: ["Elon"])
+    monkeypatch.setattr(pool, "bridge_entities", lambda *_a, **_k: ["Robin Doe"])
     monkeypatch.setattr(pool, "bridge_rows_by_key", _no_rows)
     run = pool._AskRun(
         search_input=MemorySearchInput(org="o", namespace="ns", query=CHAIN),

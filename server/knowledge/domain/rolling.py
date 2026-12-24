@@ -83,6 +83,9 @@ REMOVED_DONE_KEY: Final = "rolling_removed_done"
 # purge's tables) needs no step to keep text derived from a rolling copy within the window.
 NEVER_WRITTEN: Final = "never written from a copy that may be rolling"
 NO_COPY_TEXT: Final = "holds no text of a copy"
+# A log whose text a copy can reach, kept to the log's own TTL: no step removes it within
+# the window.
+KEPT_TO_TTL: Final = "keeps what a copy lent it to its own TTL, past the window"
 # Every such store, with its class and the reason (tests/unit/test_rolling_derived_stores.py
 # pins the list against the schema and the code that writes each).
 DERIVED_STORES: Final[Mapping[str, tuple[str, str]]] = {
@@ -101,7 +104,12 @@ DERIVED_STORES: Final[Mapping[str, tuple[str, str]]] = {
         "vectors only, and a worker call has no request org, so it skips the cache",
     ),
     "loom.search_misses": (NO_COPY_TEXT, "the asker and the normalized query"),
-    "loom.search_trace_log": (NO_COPY_TEXT, "the query, the returned keys and their scores"),
+    "loom.search_trace_log": (
+        KEPT_TO_TTL,
+        "the query, the returned keys and their scores; a query Loom composed from records "
+        "(an entity memory.ask follows, the restatement check of a mined decision) can hold "
+        "a rolling copy's words, kept to the log's TTL",
+    ),
     "loom.code_search_trace": (NO_COPY_TEXT, "ids, paths and scores"),
     "loom.knowledge_gaps": (NO_COPY_TEXT, "the questions asked, as samples"),
 }

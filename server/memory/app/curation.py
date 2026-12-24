@@ -20,13 +20,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from server.core import (
-    ch_params,
-    governance_journal,
-    label_scope,
-    namespace_write_marks,
-    request_work,
-)
+from server.core import governance_journal, label_scope, namespace_write_marks, request_work
 from server.core.ch import CHClient, get_client
 from server.core.cursors import (
     decode_bound_cursor,
@@ -40,6 +34,7 @@ from server.core.hashing import sha256_value
 from server.core.hashing import sha256_value_json as _content_sha256_of_stored
 from server.core.naming import named
 from server.core.past_time import bound_time, record_bound_ns
+from server.core.repo_base import query_all_sliced
 from server.identity.app.policy_gate import gate_row
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import (
@@ -340,11 +335,12 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
     """What points at one memory: version chain, digests whose lineage names it, typed links
     in and out, the links of the memories resting on it, evidence count, the memories
     sharing its entities and, for a decision key, the documents resting on it. Eight
-    indexed reads and a ninth, no model call: the classes of the sharing memories' keys,
-    a read of the namespace by key name that is no prefix of `loom.memory`'s sort key,
-    one per form field's worth of keys (`_key_classes`). A decision key adds the resting
-    documents' reads (the reverse link table's prefix, a readability read per namespace,
-    the readable ones' heads and the listed ones' titles)."""
+    indexed reads, no model call, and the classes of the sharing memories' keys: one read
+    of the namespace's version history per form field's worth of keys, which finds a key's
+    identities by its `by_key` projection, not a prefix of the table's sort key
+    (`_key_classes`). A decision key adds the resting documents' reads (the reverse link
+    table's prefix, a readability read per namespace, the readable ones' heads and the
+    listed ones' titles)."""
     from server.core.ch import get_client as _get_client
 
     ch = _get_client()
@@ -457,18 +453,14 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
 
 async def _key_classes(ch: CHClient, org: str, namespace: str, keys: list[str]) -> dict[str, str]:
     """The class each of `keys` is listed with (`provenance.copied_of`): copied when any
-    version of a row under it in the namespace is (`graph_reads.KEY_CLASSES_SQL`). A key
-    with no row is absent. A keyed read per form field's worth of keys: the graph
-    statement that lists the keys reads no memory row."""
+    version under it in the namespace is (`graph_reads.KEY_CLASSES_SQL`). A key with no
+    version is absent. A keyed read per form field's worth of keys: the graph statement
+    that lists the keys reads no memory row."""
     from server.memory.store import graph_reads
 
-    classes: dict[str, str] = {}
-    for part in ch_params.chunks(sorted(set(keys))):
-        rows = await ch.query_all(
-            graph_reads.KEY_CLASSES_SQL, {"org": org, "ns": namespace, "keys": part}
-        )
-        classes.update({str(r["memory_key"]): copied_of(*map(str, r["classes"])) for r in rows})
-    return classes
+    params = {"org": org, "ns": namespace, "keys": sorted(set(keys))}
+    rows = await query_all_sliced(ch, graph_reads.KEY_CLASSES_SQL, params, "keys")
+    return {str(r["memory_key"]): copied_of(*map(str, r["classes"])) for r in rows}
 
 
 # The most versions one further reading of a history page takes.

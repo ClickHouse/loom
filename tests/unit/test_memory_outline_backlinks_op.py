@@ -16,6 +16,9 @@ from server.memory.api.models_temporal import (
 )
 from server.memory.app import curation as cur
 from server.operations.registry import ALL_OPERATIONS
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+
+needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
 
 class _RoutedCH:
@@ -152,6 +155,11 @@ def test_headline_takes_the_first_sentence_or_clips() -> None:
 async def test_backlinks_reads_the_six_inverse_sources(monkeypatch: pytest.MonkeyPatch) -> None:
     ch = _RoutedCH(
         {
+            # first: the classes read reads the version history too
+            "memory_key IN {keys:Array(String)}": [
+                {"memory_key": "user_parish_role", "classes": ["asserted", "external"]},
+                {"memory_key": "user_retreat", "classes": ["asserted", "derived"]},
+            ],
             "loom.memory_versions": [
                 {"version": 3, "status": "active", "created_at": "2026-09-13 08:00:00"},
                 {"version": 2, "status": "superseded", "created_at": "2026-09-12 08:00:00"},
@@ -177,10 +185,6 @@ async def test_backlinks_reads_the_six_inverse_sources(monkeypatch: pytest.Monke
                 {"memory_key": "user_retreat", "shared": ["parish"]},
                 {"memory_key": "user_gone", "shared": ["ottawa"]},
             ],
-            "memory_key IN {keys:Array(String)}": [
-                {"memory_key": "user_parish_role", "classes": ["asserted", "external"]},
-                {"memory_key": "user_retreat", "classes": ["asserted", "derived"]},
-            ],
         }
     )
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
@@ -202,7 +206,8 @@ async def test_backlinks_reads_the_six_inverse_sources(monkeypatch: pytest.Monke
     # the caller's org and namespace bind the read, as every other read of the answer
     assert (keys_params["org"], keys_params["ns"]) == ("o", "n")
     assert "org = {org:String} AND namespace = {ns:String}" in keys_sql
-    assert "FINAL" not in keys_sql
+    # every version of the key, a replaced one too: the history, with no `FINAL`
+    assert "FROM loom.memory_versions" in keys_sql and "FINAL" not in keys_sql
     assert all(p.get("k") == "user_pref" for sql, p in ch.calls if sql != keys_sql)
     # The link tables are ReplacingMergeTree(created_at): a tombstoned link is a
     # newer version of the same key, so the reads take the latest version only.
@@ -210,6 +215,41 @@ async def test_backlinks_reads_the_six_inverse_sources(monkeypatch: pytest.Monke
     assert len(edge_sql) == 2 and all("loom.operator_edges FINAL" in sql for sql in edge_sql)
     [ev_sql] = [sql for sql, _ in ch.calls if "loom.memory_belief_sources" in sql]
     assert "argMax(tombstoned_at, created_at)" in ev_sql and "HAVING tomb_latest IS NULL" in ev_sql
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+async def test_a_key_names_the_class_of_a_version_a_revision_in_loom_replaced() -> None:
+    """An imported version that a write in Loom replaced at the same identity lent the
+    graph its names, which the graph keeps once `loom.memory` merges the identity into its
+    newest version: the classes come from the version history, which keeps every version,
+    so the key still names `imported`. Another identity's copied version counts too, and
+    another namespace's does not."""
+
+    def version(key: str, v: int, cls: str, agent: str = "a", ns: str = "n") -> str:
+        return f"('o', '{ns}', '{agent}', 'u', '-', '{key}', {v}, '{cls}', '2026-01-05')"
+
+    cols = "org, namespace, agent, user_id, session_id, memory_key, version, source_class"
+    rows = ", ".join(
+        [
+            version("k1", 1, "imported"),
+            version("k1", 2, "asserted"),
+            version("k2", 1, "asserted"),
+            version("k2", 1, "imported", ns="other"),
+            version("k3", 1, "external", agent="b"),
+            version("k3", 1, "asserted"),
+        ]
+    )
+    ch = LocalCH(
+        "USE loom",
+        ddl("memory"),
+        ddl("memory_versions"),
+        f"INSERT INTO loom.memory ({cols}, created_at) VALUES {rows}",
+        f"INSERT INTO loom.memory_versions ({cols}, created_at) VALUES {rows}",
+        "OPTIMIZE TABLE loom.memory FINAL",
+    )
+    got = await cur._key_classes(ch, "o", "n", ["k1", "k2", "k3", "gone"])
+    assert got == {"k1": "imported", "k2": "", "k3": "external"}
 
 
 @pytest.mark.asyncio
