@@ -6865,6 +6865,36 @@ export interface NoLongerCurrent {
   winning_value: string;
 }
 
+export interface AddressDecisionView {
+  decision_id: string;
+  decision: "same" | "different";
+  left: string;
+  right: string;
+  pair_kind: "mention_record" | "record_record";
+  keep?: string | null;
+  reason?: string;
+  actor: string;
+  decided_at: string; // date-time
+  revoked_by?: string | null;
+  revoked_at?: string | null;
+  revoke_reason?: string | null;
+}
+
+export interface ReResolved {
+  item: string;
+  namespace: string;
+  address: string;
+  before: EntityResolution;
+  after: EntityResolution;
+}
+
+export interface EntityResolution {
+  targets?: string[];
+  strength?: "strong" | "lead" | null;
+  outcome: "exact" | "verified" | "suggested" | "tied" | "unresolved";
+  rule?: string | null;
+}
+
 export interface EntityDecideOutput {
   audience?: string | null;
   dry_run: boolean;
@@ -6881,8 +6911,12 @@ export interface EntityDecideOutput {
   rows_not_separated?: number | null;
   type_conflict?: Record<string, string[]> | null;
   preview_incomplete?: Array<"facts_by_name" | "facts_no_longer_current" | "rows_not_separated" | "type_conflict">;
-  warnings?: Array<"identifier_mismatch" | "unknown_name" | "type_conflict" | "identity_capped">;
+  warnings?: Array<"identifier_mismatch" | "unknown_name" | "type_conflict" | "identity_capped" | "allow_unknown_ignored" | "allow_identifier_mismatch_ignored">;
   did_you_mean?: Record<string, string[]>;
+  address_decision?: AddressDecisionView | null;
+  re_resolved?: ReResolved[] | null;
+  re_resolved_total?: number | null;
+  re_resolved_capped?: boolean;
 }
 
 export interface EntityHistoryInput {
@@ -6960,6 +6994,37 @@ export interface UpgradeSeparated {
   restored?: PersonDecisionRef | null;
 }
 
+export interface SuggestedPair {
+  kind: string;
+  left: string;
+  right: string;
+  left_view: PairEndView;
+  right_view: PairEndView;
+  pair_kind: "mention_record" | "record_record";
+  evidence: PairEvidenceView;
+  state: "open" | "decided" | "dropped";
+  opened_at: string; // date-time
+  dropped_reason?: string | null;
+  decision?: AddressDecisionView | null;
+}
+
+export interface PairEndView {
+  end: "record" | "mention";
+  names?: string[];
+  origin?: string;
+  partition?: string;
+  state?: "live" | "retired" | null;
+  text?: string;
+  example_item?: string | null;
+  example_namespace?: string | null;
+}
+
+export interface PairEvidenceView {
+  shared_keys?: string[];
+  name_score?: number;
+  co_mentions?: number;
+}
+
 export interface EntityHistoryOutput {
   audience?: string | null;
   entity?: EntityView | null;
@@ -6969,6 +7034,35 @@ export interface EntityHistoryOutput {
   automatic_joins_capped?: boolean;
   upgrade_separated?: UpgradeSeparated[] | null;
   upgrade_separated_counts?: Record<string, number> | null;
+  address_decisions?: AddressDecisionView[] | null;
+  address_suggestions?: SuggestedPair[] | null;
+  next_cursor?: string | null;
+}
+
+export interface EntitySuggestionsInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
+  org: string;
+  namespace: string;
+  kind?: string | null;
+  state?: "open" | "decided" | "dropped";
+  limit?: number;
+  cursor?: string | null;
+  include_per_item?: boolean | "own" | null;
+}
+
+export interface EntitySuggestionsOutput {
+  audience?: string | null;
+  coverage?: Coverage | null;
+  applied?: Applied[];
+  truncated?: boolean;
+  cut?: Cut | null;
+  ignored_args?: string[] | null;
+  namespaces_unread_count?: number | null;
+  set_changed?: boolean | null;
+  pairs?: SuggestedPair[];
+  open_total?: number;
+  dropped_total?: number;
   next_cursor?: string | null;
 }
 
@@ -10230,13 +10324,6 @@ export interface GraphEdge {
 export interface Validity {
   from?: string | null;
   to?: string | null;
-}
-
-export interface EntityResolution {
-  targets?: string[];
-  strength?: "strong" | "lead" | null;
-  outcome: "exact" | "verified" | "suggested" | "tied" | "unresolved";
-  rule?: string | null;
 }
 
 export interface GraphCut {
@@ -17461,6 +17548,10 @@ export interface MemoryChangeRequestDecideOutput {
 export interface MemoryChangeRequestsInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
+  reply_chars?: number | null;
+  reply_offset?: number | null;
+  reply_item_offset?: number | null;
+  reply_set?: string | null;
   org: string;
   namespace: string;
   fresh?: boolean;
@@ -17556,6 +17647,10 @@ export interface MemoryChangesOutput {
 }
 
 export interface MemoryCleanUpInput {
+  reply_chars?: number | null;
+  reply_offset?: number | null;
+  reply_item_offset?: number | null;
+  reply_set?: string | null;
   org: string;
   namespace: string;
   group?: "misleading" | "unused" | "not_served" | null;
@@ -22882,6 +22977,7 @@ export interface WorklistKind {
   capped?: boolean;
   groups_total?: number | null;
   open_conflicts?: number | null;
+  open_total?: number | null;
   paused_reason?: string | null;
 }
 
@@ -22940,7 +23036,9 @@ export interface WorklistEntry {
   dependent_kind?: "requirement" | "hypothesis" | "experiment" | "decision" | null;
   dependent_state?: "refuted" | "set_aside" | null;
   replaced?: NamesReplaced | null;
+  source_class?: string | null;
   open_drafts?: OpenDraftOut[] | null;
+  open_count?: number | null;
 }
 
 export interface WorklistNotListed {
@@ -27791,6 +27889,7 @@ export type OpName =
   | "delegation.revoke"
   | "entity.decide"
   | "entity.history"
+  | "entity.suggestions"
   | "erasure.export"
   | "erasure.list"
   | "erasure.request"
@@ -28389,6 +28488,7 @@ export interface OpMap {
   "delegation.revoke": { input: DelegationRevokeInput; output: DelegationRevokeOutput };
   "entity.decide": { input: EntityDecideInput; output: EntityDecideOutput };
   "entity.history": { input: EntityHistoryInput; output: EntityHistoryOutput };
+  "entity.suggestions": { input: EntitySuggestionsInput; output: EntitySuggestionsOutput };
   "erasure.export": { input: ErasureExportInput; output: ErasureExportOutput };
   "erasure.list": { input: ErasureListInput; output: ErasureListOutput };
   "erasure.request": { input: ErasureRequestInput; output: ErasureRequestOutput };
@@ -28985,8 +29085,9 @@ export const OPS: readonly OpSpec[] = [
   { name: "delegation.grant", group: "delegation", method: "grant", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false, replays: false },
   { name: "delegation.list", group: "delegation", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "delegation.revoke", group: "delegation", method: "revoke", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
-  { name: "entity.decide", group: "entity", method: "decide", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
+  { name: "entity.decide", group: "entity", method: "decide", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false, replays: false, appliedFields: {"audience": "audience"} },
   { name: "entity.history", group: "entity", method: "history", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
+  { name: "entity.suggestions", group: "entity", method: "suggestions", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false, replays: false, appliedFields: {"audience": "audience"} },
   { name: "erasure.export", group: "erasure", method: "export", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 2000, audit: true, readOnly: false, clientTimeoutMs: 300000, appliedFields: {"audience": "audience"} },
   { name: "erasure.list", group: "erasure", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"person_email": "", "reply_offset": ""} },
   { name: "erasure.request", group: "erasure", method: "request", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: true, readOnly: false, clientTimeoutMs: 300000 },
@@ -29165,9 +29266,9 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.bulk_set", group: "memory", method: "bulkSet", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 300, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "memory.chain", group: "memory", method: "chain", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
   { name: "memory.change_request_decide", group: "memory", method: "changeRequestDecide", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
-  { name: "memory.change_requests", group: "memory", method: "changeRequests", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
+  { name: "memory.change_requests", group: "memory", method: "changeRequests", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.changes", group: "memory", method: "changes", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
-  { name: "memory.clean_up", group: "memory", method: "cleanUp", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true },
+  { name: "memory.clean_up", group: "memory", method: "cleanUp", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "memory.clear", group: "memory", method: "clear", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 600, audit: true, readOnly: false },
   { name: "memory.consolidate", group: "memory", method: "consolidate", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 15000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "memory.consolidate_apply", group: "memory", method: "consolidateApply", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 35000, audit: true, readOnly: false },

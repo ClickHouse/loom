@@ -87,10 +87,11 @@ class ValidationError(LoomServerError):
     (`key_pattern_invalid`, `field_name_invalid`, `duplicate_name`, `contact_attribute`,
     `tie_context_undeclared`, `contact_needs_person_kind` or `person_needs_contact_key`)
     with its `field` and every refusal in `refusals`; and nothing was written.
-    `entity.decide` and `entity.history` answer it with `reason`
-    `entity_address_unsupported` and `field` for an `entity:` value on a build without
-    entity address decisions. `facts.traverse` with `closure` answers it with `reason`
-    `closure_needs_one_relation`, or `relation_not_transitive` with `relation`.
+    `entity.decide` on entity addresses answers it with `reason` `address_and_name`,
+    `decision_not_allowed`, `address_invalid`, `kind_mismatch`, `kind_unknown`,
+    `pair_invalid` or `keep_invalid`, and its `field`. `facts.traverse` with `closure`
+    answers it with `reason` `closure_needs_one_relation`, or `relation_not_transitive`
+    with `relation`.
     `namespace.confirm_ontology` answers it with `reason` `ontology_not_accepted` for an
     entry that is not accepted. The assistant answers it with `reason` `question_too_long`
     for a question over 20,000 characters. `delegation.grant` answers it with `reason`

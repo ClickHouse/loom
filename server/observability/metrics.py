@@ -849,7 +849,9 @@ def _init_rolling_instruments(meter: Any) -> None:
 
 def _init_entity_instruments(meter: Any) -> None:
     """Entity links resolved per served link, by `outcome` (exact, verified, suggested,
-    tied, unresolved); and suggestion rows the entity pass opened or dropped, by `state`."""
+    tied, unresolved); and entity suggestions by the state they entered: `open` and
+    `dropped` from the suggestion pass, `decided` when a decision on entity addresses
+    settles one, `reopened` when that decision's revoke opens it again."""
     global _entity_resolutions, _entity_suggestions
     _entity_resolutions = meter.create_counter(
         name="loom.entity.resolution",
@@ -858,7 +860,10 @@ def _init_entity_instruments(meter: Any) -> None:
     )
     _entity_suggestions = meter.create_counter(
         name="loom.entity.suggestions",
-        description="Entity suggestions the suggestion pass opened or dropped, by state",
+        description=(
+            "Entity suggestions by the state they entered: opened or dropped by the suggestion "
+            "pass, decided by a decision on entity addresses, reopened by its revoke"
+        ),
         unit="1",
     )
 
@@ -2967,8 +2972,9 @@ def record_entity_resolution(outcome: str, n: int = 1) -> None:
 
 @public_only
 def record_entity_suggestions(state: str, n: int) -> None:
-    """Count `n` entity suggestions that entered `state` (open, dropped). Never
-    raises."""
+    """Count `n` entity suggestions that entered `state`: `open` or `dropped` by the
+    suggestion pass, `decided` by a decision on entity addresses, `reopened` by its revoke.
+    Never raises."""
     if _entity_suggestions is None or n <= 0:
         return
     try:

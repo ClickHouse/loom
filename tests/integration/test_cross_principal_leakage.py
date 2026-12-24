@@ -2465,6 +2465,27 @@ def test_a_tracker_read_of_another_orgs_namespace_answers_as_a_missing_one(
             assert shown(op, {**named, **body}, seed.ns_a) == shown(op, {**named, **body}, nobody)
 
 
+@pytest.mark.usefixtures("ch_target_required")
+@pytest.mark.lite_differs("creates ClickHouse users; chDB runs every statement as its one user")
+async def test_a_cause_link_owned_where_the_caller_cannot_read_leaves_its_bisect_as_with_none(
+    bisect_world: Any,
+) -> None:
+    """A strong `caused_by` link from a tracker issue to a pull request, owned by a
+    document in namespace `restricted`, leaves the bisect of a caller who reads `pub`, the
+    code namespace and the tracker namespace, but not `restricted`, equal to its answer
+    without the link, field for field: no culprit named, no lead marked, nothing counted.
+    The same link names the culprit for a reader of `restricted`, so the equal answer is
+    not vacuous. In this process (`tests/integration/_bisect_links.py`)."""
+    from tests.integration._bisect_links import PR, answer, blame
+
+    db = bisect_world
+    plain = await answer(db)
+    await blame(db, "restricted")
+    assert await answer(db) == plain and plain["verdict"] != "graph_named"
+    named = await answer(db, "restricted")
+    assert named["verdict"] == "graph_named" and named["named_by_graph"] == [PR]
+
+
 def test_a_dash_org_is_the_tokens_own_org(control_plane_url, seed, tokens) -> None:
     """An org of "-" is absent to the gate, which authorizes the call in the
     token's org; the write lands there, and another org's token naming "-"
@@ -21433,3 +21454,172 @@ async def test_a_person_changes_it_over_http_and_an_agent_with_their_token_does_
         assert row.held() == before
         space.ask("memory.update", memory_key=row.key, value=_REWORDED)
         assert row.held()["value"] == _REWORDED
+
+
+def test_entity_suggestions_out_of_reach_answers_as_missing(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """Namespace A holds an open entity suggestion and a decision on two entity addresses.
+    The admin of namespace B lists A's suggestions, reads the history of one of A's
+    addresses in A and revokes A's decision by its id in B. Fails when an answer about A
+    differs from the one about a namespace nobody has but the name and the request's id,
+    when the revoke by id in B answers anything but what a random id answers but the id,
+    or when any names the addresses; A's admin lists the suggestion (the positive
+    control)."""
+    from tests.integration.test_entity_suggestions import (
+        decision,
+        seed_pairs,
+        suggestion,
+        token,
+    )
+
+    org, tag = unique_org("leak-entity-sugg"), uuid.uuid4().hex[:6]
+    ns_a, ns_b, nobody = f"sug-a-{tag}", f"sug-b-{tag}", f"sug-x-{tag}"
+    mention = f"entity:service/secret-{tag}"
+    made = decision(org, ns_a, mention)
+    seed_pairs(ch_client, org, ns_a, [suggestion(org, ns_a, mention, 1), made])
+
+    def ask(tok: str, op: str, body: dict[str, Any], ns: str, *hidden: str) -> tuple[int, str]:
+        r = _post(control_plane_url, tok, op, {"org": org, "namespace": ns, **body})
+        text = r.text
+        for value in (r.headers.get("X-Request-ID", ""), *hidden):
+            text = text.replace(value, "<id>") if value else text
+        return r.status_code, text.replace(ns, "<ns>")
+
+    seen = ask(token(mint_test_token, org, ns_a, "admin"), "entity.suggestions", {}, ns_a)
+    assert seen[0] == 200 and mention in seen[1], seen
+    admin_b = token(mint_test_token, org, ns_b, "admin")
+    for op, body in (
+        ("entity.suggestions", {}),
+        ("entity.history", {"entity": mention}),
+    ):
+        theirs, absent = ask(admin_b, op, body, ns_a), ask(admin_b, op, body, nobody)
+        assert theirs[0] == 403, theirs
+        assert theirs == absent, op
+    revoke = {"decision": "revoke", "dry_run": True}
+    held, random = made["decision_id"], str(uuid.uuid4())
+    by_id = ask(admin_b, "entity.decide", {**revoke, "decision_id": held}, ns_b, held)
+    unknown = ask(admin_b, "entity.decide", {**revoke, "decision_id": random}, ns_b, random)
+    assert by_id[0] in (403, 404), by_id
+    assert by_id == unknown
+    assert mention not in by_id[1]
+
+
+def test_entity_decide_reads_a_record_of_another_namespace_as_none(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """Namespace A holds the records `secret-*` and `hidden-*`; namespace B holds
+    `billing`. B's admin decides in B on one of A's records and B's own, and on A's two
+    records. Fails when the first answers anything but what an address naming no record
+    answers with the same record of B, dry run and commit alike (a `mention_record`
+    decision that shows `billing`), or when the second answers anything but the
+    `pair_invalid` two addresses naming no record get: either would tell B's admin that
+    A's record exists."""
+    from tests.integration.test_entity_suggestions import BILLING, seed_record, token
+
+    org, tag = unique_org("leak-entity-decide"), uuid.uuid4().hex[:6]
+    ns_a, ns_b = f"dec-a-{tag}", f"dec-b-{tag}"
+    secret, hidden = f"entity:service/secret-{tag}", f"entity:service/hidden-{tag}"
+    seed_record(ch_client, org, ns_a, f"secret-{tag}", f"hidden-{tag}")
+    seed_record(ch_client, org, ns_b)
+    admin_b = token(mint_test_token, org, ns_b, "admin")
+
+    def decide(entity: str, other: str, **body: Any) -> tuple[int, str, dict[str, Any]]:
+        r = _post(
+            control_plane_url,
+            admin_b,
+            "entity.decide",
+            {
+                "org": org,
+                "namespace": ns_b,
+                "decision": "same",
+                "entity": entity,
+                "other": other,
+                **body,
+            },
+        )
+        text = r.text
+        for value in (r.headers.get("X-Request-ID", ""), entity, other):
+            text = text.replace(value, "<id>")
+        return r.status_code, text, r.json()
+
+    none = f"entity:service/none-{tag}"
+    theirs, absent = decide(secret, BILLING), decide(none, BILLING)
+    assert theirs[0] == 200, theirs
+    assert theirs[:2] == absent[:2]
+    commit = {"dry_run": False, "reason": "one service"}
+    made = [decide(a, BILLING, **commit)[2]["address_decision"] for a in (secret, none)]
+    assert [(d["decision"], d["pair_kind"], d["keep"]) for d in made] == [
+        ("same", "mention_record", BILLING)
+    ] * 2
+    both, neither = decide(secret, hidden), decide(none, f"entity:service/none2-{tag}")
+    assert both[0] == 422 and both[2]["detail"]["reason"] == "pair_invalid", both
+    assert both[:2] == neither[:2]
+
+
+async def test_an_entity_dry_run_counts_only_the_mentions_the_admin_reads(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """Three items of namespace B and 1,001 items of namespace A mention one entity
+    address; A's links come first in the link table's key order. B's admin dry-runs a
+    `same` of the address and B's record in B. Fails when the read lets A's mentions in,
+    where they would fill it, hide B's and move the count, or when the answer says the
+    read was cut: it must count B's three mentions and say nothing of A's."""
+    from server.knowledge.domain.addresses import key
+    from server.knowledge.domain.item_links import LINK_TABLE
+    from server.memory.app.entity_address_decide import MENTIONS_READ
+    from tests.integration import _mirrored_copy
+    from tests.integration._consolidation import process_stores
+    from tests.integration.test_entity_suggestions import (
+        BILLING,
+        mention_rows,
+        seed_record,
+        token,
+    )
+
+    org, tag = unique_org("leak-entity-dry"), uuid.uuid4().hex[:6]
+    ns_a, ns_b = f"dry-a-{tag}", f"dry-b-{tag}"
+    pay = f"entity:service/pay-{tag}"
+    half = 1 << 63
+
+    def owners(prefix: str, n: int, *, upper: bool) -> list[str]:
+        """`n` item addresses whose keys sit in the upper or the lower half of the key
+        space, so every one of the lower half sorts before every one of the upper."""
+        found: list[str] = []
+        for i in range(100_000):
+            uri = f"https://docs.example.com/acme/{prefix}-{tag}-{i}"
+            if (key(org, uri) >= half) is upper:
+                found.append(uri)
+                if len(found) == n:
+                    return found
+        raise AssertionError("no addresses in that half")
+
+    readable, unreadable = owners("b", 3, upper=True), owners("a", MENTIONS_READ, upper=False)
+    seed_record(ch_client, org, ns_a)
+    seed_record(ch_client, org, ns_b)
+    async with process_stores(control_plane_url) as ch:
+        for uri in readable:
+            await _mirrored_copy.document(org, ns_b, uri, f"notes {tag}", title="notes")
+        await ch.insert(
+            LINK_TABLE,
+            mention_rows(org, ns_b, pay, readable) + mention_rows(org, ns_a, pay, unreadable),
+        )
+    admin_b = token(mint_test_token, org, ns_b, "admin")
+
+    def dry_run() -> dict[str, Any] | None:
+        r = _post(
+            control_plane_url,
+            admin_b,
+            "entity.decide",
+            {"org": org, "namespace": ns_b, "decision": "same", "entity": pay, "other": BILLING},
+        )
+        assert r.status_code == 200, r.text[:300]
+        body = dict(r.json())
+        return body if body["re_resolved_total"] == 3 else None
+
+    got = wait_until(dry_run, description="the dry run counting B's three mentions")
+    assert got["re_resolved_capped"] is False, got
+    assert sorted((m["namespace"], m["item"]) for m in got["re_resolved"]) == [
+        (ns_b, uri) for uri in sorted(readable)
+    ]
+    assert ns_a not in json.dumps(got)

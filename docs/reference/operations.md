@@ -430,8 +430,9 @@ Fields for every `entity` op: [operations/entity.md](operations/entity.md).
 
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
-| [`entity.decide`](operations/entity.md#entitydecide) | Record that two names are the same entity, that they are not, or that a name is not an entity; or revoke such a decision. | admin | idempotent | hidden |  |
-| [`entity.history`](operations/entity.md#entityhistory) | A name's cluster, the decisions people made and the automatic joins: by name (`entity`), by name prefix (`prefix`) or for the whole namespace. | viewer | read | no |  |
+| [`entity.decide`](operations/entity.md#entitydecide) | Record that two names, or two entity addresses, are the same entity, that they are not, or that a name is not an entity; or revoke such a decision. | admin | idempotent, no replay | hidden |  |
+| [`entity.history`](operations/entity.md#entityhistory) | A name's cluster, the decisions people made and the automatic joins: by name (`entity`), by name prefix (`prefix`) or for the whole namespace; or the decisions and suggestions of one entity address… | viewer | read | no |  |
+| [`entity.suggestions`](operations/entity.md#entitysuggestions) | List a namespace's entity suggestions with their evidence (namespace admin). | admin | idempotent, no replay | hidden |  |
 
 ### erasure
 

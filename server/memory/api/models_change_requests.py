@@ -17,6 +17,7 @@ from server.memory.domain.change_requests import MAX_REASON, encodes
 from server.memory.domain.protection import Action
 from server.operations.arguments import PerItemInput
 from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
+from server.operations.reply_shape import ReplyResume
 
 _Value = dict[str, Any] | list[Any] | str | int | float | bool
 _FINGERPRINT = Field(min_length=64, max_length=64, pattern="^[0-9a-f]{64}$")
@@ -83,7 +84,7 @@ class SuggestChangeOutput(BaseModel):
     rejected_on: date | None = None
 
 
-class ChangeRequestsInput(PerItemInput, AudienceInput):
+class ChangeRequestsInput(ReplyResume, PerItemInput, AudienceInput):
     """What agents ask a person to change on the namespace's pinned and protected memories:
     one card a memory, the one asked about last first."""
 

@@ -27,7 +27,7 @@ permissions:
 jobs:
   analyze:
     name: codeql (${{ matrix.language }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
       contents: read
@@ -84,8 +84,7 @@ jobs:
             source: sdk/go
             suffix: ".go"
             anchor: sdk/go/client.go
-            bundle_url: https://github.com/github/codeql-action/releases/download/codeql-bundle-v2.27.4/codeql-bundle-go-linux64.tar.zst
-            bundle_sha256: d79b33f86ec8b20af73d3456041349a2780c1081ee8c0eca624b9a25c5cb2e15
+            bundle_sha256: 2061b1a25d8584518de74adc79b5e37c60a68da2c428428596fd8c2784bcb168
           - language: ruby
             database: ruby
             build_mode: none
@@ -93,8 +92,7 @@ jobs:
             source: sdk/ruby/lib
             suffix: ".rb"
             anchor: sdk/ruby/lib/clickhouse/loom/client.rb
-            bundle_url: https://github.com/github/codeql-action/releases/download/codeql-bundle-v2.27.4/codeql-bundle-ruby-linux64.tar.zst
-            bundle_sha256: ab3a5abb89263a92a2e8b299dbb786c9f9d7b46593ba2d94c0ff63d8aadb9a15
+            bundle_sha256: c19170f8029acd6a699bdb526afb61c18929d780735335bababa0a20cf83cec8
           - language: rust
             database: rust
             build_mode: none
@@ -102,8 +100,7 @@ jobs:
             source: sdk/rust/src
             suffix: ".rs"
             anchor: sdk/rust/src/client.rs
-            bundle_url: https://github.com/github/codeql-action/releases/download/codeql-bundle-v2.27.4/codeql-bundle-rust-linux64.tar.zst
-            bundle_sha256: 1c2f867094b80e43c9a0e511090e57e0ea3bf107600b4b3763c52b9020b4ec4b
+            bundle_sha256: dd26c2b3ac35582b6001b67a55165fc335f9678ca01634bf050688d3f4ed5ed9
           - language: java-kotlin
             database: java
             build_mode: none
@@ -111,8 +108,7 @@ jobs:
             source: sdk/java/src/main
             suffix: ".java"
             anchor: sdk/java/src/main/java/com/clickhouse/loom/LoomClient.java
-            bundle_url: https://github.com/github/codeql-action/releases/download/codeql-bundle-v2.27.4/codeql-bundle-java-linux64.tar.zst
-            bundle_sha256: dbeb8e2f4454bf4aad35fe16d8770dcc4a4ce0c3585d8952d57e41905396aff8
+            bundle_sha256: 9796271edcf3707a876d7c72bd89c15b126bc95d1e0d23997bf2f3283bf7e309
           - language: csharp
             database: csharp
             build_mode: none
@@ -120,9 +116,9 @@ jobs:
             source: sdk/dotnet/src/ClickHouse.Loom
             suffix: ".cs"
             anchor: sdk/dotnet/src/ClickHouse.Loom/LoomClient.cs
-            bundle_url: https://github.com/github/codeql-action/releases/download/codeql-bundle-v2.27.4/codeql-bundle-csharp-linux64.tar.zst
-            bundle_sha256: b991d23f6bc44fa34f81d0d4ba159a331f31c2a7f4ff5d53778ed0a19a0b48aa
+            bundle_sha256: c0e9c21dbba1dd03c31a28c31c254b6b1b44bc2b7acbf1d4165beac876b81f9a
     env:
+      SDK_BUNDLE_VERSION: "2.27.7"
       SDK_SOURCE: ${{ matrix.source }}
       SDK_SUFFIX: ${{ matrix.suffix }}
       SDK_ANCHOR: ${{ matrix.anchor }}
@@ -161,7 +157,7 @@ jobs:
           PYCODE
       - name: Download the pinned per-language analysis bundle
         env:
-          BUNDLE_URL: ${{ matrix.bundle_url }}
+          BUNDLE_URL: https://github.com/github/codeql-action/releases/download/codeql-bundle-v${{ env.SDK_BUNDLE_VERSION }}/codeql-bundle-${{ matrix.database }}-linux64.tar.zst
           BUNDLE_SHA256: ${{ matrix.bundle_sha256 }}
         run: |
           curl --fail --location --proto '=https' --tlsv1.2 --max-time 120 --max-filesize 335544320 \
@@ -233,7 +229,7 @@ jobs:
           anchor = str((Path(os.environ["GITHUB_WORKSPACE"]) / os.environ["SDK_ANCHOR"]).resolve()).lstrip("/")
           assert matched and anchor in matched, "The extracted archive contains no SDK client"
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as output:
-              output.write(f"CodeQL 2.27.4 extracted {len(matched)} matching production SDK source files, including the client. Archive bytes match the checkout. This is source-presence evidence, not complete query coverage or a security-clean result.\n")
+              output.write(f"CodeQL {os.environ['SDK_BUNDLE_VERSION']} extracted {len(matched)} matching production SDK source files, including the client. Archive bytes match the checkout. This is source-presence evidence, not complete query coverage or a security-clean result.\n")
           PYCODE
 
   maintenance:
