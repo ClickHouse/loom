@@ -69,7 +69,7 @@ from server.memory.domain.sensitivity import (
     sensitivity_tags,
     value_reads_high,
 )
-from server.memory.store import consolidation_runs, protection_gate
+from server.memory.store import consolidation_runs, pg_held, protection_gate
 from server.memory.store import vector_index as memory_vector_index
 from server.memory.store.pg_memory import AdmissionContendedError, MemoryErased
 from server.memory.store.rows import next_version
@@ -778,7 +778,7 @@ class _Forgotten(_Unmerged):
 class _HeldSince(_Unmerged):
     """A row the merge reads or writes over is not its to take: a merged row changed,
     pinned, verified where only people change protected memories, locked, redacted, deleted
-    or erased since the read."""
+    or erased since the read, or one a write is held over."""
 
     drop, reason = "held_since_read", "a merged row changed since the read"
 
@@ -905,9 +905,9 @@ async def _summary_target(
     names as memory.set reads it (`live_heads_of_key`), whatever the request's label
     scope admits: a row the caller cannot read is a row the merge never read too. A merged
     row at the key under `namespace` must still be as the merge read it (`_held_since`);
-    one under the other name is retired with the merge. A `high` summary never takes a
-    merged row's key: that row's vectors are retired with it rather than left for a fence
-    to hide."""
+    one under the other name is retired with the merge. A write held to the key, under the
+    target, counts as written. A `high` summary never takes a merged row's key: that row's
+    vectors are retired with it rather than left for a fence to hide."""
     identity = memory_repo.Identity(
         org=input.org,
         namespace=namespace,
@@ -929,14 +929,17 @@ async def _summary_target(
             include_tombstoned=True,  # a deleted head is written over, above it
         )
         head = next((h for h in heads if h.namespace == namespace), None)
+        at = (input.org, input.namespace, input.agent, input.user_id, _CANONICAL_SESSION)
+        held = pg.enabled() and bool(await pg_held.held_keys(at, [key]))
         if over is not None and (
-            head is None
+            held
+            or head is None
             or head.tombstoned_at is not None
             or str(head.memory_id) != str(over["memory_id"])
             or _held_since(head, hash_text(over.get("content_sha256")))
         ):
             raise _HeldSince(key)
-        if any(
+        if held or any(
             h.tombstoned_at is None and (str(h.memory_id), h.namespace) not in merged for h in heads
         ):
             claimed.discard(key)  # another cluster may own the row there
@@ -1056,6 +1059,7 @@ async def _write_canonical(
                 live_sources=True,  # a merged row deleted or rewritten since refuses it too
                 policy=policy,
                 on_commit=answer.mark_committed,
+                carry_held=True,  # a write held to the key since `_summary_target` lands over it
             )
     except (AdmissionContendedError, MemoryErased, MemoryProtectedError) as e:
         raise _HeldSince(canonical_key) from e

@@ -11882,6 +11882,11 @@ fn erasure_export() {
         "erasure.export:audit_log"
     );
     assert_eq!(
+        encoded["held_writes"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.export:held_writes"
+    );
+    assert_eq!(
         encoded["read_receipts"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "erasure.export:read_receipts"

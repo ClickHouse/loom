@@ -35,7 +35,7 @@ from server.core.shielded import finish_cleanup
 from server.memory.app import webhooks
 from server.memory.domain.proposal_review import row_field
 from server.memory.domain.webhook_events import memory_change
-from server.memory.store import protection_gate
+from server.memory.store import pg_held_admission, protection_gate
 
 log = logging.getLogger(__name__)
 
@@ -237,7 +237,11 @@ async def apply(
                 strong=True,  # a pass after a refused one reads what its commit judged
             )
 
-        n = await protection_gate.rejudged_apart(_write, "expire", ch=ch)
+        # The pass picks its rows by the run they hold: had a write held over one for
+        # another run committed first, the pass would have left it, so it keeps the expiry
+        # it kept; one held for this run would have been one of its rows.
+        with pg_held_admission.applying_expiry(run_id):
+            n = await protection_gate.rejudged_apart(_write, "expire", ch=ch)
         # The counts are of the memory rows, whatever becomes of their mirror.
         counts.retained += len(act) - n
         if mode == "demote":

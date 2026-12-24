@@ -1452,8 +1452,20 @@ class PreconditionFailedError(LoomServerError):
     in; `"not_disputed"` for an adjudication of an item whose labels agree; and
     `"not_seated"` for a label or adjudication by a holder of the set past the seats it
     needs, whose claim earlier claims outrank.
-    Any other op that answers it names the precondition in its own description, and the
-    message says which one failed."""
+    `namespace.rollback` answers an apply with `reason: "held_writes"` while writes held to
+    its keys wait for their admission, with their count in `held_writes` and up to 20 of
+    their keys in `held_keys`: send it again once they are decided, or leave those keys out
+    of `memory_keys`. A memory write on the set, update or move path conditioned on a hash
+    (the caller's `if_match_sha256` or the op's own), a review of a memory against the
+    caller's `if_match_sha256` (`memory.verify`, `stewardship.review`, `decision.review`)
+    and a write that sends a value to a derived shadow (a `memory.set`, `memory.copy_to` or
+    `memory.cross_promote` whose row's label names a namespace, an update of a shadow row, a
+    move of one, at its new key, or a `namespace.restore` that stores a labelled row there)
+    answer it with `reason: "held_write"` while a write is held to its key under the
+    identity it writes (a revision's row's). The message names the held write's key and
+    user: send it again once `memory.get` of that key as that user answers no
+    `held_version`. Any other op that answers it names the precondition in its own
+    description, and the message says which one failed."""
 
     code = "PRECONDITION_FAILED"
     status_code = 409

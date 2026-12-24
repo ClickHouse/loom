@@ -43,6 +43,7 @@ Export the rows about a user, a namespace, a list of namespaces or a person from
 | `conversation_threads` | `ErasureExportSection \| None` | Threads in scope with their title, metadata and `sensitivity`. |
 | `agent_events` | `ErasureExportSection \| None` | Per-request ledger rows in scope, by namespace, agent and time. |
 | `audit_log` | `ErasureExportSection \| None` | Audit rows in scope, by namespace, event type and time; for `user_id`, rows whose subject mentions the user id. |
+| `held_writes` | `ErasureExportSection \| None` | Under the Postgres memory authority, the writes held in scope for a later admission, oldest first, and the verdicts kept of those decided: a held one with its `request`, the value it would write. |
 | `read_receipts` | `ErasureExportSection \| None` | The read receipts the requester may see (as `audit.reads` shows them) of the scope's namespaces, or naming the user or the person, kept within the receipt retention before `as_of`; a private receipt only for a platform admin, as codes and… |
 | `items` | `ErasureExportSection \| None` | Each document the preview listed with only the person's passages, read from its current text, up to `erasure_export_conversation_max_bytes` of text a page plus the row that crosses it. |
 | `derived_rows` | `ErasureExportSection \| None` | The documents, memories and shadow rows built from the person's items that quote or name them, which the requester administers, with their current text, up to `erasure_export_conversation_max_bytes` a page plus the row that crosses it. |

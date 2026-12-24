@@ -220,7 +220,9 @@ class _World:
     async def any_deactivated(self, emails: list[str], *, org: str = "") -> bool:
         return any([await self.deactivated(email) for email in emails])
 
-    async def revoked(self, subjects: list[str], *, org: str = "") -> dict[str, int | None]:
+    async def revoked(
+        self, subjects: list[str], *, org: str = "", **_: Any
+    ) -> dict[str, int | None]:
         return {key: self.cutoffs[key] for key in subjects if key in self.cutoffs}
 
     async def erasures(self, org: str, **_kw: Any) -> list[dict[str, Any]]:

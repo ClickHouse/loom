@@ -1445,6 +1445,54 @@ def test_a_redaction_and_a_clear_are_made_again_in_the_restored_store(
     ]
 
 
+@pytest.mark.parametrize("held_before", ["2026-03-01T10:00:59.500000+00:00", None])
+def test_under_the_postgres_authority_a_clear_supersedes_its_held_writes_again(
+    monkeypatch: pytest.MonkeyPatch, held_before: str | None
+) -> None:
+    """A Postgres restore takes back the writes a clear superseded: its replay supersedes
+    the writes held before the Postgres time its record names for them (`held_before`), and
+    refuses their text, before its tombstones of the rows written by its own time, as the
+    clear did, but those held to a memory it leaves as protected. The rule is read from the
+    replay's own client, as its tombstones are. A record that names no such time cleared no
+    held write."""
+    import server.memory.store as memory_repo
+    from server.memory.store import pg_held, protection_gate
+
+    steps: list[tuple[str, Any]] = []
+    rule = frozenset({("acme", "team")})
+    client: Any = object()
+
+    async def of(*args: Any, **kw: Any) -> frozenset[tuple[str, str]]:
+        assert (args, kw) == (("acme", "team"), {"ch": client})
+        return rule
+
+    async def clear(*args: Any, rule: Any) -> None:
+        steps.append(("held", (*args, rule)))
+
+    async def bulk_tombstone_scope(**kw: Any) -> dict[str, int]:
+        assert kw["ch"] is client
+        steps.append(("tombstones", kw["written_before"]))
+        return {"loom.memory": 2}
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_held, "clear", clear)
+    monkeypatch.setattr(protection_gate, "of", of)
+    monkeypatch.setattr(memory_repo, "bulk_tombstone_scope", bulk_tombstone_scope)
+    run = journal_replay._Run("postgres", parse_points([T0.isoformat()]), apply=True, ch=client)
+    body = {"agent": "*", "user_id": "u-1", "session_id": "*", "before": "2026-03-01T10:01:00"}
+    if held_before:
+        body["held_before"] = held_before
+    doc = {"body": body, "actor": "alice@example.com"}
+    record = journal_replay.Opened(1, "r-1", "memory.clear", "acme", "team", AT, doc)
+    assert asyncio.run(run.clear(record)) == ("applied", "2 memory rows tombstoned")
+    tombstones = ("tombstones", datetime(2026, 3, 1, 10, 1))
+    if held_before is None:
+        assert steps == [tombstones]
+        return
+    bound = datetime.fromisoformat(held_before)
+    assert steps == [("held", ("acme", "team", "u-1", None, bound, rule)), tombstones]
+
+
 def _live_head_at(monkeypatch: pytest.MonkeyPatch, version: int) -> list[tuple[str, str, int]]:
     """Stub the two store reads of the live-head check (`find_history_target`,
     `get_by_key_for_write`): every redacted version is found on user `u-1`'s key `k`,

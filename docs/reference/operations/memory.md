@@ -1696,7 +1696,7 @@ What became of a held memory write: still held, or its admission's verdict.
 | --- | --- | --- |
 | `found` | `bool` | False when no held write of that id is in a namespace the caller reads and in its read scope. |
 | `held_id` | `str` | The id asked about, when found. |
-| `status` | `str` | held, admitted, merged, refused or superseded; `detail` says why a write was refused or superseded. |
+| `status` | `str` | held, admitted, merged, refused or superseded; `detail` says why a write was refused or superseded, if not by a later commit. |
 | `namespace` | `str` | The namespace the write was to. |
 | `memory_key` | `str` | The key the write was to. |
 | `operation` | `str` | The op that was held: memory.set or memory.update_by_id. |
@@ -1706,7 +1706,7 @@ What became of a held memory write: still held, or its admission's verdict.
 | `decided_at` | `datetime \| None` | When the verdict was recorded; None while it is held. |
 | `memory_id` | `str` | The memory an admission committed or merged into; "" otherwise. |
 | `version` | `int` | The version an admission committed; 0 otherwise. |
-| `detail` | `str` | Why a write was refused or superseded (`redacted`, `deleted`); "" otherwise. |
+| `detail` | `str` | Why the write was refused or superseded: the code its admission answered, or the step that decided it (`redacted`, `deleted`, `cleared`); "" when a later commit superseded it, and for the other statuses. |
 
 ## `memory.history`
 

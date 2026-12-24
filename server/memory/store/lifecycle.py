@@ -561,6 +561,7 @@ async def insert_versions_over_heads(
     caused: Sequence[jobs.Spec] = (),
     reinstates: bool = False,
     forget_held: pg_held.HeldForget | None = None,
+    carry_held: bool = False,
 ) -> int:
     """Write `rows`, each a copy of the authority's head beside it in `read`, drawn above
     it (`rows.version_over`) or, to yield to a write since, before the read: a copy below
@@ -590,7 +591,8 @@ async def insert_versions_over_heads(
     commit, so both land or neither does. `reinstates`: the rows bring back older versions
     whole (`namespace.rollback`), so a hypothesis row among them holds the status tags of
     its old version even over a live head. `forget_held` (a memory.delete's tombstones,
-    under Postgres): the held writes superseded in the commit.
+    under Postgres): the held writes superseded in the commit. `carry_held`: every row
+    carries the held writes' base (`pg_publish.commit`).
 
     Once the rows are in, the writes that change a hypothesis's evidence are heard
     (`kind_changes`, `hear_kind_changes`), on both authorities also when a follow-up then
@@ -632,6 +634,7 @@ async def insert_versions_over_heads(
             refuse_values=refuse_values,
             caused=caused,
             forget_held=forget_held,
+            carry_held=carry_held,
         )
     except pg_memory.HeadMoved:
         raise pg_memory.AdmissionContendedError("the memory changed while it was read") from None
@@ -1572,7 +1575,8 @@ async def _tombstone_heads(
     """`bulk_tombstone_scope` under the Postgres authority: a tombstone version of every
     unlocked and unprotected live head in scope, a page at a time in key order, each page
     committed with its heads rechecked (a change since, or a rule turned on, reads the page
-    again) and announced.
+    again) and announced. A tombstone carries no held write's base (`supersedes_held`), so
+    a write held to its key is superseded at its admission.
     Each tombstone retires its key's vectors at its own version, so a search document
     a writer still owes, at an older version, lands under it. Returns (memory rows,
     vector rows) tombstoned and the locked and the protected heads left."""
@@ -1603,6 +1607,7 @@ async def _tombstone_heads(
                     rows,
                     refuse_values=True,
                     admission=pg_memory.Admission(recheck=pg_memory.heads_unchanged(heads)),
+                    supersedes_held=[identity_key(r) for r in rows],
                 )
             except (pg_memory.HeadMoved, MemoryProtectedError):
                 rereads += 1

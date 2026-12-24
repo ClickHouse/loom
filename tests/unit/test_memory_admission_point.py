@@ -157,6 +157,7 @@ async def _commit(
     from contextlib import asynccontextmanager
 
     from server.core import pg
+    from server.core.hashing import served_content_sha256
     from server.memory.domain import protection
     from server.memory.store import pg_memory
 
@@ -170,7 +171,12 @@ async def _commit(
         yield conn
 
     monkeypatch.setattr(pg, "transaction", transaction)
-    new = store.build_memory_version_row(head, value="new content", version=head.version + 1)
+    new = store.build_memory_version_row(
+        head,
+        value="new content",
+        content_sha256=served_content_sha256("new content"),
+        version=head.version + 1,
+    )
     try:
         await pg_memory.commit_versions(
             [new],

@@ -922,7 +922,7 @@ async def test_expiry_rechecks_every_authoritative_head_before_planning(
 
     from server.core import pg
     from server.memory import store as memory_repo
-    from server.memory.store import pg_memory
+    from server.memory.store import pg_held_admission, pg_memory
     from server.memory.store.rows import _hydrate
 
     source = _row(on_expire=action, expires_at=_NOW - timedelta(minutes=1))
@@ -939,9 +939,18 @@ async def test_expiry_rechecks_every_authoritative_head_before_planning(
         return {identity_key(source): stored}
 
     async def insert(
-        rows: Any, reads: list[MemoryRow], *, ch: Any, exact: bool, on_commit: Any, landed: Any
+        rows: Any,
+        reads: list[MemoryRow],
+        *,
+        ch: Any,
+        exact: bool,
+        on_commit: Any,
+        landed: Any,
+        carry_held: bool,
     ) -> None:
-        assert exact
+        # Each action carries the base of a write held over the head, an anonymize too, and
+        # leaves it the expiry it kept.
+        assert exact and carry_held and pg_held_admission._expiring.get() == ""
         check = pg_memory.heads_unchanged({identity_key(r): r for r in reads})
         for row in rows:
             check(identity_key(row), stored)

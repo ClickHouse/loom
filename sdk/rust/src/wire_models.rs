@@ -51144,6 +51144,8 @@ pub struct ErasureExportOutput {
     pub agent_events: Option<ErasureExportSection>,
     #[serde(default = "default_erasure_export_output_audit_log")]
     pub audit_log: Option<ErasureExportSection>,
+    #[serde(default = "default_erasure_export_output_held_writes")]
+    pub held_writes: Option<ErasureExportSection>,
     #[serde(default = "default_erasure_export_output_read_receipts")]
     pub read_receipts: Option<ErasureExportSection>,
     #[serde(default = "default_erasure_export_output_items")]
@@ -171752,6 +171754,9 @@ fn default_erasure_export_output_agent_events() -> Option<ErasureExportSection> 
     serde_json::from_str("null").expect("schema default")
 }
 fn default_erasure_export_output_audit_log() -> Option<ErasureExportSection> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_export_output_held_writes() -> Option<ErasureExportSection> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_erasure_export_output_read_receipts() -> Option<ErasureExportSection> {

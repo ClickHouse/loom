@@ -1056,6 +1056,20 @@ after it has applied the rest of the record and dropped the cached answers of ea
 namespace where the step erased or scrubbed a row, as `speaker.decisions` drops those of
 the decisions it purges.
 
+Under the Postgres authority a write may wait held to a row's key, never committed ([held
+writes](storage-authority.md#held-writes)). Each write held to the key of a row the step
+judges in reach, in its target namespace and under any identity, is judged with the row,
+against the same sources, as the key's next version: one that quotes the person (or names
+them, with the option) is deleted before the row's decision is applied, and counted nowhere,
+being no row; one held to the row's own identity that does has the row erased at its head,
+as a commit at its hold would have made it the head the erase ends. An `erase` is judged
+again when a write was held to its row's own identity since the judgement, as when a write
+superseded its head, and when, once a tombstone ends its head, such a write is still held or
+a later version stands over the tombstone: the tombstone's commit carries the writes held to
+the key, and the step cannot tell one held before it, which committed at its hold would have
+superseded the head, from one held or written after it, so it judges the row as it reads
+now. The writes that quote nobody stay held and are admitted after it.
+
 A memory's `derived_from` edges stay: they hold the two addresses, not the person's words.
 An erased memory costs one history lookup per version and one redaction per distinct text
 of its key (`server/memory/app/derived_erasure.py`): a redaction also scrubs the later
@@ -1557,6 +1571,11 @@ already removed, read by its key and its id in one statement for every memory
 (`derived_rows.memory_left_by_ids`), so another memory written at its key since is not
 read.
 
+Under the Postgres authority the tombstone `speaker.added` writes for a memory supersedes,
+in its commit, the writes [held](storage-authority.md#held-writes) to its key under its
+identity and refuses their text, as a `memory.delete` of the head does: each would have been
+a version of the memory, sent before the step erased it.
+
 Preview again of a completed erasure, within 89 days of its request, sends
 `from_erasure` with the erasure's namespaces: the preview of the namespaces sent carries
 its added rows and their leave-outs, as `--from-preview` carries them from a saved
@@ -2039,9 +2058,9 @@ their emails a Loom principal holds, each as the user id its rows are written un
 account's login handle where a verified email ties one). Whether an email is held can
 read the org's whole ledger, so the first page reads them and every cursor it issues
 carries them. The per-user sections (`memory`, `knowledge`, `conversations`,
-`conversation_threads`, `agent_events`, `audit_log`) are in the export only for an
-org-wide admin and a person who is a Loom user, each user's rows in turn; any other export
-holds none, and its `scope.user_ids` is empty.
+`conversation_threads`, `agent_events`, `audit_log` and, under the Postgres authority,
+`held_writes`) are in the export only for an org-wide admin and a person who is a Loom user,
+each user's rows in turn; any other export holds none, and its `scope.user_ids` is empty.
 
 Every section pages as any export does
 ([exporting what Loom holds](../features/memory/retention-and-erasure.md#exporting-what-loom-holds)),

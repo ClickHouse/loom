@@ -9636,6 +9636,7 @@ type ErasureExportOutput struct {
 	ConversationThreads Optional[ErasureExportSection] `json:"conversation_threads,omitempty"`
 	AgentEvents         Optional[ErasureExportSection] `json:"agent_events,omitempty"`
 	AuditLog            Optional[ErasureExportSection] `json:"audit_log,omitempty"`
+	HeldWrites          Optional[ErasureExportSection] `json:"held_writes,omitempty"`
 	ReadReceipts        Optional[ErasureExportSection] `json:"read_receipts,omitempty"`
 	Items               Optional[ErasureExportSection] `json:"items,omitempty"`
 	DerivedRows         Optional[ErasureExportSection] `json:"derived_rows,omitempty"`

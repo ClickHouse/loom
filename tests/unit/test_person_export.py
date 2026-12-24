@@ -890,7 +890,7 @@ async def test_a_person_export_answers_the_person_sections_and_records_no_identi
     try:
         set_current_auth(_auth(Role.ORG_ADMIN))
         out = await h.handle_erasure_export(export)
-        assert read == list(h.export_pages.EXPORT_SECTIONS)
+        assert read == list(h._sections("speaker", per_user=True))
         assert out.scope is not None and out.scope.user_ids == ["ana"]
         assert out.scope_sentence and out.user_erasure_sentence == USER_ERASURE_SENTENCE
         [row] = audited
@@ -1027,6 +1027,26 @@ async def test_a_continuation_reads_the_loom_user_ids_its_cursor_carries(
             await h.handle_erasure_export(ErasureExportInput(**first.memory.next.arguments))
     finally:
         set_current_auth(None)
+
+
+@pytest.mark.parametrize("section", ["memory", "held_writes"])
+def test_a_per_user_cursor_is_refused_403_once_its_requester_lost_the_org_wide_role(
+    section: str,
+) -> None:
+    """A per-user section's cursor, the held writes' included, is refused 403 once its
+    requester lost the org-wide role, not as a cursor never issued."""
+    from server.erasure.api.erasure import ErasureExportInput
+    from server.erasure.app import handlers as h
+    from server.erasure.domain import export_pages
+
+    export = ErasureExportInput(
+        org=ORG, scope_type="speaker", scope_value=_scope(), requester="ops@example.com"
+    )
+    person = cast(pe.Person, SimpleNamespace(org_wide=False))
+    cursor = export_pages.Cursor(section, {}, datetime.now(UTC), 0)
+    auth = _auth(Role.ADMIN, namespaces=("sales", "support"))
+    with pytest.raises(AuthInsufficientError, match=f"section {section!r} of a person"):
+        h._export_sections(export, auth, person, True, cursor)
 
 
 def test_a_person_export_takes_the_request_form_with_its_preview() -> None:

@@ -51,13 +51,14 @@ from server.core.datetimes import naive_utc_now
 from server.core.errors import ChecksRequiredError, LoomServerError, ValidationError
 from server.core.hashing import served_content_sha256
 from server.core.ifc import copied_class
+from server.core.naming import is_shadow
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, row_in_read_scope
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_move import CarriedEdge, MemoryMoveInput, MemoryMoveOutput
 from server.memory.app import conflicts as _conflicts
 from server.memory.app import handlers as _mem
-from server.memory.app import kind_status, upstream, webhooks
+from server.memory.app import held_writes, kind_status, upstream, webhooks
 from server.memory.app import ops as _ops
 from server.memory.app import provenance as app_provenance
 from server.memory.app import set_chunks as _set_chunks
@@ -110,7 +111,8 @@ async def _load_source(input: MemoryMoveInput) -> MemoryRow:
     """The live source row, or the refusal the contract names: 400 on a
     self-move, 404 when the key is missing or tombstoned, 409
     ALREADY_REDIRECTED when it is already a duplicate (a second move of the
-    same key), 409 PRECONDITION_FAILED on a hash mismatch."""
+    same key), 409 PRECONDITION_FAILED on a hash mismatch or, with a hash, while a write is
+    held to the key (`held_writes.refuse_condition_over_held`)."""
     if input.from_key == input.to_key:
         raise _refuse(400, "SAME_KEY", "from_key and to_key are the same key")
     identity = memory_repo.Identity(
@@ -134,6 +136,7 @@ async def _load_source(input: MemoryMoveInput) -> MemoryRow:
             duplicate_of=str(source.duplicate_of or ""),
         )
     if input.if_match_sha256:
+        await held_writes.refuse_condition_over_held(source)
         current = served_content_sha256(source.value)
         if current != input.if_match_sha256:
             raise stale_hash_refusal(source, current)
@@ -445,6 +448,11 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
     # The new key is written first: refused at the old one's retirement, both would be live.
     await protection_gate.refuse_early([source], "move")
     set_input = _destination_input(input, source)
+    if is_shadow(source.namespace):
+        # The destination is written in the shadow too, where its commit supersedes no write
+        # held to the target's new key (`held_writes.refuse_condition_over_held`). The
+        # source's retirement carries a write held to the old key, as in the target.
+        await held_writes.refuse_condition_over_held(set_input)
     if input.dry_run:
         return MemoryMoveOutput(
             from_key=input.from_key,

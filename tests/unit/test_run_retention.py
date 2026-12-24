@@ -424,6 +424,28 @@ def test_expire_reemits_each_revised_keys_embeddings_with_the_expiry(
     assert counts.as_dict() == {"retained": 0, "demoted": 0, "expiring": 2}
 
 
+def test_a_write_held_over_a_runs_row_keeps_the_expiry_it_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The retention picks its rows by the run they hold, so it commits as the expiry pass
+    does, naming its run (`pg_held_admission.applying_expiry`): a write held over one for
+    another run keeps the expiry it kept, as it would had it committed first, rather than
+    one that may have passed, and one held for the run takes the row's, as one of the
+    run's rows would (`test_pg_held_admission.py` runs the statement)."""
+    from server.memory.store import pg_held_admission
+
+    applying: list[str | None] = []
+
+    class _Watched(_Store):
+        async def write_versions_by_ids(self, *args: Any, **kwargs: Any) -> int:
+            applying.append(pg_held_admission._expiring.get())
+            return await super().write_versions_by_ids(*args, **kwargs)
+
+    counts = _retain(monkeypatch, _Watched([_head(1)]), "expire")
+    assert applying == ["r1"]
+    assert counts.expiring == 1
+
+
 def test_a_high_row_is_revised_and_counted_and_nothing_is_reemitted_for_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

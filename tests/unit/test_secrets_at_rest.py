@@ -1500,9 +1500,10 @@ def test_reseal_names_a_held_write_no_root_opens_as_refused_at_admission(
     assert cli._cmd_reseal(check) == 1
     out = capsys.readouterr().out
     lost = f"opens under no root ({secrets_at_rest.root_names()})"
-    assert f"! {cli.HELD_WRITES}: {lost}, refused at admission: o/h1" in out
+    admission = "refused at admission while auth is required"
+    assert f"! {cli.HELD_WRITES}: {lost}, {admission}: o/h1" in out
     assert f"! loom.signing_keys.sealed_key: {lost}, enter it again: k1" in out
     assert cli._cmd_reseal(check) == 1
-    assert f"! {cli.HELD_WRITES}: {lost}, refused at admission: o/h1" in capsys.readouterr().out
+    assert f"! {cli.HELD_WRITES}: {lost}, {admission}: o/h1" in capsys.readouterr().out
     assert cli._cmd_reseal(check) == 1
     assert cli._cmd_reseal(check) == 0

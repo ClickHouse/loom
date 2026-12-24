@@ -162,6 +162,30 @@ def test_every_trigger_on_a_carried_table_is_known() -> None:
     assert on_carried == set(cp.KNOWN_TRIGGERS)
 
 
+def test_each_column_a_trigger_on_a_carried_table_sets_is_left_out_of_the_check() -> None:
+    """A row trigger the copy fires sets its column to this deployment's value, which no
+    longer matches the source's, so the row-hash check skips it (`STAMPED`): an ended
+    erasure's `end_recorded_at`, on this Postgres's clock."""
+    sql = migrated_sql()
+    bodies = dict(
+        re.findall(r"FUNCTION loom\.(\w+)\(\) RETURNS trigger.*?\$\$(.*?)\$\$", sql, re.S)
+    )
+    triggers = re.findall(
+        r"CREATE TRIGGER \w+\s+[^;]*?\bON loom\.(\w+)[^;]*?EXECUTE FUNCTION loom\.(\w+)\(\)",
+        sql,
+        re.S,
+    )
+    stamped: dict[str, set[str]] = {}
+    for table, function in triggers:
+        columns = set(re.findall(r"NEW\.(\w+)\s*:=", bodies[function]))
+        if table in cp.CARRIED and columns:
+            stamped.setdefault(table, set()).update(columns)
+    assert stamped == {"erasure_ledger": {"end_recorded_at"}}
+    assert stamped == {table: set(columns) for table, columns in cp.STAMPED.items()}
+    for table, columns in stamped.items():
+        assert columns <= cp._rewritten(table, {}, None), table
+
+
 def test_the_job_kinds_left_behind_are_the_ones_whose_bytes_stay_at_the_source() -> None:
     assert set(cp.LEFT_JOB_KINDS) == {transfer_jobs.KIND, scip_jobs.KIND, paths_jobs.KIND}
     assert "kind <> ALL($2)" in cp.where("jobs")

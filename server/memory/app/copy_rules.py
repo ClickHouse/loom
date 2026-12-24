@@ -42,7 +42,7 @@ from server.auth.authz import row_in_scope, scope_refusal
 from server.auth.context import current_auth
 from server.auth.machines import fleet_at
 from server.auth.single_user import acting_subject, single_user_subject
-from server.core import label_scope, leases, naming, org_quota
+from server.core import label_scope, leases, naming, org_quota, pg
 from server.core.ch import get_client
 from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.errors import (
@@ -103,7 +103,7 @@ from server.memory.domain.sensitivity import HIGH
 from server.memory.domain.trust import hash_is_set
 from server.memory.store import copy_rule_runs as run_repo
 from server.memory.store import copy_rules as repo
-from server.memory.store import receipt_reads
+from server.memory.store import pg_held, receipt_reads
 from server.operations.base import Role
 from server.settings import settings
 
@@ -770,14 +770,20 @@ async def _evaluate(
         rows = await _served(org, source, conditions, rows, now=now, ch=ch)
         excluded = [source_exclusion(row, now=now) for row in rows]
         keys = [row.memory_key for row, why in zip(rows, excluded, strict=True) if why is None]
-        # A labelled copy is stored in the destination's shadow: a key held under
+        # A labelled copy is stored in the destination's shadow: a key written under
         # either name is the destination's.
-        held = await memory_repo.rows_at_keys(
+        existing = await memory_repo.rows_at_keys(
             org,
             namespace,
             keys,
             label=label_scope.every_row(namespace, naming.shadow_of(namespace)),
             ch=ch,
+        )
+        # A write held to a key, under any identity, counts as written.
+        waiting = (
+            {str(w["memory_key"]) for w in await pg_held.writes_held_to(org, namespace, keys)}
+            if pg.enabled()
+            else set()
         )
         mine = await repo.copies(
             org,
@@ -790,7 +796,7 @@ async def _evaluate(
         )
     # A source past the first 1000 is not known to have stopped matching.
     stopped = (0, []) if truncated else (mine["stopped"], mine["stopped_rows"])
-    outcomes = _bounded(_outcomes(rows, excluded, held), MAX_PENDING - mine["pending"])
+    outcomes = _bounded(_outcomes(rows, excluded, existing, waiting), MAX_PENDING - mine["pending"])
     return _Evaluation(rows, outcomes, truncated, mine["pending"], *stopped)
 
 
@@ -874,13 +880,18 @@ async def _propose(row: Any, judged: Outcome, **write: Any) -> Outcome:
 
 
 def _outcomes(
-    rows: list[Any], excluded: Sequence[str | None], held: list[dict[str, Any]]
+    rows: list[Any],
+    excluded: Sequence[str | None],
+    existing: list[dict[str, Any]],
+    waiting: set[str],
 ) -> list[Outcome]:
-    """Each candidate's outcome, in candidate order. Of two candidates with one key the
+    """Each candidate's outcome, in candidate order, against `existing`, the destination's
+    rows at the candidates' keys. A run that would write to a key in `waiting` (a write is
+    held to it) collides, as with a live row there. Of two candidates with one key the
     first a run would write keeps the key, and every later one collides with it."""
     at_key: dict[str, list[dict[str, Any]]] = {}
-    for h in held:
-        at_key.setdefault(str(h["memory_key"]), []).append(h)
+    for r in existing:
+        at_key.setdefault(str(r["memory_key"]), []).append(r)
     taken: set[str] = set()
     outcomes: list[Outcome] = []
     for row, why in zip(rows, excluded, strict=True):
@@ -888,7 +899,9 @@ def _outcomes(
             outcomes.append(Outcome("refused", why, ""))
             continue
         outcome = destination_outcome(row, at_key.get(row.memory_key, []))
-        if row.memory_key in taken:
+        if row.memory_key in taken or (
+            outcome.status == "would_apply" and row.memory_key in waiting
+        ):
             outcome = Outcome("refused", "collision", outcome.target_memory_id)
         elif outcome.status == "would_apply":
             taken.add(row.memory_key)

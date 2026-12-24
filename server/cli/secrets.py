@@ -74,7 +74,8 @@ HELD_WRITES: Final = "loom.memory_held_writes.principal"
 # What `--check-open` says of the held writes it names: nothing is entered again.
 HELD_REFUSED: Final = (
     f"  the {HELD_WRITES} values are held writes' signing key identities: a held write's "
-    "admission refuses it, and its writer sends it again, with nothing to enter again"
+    "admission refuses it while auth is required, and its writer sends it again, with "
+    "nothing to enter again"
 )
 
 
@@ -723,9 +724,13 @@ async def _reseal(ch: Any, args: argparse.Namespace) -> int:
         )
     names = secrets_at_rest.root_names()
     for where, keys in lost.items():
-        # Nothing to enter again for a held write: a build that admits held writes refuses
-        # it, and its writer sends it again (this build admits none).
-        advice = "refused at admission" if where == HELD_WRITES else "enter it again"
+        # Nothing to enter again for a held write: while auth is required, the admission
+        # refuses it, and its writer sends it again.
+        advice = (
+            "refused at admission while auth is required"
+            if where == HELD_WRITES
+            else "enter it again"
+        )
         print(f"! {where}: opens under no root ({names}), {advice}: {', '.join(keys)}")
     if args.check and (any(counts.values()) or pending or grants):
         print("✗ values still open only with LOOM_SEALING_SECRET_PREVIOUS", file=sys.stderr)

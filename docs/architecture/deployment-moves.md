@@ -575,8 +575,9 @@ instead of replacing:
   rows keep the source's write times, and the catalog comes with the Postgres copy. So the
   last pass copies every original, and takes as long as their bytes. The copy is one
   transaction on this deployment's Postgres: copy each carried table's rows of the orgs in
-  foreign-key order with the triggers on (the task counts are derived from the copied
-  tasks), compare each table's count and row-hash sum with the source's, write the
+  foreign-key order with the triggers on (the task counts are derived from the copied tasks,
+  and an ended erasure is stamped with the time this Postgres recorded its end, which the
+  check skips), compare each table's count and row-hash sum with the source's, write the
   absorb's row in `loom.absorb_copies` (the orgs, the bot names other orgs held here,
   whose source bots stay behind, and the source's rows of the orgs in each carried table
   that the copy brings by count and hash sum over every column), copy again the originals

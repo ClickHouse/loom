@@ -44,6 +44,7 @@ from server.memory.api.models_crud import (
 from server.memory.app import (
     after_write,
     graph_holders,
+    held_writes,
     labels,
     pg_admission,
     restates,
@@ -81,7 +82,13 @@ from server.memory.domain.request_repo import (
 )
 from server.memory.domain.sensitivity import receipt_hash
 from server.memory.domain.webhook_events import EventType
-from server.memory.store import early_admission, pg_publish, protection_gate, refusals
+from server.memory.store import (
+    early_admission,
+    pg_held_admission,
+    pg_publish,
+    protection_gate,
+    refusals,
+)
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import (
@@ -130,9 +137,18 @@ def as_said[S: (MemorySetInput, _BulkSetEntry)](save: S, session: str) -> S:
         memory_key=save.memory_key,
     )
     said = save.model_copy(update={"tags": tags})
-    if save.only_for == "branch" and fact_scope.fact_scope_of(tags) == "session":
-        said._branch_unknown = fact_scope.branch_advisory(save.tags, branch, repo)
+    said._branch_unknown = branch_unknown(said)
     return said
+
+
+def branch_unknown(said: MemorySetInput | _BulkSetEntry) -> str:
+    """What `said`, a save with the tags `as_said` gave it, advises when it is for a branch
+    and was kept for its session (`fact_scope.branch_advisory`, with the request's branch and
+    the save's repository), "" for any other save. A held write's replay has no request
+    headers, so its advice reads the tags alone; its answer is not served."""
+    if said.only_for != "branch" or fact_scope.fact_scope_of(said.tags) != "session":
+        return ""
+    return fact_scope.branch_advisory(said.tags, current_request_branch(), repo_of_save(said.tags))
 
 
 def count_attribute_tags(tags: list[str]) -> None:
@@ -521,8 +537,16 @@ async def commit_set_rows(
     moved, the commits in between are added to the verdict's peer rows and
     VerdictStale sends the write back to its verdict. What the head recheck holds the
     write to: `pg_memory.write_recheck`, and the key under the other name than the row's
-    too (`_other_name_guard`)."""
-    compare = bool(w.input.if_match_sha256)
+    too (`_other_name_guard`); the replay of a held write (`held_writes.replayed_ticket`),
+    to the very heads it read, since a commit that moves the head can move the expiry the
+    replay keeps. The write supersedes the writes held to its key, which it would have
+    overwritten, unless it is conditional or a proposal, which carries them: one held after
+    a conditional write's check commits over it (`held_writes.refuse_condition_over_held`),
+    and any held to a proposal's key commits over the proposal, as a write sent after it
+    would."""
+    conditional = bool(w.input.if_match_sha256)
+    carries = conditional or w.input.proposed
+    compare = conditional or held_writes.replayed_ticket(w.input) is not None
     held = write_recheck(w.head, rows[0], compare=compare, restates=w.restated)
     guard = _other_name_guard(w)
     beside = {
@@ -557,6 +581,8 @@ async def commit_set_rows(
             admission=admission,
             idempotent=True,
             documents=documents or (),
+            carry_held=carries,
+            supersedes_held=[] if carries else [identity_key(w.memory_row)],
         )
     except AdmissionMoved as moved:
         pg_admission.restart_on_policy(moved.generations)
@@ -1369,7 +1395,11 @@ async def _set_merge(
     # Auto-reinforce: bump evidence_count on the existing row when the
     # namespace policy is "auto_reinforce", unless the caller asked for none. Fire-and-forget.
     if merged_into_id and not apart and input._reinforce:  # never a row outside the read scope
-        await _cf.auto_reinforce_peer(input, merged_into_id, ch=ch, cfg=_cfg)
+        if held_writes.replayed_ticket(input) is not None:
+            # A held write's replay: its admission reinforces once the verdict is recorded.
+            pg_held_admission.owe_reinforcement(input, merged_into_id, _cfg)
+        else:
+            await _cf.auto_reinforce_peer(input, merged_into_id, ch=ch, cfg=_cfg)
     stated: list[Awaitable[None]] = []
     if input.relations and own_row is not None and not apart:
         # The row keeps its value, so it dropped no fact: nothing to reconcile.

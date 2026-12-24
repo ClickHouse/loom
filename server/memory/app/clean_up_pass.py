@@ -47,6 +47,7 @@ from server.memory.app.provenance import acting_as
 from server.memory.domain.clean_up import Group, reason_of, takeable
 from server.memory.domain.protection import MemoryProtectedError
 from server.memory.domain.record_kinds import CLEAN_UP_TAKEN
+from server.memory.store import pg_held_admission
 from server.memory.store.clean_up import clean_up_namespaces
 from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.rows import MemoryRow
@@ -193,7 +194,10 @@ async def _expire(head: MemoryRow, why: str, failed: FailedMirrors) -> bool:
         head, version=version, on_expire="tombstone", expire_reason=why, **change
     )
     try:
-        await memory_repo.insert_versions_over_heads([row], [head], ch=get_client(), exact=True)
+        # The pass picks its heads by what they hold: had a write held over one committed
+        # first, the pass would have left it, so the write keeps the expiry it kept.
+        with pg_held_admission.applying_expiry():
+            await memory_repo.insert_versions_over_heads([row], [head], ch=get_client(), exact=True)
     except (AdmissionContendedError, MemoryProtectedError):
         return False
     await apply.mirror(head, version=version, failed=failed, **change)

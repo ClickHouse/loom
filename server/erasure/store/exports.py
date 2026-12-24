@@ -174,6 +174,10 @@ AUDIT_KEY = Key(
         ("request_id", "String"),
     )
 )
+# A held write's key, in the order writes were held: unique, and no write changes it.
+# Postgres keeps no index in this order: a page sorts the scope's rows, which the held
+# writes' bounds and their verdicts' retention keep few.
+HELD_KEY = Key((("held_at", "DateTime64(6)"), ("held_id", "String")))
 
 
 def _scope_clause(scope_type: str, scope_value: str) -> tuple[str, dict[str, Any]]:
@@ -311,6 +315,44 @@ async def export_memory_heads(
         }
         out.append(cast("MemoryExportRow", row))
     return out
+
+
+async def export_held_writes(
+    org: str,
+    scope_type: str,
+    scope_value: str,
+    *,
+    limit: int,
+    shown: Shown = _EVERY,
+    after: Sequence[Any] | None = None,
+) -> list[dict[str, Any]]:
+    """The writes the Postgres authority holds or held in scope with their verdicts, in
+    `HELD_KEY` order past `after`: a write still held keeps its request (the value it
+    would write), a decided one only its verdict. A held write's key is unique, so the
+    read asks `limit` rows with no ties."""
+    scope = _pg_scope(scope_type, scope_value)
+    if scope is None or pg.unstorable(org):
+        return []
+    scope_sql, scope_arg = scope
+    shown_sql, shown_args = shown.pg_clause(4)
+    where = f"org = $1 AND {scope_sql}{shown_sql}"
+    after_args: list[Any] = []
+    if after is not None:
+        first = 4 + len(shown_args)
+        where += f" AND (held_at, held_id) > (${first}::timestamptz, ${first + 1}::uuid)"
+        after_args = list(after)
+    rows = await pg.fetch(
+        "SELECT held_id, namespace, agent, user_id, session_id, memory_key, operation, "
+        "request, content_sha256, reason, held_at, verdict, verdict_at, revision, detail "
+        f"FROM loom.memory_held_writes WHERE {where} ORDER BY held_at, held_id LIMIT $3",
+        org,
+        scope_arg,
+        int(limit),
+        *shown_args,
+        *after_args,
+    )
+    # held_id is a UUID column; the export and its cursor carry it as a string.
+    return [{**dict(r), "held_id": str(r["held_id"])} for r in rows]
 
 
 async def export_knowledge(

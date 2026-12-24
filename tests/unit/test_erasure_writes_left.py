@@ -129,11 +129,11 @@ def test_the_read_lists_at_most_its_bound_and_says_more_exist(monkeypatch) -> No
 def test_under_postgres_the_read_counts_the_authoritys_heads(monkeypatch) -> None:
     """Under the Postgres authority the person's tokens are read first, each creator on the
     column the server lowers and each lineage lowered in Python, as lowerUTF8 lowers them,
-    then the heads are counted by the writer in their stored row, with the same visibility:
-    a writer folded under "C", and one longer in bytes than in characters, which that fold
-    may leave a capital in, grouped by its writer and lowered in Python, so a writer is
-    matched as lowerUTF8 matches it whatever the database's locale; a user id Postgres
-    cannot store sends nothing."""
+    then the heads are counted by the writer in their stored row, and the writes held for a
+    later admission by theirs, a key once, with the same visibility: a writer folded under
+    "C", and one longer in bytes than in characters, which that fold may leave a capital
+    in, read with its key and lowered in Python, so a writer is matched as lowerUTF8 matches
+    it whatever the database's locale; a user id Postgres cannot store sends nothing."""
     seen: list[tuple[str, tuple[object, ...]]] = []
     tokens = [
         {"sa_subject": "sa:mine", "created_by_folded": "bén@adm.test", "lineage": ["BÉN@adm.test"]},
@@ -155,12 +155,20 @@ def test_under_postgres_the_read_counts_the_authoritys_heads(monkeypatch) -> Non
         if "FROM loom.service_accounts" in sql:
             return tokens
         return [
-            # Folded under "C" to a spelling or a token.
-            {"namespace": "team-x", "wide": None, "n": 2},
-            # Wide: the person under a capital beyond ASCII, a token of theirs, another person.
-            {"namespace": "team-x", "wide": "human:BÉN@adm.test", "n": 1},
-            {"namespace": "team-w", "wide": "process:SA:BÉN-BOT", "n": 4},
-            {"namespace": "team-v", "wide": "human:ÁNN@adm.test", "n": 5},
+            # Keys a row of which was folded under "C" to a spelling or a token.
+            {"namespace": "team-x", "matched": True, "wides": None, "n": 2},
+            {"namespace": "team-u", "matched": True, "wides": ["human:ÁNN@adm.test"], "n": 1},
+            # Wide: the person under a capital beyond ASCII, a token of theirs, another person,
+            # and a key another person holds a write to beside the person's head.
+            {"namespace": "team-x", "matched": False, "wides": ["human:BÉN@adm.test"], "n": 1},
+            {"namespace": "team-w", "matched": False, "wides": ["process:SA:BÉN-BOT"], "n": 4},
+            {"namespace": "team-v", "matched": False, "wides": ["human:ÁNN@adm.test"], "n": 5},
+            {
+                "namespace": "team-v",
+                "matched": False,
+                "wides": ["human:BÉN@adm.test", "human:ÁNN@adm.test"],
+                "n": 1,
+            },
         ]
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
@@ -171,21 +179,31 @@ def test_under_postgres_the_read_counts_the_authoritys_heads(monkeypatch) -> Non
             ORG, USER, [*spellings, "bad\x00"], shown=Shown(hidden=("vault",))
         )
     )
-    assert counts == [("team-w", 4), ("team-x", 3)]
+    assert counts == [("team-u", 1), ("team-v", 1), ("team-w", 4), ("team-x", 3)]
     [(made, made_args), (sql, args)] = seen
     # Every token made by a spelling or below one, revoked or expired too.
     assert made == writes_left._PG_TOKENS_MADE and made_args == (ORG, spellings)
     assert "revoked_at" not in made and "expires_at" not in made
     assert "FROM loom.memory_current" in sql and "user_id <> $2" in sql
     assert "tombstoned_at" not in sql  # a deleted head keeps its text: it counts
-    actor = "row->>'actor'"
-    subject = f"regexp_replace({actor}, '^(human:(user:)?|process:)', '')"
-    assert f'lower({subject} COLLATE "C") = ANY($3::text[])' in sql
-    assert f'lower({actor} COLLATE "C") = ANY($4::text[])' in sql
-    wide = f"octet_length({actor}) > length({actor})"
-    assert f"CASE WHEN {wide} THEN {actor} END AS wide" in sql and f" OR {wide})" in sql
-    assert sql.endswith(" GROUP BY namespace, wide") and "LIMIT" not in sql
-    assert sql.count("lower(") == sql.count('COLLATE "C")') == 2  # no fold under the locale
+    assert "UNION ALL SELECT namespace, agent, user_id, session_id, memory_key, " in sql
+    for actor, table in (("row->>'actor'", "memory_current"), ("actor", "memory_held_writes")):
+        subject = f"regexp_replace({actor}, '^(human:(user:)?|process:)', '')"
+        wide = f"octet_length({actor}) > length({actor})"
+        assert (
+            f"CASE WHEN {wide} THEN {actor} END AS wide FROM loom.{table} "
+            "WHERE org = $1 AND user_id <> $2 "
+            f'AND (lower({subject} COLLATE "C") = ANY($3::text[]) '
+            f'OR lower({actor} COLLATE "C") = ANY($4::text[]) OR {wide})'
+        ) in sql
+    assert "AND verdict = 'held' AND NOT (namespace = ANY($5::text[]))" in sql
+    assert sql.count("NOT (namespace = ANY($5::text[]))") == 2
+    assert "GROUP BY namespace, agent, user_id, session_id, memory_key) AS k" in sql
+    # A key is the person's when one of its rows matched, else when a wide writer does.
+    assert "bool_or(wide IS NULL) AS matched" in sql
+    assert "array_agg(DISTINCT wide) FILTER (WHERE wide IS NOT NULL) AS wides" in sql
+    assert sql.endswith(" GROUP BY namespace, matched, wides") and "LIMIT" not in sql
+    assert sql.count("lower(") == sql.count('COLLATE "C")') == 4  # no fold under the locale
     assert args[:5] == (
         ORG,
         USER,
@@ -208,10 +226,11 @@ def test_under_postgres_a_wide_writer_counts_before_the_namespaces_are_cut(monke
         if "FROM loom.service_accounts" in sql:
             return []
         ascii_rows = [
-            {"namespace": f"n{i:03d}", "wide": None, "n": 1}
+            {"namespace": f"n{i:03d}", "matched": True, "wides": None, "n": 1}
             for i in range(writes_left.NAMESPACES_MAX)
         ]
-        return [*ascii_rows, {"namespace": "a-first", "wide": "human:BÉN@adm.test", "n": 1}]
+        wide = {"namespace": "a-first", "matched": False, "wides": ["human:BÉN@adm.test"], "n": 1}
+        return [*ascii_rows, wide]
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", _fetch)

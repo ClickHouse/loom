@@ -2504,7 +2504,7 @@ class MemoryHeldStatusOutput(BaseModel):
     # The id asked about, when found.
     held_id: str = ""
     # held, admitted, merged, refused or superseded; `detail` says why a write was refused
-    # or superseded.
+    # or superseded, if not by a later commit.
     status: str = ""
     # The namespace the write was to.
     namespace: str = ""
@@ -2524,5 +2524,7 @@ class MemoryHeldStatusOutput(BaseModel):
     memory_id: str = ""
     # The version an admission committed; 0 otherwise.
     version: int = 0
-    # Why a write was refused or superseded (`redacted`, `deleted`); "" otherwise.
+    # Why the write was refused or superseded: the code its admission answered, or the step
+    # that decided it (`redacted`, `deleted`, `cleared`); "" when a later commit superseded
+    # it, and for the other statuses.
     detail: str = ""

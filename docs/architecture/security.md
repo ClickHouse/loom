@@ -2170,7 +2170,9 @@ and in every scope.
   The batch is then read and judged again (`protection_gate.rejudged`; every supersession
   goes through `RetirementTracker.retire`, which calls it), and the row is one more row
   left. A batch refused again in each of `LOOM_PG_ADMISSION_ROUNDS` passes past its first
-  refusal answers 503 `ADMISSION_CONTENDED`, with the batches before it written.
+  refusal answers 503 `ADMISSION_CONTENDED`, with the batches before it written. Under
+  Postgres a `memory.clear` also leaves the [writes held](storage-authority.md#held-writes)
+  to a memory it leaves.
 - **A key held under its other name.** A batch reads the other names once a commit has
   refused it (`protection_gate.rejudged_apart`), and a restore on every pass, so an
   unrefused batch sends no statement more. A key where a row would take the place of a
@@ -2208,7 +2210,8 @@ and in every scope.
   private write, a person's write through an agent, and an agent's or a worker's delete,
   rejection or proposal. Under Postgres those commits hold the policy generation too, so a
   register between their read and their commit answers 503 `ADMISSION_CONTENDED`. A person's
-  own call sends no statement for it.
+  own call sends no statement for it. Under Postgres a clear the rule judges also reads the
+  heads of the keys writes are held to in its scope.
 
 ### Private notes
 

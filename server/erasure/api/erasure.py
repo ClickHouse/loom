@@ -334,11 +334,11 @@ class ErasureRequestOutput(BaseModel):
     # For a `user_id` erasure, the memories the user wrote under their own account (as a
     # person, a service account whose subject is one of the user's spellings, or a token
     # the person made, directly or below a token of theirs, revoked or expired ones
-    # included), deleted ones included, and filed under
-    # another user id, usually '-', by namespace, at most 100: outside the scope, so the
-    # erasure left them; a namespace erasure removes them. `[]` for none or another scope,
-    # `None` when it could not be read. Read at the call, less the namespaces the caller
-    # may not read; no part of the receipt.
+    # included), deleted ones and writes held for a later admission included, and filed
+    # under another user id, usually '-', by namespace, at most 100: outside the scope, so
+    # the erasure left them; a namespace erasure removes them. `[]` for none or another
+    # scope, `None` when it could not be read. Read at the call, less the namespaces the
+    # caller may not read; no part of the receipt.
     memories_written_left: list[MemoriesWrittenLeft] | None = Field(default_factory=list)
     # True when more namespaces hold such memories than the list names.
     memories_written_left_truncated: bool = False
@@ -485,11 +485,11 @@ class ErasureStatusOutput(BaseModel):
     # For a `user_id` erasure, the memories the user wrote under their own account (as a
     # person, a service account whose subject is one of the user's spellings, or a token
     # the person made, directly or below a token of theirs, revoked or expired ones
-    # included), deleted ones included, and filed under
-    # another user id, usually '-', by namespace, at most 100: outside the scope, so the
-    # erasure left them; a namespace erasure removes them. `[]` for none or another scope,
-    # `None` when it could not be read. Read at the call, less the namespaces the caller
-    # may not read; no part of the receipt.
+    # included), deleted ones and writes held for a later admission included, and filed
+    # under another user id, usually '-', by namespace, at most 100: outside the scope, so
+    # the erasure left them; a namespace erasure removes them. `[]` for none or another
+    # scope, `None` when it could not be read. Read at the call, less the namespaces the
+    # caller may not read; no part of the receipt.
     memories_written_left: list[MemoriesWrittenLeft] | None = Field(default_factory=list)
     # True when more namespaces hold such memories than the list names.
     memories_written_left_truncated: bool = False
@@ -714,11 +714,12 @@ class ErasureExportOutput(AudienceEcho):
     A first page holds every section of its scope; a continuation holds only the section
     its cursor names, every other section null.
 
-    The per-user sections (`memory` to `audit_log`) are in a `user_id`, `namespace` or
-    `namespace_list` export, and in an org-wide admin's `speaker` export of a person who
-    is a Loom user. A `speaker` export's own sections are `items`, `derived_rows`,
-    `decisions` and `added_rows`, with `matched_ids`, `unchecked`, `scope` and the two
-    sentences beside them on its first page. Every export holds `read_receipts`."""
+    The per-user sections (`memory` to `audit_log`, and `held_writes` under the Postgres
+    memory authority) are in a `user_id`, `namespace` or `namespace_list` export, and in
+    an org-wide admin's `speaker` export of a person who is a Loom user. A `speaker`
+    export's own sections are `items`, `derived_rows`, `decisions` and `added_rows`, with
+    `matched_ids`, `unchecked`, `scope` and the two sentences beside them on its first
+    page. Every export holds `read_receipts`."""
 
     # When this page was read (UTC).
     exported_at: datetime
@@ -756,6 +757,10 @@ class ErasureExportOutput(AudienceEcho):
     # caller's label scope admits its label, and no subject carries the labels
     # (`row_labels`).
     audit_log: ErasureExportSection | None = None
+    # Under the Postgres memory authority, the writes held in scope for a later admission,
+    # oldest first, and the verdicts kept of those decided: a held one with its `request`,
+    # the value it would write.
+    held_writes: ErasureExportSection | None = None
     # The read receipts the requester may see (as `audit.reads` shows them) of the scope's
     # namespaces, or naming the user or the person, kept within the receipt retention
     # before `as_of`; a private receipt only for a platform admin, as codes and ids.

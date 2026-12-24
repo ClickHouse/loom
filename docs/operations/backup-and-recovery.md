@@ -1941,7 +1941,11 @@ revocations are in force first, each in journal order:
 - `memory.redact` redacts the version again, and `memory.clear` tombstones the scope's rows
   whose version was stamped by the time the clear recorded, to the microsecond, so a row
   written later in the same second stays; it weighs each lock at that second: a row a lock
-  kept from the clear stays once the lock has lapsed;
+  kept from the clear stays once the lock has lapsed. Under the Postgres authority it first
+  supersedes the writes [held](../architecture/storage-authority.md#held-writes) in the
+  scope before the Postgres time the record names for them (`held_before`) and refuses their
+  text, as the clear did, but those held to a memory it leaves, locked at that second or
+  protected;
 - under the Postgres authority after a ClickHouse restore, a removal whose ClickHouse rows
   are all projections the reconcile writes again from their Postgres heads (memory rows
   with their search documents and vectors: a blacklist sweep) is carried by that

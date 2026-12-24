@@ -17,9 +17,10 @@ from typing import Any
 import httpx
 import pytest
 
+from server.core.datetimes import naive_utc_now
 from server.core.hashing import sha256_value
 from server.core.seal import SEALED
-from server.memory.store import pg_held
+from server.memory.store import pg_held, refusals
 from server.memory.store.pg_held import HeldKey
 from tests.integration.test_pg_authority import _head_row, _set
 from tests.integration.test_pg_authority import call as call
@@ -32,13 +33,14 @@ from tests.integration.test_pg_authority import process_ch as process_ch
 @pytest.fixture(autouse=True)
 async def _own_pool(pg_authority: str, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
     """This process's pool, closed after each test, so none carries a test's settings into
-    the next. This build caps both bounds at 0; the test patches past the cap to the
-    defaults of the build that admits held writes."""
-    from server.core import pg
+    the next. The bounds here are the defaults, and the fleet gate is stubbed to pass: this
+    process reads no heartbeats, so it would otherwise hold nothing."""
+    from server.core import instances, pg
     from server.settings import settings
 
     monkeypatch.setattr(settings, "pg_held_writes_per_namespace", 1000)
     monkeypatch.setattr(settings, "pg_held_writes_per_org", 10000)
+    monkeypatch.setattr(instances, "every_live_replica_at", lambda _migration: True)
     yield
     await pg.close_pool()
 
@@ -311,7 +313,7 @@ async def test_a_held_set_s_answer_is_what_a_retry_replays(pg_conn: Any, org: st
         error = ProviderUnavailableError()
         # The op's commit watch, as the op holds, and its pass's note.
         with pg_publish.watching(), held_writes.noting() as passes:
-            held_writes.note_pass([], None)
+            held_writes.note_pass([], None, naive_utc_now())
             out = await held_writes.hold_set(input, error, passes)
         await idempotency.store(
             "k1",
@@ -367,7 +369,9 @@ async def test_a_held_update_s_answer_is_what_a_retry_replays(
     idempotency._bound_op.set("memory.update_by_id")
     try:
         with pg_publish.watching():  # the op's commit watch, as the op holds
-            out = await held_writes.hold_update_by_id(input, head, ProviderUnavailableError())
+            out = await held_writes.hold_update_by_id(
+                input, head, ProviderUnavailableError(), naive_utc_now()
+            )
     finally:
         idempotency.unbind()
     replay = await idempotency.check_owned(
@@ -466,6 +470,33 @@ async def test_a_user_erasure_removes_the_writes_held_over_its_dependents(
     assert [r["memory_key"] for r in await _held_rows(pg_conn, org)] == ["unrelated"]
     with pytest.raises(ValidationError):
         await pg_held.hold(_write(org, ns, "profile", "prefers a dark terminal theme"), {})
+
+
+async def test_a_user_erasure_counts_the_writes_the_person_holds_under_their_own_account(
+    pg_conn: Any, org: str
+) -> None:
+    """A write the person holds under another user id commits there once admitted, so
+    `memories_written_left` counts its key: once for a key held twice, once for a key
+    another person, a writer longer in bytes than in characters, holds a write to too, and
+    neither a decided write nor one filed under the user id."""
+    from server.erasure.store import writes_left
+    from server.erasure.store.exports import Shown
+
+    ns = f"held-{uuid.uuid4().hex[:8]}"
+    person = f"ben-{uuid.uuid4().hex[:6]}@x.test"
+    for i, (key, user_id) in enumerate(
+        [("note", "-"), ("note", "-"), ("shared", "-"), ("decided", "-"), ("about", person)]
+    ):
+        write = _write(org, ns, key, f"{key} {i}", user_id=user_id)
+        await _held(replace(write, actor=f"human:{person}"))
+    await _held(replace(_write(org, ns, "shared", "theirs"), actor="human:ÁNN@x.test"))
+    await pg_conn.execute(
+        "UPDATE loom.memory_held_writes SET verdict = 'refused', verdict_at = now() "
+        "WHERE org = $1 AND memory_key = 'decided'",
+        org,
+    )
+    counts, _ = await writes_left.memories_written_left(org, person, [person], shown=Shown())
+    assert counts == [(ns, 2)]
 
 
 @pytest.mark.usefixtures("process_ch")
@@ -912,6 +943,43 @@ async def test_a_delete_supersedes_the_keys_held_writes_and_clears_them(
     assert (await call("memory.held_status", {"held_id": other})).json()["status"] == "held"
     got = (await call("memory.get", {"namespace": ns, "agent": "a", "memory_key": "new"})).json()
     assert "held_version" not in got
+
+
+async def test_a_person_erasure_reads_and_deletes_the_writes_held_to_a_key(
+    pg_conn: Any, org: str
+) -> None:
+    """`held_values` reads every write still held to a key of the namespace, under any
+    identity, with its value as stored, and `erase` deletes those still held of the ids it
+    is given: a write decided since stays, and locks nothing, as does one it was not
+    given."""
+    ns = f"held-{uuid.uuid4().hex[:8]}"
+    first = await _held(_write(org, ns, "k", "the dog is Rex"))
+    other = await _held(_write(org, ns, "k", "the dog is Biscuit", agent="b"))
+    decided = await _held(_write(org, ns, "k", "the dog is Max", agent="c"))
+    elsewhere = await _held(_write(org, ns, "other", "unrelated"))
+    await pg_conn.execute(
+        "UPDATE loom.memory_held_writes SET verdict = 'superseded' WHERE org = $1 AND held_id = $2",
+        org,
+        uuid.UUID(decided),
+    )
+    # A write decided since is no user's to lock: its delete answers at once, here while an
+    # erasure page holds the namespace's writes, which a lock taken for it would refuse.
+    async with pg_conn.transaction():
+        await refusals.lock_namespaces(pg_conn, org, [ns])
+        assert await pg_held.erase(org, [decided]) == 0
+    found = await pg_held.held_values(org, ns, ["k"])
+    assert [(h.held_id, h.agent, json.loads(h.value)) for h in found] == [
+        (first, "a", "the dog is Rex"),
+        (other, "b", "the dog is Biscuit"),
+    ]
+    assert await pg_held.erase(org, [first, decided]) == 1
+    rows = await pg_conn.fetch(
+        "SELECT held_id::text AS held_id FROM loom.memory_held_writes "
+        "WHERE org = $1 AND namespace = $2",
+        org,
+        ns,
+    )
+    assert {r["held_id"] for r in rows} == {other, decided, elsewhere}
 
 
 async def test_held_version_is_the_newest_of_the_readers_user_any_agents_and_sessions(
@@ -1476,11 +1544,11 @@ async def test_forgetting_a_key_supersedes_a_write_held_before_its_agent_had_a_h
     assert await _verdict(pg_conn, org, held) == "superseded"
 
 
-async def test_forgetting_a_key_supersedes_a_write_held_over_a_head_restored_since(
+async def test_a_restore_leaves_a_deleted_key_a_write_is_held_to_deleted(
     call: Any, pg_conn: Any, org: str
 ) -> None:
-    """A write held over a deleted head goes with the key even when a restore brought that
-    memory back since: the restored head is not the head it was held over."""
+    """A write held over a deleted head counts as written: memory.restore answers not
+    restored and leaves the tombstone, and forgetting the key supersedes the write."""
     from server.memory.store import pg_memory, rows
 
     ns = f"held-{uuid.uuid4().hex[:8]}"
@@ -1494,17 +1562,18 @@ async def test_forgetting_a_key_supersedes_a_write_held_over_a_head_restored_sin
     )
     held = await _held(_write(org, ns, "k", "b's held fact", agent="b"))
     restored = await call("memory.restore", {"namespace": ns, "agent": "b", "memory_key": "k"})
-    assert restored.status_code == 200 and restored.json()["restored"] is True, restored.text
-    assert str((await _head_row(pg_conn, org, ns))["memory_id"]) == str(head.memory_id)
+    assert restored.status_code == 200 and restored.json()["restored"] is False, restored.text
+    assert int((await _head_row(pg_conn, org, ns))["version"]) == tombstone["version"]
     await pg_held.forget(HeldKey(org, ns, "k", "-", None))
     assert await _verdict(pg_conn, org, held) == "superseded"
 
 
-async def test_forgetting_a_key_supersedes_a_write_held_over_a_head_unpinned_since(
+async def test_forgetting_a_key_spares_a_write_held_over_a_head_unpinned_since(
     call: Any, pg_conn: Any, org: str
 ) -> None:
-    """An unpin keeps the head's value but writes another head: this build moves no held
-    write's base, so the write held over the pinned head goes with the key."""
+    """An unpin keeps the head's value, so its commit carries the base of the write held
+    over the pinned head: that head is still the one it was held over, and forgetting the
+    key spares the write."""
     ns = f"held-{uuid.uuid4().hex[:8]}"
     # `labels: []`: the bot's pin, its run's first call, declares content from outside Loom.
     pin = _set(ns, "k", "b's fact", agent="b", labels=[])
@@ -1513,29 +1582,7 @@ async def test_forgetting_a_key_supersedes_a_write_held_over_a_head_unpinned_sin
     r = await call("memory.unpin", {"namespace": ns, "agent": "b", "memory_key": "k"})
     assert r.json()["unpinned"] is True, r.text
     await pg_held.forget(HeldKey(org, ns, "k", "-", None))
-    assert await _verdict(pg_conn, org, held) == "superseded"
-
-
-async def test_a_clear_and_a_delete_version_leave_held_writes_as_they_are(
-    call: Any, pg_conn: Any, org: str
-) -> None:
-    """Only memory.delete supersedes held writes: a delete_version of the key's older
-    version and a clear of the agent's rows leave them held, for the admission to judge."""
-    ns = f"held-{uuid.uuid4().hex[:8]}"
-    first = (await call("memory.set", _set(ns, "k", "the dog is Biscuit"))).json()
-    assert (await call("memory.set", _set(ns, "k", "the dog is Rex"))).status_code == 200
-    await _held(_write(org, ns, "k", "the dog is Max"))
-    await _held(_write(org, ns, "unwritten", "a key the clear covers"))
-    body = {"namespace": ns, "agent": "a", "memory_key": "k", "version": first["version"]}
-    r = await call("memory.delete_version", body)
-    assert r.status_code == 200, r.text
-    r = await call("memory.clear", {"namespace": ns, "agent": "a", "confirm_subject": "a"})
-    assert r.status_code == 200, r.text
-    rows = await _held_rows(pg_conn, org)
-    assert [(r["memory_key"], r["verdict"]) for r in rows] == [
-        ("k", "held"),
-        ("unwritten", "held"),
-    ]
+    assert await _verdict(pg_conn, org, held) == "held"
 
 
 async def test_a_code_members_delete_supersedes_only_the_writes_it_held(

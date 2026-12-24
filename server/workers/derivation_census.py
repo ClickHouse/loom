@@ -195,6 +195,17 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "replays a queued memory.set_from_messages request: the messages its caller sent, "
             "stored as that op stores them, with no label yet",
         ),
+        "held_admission": (
+            "carries",
+            "replays a held memory.set with the label its op computed and kept with it, and a "
+            "held memory.update_by_id unlabelled, as that op stores a revision; a write bound "
+            "for a derived shadow is never held",
+        ),
+        "held_erasure_sweep": (
+            "no_content",
+            "deletes held writes an erasure covers, recording their hashes as refusals, and "
+            "old verdicts",
+        ),
         "code_ingest": ("no_content", _CODE),
         "code_scip_apply": ("no_content", _CODE),
         "code_scip_delta": ("no_content", _CODE),

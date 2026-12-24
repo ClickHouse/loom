@@ -383,10 +383,10 @@ the publish revision brings that strategy back too: follow it the same way. Then
   root: a previous root that is not the one replaced opens none of the values under it,
   so keep the previous root until each listed value is entered again, or until the
   reseal moves it with the replaced root set as `secrets.sealingSecretPrevious`. A held
-  write the check lists as opening under neither root is refused at its admission, and its
-  writer sends it again. Neither the reseal nor its check reaches a tracker feed's token,
-  which is kept in the team's own record database: before clearing the previous root, sync
-  every repository the feed configures, as
+  write the check lists as opening under neither root is refused at its admission while auth
+  is required, and its writer sends it again. Neither the reseal nor its check reaches a
+  tracker feed's token, which is kept in the team's own record database: before clearing the
+  previous root, sync every repository the feed configures, as
   [the rotation steps](./deployment.md#identity-and-authentication) give.
 - **New embedding model:** run `loom reembed` in a pod
   ([deployment](./deployment.md)).

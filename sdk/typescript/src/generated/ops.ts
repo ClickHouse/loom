@@ -7669,6 +7669,7 @@ export interface ErasureExportOutput {
   conversation_threads?: ErasureExportSection | null;
   agent_events?: ErasureExportSection | null;
   audit_log?: ErasureExportSection | null;
+  held_writes?: ErasureExportSection | null;
   read_receipts?: ErasureExportSection | null;
   items?: ErasureExportSection | null;
   derived_rows?: ErasureExportSection | null;
