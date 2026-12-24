@@ -529,9 +529,41 @@ describe("MemoryInspector recheck due", () => {
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Marked still true.", "ok"));
     expect(toast).toHaveBeenCalledTimes(1);
     expect(due()).toBeVisible();
-    // Still due: the Review queue keeps listing it, so nothing reads it again.
-    expect(useStore.getState().reviewDecisions).toBe(decisions);
+    // The Review queue reads again, once, and its own read keeps the row.
+    expect(useStore.getState().reviewDecisions).toBe(decisions + 1);
   });
+
+  // Fails when a due fact Still true or an edit confirmed stays listed in the Review queue
+  // because the drawer moved to another memory before the write answered: no read of the
+  // row after it can say it is no longer due.
+  for (const [action, act] of [
+    ["Still true", async () => userEvent.click(within(due()).getByRole("button", { name: "Still true" }))],
+    [
+      "an edit",
+      async () => {
+        await userEvent.click(within(due()).getByRole("button", { name: "Edit" }));
+        const box = screen.getByLabelText("Memory value");
+        await userEvent.clear(box);
+        await userEvent.type(box, "PR #4127 merged; the release is unblocked");
+        await userEvent.click(screen.getByRole("button", { name: "Save new version" }));
+      },
+    ],
+  ] as const)
+    it(`says the Review queue decision when the drawer moves on before ${action} answers`, async () => {
+      const rerender = await openMovable(DUE);
+      const stored = serve(DUE);
+      const land = action === "Still true" ? stored.holdVerify() : stored.holdWrite();
+      const decisions = useStore.getState().reviewDecisions;
+      await act();
+      await waitFor(() => expect(action === "Still true" ? api.verifyMemory : api.setMemory).toHaveBeenCalledTimes(1));
+      const other: MemoryDetail = { ...DUE, memory_id: "m-2", value: "the deploy runbook lives in the wiki" };
+      vi.mocked(api.getMemory).mockResolvedValue(other);
+      rerender("deploy/window");
+      await screen.findByText(other.value as string);
+      land();
+      await waitFor(() => expect(useStore.getState().reviewDecisions).toBe(decisions + 1));
+      expect(screen.getByText(other.value as string)).toBeVisible();
+    });
 
   // Fails when a read with no recheck state, from a server a release behind, or a read of
   // another writer's row of the key counts as the attested row no longer due.

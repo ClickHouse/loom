@@ -1317,19 +1317,19 @@ export function MemoryInspector({
         );
       if (n > 0 && detail.memory_id && hitRow)
         rememberRow(detail.memory_id, hitRow, "attestation", parseChTime(r.verified_at)?.getTime() ?? 0);
+      // The Review queue lists both marks: its counts and its Other tab read again now, the
+      // attestation in, whatever the drawer shows when the read below answers; the queue's
+      // own read says whether the row leaves.
+      if (marks.replaced || marks.recheck) reviewDecided();
       // The recheck time moved on only where a read of the same row after the attestation
       // says so: a server a release behind, during a rolling upgrade, attests and leaves the
       // time, and the read then still finds it due, or answers no recheck state from such a
       // server. A failed read is said after the line. The button leaves with the marks.
       const unread: unknown[] = [];
-      const row = await onStateChanged((e) => unread.push(e));
-      const rechecked = row !== null && confirmsDue(detail, row);
-      const cleared = clearedMarks({ ...marks, recheck: rechecked });
+      const row = await onStateChanged((e) => unread.push(e), true);
+      const cleared = clearedMarks({ ...marks, recheck: row !== null && confirmsDue(detail, row) });
       toast(n > 0 ? stillTrueDone(n, { cleared, moved }) : stillTrueDoneLine(cleared), "ok");
       for (const e of unread) rereadFailed(e);
-      // The read said the confirmed recheck time (`reread`): the replaced decision's mark
-      // alone is said here.
-      if (marks.replaced && !rechecked) reviewDecided();
     } catch (e) {
       await verifyFailed(e, "Still true failed");
     }
@@ -1475,16 +1475,23 @@ export function MemoryInspector({
   // a failed re-read leaves the drawer as it was, and `failed` says it. The read takes its
   // turn (`readInTurn`). Answers the row it read, or null when it read or showed none.
   const showing = () => shown.current === shownAs(identity, memoryKey);
-  const reread = async (wanted = () => true, failed = rereadFailed): Promise<MemoryDetail | null> => {
+  // `said`: the write said the Review queue decision itself.
+  const reread = async (wanted = () => true, failed = rereadFailed, said = false): Promise<MemoryDetail | null> => {
     if (!wanted()) return null;
     onChanged();
-    if (!showing()) return null;
+    // A write over a due fact may have confirmed it (Verify, an edit, a pin): the Review
+    // queue's counts and its Other tab read again when this read finds it no longer due, or
+    // when no read here can tell (the drawer moved on, or the read failed); the queue's own
+    // read then says whether the row leaves.
+    const due = !said && detail?.recheck_due === true;
+    if (!showing()) {
+      if (due) reviewDecided();
+      return null;
+    }
     try {
       const row = await readInTurn(() => showing() && wanted());
+      if (due && (row ? confirmsDue(detail, row) : !showing())) reviewDecided();
       if (!row) return null;
-      // A due fact the write confirmed (Still true, Verify, an edit) leaves the Review queue:
-      // its counts and its Other tab read again.
-      if (confirmsDue(detail, row)) reviewDecided();
       setDetail(row);
       // The drawer shows its own last save: the record of it has served (`savedOver`).
       if (row.content_sha256 && row.content_sha256 === savedOver.current?.to) savedOver.current = null;
@@ -1495,6 +1502,7 @@ export function MemoryInspector({
       }
       return row;
     } catch (e) {
+      if (due) reviewDecided();
       failed(e);
       return null;
     }
@@ -2101,9 +2109,9 @@ export function MemoryInspector({
     statusValue.current.focus();
   });
   // Answers the row it read, and says a failed read with `failed`, as `reread` does.
-  const onStateChanged = async (failed = rereadFailed): Promise<MemoryDetail | null> => {
+  const onStateChanged = async (failed = rereadFailed, said = false): Promise<MemoryDetail | null> => {
     focusStatus.current = true;
-    const row = await reread(undefined, failed);
+    const row = await reread(undefined, failed, said);
     if (row?.found) return row;
     // A row gone, or not read, shows no Status value to take focus.
     focusStatus.current = false;

@@ -1766,10 +1766,11 @@ describe("ReviewQueue", () => {
     await waitFor(() => selected(/Owners & review dates/), WAIT);
   });
 
-  // Fails when a row the drawer settled stays listed or counted under Other until the page
-  // is loaded again: Still true on the only due fact says the decision, and the tab reads
-  // its rows and its count again, the rows with sequential consistency.
-  it("drops a fact marked still true in the drawer from Other and its count, with no reload", async () => {
+  // Fails when a row settled elsewhere stays listed or counted under Other until the page is
+  // loaded again: once a decision is said (the drawer says one when Still true, Verify or an
+  // edit confirms a due fact, MemoryInspector.events.test.tsx), the tab reads its rows and
+  // its count again, the rows with sequential consistency.
+  it("drops a settled row from Other and its count once a decision is said, with no reload", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
     vi.mocked(readReviewWork).mockResolvedValue(counted({ recheck_due: 1 }, "writer"));
     const waiting = {
