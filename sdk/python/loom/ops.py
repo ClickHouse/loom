@@ -17854,7 +17854,7 @@ class WithheldTarget(TypedDict, total=False):
 
 
 class PublicGrantOpened(TypedDict, total=False):
-    "What a grant of a collection to `public` opens: the collection's own documents, rows"
+    "What a grant of a collection to `public` opens."
 
     items_readable: Required[int]
     rows_readable: Required[int]

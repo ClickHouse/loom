@@ -11,7 +11,6 @@ import pytest
 from server.auth import sharing
 from server.auth.jwt import AuthInfo
 from server.core import grant_cache, pg
-from server.core.ch import sequential_reads_active
 from server.core.grant_cache import GrantMap
 from server.core.principals import EVERYONE, PUBLIC
 from server.identity.store import grants as grants_store
@@ -131,56 +130,24 @@ def test_a_grant_listing_counts_a_public_row_as_shared() -> None:
     assert f"'{PUBLIC}'" in grants_store._PG_SHARED_WIDER
 
 
-def test_a_lineage_s_reach_counts_public_on_the_collection_alone(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_a_lineage_s_reach_counts_public_on_the_collection_alone() -> None:
     """Fails when `reach_map` counts a public grant on an ancestor toward a collection
     under it, or one on the collection above viewer: the journal of a move would then
     record the public reaching rows the read rule never serves it."""
-    rows = [
-        {"namespace": PARENT, "subject": PUBLIC, "rank": VIEWER},
-        {"namespace": PARENT, "subject": "user:ada@example.com", "rank": ADMIN},
-        {"namespace": CHILD, "subject": "user:ada@example.com", "rank": VIEWER},
-        {"namespace": CHILD, "subject": "user:bo@example.com", "rank": 0},
+    grants = [
+        (PARENT, PUBLIC, VIEWER),
+        (PARENT, "user:ada@example.com", ADMIN),
+        (CHILD, "user:ada@example.com", VIEWER),
+        (CHILD, "user:bo@example.com", 0),
     ]
-    sequential: list[bool] = []
-
-    def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        sequential.append(sequential_reads_active())
-        return [r for r in rows if r["namespace"] in params["lineage"]]
-
-    monkeypatch.setattr(pg, "enabled", lambda: False)
-    ch = RecordingCH().on("loom.namespace_grants", answer).install(monkeypatch)
-    assert asyncio.run(sharing.reach_map(ORG, [CHILD, PARENT])) == {"user:ada@example.com": ADMIN}
-    rows.append({"namespace": PARENT, "subject": "Public", "rank": ADMIN})
-    assert asyncio.run(sharing.reach_map(ORG, [PARENT])) == {
+    assert sharing.reach_map(CHILD, grants) == {"user:ada@example.com": ADMIN}
+    on_parent = [g for g in grants if g[0] == PARENT] + [(PARENT, "Public", ADMIN)]
+    assert sharing.reach_map(PARENT, on_parent) == {
         PUBLIC: VIEWER,
         "Public": VIEWER,
         "user:ada@example.com": ADMIN,
     }
-    sql = ch.calls[0].sql
-    assert "FINAL" in sql and "revoked_at IS NULL AND status = 'active'" in sql
-    assert ch.calls[0].params == {"org": ORG, "lineage": [CHILD, PARENT]}
-    assert sequential == [True, True]
-    assert asyncio.run(sharing.reach_map(ORG, [])) == {} and len(ch.calls) == 2
-
-
-def test_a_lineage_s_reach_reads_the_postgres_head(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list[tuple[str, tuple[Any, ...]]] = []
-
-    async def fetch_rows(sql: str, *args: Any) -> list[dict[str, Any]]:
-        calls.append((sql, args))
-        return [
-            {"namespace": PARENT, "subject": EVERYONE, "rank": VIEWER},
-            {"namespace": PARENT, "subject": PUBLIC, "rank": VIEWER},
-        ]
-
-    monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg, "fetch_rows", fetch_rows)
-    assert asyncio.run(sharing.reach_map(ORG, [CHILD, PARENT])) == {EVERYONE: VIEWER}
-    ((sql, args),) = calls
-    assert "namespace = ANY($2::text[])" in sql
-    assert args == (ORG, [CHILD, PARENT])
+    assert sharing.reach_map(CHILD, []) == {}
 
 
 def test_a_move_journals_no_reach_of_the_public_under_a_public_collection(
@@ -207,7 +174,7 @@ def test_a_move_journals_no_reach_of_the_public_under_a_public_collection(
         return tree
 
     def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        return [r for r in rows if r["namespace"] in params["lineage"]]
+        return [r for r in rows if r["namespace"] in params["nss"]]
 
     monkeypatch.setattr(sharing, "load_tree", load_tree)
     monkeypatch.setattr(pg, "enabled", lambda: False)

@@ -91,7 +91,7 @@ async def handle_public_grant(input: GrantsCreateInput) -> GrantsCreateOutput:
         # One read of the lapsing entries gives the hash its entries and the counts their
         # places.
         entries, lapsed = await namespace_labels.lapse_decision(org, _grant(ns))
-        preview_sha256 = await decision_hash(org, ns, entries)
+        preview_sha256 = await public_grant_hash(org, ns, entries)
         counted = await counts(org, ns, lapsed)
         await record_preview(org, ns, counted, preview_sha256, actor)
         return GrantsCreateOutput(
@@ -159,10 +159,10 @@ async def stored_restricted(org: str, namespace: str) -> bool:
 
 
 async def stored_hash(org: str, namespace: str) -> str:
-    """`decision_hash` over the collection as stored now, which the confirm checks under
+    """`public_grant_hash` of the collection as stored now, which the confirm checks under
     the account claim: its reads decide the grant, so each is a decision read."""
     with sequential_reads(), decision_reads():
-        return await decision_hash(org, namespace)
+        return await public_grant_hash(org, namespace)
 
 
 async def counts(
@@ -208,7 +208,7 @@ async def _published_counts(org: str, namespace: str) -> tuple[int, int, int]:
     return items, memories + records, shadow
 
 
-async def decision_hash(
+async def public_grant_hash(
     org: str, namespace: str, removals: list[tuple[str, str]] | None = None
 ) -> str:
     """The hash a confirm of a grant of `namespace` to `public` checks: over the

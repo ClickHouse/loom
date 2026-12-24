@@ -324,7 +324,7 @@ async def test_a_confirm_without_a_dry_run_of_its_caller_is_refused(world: World
     """Fails when a confirm grants with a hash no dry run of its caller recorded: a hash
     computed elsewhere, or another admin's dry run; or when it counts the collection
     before it finds no record."""
-    h = await public_grant.decision_hash(ORG, COL)
+    h = await public_grant.public_grant_hash(ORG, COL)
     with pytest.raises(PreconditionFailedError) as e:
         await grants.handle_grants_create(_ask(preview_sha256=h))
     assert (e.value.status_code, _reason(e)) == (409, "preview_required")

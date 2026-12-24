@@ -415,7 +415,7 @@ async def _moved(
 
     async def reach(parent: str) -> tuple[str, dict[str, int]]:
         lineage = [namespace, *(tree.lineage(parent) if parent else [])]
-        return parent, await sharing.reach_map(org, lineage)
+        return parent, sharing.reach_map(namespace, await grants_repo.lineage_grants(org, lineage))
 
     return (
         {**current, "parent": await reach(current["parent"])},

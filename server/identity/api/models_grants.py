@@ -79,9 +79,9 @@ class FeedingSource(BaseModel):
 
 
 class PublicGrantOpened(BaseModel):
-    """What a grant of a collection to `public` opens: the collection's own documents, rows
-    and sources, counted over what the caller reads.
+    """What a grant of a collection to `public` opens.
 
+    The collection's own documents, rows and sources, counted over what the caller reads.
     These are what the dry run's record and the op's audit row keep, which every reader of
     the collection reads, on any build. Each counts the collection's own content and names
     no place outside it; a reader that holds fewer removal entries than the caller is told

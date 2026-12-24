@@ -208,6 +208,18 @@ def _audited(ch_client: Any, org: Org, case: Case) -> list[dict[str, Any]]:
         time.sleep(1)
 
 
+def _recorded_hmacs(ch_client: Any, org: Org, case: Case) -> list[str]:
+    """The keyed hashes of the dry-run records on P: a dry run answers once its record is
+    written."""
+    rows = ch_client.query(
+        "SELECT JSONExtractString(subject, 'preview_hmac') FROM loom.audit_log"
+        " WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND event_type = 'grants.public_preview'",
+        parameters={"org": org.org, "ns": case.p},
+    )
+    return [str(row[0]) for row in rows.result_rows]
+
+
 def _derived(org: Org, ana: str, target: str, source: str, tag: str) -> None:
     """A memory of the collection `source`, which everyone in the org reads, and a bot's
     memory in `target` written from it: the write stores the removal of `source` for
@@ -251,9 +263,10 @@ def test_a_confirm_grants_the_collection_alone_with_both_counts(
     """Fails when a document added between the dry run and its confirm refuses the
     confirm, or is not counted again because an end user wrote it (every reader of the
     collection is served it), when the answer or the op's audit row lacks the dry run's
-    counts or those taken again, when that row holds a withheld count, when the grant
-    opens the collection's child to the public, or when the child's own confirmed grant
-    does not."""
+    counts or those taken again, when that row holds a withheld count or the plain hash
+    or another keyed hash than the dry run's record, when the grant opens the
+    collection's child to the public, or when the child's own confirmed grant does
+    not."""
     case = _case(org, ana)
     preview = _dry_run(org, ana, case.p)
     # Written by a token pinned to one end user, which stamps the document's `user_id`.
@@ -277,7 +290,10 @@ def test_a_confirm_grants_the_collection_alone_with_both_counts(
     assert "public" in _subjects(org, ana, case)
     assert _served_to(org, ana, case) == {case.p}
     (audited,) = _audited(ch_client, org, case)
-    assert audited["preview_sha256"] == preview["preview_sha256"]
+    # The hash is held keyed, as the dry run's record holds it, never plain.
+    assert "preview_sha256" not in audited
+    assert preview["preview_sha256"] not in json.dumps(audited)
+    assert _recorded_hmacs(ch_client, org, case) == [audited["preview_hmac"]]
     assert audited["previewed"]["items_readable"] == n0
     assert audited["applied"]["items_readable"] == n0 + 1
     # What stays withheld is answered to the caller and never stored.

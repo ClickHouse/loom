@@ -25,9 +25,8 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
-from server.core import collection_tree, grant_cache, pg, pg_grants, pg_groups
+from server.core import collection_tree, grant_cache, pg, pg_groups
 from server.core.errors import BACKEND_NOT_NOW
-from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT
 from server.core.listed_names import quoted_name, quoted_scope
 from server.core.principals import (
     COLLECTION_PREFIX,
@@ -387,38 +386,18 @@ async def _grant_maps(org: str, subjects: list[str]) -> list[grant_cache.GrantMa
     return maps
 
 
-async def reach_map(org: str, lineage: Sequence[str]) -> dict[str, int]:
-    """Each subject's best live grant over `lineage` (a collection, then its ancestors, as
-    `Tree.lineage` gives them), as its rank: what the collection's readers hold through
-    grants, as `_best` reads them. The public principal's grant counts on `lineage[0]`
-    alone, at most viewer, so a collection placed under one granted to the public gains
-    nothing from it. A subject with no rank is left out; a failed read raises."""
-    if not lineage:
-        return {}
-    if pg.enabled():
-        rows = await pg.fetch_rows(
-            f"SELECT namespace, subject, {pg_grants.RANK} AS rank FROM loom.namespace_grants"
-            f" WHERE org = $1 AND namespace = ANY($2::text[]) AND {LIVE_GRANT}",
-            org,
-            list(lineage),
-        )
-    else:
-        from server.core.ch import get_client, sequential_reads
-
-        with sequential_reads():
-            rows = await get_client().query_all(
-                f"SELECT namespace, subject, {GRANT_RANK_SQL} AS rank"
-                " FROM loom.namespace_grants FINAL"
-                " WHERE org = {org:String} AND namespace IN {lineage:Array(String)}"
-                f" AND {LIVE_GRANT}",
-                params={"org": org, "lineage": list(lineage)},
-            )
+def reach_map(collection: str, grants: Iterable[tuple[str, str, int]]) -> dict[str, int]:
+    """Each subject's best rank among `grants`, the live (namespace, subject, rank) grants
+    on `collection`'s lineage (`server.identity.store.grants.lineage_grants`): what the
+    collection's readers hold through grants, as `_best` reads them. The public
+    principal's grant counts on `collection` alone, at most viewer, so a collection placed
+    under one granted to the public gains nothing from it. A subject with no rank is left
+    out."""
     viewer = grant_rank("viewer")
     ranks: dict[str, int] = {}
-    for r in rows:
-        subject, rank = str(r["subject"]), int(r["rank"])
+    for namespace, subject, rank in grants:
         if is_public(subject):
-            rank = min(rank, viewer) if r["namespace"] == lineage[0] else 0
+            rank = min(rank, viewer) if namespace == collection else 0
         if rank > ranks.get(subject, 0):
             ranks[subject] = rank
     return ranks
