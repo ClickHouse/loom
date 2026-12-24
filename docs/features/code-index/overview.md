@@ -196,11 +196,14 @@ holds `.java`, `.kt` or `.kts` files then re-reads those files too ("After upgra
 below). Adding a language:
 [adding language support](../../development/adding-language-support.md).
 
-A read of a Python constant by its bare name, a read of a C or C++ constant, and a read of
-a TypeScript or JavaScript constant inside an operation (`n > MAX`) have no `reads` edge.
-So a memory about code that reads such a constant does not record that the constant
-changed, as it does for a function the code calls ([called code that
-changed](../../architecture/memory-architecture.md#called-code-that-changed)).
+Of the programming languages, only Python and TypeScript / JavaScript have `reads` edges to
+a constant, and not for every read. A Python constant read by its bare name, through its
+module (`limits.MAX`) or through its class (`Color.RED`) has none, and neither has a
+TypeScript or JavaScript constant read by its bare name inside an operation (`n > MAX`) or a
+template string. In C, C++, Go, Rust, Java, Kotlin, Scala, C#, Ruby, PHP, Swift, Lua and
+shell no read of a constant has one. So a memory about code that reads such a constant does
+not record that the constant changed, as it does for a function the code calls ([called code
+that changed](../../architecture/memory-architecture.md#called-code-that-changed)).
 
 A C# `using` names a namespace and a Swift `import` names a module, not a file, so
 neither lane records import edges. A C# partial class is one symbol per file that

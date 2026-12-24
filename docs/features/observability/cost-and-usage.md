@@ -306,7 +306,12 @@ read that returned items, and where its time and money went.
   under the conversation its client declared, the `X-Loom-Conversation-Id` header or
   `conversation_id` in an MCP call's `_meta.loom`, so the MCP calls of a coding session
   count in it. The Claude Code plugin declares it unless `LOOM_SHUNT_REPORT=off`; the MCP
-  calls of Codex declare none and are found by run.
+  calls of Codex declare none and are found by run. A memory does not store the declared
+  conversation: what a worker later spends on a memory saved over MCP without a
+  `session_id`, such as its entity extraction, counts in the undeclared group by session and
+  under the memory's run, by default its connection's, by run.
+  [`session.receipt`](#one-sessions-receipt) counts it in the session, unless several
+  sessions shared the connection.
 
 A turn dimension is the only dimension of the call, the call reads no `measures`, and the
 window covers at most 31 days; anything else answers 422 `VALIDATION_FAILED`. The read is one scan of

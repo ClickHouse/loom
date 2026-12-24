@@ -2082,10 +2082,11 @@ were last written at, `''` on a link they are not computed for.
 
 - **What counts.** One hop, over the calls and `reads` edges the index resolved
   (confidence 0.8 and over), from and to product code: test paths are left out on both
-  sides. A class calls what its methods in its own file call, less its own members; a method
-  defined in another file (a C++ `.cpp`, another file of a Go package) is not read. A link
-  to a file calls nothing. A class or another type is not a callee, because its text holds
-  its methods. An edit of comments, whitespace or a docstring's text is no change, and every
+  sides. [Language support](../features/code-index/overview.md#language-support) names the
+  languages in which a read of a constant has no edge. A class calls what its methods in its
+  own file call, less its own members; a method defined in another file (a C++ `.cpp`,
+  another file of a Go package) is not read. A link to a file calls nothing. A class or
+  another type is not a callee, because its text holds its methods. An edit of comments, whitespace or a docstring's text is no change, and every
   overload of a name counts as one function. A callee that was deleted or renamed is not
   recorded: its caller had to change too, and the caller's own state says so. A C, C++ or Go
   function or constant moved to another file under its name is not followed there, although

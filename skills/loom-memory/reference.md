@@ -311,6 +311,9 @@ These filters are `knowledge.search` via `loom_op` (`since`, `until`,
   memories, and when the person says keep, send `memory.verify` with the
   `memory_id` of your `memory.get` and its `content_sha256` as
   `if_match_sha256`, which clears the mark.
+  `dependencies_note` ("Code it relies on changed: ...") names code that the
+  linked code calls or reads, while `code_state` is `fresh` or `moved`: read
+  the named code, then do the same.
   `unresolved` means it was renamed or removed and not followed: find it again;
   `missing` means it is gone.
 
