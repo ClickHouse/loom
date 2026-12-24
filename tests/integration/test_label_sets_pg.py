@@ -230,19 +230,53 @@ MIXED = [
 ]
 
 
-async def _copy(monkeypatch: pytest.MonkeyPatch, held: list[dict[str, Any]]) -> int:
-    """Run `heads_copied:label_sets` over one page holding `held`, given to its walk in place
-    of a ClickHouse read; the rows it inserted."""
+def _ch_removal(namespace: str, **fields: Any) -> dict[str, Any]:
+    """A loom.label_removals row as the copy's walk reads it from ClickHouse."""
+    return {
+        "org": "acme",
+        "namespace": namespace,
+        "removed_namespace": "code-a",
+        "incarnation": 0,
+        "rule": "org_readable",
+        "est_rows": 7,
+        "counted_at": AT,
+        "cleared": 0,
+        "actor": "bot",
+        **fields,
+    }
+
+
+# A live entry, and a cleared one with its estimate at a large incarnation.
+HELD_REMOVALS = [
+    _ch_removal("c"),
+    _ch_removal(
+        "d", incarnation=1_700_000_000_000_000_000, rule="everyone", est_rows=40, cleared=1
+    ),
+]
+
+
+# Each copied table's step: its name and how it is made.
+_STEPS = {
+    "loom.label_sets": (label_state_boot.SETS, label_state_boot.sets_step),
+    "loom.label_removals": (label_state_boot.REMOVALS, label_state_boot.removals_step),
+}
+
+
+async def _copy(
+    monkeypatch: pytest.MonkeyPatch, held: list[dict[str, Any]], table: str = "loom.label_sets"
+) -> int:
+    """Run the step that copies `table` over one page holding `held`, given to its walk in
+    place of a ClickHouse read; the rows it inserted."""
 
     async def walk(
-        _ch: Any, table: str, _key: Any, _columns: Any, after: Any
+        _ch: Any, walked: str, _key: Any, _columns: Any, after: Any
     ) -> tuple[list[dict[str, Any]], str | None]:
-        assert table == "loom.label_sets"
+        assert walked == table
         return (held, json.dumps(["last"])) if after is None else ([], None)
 
     monkeypatch.setattr(boot_copies, "walk", walk)
-    step = label_state_boot.sets_step(None, unfinished([]))
-    return await mode_steps.run_once(label_state_boot.SETS, step)
+    name, make = _STEPS[table]
+    return await mode_steps.run_once(name, make(None, unfinished([])))
 
 
 async def _stored(admin: Any) -> list[dict[str, Any]]:
@@ -266,8 +300,8 @@ async def test_the_boot_copy_stores_each_set_as_clickhouse_holds_it(
     monkeypatch: pytest.MonkeyPatch, held: list[dict[str, Any]]
 ) -> None:
     """Each set reads back field by field as ClickHouse held it. A second copy of the same
-    keys with other fields, as a run after a Postgres restore to before the step passed
-    sends, inserts nothing and changes no stored set."""
+    keys with other fields, as a rerun after a Postgres restore sends, inserts nothing and
+    changes no stored set."""
     async with _own_postgres(monkeypatch) as admin:
         assert await _copy(monkeypatch, held) == len(held)
         assert await _stored(admin) == _as_copied(held)
@@ -276,3 +310,23 @@ async def test_the_boot_copy_stores_each_set_as_clickhouse_holds_it(
         async with pg.migration_session() as conn:
             assert await label_sets_pg.copy_sets(conn, changed) == 0
         assert await _stored(admin) == _as_copied(held)
+
+
+async def test_the_boot_copy_stores_each_removal_entry_as_clickhouse_holds_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each entry reads back field by field, a cleared one with its estimate. A second copy
+    of the same keys with other fields inserts nothing and changes no stored entry."""
+    read = "SELECT * FROM loom.label_removals ORDER BY org, namespace"
+    copied = [
+        {**r, "counted_at": AT.replace(tzinfo=UTC), "cleared": bool(r["cleared"])}
+        for r in HELD_REMOVALS
+    ]
+    async with _own_postgres(monkeypatch) as admin:
+        assert await _copy(monkeypatch, HELD_REMOVALS, "loom.label_removals") == 2
+        assert [dict(r) for r in await admin.fetch(read)] == copied
+
+        changed = [{**r, "est_rows": 1, "cleared": 1 - r["cleared"]} for r in HELD_REMOVALS]
+        async with pg.migration_session() as conn:
+            assert await label_sets_pg.copy_removals(conn, changed) == 0
+        assert [dict(r) for r in await admin.fetch(read)] == copied
