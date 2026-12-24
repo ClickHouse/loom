@@ -13,10 +13,12 @@ to a private or loopback address, and no host ever reaches a link-local or metad
 It is also the one call for which the outbound host check lists the hosts of the org's
 sources whose spec is approved (`server/live/app/egress_hosts.py`).
 
-`pin` is the one vetting of a stored registration's connection: every engine takes the
-address of each connection from it, a replica host's too, and refuses on its refusal. It
-refuses a host `vet` refuses, and a plain connection to an address that is not loopback
-(`plain_off_loopback`, the one rule of item 2 of every checklist).
+`pin` is the one vetting of a stored registration's connection for a call: every engine
+takes the address of each connection from it, a replica host's too, and refuses on its
+refusal. It refuses a host `vet` refuses, and a plain connection of a host one of whose
+addresses is not loopback (`checks.plain_off_loopback`, the rule of item 2). The
+checklist's own login takes its address from `checklist.reach`, which applies the same
+rule to every address of every host.
 
 `serving_state` is the one rule of whether a registration answers: the broker's classify
 step and every listed row read it, so the two never disagree.
@@ -24,7 +26,6 @@ step and every listed row read it, so the two never disagree.
 
 from __future__ import annotations
 
-import ipaddress
 import time
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
@@ -248,12 +249,6 @@ async def vet(org: str, host: str) -> tuple[str, tuple[str, ...]]:
     )
 
 
-def plain_off_loopback(secure: bool, address: str) -> bool:
-    """Whether a connection to `address` would go in plain text to an address that is not
-    loopback: what item 2 of every checklist refuses, and `pin` at every connection."""
-    return not secure and not ipaddress.ip_address(address).is_loopback
-
-
 async def pin(source: SourceRow, host: str | None = None) -> Pinned:
     """`host` (the registration's own by default) vetted again for one connection of
     `source`, kept 5 s for the registration's generation and its `secure`, which the
@@ -268,8 +263,8 @@ async def pin(source: SourceRow, host: str | None = None) -> Pinned:
     refusal, addresses = await vet(source.org, h)
     # Every address, as the checklist judges them: a rotated answer moves the connection
     # to any of them.
-    if not refusal and any(plain_off_loopback(source.secure, a) for a in addresses):
-        out = Pinned(h, "", PLAIN_REFUSED, (), "tls")
+    if not refusal and any(checks.plain_off_loopback(source.secure, a) for a in addresses):
+        out = Pinned(h, "", PLAIN_REFUSED, (), fails="tls")
     else:
         out = Pinned(h, addresses[0] if addresses else "", refusal, addresses)
     _PINS.put(key, out, started=started)

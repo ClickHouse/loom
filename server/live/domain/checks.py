@@ -21,6 +21,7 @@ so neither a caller's input nor the client library's own setting checks decide i
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import math
 import re
@@ -729,3 +730,9 @@ def _bounded_objects(objects: list[dict[str, JsonValue]]) -> str:
         total += size - sizes[i]
         sizes[i] = size
     return json.dumps(objects, ensure_ascii=False)
+
+
+def plain_off_loopback(secure: bool, address: str) -> bool:
+    """Whether a connection to `address` would go in plain text to an address that is not
+    loopback: the rule of item 2, at the checklist and at every later connection."""
+    return not secure and not ipaddress.ip_address(address).is_loopback

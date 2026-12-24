@@ -821,12 +821,13 @@ and stores nothing when a check fails:
    the host, never the address. It asks the outbound host check with the source's org,
    which lists the hosts of the org's sources whose spec is approved too
    ([approved live hosts](security.md#approved-live-hosts)).
-2. **TLS.** Plain HTTP only to a loopback address, for the checklist's login and for
-   every later connection: `registrations.pin` refuses a plain connection of a stored
-   registration to an address that is not loopback, for a replica host too, since the
-   host may resolve elsewhere than it did when the checklist ran. It is the one pin of
-   every engine, so a call then reads `unavailable: registration_refused`, a golden check
-   fails item 2, and nothing is sent to that address.
+2. **TLS.** Plain HTTP only to loopback addresses. The checklist judges every address of
+   the host and of each replica host, and `registrations.pin` judges every address of a
+   host again at each later connection, since the host may resolve elsewhere than it did
+   when the checklist ran. A call and a golden check pin the registration's own host:
+   while that pin is refused, the call reads `unavailable: registration_refused`, the
+   golden check fails item 2, and nothing is sent. A replica host whose pin is refused
+   gets no kill and fails item 2 at the next re-check.
 3. **Login.** One statement on a client pinned to the vetted address, sending no
    `readonly` setting, since a user held at `readonly = 1` refuses a statement that sets
    it. The driver's exception type and ClickHouse's code pick one of three fixed

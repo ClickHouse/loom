@@ -612,6 +612,10 @@ async def test_a_pin_judges_every_address_a_plain_host_resolves_to(
     assert refused.refusal == registrations.PLAIN_REFUSED
     over_tls = await registrations.pin(SourceRow.of(store.seed()))
     assert (over_tls.address, over_tls.refusal) == ("127.0.0.1", "")
+    # The checklist judges the same addresses: the add fails item 2 and connects nowhere.
+    e = await _refusal(handlers.handle_add(_first(secure=False)))
+    assert [c["ok"] for c in e.extra["checks"]] == [True, False]
+    assert store.connects == []
 
 
 async def test_a_plain_source_connects_only_while_its_host_resolves_to_loopback(

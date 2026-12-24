@@ -190,12 +190,13 @@ async def _vetted(org: str, hosts: Sequence[str]) -> tuple[str, list[tuple[str, 
 
 async def reach(c: Candidate) -> tuple[list[CheckResult], Pinned | None]:
     """Items 1 and 2: (results, the host the login goes to, pinned to its first vetted
-    address; None when one failed)."""
+    address; None when one failed). Item 2 judges every address of every host, as
+    `registrations.pin` does at each later connection."""
     refusal, found = await _vetted(c.org, (c.host, *c.replica_hosts))
     if refusal:
         return [checks.result("host", False, detail=refusal)], None
     results = [checks.result("host", True)]
-    if any(registrations.plain_off_loopback(c.secure, f[0]) for f in found):
+    if any(checks.plain_off_loopback(c.secure, a) for f in found for a in f):
         return [*results, checks.result("tls", False)], None
     return [*results, checks.result("tls", True)], Pinned(c.host, found[0][0], "", found[0])
 
@@ -528,10 +529,13 @@ async def check_spec(row: SourceRow, spec: Spec, *, deadline: float, principal: 
     pinned, (replica_refusal, _) = await asyncio.gather(
         registrations.pin(row), _vetted(row.org, row.replica_hosts)
     )
-    if pinned.refusal:
+    # Item 1 on every host before item 2, in the checklist's order.
+    if pinned.refusal and pinned.fails == "host":
         return pinned.failed("clickhouse")
     if replica_refusal:
         return checks.result("host", False, detail=replica_refusal)
+    if pinned.refusal:
+        return pinned.failed("clickhouse")
     password = unseal(CREDENTIAL_PURPOSE, row.credential_enc)
     if not password:
         return checks.result("login", False, detail=checks.CREDENTIAL_UNOPENED)
