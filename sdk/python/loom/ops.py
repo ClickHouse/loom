@@ -47548,7 +47548,7 @@ class TrackerSourceAddOutput(TypedDict, total=False):
     written: NotRequired[bool]
     view_templates: NotRequired[dict[str, str]]
     audiences: NotRequired[list["AudienceCheck"]]
-    store: NotRequired[str]
+    store: NotRequired[Literal["external", "loom"]]
     store_spec: NotRequired[Optional["StoreSpec"]]
 
 
@@ -47600,7 +47600,7 @@ class TrackerSourceCheckOutput(TypedDict, total=False):
     id_basis: NotRequired[Literal["upstream_id", "source_id", ""]]
     id_note: NotRequired[str]
     dangling_edges: NotRequired[Optional["DanglingEdges"]]
-    store: NotRequired[str]
+    store: NotRequired[Literal["external", "loom"]]
 
 
 class DanglingEdges(TypedDict, total=False):

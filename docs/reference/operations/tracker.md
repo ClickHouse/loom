@@ -358,7 +358,7 @@ Register a tracker source: an external database, or a binding over Loom's store.
 | `written` | `bool` | True when the source and its namespaces were stored; False on a dry run. |
 | `view_templates` | `dict[str, str]` | On a dry run: table -> a view draft for each required table the schema fails; `{}` when it meets the contract or a `mapping` was given. |
 | `audiences` | `list[AudienceCheck]` | One audience check per restricted namespace the add names; its declared containers are read once the source is stored, so a dry run leaves them unchecked. |
-| `store` | `str` | What the binding reads: external or loom. |
+| `store` | `Literal['external', 'loom']` | What the binding reads. |
 | `store_spec` | `StoreSpec \| None` | For store loom: the spec the binding stores (on a dry run, would store), with every default written out; null for an external source. |
 
 ## `tracker.source.check`
@@ -388,7 +388,7 @@ Run the record-contract check on a configured tracker source now: the same read 
 | `id_basis` | `Literal['upstream_id', 'source_id', '']` | What item ids follow: upstream_id when the source holds the upstream's own id, else source_id; "" when unreachable. |
 | `id_note` | `str` | What the basis means for moved items; "" for upstream_id. |
 | `dangling_edges` | `DanglingEdges \| None` | Dangling edges in a sample, for an admin of one of the source's namespaces (any caller with auth off); null for anyone else and when unreachable. |
-| `store` | `str` | What the source reads: external or loom. |
+| `store` | `Literal['external', 'loom']` | What the source reads. |
 
 ## `tracker.source.inspect`
 

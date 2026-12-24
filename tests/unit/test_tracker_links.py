@@ -725,8 +725,13 @@ def test_worker_is_registered_with_its_own_deadline(monkeypatch) -> None:
 def links_wired(monkeypatch):
     repo = _Repo()
     holder: dict[str, Any] = {"src": _Source([], {})}
+
+    async def reads_loom(org: str, ns: str) -> bool:
+        return holder["src"].on_loom
+
     monkeypatch.setattr(qr, "TrackerLinksRepo", lambda: repo)
     monkeypatch.setattr(tsrc, "tracker_source", lambda org, ns: holder["src"])
+    monkeypatch.setattr(tsrc, "reads_loom", reads_loom)
     return repo, holder
 
 

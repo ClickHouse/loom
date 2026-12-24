@@ -242,6 +242,40 @@ async def test_similar_items_read_nothing(gate) -> None:
     assert gate.statements == [] and gate.edge_calls == []
 
 
+async def test_a_binding_another_process_registered_is_read_as_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Missing from this process's snapshot, the binding is looked up after the refresh a
+    read's admission makes: `tracker.similar`, and the store check `tracker.links` makes,
+    see it as a binding on Loom's store, with no read."""
+    from server.tracker.api.models import TrackerSimilarInput
+    from server.tracker.app import registry_sources
+    from server.tracker.app.similar import handle_tracker_similar
+    from server.tracker.app.source import reads_loom
+
+    tl.bind(monkeypatch, tl.loom_row(spec=SPEC))
+    tl.reach(monkeypatch, {"team": True})
+    registry_sources.reset_for_tests()  # registered by another process: not seen here yet
+
+    class _Refreshing(tl.LoomGate):
+        async def refresh_sources(self) -> None:
+            registry_sources.reset_for_tests([tl.loom_row(spec=SPEC)])
+
+    gate = tl.install(monkeypatch, _Refreshing())
+    try:
+        out = await handle_tracker_similar(
+            TrackerSimilarInput(
+                org=tl.ORG, namespace=tl.NAMESPACE, text="widget crash", issue_number=7
+            )
+        )
+        assert out.legs and set(out.legs.values()) == {"not_computed"}
+        assert gate.statements == [] and gate.edge_calls == []
+        registry_sources.reset_for_tests()
+        assert await reads_loom(tl.ORG, tl.NAMESPACE)
+    finally:
+        registry_sources.reset_for_tests()
+
+
 @pytest.mark.parametrize("reader", TEXT_SEARCHES)
 async def test_a_reader_that_searches_item_text_reads_nothing(gate, reader: str) -> None:
     args, kwargs = READER_CALLS[reader]

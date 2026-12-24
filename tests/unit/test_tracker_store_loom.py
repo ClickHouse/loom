@@ -154,6 +154,13 @@ def test_a_spec_outside_the_form_is_refused(raw: dict[str, object]) -> None:
         StoreSpec.model_validate(raw)
 
 
+def test_two_edge_types_of_one_relation_are_refused() -> None:
+    """A link reads back as one edge type, so the second type would get no edges."""
+    raw = {"read_namespaces": ["team"], "relations": {"fixes": "relates", "caused_by": "relates"}}
+    with pytest.raises(ValidationError, match="'fixes' and 'caused_by' both read relation"):
+        StoreSpec.model_validate(raw)
+
+
 def test_the_derivable_tables_leave_out_the_item_tables_edges_and_restricted_ones() -> None:
     assert "release_items" in store_loom.DERIVABLE
     for table in ("github_issues", "github_prs", "edges", "item_aliases", "qa_bugs"):

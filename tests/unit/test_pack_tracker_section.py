@@ -17,6 +17,7 @@ import server.tracker.app.binding as binding
 from server.code.app.index import review_brief as rb
 from server.code.app.index import review_brief_build
 from server.observability import degradations
+from server.settings import settings
 from server.tracker.domain.contract import REL_BACKPORT_OF
 from server.tracker.domain.errors import TrackerUnavailable
 from tests.unit import _tracker_loom as tl
@@ -35,6 +36,9 @@ class _Source:
     def __init__(self, *, issues=None, pr=None, down=False) -> None:
         self.issues, self.pr, self.down = issues or [], pr, down
         self.naming_calls: list[list[str]] = []
+
+    async def reads_loom(self) -> bool:
+        return self.on_loom
 
     async def open_issues_naming(self, org, ns, tokens, *, limit=5):
         if self.down:
@@ -141,7 +145,7 @@ def _pr_of_team(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 @pytest.fixture
-def on_loom(monkeypatch: pytest.MonkeyPatch) -> None:
+def on_loom(monkeypatch: pytest.MonkeyPatch) -> tl.LoomGate:
     tl.bind(monkeypatch)
     tl.reach(monkeypatch, {"team": True})
     monkeypatch.setattr(binding, "tracker_namespace_for", lambda org, ns: tl.NAMESPACE)
@@ -151,16 +155,50 @@ def on_loom(monkeypatch: pytest.MonkeyPatch) -> None:
         "dst_ref": f"{tl.REPO}#12",
         "direction": "out",
     }
-    tl.install(monkeypatch, tl.LoomGate(respond=_pr_of_team, edge_rows=[fix]))
+    return tl.install(monkeypatch, tl.LoomGate(respond=_pr_of_team, edge_rows=[fix]))
 
 
-@pytest.mark.usefixtures("on_loom")
-async def test_a_pack_leaves_out_the_rows_of_a_binding_on_loom_s_store() -> None:
+async def test_a_pack_reads_nothing_of_a_binding_on_loom_s_store(on_loom: tl.LoomGate) -> None:
+    """Its rows are each caller's own, which a stored pack never holds: the pack leaves its
+    tracker section out with no read, and a caller's read gets them as `caller` rows."""
+    assert await packs.tracker_on_loom_store(tl.ORG, CODE)
+    assert await packs._tracker_lines(tl.ORG, CODE, 42, SYMS) == []
+    assert on_loom.statements == [] and on_loom.edge_calls == []
     status, rows = await packs.tracker_section_rows(tl.ORG, CODE, 42, SYMS)
     assert status == "caller" and [r["line"] for r in rows] == [
         "[tracker] #42: adds no test; fixes #12."
     ]
-    assert await packs._tracker_lines(tl.ORG, CODE, 42, SYMS) == []
+
+
+async def test_the_ingest_builds_no_brief_for_a_binding_on_loom_s_store(
+    on_loom: tl.LoomGate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A brief's tracker, history and blame sections read the binding under the caller's
+    reach, so one built with no caller is never stored: the commit step gets no builder,
+    and the brief is built on read."""
+    from types import SimpleNamespace
+
+    from server.code.app.index import pass_stream
+    from server.code.app.index.pass_budget import CodeIngestResult
+
+    async def no_denylist(*args: Any) -> None:
+        return None
+
+    monkeypatch.setattr(settings, "code_context_description_enabled", False)
+    monkeypatch.setattr("server.code.app.index.denylist.load_denylist", no_denylist)
+    monkeypatch.setattr("server.embedding.embedder.get_embedder", lambda: object())
+
+    async def prepared(bound: str) -> dict[str, Any]:
+        monkeypatch.setattr(binding, "tracker_namespace_for", lambda org, ns: bound)
+        cfg = SimpleNamespace(
+            org=tl.ORG, namespace=CODE, path_prefixes=(), embed_reuse_from=None, git_dir="/x"
+        )
+        stream = pass_stream.CommitStream(cfg, None, "head", "base", ["sha"], CodeIngestResult())
+        return await stream._prepare()
+
+    assert (await prepared(tl.NAMESPACE))["build_brief"] is None
+    assert (await prepared(""))["build_brief"] is not None
+    assert on_loom.statements == []
 
 
 @pytest.mark.usefixtures("on_loom")

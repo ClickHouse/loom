@@ -34,6 +34,10 @@ MAX_FRAME_CHARS = 4000  # not a setting: the wire contract's bound
 _BoundedLine = Annotated[str, Field(max_length=MAX_FRAME_CHARS)]
 
 
+# What a tracker binding reads: an external ClickHouse database, or Loom's own store.
+TrackerStore = Literal["external", "loom"]
+
+
 def within_item_bound(lines: Iterable[str]) -> list[str]:
     """The frames or paths a duplicate check accepts: a longer one would fail
     the whole check, so a caller that did not validate it drops it."""
@@ -697,7 +701,7 @@ class TrackerSourceAddInput(BaseModel):
     password: str = Field(
         "", description="Stored encrypted at rest; never returned.", json_schema_extra=CREDENTIAL
     )
-    store: Literal["external", "loom"] = Field(
+    store: TrackerStore = Field(
         "external",
         description="external: a ClickHouse database holding the record contract; loom: "
         "Loom's own documents, facets and links of the namespaces store_spec names.",
@@ -784,8 +788,8 @@ class TrackerSourceAddOutput(BaseModel):
     # One audience check per restricted namespace the add names; its declared containers
     # are read once the source is stored, so a dry run leaves them unchecked.
     audiences: list[AudienceCheck] = Field(default_factory=list)
-    # What the binding reads: external or loom.
-    store: str = "external"
+    # What the binding reads.
+    store: TrackerStore = "external"
     # For store loom: the spec the binding stores (on a dry run, would store), with every
     # default written out; null for an external source.
     store_spec: StoreSpec | None = None
@@ -902,7 +906,7 @@ class TrackerSourceSetMappingInput(BaseModel):
     name: str = Field(..., description="The tracker's name.")
     mapping: dict[str, Any] | None = Field(None, description="As tracker.source.add's `mapping`.")
     dry_run: bool = Field(False, description="Check and write nothing.")
-    store: Literal["external", "loom"] | None = Field(
+    store: TrackerStore | None = Field(
         None,
         description="The store to switch the tracker to; a build without tracker store "
         "switching refuses it.",
@@ -970,8 +974,8 @@ class TrackerSourceCheckOutput(BaseModel):
     # Dangling edges in a sample, for an admin of one of the source's namespaces (any
     # caller with auth off); null for anyone else and when unreachable.
     dangling_edges: DanglingEdges | None = None
-    # What the source reads: external or loom.
-    store: str = "external"
+    # What the source reads.
+    store: TrackerStore = "external"
 
 
 class TrackerSourceSetAudienceInput(BaseModel):

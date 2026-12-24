@@ -415,7 +415,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.tracker.domain.store_loom:_projection",
             "server.tracker.domain.store_loom:projections",
             "server.tracker.domain.store_loom:rewrite",
-            "server.tracker.store.source.base:_rows",
+            "server.tracker.store.source.base:_statement",
         ),
         _BUILDER,
     ),

@@ -148613,6 +148613,15 @@ pub struct AudienceCheck {
     pub notes: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TrackerSourceAddOutputStore {
+    #[serde(rename = "external")]
+    External,
+    #[serde(rename = "loom")]
+    Loom,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct FamilySpec {
@@ -148676,7 +148685,7 @@ pub struct TrackerSourceAddOutput {
     #[serde(default = "default_tracker_source_add_output_audiences")]
     pub audiences: Vec<AudienceCheck>,
     #[serde(default = "default_tracker_source_add_output_store")]
-    pub store: String,
+    pub store: TrackerSourceAddOutputStore,
     #[serde(default = "default_tracker_source_add_output_store_spec")]
     pub store_spec: Option<StoreSpec>,
 }
@@ -149115,6 +149124,15 @@ pub struct DanglingEdges {
     pub note: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TrackerSourceCheckOutputStore {
+    #[serde(rename = "external")]
+    External,
+    #[serde(rename = "loom")]
+    Loom,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TrackerSourceCheckOutput {
@@ -149138,7 +149156,7 @@ pub struct TrackerSourceCheckOutput {
     #[serde(default = "default_tracker_source_check_output_dangling_edges")]
     pub dangling_edges: Option<DanglingEdges>,
     #[serde(default = "default_tracker_source_check_output_store")]
-    pub store: String,
+    pub store: TrackerSourceCheckOutputStore,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -174112,7 +174130,7 @@ fn default_audience_check_notes() -> Vec<String> {
 fn default_tracker_source_add_output_audiences() -> Vec<AudienceCheck> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_tracker_source_add_output_store() -> String {
+fn default_tracker_source_add_output_store() -> TrackerSourceAddOutputStore {
     serde_json::from_str("\"external\"").expect("schema default")
 }
 fn default_store_spec_kinds() -> Option<std::collections::HashMap<String, FamilySpec>> {
@@ -174176,7 +174194,7 @@ fn default_dangling_edges_note() -> String {
 fn default_tracker_source_check_output_dangling_edges() -> Option<DanglingEdges> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_tracker_source_check_output_store() -> String {
+fn default_tracker_source_check_output_store() -> TrackerSourceCheckOutputStore {
     serde_json::from_str("\"external\"").expect("schema default")
 }
 fn default_tracker_source_inspect_output_tables() -> Vec<std::collections::HashMap<String, Value>> {

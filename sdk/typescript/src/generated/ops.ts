@@ -27892,7 +27892,7 @@ export interface TrackerSourceAddOutput {
   written?: boolean;
   view_templates?: Record<string, string>;
   audiences?: AudienceCheck[];
-  store?: string;
+  store?: "external" | "loom";
   store_spec?: StoreSpec | null;
 }
 
@@ -27925,7 +27925,7 @@ export interface TrackerSourceCheckOutput {
   id_basis?: "upstream_id" | "source_id" | "";
   id_note?: string;
   dangling_edges?: DanglingEdges | null;
-  store?: string;
+  store?: "external" | "loom";
 }
 
 export interface TrackerSourceInspectInput {

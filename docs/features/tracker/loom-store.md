@@ -71,7 +71,7 @@ The answer carries the spec the binding stores, with every default written out:
 - `columns` defaults to the facets the `github` kind writes on a change request when every
   family is of that kind, and to none otherwise. An explicit `{}` is kept.
 - `relations` defaults to the contract's relations under their own names. Each relation
-  must be registered in one of the read namespaces.
+  must be registered in one of the read namespaces and hold one edge type.
 - `tables` has no default: the `github` kind writes no release facets, so `release_items`
   reads as empty until a spec derives it, for example:
 
@@ -162,9 +162,12 @@ seconds (30 by default, at most 300; 0 caches nothing), keyed by the caller's re
 A deleted or erased document leaves tracker answers within that bound. No other cache
 keeps what a read of the binding answers, as it follows each caller's reach: a review
 brief that read it is served and not stored, a pull request's context pack leaves its
-tracker section out, and a duplicate check that read it is not replayed. The binding keeps
-no copy of the documents, facets or links it reads; its registry row holds namespace
-names, kinds, facet fields and relation names, and no content.
+tracker section out without reading it, and a duplicate check that read it is not
+replayed. A review brief's tracker, history and blame sections all read the binding, so a
+code namespace bound to it has no stored brief: the ingest builds none, and each
+`code.review_brief` call runs the full build, whose time the answer's `build_ms` reports.
+The binding keeps no copy of the documents, facets or links it reads; its registry row
+holds namespace names, kinds, facet fields and relation names, and no content.
 
 ## Load
 

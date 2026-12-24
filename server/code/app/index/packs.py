@@ -221,8 +221,8 @@ async def tracker_section_rows(
     one: a restricted tracker namespace's rows must never be readable through a code
     namespace's cache, and a binding on Loom's store answers each caller from its own
     reach, so its rows are `caller` rows, served to this caller and stored by nothing
-    (the read marks them unkeepable). Status is `not_bound`, `restricted`, `caller`,
-    `served` or `empty`; a failed read raises."""
+    (the read marks them unkeepable; a pack does not read them, `_tracker_lines`). Status
+    is `not_bound`, `restricted`, `caller`, `served` or `empty`; a failed read raises."""
     from server.identity.app.namespace_classification import is_restricted
     from server.tracker.app.binding import refresh_overrides, tracker_namespace_for
     from server.tracker.app.facts import fact_of, tracker_fact_line
@@ -271,13 +271,28 @@ async def tracker_section_rows(
     return ("served" if out else "empty"), out
 
 
+async def tracker_on_loom_store(org: str, ns: str) -> bool:
+    """Whether the tracker bound to code namespace `ns` is a binding on Loom's store, which
+    answers each caller from its own reach, so nothing built for every reader of `ns`
+    holds its rows. Reads no tracker row."""
+    from server.tracker.app.binding import refresh_overrides, tracker_namespace_for
+    from server.tracker.app.source import reads_loom
+
+    await refresh_overrides()
+    tracker_ns = tracker_namespace_for(org, ns)
+    return bool(tracker_ns) and await reads_loom(org, tracker_ns)
+
+
 async def _tracker_lines(
     org: str, ns: str, pr_number: int, changed_symbols: list[dict[str, Any]]
 ) -> list[str]:
     """The `qa` section, or [] (absence, never a failed pack). The reads and the
     restricted-namespace gate are tracker_section_rows'; a pack is stored, so only
-    `served` rows enter it, never `caller` ones."""
+    `served` rows enter it, and a binding on Loom's store, whose rows are `caller` ones,
+    is not read."""
     try:
+        if await tracker_on_loom_store(org, ns):
+            return []
         status, rows = await tracker_section_rows(org, ns, pr_number, changed_symbols)
     except Exception as e:  # noqa: BLE001 — a pack section degrades to absence
         logger.debug("pack qa section skipped for PR %s: %s", pr_number, e)

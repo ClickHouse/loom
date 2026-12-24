@@ -215,6 +215,26 @@ class SourceBase:
         """Whether the binding reads Loom's own store."""
         return self.cfg is not None and self.cfg.store == "loom"
 
+    async def reads_loom(self) -> bool:
+        """`on_loom` as the binding's reads see it: a namespace this process's snapshot
+        lacks is looked up after the refresh admission makes, so a caller that decides by
+        it before any read decides as the reads will."""
+        await self._look_up()
+        return self.on_loom
+
+    async def _look_up(self) -> None:
+        """Read the namespace's configuration again after a registry refresh when this
+        process's snapshot lacks it: a source another process registered shows up in
+        this one's snapshot within `tracker_sources_refresh_seconds`."""
+        if self.cfg is not None:
+            return
+        from server.tracker.domain.namespaces import tracker_namespace
+
+        await _the_gate().refresh_sources()
+        self.cfg = tracker_namespace(self.org, self.namespace)
+        if self.cfg is not None:
+            self.db = self.cfg.database
+
     async def read_scope(self) -> ReadScope:
         """What this request's caller reads of the binding, read once per instance (a
         request) after admission: over Loom's store the namespaces it may read and their
@@ -261,15 +281,7 @@ class SourceBase:
         fail-closed classification check for a restricted namespace."""
         if not bool(settings.tracker_live_serve):
             raise TrackerUnavailable("LOOM_TRACKER_LIVE_SERVE is off")
-        if self.cfg is None:
-            # A source another process registered shows up in
-            # this one's snapshot within `tracker_sources_refresh_seconds`
-            from server.tracker.domain.namespaces import tracker_namespace
-
-            await _the_gate().refresh_sources()
-            self.cfg = tracker_namespace(self.org, self.namespace)
-            if self.cfg is not None:
-                self.db = self.cfg.database
+        await self._look_up()
         if self.cfg is None:
             raise TrackerUnavailable(
                 f"{self.org}/{self.namespace} is not a configured tracker namespace"

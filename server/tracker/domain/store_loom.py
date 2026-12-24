@@ -219,9 +219,15 @@ class StoreSpec(ClosedModel):
     @field_validator("relations")
     @classmethod
     def _relations(cls, v: dict[str, str] | None) -> dict[str, str] | None:
+        # a link reads back as one edge type, so two types of one relation would leave one
+        # of them with no edges
+        types_of: dict[str, str] = {}
         for rel, name in (v or {}).items():
             if not re.fullmatch(COLUMN, rel) or not re.fullmatch(FIELD, name):
                 raise ValueError(f"{rel!r}: {name!r} is not an edge type and a relation name")
+            if name in types_of:
+                raise ValueError(f"{types_of[name]!r} and {rel!r} both read relation {name!r}")
+            types_of[name] = rel
         return v
 
     @model_validator(mode="after")
