@@ -9574,7 +9574,7 @@
             }
           ],
           "default": null,
-          "description": "Bytes of each ClickHouse replica's vector index cache that every vector index graph of the deployment may take, counted as loaded: the cache's growth when a build loaded the graph, else the allocator's block model. Unset = 80% of the replica's vector_similarity_index_cache_size. 0 turns every index off: no search reads one, no write copies a vector into one and the index workers drop every partition. Set 0 and wait for loom.chunk_vectors and loom.memory_vectors to empty before a rollback to a build without the indexes."
+          "description": "Bytes of each ClickHouse replica's vector index cache that every vector index graph of the deployment may take, counted as loaded: the cache's growth when a build loaded the graph, else the allocator's block model. Unset = 80% of the replica's vector_similarity_index_cache_size. 0 turns every index off: no search reads one, no write copies a vector into one and the index workers drop every partition. Set 0 and wait for loom.chunk_vectors, loom.memory_vectors and their staging tables to empty before a rollback to a build without the indexes or the staging tables."
         },
         "vector_index_memory_org_share_max": {
           "default": 1.0,

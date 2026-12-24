@@ -20,7 +20,9 @@ whole and never parsed.
 - a stored `default` is a cleared override: the class default, with no fallback to the
   namespace-wide row;
 - `codes_first` on a table without a Quantized codec reads as `exact`;
-- `hnsw` serves once its `build` row says `ready`, and the scan serves until then.
+- `hnsw` serves once its `build` row says `ready`, and the scan serves until then,
+  unless the build keeps the graph it replaces serving until it moves its own parts
+  in (`state.SlotValues.serving_graphs`).
 
 So a replica of this build returns correct results while a newer one moves a scope to a
 method this build does not know. A writer of a slot this module names, or of a method
@@ -239,10 +241,14 @@ def method_from(
     if method not in SERVED[cls]:
         serving, reason = scan, "method_not_served"
     elif method == "hnsw":
-        build = values.get((ns, slot("build", cls, scope)), "")
+        build_slot = (ns, slot("build", cls, scope))
+        build = values.get(build_slot, "")
         if build != vi.READY:
-            serving = scan
             phase, reason = _NOT_READY.get(build, _QUEUED)
+            if isinstance(values, state.SlotValues) and build_slot in values.serving_graphs:
+                reason = None  # the graph the build replaces serves until its swap
+            else:
+                serving = scan
     return MethodState(
         cls,
         scope,

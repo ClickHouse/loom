@@ -1045,7 +1045,8 @@ async def _drop_index_by_user(spec: IndexSpec, org: str, user_id: str, sleep: _S
     and the drop the step waits `SEARCH_HOLD_SECONDS`: a search that read the state
     before that request may still read the index, and a dropped partition would answer
     it with none of the other users' rows. The user's own rows are retired by then, so
-    no search returns one meanwhile."""
+    no search returns one meanwhile. The staging table a build fills is read and dropped
+    with the index table, before it (`steps_index_vectors.drop_index_by_namespace`)."""
     table = spec.index_table
     await _wait_out_fill(spec, org, None, sleep)
     namespaces = sorted(
@@ -1060,7 +1061,7 @@ async def _drop_index_by_user(spec: IndexSpec, org: str, user_id: str, sleep: _S
         spec, org, namespaces, RESET_ERASURE, actor=_INDEX_RESET_ACTOR, drop=DROP_PENDING
     )
     await sleep(SEARCH_HOLD_SECONDS)
-    dropped = await index_vector_steps.drop_partitions_by_namespace(org, namespaces, table=table)
+    dropped = await index_vector_steps.drop_index_by_namespace(org, namespaces, table=table)
     await index_state.request_reset(
         spec, org, namespaces, RESET_ERASURE, actor=_INDEX_RESET_ACTOR, drop=DROP_DONE
     )
@@ -1068,12 +1069,12 @@ async def _drop_index_by_user(spec: IndexSpec, org: str, user_id: str, sleep: _S
 
 
 async def _drop_index_by_ns(spec: IndexSpec, org: str, namespace: _NS, sleep: _Sleep) -> int:
-    """The namespace's whole index, after the same wait, then its index state: no
-    method row is left to say the erased namespace has an index. Where the state is
-    Postgres's, the rows left in the ClickHouse table (a copy's source, or a restore's)
-    are deleted here and the state by the step `pg_vector_state.delete`."""
+    """The namespace's whole index and its staging rows, after the same wait, then its
+    index state: no method row is left to say the erased namespace has an index. Where
+    the state is Postgres's, the rows left in the ClickHouse table (a copy's source, or a
+    restore's) are deleted here and the state by the step `pg_vector_state.delete`."""
     await _wait_out_fill(spec, org, namespaces_of(namespace), sleep)
-    dropped = await index_vector_steps.drop_partitions_by_namespace(
+    dropped = await index_vector_steps.drop_index_by_namespace(
         org, namespace, table=spec.index_table
     )
     await ledger_steps.delete_index_state_by_namespace(org, namespace, table=spec.state_table)
@@ -1169,9 +1170,7 @@ async def rebuild_document_index(
         spec, org, names, RESET_ERASURE, actor=_INDEX_RESET_ACTOR, drop=DROP_PENDING
     )
     await sleep(SEARCH_HOLD_SECONDS)
-    dropped = await index_vector_steps.drop_partitions_by_namespace(
-        org, names, table=spec.index_table
-    )
+    dropped = await index_vector_steps.drop_index_by_namespace(org, names, table=spec.index_table)
     await index_state.request_reset(
         spec, org, names, RESET_ERASURE, actor=_INDEX_RESET_ACTOR, drop=DROP_DONE
     )
@@ -1324,12 +1323,26 @@ async def drop_chunk_vectors_without_index(org: str, namespace: str) -> int:
 
 
 async def drop_chunk_vectors_of_build(org: str, namespace: str) -> int:
-    """Every partition of the namespace in the index table, for the index build: before
-    it copies the namespace's chunks again, once the method is turned off, and for a
-    namespace that holds index rows and no method row. The build waits out its own
-    fill statements before it calls this; the rows are copies of chunks `loom.chunks`
-    still holds."""
-    return await index_vector_steps.drop_partitions_by_namespace(org, namespace)
+    """Every partition of the namespace in the index table and its staging table, for
+    the index build: before it copies the namespace's chunks again, once the method is
+    turned off, and for a namespace that holds index rows and no method row. The build
+    waits out its own fill statements before it calls this; the rows are copies of
+    chunks `loom.chunks` still holds."""
+    return await index_vector_steps.drop_index_by_namespace(
+        org, namespace, table=DOCUMENT_INDEX.index_table
+    )
+
+
+async def drop_vector_partitions_of_build(
+    org: str, namespace: str, table: str, keep: Collection[str]
+) -> int:
+    """The namespace's partitions of `table`, an index table or its staging table, but
+    those whose id `keep` names, for the index build: a staging table's rows it no
+    longer needs, and the index table's partitions that the staging table's parts do
+    not replace."""
+    return await index_vector_steps.drop_partitions_by_namespace(
+        org, namespace, table=table, keep=keep
+    )
 
 
 async def delete_chunk_vector_build_row(org: str, namespace: str) -> None:
@@ -1344,10 +1357,10 @@ async def delete_chunk_vector_build_row(org: str, namespace: str) -> None:
 
 
 async def drop_memory_vectors_of_build(org: str, namespace: str) -> int:
-    """Every partition of the namespace in `loom.memory_vectors`, for the memory index
-    build, as `drop_chunk_vectors_of_build` is for the document index: the rows are
-    copies of vectors `loom.memory_embeddings` still holds."""
-    return await index_vector_steps.drop_partitions_by_namespace(
+    """Every partition of the namespace in `loom.memory_vectors` and its staging table,
+    for the memory index build, as `drop_chunk_vectors_of_build` is for the document
+    index: the rows are copies of vectors `loom.memory_embeddings` still holds."""
+    return await index_vector_steps.drop_index_by_namespace(
         org, namespace, table=MEMORY_INDEX.index_table
     )
 

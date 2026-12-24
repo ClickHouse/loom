@@ -3113,8 +3113,8 @@ class KnowledgeSettings(BaseModel):
     # loaded the graph, else the allocator's block model. Unset = 80% of the replica's
     # vector_similarity_index_cache_size. 0 turns every index off: no search reads one,
     # no write copies a vector into one and the index workers drop every partition. Set
-    # 0 and wait for loom.chunk_vectors and loom.memory_vectors to empty before a
-    # rollback to a build without the indexes.
+    # 0 and wait for loom.chunk_vectors, loom.memory_vectors and their staging tables
+    # to empty before a rollback to a build without the indexes or the staging tables.
     vector_index_memory_budget_bytes: Annotated[int | None, LIVE] = Field(default=None, ge=0)
     # Share, 0.01 to 1.0, of vector_index_memory_budget_bytes one org's graphs may take;
     # past it the org's own builds are held. 1.0 = no per-org share.

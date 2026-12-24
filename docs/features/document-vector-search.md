@@ -146,9 +146,12 @@ A fact that cannot be read refuses `hnsw`. `brute_force` is never refused. A set
 whose build would wait for a build slot is not refused: the build is `queued` and
 starts on its own.
 
-After a set to `hnsw` the index build copies the namespace's chunks into the index,
-lets ClickHouse merge them into graphs, checks recall and verifies the index. Searches
-are ranked by brute force until then, and the status answers `building`. After a set
+After a set to `hnsw` the index build copies the namespace's chunks into a staging
+table that no search reads, has ClickHouse merge them and build their graphs there,
+checks their recall against the exact ranking, and only then moves the parts into the
+index and verifies it. Searches are ranked by brute force until then, and the status
+answers `building`. A build that falls short of the floor never serves: the index that
+served before, or the scan, keeps serving. After a set
 to `brute_force`, searches stop reading the index within about 30 seconds and the build
 drops the index's storage about 90 seconds later; the documents are untouched.
 [The index build](../architecture/clickhouse.md#the-index-row-is-written-first) has the

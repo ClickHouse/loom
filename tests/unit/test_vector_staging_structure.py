@@ -1,0 +1,142 @@
+"""The staging tables of the vector index builds: each repeats its graph table's
+columns, keys and index, so `REPLACE PARTITION` moves a checked partition in, and the
+build's statements for them run on clickhouse-local against schemas/schema.sql.
+
+A defect these fail on: a column, type, order, sort key, partition key or index of a
+graph table that its staging table lacks; a fleet gate that names another migration
+than the one that creates the staging tables; a staging merge that builds a graph; a
+read of the graphs' mutation that counts another partition's or an older build's; and a
+swap that leaves rows out of the graph table.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, NamedTuple
+
+import pytest
+
+from server.core.schema import vector_index_ddl
+from server.core.vectors.index.domain import IndexSpec
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX
+from server.knowledge.store import vector_index as docs_repo
+from server.memory.domain.vector_index import MEMORY_INDEX
+from tests.unit.clickhouse_local import CLICKHOUSE, ROOT, VECTOR, ddl, run
+
+needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+SPECS = (DOCUMENT_INDEX, MEMORY_INDEX)
+
+
+class _Shape(NamedTuple):
+    columns: list[str]  # the column and index lines, in order
+    keys: list[str]  # the engine, the partition key and the sort key
+    settings: str
+
+
+def _shape(table: str) -> _Shape:
+    """The table as schemas/schema.sql has it."""
+    body, tail = ddl(table).split("\n)\n", 1)
+    columns = [line.strip().rstrip(",") for line in body.splitlines()[2:]]
+    lines = tail.splitlines()
+    keys = [line for line in lines if not line.startswith("SETTINGS")]
+    settings = next(line for line in lines if line.startswith("SETTINGS"))
+    return _Shape(columns, keys, settings)
+
+
+@pytest.mark.parametrize("spec", SPECS, ids=lambda spec: spec.index_name)
+def test_each_staging_table_repeats_its_graph_tables_columns_keys_and_index(
+    spec: IndexSpec,
+) -> None:
+    graph, staging = _shape(spec.index_name), _shape(spec.staging_name)
+
+    assert staging.columns == graph.columns
+    assert any(line.startswith("INDEX embedding_hnsw ") for line in staging.columns)
+    assert staging.keys == graph.keys
+    # Only the settings differ: a merge of the staging table builds no graph.
+    leave_out = "exclude_materialize_skip_indexes_on_merge = 'embedding_hnsw'"
+    assert leave_out in staging.settings and leave_out not in graph.settings
+    # The runner renders the index for the deployment on both tables alike.
+    assert {spec.index_name, spec.staging_name} <= set(vector_index_ddl.INDEX_TABLES)
+
+
+@pytest.mark.parametrize("spec", SPECS, ids=lambda spec: spec.index_name)
+def test_the_fleet_gate_is_the_migration_that_creates_the_staging_table(spec: IndexSpec) -> None:
+    (path,) = (ROOT / "schemas" / "migrations").glob(f"{spec.staging_migration}_*.sql")
+    assert f"CREATE TABLE IF NOT EXISTS {spec.staging_table}\n" in path.read_text()
+    assert spec.staging_migration > spec.migration
+
+
+class _Local:
+    """The tables kept under `path`, each statement a clickhouse-local run."""
+
+    def __init__(self, path: Path, *tables: str) -> None:
+        self.path = path
+        run(["SET enable_quantized_codec = 1", *(ddl(t) for t in tables)], "SELECT 1", path=path)
+
+    def run(self, sql: str, *setup: str, **params: Any) -> list[dict[str, Any]]:
+        return run(["USE loom", *setup], sql, params, path=self.path)
+
+
+_CHUNKS = (
+    "INSERT INTO loom.chunks (org, namespace, source_uri, chunk_idx, content, embedding_model, "
+    f"embedding_dim, embedding, doc_version) SELECT 'o', {{ns:String}}, "
+    f"concat('doc://', toString(number)), 0, 'text', 'm', 3072, {VECTOR}, 1 FROM numbers(4)"
+)
+_STAGED_ROWS = "SELECT count() AS n FROM loom.chunk_vectors_staging WHERE namespace = {ns:String}"
+_INDEX_ROWS = "SELECT count() AS n FROM loom.chunk_vectors WHERE namespace = {ns:String}"
+
+
+@needs_clickhouse
+def test_a_staging_partition_takes_its_graphs_by_the_mutation_and_then_moves_in(
+    tmp_path: Path,
+) -> None:
+    """Two namespaces, each filled into the staging table by two statements: two parts
+    each, without a graph. A merge builds none. The mutation of one partition builds its
+    graphs, its state reads that partition's mutation only and none older than the
+    build, and the swap moves that partition's parts into the index table."""
+    tables = ("chunks", "chunk_supersessions", "chunk_vectors", "chunk_vectors_staging")
+    ch = _Local(tmp_path, *tables)
+    # The fill's own setting: its parts are written without a graph.
+    skip = docs_repo.FILL_SETTINGS["materialize_skip_indexes_on_insert"]
+    pids: dict[str, str] = {}
+    for ns in ("docs", "other"):
+        ch.run(_CHUNKS, ns=ns)
+        span = {"org": "o", "ns": ns, "model": "m", "dim": 3072}
+        for after, upto in (("", "doc://1"), ("doc://1", "doc://9")):
+            fill = f"SET materialize_skip_indexes_on_insert = {skip}"
+            ch.run(docs_repo.FILL_STAGING, fill, **span, after=after, upto=upto, rows=100)
+        (row,) = ch.run(docs_repo.PARTITION_IDS_STAGING, org="o", ns=ns, model="m")
+        pids[ns] = row["partition_id"]
+    table = DOCUMENT_INDEX.staging_name
+
+    def parts() -> dict[str, tuple[int, int, int]]:
+        rows = ch.run(docs_repo.STAGING_PARTS, table=table, ids=sorted(pids.values()))
+        return {r["partition_id"]: (int(r["parts"]), int(r["n"]), int(r["graphs"])) for r in rows}
+
+    assert parts() == {pids["docs"]: (2, 4, 0), pids["other"]: (2, 4, 0)}
+    ch.run(f"OPTIMIZE TABLE {DOCUMENT_INDEX.staging_table} FINAL")
+    assert parts() == {pids["docs"]: (1, 4, 0), pids["other"]: (1, 4, 0)}
+
+    ch.run(docs_repo.MATERIALIZE, "SET mutations_sync = 2", pid=pids["docs"])
+
+    assert parts() == {pids["docs"]: (1, 4, 1), pids["other"]: (1, 4, 0)}
+    began = {"table": table, "since": "2000-01-01 00:00:00.000"}
+    (state,) = ch.run(docs_repo.MATERIALIZE_STATE, **began, pid=pids["docs"])
+    assert (int(state["n"]), int(state["done"]), state["failure"]) == (1, 1, "")
+    (other,) = ch.run(docs_repo.MATERIALIZE_STATE, **began, pid=pids["other"])
+    assert int(other["n"]) == 0
+    later = {**began, "since": "2100-01-01 00:00:00.000"}
+    (older,) = ch.run(docs_repo.MATERIALIZE_STATE, **later, pid=pids["docs"])
+    assert int(older["n"]) == 0
+
+    ch.run(docs_repo.REPLACE, pid=pids["docs"])
+
+    assert [int(r["n"]) for r in ch.run(_INDEX_ROWS, ns="docs")] == [4]
+    assert [int(r["n"]) for r in ch.run(_INDEX_ROWS, ns="other")] == [0]
+    # The swap copies the parts: the build drops its staging rows itself.
+    assert [int(r["n"]) for r in ch.run(_STAGED_ROWS, ns="docs")] == [4]
+    moved = ch.run(
+        "SELECT countIf(secondary_indices_uncompressed_bytes > 0) AS graphs, count() AS parts "
+        "FROM system.parts WHERE database = 'loom' AND table = 'chunk_vectors' AND active"
+    )
+    assert [(int(r["graphs"]), int(r["parts"])) for r in moved] == [(1, 1)]

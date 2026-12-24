@@ -74,6 +74,7 @@ from server.core.vectors.index.domain import (
     DROP_PENDING,
     FILL_STARTED_AT,
     FILL_TIME_LIMIT_SECONDS,
+    GRAPH,
     GRAPH_BYTES,
     HNSW,
     METHOD,
@@ -85,12 +86,14 @@ from server.core.vectors.index.domain import (
     RESET,
     RESET_ERASURE,
     RESET_RESTORE,
+    SERVING,
     STATE_CACHE_SECONDS,
     HeldBytes,
     IndexSpec,
     IndexState,
     build_targets,
     index_state,
+    serves_graph,
     slot_value,
 )
 from server.core.vectors.index.domain import (
@@ -111,6 +114,12 @@ _PENDING_DETAIL = (
 # A reset whose newest row is an erasure's with its partition drop to come.
 _DROP_PENDING = f"slot = '{RESET}' AND {_PENDING_DETAIL}"
 # The close of a purge window opened now.
+# A `build` row, not `ready`, of a build that keeps the graph it replaces serving
+# (`domain.serves_graph`): its graph's figures are under `GRAPH`.
+_SERVES_GRAPH = (
+    f"(value != '{READY}' AND JSONExtractString(detail, '{SERVING}') = '{HNSW}' "
+    f"AND JSONType(detail, '{GRAPH}') = 'Object')"
+)
 _WINDOW_END = "now64(3, 'UTC') + toIntervalSecond({window:UInt32})"
 # A reset's version, never older than the slot's newest row: `newest` is that row's
 # time, and the epoch for a namespace that holds no reset. A reset run on a replica
@@ -294,9 +303,12 @@ def sql(spec: IndexSpec) -> StateSql:
         graph_bytes_held=(
             "SELECT sum(bytes) AS deployment, sumIf(bytes, org = {org:String}) AS org_bytes, "
             "sumIf(bytes, org = {org:String} AND namespace = {ns:String}) AS namespace_bytes "
-            f"FROM (SELECT org, namespace, JSONExtractUInt(detail, '{GRAPH_BYTES}') AS bytes "
+            f"FROM (SELECT org, namespace, if({_SERVES_GRAPH}, "
+            f"JSONExtractUInt(detail, '{GRAPH}', '{GRAPH_BYTES}'), "
+            f"JSONExtractUInt(detail, '{GRAPH_BYTES}')) AS bytes "
             f"FROM {t} FINAL "
-            f"WHERE slot = '{BUILD}' AND (value = '{READY}' OR JSONHas(detail, '{READY_AT}')) "
+            f"WHERE slot = '{BUILD}' AND (value = '{READY}' OR JSONHas(detail, '{READY_AT}') "
+            f"OR {_SERVES_GRAPH}) "
             f"AND (org, namespace) IN (SELECT org, namespace FROM {t} FINAL "
             f"WHERE slot = '{METHOD}' AND value = '{HNSW}'))"
         ),
@@ -543,6 +555,19 @@ def _refuse_shadow(namespace: str) -> None:
 # --- The cached state of an org ---
 
 
+class SlotValues(dict[tuple[str, str], str]):
+    """The value of each `(namespace, slot)` of an org's state as this release reads it
+    (`slot_value`), and the `(namespace, slot)` of each `build` row whose build keeps the
+    graph it replaces serving (`serving_graphs`, `domain.serves_graph`)."""
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        keys = [(str(r.get("namespace") or ""), str(r.get("slot") or "")) for r in rows]
+        super().__init__(zip(keys, map(slot_value, rows), strict=True))
+        self.serving_graphs = frozenset(
+            key for key, row in zip(keys, rows, strict=True) if serves_graph(row)
+        )
+
+
 @dataclass(frozen=True)
 class _State:
     """What one read of an org's state holds."""
@@ -552,14 +577,11 @@ class _State:
     width: int  # the declared index's vector width; 0 with no such namespace or index
 
     @functools.cached_property
-    def values(self) -> dict[tuple[str, str], str]:
+    def values(self) -> SlotValues:
         """The value of each `(namespace, slot)` as this release reads it
-        (`slot_value`), built at the first lookup of this read: a caller on a request's
+        (`SlotValues`), built at the first lookup of this read: a caller on a request's
         path asks for its own namespaces and walks no row of the org."""
-        return {
-            (str(r.get("namespace") or ""), str(r.get("slot") or "")): slot_value(r)
-            for r in self.rows
-        }
+        return SlotValues(self.rows)
 
 
 class Verified(NamedTuple):
@@ -654,7 +676,7 @@ async def state_rows(
     return None if state is None else state.rows
 
 
-async def slot_values(spec: IndexSpec, org: str) -> dict[tuple[str, str], str] | None:
+async def slot_values(spec: IndexSpec, org: str) -> SlotValues | None:
     """The value of each `(namespace, slot)` of `org`'s state, built once for the read
     that is kept; None when the state cannot be read, which no caller may take for a
     state that turns anything on."""

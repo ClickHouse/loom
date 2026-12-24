@@ -168,17 +168,28 @@ async def limit_bytes(*, ch: _CHClient | None = None) -> int:
 
 
 def loads_graph(state: IndexState) -> bool:
-    """Whether a search may load the state's graph: its index is ready, or has been and
-    is catching up. An index that has been ready keeps its graph while it catches up; a
-    build begun again drops the time it was first ready."""
-    return state.method == vi.HNSW and (state.build == vi.READY or vi.READY_AT in state.ages_ms)
+    """Whether the state's graph takes room in the cache: its index is ready, or has
+    been and is catching up, a build keeps it serving (`IndexState.serving_graph`), or
+    the budget admitted the build's own graphs (`IndexState.admitted`). An index that
+    has been ready keeps its graph while it catches up; a build begun again drops the
+    time it was first ready."""
+    return state.method == vi.HNSW and (
+        state.build == vi.READY
+        or vi.READY_AT in state.ages_ms
+        or state.serving_graph() is not None
+        or state.admitted()
+    )
 
 
 def ready_graphs(spec: IndexSpec, states: Iterable[IndexState]) -> dict[GraphKey, int]:
-    """The loaded bytes of the spec's graphs that a search may load (`loads_graph`), as
-    each build last recorded them."""
+    """The loaded bytes of the spec's graphs that take room in the cache (`loads_graph`),
+    as each build last recorded them: an admitted build's own figure, which replaces the
+    graph it keeps serving, else the figure of the graph a search reads
+    (`IndexState.graph_facts`)."""
     return {
-        (spec.index_table, s.org, s.namespace): vi.graph_bytes(s.detail.get(vi.GRAPH_BYTES))
+        (spec.index_table, s.org, s.namespace): vi.graph_bytes(
+            (s.detail if s.admitted() else s.graph_facts()).get(vi.GRAPH_BYTES)
+        )
         for s in states
         if loads_graph(s)
     }

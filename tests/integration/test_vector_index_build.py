@@ -13,7 +13,9 @@ graph, live copies of one vector that fail a sound
 index, a stamp written for an index that was not checked, a recall check that goes on
 with another sample than the one it began with or counts what an earlier one found, an
 exact scan that names a key twice, a partition left after the method is turned off,
-and a statement ClickHouse refuses.
+and a statement ClickHouse refuses. A build fills a staging table, waits there for the
+mutation that builds its graphs and moves the parts in once their recall holds, so the
+turns poll while ClickHouse runs it.
 
 The method row is written through the state module, to the store that holds the
 state (Postgres's under the Postgres authority), and the chunks into `loom.chunks`: no
@@ -23,7 +25,9 @@ of the ClickHouse is read or dropped.
 
 from __future__ import annotations
 
+import asyncio
 import json
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -49,8 +53,10 @@ pytestmark = pytest.mark.oldest_clickhouse
 
 MODEL = "idx-build-model"
 CHUNKS_PER_DOC = 10
-# The times of a ready row: a build that took a free slot at once was never queued.
-READY_TIMES = frozenset(vi.BUILD_TIMES) - {vi.QUEUED_AT}
+# The times of a ready row: a build that took a free slot at once was never queued, and
+# one that served the scan meanwhile vouched for no graph. Whether it waited for the
+# staging table's merges (`parts_at`) is ClickHouse's.
+READY_TIMES = frozenset(vi.BUILD_TIMES) - {vi.QUEUED_AT, vi.GRAPH_VERIFIED_AT, vi.PARTS_AT}
 
 # `docs` documents of ten chunks each, at version 1, their vectors pseudo-random and
 # distinct. No index row goes in with them: what a write that had not yet read the
@@ -76,6 +82,7 @@ _LIVE_CHUNKS = (
     f"AND doc_superseded_at IS NULL AND NOT {_RETIRED} ORDER BY {_KEY}"
 )
 _INDEX_ROWS = f"SELECT {_KEY} FROM loom.chunk_vectors WHERE {_SCOPE} ORDER BY {_KEY}"
+_STAGED_ROWS = f"SELECT {_KEY} FROM loom.chunk_vectors_staging WHERE {_SCOPE} ORDER BY {_KEY}"
 # Index rows whose vector is not the vector of the chunk with the same key.
 _OTHER_VECTORS = (
     "SELECT count() AS n FROM loom.chunk_vectors AS v INNER JOIN loom.chunks AS c "
@@ -131,9 +138,11 @@ def _every_writer_writes_index_rows(monkeypatch: pytest.MonkeyPatch) -> None:
     """The test is the namespace's only writer, so no write is still in flight under
     a state it read before the method row or the drop: the catch-up starts at once.
     No search holds a state older than a `building` row either: the drop is the turn
-    after the one that began the build."""
+    after the one that began the build. The build takes the staging table's parts as
+    they are once their count stops falling."""
     monkeypatch.setattr(engine, "whole_after_ms", lambda: 0)
     monkeypatch.setattr(engine, "unread_after_ms", lambda: 0)
+    monkeypatch.setattr(vi, "MERGE_SETTLE_SECONDS", 0)
 
 
 class _Namespace:
@@ -164,6 +173,7 @@ class _Namespace:
         below_age_ms, below_live = await instances.read_below(
             get_client(), DOCUMENT_INDEX.migration
         )
+        _, staging_live = await instances.read_below(get_client(), DOCUMENT_INDEX.staging_migration)
         graphs = {("loom.chunk_vectors", self.org, "another"): other_graphs} if other_graphs else {}
         env = engine.Pass(
             plane=build.DOCUMENTS,
@@ -171,19 +181,41 @@ class _Namespace:
             width=await index_state.declared_width(DOCUMENT_INDEX),
             below_age_ms=below_age_ms,
             below_live=below_live,
+            staging_live=staging_live,
             ready_graphs=graphs,
             limit=await budget.limit_bytes(),
         )
         return await engine.advance(await self.state(), env)
 
     async def until_ready(self) -> vi.IndexState:
-        """Turns until the build is ready: one that begins and one that builds an index
-        of this size, and a wait for a merge or a second catch-up walk a few more."""
-        outcomes = [await self.turn()]
-        while outcomes[-1] != vi.READY and len(outcomes) < 7:
-            outcomes.append(await self.turn())
-        assert outcomes[-1] == vi.READY, outcomes
-        return await self.state()
+        """Turns until the build is ready, half a second apart while the staging table's
+        merges and the mutation that builds its graphs run."""
+        return await self.until(lambda state: state.build == vi.READY)
+
+    async def until(self, done: Callable[[vi.IndexState], bool]) -> vi.IndexState:
+        """Turns, half a second apart, until the state after one is `done`."""
+        for _ in range(120):
+            await self.turn()
+            state = await self.state()
+            if done(state):
+                return state
+            await asyncio.sleep(0.5)
+        raise AssertionError(f"not reached: {state.build} {state.detail.get('phase')}")
+
+    async def stage(self) -> None:
+        """Copy the namespace's live chunks into the staging table as a build's fill
+        does, for a check of the recall statements, which read that table."""
+        width = await index_state.declared_width(DOCUMENT_INDEX)
+        await repo.fill(
+            self.org,
+            self.ns,
+            model=MODEL,
+            dim=width,
+            after="",
+            upto="doc://~",
+            rows=100_000,
+            staging=True,
+        )
 
     async def index_is_the_live_chunks(self) -> int:
         """The index holds exactly the namespace's live keys, once each, with their
@@ -270,7 +302,8 @@ async def test_a_namespace_of_a_few_thousand_chunks_reaches_ready() -> None:
     assert d["checked_recall"] >= vi.RECALL_FLOOR
     assert d["estimate"] < vi.RESCORING_BOUND_ROWS
     assert "phase" not in d and "cursor" not in d
-    assert set(state.ages_ms) == READY_TIMES
+    assert set(state.ages_ms) - {vi.PARTS_AT} == READY_TIMES
+    assert await ns.rows(_STAGED_ROWS) == []
     # The next turn vouches for the index again and changes nothing in it.
     stamped = await ns.stamp()
     assert await ns.turn() == vi.READY
@@ -346,16 +379,12 @@ async def test_a_stale_index_that_retired_copies_crowd_catches_up_and_is_ready()
     )
     counts = await repo.counts(ns.org, ns.ns, model=MODEL, after="", upto=None)
     assert counts["dead"] == 400 and counts["dead"] < docs.DEAD_ROWS_SHARE * counts["n"]
-    sampled = await repo.sample(ns.org, ns.ns, model=MODEL, vectors=vi.RECALL_SAMPLE_VECTORS)
-    retired = [key for key in sampled if key[0] == HOT and key[2] <= 40]
-    assert retired, "no sampled vector is a retired copy: a check would not see the crowd"
-    # The candidates of a retired copy are retired copies, all of them, and none of
-    # its nearest keys is left.
-    asked: dict[str, Any] = {"model": MODEL, "of": retired[0], "count": vi.CANDIDATE_COUNT}
+    # The candidates of a retired copy are retired copies, all of them: a recall check
+    # of this index would find none of its nearest keys.
+    asked: dict[str, Any] = {"model": MODEL, "of": (HOT, 0, 1), "count": vi.CANDIDATE_COUNT}
     asked.update(candidate_list=settings.vector_hnsw_ef_search, seconds=vi.VERIFY_READ_SECONDS)
     crowd = await repo.candidates_of_stored(ns.org, ns.ns, **asked)
     assert len(crowd) == vi.CANDIDATE_COUNT and all(c["retired"] for c in crowd)
-    assert await repo.nearest_keys(ns.org, ns.ns, **asked, keys=20) == {}
 
     await ns.found_stale()
     again = await ns.until_ready()
@@ -393,9 +422,11 @@ async def test_a_stale_index_counts_the_rows_its_catch_up_copied() -> None:
 
 
 async def test_a_build_held_for_the_budget_is_ready_once_its_graph_fits() -> None:
-    """The graph of another ready index fills the memory budget: the build is held,
-    naming the budget and its own loaded bytes, and its next turn writes nothing. On
-    the turn that finds the room back it goes on to the recall check, with no reset."""
+    """The graph of another ready index fills the memory budget: the build is held once
+    its staging table's parts settle, naming the budget and its own loaded bytes, with
+    its rows kept there and no graph asked for, and its next turn writes nothing. On the
+    turn that finds the room back it goes on to its graphs and the recall check, with no
+    reset."""
     ns = _Namespace("idx-held")
     await ns.add_documents("a", 30)
     await ns.set_method(vi.HNSW)
@@ -413,13 +444,14 @@ async def test_a_build_held_for_the_budget_is_ready_once_its_graph_fits() -> Non
     stamped = await ns.stamp()
     assert await ns.turn(other_graphs=limit) == vi.HELD
     assert await ns.stamp() == stamped
-    assert await ns.index_is_the_live_chunks() == 30 * CHUNKS_PER_DOC
+    assert len(await ns.rows(_STAGED_ROWS)) == 30 * CHUNKS_PER_DOC
+    assert await ns.rows(_INDEX_ROWS) == []
 
     ready = await ns.until_ready()
 
     assert "reason" not in ready.detail and vi.LIMIT not in ready.detail
     assert ready.detail["checked_recall"] >= vi.RECALL_FLOOR and ready.reset == 0
-    assert set(ready.ages_ms) == READY_TIMES
+    assert set(ready.ages_ms) - {vi.PARTS_AT} == READY_TIMES
     assert await ns.index_is_the_live_chunks() == 30 * CHUNKS_PER_DOC
 
 
@@ -439,6 +471,7 @@ async def test_copies_of_one_text_under_many_addresses_do_not_fail_the_recall_ch
     assert await ns.index_is_the_live_chunks() == 20 * CHUNKS_PER_DOC + 60
     # A copy's nearest keys are the copies before the others, in key order, as the
     # exact scan returns them.
+    await ns.stage()
     own = ("doc://copy/030", 0, 1)
     asked: dict[str, Any] = {"model": MODEL, "of": own}
     found = await repo.nearest_keys(
@@ -472,6 +505,7 @@ async def test_more_copies_of_one_vector_than_a_read_has_candidates_do_not_fail_
 
     assert state.detail["checked_recall"] == 1.0
     assert await ns.index_is_the_live_chunks() == 20 * CHUNKS_PER_DOC + copies
+    await ns.stage()
     sampled = await repo.sample(ns.org, ns.ns, model=MODEL, vectors=vi.RECALL_SAMPLE_VECTORS)
     of_copies = [key for key in sampled if key[0].startswith("doc://copy/")]
     assert of_copies, "no sampled vector is a copy: the check did not see the tie"
@@ -506,10 +540,11 @@ async def test_a_recall_check_cut_between_two_vectors_scores_the_sample_it_began
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A check that a pass's budget cuts keeps the keys it has still to search in the
-    `build` row, and the passes that follow search those: chunks written in between
-    change what a new draw would hold and not what the check scores. A kept key the
-    index does not hold starts the check over, with nothing counted from before. The
-    exact scan names a key that two live rows hold once."""
+    `build` row, and the passes that follow search those: chunks copied into the
+    staging table in between change what a new draw would hold and not what the check
+    scores. A kept key the staging table does not hold starts the check over, with
+    nothing counted from before. The exact scan names a key that two live rows hold
+    once."""
     ns = _Namespace("idx-check-cut")
     await ns.add_documents("a", 4)
     await ns.set_method(vi.HNSW)
@@ -527,50 +562,53 @@ async def test_a_recall_check_cut_between_two_vectors_scores_the_sample_it_began
     monkeypatch.setattr(repo, "nearest_keys", nearest_keys)
     # A turn's budget is spent once it searched one sampled vector.
     monkeypatch.setattr(engine.Pass, "spent", lambda self: bool(in_turn))
+    turn = ns.turn
 
-    async def turn() -> vi.IndexState:
+    async def one_turn(**kw: Any) -> str:
         in_turn.clear()
-        await ns.turn()
-        return await ns.state()
+        return await turn(**kw)
 
-    assert await ns.turn() == vi.BUILDING  # the build begins; the drop is a later turn's
-    state = await turn()
+    monkeypatch.setattr(ns, "turn", one_turn)
+
+    state = await ns.until(lambda _: bool(searched))
     sampled = await repo.sample(ns.org, ns.ns, model=MODEL, vectors=3)
     assert state.build == vi.BUILDING and searched == sampled[:1]
     assert state.detail["recall"]["left"] == [list(key) for key in sampled[1:]]
-    # Two more documents, with their index rows: a new draw holds other keys.
+    # Two more documents, copied into the staging table: a new draw holds other keys.
     await ns.add_documents("b", 2)
-    await repo.fill(ns.org, ns.ns, model=MODEL, dim=width, after="", upto="doc://~", rows=1000)
+    await ns.stage()
     assert await repo.sample(ns.org, ns.ns, model=MODEL, vectors=3) != sampled
-    assert (await turn()).build == vi.BUILDING
-    state = await turn()
+    state = await ns.until_ready()
 
-    assert state.build == vi.READY and state.detail["checked_recall"] == 1.0
+    assert state.detail["checked_recall"] == 1.0
     assert searched == sampled and "recall" not in state.detail
 
-    # A check whose kept keys the index does not all hold: its sums are of no sample
-    # the index can still be scored on.
+    # A check whose kept keys the staging table does not all hold: its sums are of no
+    # sample the graphs can still be scored on.
+    await ns.stage()
     kept = {"left": [["doc://gone", 0, 1], list(sampled[0])], "hits": 0, "wanted": 10}
-    walk = {"phase": vi.PHASE_SETTLE, "recall": kept}
+    walk = {"phase": vi.PHASE_VERIFY, vi.STAGING: True, vi.SERVING: vi.BRUTE_FORCE}
+    walk["recall"] = kept
+    begun = {k: v for k, v in state.detail.items() if k not in (vi.READY_AT, vi.AUDITED_AT)}
     await index_state.write_build(
         DOCUMENT_INDEX,
         ns.org,
         ns.ns,
         vi.BUILDING,
-        detail=json.dumps({**state.detail, **walk}),
+        detail=json.dumps({**begun, **walk}),
         actor="test",
     )
     del searched[:]
     drawn = await repo.sample(ns.org, ns.ns, model=MODEL, vectors=3)
-    for _ in range(3):
-        state = await turn()
-    assert state.build == vi.READY and state.detail["checked_recall"] == 1.0
+    state = await ns.until_ready()
+    assert state.detail["checked_recall"] == 1.0
     assert searched == drawn
 
     await get_client().execute(_INSERT_SECOND_ROWS, {**ns.params, "uri": "doc://a/00000"})
+    await ns.stage()
     own = sampled[0]
     asked = {**ns.params, "dim": width, "of_uri": own[0], "of_idx": own[1], "of_v": own[2]}
-    rows = await get_client().query_all(repo.EXACT_NEIGHBOURS, {**asked, "k": 1000})
+    rows = await get_client().query_all(repo.EXACT_NEIGHBOURS_STAGING, {**asked, "k": 1000})
     keys = [repo._key(row) for row in rows]
     live = {key[:3] for key in await ns.rows(_LIVE_CHUNKS)}
     assert len(keys) == len(set(keys)) and set(keys) == live - {own}

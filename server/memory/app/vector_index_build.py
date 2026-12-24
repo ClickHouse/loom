@@ -1,7 +1,7 @@
 """The build of each namespace's memory vector index: core's build
 (`server/core/vectors/index/build.py`) over the statements of
-`server/memory/store/vector_index.py`, with the erasure steps, the embedder and the
-worker's pass context as its hooks.
+`server/memory/store/vector_index.py`, with the erasure steps, the embedder, the audit
+log and the worker's pass context as its hooks.
 
 A namespace gets an index when its `method` row says `hnsw`; nothing here writes that
 row. Its build waits for a build slot and for room in the vector index memory budget
@@ -11,12 +11,16 @@ turned off while that budget is 0: the build then drops every partition.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from typing import Any
+
 from server.core.vectors.index import build
 from server.embedding import get_embedder
 from server.erasure.app import saga_steps
 from server.memory.domain import vector_index as memory_index
 from server.memory.domain.vector_index import INDEX_SPECS, MEMORY_INDEX
 from server.memory.store import vector_index as repo
+from server.observability import audit
 from server.workers import pass_context
 
 WORKER = MEMORY_INDEX.worker
@@ -26,9 +30,18 @@ def _model() -> str:
     return get_embedder().model_name
 
 
+async def _audit(event: str, org: str, namespace: str, subject: Mapping[str, Any]) -> None:
+    """One audit row of the build's, written by its worker's actor; never raises."""
+    await audit.emit(
+        event, org=org, namespace=namespace, actor=MEMORY_INDEX.actor, subject=dict(subject)
+    )
+
+
 HOOKS = build.BuildHooks(
     drop=saga_steps.drop_memory_vectors_of_build,
     delete_build_row=saga_steps.delete_memory_vector_build_row,
+    drop_partitions=saga_steps.drop_vector_partitions_of_build,
+    audit=_audit,
     model=_model,
     check_stop=pass_context.check_stop,
     note_failure=pass_context.note_failure,

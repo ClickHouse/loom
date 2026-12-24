@@ -10,6 +10,7 @@ hourly audit due at its next turn.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -73,32 +74,39 @@ def stamp(ms: int) -> str:
 
 
 async def build_until_ready(org: str, namespace: str, *, model: str) -> vi.IndexState:
-    """The build's turns for the namespace until its index is `ready`: one that begins
-    and one that builds an index of this size, and a few more for a merge or a second
-    catch-up walk. The test is the namespace's only writer and no search holds an
-    older state, so neither the drop nor the catch-up waits."""
+    """The build's turns for the namespace until its index is `ready`, half a second
+    apart while the staging table's merges and the mutation that builds its graphs run
+    in the background. The test is the namespace's only writer and no search holds an
+    older state, so neither the drop nor the catch-up waits, and the build takes the
+    staging table's parts as they are once their count stops falling."""
     ch = get_client()
     whole_after_ms, engine.whole_after_ms = engine.whole_after_ms, lambda: 0
     unread_after_ms, engine.unread_after_ms = engine.unread_after_ms, lambda: 0
+    settle, vi.MERGE_SETTLE_SECONDS = vi.MERGE_SETTLE_SECONDS, 0
     try:
         outcomes: list[str] = []
-        while vi.READY not in outcomes[-1:] and len(outcomes) < 8:
+        while vi.READY not in outcomes[-1:] and len(outcomes) < 120:
+            if outcomes:
+                await asyncio.sleep(0.5)
             below_age_ms, below_live = await instances.read_below(ch, DOCUMENT_INDEX.migration)
+            _, staging_live = await instances.read_below(ch, DOCUMENT_INDEX.staging_migration)
             env = engine.Pass(
                 plane=build.DOCUMENTS,
                 model=model,
                 width=await index_state.declared_width(DOCUMENT_INDEX),
                 below_age_ms=below_age_ms,
                 below_live=below_live,
+                staging_live=staging_live,
                 limit=await budget.limit_bytes(),
             )
             state = await index_state.build_state(DOCUMENT_INDEX, org, namespace)
             outcomes.append(await engine.advance(state, env))
-        assert outcomes[-1] == vi.READY, outcomes
+        assert outcomes[-1] == vi.READY, outcomes[-10:]
         return await index_state.build_state(DOCUMENT_INDEX, org, namespace)
     finally:
         engine.whole_after_ms = whole_after_ms
         engine.unread_after_ms = unread_after_ms
+        vi.MERGE_SETTLE_SECONDS = settle
 
 
 async def audit_due(org: str, namespace: str) -> None:

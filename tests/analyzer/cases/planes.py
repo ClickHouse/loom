@@ -908,7 +908,7 @@ _INDEX_BUILD_ROWS = rows_by_substring(
         "SELECT DISTINCT _partition_id": [{"partition_id": "0a1b"}],
         "uniqExact(source_uri": [{"n": 1, "keys": 1, "dead": 0}],
         "FROM system.parts": [
-            {"parts": 1, "n": 1, "estimate": 1, "part_rows": [1], "disk_bytes": 0}
+            {"parts": 1, "n": 1, "estimate": 1, "part_rows": [1], "disk_bytes": 0, "graphs": 0}
         ],
         "FROM loom.instances": [{"newest_age_ms": 1, "live": 0}],
         "is_done = 0": [],
@@ -921,8 +921,9 @@ _INDEX_BUILD_ROWS = rows_by_substring(
 
 async def _vector_index_build(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Every statement of the index build: its state read and write, the walk and its
-    counts, the checks, the reads of a stored vector's candidates, the read that loads
-    the graphs, the fleet read and the delete of a stray `build` row."""
+    counts, the fill of the staging table, its parts, the graphs' mutation and its
+    state, the swap, the checks, the reads of a stored vector's candidates, the read
+    that loads the graphs, the fleet read and the delete of a stray `build` row."""
     from server.core import instances
     from server.core.vectors.index import state as S
     from server.erasure.store import steps_ledgers
@@ -944,12 +945,19 @@ async def _vector_index_build(ch: RecordingCH, c: dict[str, Any]) -> None:
         ch=ch,
     )
     await V.batch_end(ORG, NS, model="m", after="doc://a", rows=10, ch=ch)
-    await V.missing(ORG, NS, **span, ch=ch)
-    await V.fill(ORG, NS, **span, rows=10, ch=ch)
+    for staging in (False, True):
+        await V.missing(ORG, NS, **span, staging=staging, ch=ch)
+        await V.fill(ORG, NS, **span, rows=10, staging=staging, ch=ch)
+        await V.partition_ids(ORG, NS, model="m", staging=staging, ch=ch)
+        await V.stored_key(ORG, NS, model="m", staging=staging, ch=ch)
     await V.counts(ORG, NS, model="m", after="doc://a", upto="doc://b", ch=ch)
     await V.counts(ORG, NS, model="m", after="doc://b", upto=None, ch=ch)
     await V.parts(ORG, NS, model="m", ch=ch)
-    await V.sample(ORG, NS, model="m", vectors=1, ch=ch)
+    await V.staging_parts(ORG, NS, model="m", ch=ch)
+    await V.materialize("0a1b", ch=ch)
+    await V.materialize_state("0a1b", since="2026-01-01 00:00:00.000", ch=ch)
+    await V.replace("0a1b", ch=ch)
+    await V.staged(ch=ch)
     await V.sample(ORG, NS, model="m", vectors=30, ch=ch)
     own = ("doc://a", 0, 1)
     read: dict[str, Any] = {"model": "m", "of": own, "count": 160}
@@ -982,6 +990,7 @@ _MEMORY_INDEX_ROWS = rows_by_substring(
                 "estimate": 1,
                 "part_rows": [1],
                 "disk_bytes": 0,
+                "graphs": 0,
             }
         ],
     }
@@ -990,8 +999,9 @@ _MEMORY_INDEX_ROWS = rows_by_substring(
 
 async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Every statement of the memory index: its writes and purge request, the build's
-    walk, counts and checks, the reads of a stored vector's candidates and the read
-    that loads the graphs."""
+    walk, counts and checks, the fill of the staging table, its parts, the graphs'
+    mutation and its state, the swap, the reads of a stored vector's candidates and the
+    read that loads the graphs."""
     from server.core.vectors.index import state as S
     from server.erasure.store import steps_ledgers
     from server.memory.domain.vector_index import MEMORY_INDEX
@@ -1010,12 +1020,19 @@ async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     start = '["agent", "a", "-", "-", "k"]'
     span: dict[str, Any] = {"model": "m", "dim": 8, "after": "", "upto": start}
     await V.batch_end(ORG, NS, model="m", after="", rows=10, ch=ch)
-    await V.missing(ORG, NS, **span, ch=ch)
-    await V.fill(ORG, NS, **span, rows=10, ch=ch)
+    for staging in (False, True):
+        await V.missing(ORG, NS, **span, staging=staging, ch=ch)
+        await V.fill(ORG, NS, **span, rows=10, staging=staging, ch=ch)
+        await V.partition_ids(ORG, NS, model="m", staging=staging, ch=ch)
+        await V.stored_key(ORG, NS, model="m", staging=staging, ch=ch)
     await V.counts(ORG, NS, model="m", after="", upto=start, ch=ch)
     await V.counts(ORG, NS, model="m", after=start, upto=None, ch=ch)
     await V.parts(ORG, NS, model="m", ch=ch)
-    await V.sample(ORG, NS, model="m", vectors=1, ch=ch)
+    await V.staging_parts(ORG, NS, model="m", ch=ch)
+    await V.materialize("0a1b", ch=ch)
+    await V.materialize_state("0a1b", since="2026-01-01 00:00:00.000", ch=ch)
+    await V.replace("0a1b", ch=ch)
+    await V.staged(ch=ch)
     await V.sample(ORG, NS, model="m", vectors=30, ch=ch)
     own = ("agent", "a", "-", "-", "k", 1)
     read: dict[str, Any] = {"model": "m", "of": own, "count": 160}

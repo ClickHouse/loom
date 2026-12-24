@@ -41,6 +41,7 @@ from server.core.datetimes import as_aware_utc
 from server.core.vectors.index.domain import (
     BUILD,
     FILL_STARTED_AT,
+    GRAPH,
     GRAPH_BYTES,
     HNSW,
     METHOD,
@@ -50,6 +51,7 @@ from server.core.vectors.index.domain import (
     READY,
     READY_AT,
     RESET,
+    SERVING,
     HeldBytes,
     IndexState,
     build_rows,
@@ -152,12 +154,19 @@ WRITE_PURGE_DUE = (
     + f"), actor = EXCLUDED.actor, written_at = {_VERSION}"
 )
 
-# The value of every slot of the org's namespaces, and the reason its detail holds: what
-# the cached state holds. A `failed` build row of the release before this one, which gave
-# the reason `cache_too_small`, reads as held (`domain.slot_value`).
+# A `build` row, not `ready`, of a build that keeps the graph it replaces serving
+# (`domain.serves_graph`), of the table aliased `b`.
+_SERVES_GRAPH = (
+    f"COALESCE(b.value <> '{READY}' AND b.detail ->> '{SERVING}' = '{HNSW}' "
+    f"AND jsonb_typeof(b.detail -> '{GRAPH}') = 'object', false)"
+)
+# The value of every slot of the org's namespaces, the reason its detail holds, and
+# whether it serves a graph beside a build: what the cached state holds. A `failed`
+# build row of the release before this one, which gave the reason `cache_too_small`,
+# reads as held (`domain.slot_value`).
 STATE = (
-    "SELECT namespace, slot, value, detail ->> 'reason' AS reason "
-    "FROM loom.chunk_vector_state WHERE org = $1"
+    f"SELECT namespace, slot, value, detail ->> 'reason' AS reason, {_SERVES_GRAPH} "
+    "AS serves_graph FROM loom.chunk_vector_state b WHERE org = $1"
 )
 # Postgres's clock in epoch milliseconds, read once for the statement.
 _NOW_MS = "(SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint) AS now_ms"
@@ -186,21 +195,24 @@ _FILL_STARTS = (
 )
 FILL_STARTS_ORG = _FILL_STARTS.replace("<of>", "")
 FILL_STARTS = _FILL_STARTS.replace("<of>", " AND namespace = ANY($3::text[])")
-# A build row's recorded graph bytes; a figure that is not a whole number counts 0.
+# A build row's recorded graph bytes, of the graph that serves beside a build where one
+# does; a figure that is not a whole number counts 0.
+_FACTS = f"(CASE WHEN {_SERVES_GRAPH} THEN b.detail -> '{GRAPH}' ELSE b.detail END)"
 _RECORDED = (
-    f"CASE WHEN jsonb_typeof(b.detail -> '{GRAPH_BYTES}') = 'number' "
-    f"AND (b.detail ->> '{GRAPH_BYTES}') ~ '^[0-9]+$' "
-    f"THEN (b.detail ->> '{GRAPH_BYTES}')::numeric ELSE 0 END"
+    f"CASE WHEN jsonb_typeof({_FACTS} -> '{GRAPH_BYTES}') = 'number' "
+    f"AND ({_FACTS} ->> '{GRAPH_BYTES}') ~ '^[0-9]+$' "
+    f"THEN ({_FACTS} ->> '{GRAPH_BYTES}')::numeric ELSE 0 END"
 )
-# The graph bytes of every build row that is ready, or has been and is catching up, of a
-# namespace whose method is `hnsw`, summed over the deployment, the org $1 and its
-# namespace $2.
+# The graph bytes of every build row that is ready, or has been and is catching up, or
+# serves a graph beside a build, of a namespace whose method is `hnsw`, summed over the
+# deployment, the org $1 and its namespace $2.
 GRAPH_BYTES_HELD = (
     f"SELECT COALESCE(SUM({_RECORDED}), 0) AS deployment, "
     f"COALESCE(SUM({_RECORDED}) FILTER (WHERE b.org = $1), 0) AS org_bytes, "
     f"COALESCE(SUM({_RECORDED}) FILTER (WHERE b.org = $1 AND b.namespace = $2), 0) "
     "AS namespace_bytes FROM loom.chunk_vector_state b "
-    f"WHERE b.slot = '{BUILD}' AND (b.value = '{READY}' OR b.detail ? '{READY_AT}') "
+    f"WHERE b.slot = '{BUILD}' AND (b.value = '{READY}' OR b.detail ? '{READY_AT}' "
+    f"OR {_SERVES_GRAPH}) "
     "AND EXISTS (SELECT 1 FROM loom.chunk_vector_state m WHERE m.org = b.org "
     f"AND m.namespace = b.namespace AND m.slot = '{METHOD}' AND m.value = '{HNSW}')"
 )
