@@ -711,6 +711,44 @@ async def test_over_mcp_a_meeting_page_leaves_its_graph_the_room_the_reply_sends
     assert sent <= chars < units.reply_chars(payload)
 
 
+@pytest.mark.parametrize("mcp", [False, True], ids=["http", "mcp"])
+def test_the_graph_of_a_read_without_text_gets_what_the_budget_leaves_beside_the_rest(
+    mcp: bool,
+) -> None:
+    """The graph of a read without text (the graph alone, or `fields` without `content`)
+    gets what the budget leaves beside the rest of the answer. Over HTTP that is the rest
+    as dumped, every null with it, and no more: HTTP adds no hint. Over MCP the rest is
+    measured as the reply sends it, and the room a page leaves is kept besides
+    (`fetch_page.PAGE_MARGIN_CHARS`)."""
+    from server.knowledge.api.models_links import Graph
+    from server.knowledge.domain import fetch_page
+    from server.transport.lean_results import answer_as_sent, sent_form
+    from server.transport.reply_budget import reply_budget
+
+    out = KnowledgeGetOutput(found=True, source_uri=ISSUE, namespace="pub")
+    out._projection = None
+    inp = KnowledgeGetInput(org=ORG, namespace="pub", source_uri=ISSUE, links={"depth": 2})
+    chars = 8000
+    if mcp:
+        budget = reply_budget(
+            chars, None, mcp=True, sent_form=sent_form(KnowledgeGetOutput, {}), sent_adds=dict
+        )
+    else:
+        budget = ReplyBudget(chars, "call")
+    with bind_budget(budget):
+        room = document_reads._graph_room(out, inp)
+
+    assert room is not None
+    empty = Graph(nodes=[], edges=[]).model_dump(mode="json")
+    dumped = {**out.model_dump(mode="json"), "graph": empty}
+    if mcp:
+        sent = answer_as_sent(KnowledgeGetOutput, out.model_dump(mode="json"))
+        least = units.reply_chars({**sent, "graph": empty}) - units.reply_chars(empty)
+        assert room.chars == chars - least - fetch_page.PAGE_MARGIN_CHARS
+    else:  # as a build that measures every answer as dumped leaves it
+        assert room.chars == chars - units.reply_chars(dumped) + units.reply_chars(empty)
+
+
 @pytest.mark.parametrize("links", [{"depth": 2}, None], ids=["with links", "an item's read"])
 async def test_a_page_of_the_text_reads_on_without_the_graph(
     world: LinkWorld, links: dict[str, Any] | None

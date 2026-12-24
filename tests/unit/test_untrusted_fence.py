@@ -2757,6 +2757,101 @@ def test_a_meeting_page_keeps_its_continuation_beside_what_the_transport_adds(
     assert _joined(pages) == text
 
 
+def test_a_meeting_page_read_for_an_audience_keeps_its_continuation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The audience a read is served for, which the transport echoes after the handler
+    (`gates.echoed`), and the `include_per_item` entry it adds to `applied`
+    (`gates._with_per_item_entry`) are measured beside the page: an audience of the longest
+    address a person audience takes, in letters the reply writes escaped, beside the
+    per-item entry and a mentor's hint as long as one can be, leaves each page of a
+    meeting with 450 participants its `cut.next` and within the ceiling as sent."""
+    from unittest.mock import AsyncMock
+
+    from server.auth import aliases
+    from server.auth import reach as auth_reach
+    from server.core import per_item_scope
+    from server.insights.app.mentor_rules import HINT_CHARS
+    from server.knowledge.app import document_reads
+    from server.settings import settings
+    from server.transport import mcp_call
+
+    text = _meeting_text(800)
+    _copied_document(monkeypatch, text, people=450)
+    discussion = document_reads._discussion
+
+    async def counted(*args: Any, **kwargs: Any) -> Any:
+        per_item_scope.note_left_out(["copy-1", "copy-2"])  # a read that counts
+        return await discussion(*args, **kwargs)
+
+    async def namespaces(_org: str, _audience: Any) -> frozenset[str]:
+        return frozenset({"team"})
+
+    monkeypatch.setattr(document_reads, "_discussion", counted)
+    monkeypatch.setattr(auth_reach, "_namespaces", namespaces)
+    monkeypatch.setattr(auth_reach, "state", AsyncMock(return_value="enforced"))
+    monkeypatch.setattr(aliases, "verified_owner", AsyncMock(return_value="pat"))
+    hint = ("knowledge_" + "h" * 30, ("Read the turns with include_turns. " * 7)[:HINT_CHARS])
+    monkeypatch.setattr(mcp_call, "_mentor_hint", lambda *_args: hint)
+    audience = "user:" + "\u00e9" * 200 + "@" + "x" * 49 + ".org"  # a 254-character address
+    call = _claude_code(monkeypatch)
+    arguments = {"source_uri": _MEETING, "audience": audience, "include_per_item": False}
+    pages = _pages(call, arguments)
+    first = pages[0]["structuredContent"]
+    assert first["audience"] == audience and first["hint"] == hint[1]
+    assert [a["field"] for a in first["applied"]] == ["include_per_item"]
+    assert len(pages) > 2
+    for page in pages[:-1]:
+        assert page["structuredContent"]["cut"]["next"]["arguments"]["op"] == "knowledge.get"
+    assert all(_sent_size(p) <= settings.mcp_reply_max_chars for p in pages)
+    assert _joined(pages) == text
+
+
+def test_a_page_of_a_copied_document_read_at_a_past_time_counts_its_coverage_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The text block of a read at another time writes the answer's coverage sentence on a
+    line before the JSON (`lean_results.tool_text`), beside the line on the fence markers,
+    and the page counts both: each page of an exact read at a past time of a document
+    copied from outside Loom, with a long coverage sentence and a mentor's hint as long as
+    one can be, fits the ceiling as sent and keeps its `cut.next`, and the pages join."""
+    from datetime import UTC, datetime
+    from unittest.mock import AsyncMock
+
+    from server.core.read_envelope import Coverage
+    from server.insights.app.mentor_rules import HINT_CHARS
+    from server.knowledge.app import past_time
+    from server.knowledge.store import documents
+    from server.settings import settings
+    from server.transport import mcp_call
+
+    text = _meeting_text(3000)
+    _copied_document(monkeypatch, text)
+    summary = " ".join(["Read as recorded then; the retention window may have removed some."] * 10)
+    block = Coverage(complete=False, summary=summary)
+
+    async def get_past(input: Any) -> Any:
+        row = await documents.get_one(input.org, input.namespace, input.source_uri)
+        return await past_time._exact(input, row, past_time._now())
+
+    monkeypatch.setattr(past_time, "_fenced", AsyncMock(return_value=False))
+    monkeypatch.setattr(past_time, "_coverage", AsyncMock(return_value=block))
+    monkeypatch.setattr(past_time, "get_past", get_past)
+    hint = ("knowledge_" + "h" * 30, ("Read the turns with include_turns. " * 7)[:HINT_CHARS])
+    monkeypatch.setattr(mcp_call, "_mentor_hint", lambda *_args: hint)
+    call = _claude_code(monkeypatch)
+    at = datetime(2026, 2, 1, tzinfo=UTC).isoformat()
+    pages = _pages(call, {"source_uri": _MEETING, "known_as_of": at})
+    first = pages[0]
+    assert first["structuredContent"]["as_recorded"] == "exact"
+    assert summary in first["content"][0]["text"].split("\n")
+    assert len(pages) > 2
+    for page in pages[:-1]:
+        assert page["structuredContent"]["cut"]["next"]["arguments"]["op"] == "knowledge.get"
+    assert all(_sent_size(p) <= settings.mcp_reply_max_chars for p in pages)
+    assert _joined(pages) == text
+
+
 def test_a_copied_meeting_cut_for_its_depth_is_planned_with_its_nulls(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

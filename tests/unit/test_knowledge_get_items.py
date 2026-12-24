@@ -676,17 +676,27 @@ async def test_a_paged_first_item_fills_the_budget_beside_the_rest(
     assert BUDGET - 2 * margin < size <= BUDGET - margin
 
 
-async def test_each_item_is_measured_with_every_null_under_a_sent_form(
-    world: dict[str, Any],
+@pytest.mark.parametrize("sent", ["form", "adds"])
+async def test_each_item_is_measured_as_dumped_under_the_reply_s_own_measure(
+    world: dict[str, Any], sent: str
 ) -> None:
-    """Fails when an item's read measures through the transport's sent form
+    """Fails when an item's read measures through the transport's measure of the reply
     (`ReplyBudget.as_sent`): whether MCP leaves an answer's empty values out turns on every
-    item it serves (`lean_results.answer_as_sent`), which no item's read knows. Under a
-    sent form that would leave every value out, a long first item is served the page a
+    item it serves (`lean_results.answer_as_sent`), which no item's read knows, and what
+    the reply adds beside the answer, and the clamp of its `reply_chars`, the room `_held`
+    keeps holds once. Under a sent form that would leave every value out, or additions
+    and a clamp that would take most of the budget, a long first item is served the page a
     budget that sends each item as dumped serves."""
     asked = _items(LONG, "docs/1.md", reply_chars=BUDGET)
     as_dumped = await _get(asked, BUDGET)
-    with bind_budget(ReplyBudget(BUDGET, "call", sent_form=lambda _answer: {})):
+    if sent == "form":
+        budget = ReplyBudget(BUDGET, "call", sent_form=lambda _answer: {})
+    else:
+        pad = "x" * (BUDGET // 2)
+        budget = ReplyBudget(
+            BUDGET, "connection", 2 * BUDGET, sent_adds=lambda answer: {**answer, "pad": pad}
+        )
+    with bind_budget(budget):
         out = await document_reads.handle_knowledge_get(asked)
     assert (out.items or [])[0].truncated and _dumped(out) == _dumped(as_dumped)
 

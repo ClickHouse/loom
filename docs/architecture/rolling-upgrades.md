@@ -19047,17 +19047,20 @@ in ClickHouse as before.
      takes beside its page's text, and the graph room of a read with `links`, without the
      empty values the MCP reply leaves out, unless the call asks to explain, comes through
      the assistant toolset or the answer nests past `MAX_NESTING`, and with what the reply
-     adds from the request: the clamp of `reply_chars`, the request's `degraded` notes,
-     `ignored_args`, the namespace notes and the continuation as the listing names it. N-1
-     counts every null and leaves those additions to the page margin. So over MCP N serves
+     adds from the request: the clamp of `reply_chars`, the `include_per_item` entry, the
+     audience echoed, the request's `degraded` notes, `ignored_args`, the namespace notes
+     and the continuation as the listing names it. N-1 counts every null and leaves those
+     additions to the page margin. So over MCP N serves
      longer pages than N-1, and at the default `mcp_reply_max_chars` it serves a copied
      meeting of about 435 to 628 participants with no person keys, which N-1 refuses with
      `reply_budget_too_small`. Each page names the next by the characters served
      (`reply_offset`) and the digest of the text (`reply_set`), which both builds read
      alike, so pages that N and N-1 serve in turn join to the same text; a continuation of
      such a meeting that reaches N-1 is refused there as its first call is, and a retry
-     that reaches N serves it. HTTP, each item of a read of several documents and a page of
-     the passages of a past read count every null on both builds. Nothing is stored, so a
+     that reaches N serves it. HTTP (the graph room of a read without text too), each item
+     of a read of several documents and a page of the passages of a past read are measured
+     as dumped on both builds, every null with them, and leave what the reply adds to the
+     margin. Nothing is stored, so a
      rollback needs no step. `tests/unit/test_untrusted_fence.py`,
      `tests/unit/test_item_links_walk.py`, `tests/unit/test_knowledge_get_items.py` and
      `tests/unit/test_mcp_lean_results.py` check N's side; the mixed-version gate does not

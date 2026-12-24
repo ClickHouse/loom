@@ -12,7 +12,8 @@ beside a field a card refuses (`catalog_fetch.check_shown`). Under a reply budge
 are served in order while they fit beside what the rest take as deferred items; the first
 is served, a page of it when it is long (its own `cut.next` reads on), or the call is
 refused, and the rest answer `deferred: true`, read by the answer's `cut.next`. Each item,
-its page too, is measured with every null, on MCP too (`ReplyBudget.as_sent`). A deferred
+its page too, is measured with every null, on MCP too, and without what the reply adds
+beside the answer, which the answer holds once (`ReplyBudget.as_sent`). A deferred
 item read in a batch keeps nothing of its read: its publication proofs are dropped with it.
 With `links`, one graph walks from every item the caller may read, read or deferred,
 before the items are read, so they are fitted beside the least graph the answer serves,
@@ -206,7 +207,7 @@ async def handle_items(
     max_items = settings.knowledge_fetch_max_items
     reading = items[:max_items]
     try:
-        served = await _served(input, budget, reading, walk, one, partial(one, fresh=True))
+        served = await _served(input, budget, items, max_items, walk, one, partial(one, fresh=True))
     finally:
         holders.release()
     if persons_read and not input.fresh:  # a deferred item's read made its lookup too
@@ -225,23 +226,27 @@ async def handle_items(
 async def _served(
     input: KnowledgeGetInput,
     budget: ReplyBudget,
-    reading: Sequence[FetchItem],
+    items: Sequence[FetchItem],
+    max_items: int,
     walk: LinkWalk | None,
     read: ReadItem,
     read_fresh: ReadItem,
 ) -> list[Read]:
-    """The reads of the items of `reading` the answer serves, by `read`, or by `read_fresh`
-    for a call with `fresh`: with no budget every one, a few at a time; else the first
-    that fit `budget` beside the rest of the call's items held as deferred (`_held`,
-    `_fitted`). Each is measured with every null, on MCP too: whether MCP drops an
-    answer's empty values turns on the depth of every item it serves
-    (`lean_results.answer_as_sent`), which no item's read knows."""
+    """The reads of the call's `items` the answer serves, by `read`, or by `read_fresh` for
+    a call with `fresh`: with no budget every one of the first `max_items`, a few at a
+    time; else the first that fit `budget` beside the rest held as deferred (`_held`,
+    `_fitted`). Each item is measured as dumped, every null with it, on MCP too: whether
+    MCP drops an answer's empty values turns on the depth of every item it serves
+    (`lean_results.answer_as_sent`), which no item's read knows. What the reply adds
+    beside the answer (`ReplyBudget.sent_adds`, a clamp of `reply_chars`) is held once,
+    by the room `_held` keeps, and not again by each item."""
+    reading = items[:max_items]
     if budget.chars is None:  # nothing but the items past the bound is deferred
         at_once = len(reading) if input.fresh else _ITEM_READS_AT_ONCE
         return await _a_few_at_a_time(read_fresh if input.fresh else read, reading, at_once)
-    budget = replace(budget, sent_form=None)
+    budget = replace(budget, sent_form=None, sent_adds=None, clamped_from=None)
     with bind_budget(budget):
-        held = _held(input, input.items or [], budget, walk, settings.knowledge_fetch_max_items)
+        held = _held(input, items, budget, walk, max_items)
         return await _fitted(input, reading, budget, held, read, read_fresh)
 
 

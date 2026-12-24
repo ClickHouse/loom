@@ -1349,17 +1349,20 @@ def _graph_room(
     is measured as the reply sends it (`_sent_chars`) with the room a page leaves
     (`fetch_page.PAGE_MARGIN_CHARS`), and with text the least page of it
     (`fetch_page.PAGE_MIN_CHARS`), so the graph never leaves the text no room; None with no
-    budget. The rest is measured without a graph, whose key the room then holds
-    (`_GRAPH_KEY_CHARS`): an empty graph is a value MCP leaves out. A graph's share of the
-    reply is its own measure (`item_links_read.graph_chars`), as dumped: it is one value of
-    the measured answer, and MCP only leaves more of it out."""
+    budget. An answer without text keeps that room only where the transport counts what it
+    adds (`ReplyBudget.sent_adds`, MCP): over HTTP it is measured as dumped, every null
+    with it, and adds no hint. The rest is measured without a graph, whose key the room
+    then holds (`_GRAPH_KEY_CHARS`): an empty graph is a value MCP leaves out. A graph's
+    share of the reply is its own measure (`item_links_read.graph_chars`), as dumped: it
+    is one value of the measured answer, and MCP only leaves more of it out."""
     budget = current_budget()
     if budget.chars is None:
         return None
     bare = output.model_copy(update={"graph": None})  # a graph that is None is not dumped
     served, keep = output._served, output._projection
     if served is None or (keep is not None and "content" not in keep):
-        rest = budget.chars - _sent_chars(bare, budget) - fetch_page.PAGE_MARGIN_CHARS
+        margin = fetch_page.PAGE_MARGIN_CHARS if budget.sent_adds is not None else 0
+        rest = budget.chars - _sent_chars(bare, budget) - margin
     else:
         req = _page_request(input, served.text)
         text = _without_text(bare, input, req, budget)
@@ -2274,8 +2277,8 @@ def _sent_chars(output: KnowledgeGetOutput, budget: ReplyBudget) -> int:
     (`prompt_fence.fence_untrusted`), with the lines its text block writes before the JSON
     (`lean_results.tool_text`): the one that says what the markers mean and the coverage
     sentence of a read at another time. The room a page leaves
-    (`fetch_page.PAGE_MARGIN_CHARS`) holds the mentor's hint and a note taken after the
-    page is planned."""
+    (`fetch_page.PAGE_MARGIN_CHARS`) holds the mentor's hint and a note or
+    `include_per_item` count taken after the page is planned."""
     sent, lead = budget.as_sent(output.model_dump(mode="json")), 0
     if budget.fences_copied_text:
         nonce = prompt_fence.new_nonce()  # a fence is as long under any nonce
