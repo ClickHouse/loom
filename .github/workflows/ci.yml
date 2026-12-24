@@ -1492,6 +1492,7 @@ jobs:
           tests/integration/test_mirror_checked_list_http.py
           tests/integration/test_parked_pages.py::test_a_hit_changed_or_no_longer_readable_is_counted_and_the_rest_served
           tests/integration/test_slack_private_mirror_http.py
+          tests/integration/test_recording_attendee_read.py
           tests/integration/test_per_item_reads.py
           tests/integration/test_assigned_mirror_source.py::test_the_probe_is_invisible_to_every_other_principal
           tests/integration/test_assigned_mirror_source.py::test_a_list_older_than_the_bound_is_withheld_and_counted

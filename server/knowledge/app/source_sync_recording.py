@@ -33,8 +33,9 @@ A source whose audience is each meeting's attendees runs its turn in the namespa
 mirror (`source_sync_mirror.in_mirror`): each copy is stored at its address with the
 source's suffix (`sources.stored_uri`) and written with an access list of the meeting's
 host, its participants with an email and the source's groups (`kinds.recording.access`).
-The turn then brings every stored copy's groups to the source's and records the listing
-that lets its copies be read (`_vouch`).
+A turn that opened the store on the source's credential then brings every stored copy's
+groups to the source's and records the listing row with its start, which lets the copies
+be read, unless a refusal stopped the source (`_vouch`).
 
 A source's recording links follow its controls. Reads stop serving them the moment they
 are off; the turn then blanks the stored links before it opens the store (`_links_off_leg`),
@@ -644,8 +645,8 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     stored before any is written and add them to maps written without one. A source read
     by scope walks its users' dated listings (`recording_discovery`). A source whose
     audience is each meeting's attendees runs in the namespace's mirror, from its own
-    state and stamp there; `state` is then the namespace row, which holds only its
-    request."""
+    state and stamp there, and vouches for its copies' lists at the end (`_vouch`);
+    `state` is then the namespace row, which holds only its request."""
     if not recording_mirrored(src):
         detail = json_object(state.get("detail", ""))
         return (await _turn(src, detail, state.get("state_value", ""), run))[0]
@@ -654,6 +655,9 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         vouched = await _vouched_or_cleared(src, detail)
         result, rs = await _turn(src, detail, stamp, run)
         result.mirror = src.mirror
+        # A dependency failure is charged or held first, so a note the listing leaves
+        # leads the error that sets.
+        await sync.resolve_uncharged(src, result)
         # A turn that opened the store on the source's credential vouches for its start,
         # whatever cut it short after (the store's rate limit, one listing's failure).
         if rs is not None and result.status not in _NO_VOUCH:
