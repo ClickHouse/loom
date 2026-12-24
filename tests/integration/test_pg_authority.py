@@ -9975,8 +9975,10 @@ async def test_reports_answer_or_refuse_while_the_authoritys_sessions_are_cut_an
     call: Any, pg_conn: Any, org: str, ch_client: Any
 ) -> None:
     """While the authority's sessions are ended every 100 ms, each of the six reports
-    answers 200 or a 503 that names the authority, or the grant map's refusal of grants
-    it could not read there (never a 500, never another code). A
+    answers 200 or a 503 that names the authority, the grant map's refusal of grants it
+    could not read there, or, for `namespace.validate`, which carries session content,
+    the refusal of a session-protection proof that could not read the latch there (never
+    a 500, never another code). A
     200 either equals the answer from before the cut or names something it could not
     read that the answer before the cut read, and an audit or a validation that names
     one does not report complete coverage. Once the cut ends, every report answers as
@@ -10029,7 +10031,7 @@ async def test_reports_answer_or_refuse_while_the_authoritys_sessions_are_cut_an
         for r in responses:
             if r.status_code != 200:
                 assert r.status_code == 503, (op, r.status_code, r.text[:500])
-                refusal(r)
+                refusal(op, r)
                 continue
             answer = timeless(op, r.json())
             if _unread(op, answer) - _unread(op, kept[op]):
