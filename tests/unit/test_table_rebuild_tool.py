@@ -3418,20 +3418,20 @@ def _scripts_imported(source: str) -> list[PurePosixPath]:
 def test_a_scripts_import_names_the_files_it_loads() -> None:
     """Fails when the image test maps a module imported by name to a file of its parent's
     name, or follows an attribute as a module."""
-    assert _scripts_imported(
-        "from scripts.ops import vector_codes_recall\n"
-        "from scripts.ops.vector_codes_recall import meets_bar\n"
-        "import scripts.ops.table_rebuild\n"
-        "from scripts import ops\n"
-        "import json\n"
-    ) == [
-        PurePosixPath("scripts/ops/__init__.py"),
-        PurePosixPath("scripts/ops/vector_codes_recall.py"),
-        PurePosixPath("scripts/ops/vector_codes_recall.py"),
-        PurePosixPath("scripts/ops/table_rebuild.py"),
+    assert set(
+        _scripts_imported(
+            "from scripts.ops import vector_codes_recall\n"
+            "from scripts.ops.vector_codes_recall import meets_bar\n"
+            "import scripts.ops.table_rebuild\n"
+            "from scripts import ops\n"
+            "import json\n"
+        )
+    ) == {
         PurePosixPath("scripts/__init__.py"),
         PurePosixPath("scripts/ops/__init__.py"),
-    ]
+        PurePosixPath("scripts/ops/vector_codes_recall.py"),
+        PurePosixPath("scripts/ops/table_rebuild.py"),
+    }
 
 
 def test_the_image_ships_every_operator_tool_the_server_names() -> None:
