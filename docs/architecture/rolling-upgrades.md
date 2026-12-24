@@ -17894,8 +17894,8 @@ in ClickHouse as before.
      `tests/unit/test_namespace_ontology_derived.py` checks the gate; the mixed-version
      gate checks the wire fields (`derived_relations_across`).
 
-761. **A derive reads the text a read serves, and every item is derived again once the
-     fleet does** (`385_served_text_derive_gate.sql`, no statement;
+762. **A derive reads the text a read serves, and every item is derived again once the
+     fleet does** (`386_served_text_derive_gate.sql`, no statement;
      `item_links.SERVED_TEXT_MIGRATION`). N derives an item's links, mentions and facet
      values from the text a read serves of it, without the hidden passages a read leaves
      out (`item_links_write.served_text`), and its key outputs read that text with no

@@ -65,11 +65,11 @@ LINK_STORE_MIGRATION: Final = 317
 # write waits until every live replica runs it, so no replica that cannot alias or
 # retract what it stores still serves.
 LINK_WRITE_MIGRATION: Final = 324
-# schemas/migrations/385_served_text_derive_gate.sql: a record without the `text` part
+# schemas/migrations/386_served_text_derive_gate.sql: a record without the `text` part
 # every derive of this build stamps (`source_profile.TEXT_CLASS`) reads behind only once
 # every live replica derives from the text a read serves, so an item an earlier build
 # derived from the stored text, hidden passages in, is derived again.
-SERVED_TEXT_MIGRATION: Final = 385
+SERVED_TEXT_MIGRATION: Final = 386
 # The rows and estimated bytes of one link or alias insert, far under the server's
 # min_insert_block_size_rows and _bytes, so one statement is one part and one block of
 # its view: an item's new versions and tombstones land together or not at all.

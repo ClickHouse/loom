@@ -470,7 +470,7 @@ def test_the_journal_files() -> None:
         "383_knowledge_composites.sql",
         "384_notion_unshare_gate.sql",
         "385_namespace_ontology_derived.sql",
-        "385_served_text_derive_gate.sql",
+        "386_served_text_derive_gate.sql",
     ]
 
 
