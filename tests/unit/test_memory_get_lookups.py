@@ -36,9 +36,9 @@ def _row(agent: str) -> Any:
     return SimpleNamespace(agent=agent, user_id="-", memory_key="k")
 
 
-async def _served_agent(input: MemoryGetInput = _INPUT) -> str | None:
+async def _served_agent() -> str | None:
     """The agent of the row memory.get's lookup serves the caller; None for none."""
-    row = await hm._point_lookup(_MINE, input, fallback_at_once=True)
+    row = await hm._point_lookup(_MINE, _INPUT, fallback_at_once=True)
     return None if row is None else row.agent
 
 
@@ -111,17 +111,17 @@ async def test_the_any_agent_lookup_reads_the_label_scope_the_get_built(
         await asyncio.sleep(0)  # a read: the other lookup starts meanwhile
         return LabelScope(targets=targets)
 
-    async def get_by_key(identity: Any, key: str, **kw: Any) -> Any:
-        await label_scope.scope(identity.org, [identity.namespace])  # as the store's read does
-        return _row("mcp") if identity.agent == "*" else None
-
     async def no_removals(org: str) -> tuple[()]:
         return ()
 
+    monkeypatch.setattr(settings, "ch_pool_maxsize", 64)
     monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)
     monkeypatch.setattr(namespace_labels, "_removals", no_removals)
     monkeypatch.setattr(namespace_labels, "_scope", scope)
-    monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
+    hm._fallback_slots.cache_clear()
+    client = ch.CHClient()
+    client._client = _Driver({"*": _THEIRS})
+    monkeypatch.setattr(ch, "_ch", client)
     set_current_auth(
         AuthInfo(
             subject="alice",
@@ -132,9 +132,11 @@ async def test_the_any_agent_lookup_reads_the_label_scope_the_get_built(
         )
     )
     try:
-        served = await _served_agent()
+        with ch.own_write_reads():
+            served = await _served_agent()
     finally:
         set_current_auth(None)
+        hm._fallback_slots.cache_clear()
     assert (served, built_in_lane) == ("mcp", [False])
 
 
@@ -251,7 +253,7 @@ async def test_a_failed_any_agent_read_fails_only_a_get_whose_own_row_is_missing
     down = ConnectionError("clickhouse down")
     read = _reads(monkeypatch, {"claude-code": _row("claude-code"), "*": down})
     served = await _served_agent()
-    assert (served, read) == ("claude-code", ["claude-code", "*"])
+    assert (served, sorted(read)) == ("claude-code", ["*", "claude-code"])
 
     _reads(monkeypatch, {"claude-code": None, "*": down})
     with pytest.raises(ConnectionError):
@@ -343,7 +345,7 @@ async def test_an_any_agent_read_that_fails_after_the_answer_leaves_no_unretriev
     try:
         served = await _served_agent()
         release.set()
-        await asyncio.wait(leftover)  # its done callbacks, `retrieve_task` among them, run
+        await asyncio.wait(leftover)  # its done callbacks have run, `retrieve_task` too
         leftover.clear()
         gc.collect()  # a task whose error nobody retrieved reports it when collected
     finally:
