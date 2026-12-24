@@ -935,9 +935,11 @@ class AuthSettings(BaseModel):
     label_removals_max: Annotated[int, LIVE] = Field(default=10_000, ge=100, le=1_000_000)
     # Most rows one governance.declassify call may select; a larger selection is refused
     # 422 SCOPE_TOO_LARGE and is narrowed by run or time range. A confirm rewrites its rows
-    # one at a time, four to seven statements each, so this keeps one request within its
-    # time.
-    declassify_rows_max: Annotated[int, LIVE] = Field(default=1_000, ge=1, le=10_000)
+    # one at a time: a memory row in four to seven statements, a document that moves in
+    # about 30, as knowledge.move moves one. By that op's measurement (50 documents, four
+    # at a time, in 3.7-3.9 s), 100 documents that move take about 30 s one at a time, the
+    # op's budget; memory rows take less. Not measured on this op.
+    declassify_rows_max: Annotated[int, LIVE] = Field(default=100, ge=1, le=10_000)
     # Days a run's record of the namespaces it read is kept: a run begun within it may be
     # continued (`run.begin` `parent_run`), and an older one reads as unknown. Rows carry
     # their expiry from the write, so a change applies to rows written after it.
@@ -8757,10 +8759,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "facts.related": 60,
     # One frontier query per hop, up to max_hops.
     "facts.traverse": 200,
-    # A selection of at most declassify_rows_max rows, one decision statement per table;
-    # a confirm then rewrites each row in turn: a head read under both names and a fenced
-    # insert, then a supersede and a queue write for a row that moves, or the embedding
-    # and chunk relabels for one that stays. Not measured.
+    # A p99 target, not measured: a selection of at most declassify_rows_max rows, one
+    # decision statement per table; a confirm then rewrites each row in turn: a head read
+    # under both names and a fenced insert, then a supersede and a queue write for a row
+    # that moves, or the embedding and chunk relabels for one that stays; a document as
+    # knowledge.move moves one. 100 documents that move, one at a time, take about this
+    # long by knowledge.move's measurement.
     "governance.declassify": 30000,
     # A page of at most 200 rows over the rewritten tables, with at most three audit and
     # title reads for their cited items. Not measured.

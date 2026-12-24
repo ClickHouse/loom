@@ -843,9 +843,11 @@ by how many of their label namespaces the caller does not read, the namespaces d
 and `preview_sha256`. The hash covers the target, the selector, the entries dropped and
 each selected row's table, key and version, never counts or titles. A confirm sends the
 hash back; a selection that changed since is refused 409 `PRECONDITION_FAILED`, reason
-`preview_changed`. A selection past `declassify_rows_max` rows is refused 422
-`SCOPE_TOO_LARGE`: a confirm rewrites its rows one at a time, a few statements each, and
-the bound keeps one request within its time. Under the Postgres memory authority the
+`preview_changed`. A selection past `declassify_rows_max` rows (100 by default) is
+refused 422 `SCOPE_TOO_LARGE`. A confirm rewrites its rows one at a time: a memory row in
+four to seven statements, a document that moves in about 30, as `knowledge.move` moves
+one. By that op's measurement, 100 documents that move take about 30 s one at a time, the
+op's p99 target; a confirm itself is not measured. Under the Postgres memory authority the
 selection reads memory heads, working-memory blocks and document heads from Postgres: the
 versions a rewrite holds each row to.
 
@@ -885,7 +887,10 @@ does.
 
 With `reviewed` and a `run` (`''` for the writes made in no run), the call marks the
 target's Declared complete writes of that run reviewed as they are, which rewrites
-nothing; the target's admins and its declassify-role holders may.
+nothing; the target's admins and its declassify-role holders may. Its hash covers each
+write's time, its memory id or document source, and the document revision it stored. It
+marks at most 10,000 writes since the run's last review, whatever `declassify_rows_max`
+says; more are refused 422 `SCOPE_TOO_LARGE`.
 
 ### Labelled outputs
 
@@ -910,15 +915,17 @@ it lists. Its `pending` counts what each role reviews: a label namespace's runs 
 labelled rows, a target's runs of Declared complete writes.
 
 With `declassify_review` on a target, the worklist kind `labelled_output` lists one item
-per run and label set of its labelled rows to the label namespaces' declassify-role
-holders, and one per run with Declared complete writes since the run's last review to the
+per run of its labelled rows to each label namespace's declassify-role holders, however
+many of the run's label sets hold that namespace, waiting since the run's oldest such
+row, and one per run with Declared complete writes since the run's last review to the
 target's admins and declassify-role holders. A working namespace lists none. Each read
 of the waiting runs takes the longest waiting first up to a bound, past which the kind
-answers `capped` and its count is a floor. The `label_upkeep` pass counts the items of
-every org and the age of the oldest (`loom.governance.labelled_awaiting_review`,
-`..._oldest_s`), and leaves the gauges as they were when it runs out of time before the
-last org; `LoomLabelledReviewBacklog` fires once one has waited 7 days. `whoami` answers `declassifies: true` only to a caller
-with labelled outputs to review.
+answers `capped` and its count is a floor. Each `label_upkeep` pass first counts the
+items of every org and the age of the oldest (`loom.governance.labelled_awaiting_review`,
+`..._oldest_s`), before its recount of the removal summary, so a long recount never
+leaves them out; it leaves the gauges as they were when it runs out of time before the
+last org. `LoomLabelledReviewBacklog` fires once one has waited 7 days. `whoami` answers
+`declassifies: true` only to a caller with labelled outputs to review.
 
 A read served a labelled row (`memory.get`, `memory.get_by_id`, `memory.list`,
 `knowledge.get`) answers its `label`: the label namespaces, whether the label holds a

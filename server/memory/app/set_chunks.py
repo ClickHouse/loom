@@ -277,9 +277,11 @@ async def relabel_row_chunks(
 ) -> int:
     """Store the live chunks of the memory row `row` again with the label columns of its
     declassified version, each over itself as `_chunk_state_row` puts one back: a chunk
-    keeps no wider label than its row. A failure is logged, never raised: a chunk left
-    with the old label is served to fewer readers, never more. Returns the chunks
-    stored."""
+    keeps no wider label than its row. Every writer of the key shares its chunk session,
+    so only `row`'s own chunks are relabelled: its agent's, under its label before the
+    declassify, holding a passage of its value; another writer's chunk keeps its own
+    label. A failure is logged, never raised: a chunk left with the old label is served
+    to fewer readers, never more. Returns the chunks stored."""
     from server.core.ch import get_client
 
     client = ch or get_client()
@@ -292,10 +294,15 @@ async def relabel_row_chunks(
             user_id=str(row.user_id or "-"),
             strong=True,
         )
+        own_label = label_scope.carried(row, label_scope.DEPENDENT_COLUMNS)
+        passages = passage_identities(row.value, row.memory_type)
         relabelled = [
             _chunk_state_row(r, org=row.org, namespace=row.namespace, live=True)
             | {"label_set_id": label_set_id, "reach_removed": list(reach_removed)}
             for r in rows
+            if r.get("agent") == row.agent
+            and label_scope.carried(r, label_scope.DEPENDENT_COLUMNS) == own_label
+            and (int(r.get("chunk_index") or 0), _sha_text(r.get("content_sha256"))) in passages
         ]
         if relabelled:
             await _insert_chunk_states(client, relabelled)

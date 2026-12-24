@@ -183,10 +183,12 @@ async def test_rows_name_what_the_caller_reads_and_count_the_rest(
         reads.append("page")
         return rows
 
-    async def cited(org: str, targets: Any, **kw: Any) -> dict[tuple[str, str], tuple[str, ...]]:
+    async def cited(
+        org: str, targets: Any, **kw: Any
+    ) -> dict[tuple[str, str, str], tuple[str, ...]]:
         reads.append("cited")
         return {
-            ("m1", ""): (
+            ("team", "m1", ""): (
                 "memory:cited/known",
                 "memory:secret/hidden",
                 "knowledge:cited/kb://gone",
@@ -290,7 +292,8 @@ async def test_a_withheld_title_shows_neither_the_block_key_nor_the_address(
         return found
 
     async def cited(org: str, targets: Any, **kw: Any) -> dict[Any, Any]:
-        assert kw["uris"] == {"kb://acme/merger.md"}  # the address itself, read by its owner
+        # the address itself, read by its owner
+        assert kw["uris"] == {("team", "kb://acme/merger.md")}
         return {}
 
     monkeypatch.setattr(store, "sets_naming", sets_naming)
@@ -311,6 +314,46 @@ async def test_a_withheld_title_shows_neither_the_block_key_nor_the_address(
     for content in ("secret-plan", "merger"):
         assert content not in answer
     assert [r.id for r in out.rows] == ["b" * 64, "d" * 64]
+
+
+async def test_a_document_of_one_address_in_two_targets_shows_its_own_citations(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for ns in ("legal", "team", "ops", "cited"):
+        world["reach"][(ns, Role.VIEWER)] = True
+    world["reach"][("legal", Role.ADMIN)] = True
+    uri = "kb://acme/plan.md"
+    found = [
+        _selected("loom.documents", (shadow, uri), digit * 64, "Plan")
+        for shadow, digit in (("team~derived", "d"), ("ops~derived", "e"))
+    ]
+
+    async def sets_naming(org: str, entries: Any) -> dict[str, dict[int, tuple[str, ...]]]:
+        return {"team~derived": {2: ("hr#0", "legal#0")}, "ops~derived": {2: ("hr#0", "legal#0")}}
+
+    async def page(org: str, r: store.Rows, **kw: Any) -> list[store.Selected]:
+        return found
+
+    async def cited(org: str, targets: Any, **kw: Any) -> dict[Any, tuple[str, ...]]:
+        assert kw["uris"] == {("team", uri), ("ops", uri)}
+        return {("team", "", uri): ("memory:cited/a",), ("ops", "", uri): ("memory:cited/b",)}
+
+    async def heads(org: str, refs: Any, condition: str, params: Any) -> Any:
+        return {
+            ("memory", "cited", key): _head("loom.memory", "cited", key, key.upper())
+            for _, _, key in refs
+        }
+
+    async def where(params: Any, **kw: Any) -> str:
+        return "scoped"
+
+    monkeypatch.setattr(store, "sets_naming", sets_naming)
+    monkeypatch.setattr(store, "page", page)
+    monkeypatch.setattr(store, "cited", cited)
+    monkeypatch.setattr(store, "heads", heads)
+    monkeypatch.setattr(label_scope, "where", where)
+    out = await HANDLE(_list("rows"))
+    assert [[d.id for d in r.derived_from] for r in out.rows] == [["a"], ["b"]]
 
 
 async def test_the_namespaces_view_counts_what_waits_in_one_read_each(

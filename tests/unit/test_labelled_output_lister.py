@@ -1,5 +1,6 @@
-"""The `labelled_output` lister alone: one item per run, target and label set of a label
-namespace's rows in a target that asks for review, for a holder of its declassify role;
+"""The `labelled_output` lister alone: one item per run and target of a label namespace's
+rows in a target that asks for review, for a holder of its declassify role, whatever label
+sets hold the namespace;
 one per run with a Declared complete write since its last review, for the target's admins
 and declassify-role holders, a run of '' included; nothing for anyone else, for a caller
 under the bot rules or for a target that does not ask."""
@@ -29,6 +30,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             shadowed=frozenset({"team"}),
             review=frozenset({"team"}),
         ),
+        "sets": {7: ("legal#0",)},
         "waiting": {},
         "declared": [],
         "groups": [],
@@ -44,10 +46,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return state["names"]
 
     async def sets_naming(org: str, entries: Any) -> dict[str, dict[int, tuple[str, ...]]]:
-        return {"team~derived": {7: ("legal#0",)}}
+        return {"team~derived": state["sets"]}
 
     async def waiting_runs(org: str, sets: Any) -> tuple[dict[Any, datetime], bool]:
-        assert sets == {"team~derived": [7]}
+        assert sets == {"team~derived": sorted(state["sets"])}
         found = {
             ("team~derived", run, set_id): at for (run, set_id), at in state["waiting"].items()
         }
@@ -83,7 +85,7 @@ async def test_nothing_without_the_role(world: dict[str, Any]) -> None:
     assert await _items("legal") == []
 
 
-async def test_one_item_per_run_target_and_set(world: dict[str, Any]) -> None:
+async def test_one_item_per_run_and_target(world: dict[str, Any]) -> None:
     world["waiting"] = {("r1", 7): SINCE}
     for ns in ("legal", "team"):
         world["reach"][(ns, Role.VIEWER)] = True
@@ -104,6 +106,21 @@ async def test_one_item_per_run_target_and_set(world: dict[str, Any]) -> None:
         "waiting",
         SINCE,
     )
+
+
+async def test_a_run_under_two_sets_of_the_namespace_is_one_item_waiting_since_the_older(
+    world: dict[str, Any],
+) -> None:
+    world["sets"] = {7: ("legal#0",), 8: ("eng#0", "legal#0"), 9: ("eng#0",)}
+    world["waiting"] = {("r1", 7): SINCE, ("r1", 8): datetime(2026, 1, 1), ("r2", 9): SINCE}
+    for ns in ("legal", "team"):
+        world["reach"][(ns, Role.VIEWER)] = True
+    world["reach"][("legal", Role.ADMIN)] = True
+    total, _, entries = await labelled_list.labelled_outputs_waiting("acme", "legal", 50, None)
+    assert total == 1
+    assert [(e.target_key, e.ref, e.waiting_since) for e in entries] == [
+        ("team", "r1", datetime(2026, 1, 1))
+    ]
 
 
 async def test_a_target_that_does_not_ask_adds_nothing(world: dict[str, Any]) -> None:
@@ -225,3 +242,18 @@ async def test_the_waiting_runs_past_the_bound_keep_the_longest_waiting(
     monkeypatch.setattr(store.pg, "enabled", lambda: False)
     found, capped = await store.waiting_runs("acme", {"team~derived": [7]}, cap=2)
     assert (sorted(run for _, run, _ in found), capped) == (["r0", "r1"], True)
+
+
+async def test_the_backlog_counts_a_run_under_two_sets_once(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world["sets"] = {7: ("legal#0",), 8: ("eng#0", "legal#0")}
+    world["waiting"] = {("r1", 7): SINCE, ("r1", 8): datetime(2026, 1, 1), ("r2", 7): SINCE}
+    world["declared"] = [("r1", SINCE)]
+
+    async def shadow_sets(org: str, shadows: Any) -> dict[str, Any]:
+        return {"team~derived": [(i, entries) for i, entries in world["sets"].items()]}
+
+    monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
+    # r1 and r2 of the labelled rows, and r1 of the Declared complete writes.
+    assert await labelled_list.backlog("acme") == (3, datetime(2026, 1, 1))

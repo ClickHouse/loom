@@ -67,8 +67,8 @@ CHANNEL_PENDING_NOTICE = "channel_pending_notice"
 
 # The kind of a run's labelled rows, or its Declared complete writes, in a target that asks
 # for review (`declassify_review`), listed by `server.memory.app.labelled_list`: one entry
-# a run, target and label set. Its target kind is `labelled_rows` or `declared_complete`,
-# its target key the target and its ref the run.
+# a run and target. Its target kind is `labelled_rows` or `declared_complete`, its target
+# key the target and its ref the run.
 LABELLED_OUTPUT = "labelled_output"
 
 # Who else settles a kind whose settling op the owner rule lists (`agents.OWNER_OPS`):

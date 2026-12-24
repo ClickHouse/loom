@@ -25,6 +25,8 @@ def test_the_rewritten_tables_and_the_others_are_the_labelled_tables() -> None:
     assert set(store.TABLES).isdisjoint(store.NOT_REWRITTEN)
     assert set(store.TABLES) | set(store.NOT_REWRITTEN) == set(label_scope.LABELLED_TABLES)
     assert {t.kind for t in store.TABLES.values()} == {"memory", "working_memory", "document"}
+    # Each statement over a table reads it from its clause, which names the table itself.
+    assert all(t.source == f"FROM {t.table} FINAL" for t in store.TABLES.values())
 
 
 def _sql(table: str, sel: store.Selector) -> tuple[str | None, dict[str, Any]]:
@@ -212,6 +214,28 @@ async def test_a_declared_writes_heads_are_read_by_the_ids_its_audit_rows_name(
     assert document_params["ids"] == ["kb://acme/a.md"]
     assert heads[memory_id.upper()].label_set_id == 7
     assert client.sent == [(None, False)] * 2  # a list decides nothing
+
+
+@pytest.mark.asyncio
+async def test_a_cited_document_is_read_by_its_target_and_its_address(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Two targets may each hold a document at one address: each keeps its own citations.
+    refs = {"target": "ops", "mid": "", "uri": "kb://acme/a.md", "refs": ["memory:c/k"]}
+    client = _Client([refs])
+    monkeypatch.setattr(store.ch, "get_client", lambda: client)
+    found = await store.cited(
+        "acme",
+        ["team", "ops"],
+        memory_ids=set(),
+        uris={("team", "kb://acme/a.md"), ("ops", "kb://acme/a.md")},
+        oldest=datetime(2026, 1, 1),
+    )
+    ((sql, params),) = client.statements
+    assert "(namespace, uri) IN {uris:Array(Tuple(String, String))}" in sql
+    assert "GROUP BY target, mid, uri" in sql and params["cap"] == 2
+    assert params["uris"] == [("ops", "kb://acme/a.md"), ("team", "kb://acme/a.md")]
+    assert found == {("ops", "", "kb://acme/a.md"): ("memory:c/k",)}
 
 
 @pytest.mark.asyncio

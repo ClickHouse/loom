@@ -19,6 +19,7 @@ from server.memory.app.embed_queue import queue_written
 from server.memory.domain.labels import LabelSet
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.store.declassify import Selected
+from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.rows import next_version, version_over
 
 log = logging.getLogger(__name__)
@@ -41,9 +42,10 @@ async def place(org: str, target: str, row: Selected, label: LabelSet) -> bool:
 async def _memory(org: str, target: str, row: Selected, label: LabelSet) -> bool:
     """A memory row, as a copy writes one (`copy_ops.copy_one`): the heads at the key under
     both names read with sequential consistency, the new version held to the head under
-    the name it is stored in, the version under the other name superseded. A row that
-    stays where it is keeps its vectors and chunks, relabelled; a row that moves is queued
-    for the embedding worker, as a copy is."""
+    the name it is stored in, the version under the other name superseded. A head that
+    moved before the write refuses it (503 `ADMISSION_CONTENDED`, nothing written), so
+    the row is left. A row that stays where it is keeps its vectors and chunks,
+    relabelled; a row that moves is queued for the embedding worker, as a copy is."""
     namespace, agent, user_id, session_id, key = row.key
     store_in = labels.store_namespace(target, label)
     other = naming.shadow_of(target) if store_in == target else target
@@ -64,7 +66,10 @@ async def _memory(org: str, target: str, row: Selected, label: LabelSet) -> bool
         updated_at=memory_repo.written_now(),
         **labels.label_columns(label),
     )
-    await memory_repo.insert_versions_over_heads([new], [head], ch=ch, exact=True)
+    try:
+        await memory_repo.insert_versions_over_heads([new], [head], ch=ch, exact=True)
+    except AdmissionContendedError:
+        return False
     if store_in != namespace:
         await labels.supersede([current], trace=labels.SUPERSEDED_TRACE)
         await queue_written([new], ch=ch)

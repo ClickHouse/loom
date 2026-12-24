@@ -40,9 +40,10 @@ from server.memory.domain.labels import TITLE_MAX, ItemKind
 # The label sets of one org that name a label namespace, read at most.
 # not a setting: a statement bound
 SETS_NAMING_MAX: Final = 10_000
-# The audit rows one labelled list reads for a page at most.
+# The Declared complete writes one reviewed confirm marks at most: it rewrites nothing, so
+# it is bound by its read of their audit rows, not by `declassify_rows_max`.
 # not a setting: a statement bound
-AUDIT_READ_MAX: Final = 10_000
+REVIEWED_WRITES_MAX: Final = 10_000
 
 
 # A document's id: its address hash, as `removal_audit.address_sha256` takes it.
@@ -63,13 +64,17 @@ BLOCK_ID_PG: Final = (
 
 @dataclass(frozen=True, slots=True)
 class Table:
-    """A labelled table a declassification rewrites: its rows' kind, the columns beside
-    `org` that name one row (namespace first), its rows' id, title, revision, live and
-    written-time terms, and the column each filter field matches (None: no row of the
-    table can match it). Postgres holds each under its authority (`_PG_TABLES`)."""
+    """A labelled table a declassification rewrites: its rows' kind, the clause a statement
+    reads its merged rows from, the columns beside `org` that name one row (namespace
+    first), its rows' id, title, revision, live and written-time terms, and the column
+    each filter field matches (None: no row of the table can match it). Postgres holds
+    each under its authority (`_PG_TABLES`). The clause names the table after `FROM`, so
+    the census of labelled reads (`tests/unit/label_reads.py`) sees every statement over
+    `TABLES` read it."""
 
     table: str
     kind: ItemKind
+    source: str
     key: tuple[str, ...]
     id_column: str
     title_sql: str
@@ -85,6 +90,7 @@ TABLES: Final[Mapping[str, Table]] = MappingProxyType(
         "loom.memory": Table(
             table="loom.memory",
             kind="memory",
+            source="FROM loom.memory FINAL",
             key=("namespace", "agent", "user_id", "session_id", "memory_key"),
             id_column="toString(memory_id)",
             title_sql="memory_key",
@@ -97,6 +103,7 @@ TABLES: Final[Mapping[str, Table]] = MappingProxyType(
         "loom.working_memory": Table(
             table="loom.working_memory",
             kind="working_memory",
+            source="FROM loom.working_memory FINAL",
             key=("namespace", "agent", "user_id", "session_id", "run_id", "block_key"),
             id_column=BLOCK_ID_SQL,
             title_sql="block_key",
@@ -109,6 +116,7 @@ TABLES: Final[Mapping[str, Table]] = MappingProxyType(
         "loom.documents": Table(
             table="loom.documents",
             kind="document",
+            source="FROM loom.documents FINAL",
             key=("namespace", "source_uri"),
             id_column=ADDRESS_SQL,
             title_sql="if(title != '', title, source_uri)",
@@ -237,7 +245,7 @@ def select_sql(t: Table, condition: str) -> str:
 SELECT {key}, {t.id_column} AS item_id, substring({t.title_sql}, 1, {TITLE_MAX}) AS title,
        version, {t.revision_sql} AS revision, input_namespaces, reach_removed, label_set_id,
        derived_from_run, {t.writer_sql} AS writer, {t.written_sql} AS written_at
-FROM {t.table} FINAL
+{t.source}
 WHERE org = {{org:String}} AND namespace IN ({{target:String}}, {{shadow:String}})
   AND (hasAny(input_namespaces, {{entries:Array(String)}})
        OR hasAny(reach_removed, {{removals:Array(String)}}))
@@ -306,12 +314,13 @@ def _selected(t: Table, r: Mapping[str, Any]) -> Selected:
 
 @dataclass(frozen=True, slots=True)
 class _PgTable:
-    """How `select` reads a table Postgres holds under its memory authority: where, its
-    label and live terms, written-time term (and whether it is naive UTC text), the
-    selected columns, the term each filter field matches (absent: no row can match it) and
-    the term a lapsed selection holds a row to (`{v}` the bound entries)."""
+    """How `select` reads a table Postgres holds under its memory authority: the clause it
+    reads it from, its label and live terms, written-time term (and whether it is naive
+    UTC text), the selected columns, the term each filter field matches (absent: no row
+    can match it) and the term a lapsed selection holds a row to (`{v}` the bound
+    entries)."""
 
-    table: str
+    source: str
     label: str
     live: str
     written: str
@@ -341,7 +350,7 @@ _ROW_HELD: Final = f"({_ROW_ENTRIES} ?| $3::text[] OR {_ROW_REMOVALS} ?| $4::tex
 _PG_TABLES: Final[Mapping[str, _PgTable]] = MappingProxyType(
     {
         "loom.memory": _PgTable(
-            table="loom.memory_current",
+            source="FROM loom.memory_current",
             label=_ROW_HELD,
             live="row->>'tombstoned_at' IS NULL",
             written="(row->>'created_at')::timestamp",
@@ -351,7 +360,7 @@ _PG_TABLES: Final[Mapping[str, _PgTable]] = MappingProxyType(
             lapsed=_ROW_REMOVALS + " ?| {v}::text[]",
         ),
         "loom.working_memory": _PgTable(
-            table="loom.working_memory",
+            source="FROM loom.working_memory",
             label="(input_namespaces && $3::text[] OR reach_removed && $4::text[])",
             live="TRUE",  # a deleted block leaves no row
             written="created_at",
@@ -372,7 +381,7 @@ _PG_TABLES: Final[Mapping[str, _PgTable]] = MappingProxyType(
         # The source's head, which a relabel holds the selected version to: ClickHouse's
         # row may not be published yet. A title Postgres keeps encoded reads as its source.
         "loom.documents": _PgTable(
-            table="loom.knowledge_heads",
+            source="FROM loom.knowledge_heads",
             label=_ROW_HELD,
             live="NOT deleted AND row->>'superseded_at' IS NULL",
             written="(row->>'ingested_at')::timestamp",
@@ -444,7 +453,7 @@ async def _select_pg(
         f" {columns['removals']} AS reach_removed, {columns['set']} AS label_set_id,"
         f" {columns['run']} AS derived_from_run, {columns['writer']} AS writer,"
         f" {spec.written} AS written_at"
-        f" FROM {spec.table} WHERE org = $1 AND namespace = ANY($2::text[])"
+        f" {spec.source} WHERE org = $1 AND namespace = ANY($2::text[])"
         f" AND {' AND '.join(terms)} ORDER BY {key} LIMIT {bind(cap)}",
         *args,
     )
@@ -462,7 +471,8 @@ SELECT ts, event_type, actor, JSONExtractString(subject, 'memory_id') AS memory_
        JSONExtractString(subject, 'source_uri') AS source_uri,
        if(source_uri = '', '', lower(hex(SHA256(source_uri)))) AS address,
        JSONExtractString(subject, 'derived_from_run') AS run,
-       JSONExtract(subject, 'excluded_reads', 'Array(String)') AS excluded
+       JSONExtract(subject, 'excluded_reads', 'Array(String)') AS excluded,
+       JSONExtractUInt(subject, 'revision') AS revision
 FROM loom.audit_log
 WHERE org = {{org:String}} AND namespace = {{target:String}}
   AND event_type IN {_WRITES} AND ts >= {{since:DateTime64(3)}}
@@ -476,8 +486,9 @@ LIMIT {{cap:UInt32}}
 @dataclass(frozen=True, slots=True)
 class Declared:
     """One labelled write's audit row: when, which op, by whom, the row it wrote (a
-    memory id and key, or a document address and its hash), its run and the namespaces
-    its runs read that its label leaves out."""
+    memory id and key, or a document address and its hash), its run, the namespaces its
+    runs read that its label leaves out, and the document revision it stored (0 for a
+    memory, whose write names none)."""
 
     ts: datetime
     op: str
@@ -488,6 +499,7 @@ class Declared:
     address: str
     run: str
     excluded: tuple[str, ...]
+    revision: int = 0
 
 
 async def declared(
@@ -538,6 +550,7 @@ async def declared(
             address=str(r["address"]),
             run=str(r["run"]),
             excluded=tuple(str(n) for n in r["excluded"] or ()),
+            revision=int(r["revision"]),
         )
         for r in rows
     ]
@@ -566,16 +579,18 @@ async def external_counts(
     return [(str(r["writer"]), r["day"], int(r["writes"])) for r in rows]
 
 
+# A document's address names it within its target alone: two targets may each hold one.
 _CITED_SQL: Final = f"""
-SELECT JSONExtractString(subject, 'memory_id') AS mid,
+SELECT namespace AS target, JSONExtractString(subject, 'memory_id') AS mid,
        JSONExtractString(subject, 'source_uri') AS uri,
        argMax(JSONExtract(subject, 'derived_from', 'Array(String)'), ts) AS refs
 FROM loom.audit_log
 WHERE org = {{org:String}} AND namespace IN {{targets:Array(String)}}
   AND event_type IN {_WRITES}
   AND ts >= {{oldest:DateTime64(3)}} - INTERVAL 1 MINUTE
-  AND (mid IN {{memory_ids:Array(String)}} OR uri IN {{uris:Array(String)}})
-GROUP BY mid, uri
+  AND (mid IN {{memory_ids:Array(String)}}
+       OR (namespace, uri) IN {{uris:Array(Tuple(String, String))}})
+GROUP BY target, mid, uri
 LIMIT {{cap:UInt32}}
 """
 
@@ -585,12 +600,12 @@ async def cited(
     targets: Collection[str],
     *,
     memory_ids: Collection[str],
-    uris: Collection[str],
+    uris: Collection[tuple[str, str]],
     oldest: datetime,
-) -> dict[tuple[str, str], tuple[str, ...]]:
-    """The references the latest write of each memory id and document address sent in
-    `derived_from`, by (memory id, address) with the other ''; read from `oldest` on. A
-    write that sent none is absent."""
+) -> dict[tuple[str, str, str], tuple[str, ...]]:
+    """The references the latest write of each memory id and of each (target, document
+    address) sent in `derived_from`, by (target, memory id, address) with the other '';
+    read from `oldest` on. A write that sent none is absent."""
     if not memory_ids and not uris:
         return {}
     params = {
@@ -604,7 +619,7 @@ async def cited(
     with ch.query_tag("governance.labelled.cited"):
         rows = await ch.get_client().query_all(_CITED_SQL, params)
     return {
-        (str(r["mid"]), str(r["uri"])): tuple(str(x) for x in r["refs"] or ())
+        (str(r["target"]), str(r["mid"]), str(r["uri"])): tuple(str(x) for x in r["refs"] or ())
         for r in rows
         if r["refs"]
     }
@@ -629,53 +644,49 @@ class Head:
 @dataclass(frozen=True, slots=True)
 class _HeadOf:
     """How a head of an item kind is read: its table, the column that keys it beside the
-    namespace, its title, revision and live terms, and the id its write's audit row names
-    it by (a memory's own id, a document's source)."""
+    namespace, and the statement of its live rows, each with its key, the id its write's
+    audit row names it by (a memory's own id, a document's source), its title, version,
+    revision and label columns; a read adds its terms (`_heads_sql`)."""
 
     table: str
     key: str
-    title: str
-    revision: str
-    live: str
-    id: str
+    sql: str
 
 
+# The census of labelled reads sees `heads` and `write_heads` read these tables through
+# the statements here, each naming its table after `FROM`.
 _HEAD_OF: Final = {
     "memory": _HeadOf(
         "loom.memory",
         "memory_key",
-        "memory_key",
-        "0",
-        "tombstoned_at IS NULL",
-        "toString(memory_id)",
+        "SELECT namespace, memory_key AS item_key, toString(memory_id) AS item_id,"
+        f" substring(memory_key, 1, {TITLE_MAX}) AS title, version, 0 AS revision,"
+        " label_set_id, input_namespaces, reach_removed"
+        " FROM loom.memory FINAL WHERE org = {org:String} AND tombstoned_at IS NULL",
     ),
     "knowledge": _HeadOf(
         "loom.documents",
         "source_uri",
-        "if(title != '', title, source_uri)",
-        "revision",
-        "superseded_at IS NULL",
-        "source_uri",
+        "SELECT namespace, source_uri AS item_key, source_uri AS item_id,"
+        f" substring(if(title != '', title, source_uri), 1, {TITLE_MAX}) AS title, version,"
+        " revision, label_set_id, input_namespaces, reach_removed"
+        " FROM loom.documents FINAL WHERE org = {org:String} AND superseded_at IS NULL",
     ),
 }
 
 
-def _heads_sql(kind: str, match: str, condition: str, by: str) -> str:
-    """The live rows of `kind` that `match` names under `condition`, one row for each value
+def _heads_sql(h: _HeadOf, match: str, condition: str, by: str) -> str:
+    """The live rows of `h` that `match` names under `condition`, one row for each value
     of `by` (its newest version), in a fixed order and at most `cap`."""
-    h = _HEAD_OF[kind]
     return (
-        f"SELECT namespace, {h.key} AS item_key, {h.id} AS item_id,"
-        f" substring({h.title}, 1, {TITLE_MAX}) AS title, version, {h.revision} AS revision,"
-        " label_set_id, input_namespaces, reach_removed"
-        f" FROM {h.table} FINAL WHERE org = {{org:String}} AND {match} AND {h.live}"
-        f" AND {condition} ORDER BY {by}, version DESC LIMIT 1 BY {by} LIMIT {{cap:UInt32}}"
+        f"{h.sql} AND {match} AND {condition}"
+        f" ORDER BY {by}, version DESC LIMIT 1 BY {by} LIMIT {{cap:UInt32}}"
     )
 
 
-def _head(kind: str, r: Mapping[str, Any]) -> Head:
+def _head(h: _HeadOf, r: Mapping[str, Any]) -> Head:
     return Head(
-        table=_HEAD_OF[kind].table,
+        table=h.table,
         namespace=str(r["namespace"]),
         item_key=str(r["item_key"]),
         title=str(r["title"])[:TITLE_MAX],
@@ -690,8 +701,8 @@ def _head(kind: str, r: Mapping[str, Any]) -> Head:
 async def heads(
     org: str,
     refs: Iterable[tuple[str, str, str]],
-    condition: str = "1",
-    params: Mapping[str, Any] | None = None,
+    condition: str,
+    params: Mapping[str, Any],
 ) -> dict[tuple[str, str, str], Head]:
     """The live row of each cited item `refs` names, (kind, target, key), under
     `condition` (bound in `params`), the caller's label scope over the items' namespaces:
@@ -704,15 +715,16 @@ async def heads(
         by_kind.setdefault(kind, []).extend([(namespace, key), (naming.shadow_of(namespace), key)])
     out: dict[tuple[str, str, str], Head] = {}
     for kind, pairs in sorted(by_kind.items()):
-        match = f"(namespace, {_HEAD_OF[kind].key}) IN {{pairs:Array(Tuple(String, String))}}"
-        bound = {**(params or {}), "org": org, "pairs": pairs, "cap": len(pairs)}
+        h = _HEAD_OF[kind]
+        match = f"(namespace, {h.key}) IN {{pairs:Array(Tuple(String, String))}}"
+        bound = {**params, "org": org, "pairs": pairs, "cap": len(pairs)}
         with ch.query_tag("governance.labelled.heads"):
             rows = await ch.get_client().query_all(
-                _heads_sql(kind, match, condition, "namespace, item_key"), bound
+                _heads_sql(h, match, condition, "namespace, item_key"), bound
             )
         for r in rows:
             item = (kind, naming.target_of(str(r["namespace"])), str(r["item_key"]))
-            out.setdefault(item, _head(kind, r))
+            out.setdefault(item, _head(h, r))
     return out
 
 
@@ -734,19 +746,19 @@ async def write_heads(
     names = [target, naming.shadow_of(target)]
     canonical = {u: i for i in memory_ids if (u := _uuid(i)) is not None}
     out: dict[str, Head] = {}
-    for kind, ids, match in (
-        ("memory", sorted(canonical), "memory_id IN {ids:Array(UUID)}"),
-        ("knowledge", sorted(set(uris)), "source_uri IN {ids:Array(String)}"),
+    for h, ids, match in (
+        (_HEAD_OF["memory"], sorted(canonical), "memory_id IN {ids:Array(UUID)}"),
+        (_HEAD_OF["knowledge"], sorted(set(uris)), "source_uri IN {ids:Array(String)}"),
     ):
         if not ids:
             continue
         params = {"org": org, "names": names, "ids": ids, "cap": len(ids)}
-        sql = _heads_sql(kind, f"namespace IN {{names:Array(String)}} AND {match}", "1", "item_id")
+        sql = _heads_sql(h, f"namespace IN {{names:Array(String)}} AND {match}", "1", "item_id")
         with ch.query_tag("governance.labelled.heads"):
             rows = await ch.get_client().query_all(sql, params)
         for r in rows:
             found = str(r["item_id"])
-            out[canonical.get(found, found)] = _head(kind, r)
+            out[canonical.get(found, found)] = _head(h, r)
     return out
 
 
@@ -835,7 +847,7 @@ SELECT {", ".join(t.key)}, {t.id_column} AS item_id,
        substring({t.title_sql}, 1, {TITLE_MAX}) AS title, version,
        {t.revision_sql} AS revision, input_namespaces, reach_removed, label_set_id,
        derived_from_run, {t.writer_sql} AS writer, {t.written_sql} AS written_at
-FROM {t.table} FINAL
+{t.source}
 WHERE org = {{org:String}} AND {where} AND {t.live_sql}
   AND ({t.written_sql}, {{tname:String}}, namespace, {t.id_column})
       < ({{c_at:DateTime64(3)}}, {{c_table:String}}, {{c_ns:String}}, {{c_id:String}})
@@ -923,7 +935,7 @@ async def target_counts(
                     f"SELECT countIf(namespace = {{shadow:String}} AND NOT"
                     f" has({{readable:Array(UInt64)}}, label_set_id)) AS unreadable,"
                     f" countIf(hasAny(reach_removed, {{unheld:Array(String)}})) AS lapsed"
-                    f" FROM {t.table} FINAL WHERE org = {{org:String}}"
+                    f" {t.source} WHERE org = {{org:String}}"
                     f" AND namespace IN {{names:Array(String)}} AND {t.live_sql}",
                     params,
                 )
@@ -974,7 +986,7 @@ async def waiting_runs(
         else:
             sql = (
                 f"SELECT namespace, derived_from_run AS run, label_set_id,"
-                f" min({t.written_sql}) AS since FROM {t.table} FINAL WHERE org = {{org:String}}"
+                f" min({t.written_sql}) AS since {t.source} WHERE org = {{org:String}}"
                 " AND namespace IN {shadows:Array(String)}"
                 f" AND has({{sets:Array(UInt64)}}, label_set_id) AND {t.live_sql}"
                 " GROUP BY namespace, run, label_set_id"
@@ -1085,6 +1097,7 @@ __all__ = [
     "BLOCK_ID_SQL",
     "FIRST",
     "NOT_REWRITTEN",
+    "REVIEWED_WRITES_MAX",
     "Rows",
     "TABLES",
     "TABLE_OF_KIND",

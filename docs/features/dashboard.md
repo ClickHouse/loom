@@ -3099,11 +3099,11 @@ The To decide tabs, in order:
   admin's count of the rows it cannot read; a write's **Declassify** drops the namespaces
   of its label whose declassify role the caller holds, and **Mark reviewed** marks its
   run's writes reviewed, those made in no run included. A row whose label names a
-  namespace the caller does not read shows how many in place of its title. **Declassify** opens the dry
-  run (`governance.declassify`): its count, the titles the caller reads, the rest
-  grouped, and the namespaces dropped; the confirm sends the dry run's hash, and a
-  selection that changed since is refused, read again and shown with "The selection
-  changed; review the new count before confirming."
+  namespace the caller does not read shows how many in place of its title.
+  **Declassify** opens the dry run (`governance.declassify`): its count, the titles the
+  caller reads, the rest grouped, and the namespaces dropped; the confirm sends the dry
+  run's hash, and a selection that changed since is refused, read again and shown with
+  "The selection changed; review the new count before confirming."
 - **Other**: what waits in the worklist kinds that have no tab of their own (memories a
   person contradicted, evidence that changed, stale document sections and verifications,
   overdue stewardship reviews, suite drafts and questions), a section per kind that says

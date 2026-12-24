@@ -23,11 +23,13 @@ of its time is left; what is left is due at the next pass, which starts at the o
 last one did not finish (the pass's resume cursor). An added entry moves the org's
 removal watermark, so every process reads the summary again.
 
-Each pass then counts the labelled outputs waiting for review in every org whose
+Each pass first counts the labelled outputs waiting for review in every org whose
 namespaces ask for it, and the age of the oldest, for the
-`loom.governance.labelled_awaiting_review` gauges (`backlog_pass`). It starts no org once
-too little of the pass's time is left, and then leaves the gauges at the last pass's
-figures and the pass behind: a part of the orgs would read as a smaller backlog.
+`loom.governance.labelled_awaiting_review` gauges (`backlog_pass`): the count publishes
+whole or not at all, while the recount resumes at its cursor, so a long recount never
+leaves the gauges unpublished. It starts no org once too little of the pass's time is
+left, and then leaves the gauges at the last pass's figures and the pass behind: a part
+of the orgs would read as a smaller backlog.
 """
 
 from __future__ import annotations
@@ -83,10 +85,11 @@ _resting: TtlCache[tuple[str, str], bool] = TtlCache(
 
 async def run_pass() -> dict[str, Any]:
     """One pass; its outcome is what `_pass` counted. A pass that counted nothing is idle."""
-    set_query_tag("label_upkeep.recount")
     with record_pass(WORKER) as rec:
+        awaiting, backlog_left = await backlog_pass()
+        set_query_tag("label_upkeep.recount")
         done = rec.outcome = await _pass()
-        done["awaiting_review"], backlog_left = await backlog_pass()
+        done["awaiting_review"] = awaiting
         if not done.get("entries") and not backlog_left:
             pass_context.mark_idle()
         elif done.get("left") or backlog_left:

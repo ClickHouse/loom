@@ -482,12 +482,15 @@ async def _reviewed(input: GovernanceDeclassifyInput) -> GovernanceDeclassifyOut
             f"Reviewing the Declared complete writes of {target} needs admin or its "
             "declassify role."
         )
-    cap = int(settings.declassify_rows_max)
+    cap = store.REVIEWED_WRITES_MAX
     writes = await reviewed_writes(org, target, input.run or "", cap=cap + 1)
     if len(writes) > cap:
-        raise _too_large(cap)
+        raise ScopeTooLargeError(
+            f"The run holds more than {cap} Declared complete writes since its last review; "
+            f"one call marks at most {cap}."
+        )
     preview = preview_hash(
-        input, [], ([w.ts.isoformat(), w.memory_id or w.source_uri] for w in writes)
+        input, [], ([w.ts.isoformat(), w.memory_id or w.source_uri, w.revision] for w in writes)
     )
     if input.dry_run:
         return _answer(input, count=len(writes), preview=preview)

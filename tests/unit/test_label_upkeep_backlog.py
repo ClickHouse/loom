@@ -2,7 +2,8 @@
 (`label_upkeep.backlog_pass`): every org whose namespaces ask for review is counted and
 the oldest item's age published; an org whose backlog cannot be read is left out; a pass
 short of time before the last org publishes nothing and leaves the orgs to the next pass,
-and a stopped pass stops the count."""
+a stopped pass stops the count, and the count runs before the recount, so a long recount
+never leaves it out."""
 
 from __future__ import annotations
 
@@ -77,3 +78,22 @@ async def test_a_stopped_pass_stops_the_count(
     with pytest.raises(pass_context.PassStopped):
         await label_upkeep.backlog_pass()
     assert (world["read"], world["published"]) == ([], [])
+
+
+async def test_the_backlog_is_counted_before_the_recount(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    order: list[str] = []
+
+    async def backlog_pass() -> tuple[int, bool]:
+        order.append("backlog")
+        return 4, False
+
+    async def recount() -> dict[str, Any]:
+        order.append("recount")
+        return {"orgs": 1, "entries": 0}
+
+    monkeypatch.setattr(label_upkeep, "backlog_pass", backlog_pass)
+    monkeypatch.setattr(label_upkeep, "_pass", recount)
+    done = await label_upkeep.run_pass()
+    assert (order, done["awaiting_review"]) == (["backlog", "recount"], 4)
