@@ -720,23 +720,20 @@ async def remove_unchanged(org: str, picked: Sequence[AliasRow]) -> int:
         ]
 
     if pg.enabled():
+        # Written as `write` writes, in the transaction that holds the re-read's row locks.
         async with grant_cache.writing() as w:
             stored = await pg_alias_rows.held(w.conn, org, addresses, persons, lock=True)
             out = changed([AliasRow.of(r) for r in stored])
             if out:
                 await pg_alias_rows.upsert(w.conn, [asdict(r) for r in out])
                 w.changing(org)
-    else:
-        with sequential_reads(), decision_reads():
-            stored = await _held_in_clickhouse(get_client(), org, addresses, persons)
-        out = changed([AliasRow.of(r) for r in stored])
         if out:
-            async with grant_cache.announced(org):
-                await get_client().insert(
-                    TABLE, [asdict(r) for r in out], settings=committed_insert_settings()
-                )
-    if out:
-        aliases.invalidate_org(org)
+            aliases.invalidate_org(org)
+        return len(out)
+    with sequential_reads(), decision_reads():
+        stored = await _held_in_clickhouse(get_client(), org, addresses, persons)
+    out = changed([AliasRow.of(r) for r in stored])
+    await write(out)
     return len(out)
 
 

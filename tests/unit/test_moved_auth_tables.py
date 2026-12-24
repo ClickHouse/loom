@@ -427,7 +427,6 @@ MOVED: dict[str, dict[str, str]] = {
         "server/auth/alias_rows.py:directory_aliases": (
             "pg:server.auth.pg_alias_rows.directory_page"
         ),
-        "server/auth/alias_rows.py:remove_unchanged": "pg:server.auth.pg_alias_rows.upsert",
         "server/auth/alias_rows.py:copy_step": "copy",
         # The tie's statement with the alias rows, and its Postgres form beside it.
         "server/auth/aliases.py:_rows_in_clickhouse": "pg:server.auth.aliases._rows_in_postgres",

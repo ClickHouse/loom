@@ -19119,7 +19119,8 @@ in ClickHouse as before.
      watermark, under Postgres in the write's own transaction, and drops the writing
      process's grant maps and alias reads at once. N-1's moves none, so while both serve,
      an alias N-1 retires keeps admitting its person through a grant map read before the
-     write, on either build, for up to `grant_cache_ttl_seconds` (10 s). One N retires
+     write, on either build, for up to `grant_cache_ttl_seconds` (10 s), or, while the
+     map's re-read fails, up to `jwt_revocation_max_stale_seconds`. One N retires
      reaches every process within `acl_watermark_poll_seconds`, N-1's included, since both
      builds watch the same watermark. Both builds write rows of one form, and a rollback
      needs no step. `tests/unit/test_gate_alias_grants.py` checks N's side; the

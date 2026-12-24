@@ -8,21 +8,23 @@ tests/integration/test_grant_cache_spellings.py.
 Only an alias `alias_rows.admitted` would admit counts: a pending or removed one, one whose
 person is deactivated or holds no verified email, one at an address another account holds,
 and one at an address beyond ASCII admit nobody, and the address itself holds none of the
-person's rows. Every alias write moves the org's grants watermark (`alias_rows.write`), so a
-removal or a proof reaches this process at once and every other at its next poll, as a
-deactivation does; a grant read that cannot reach the aliases refuses."""
+person's rows. Every alias write moves the org's grants watermark (`alias_rows.write`, and a
+directory retirement's `alias_rows.remove_unchanged`), so a removal or a proof reaches this
+process at once and every other at its next poll, as a deactivation does; a grant read that
+cannot reach the aliases refuses."""
 
 from __future__ import annotations
 
 from collections.abc import Iterator
-from dataclasses import replace
+from contextlib import asynccontextmanager
+from dataclasses import asdict, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from server.auth import alias_rows, aliases, authz
+from server.auth import alias_rows, aliases, authz, pg_alias_rows
 from server.auth.alias_rows import AliasRow
 from server.core import grant_cache, pg
 from server.core.errors import BackendUnavailableError
@@ -50,11 +52,21 @@ def _account(
     )
 
 
-def _alias(person: str, address: str, state: str = "verified") -> str:
+def _alias(
+    person: str,
+    address: str,
+    state: str = "verified",
+    *,
+    origin: str = alias_rows.ADMIN,
+    version: int = 1,
+) -> str:
+    """An alias row: an admin's, entered by `ops`, unless `origin` is the directory's."""
+    entered_by = "ops" if origin == alias_rows.ADMIN else ""
     return (
         "INSERT INTO loom.person_aliases (org, person, address, origin, state, entered_by,"
         " proved_at, version) VALUES"
-        f" ('{ORG}', '{person}', '{address}', 'admin', '{state}', 'ops', now(), 1)"
+        f" ('{ORG}', '{person}', '{address}', '{origin}', '{state}', '{entered_by}', now(),"
+        f" {version})"
     )
 
 
@@ -317,15 +329,25 @@ async def test_a_directory_retirement_here_moves_the_watermark_and_applies_at_on
     (`alias_rows.remove_unchanged`) leaves the org's cached grant maps and alias generation
     as they were: the retired alias would keep admitting through a map read before it, here
     and in every other process, until `grant_cache_ttl_seconds`."""
+    # The org identity source's directory holds ann's alias now, and a retirement picks it.
+    await kept.execute(_alias("ann", "a.smith@old.example", origin=alias_rows.DIRECTORY, version=2))
+    picked = await alias_rows.directory_aliases(ORG, after=("", ""), limit=10)
+    assert [(a.address, a.origin) for a in picked] == [
+        ("a.smith@old.example", alias_rows.DIRECTORY)
+    ]
     assert (await grant_cache.grant_map(ORG, "ann")).rank("team-a") == 2
     generation = aliases.generation(ORG)
-    picked = _row("a.smith@old.example", alias_rows.VERIFIED, 1)
-    assert await alias_rows.remove_unchanged(ORG, [picked]) == 1
+    assert await alias_rows.remove_unchanged(ORG, picked) == 1
     # This process reads again at once; every other one at its next poll.
     found = await grant_cache.grant_map(ORG, "ann")
     assert found.rank("team-a") is None and "a.smith@old.example" not in found.held
     assert await _marks(kept) == 1
     assert aliases.generation(ORG) > generation
+    # The same page again: its row changed since the pick, so nothing is written or moved.
+    generation = aliases.generation(ORG)
+    assert await alias_rows.remove_unchanged(ORG, picked) == 0
+    assert await _marks(kept) == 1
+    assert aliases.generation(ORG) == generation
 
 
 class _LostReply(KeptCH):
@@ -394,9 +416,6 @@ async def test_an_alias_write_under_postgres_moves_the_watermark_in_its_transact
 ) -> None:
     """The row and the org's grants generation commit in one `grant_cache.writing`
     transaction, which drops this process's maps and notifies the others after it."""
-    from contextlib import asynccontextmanager
-
-    from server.auth import pg_alias_rows
 
     changes: list[Any] = []
     upserted: list[tuple[Any, list[dict[str, Any]]]] = []
@@ -429,10 +448,6 @@ async def test_a_directory_retirement_under_postgres_moves_the_watermark_in_its_
     """Fails when a retirement's locked re-read and write of `removed` run in a transaction
     that moves no grants generation, or when a page whose rows all changed since its pick
     moves one."""
-    from contextlib import asynccontextmanager
-    from dataclasses import asdict
-
-    from server.auth import pg_alias_rows
 
     changes: list[Any] = []
     upserted: list[tuple[Any, list[dict[str, Any]]]] = []
@@ -443,9 +458,11 @@ async def test_a_directory_retirement_under_postgres_moves_the_watermark_in_its_
     async def writing() -> Any:
         yield grant_cache.Writing(conn, changes)
 
+    # A plain transaction, which moves no generation: a retirement that used one would
+    # fail on the recorded changes below, not on a missing pool.
     @asynccontextmanager
     async def transaction() -> Any:
-        yield object()  # a transaction that moves no generation
+        yield object()
 
     unchanged = _row("a.smith@old.example", alias_rows.VERIFIED, 1)
     rewritten = _row("ann.x@old.example", alias_rows.VERIFIED, 2)

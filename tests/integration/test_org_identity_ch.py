@@ -978,12 +978,12 @@ async def test_under_the_postgres_authority_a_turn_and_a_removal_run_on_its_rows
     worker_source_org: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when, under the Postgres authority, a designation, a page's persons and
-    directory aliases, a whole turn's retirement of an alias its directory dropped, the
-    stale count, the read of a declaring source's group evidence, or a namespace delete,
-    its erasure's source steps and the retirement pass misses that authority's source,
-    account or alias rows, or the delete or those steps retire the evidence or drop the
-    option from the inactive row."""
-    from server.core import pg
+    directory aliases, a whole turn's retirement of an alias its directory dropped (with
+    its move of the org's grants generation), the stale count, the read of a declaring
+    source's group evidence, or a namespace delete, its erasure's source steps and the
+    retirement pass misses that authority's source, account or alias rows, or the delete
+    or those steps retire the evidence or drop the option from the inactive row."""
+    from server.core import grant_cache, pg, pg_generations
 
     pg.enabled() or pytest.skip("the Postgres authority's source, account and alias rows")
     from server.code.app.index.pass_budget import PassBudget
@@ -1025,9 +1025,12 @@ async def test_under_the_postgres_authority_a_turn_and_a_removal_run_on_its_rows
         )
         assert (await _live(org))["aliases"] == [BOB2]
         # Bob leaves the directory: the next whole turn retires his directory alias through
-        # the authority's page of them and its locked re-read.
+        # the authority's page of them and its locked re-read, and moves the org's grants
+        # generation in that write's transaction, so no cached grant map keeps the alias.
+        grants_before = await pg_generations.current(grant_cache.GRANTS, org)
         await _whole_turn(designated, to_whole_ms(utc_now()), [_user(ANN)], [_group("g-eng", ANN)])
         assert (await _live(org))["aliases"] == []
+        assert await pg_generations.current(grant_cache.GRANTS, org) > grants_before
         # Every org's designated sources share the count: here only its statement is read.
         assert await org_identity.stale_sources() >= 0
         (decks,) = [

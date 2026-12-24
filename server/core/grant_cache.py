@@ -8,22 +8,23 @@ read per (org, subject), every spelling of the person included, is kept for
 
 A grant write in this process drops the entries whose read covered the
 spelling it wrote, at once; a write to the accounts that tie a person's
-spellings, or to a person's aliases (`server.auth.alias_rows.write`, whose
-verified ones the read holds as the person's), drops its org's. Every other
-process, on this server or another, drops the org's entries within
-`acl_watermark_poll_seconds`: the write moves the org's watermark, which each
-process polls. The watermark counts each kind of change apart (grants, groups,
-the collection tree), so a grant change does not reload an org's tree or
-groups. An entry read before its org's watermark moved is not served, and none
-is while the last poll is older than `acl_watermark_max_stale_seconds`; the TTL
-bounds a change whose watermark row was never written. Under the ClickHouse
-authority a request served an entry in the second half of its TTL starts the
-entry's next read without waiting for it, so the subject's next request after
-the TTL finds that read's entry instead of waiting for one; no entry is served
-past the TTL. A failed re-read serves the old entry while it is younger than
-`jwt_revocation_max_stale_seconds`, the bound a token check already lives with,
-and refuses (503) past it; an entry a watermark move has since superseded is
-never served so, whoever that write was for.
+spellings, or to a person's aliases (`server.auth.alias_rows.write` and
+`remove_unchanged`, whose verified ones the read holds as the person's), drops
+its org's. Every other process, on this server or another, drops the org's
+entries within `acl_watermark_poll_seconds`: the write moves the org's
+watermark, which each process polls. The watermark counts each kind of change
+apart (grants, groups, the collection tree), so a grant change does not reload
+an org's tree or groups. An entry read before its org's watermark moved is not
+served, and none is while the last poll is older than
+`acl_watermark_max_stale_seconds`; the TTL bounds a change whose watermark row
+was never written. Under the ClickHouse authority a request served an entry in
+the second half of its TTL starts the entry's next read without waiting for
+it, so the subject's next request after the TTL finds that read's entry
+instead of waiting for one; no entry is served past the TTL. A failed re-read
+serves the old entry while it is younger than
+`jwt_revocation_max_stale_seconds`, the bound a token check already lives
+with, and refuses (503) past it; an entry a watermark move has since
+superseded is never served so, whoever that write was for.
 
 Under the Postgres authority the watermark is `loom.cache_generations`
 (`server/core/pg_generations.py`), which each web process hears on its listen
