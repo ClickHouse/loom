@@ -206,7 +206,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.restore:_undelete_left_unmirrored",
             "server.memory.app.run_retention:load_run_rows",
             "server.memory.app.set_chunks:_key_chunks",
-            "server.memory.app.trajectory_notes:supersede_session_procedures",
             "server.memory.app.triple_follow:_rows_along_chains",
             "server.memory.store.conflicts:pair_still_held",
             "server.memory.store.copy_rules:candidates",
