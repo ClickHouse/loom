@@ -18645,8 +18645,8 @@ in ClickHouse as before.
      and `tests/unit/test_recording_summaries.py` check N's side; the mixed-version gate
      does not check this rule.
 
-698. **A recording source that reads people's meetings follows the store** (no
-     migration, no statement). N-1 here is a build with rules 620 and 697. N takes
+783. **A recording source that reads people's meetings follows the store** (no
+     migration, no statement). N-1 here is a build with rules 620 and 782. N takes
      `follow_store: true` and `start_store_check` on a recording source whose config
      reads people's meetings, and an update of such a config on a source that follows
      the store; N-1 refuses each with `BAD_CONFIG` (`store_check_scope`,
