@@ -30,9 +30,9 @@ from server.knowledge.domain.item_links import (
 )
 
 # The migration that adds `memory_schemas.link_json`
-# (schemas/migrations/388_memory_schema_link.sql): a link is declared once every live
+# (schemas/migrations/389_memory_schema_link.sql): a link is declared once every live
 # replica stores it.
-FINDINGS_MIGRATION: Final = 388
+FINDINGS_MIGRATION: Final = 389
 RECORD_SCHEME: Final = "record:"
 # A finding's endpoint token, as a relation's endpoint types name a record.
 RECORD_END: Final = "item:record"

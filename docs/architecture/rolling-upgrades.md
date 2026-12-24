@@ -18021,7 +18021,7 @@ in ClickHouse as before.
      `tests/unit/test_github_links.py` check the gate; the mixed-version gate does not
      check this rule.
 
-765. **Agent findings: a record schema's link** (`388_memory_schema_link.sql`: the column
+766. **Agent findings: a record schema's link** (`389_memory_schema_link.sql`: the column
      `loom.memory_schemas.link_json`; Postgres `157_record_schema_link.sql`:
      `loom.record_schemas.link_json`; `findings.FINDINGS_MIGRATION`; wire change): N
      stores a record schema's `link` in `link_json`, a record write to such a schema
@@ -18033,7 +18033,7 @@ in ClickHouse as before.
      the schema without it, and answers a record write with no `finding`. So N's register
      or propose that sends `link` answers 503 `OVERLOADED`
      (`reason: "rollout_incomplete"`, `retry_after_s` 30) until `machines.fleet_at` says
-     every live replica runs migration 388, with nothing written before the check: no
+     every live replica runs migration 389, with nothing written before the check: no
      link is declared while N-1 serves. A record write to a schema that declares a link answers
      the same 503 before it stores the record until every live replica runs the link
      writers (`links_open`, rule 602), and the confirmation writes through that gate too.
@@ -18362,7 +18362,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   `rollout_incomplete` and a 30-second retry while the base build serves, and writes a
   record of the schema the base build stored with no `finding`; once the base build
   stops, this build stores the link and a record write answers its `finding`
-  (`findings_across`, rule 765; skipped where the base build declares the field);
+  (`findings_across`, rule 766; skipped where the base build declares the field);
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build
   (rule 9);
