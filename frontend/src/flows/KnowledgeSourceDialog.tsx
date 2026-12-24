@@ -298,7 +298,7 @@ type AddSourceProps = DialogProps & {
    *  channels of a restricted place. */
   slackPrivateChannels?: boolean;
   /** `knowledge.source.list`'s `linear_private_team_members`: a tracker source of teams may
-   *  keep its private teams for each team's members. */
+   *  keep its private teams for each team's members. With a `destination`, the pick's list's. */
   linearPrivateTeamMembers?: boolean;
 };
 

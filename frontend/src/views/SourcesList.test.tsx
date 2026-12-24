@@ -11,6 +11,7 @@ import { listTimeTitle } from "../lib/format";
 import {
   copyCountsLine,
   NO_CONTROLS_REASON,
+  PRIVATE_TEAMS_WORDS,
   REMOVAL_WORDS,
   silentLine,
   type KnowledgeSource,
@@ -2962,16 +2963,24 @@ describe("SourcesList", () => {
   });
 
   /** The Library's list of Team library, with Research to pick, for an admin who adds with a
-   *  shared credential. `answers`: whether sync is on, who the add says reads the copies, and
-   *  the fields an older server stores the source without. */
+   *  shared credential. `answers`: whether sync is on, who the add says reads the copies, the
+   *  fields an older server stores the source without, and the places whose source list
+   *  offers member access to a tracker's private teams. */
   function library(
-    answers: { enabled: boolean; policy: string; ignored?: string[] } = { enabled: true, policy: "collection_wide" },
+    answers: { enabled: boolean; policy: string; ignored?: string[]; members?: string[] } = {
+      enabled: true,
+      policy: "collection_wide",
+    },
   ) {
     // A service account has no connected account of its own: the form opens on a shared credential.
     useStore.setState({
       whoami: { authenticated: true, subject: "sa:loader", org: "acme", roles: ["admin"], is_service_account: true },
     });
-    sources.listKnowledgeSources.mockImplementation(async () => ({ enabled: answers.enabled, sources: [] }));
+    sources.listKnowledgeSources.mockImplementation(async (id: { namespace: string }) => ({
+      enabled: answers.enabled,
+      sources: [],
+      linear_private_team_members: answers.members?.includes(id.namespace) === true,
+    }));
     sources.addKnowledgeSource.mockImplementation(
       async (id: { namespace: string }, _form: unknown, dry_run: boolean) => ({
         name: "design-docs",
@@ -3132,6 +3141,28 @@ describe("SourcesList", () => {
     const { addTo, added } = library({ enabled: false, policy: "collection_wide" });
     await addTo("Team library");
     expect(added()).toEqual({ message: "Added design-docs", action: undefined });
+  });
+
+  it("offers members of each private team where the list of the place picked offers it", async () => {
+    const { listed } = library({ enabled: true, policy: "collection_wide", members: ["col-team"] });
+    await userEvent.click(await screen.findByRole("button", { name: "Add a source" }));
+    await userEvent.click(await screen.findByRole("radio", { name: "Linear" }));
+    await userEvent.click(screen.getByRole("radio", { name: "Teams" }));
+    // The place in view, by the list this page read.
+    expect(await screen.findByRole("radio", { name: PRIVATE_TEAMS_WORDS.members })).toBeInTheDocument();
+    expect(listed("col-team")).toBe(1);
+    // Research, by the list the dialog reads for it, once that answered.
+    const select = screen.getByRole("button", { name: /Destination/ });
+    await userEvent.click(select);
+    const item = (text: string) =>
+      [...document.querySelectorAll<HTMLElement>("[cui-select-item]")].find((i) => i.textContent === text);
+    await waitFor(() => expect(item("Research")).toBeTruthy());
+    await userEvent.click(item("Research") as HTMLElement);
+    const described = () => must(document.getElementById(select.getAttribute("aria-describedby") ?? ""), "its note");
+    await waitFor(() => expect(described()).not.toHaveAttribute("aria-busy"));
+    expect(listed("col-research")).toBe(1);
+    expect(screen.queryByRole("radio", { name: PRIVATE_TEAMS_WORDS.members })).toBeNull();
+    expect(screen.getByRole("radio", { name: PRIVATE_TEAMS_WORDS.leaveOut })).toBeChecked();
   });
 
   const ASSIGNED_TOAST = "Assigned notes to sa:fleet:scout. It imports at the worker's next turn.";

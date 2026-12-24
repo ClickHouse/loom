@@ -3141,7 +3141,7 @@ export const PRIVATE_TEAMS_WORDS = {
   change:
     "Set when the source was added; to change it, remove the source, which retires its copies, then add a new one.",
   withdraw:
-    "Set when the source was added; to withdraw the statement, remove the source, which retires its copies, then add a new one that leaves private teams out or keeps them for their members.",
+    "Set when the source was added, with the statement that every reader of the namespace may read the private teams' issues; to withdraw the statement, remove the source, which retires its copies, then add a new one that leaves private teams out or keeps them for their members.",
 };
 
 /** A stored tracker source's private teams in words, by who reads them; "" leaves them

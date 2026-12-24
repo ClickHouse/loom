@@ -3,7 +3,8 @@
 // collection that exists and of each parent, a check answers for one pick and one audience,
 // and Add reads the audience again and adds nothing when it changed or could not be read.
 // From a person's own place nothing is picked: New collection makes the destination, whose
-// first reads are read again while a replica has not caught up.
+// first reads are read again while a replica has not caught up. Member access to a tracker's
+// private teams is offered where the pick's source list offers it.
 import { useMemo, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
@@ -20,7 +21,7 @@ import {
 import { toast } from "../components/Toast";
 import { repeatedTitles } from "../lib/collections";
 import { ApiError } from "../lib/errors";
-import { KIND_OPTIONS } from "../lib/knowledgeSources";
+import { KIND_OPTIONS, PRIVATE_TEAMS_WORDS } from "../lib/knowledgeSources";
 import { needsRole } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
@@ -166,7 +167,7 @@ function Harness({
 }: {
   list: ListState;
   /** Null from a person's own place, named by `own`. */
-  opened: { namespace: string; label: string; noun: "collection" | "namespace" } | null;
+  opened: { namespace: string; label: string; noun: "collection" | "namespace"; teamMembers?: boolean } | null;
   own?: string;
   admin: boolean;
 }) {
@@ -1217,5 +1218,91 @@ describe("the add-source dialog from a person's own My files", () => {
     await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(onOpenChange).toHaveBeenCalledWith(false);
     expect(toast).not.toHaveBeenCalledWith(expect.stringContaining("stays in Documents"), "info");
+  });
+});
+
+describe("member access to a tracker's private teams", () => {
+  /** A collection the person administers besides Team library. */
+  const OPS = entry("col-ops", { title: "Operations" });
+  const LISTED = { rows: [...ROWS, OPS] };
+  /** What each place's source list answers for `linear_private_team_members`, or its failure. */
+  function lists(answers: Record<string, boolean | Error | Promise<boolean>>) {
+    vi.mocked(listKnowledgeSources).mockImplementation(async ({ namespace }) => {
+      const answer = await answers[namespace];
+      if (answer instanceof Error) throw answer;
+      return { enabled: true, sources: [], linear_private_team_members: answer === true };
+    });
+  }
+  const members = () => screen.queryByRole("radio", { name: PRIVATE_TEAMS_WORDS.members });
+  const leftOut = () => screen.getByRole("radio", { name: PRIVATE_TEAMS_WORDS.leaveOut });
+  /** A tracker source of teams with a shared credential: the form that asks about private teams. */
+  async function trackerTeams() {
+    await userEvent.click(await screen.findByRole("radio", { name: "Linear" }));
+    await userEvent.click(screen.getByRole("radio", { name: "Shared credential" }));
+    await userEvent.click(screen.getByRole("radio", { name: "Teams" }));
+    await screen.findByRole("radio", { name: PRIVATE_TEAMS_WORDS.leaveOut });
+  }
+  /** The pick's reads answered: the select's description is no longer busy. */
+  const answered = () => waitFor(() => expect(described()).not.toHaveAttribute("aria-busy"));
+
+  it("is offered where the pick's list offers it, and read again as the pick changes", async () => {
+    lists({ "col-team": true, "col-ops": false });
+    await openOwn(LISTED);
+    await pick("Team library");
+    await trackerTeams();
+    await userEvent.click(await screen.findByRole("radio", { name: PRIVATE_TEAMS_WORDS.members }));
+    expect(members()).toBeChecked();
+    expect(await axeViolations(document.body)).toEqual([]);
+    // A pick whose list does not offer it takes the option away, and the choice with it.
+    await pick("Operations");
+    await answered();
+    expect(sourceReads("col-ops")).toBe(1);
+    expect(members()).toBeNull();
+    expect(leftOut()).toBeChecked();
+    // Back on Team library its list is read again, and the option is offered unchosen.
+    await pick("Team library");
+    expect(await screen.findByRole("radio", { name: PRIVATE_TEAMS_WORDS.members })).not.toBeChecked();
+    expect(sourceReads("col-team")).toBe(2);
+    expect(leftOut()).toBeChecked();
+  });
+
+  it("is hidden while the pick's list is read and when that read fails", async () => {
+    let offer: (offered: boolean) => void = () => {};
+    lists({
+      "col-team": new Promise<boolean>((resolve) => {
+        offer = resolve;
+      }),
+      "col-ops": new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE", message: "the store did not answer" }),
+    });
+    await openOwn(LISTED);
+    await pick("Team library");
+    await trackerTeams();
+    expect(sourceReads("col-team")).toBe(1);
+    expect(members()).toBeNull();
+    await act(async () => offer(true));
+    expect(await screen.findByRole("radio", { name: PRIVATE_TEAMS_WORDS.members })).toBeInTheDocument();
+    // A failed read offers nothing it did not answer.
+    await pick("Operations");
+    await screen.findByText(/^Couldn't read whether Operations takes document sources:/);
+    expect(members()).toBeNull();
+    expect(leftOut()).toBeChecked();
+  });
+
+  it("follows the list the opening view read for the place the dialog opened from", async () => {
+    lists({ "col-ops": false });
+    open({
+      list: LISTED,
+      opened: { namespace: "col-team", label: "Team library", noun: "collection", teamMembers: true },
+    });
+    await trackerTeams();
+    expect(members()).toBeInTheDocument();
+    await pick("Operations");
+    await answered();
+    expect(members()).toBeNull();
+    await pick("Team library");
+    expect(members()).toBeInTheDocument();
+    // The opening view read that place's list: the dialog reads only the other pick's.
+    expect(sourceReads("col-team")).toBe(0);
+    expect(sourceReads("col-ops")).toBe(1);
   });
 });

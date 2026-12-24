@@ -5118,10 +5118,12 @@ loom knowledge source update --namespace eng --name tracker --item team:ENG --in
   as private too: that is how a team made private to accounts the key's is not among
   looks. To read private teams, choose at add who reads their issues, in the dashboard or
   with the CLI. Add a source's **Private teams** choice offers **Members of each private
-  team** where the deployment runs sign-in and mirrored sources, to a namespace admin
-  only, and never in a dialog with a **Destination** select, such as the one **My files**
-  opens; **Every reader of the namespace** comes with the attestation to tick. With the
-  CLI:
+  team** where the source list of the namespace the source goes to offers it: where the
+  deployment runs sign-in and mirrored sources, to an admin of that namespace. That holds
+  on the Documents page, for the **Destination** picked, **My files** included, and in a
+  repository card's Sources; while the list of a new pick is read, or when that read
+  fails, the choice is not offered. **Every reader of the namespace** comes with the
+  attestation to tick. With the CLI:
 
   ```bash
   # Each private team's issues for that team's members (needs sign-in and mirrored sources).
