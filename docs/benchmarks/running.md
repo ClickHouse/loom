@@ -1366,7 +1366,7 @@ after another. With the harness ClickHouse on port 18471, load it once:
 
 ```bash
 # migrate, load and measure read the harness ClickHouse; load writes its loom database,
-# which the export pins. Where a checkout's .env names another ClickHouse, export the
+# which the export pins; where a checkout's .env names another ClickHouse, export the
 # harness's LOOM_CH_USER and LOOM_CH_PASSWORD too
 export LOOM_CH_HOST=127.0.0.1 LOOM_CH_PORT=18471 LOOM_CH_SECURE=false LOOM_CH_DATABASE=loom
 # both servers read this checkout's .env, so they run on the same settings
