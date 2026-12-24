@@ -528,6 +528,38 @@ async def test_turn_concurrency_runs_lanes() -> None:
     assert len(loom.sent("put")) == 6
 
 
+async def test_an_error_that_escapes_a_lane_stops_every_lane(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an exception that escapes one lane's turn leaves another lane's turn
+    running, or when `serve` ends without raising it, which `main` reports as a stop on
+    an error."""
+    error = RuntimeError("a defect")
+    turns: list[str] = []
+
+    async def run_turn(*_: Any, **__: Any) -> sync.TurnReport:
+        # The first lane's turn waits on its upstream; the second lane's turn fails.
+        turns.append("started")
+        if len(turns) > 1:
+            raise error
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            turns.append("cancelled")
+            raise
+        return sync.TurnReport("none")
+
+    monkeypatch.setattr(sync_main, "run_turn", run_turn)
+    backend = _backend()
+    loom = Loom(digest=backend.digests[0])
+
+    with pytest.raises(ExceptionGroup) as raised:
+        await asyncio.wait_for(_serve(loom, backend, _Waits(stop_after=1), turn_concurrency=2), 5)
+
+    assert raised.value.exceptions == (error,)
+    assert turns == ["started", "started", "cancelled"]
+
+
 def _settings_with_token(tmp_path: Path) -> sync_main._Settings:
     """The settings of a worker whose token file holds a token."""
     settings = parse_settings(json.dumps(_settings(tmp_path)).encode())
@@ -535,6 +567,26 @@ def _settings_with_token(tmp_path: Path) -> sync_main._Settings:
     token.write_text("token")
     token.chmod(0o400)
     return settings
+
+
+def test_an_error_that_escapes_the_lanes_stops_the_process(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when an exception that escapes the lanes, which reaches `main` in an
+    ExceptionGroup, does not stop the process with its fixed line, or the line names
+    the exception's text."""
+
+    async def run_turn(*_: Any, **__: Any) -> sync.TurnReport:
+        raise RuntimeError("a defect at /run/secret")
+
+    monkeypatch.setitem(service_backend.READERS, "pages", Pages)
+    monkeypatch.setattr(sync_main, "run_turn", run_turn)
+    _settings_with_token(tmp_path)
+    (tmp_path / "profiles" / "pages.json").write_text(json.dumps(_PAGES))
+
+    with pytest.raises(SystemExit) as stopped:
+        _run_main(monkeypatch, tmp_path, _settings(tmp_path, turn_concurrency=2))
+    assert stopped.value.code == "loom-source-sync: the worker stopped on an error"
 
 
 async def test_sigterm_ends_the_wait_a_rate_limit_asked(tmp_path: Path) -> None:

@@ -64,10 +64,12 @@ class Listed:
 class Page:
     """One page of a listing. `complete` is true only on the last page of a listing
     that the call read from its start and that named every document of its scope: a
-    call that resumes a listing names only the rest of it. `more` is true when the
-    listing has pages after this one, so a call that stops before the listing's end
-    leaves it true on its last page. `gone` names ids the upstream reported removed.
-    The checkpoint resumes the listing after this page."""
+    call that resumes a listing names only the rest of it. A `ConfirmsAbsence` reader's
+    complete listing may leave out a document that moved while it ran, which the engine
+    asks `still_held` about. `more` is true when the listing has pages after this one,
+    so a call that stops before the listing's end leaves it true on its last page.
+    `gone` names ids the upstream reported removed. The checkpoint resumes the listing
+    after this page."""
 
     items: list[Listed]
     gone: list[str]

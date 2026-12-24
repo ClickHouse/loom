@@ -811,7 +811,8 @@ class TableReader:
         it is `full` and neither a walk nor the listing by change after one is open. It
         lists by change once the walk ended, leaving out the rows the walk named within
         LOOKBACK_MS of its first. Any other call lists by change, then goes on with an
-        open walk. Only the last page of a call that started the walk, ended it and then
+        open walk, leaving out the rows the listing by change named below the walk's
+        cursor. Only the last page of a call that started the walk, ended it and then
         listed by change to the end is complete, and of a snapshot table only while the
         scope held the rows it named (`_snapshot_held`). That call named every row the
         table held while it ran, but for one an edit moved past the walk to a time more
@@ -828,10 +829,12 @@ class TableReader:
         # Whether the walk's next page is its first, whose first row is the table's
         # newest: the listing by change starts LOOKBACK_MS before it.
         first = started
-        # The rows this call's walk named within LOOKBACK_MS of its first, by time and
-        # id: the listing by change after the walk starts there and leaves them out, so
-        # a call names a row twice only when it moved. Like the engine's record of the
-        # ids a turn listed, it holds no more than the rows one call reads.
+        # The rows this call's first leg named where its second leg reads, by time and
+        # id: a walk's within LOOKBACK_MS of its first row, where the listing by change
+        # after it starts, or a listing by change's below the open walk's cursor. The
+        # second leg leaves them out, so a call names a row twice only when it moved.
+        # Like the engine's record of the ids a turn listed, it holds no more than the
+        # rows one call reads.
         named: set[tuple[int, str]] = set()
         # A snapshot table's call that starts a walk counts the scope's rows with the
         # walk's first page, and the rows it names.
@@ -844,7 +847,11 @@ class TableReader:
             if legs[leg] == "walk":
                 assert cursor.down is not None  # a call walks only while a walk is open
                 read = await self._page(
-                    cursor.down, walk=True, counted=counted and first, deadline=deadline
+                    cursor.down,
+                    walk=True,
+                    skip=named,
+                    counted=counted and first,
+                    deadline=deadline,
                 )
                 up = cursor.up
                 if first:
@@ -859,6 +866,9 @@ class TableReader:
                 at, key = cursor.up
                 start = (at, key) if key else (max(0, at - LOOKBACK_MS), "")
                 read = await self._page(start, walk=False, skip=named, deadline=deadline)
+                if cursor.down is not None:
+                    # The walk this listing goes on with reads them again.
+                    named.update(row for row in read.passed if row < cursor.down)
                 # A listing that ended keeps the newest time any listing named.
                 up = (max(at, read.last[0]), "") if read.ended else read.last
                 cursor = replace(cursor, up=up, walked=cursor.walked and not read.ended)

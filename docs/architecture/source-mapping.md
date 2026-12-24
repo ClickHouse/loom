@@ -708,12 +708,14 @@ edited after the walk passed its old place has moved above the walk's start, whe
 listing by change names it at its new revision. Once that listing reaches its end, the
 next one starts 60 seconds before the newest row it named, so a row written slightly out
 of order is still named. Any other call lists by change first and then goes on with an
-open walk, so a backfill that takes many turns lists the newest rows first and keeps up
-with edits while it runs. A call that ended the walk it started lists by change to the
-end after it, leaving out the rows the walk named in those 60 seconds, and only that
-call's last page is `complete`. That call named each row once unless it moved during
-the call, and every row the table held while it ran but one that an edit moved, while
-the walk ran, above the walk's cursor and to more than 60 seconds before its first row.
+open walk, leaving out the rows that listing named below the walk's cursor, so a
+backfill that takes many turns lists the newest rows first and keeps up with edits while
+it runs. A call that ended the walk it started lists by change to the end after it,
+leaving out the rows the walk named in those 60 seconds, and only that call's last page
+is `complete`. So a call names a row twice only when the row moved during the call. The
+complete call named every row the table held while it ran but one that an edit moved,
+while the walk ran, above the walk's cursor and to more than 60 seconds before its first
+row.
 So the engine asks the table about each copy a complete call did not name
 (`still_held`), and reports absent only those whose id no row of the item that the
 source may read holds. A walk that took more than one call is never complete, so its

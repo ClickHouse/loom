@@ -761,8 +761,10 @@ does not hold.
   request of the turn goes to that address, and the certificate is verified for the
   origin's name. An origin with a private, loopback or link-local address is not asked:
   the turn ends `failed` with `upstream_unavailable`.
-- **One request at a time.** The next request waits `delay_ms`, and no profile sets
-  less than 200.
+- **One request at a time a turn.** A turn's next request waits `delay_ms`, and no
+  profile sets less than 200. Turns of sources over one origin that run at once
+  (`turn_concurrency`) each keep that pace, so the origin may get one request from each
+  at once, and they share the upstream's budget.
 - **Bounded reads.** A page is read up to `max_page_bytes`, `robots.txt` up to 500 KiB,
   and a sitemap file up to 50 MiB and 50,000 entries. The reader stops at the bound: a
   longer page is not copied, and a longer sitemap file is not read whole. A turn reads

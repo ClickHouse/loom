@@ -809,7 +809,7 @@ async def test_checkpoint_fits_4096_with_longest_ids(password: Path, key: str) -
     after a row whose id is at the bound of a copy's id is longer than the 4096 bytes a
     commit takes, so the turn that lists them never commits and the listing never
     passes them, when it drops the walk's id, when two shorter ids are not both kept, or
-    when the calls after it do not name every row."""
+    when the calls after it do not name every row once."""
     other = "z" * 2048
     table = Table([Row(key, START_MS), Row(other, START_MS + 1)])
     held = profile(password, page_rows=1)
@@ -822,7 +822,8 @@ async def test_checkpoint_fits_4096_with_longest_ids(password: Path, key: str) -
     cursor = table_reader._decode(changed.checkpoint)
     assert cursor == table_reader._Cursor(up=(START_MS, ""), down=(START_MS + 1, other))
     rest = await _pages(table.reader(held), changed.checkpoint)
-    assert _ids(rest) == [key, other, key]
+    # The walk passes the row the listing by change named, without naming it again.
+    assert _ids(rest) == [key, other]
     assert _cursors(table, "walk")[-2:] == [
         (table_reader._stamp(START_MS + 1), other),
         (table_reader._stamp(START_MS), key),
@@ -1292,6 +1293,26 @@ async def test_incremental_leg_catches_edit_during_walk(password: Path) -> None:
     assert _cursors(table, "walk")[1] == (table_reader._stamp(START_MS + 500_000), "row-5")
     # The next call lists by change from a minute before the edit.
     assert json.loads(pages[-1].checkpoint)["up"] == [edited, ""]
+
+
+async def test_a_call_that_goes_on_with_a_walk_names_each_row_once(password: Path) -> None:
+    """Fails when a call that goes on with a walk names again, in the walk, a row its
+    listing by change named, as when the walk stopped within a minute of the table's
+    newest row: the engine would look up and count the row twice. Fails too when the
+    walk does not pass those rows to its end."""
+    table, held = Table(_rows(6)), profile(password, page_rows=3)
+    (first,) = await _pages(table.reader(held, pages_per_call=1))
+    assert _ids([first]) == ["row-6", "row-5", "row-4"] and first.more
+
+    del table.sent[:]
+    pages = await _pages(table.reader(held), first.checkpoint, full=False)
+    assert _ids(pages) == [f"row-{n}" for n in range(1, 7)]
+    # The walk goes on below row 4 and passes rows 3 to 1 without naming them.
+    assert _cursors(table, "walk") == [
+        (table_reader._stamp(START_MS + 4000), "row-4"),
+        (table_reader._stamp(START_MS + 1000), "row-1"),
+    ]
+    assert json.loads(pages[-1].checkpoint)["down"] is None and not pages[-1].more
 
 
 async def test_walk_spanning_calls_never_complete(password: Path) -> None:
