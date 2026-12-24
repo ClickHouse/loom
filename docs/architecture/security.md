@@ -3885,13 +3885,13 @@ handlers of `curator.status` and `curator.opinions_request` and name those of
 which write nothing. They name no other operation's handler, and call the function
 `memory.set`'s handler hands its write to only as a dry run. They call no correction
 function but the open, the stage, the close, the cancel and three reads.
-`tests/unit/test_curator_modules.py` checks each against the handler of every operation
-by reading the modules' source, where a name built at run time is not seen. A
-candidate is written only when each quote the answer rests on stands in the cited
-revision of the document, and it becomes a fact only when a person who administers the
-namespace accepts the hash of the text they were served. The quote check does not prove
-that the answer follows from the quotes: a document written to mislead can get a false
-statement drafted beside true quotes, and the review is the control for that.
+`tests/unit/test_curator_modules.py` checks each by reading the modules' source, where a
+name built at run time is not seen. A candidate is written only when each quote the
+answer rests on stands in the cited revision of the document, and it becomes a fact only
+when a person who administers the namespace accepts the hash of the text they were
+served. The quote check does not prove that the answer follows from the quotes: a
+document written to mislead can get a false statement drafted beside true quotes, and
+the review is the control for that.
 
 `namespace.tune` drafts changes to a namespace's guide and categories from fixed
 templates, and

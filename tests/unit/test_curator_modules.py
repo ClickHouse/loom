@@ -10,10 +10,11 @@ of the reports it runs, which write nothing.
 
 The census reads the modules' source: a name, an attribute, an import, a keyword of a
 class pattern and a text constant. It resolves no binding and follows no call. It does
-not see a name or a module path the source does not spell whole, a value reached under
-another name (a positional class pattern, a name bound to something else, the write
-module as an attribute of its package or of a module that imports it), or a function of
-another module that writes a fact itself."""
+not see a name or a module path the source does not spell whole, a name with no
+underscore inside a longer text (`handler`, `decide`, `suggest`), a name written as a
+call's keyword, a value reached under another name (a positional class pattern, a name
+bound to something else, the write module as an attribute of its package or of a module
+that imports it), or a function of another module that writes a fact itself."""
 
 from __future__ import annotations
 
@@ -139,7 +140,7 @@ def _named(tree: ast.AST) -> dict[str, int]:
 def _is_write_module(path: str) -> bool:
     """Whether a module path is the write module's, in full or as a relative import
     writes it."""
-    return bool(path) and f".{WRITE_MODULE}".endswith(f".{path}")
+    return f".{WRITE_MODULE}".endswith(f".{path}")
 
 
 def _takes_more(node: ast.Import | ast.ImportFrom) -> bool:
@@ -230,15 +231,16 @@ def _correction_calls(tree: ast.AST) -> set[str]:
 
 def test_the_curator_writes_only_drafts_and_corrections() -> None:
     """Fails when a module of the curator names, as a name, an import, a text or a
-    word of one, the handler of any operation other than `namespace.audit` and
-    `namespace.validate`, the function behind a handler named `<function>_op` other
-    than `memory.set`'s, or an operation's `handler` attribute; holds the name of `memory.set`'s function any
-    other way than as the function of the draft step's dry-run call and its import;
-    imports the write module or another name of it; names the module that accepts a
-    plan; or calls a correction function other than open, checkpoint, close, cancel
-    and the three reads. Each would let a pass change a fact, which only a person's
-    review may. The handlers of the curator's own two operations are defined in its
-    modules and named nowhere in them."""
+    word of one that holds an underscore, the handler of any operation other than
+    `namespace.audit` and `namespace.validate`, the function behind a handler named
+    `<function>_op` other than `memory.set`'s, or an operation's `handler` attribute;
+    holds the name of `memory.set`'s function any other way than as the function of
+    the draft step's dry-run call and its import; imports the write module or another
+    name of it; names the module that accepts a plan; or calls a correction function
+    other than open, checkpoint, close, cancel and the three reads. Each would let a
+    pass change a fact, which only a person's review may. The handlers of the
+    curator's own two operations are defined in its modules and named nowhere in
+    them."""
     handlers = _handlers(ALL_OPERATIONS)
     assert {ALLOWED, *OTHER_WRITES} <= handlers and len(handlers) > 300
     assert {path.name for path in MODULES} >= {
@@ -306,6 +308,10 @@ def test_the_curator_writes_only_drafts_and_corrections() -> None:
             id="a copy with no dry run",
         ),
         pytest.param(
+            'async def f(w):\n    await handle_memory_set(w.model_copy(deep={"dry_run": True}))\n',
+            id="a dry run under another keyword of the copy",
+        ),
+        pytest.param(
             "async def f(w, later):\n"
             '    await handle_memory_set(w.model_copy(update={"dry_run": True, **later}))\n',
             id="an update that unpacks a mapping",
@@ -338,6 +344,11 @@ def test_the_curator_writes_only_drafts_and_corrections() -> None:
             "from server.memory.app.handlers import _handle_memory_set\n",
             id="the function beneath it, imported from a module that hands it on",
         ),
+        pytest.param(
+            "from server.memory.app.handlers import live_row_by_id as handle_memory_set\n",
+            id="another function imported under its name",
+        ),
+        pytest.param("from . import handle_memory_set\n", id="imported from no module"),
         pytest.param('write_fact = getattr(write, "handle_memory_set")\n', id="named as text"),
         pytest.param('send = getattr(write, b"handle_memory_set".decode())\n', id="named as bytes"),
         pytest.param(
@@ -398,6 +409,10 @@ def test_a_name_is_found_as_text_in_a_module_path_and_in_a_class_pattern() -> No
     # A word of prose is no name: only the whole text and its words with an underscore.
     prose = _named(ast.parse('"""The step may decide on a handler here."""\n'))
     assert list(prose) == ["The step may decide on a handler here."]
+    # So a name with no underscore is found as a whole text and not inside a longer one.
+    assert "decide" in _named(ast.parse('send = getattr(change_requests, "decide")\n'))
+    longer = 'send = pkgutil.resolve_name("server.memory.app.change_requests:decide")\n'
+    assert "decide" not in _named(ast.parse(longer))
     # The first line that holds a name, whatever order the walk meets its nodes in.
     assert _named(ast.parse("f(a)\na = 1\n"))["a"] == 1
     for accepting in (
