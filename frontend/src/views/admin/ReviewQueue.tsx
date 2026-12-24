@@ -1000,8 +1000,7 @@ function ConflictsPanel() {
   // The rows flagged for restating a value another row replaced: read with the queue.
   const restates = useRestates(identity.org, identity.namespace, reload);
   const rowsOnlyReload = useRef<number | null>(null);
-  const resolverGeneration = useRef(0);
-  const resolverSignal = useRef<AbortSignal>();
+  const queueSignal = useRef<AbortSignal>();
   const resolverLoadingNow = useRef(false);
   // Once the peer read succeeds, retry only the failed audit read.
   const peersLoaded = useRef(false);
@@ -1065,8 +1064,8 @@ function ConflictsPanel() {
 
   useAbortableEffect(
     (signal, live) => {
-      resolverGeneration.current += 1;
-      resolverSignal.current = signal;
+      queueSignal.current = signal;
+      setLoadingMore(false);
       resolverLoadingNow.current = false;
       setLoadingResolver(false);
       focusAdded.current = null;
@@ -1174,17 +1173,19 @@ function ConflictsPanel() {
   // The next older page joins the queue; the decision in progress stays where it is.
   const loadMore = async (forSuggestions = false) => {
     if (next === null || !rows) return rows;
-    const generation = resolverGeneration.current;
+    const signal = queueSignal.current;
+    if (!signal || signal.aborted) return;
     const myVisit = visit.current;
+    const current = () => !signal.aborted && visit.current === myVisit && reloadNow.current === reload;
     const goneHere = new Set<string>();
     readsOut.current.add(goneHere);
     setLoadingMore(true);
     try {
       const r = await listConflicts(
         { org: identity.org, namespace: identity.namespace },
-        { limit: forSuggestions ? 500 : CONFLICT_PAGE, before_version: next },
+        { limit: forSuggestions ? 500 : CONFLICT_PAGE, before_version: next, signal },
       );
-      if (visit.current !== myVisit || generation !== resolverGeneration.current) return;
+      if (!current()) return;
       peersLoaded.current = forSuggestions;
       if (!forSuggestions) {
         setSuggestionsAsked(false);
@@ -1210,11 +1211,12 @@ function ConflictsPanel() {
       setNext(r.next_version_cursor ?? r.next_before_version);
       return joined(shown);
     } catch (e) {
+      if (!current()) return;
       if (forSuggestions) throw e;
       toastError("Couldn't load more conflicts", e, { read: true });
     } finally {
       readsOut.current.delete(goneHere);
-      if (visit.current === myVisit) setLoadingMore(false);
+      if (current()) setLoadingMore(false);
     }
   };
 
@@ -1349,7 +1351,7 @@ function ConflictsPanel() {
   const retiredKeys = selectableSuggestions.filter((s) => bulkSelected.has(s.key)).map((s) => s.peer.memory_key);
 
   const loadSuggestions = async () => {
-    const signal = resolverSignal.current;
+    const signal = queueSignal.current;
     if (!signal || resolverLoadingNow.current || loadingMore) return;
     const myVisit = visit.current;
     const myReload = reload;

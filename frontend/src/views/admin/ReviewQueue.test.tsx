@@ -439,6 +439,20 @@ describe("ReviewQueue", () => {
     expect(key).toHaveFocus();
   });
 
+  it("cancels the missing peer read when leaving the Conflicts tab", async () => {
+    vi.mocked(listConflicts)
+      .mockResolvedValueOnce({ rows: pairOf("a", "b", 30), next_before_version: 30 })
+      .mockImplementationOnce(() => new Promise(() => {}));
+    seed("ns-a", "admin");
+    const user = userEvent.setup();
+    render(<ReviewQueue />);
+    await user.click(await screen.findByRole("button", { name: "Show resolver suggestions" }));
+    const signal = vi.mocked(listConflicts).mock.calls[1][1]?.signal;
+    await user.click(screen.getByRole("tab", { name: /Duplicates/ }));
+    expect(signal?.aborted).toBe(true);
+    expect(listAuditLog).not.toHaveBeenCalled();
+  });
+
   it("retries the failed history read without adding another page of conflicts", async () => {
     vi.mocked(listConflicts)
       .mockResolvedValueOnce({ rows: pairOf("a", "b", 30), next_before_version: 30 })
