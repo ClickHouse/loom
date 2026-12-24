@@ -80,6 +80,7 @@ describe("Recently deleted status", () => {
     expect(vi.mocked(listMemories).mock.calls.at(-1)?.[2]).toMatchObject({
       include_tombstoned: true,
       deletedOnly: true,
+      fields: expect.arrayContaining(["expires_at"]),
     });
     const after = within(screen.getByLabelText("Search and filters")).getByRole("button", { name: "Status" });
     expect(after).toBe(status);

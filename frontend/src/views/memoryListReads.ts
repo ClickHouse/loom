@@ -44,7 +44,6 @@ const MEMORIES_LIST_FIELDS = [
   "user_id",
   "session_id",
   "tombstoned_at",
-  "expires_at",
   "verified_by",
   "verification",
   "status",
@@ -88,7 +87,8 @@ function listRequest(filter: ListFilter, showDeleted: boolean) {
     undecidedOnly: filter.status === "undecided" && !showDeleted,
     instructionState: showDeleted ? undefined : INSTRUCTION_STATES[filter.status],
     applies: showDeleted ? undefined : APPLIES[filter.status],
-    fields: MEMORIES_LIST_FIELDS,
+    // Only Recently deleted shows the time left to restore an expired row.
+    fields: showDeleted ? [...MEMORIES_LIST_FIELDS, "expires_at"] : MEMORIES_LIST_FIELDS,
     previewChars: CARD_VALUE_CHARS,
   };
 }
