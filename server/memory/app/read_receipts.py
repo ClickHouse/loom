@@ -1144,7 +1144,7 @@ def hit_item(hit: Any, namespace: str) -> Item | None:
     carries none); a chunk hit is its parent row at version 0 (the read held the passage,
     not the row). None for a hit of another plane (a summary, a record, a computed row):
     it is no stored memory row. `hit` is the search's own model: a dumped hit has lost
-    the private version."""
+    its private field `_row_version`."""
     get = _field(hit)
     source = str(get("source") or "fact")
     if source == _PASSAGE_SOURCE:
@@ -1153,7 +1153,7 @@ def hit_item(hit: Any, namespace: str) -> Item | None:
         return Item(MEMORY, *hit_row(hit, namespace), 0)
     if source not in _ROW_SOURCES or not get("memory_key"):
         return None
-    # The private version is the stored row the answer's text came from, when that is
+    # `_row_version` is the stored row the answer's text came from, when that is
     # not the hit's own: a tier row, a governed definition's shared copy, a whole body
     # read after the search.
     version = int(get("_row_version") or get("version") or 0)

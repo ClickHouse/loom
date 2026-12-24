@@ -533,7 +533,7 @@ def test_a_rule_holds_no_more_values_than_the_bound_however_many_it_reads() -> N
 
 
 def test_a_stored_rule_of_a_kind_this_build_does_not_read_parses_to_none() -> None:
-    later = {"id": "x", "field": "x", "type": "keyword", "rule": {"kind": "block", "id": "b"}}
+    later = {"id": "x", "field": "x", "type": "keyword", "rule": {"kind": "embedding", "id": "b"}}
     assert parse_rule(later) is None
     with pytest.raises(ValidationError):
         parse_rule({"id": "x", "field": "x", "type": "keyword", "rule": {"kind": "field"}})
@@ -593,6 +593,8 @@ _STRUCTURAL: Final = frozenset(
         "yes",
         "no",
         "contact_in_clear",  # the address module's refusal of a contact
+        "at ",  # a stack frame's leading `at`, which a signature drops
+        "line",  # a stack frame's `line <n>`, which a signature drops
     }
 )
 # A literal the scan reads as a word: two letters or more, and no character a pattern or

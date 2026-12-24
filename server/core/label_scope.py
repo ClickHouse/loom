@@ -87,6 +87,13 @@ DEPENDENT_COLUMNS: Final[Mapping[str, Any]] = MappingProxyType(
 DEPENDENT_COLUMNS_DDL: Final = (
     "`label_set_id` UInt64 DEFAULT 0, `reach_removed` Array(String) DEFAULT []"
 )
+# What starts a person entry of a label, as against a namespace entry.
+PERSON_ENTRY_PREFIX: Final = "user:"
+
+
+def is_person_entry(entry: str) -> bool:
+    """Whether a label entry names a person ('user:<subject>') rather than a namespace."""
+    return entry.startswith(PERSON_ENTRY_PREFIX)
 
 
 def newest_label(order: str = "version") -> str:
@@ -743,6 +750,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
             (
                 "loom.item_links",
                 "loom.item_link_ends",
+                "loom.link_target_checks",
                 "loom.address_aliases",
                 "loom.address_alias_owners",
                 "loom.document_facets",

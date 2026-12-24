@@ -744,7 +744,8 @@ async def _legs(t: _Turn) -> None:
 
 async def _read_channels(t: _Turn) -> None:
     """The exclusion list (before any channel call), each channel's status, and the
-    source's stored copies."""
+    source's stored copies, each one only a fetch makes whole marked for it
+    (`sync.mark_refetch`)."""
     # Imported here: source_exclusions imports source_sync.
     from server.knowledge.app import source_exclusions
 
@@ -754,6 +755,7 @@ async def _read_channels(t: _Turn) -> None:
     t.owed = await _owed_stopped(t)
     with sequential_reads():  # a replica behind the last turn would hide a copy
         t.all = await store.every_copy(t.src.org, *home(t.src))
+    await sync.mark_refetch(t.src, t.all)
     t.archived = {c["source_uri"] for c in t.all if c.get("import_job")}
     t.stored = sync.index_with_room(t.result, t.all)
     # Archived copies stay out of the day map: the walk floor never drops to their days, and
@@ -2309,11 +2311,7 @@ def _skipped_unchanged(
 ) -> bool:
     """`sync_item`'s own unchanged test: a copy at this revision and address, not fetched
     again, is skipped with nothing written."""
-    return (
-        not refetch
-        and prior is not None
-        and (prior["source_revision"], prior["source_uri"]) == (f["modifiedTime"], uri)
-    )
+    return sync.unchanged_copy(prior, f["modifiedTime"], uri, refetch=refetch)
 
 
 # A thread's replies as one read of them answered, and when.
@@ -2653,7 +2651,11 @@ async def _day_item(
     day, kept, drops = got
     f = _day_file(t, cid, d, kept)
     key = slack_domain.listing_sha256(f["name"], kept)
-    if prior is not None and prior["listing_sha256"] == key:
+    if (
+        prior is not None
+        and prior["listing_sha256"] == key
+        and not prior.get("boilerplate_refetch")
+    ):
         return True  # the same messages: no name lookup, no render
     if prior is not None and await _day_held(t, cid, uri, _day_first_ts(prior, d), kept, parents):
         return True  # its older messages may be past Slack's history: written on none
@@ -3189,11 +3191,13 @@ async def _write(
     one that leaves out the stored version's messages before the retention `cutoff` owes
     it in the governance row before it writes (`_owe_purge`). `reactions` (the first
     message's, never stored) feed the write's own rule check. An unchanged text and reply
-    count write nothing unless they carry a new `listing_sha256` to store, or the copy is
-    noted for governance (`Gate.noted`): the write's check then decides the note."""
+    count write nothing unless they carry a new `listing_sha256` to store, the copy lacks
+    text a changed strip rule now keeps (`sync.mark_refetch`), or it is noted for
+    governance (`Gate.noted`): the write's check then decides the note."""
     h = _hash(f, rendered)
     if (
         prior
+        and not prior.get("boilerplate_refetch")
         and prior["text_sha256"] == h
         and prior["reply_count"] == str(reply_count)
         and listing_sha256 in ("", prior["listing_sha256"])
@@ -3621,10 +3625,12 @@ async def _recheck_thread(t: _Turn, d: dict[str, str]) -> str:
         return "removed"
     replies = _reply_count(messages)
     # A copy noted for governance is written again: the write's check decides the note.
+    # So is one that lacks text a changed strip rule now keeps.
     unchanged = (
         d["text_sha256"] == _hash(f, rendered)
         and d["reply_count"] == str(replies)
         and not t.gate.noted(uri)
+        and not d.get("boilerplate_refetch")
     )
     if kept := _kept_on_reread(t, f, uri, rendered, d, reactions, final=not unchanged):
         return kept

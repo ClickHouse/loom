@@ -82,6 +82,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "live.source.remove",
         # A person approves a live source's spec by its digest: what agents may run.
         "live.source.approve",
+        # A person approves a composite read by its digest: it then runs under every
+        # reader's authority, and an agent may have declared it.
+        "knowledge.composite.approve",
         # A person decides a deletion of stored documents; an agent reads the state with
         # knowledge.source.inspect.
         "knowledge.source.set_retention",
@@ -306,6 +309,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # A person decides which names are one entity, from where a wrong join shows; an
         # agent reads the decisions with entity.history and tells the user.
         "entity.decide",
+        # A namespace admin reviews entity suggestions; an agent reads a mention's
+        # resolution through loom_fetch.
+        "entity.suggestions",
         # A person's receipt of one coding session, and the list they pick it from.
         "session.list",
         "session.receipt",
@@ -322,6 +328,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # It files a draft case (knowledge.suites.add_draft, called by name); whether
         # a draft joins the suite is a maintainer's call, made outside the chat.
         "knowledge.suites.dismiss_drafts",
+        # A person draws and labels extractor samples; an agent must not grade the links
+        # it reads, and over HTTP sample and label refuse its token too.
+        "knowledge.links.audit",
     }
 )
 

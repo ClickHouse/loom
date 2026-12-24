@@ -29,6 +29,7 @@ import {
   databaseNotDataSource,
   followItem,
   followPatternProblems,
+  githubRepositories,
   channelLabel,
   channelName,
   detailsHidden,
@@ -46,9 +47,13 @@ import {
   notionExclusions,
   okChannelNames,
   patternItemChanged,
+  privateRepositoriesLabel,
   proposeItem,
   proposePatternProblems,
+  pullsOffLine,
+  pullsStatusLine,
   replaceDatabaseRow,
+  repositoryProblems,
   rollingChoice,
   rollingDaysValid,
   ROLLING_DAYS_HELP,
@@ -71,8 +76,10 @@ import {
   trackerItemSets,
   trackerItemText,
   trackerSetChanges,
+  unattestedRepositories,
   type KnowledgeSource,
   type KnowledgeSourceChannel,
+  type KnowledgeSourceRepositoryState,
 } from "../lib/knowledgeSources";
 import { notApplied, notAppliedLine } from "../lib/notApplied";
 import { NoticeChanged, SlackAttestation, SlackRefusal } from "./SlackNotice";
@@ -86,6 +93,7 @@ import {
   FOLLOW_CHANNELS_LABEL,
   FOLLOW_NOTHING_READ,
   NotionExclusionFields,
+  PULLS_LABEL,
   ProposeSwitch,
 } from "./SourceRegistrationFields";
 import { SourceAuthorTags } from "./SourceAuthorTags";
@@ -175,6 +183,8 @@ function EditSourceItems({
   const [items, setItems] = useState(source.items ?? []);
   // A slack source's rows are its channels, with their names and statuses.
   const slack = source.kind === "slack";
+  // A github source adds repositories by name, never by a content link.
+  const github = source.kind === "github";
   const [channels, setChannels] = useState(() => slackChannelsOf(source));
   const [removed, setRemoved] = useState<number[]>([]);
   // The switch as the server holds it, and as the form has it; null: the source has none.
@@ -234,6 +244,25 @@ function EditSourceItems({
   const heldExclusions = items.filter((item, index) => isNotionExclusion(item) && !removed.includes(index)).length;
   // A database's id pasted as an excluded data source: its data sources, to put in its place.
   const [database, setDatabase] = useState<{ database: string; dataSources: string[] } | null>(null);
+  // A github repository's pull request switch, by row index: Save sends each changed row
+  // again whole, its ignore lists kept, since an added item replaces the held one.
+  const [pulls, setPulls] = useState<Record<number, boolean>>({});
+  const repositoryStates = new Map((source.sync?.repositories ?? []).map((r) => [r.repository, r]));
+  const pullChanges = github
+    ? items.flatMap((item, index) => {
+        const on = pulls[index];
+        if (on === undefined || removed.includes(index) || on === (item.pulls === true)) return [];
+        const { pulls: _, ...rest } = item;
+        return [on ? { ...rest, pulls: true } : rest];
+      })
+    : [];
+  const pullsChanged = pullChanges.length > 0;
+  // What turning a repository's pull requests off removes, for each one that holds some.
+  const pullsOffLines = pullChanges.flatMap((item) => {
+    const id = String(item.id ?? "");
+    const n = repositoryStates.get(id)?.pull_documents ?? 0;
+    return item.pulls !== true && n > 0 ? [pullsOffLine(id, n)] : [];
+  });
   // A slack source's backfill window as the server holds it, and as the form has it; null:
   // the source answered none.
   const [storedDays, setStoredDays] = useState(slack ? (source.backfill_days ?? null) : null);
@@ -265,6 +294,9 @@ function EditSourceItems({
     rollingDaysChanged && `rolling window set to ${fmtInt(rollingDays)} days`,
     rederiveChanged && `re-derivation turned ${rederive ? "on" : "off"}`,
     setsChanged && `data sets changed for ${setChanges.length} ${setChanges.length === 1 ? "item" : "items"}`,
+    ...pullChanges.map(
+      (item) => `pull requests turned ${item.pulls === true ? "on" : "off"} for ${String(item.id ?? "")}`,
+    ),
   ];
   const [review, setReview] = useState<{ stamp: string; links: KnowledgeSourceParsedLink[]; valid: boolean } | null>(
     null,
@@ -275,6 +307,10 @@ function EditSourceItems({
   const [saveNote, setSaveNote] = useState<string | null>(null);
   // A refused slack check or save, one line per channel or reason.
   const [refusal, setRefusal] = useState<string[] | null>(null);
+  // A github save refused for private repositories no attestation covers: the ones it
+  // named, for the changes it was refused for, and the changes the person attested.
+  const [unattested, setUnattested] = useState<{ stamp: string; names: string[] } | null>(null);
+  const [attestedFor, setAttestedFor] = useState<string | null>(null);
   // A slack update's check that answered the notice for the channels it adds, and the
   // changes it was answered for; the statement holds for those changes only.
   const [asked, setAsked] = useState<{ stamp: string; notice: string; names: string[] } | null>(null);
@@ -286,9 +322,11 @@ function EditSourceItems({
   // A save that turned mining on while read channels wait for the notice that names it:
   // the answer's step left and how many wait.
   const [miningWait, setMiningWait] = useState<{ hint: string; n: number } | null>(null);
-  const links = sourceLinks(linksText);
+  const links = github ? [] : sourceLinks(linksText);
+  const added = github ? githubRepositories(linksText) : [];
   const stamp = JSON.stringify([
     links,
+    added,
     removed,
     mining,
     tags,
@@ -301,6 +339,7 @@ function EditSourceItems({
     sets,
     excludedSourcesText,
     excludedCreatorsText,
+    pulls,
   ]);
   const rows = slack ? channels.length : items.length;
   const selected = items.filter((_, index) => !slack && removed.includes(index));
@@ -308,6 +347,7 @@ function EditSourceItems({
   const removals = slack ? selectedChannels.length : selected.length;
   const changed =
     links.length > 0 ||
+    added.length > 0 ||
     removals > 0 ||
     miningChanged ||
     tagsChanged ||
@@ -318,7 +358,8 @@ function EditSourceItems({
     rollingDaysChanged ||
     rederiveChanged ||
     setsChanged ||
-    addedExclusions.length > 0;
+    addedExclusions.length > 0 ||
+    pullsChanged;
   // A slack source's added channels and a wider window need the check's notice and the
   // person's statement; a removal, a narrower window or a switch alone needs neither.
   const needsNotice = slack && (links.length > 0 || widens);
@@ -329,12 +370,18 @@ function EditSourceItems({
     : !needsReload && review?.stamp === stamp && review.valid;
   // The server decides the source's total, counting a link to an item it holds once; its
   // refusal of a total over the cap keeps the review.
-  const problems = sourceLinkProblems(source.kind, links);
+  const problems = github ? repositoryProblems(added) : sourceLinkProblems(source.kind, links);
+  // A repository the source holds, named again, would be sent as a new item without its
+  // ignore lists, which would replace the stored ones.
+  const held = added.filter((name) => items.some((item) => String(item.id ?? "") === name.toLowerCase()));
+  if (held.length) problems.push(`Already a repository of this source: ${held.join(", ")}.`);
+  const privateAsked = unattested?.stamp === stamp;
+  const privateOk = !privateAsked || attestedFor === stamp;
   // The server refuses removing every item: a source with none is retired instead. A slack
   // source's follow and propose items are no rows, and each stays unless its switch is
   // turned off.
   const singles = storedFollow !== null || storedPropose !== null;
-  if ((rows > 0 || singles) && removals === rows && links.length === 0 && !following && !proposing)
+  if ((rows > 0 || singles) && removals === rows && links.length === 0 && !added.length && !following && !proposing)
     problems.push("A source keeps at least one item: retire the source to remove them all.");
   if (following) problems.push(...followPatternProblems(includeText, excludeText));
   if (proposing) problems.push(...proposePatternProblems(proposeIncludeText, proposeExcludeText));
@@ -345,7 +392,15 @@ function EditSourceItems({
   if (workspace) problems.push(...notionExclusionProblems(excludedSourcesText, excludedCreatorsText, heldExclusions));
 
   const run = async (save: boolean) => {
-    if (!current() || !allowed || needsReload || running.current || !changed || problems.length || (save && !reviewed))
+    if (
+      !current() ||
+      !allowed ||
+      needsReload ||
+      running.current ||
+      !changed ||
+      problems.length ||
+      (save && (!reviewed || !privateOk))
+    )
       return;
     running.current = true;
     setBusy(save ? "save" : "preview");
@@ -383,12 +438,19 @@ function EditSourceItems({
           ...(proposeChanged && proposeSent ? [proposeSent] : []),
           ...setChanges,
           ...addedExclusions,
+          ...pullChanges,
+          ...added.map((full) => {
+            const [owner, name] = full.split("/");
+            return { type: "repository", owner, name };
+          }),
         ];
         const body: KnowledgeSourceUpdateChanges = {
           ...(links.length ? { add_links: links } : {}),
           ...(addItems.length ? { add_items: addItems } : {}),
           ...(removeItems.length ? { remove_items: removeItems } : {}),
           ...switched,
+          // The person's statement, for the private repositories the refused save named.
+          ...(privateAsked ? { kind_options: { ...options, private_repositories_attested: true } } : {}),
           ...(needsNotice ? { members_notified: true } : {}),
         };
         const sent = Object.keys(body);
@@ -422,9 +484,14 @@ function EditSourceItems({
       if (!current()) return;
       const lines = slack ? slackRefusalLines(e) : null;
       const pasted = workspace ? databaseNotDataSource(e) : null;
+      const unattestedNames = github ? unattestedRepositories(e) : null;
       if (pasted) {
         // Nothing was written: the row is replaced by the database's data sources.
         setDatabase(pasted);
+      } else if (save && refused(e) && unattestedNames) {
+        // Nothing was stored: the person states the audience of the repositories it names.
+        setUnattested({ stamp, names: unattestedNames });
+        setAttestedFor(null);
       } else if (save && refused(e)) {
         // A refusal wrote nothing: the review stands and the error says what to change.
         if (lines) setRefusal(lines);
@@ -453,7 +520,7 @@ function EditSourceItems({
     setItems(out.items);
     setChannels(fresh);
     setRemoved(fresh.flatMap((c, index) => (unsent.includes(c.id) ? [index] : [])));
-    if (!missed.includes("add_links")) setLinksText("");
+    if (!missed.includes(github ? "add_items" : "add_links")) setLinksText("");
     if (!missed.includes("mine_decisions")) setStoredMining(mining);
     if (!missed.includes("kind_options")) {
       setStoredTags(tags);
@@ -470,6 +537,7 @@ function EditSourceItems({
       setSets({});
       setExcludedSourcesText("");
       setExcludedCreatorsText("");
+      setPulls({});
     }
     setReview(null);
   };
@@ -559,6 +627,7 @@ function EditSourceItems({
       setChannels(slackChannelsOf(fresh));
       setRemoved([]);
       setSets({});
+      setPulls({});
       const freshMining = hasMiningSwitch(fresh) ? fresh.mine_decisions === true : null;
       setStoredMining(freshMining);
       setMining(freshMining);
@@ -635,9 +704,13 @@ function EditSourceItems({
           ? mining === null
             ? "Add channel links, remove selected channels, follow or propose channels by name, or change how far back this source reads."
             : "Add channel links, remove selected channels, follow or propose channels by name, change how far back this source reads, or turn decision mining on or off."
-          : mining === null
-            ? "Add content links or remove selected items from this source."
-            : "Add content links, remove selected items, or turn decision mining on or off for this source."
+          : github
+            ? mining === null
+              ? "Add repositories, remove selected ones, or turn a repository's pull requests on or off."
+              : "Add repositories, remove selected ones, turn a repository's pull requests on or off, or turn decision mining on or off for this source."
+            : mining === null
+              ? "Add content links or remove selected items from this source."
+              : "Add content links, remove selected items, or turn decision mining on or off for this source."
       }
       footer={
         <>
@@ -657,7 +730,7 @@ function EditSourceItems({
             type="primary"
             htmlType="button"
             loading={busy === "save"}
-            disabled={busy !== null || !allowed || !reviewed || problems.length > 0}
+            disabled={busy !== null || !allowed || !reviewed || !privateOk || problems.length > 0}
             onClick={() => void run(true)}
           >
             Save changes
@@ -723,6 +796,16 @@ function EditSourceItems({
                     )
                   }
                 />
+                {github && !removed.includes(index) && (
+                  <PullsSwitch
+                    id={String(item.id ?? "")}
+                    index={index}
+                    on={pulls[index] ?? item.pulls === true}
+                    stored={item.pulls === true}
+                    state={repositoryStates.get(String(item.id ?? ""))}
+                    onSwitch={(on) => setPulls((held) => ({ ...held, [index]: on }))}
+                  />
+                )}
                 {tracker && isTrackerItem(item) && !removed.includes(index) && (
                   <fieldset
                     aria-label={`Data sets of ${trackerItemText(item, source.teams)}`}
@@ -752,7 +835,13 @@ function EditSourceItems({
         <div ref={linksField}>
           <TextAreaField
             id="source-added-links"
-            label={slack ? "Channel links to add, one per line" : "Content links to add (one per line)"}
+            label={
+              slack
+                ? "Channel links to add, one per line"
+                : github
+                  ? "Repositories to add (owner/name or repository links, one per line)"
+                  : "Content links to add (one per line)"
+            }
             rows={4}
             value={linksText}
             onChange={setLinksText}
@@ -840,7 +929,13 @@ function EditSourceItems({
           </div>
         )}
         {tags !== null && storedTags !== null && (
-          <SourceAuthorTags value={tags} onChange={setTags} stored={storedTags} id="source-author-tags" />
+          <SourceAuthorTags
+            value={tags}
+            onChange={setTags}
+            stored={storedTags}
+            id="source-author-tags"
+            kind={source.kind}
+          />
         )}
         {mining === null &&
           source.credential_mode === "shared" &&
@@ -898,13 +993,15 @@ function EditSourceItems({
                 links.length > 0 && `${links.length} ${links.length === 1 ? "link" : "links"} to add`,
                 addedExclusions.length > 0 &&
                   `${addedExclusions.length} ${addedExclusions.length === 1 ? "exclusion" : "exclusions"} to add`,
+                added.length > 0 && `${added.length} ${added.length === 1 ? "repository" : "repositories"} to add`,
                 removals > 0 &&
                   `${removals} ${slack ? (removals === 1 ? "channel" : "channels") : removals === 1 ? "item" : "items"} to remove`,
                 ...switchedWords,
               ]
                 .filter(Boolean)
                 .join(" · ")}
-              .{links.length > 0 && " Link format reviewed."} These changes have not been saved.
+              .{links.length > 0 && " Link format reviewed."}
+              {pullsOffLines.map((line) => ` ${line}`).join("")} These changes have not been saved.
             </p>
           )}
         </>
@@ -917,6 +1014,14 @@ function EditSourceItems({
           checked={attested}
           onChange={(v) => setTicked(v ? stamp : null)}
           disabled={busy !== null}
+        />
+      )}
+      {privateAsked && unattested && (
+        <Checkbox
+          label={privateRepositoriesLabel(unattested.names)}
+          checked={attestedFor === stamp}
+          disabled={busy !== null}
+          onCheckedChange={(v) => setAttestedFor(v === true ? stamp : null)}
         />
       )}
       {refusal && <SlackRefusal lines={refusal} />}
@@ -932,5 +1037,42 @@ function EditSourceItems({
       {saveNote && <Alert role="status" state="warning" text={saveNote} />}
       {error && <ErrorNote>{error}</ErrorNote>}
     </DialogFrame>
+  );
+}
+
+/** A github repository's pull request switch: under it, what turning it off removes, or how
+ *  the reading of the pull requests the server holds on stands. */
+function PullsSwitch({
+  id,
+  index,
+  on,
+  stored,
+  state,
+  onSwitch,
+}: {
+  id: string;
+  index: number;
+  on: boolean;
+  stored: boolean;
+  state: KnowledgeSourceRepositoryState | undefined;
+  onSwitch: (on: boolean) => void;
+}) {
+  const n = state?.pull_documents ?? 0;
+  const note = stored && !on ? (n > 0 ? pullsOffLine(id, n) : "") : stored && on ? pullsStatusLine(state) : "";
+  const noteId = `source-pulls-${index}`;
+  return (
+    <div className="ml-6">
+      <Switch
+        label={`${PULLS_LABEL} of ${id}`}
+        checked={on}
+        onCheckedChange={(v) => onSwitch(v === true)}
+        aria-describedby={note ? noteId : undefined}
+      />
+      {note && (
+        <p id={noteId} className="mt-1 text-xs text-text-muted">
+          {note}
+        </p>
+      )}
+    </div>
   );
 }

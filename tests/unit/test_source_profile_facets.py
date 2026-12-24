@@ -79,7 +79,13 @@ def test_facet_rules_are_stored_one_row_each_without_their_defaults() -> None:
 
 
 def test_a_stored_rule_of_a_kind_this_build_does_not_read_is_kept_unread() -> None:
-    later = {"id": "b", "field": "b", "type": "keyword", "rule": {"kind": "block"}, "position": 1}
+    later = {
+        "id": "b",
+        "field": "b",
+        "type": "keyword",
+        "rule": {"kind": "embedding"},
+        "position": 1,
+    }
     rows = [*_rows(_profile(facets=[TEAM])), _row("p_facet_b", later)]
     back = profiles.decode(rows)
     assert [r.id for r in back.profile.facets] == ["team"]
@@ -95,7 +101,13 @@ async def test_an_apply_keeps_the_rows_of_rules_it_does_not_read(
     profile_world: ProfileWorld,
 ) -> None:
     profile_world.store(_profile(facets=[TEAM]), 1)
-    later = {"id": "b", "field": "b", "type": "keyword", "rule": {"kind": "block"}, "position": 0}
+    later = {
+        "id": "b",
+        "field": "b",
+        "type": "keyword",
+        "rule": {"kind": "embedding"},
+        "position": 0,
+    }
     (row,) = [r for r in profile_world.rows if r["rule_id"] == "p_facet_team"]
     profile_world.rows.append({**row, "rule_id": "p_facet_b", "value": json.dumps(later)})
     answer = await source_profile.apply(SOURCE, _profile(facets=[SEV]))
@@ -490,6 +502,33 @@ async def test_a_derive_writes_each_facet_row_and_an_unchanged_item_writes_none(
     assert "facets" not in links.since(mark)
 
 
+async def test_a_github_copy_takes_its_kind_s_default_facets_after_the_source_s_own_field(
+    links: Store,
+) -> None:
+    """The kind's default rules (`github.DEFAULT_PROFILE`) apply with the source's own; one
+    whose field the source states is the source's to fill."""
+    state = {
+        "id": "review-state",
+        "field": "state",
+        "type": "keyword",
+        "rule": {"kind": "field", "path": "source_status"},
+    }
+    facts = {"source_change_state": "merged", "source_base_ref": "main", "team": "billing"}
+    row = _ticket_doc(source_kind="github", source_status="current", **facts)
+    _store_profile(links, _profile(facets=[TEAM, state]))
+    await item_links_write.on_wave([stored(row)])
+    assert links.live_facet_values(row.source_uri) == {
+        "base_ref": ["main"],
+        "state": ["current"],
+        "team": ["Billing"],
+    }
+    # A copy of another kind takes none of them.
+    other = _ticket_doc(source_kind="gdrive", **facts)
+    other = other.model_copy(update={"source_uri": "https://tracker.example.com/acme/42"})
+    await item_links_write.on_wave([stored(other)])
+    assert links.live_facet_values(other.source_uri) == {"team": ["Billing"]}
+
+
 async def test_a_value_a_rule_no_longer_gives_is_tombstoned_and_a_drop_counted(
     links: Store,
 ) -> None:
@@ -514,7 +553,13 @@ async def test_a_stored_rule_of_a_later_kind_is_counted_and_its_values_kept(
 ) -> None:
     row = _ticket_doc(team="billing")
     _store_profile(links, _profile(facets=[TEAM]))
-    later = {"id": "b", "field": "b", "type": "keyword", "rule": {"kind": "block"}, "position": 1}
+    later = {
+        "id": "b",
+        "field": "b",
+        "type": "keyword",
+        "rule": {"kind": "embedding"},
+        "position": 1,
+    }
     (team,) = [r for r in links.profiles if r["rule_id"] == "p_facet_team"]
     links.profiles.append({**team, "rule_id": "p_facet_b", "value": json.dumps(later)})
     # the value a later build's derive wrote under that rule

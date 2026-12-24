@@ -30,6 +30,7 @@ ENVELOPE_OPS = (
     "context.pack",
     "conversation.search",
     "skill.list",
+    "knowledge.composite.list",
 )
 # The envelope's fields and a content read's audience echo, checked on the top level of an
 # answer.

@@ -79,7 +79,7 @@ def _credential(credential: str, fields: tuple[str, ...], what: str) -> dict[str
     """The string `fields` of a JSON credential; CredentialRefused when one is missing."""
     try:
         data = json.loads(credential)
-    except ValueError:
+    except (ValueError, RecursionError):
         raise CredentialRefused(f"the credential is not {what}") from None
     if not isinstance(data, dict):
         raise CredentialRefused(f"the credential is not {what}")

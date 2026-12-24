@@ -1321,6 +1321,14 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/code/app/search_fanout.py", "readable_subset", never),
         ("server/memory/app/code_link_reads.py", "readable_namespaces", never),
         ("server/memory/app/entity_read.py", "_readable", never),
+        # (a namespace and its holders, which judge whether a source's links resolve:
+        # `identity: unresolved_reach_unverified`)
+        ("server/knowledge/app/link_checks.py", "_readable", never),
+        # (the namespaces a coding session's rows lie in, or that a listing names or else
+        # the caller's runs': `identity: session_reach_unverified`; a receipt or listing an
+        # unverified check leaves empty is marked by its handler, which reads which check
+        # of `SessionReach` could not be verified)
+        ("server/code/app/coding_session_reach.py", "session_reach", never),
         # (the merge times of a run's pull requests, from its repository's code namespace:
         # `run_links: merges_unread`)
         ("server/code/app/run_links.py", "_merge_times", never),
@@ -1394,6 +1402,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # The admin check of the read receipts of a namespace an `audit.reads` call names:
         # an unverified verdict refuses and marks.
         ("server/insights/app/reads.py", "_admin_on", cond),
+        # The admin check that adds the suggestions naming an entity address to the first
+        # page of its `entity.history`: an unread check leaves them out and marks (also
+        # named in `degraded`: `identity: address_suggestions_unverified`).
+        ("server/memory/app/entity_address_decide.py", "history_for_address", cond),
         # A namespace a sync records in or names as unwritable: an unverified verdict marks.
         ("server/memory/app/instructions.py", "_reaches", cond),
         # Who may switch a namespace's recording: an unread admin check marks.
@@ -1430,6 +1442,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/tasks/app/inboxes.py", "handle_inbox_register", never),
         # A task's owner side, which marks only where it alone refused.
         ("server/tasks/app/common.py", "_owner_check", never),
+        # A write's `derived_from` item or declared namespace whose reach cannot be read
+        # refuses the write 503 `derivation_pending`, which is the server's on its own.
+        ("server/memory/app/labels.py", "_reaches", never),
         # A listing the caller did not scope.
         ("server/tasks/app/inboxes.py", "handle_inbox_list", never),
         # A repository group is listed either way; this picks whether its maintainer

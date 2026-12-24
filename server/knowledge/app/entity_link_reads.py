@@ -4,8 +4,8 @@ no link reader, so a link reader may import the entity reads."""
 
 from __future__ import annotations
 
-from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections import Counter, defaultdict
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import batched
 from typing import Final
@@ -17,6 +17,7 @@ from server.knowledge.store import item_links as store
 from server.observability import degradations
 
 CO_MENTION_PAIRS_MAX: Final = 500  # not a setting: the pairs one co-mention read counts
+EXAMPLES_PER_KEY: Final = 3  # not a setting: the mentioning items read for one example
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,6 +26,16 @@ class MentionForm:
 
     address: str
     version: int
+
+
+@dataclass(frozen=True, slots=True)
+class MentionEnd:
+    """A live `mentions` link into an entity address key: the mentioning item, where it is
+    stored, and the key."""
+
+    namespace: str
+    owner_uri: str
+    end_key: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,6 +137,35 @@ async def owned_alias_addresses(
     a retracted alias names none. One read per form field's worth of owners."""
     held = await store.owned_alias_addresses(org, {(namespace, o): [o] for o in owners}, ch=ch)
     return {owner: sorted(addresses) for (_ns, owner), addresses in held.items()}
+
+
+def _ends(rows: Iterable[tuple[str, str, int]]) -> list[MentionEnd]:
+    """`rows` as mention ends, each item and key once (two asserters give two rows)."""
+    return list(dict.fromkeys(MentionEnd(ns, uri, k) for ns, uri, k in rows))
+
+
+async def mention_ends(
+    org: str, keys: Sequence[int], readable: Sequence[str], *, limit: int
+) -> tuple[list[MentionEnd], int]:
+    """The items in the `readable` namespaces whose live `mentions` links name one of
+    `keys`, in the link table's key order, and how many rows the read served: at most
+    `limit`. The caller passes the namespaces its reader may read, bound into the read, so
+    a mention it cannot read never fills it."""
+    rows = await store.mention_ends(org, keys, readable, limit=limit)
+    return _ends(rows), len(rows)
+
+
+async def mention_examples(
+    org: str, keys: Sequence[int], readable: Sequence[str]
+) -> dict[int, list[MentionEnd]]:
+    """Each of `keys` -> at most EXAMPLES_PER_KEY items in `readable` that mention it, read
+    as `mention_ends` reads, one arm per key so a key many items mention is read only to
+    its bound."""
+    rows = await store.mention_examples(org, keys, readable, per_key=EXAMPLES_PER_KEY)
+    out: dict[int, list[MentionEnd]] = defaultdict(list)
+    for end in _ends(rows):
+        out[end.end_key].append(end)
+    return dict(out)
 
 
 async def context_facets(

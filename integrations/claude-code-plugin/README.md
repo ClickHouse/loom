@@ -100,7 +100,7 @@ claude plugin install clickhouse-loom@loom \
 - **Every mode keeps the run ledger**: the session's first prompt, its last
   reply and its token usage ([data handling](#data-handling)).
   `LOOM_RUN_LEDGER=off` and `LOOM_USAGE=off` turn those off. The run is not
-  graded and names no memory as relied on; a pipeline that starts a session
+  graded and names no memory as used; a pipeline that starts a session
   can grade it ([grade runs from CI](../../docs/guides/grade-runs-from-ci.md)).
 - **An event starts one hook process in every mode**, and a shell command
   none before it unless it runs a program the shunt judges

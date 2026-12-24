@@ -34,6 +34,8 @@ TERMS_KEY = "source_terms"  # the terms a copy was kept under
 # second (`server.knowledge.domain.rolling`).
 DERIVED_AT_KEY = "derived_at"
 IMPORTED_FROM_KEY = "source_imported_from"  # the archive an imported copy came from
+# The host's stable id of the item a copy holds, which a move or rename upstream keeps.
+DOCUMENT_ID_KEY = "source_document_id"
 # What a tracker team's turn records of a copy: the team its issue belongs to, or the data
 # set it came from, and how many comments its issue held when it was written.
 SOURCE_CONTAINER = "source_container"
@@ -208,6 +210,7 @@ __all__ = [
     "CREATED_KEY",
     "DATE_KEY",
     "DERIVED_AT_KEY",
+    "DOCUMENT_ID_KEY",
     "IMPORTED_FROM_KEY",
     "ITEM_TYPE_KEY",
     "LINK_KEY",

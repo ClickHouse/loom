@@ -454,11 +454,12 @@ class ErasureStatusOutput(BaseModel):
     found_after_preview: int | None = None
     name_only_not_erased: int | None = None
     deleted_documents_purged: int | None = None
-    # More counts of a `speaker` erasure: listed documents whose head no longer held the
-    # person while an older version or a deleted head did (every version purged), listed
-    # documents no copy held the person's words in any more, listed documents the request
-    # left out, and the code plane's rows by the person's code-host logins written again
-    # without their text.
+    # More counts of a `speaker` erasure: documents whose head no longer held the person
+    # while an older version or a deleted head did (every version purged), listed or found
+    # by an older version naming them by email, Slack id or upstream id, listed documents
+    # no copy held the person's words in any more, listed documents the request left out,
+    # and the code plane's rows by the person's code-host logins written again without
+    # their text.
     copies_purged: int | None = None
     already_removed: int | None = None
     left_out: int | None = None

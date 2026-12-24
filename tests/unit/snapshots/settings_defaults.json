@@ -717,6 +717,7 @@
  "knowledge_bm25_corpus_ttl_s": 300.0,
  "knowledge_bm25_prune_min_chunks": 1000000,
  "knowledge_chunk_terms_behind_interval_seconds": 10,
+ "knowledge_composite_max_parts": 16,
  "knowledge_connected_lease_ttl_s": 60.0,
  "knowledge_connected_lease_wait_s": 5.0,
  "knowledge_connected_oauth_response_max_bytes": 65536,
@@ -741,8 +742,13 @@
  "knowledge_entity_resolution_behind_interval_seconds": 15,
  "knowledge_entity_resolution_interval_seconds": 300,
  "knowledge_entity_suggestions_max": 10000,
+ "knowledge_extractor_audit_min_labels": 50,
  "knowledge_extractor_matches_per_item_max": 500,
+ "knowledge_extractor_precision_floor": 0.95,
  "knowledge_extractors_per_source_max": 64,
+ "knowledge_facet_count_access_lists_max": 1000,
+ "knowledge_facet_count_max_fields": 8,
+ "knowledge_facet_count_max_values": 50,
  "knowledge_facet_rules_per_source_max": 256,
  "knowledge_facets_per_item_max": 64,
  "knowledge_fetch_fresh_max_items": 10,
@@ -883,6 +889,7 @@
  "knowledge_transcribe_idle_interval_seconds": 30,
  "knowledge_transcribe_interval_seconds": 5,
  "knowledge_transcript_low_confidence": 0.6,
+ "knowledge_unresolved_samples_max": 20,
  "knowledge_upload_max_bytes": 67108864,
  "knowledge_upload_ttl_seconds": 86400,
  "knowledge_vector_index_min_chunks": 200000,
@@ -1777,5 +1784,6 @@
  "workers_process": "child",
  "working_memory_lease_wait_s": 1.0,
  "workload_exchanges_per_agent": 300,
- "workload_exchanges_per_trust": 50000
+ "workload_exchanges_per_trust": 50000,
+ "write_label_max_namespaces": 16
 }

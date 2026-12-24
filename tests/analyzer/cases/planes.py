@@ -151,7 +151,9 @@ _BY_NAME: dict[str, Any] = {
 _SKIP_HANDLERS = {
     # LLM / embedder round trips, or writers whose statements the repos render.
     "handle_memory_set",
+    "handle_memory_set_op",
     "handle_memory_pin",
+    "handle_memory_pin_op",
     "handle_memory_update",
     "handle_memory_update_by_id",
     "handle_memory_consolidate",
@@ -159,6 +161,7 @@ _SKIP_HANDLERS = {
     "handle_knowledge_add",
     "handle_knowledge_bulk_add",
     "handle_knowledge_upsert",
+    "handle_knowledge_upsert_op",
     "handle_knowledge_synthesize",
     "handle_knowledge_search",
     "handle_memory_import_curated",
@@ -835,6 +838,8 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await K.delete_versions(ORG, NS, [("doc://a", 5)], ch=ch)
     await D.get_many_by_uris(ORG, NS, ["doc://a"], include_superseded=f, ch=ch)
     await D.get_one(ORG, NS, "doc://a", include_superseded=f, ch=ch)
+    # What a write's label reads of the documents it cites.
+    await D.head_reach(ORG, NS, ["doc://a"], ch=ch)
     await D.ordinary_live_source_uris(ORG, NS, ["doc://a"], ch=ch)
     # The documents behind a page of search hits, by their addresses.
     await D.page_documents(ORG, [(NS, "doc://a"), ("n2", "doc://b")], ch=ch)
@@ -1253,8 +1258,9 @@ async def _allowlist_remove(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _session_receipt(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The reads of `session.receipt` and `session.list`, with and without background work
-    that names an MCP connection's run alone."""
+    """The reads of `session.receipt`, `session.list` and the memory half of
+    `code.agent_sessions`, with and without background work that names an MCP connection's
+    run alone."""
     from server.core.session_sql import SessionRows
     from server.insights.store import session_cost
     from server.memory.store import reads, receipt_reads, usage
@@ -1275,12 +1281,11 @@ async def _session_receipt(ch: RecordingCH, c: dict[str, Any]) -> None:
     await reads.heads_at_keys(ORG, [NS, "n2"], ["k1"], ch=ch)
     await usage.session_signals(ORG, [NS], [_UUID], ["r1"], ch=ch)
     await run_state.own_namespaces(ch, ORG, ["human:ana@x"])
+    await run_state.repo_namespaces(ch, ORG, ["r1"], ["human:ana@x"])
     await run_state.recent_sessions(
         ch, ORG, [NS, "n2"], admin=[NS], own_actors=["human:ana@x"], since=_DT, limit=51
     )
-    await receipt_reads.served_counts(
-        ORG, ["s1"], admin=[NS], own_subjects=["ana@x"], since=_DT, ch=ch
-    )
+    await receipt_reads.served_counts(ORG, ["s1"], own_subjects=["ana@x"], since=_DT, ch=ch)
 
 
 async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1951,6 +1956,15 @@ async def _scope_decision_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
     where = {"path": "svc", "exact": "", "prefix": "svc/"}
     await code_plane_reads.scope_decided(ORG, NS, **where, limit=200, ch=ch)
     await code_plane_reads.scope_undecided_count(ORG, NS, **where, ch=ch)
+
+
+async def _served_excerpts(ch: RecordingCH, _v: dict[str, Any]) -> None:
+    """A code read's lessons: the served rows of the memories linked to the file read
+    (`served_excerpts`)."""
+    from server.memory.store import code_plane_reads
+
+    memory = (NS, "a", "-", "-", "k", "00000000-0000-0000-0000-000000000001")
+    await code_plane_reads.served_excerpts(ORG, [NS], [memory], limit=3, ch=ch)
 
 
 async def _runs_without_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -4086,6 +4100,14 @@ def cases() -> list[Case]:
             "scope_decisions.reads",
             "server.memory.store.code_plane_reads",
             _scope_decision_reads,
+            {},
+        )
+    )
+    out.append(
+        Case(
+            "served_excerpts",
+            "server.memory.store.code_plane_reads",
+            _served_excerpts,
             {},
         )
     )

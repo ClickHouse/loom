@@ -8,6 +8,7 @@ from collections.abc import Coroutine
 from datetime import datetime
 from typing import Any
 
+from server.core import pg
 from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.hashing import hash_text
 from server.identity.app.request_scope import request_scope
@@ -48,7 +49,7 @@ from server.memory.domain.search_parsing import _iso_date
 from server.memory.domain.search_types import SHARED_AGENT, is_shared_row
 from server.memory.domain.temporal_sql import served_statuses
 from server.memory.domain.use_guidance import UseGuidance, guidance_for_row
-from server.memory.store.reads import guidance_heads
+from server.memory.store.reads import guidance_heads, procedure_fields
 from server.memory.store.rows import IdentityKey
 from server.memory.store.shared import guidance_heads as shared_guidance_heads
 from server.observability import degradations
@@ -209,8 +210,8 @@ def _shared_evidence(
         if held is False:
             denied.add(i)
         elif held:
-            # A promoted row has its own lifecycle. Its private contributors' review
-            # does not attest the shared copy and may not be readable here.
+            # A promoted row has its own lifecycle. The review of the rows it came
+            # from does not attest the shared copy and may not be readable here.
             evidence[i] = {"status": "active", "source_class": hits[i].source_class}
             if (
                 not parked
@@ -275,6 +276,15 @@ async def _evidence_states(
         degradations.partial("use_guidance", f"{kind}_state_unknown", exc)
         log.debug("Search guidance %s state unavailable: %s", kind, type(exc).__name__)
         return {}
+
+
+async def _procedure_fields(keys: list[IdentityKey], heads: list[dict[str, Any]]) -> list[str]:
+    """The procedure fields of each of `heads`, the heads of `keys`, at the version the head
+    read found: '' for a head that moved on since, or that holds no procedure."""
+    fields = await procedure_fields(
+        {k: int(h["version"]) for k, h in zip(keys, heads, strict=True)}
+    )
+    return [fields.get(k, "") for k in keys]
 
 
 async def _no_marks() -> dict[int, Mark]:
@@ -502,16 +512,35 @@ async def attach_search_guidance(
     )
     if usable:
         eligible = list(usable.values())
+        # A procedural hit's fields are read apart from its head, which leaves out the
+        # stored body they come from; the heads Postgres serves carry them.
+        procedural = (
+            {}
+            if pg.enabled()
+            else {
+                i: row
+                for i, row in usable.items()
+                if i in keys and hits[i].memory_type == "procedural"
+            }
+        )
         # The event read bounds and catches itself: it never fails the others.
-        code_states, source_states, flags, marks = await asyncio.gather(
+        code_states, source_states, flags, marks, fields = await asyncio.gather(
             _evidence_states(guidance_code_states(input.org, eligible), usable, timeout_s, "code"),
             _evidence_states(
                 guidance_source_states(input.org, eligible), usable, timeout_s, "source"
             ),
             guidance_event_flags(input.org, eligible, timeout_s=timeout_s),
             marking,
+            _evidence_states(
+                _procedure_fields([keys[i] for i in procedural], list(procedural.values())),
+                procedural,
+                timeout_s,
+                "procedure",
+            ),
         )
         event_flags = dict(zip(usable, flags, strict=True))
+        for i, row in procedural.items():
+            row["procedure_fields"] = fields.get(i, "")
     else:
         # A governed definition has no head read here and may be the only hit to mark.
         marks = await marking

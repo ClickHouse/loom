@@ -46,7 +46,7 @@ async def peer_candidates(
     label: LabelScope,
     method: Method,
 ) -> list[dict[str, Any]]:
-    """At most `k` nearest private vectors of the write's namespace inside its label scope
+    """At most `k` nearest vectors of the namespace's own rows, inside its label scope
     (`label`) and read scope (`in_scope`), nearest first: namespace, agent, user_id,
     session_id, memory_key and dist, in one statement. `method` is the scope's serving
     vector method: `exact` reads full precision, and `codes_first` reads the codes first
@@ -64,7 +64,7 @@ def _peer_candidates_sql(limit: int, in_scope: str = "", *, quantized: bool | No
     condition left for `label_scope.fill`; `in_scope` is the read-scope clause (`scope_and`),
     with a move's `not_renamed_key`.
 
-    Only private vectors: a promoted copy's (`scope = 'shared'`) has no `loom.memory` row,
+    Only its own rows' vectors: a promoted copy's (`scope = 'shared'`) has no `loom.memory` row,
     so stage B never keeps it and it would only take a place. No type filter: the memory
     row's type is the one that counts, and stage B applies it. `quantized` False reads
     full precision whatever the deployment says; None reads the codes first where they

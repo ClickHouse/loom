@@ -29,6 +29,7 @@ from typing import Any
 import numpy as np
 import pytest
 
+from server.core.ch import current_query_tag
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import ivf, methods
 from server.core.vectors.index import state as index_state
@@ -77,6 +78,7 @@ class World:
         self.gens: dict[int, vector_centroids.Generation] = {}
         self.slots: dict[str, dict[str, Any]] = {}
         self.calls = 0
+        self.tags: set[str] = set()  # the query tags the calls were made under
         self.crash_at = 0
         self.lease_free = True
         self.clock = STAMPED_AT  # what the store's clock stamps
@@ -184,6 +186,7 @@ class World:
 
     def _call(self) -> None:
         self.calls += 1
+        self.tags.add(current_query_tag())
         if self.calls == self.crash_at:
             raise Crash(self.calls)
 

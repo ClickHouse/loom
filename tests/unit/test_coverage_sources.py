@@ -4,7 +4,7 @@ overfull read kept nowhere and answered as unread, an overfull read not sent aga
 the same namespaces, a failed read logged once, a mirrored source listed only to a
 request that searches its mirror, a search answered as unread once its grace is out
 while the read runs on to fill the cache, and the live source ids answered by the same
-read."""
+read, all of them or those of the kinds asked."""
 
 from __future__ import annotations
 
@@ -27,9 +27,9 @@ REAL_READ = coverage_sources._read
 ORG = "acme"
 
 
-def _src(name: str, namespace: str = "team", **changes: Any) -> KnowledgeSource:
+def _src(name: str, namespace: str = "team", kind: str = "web", **changes: Any) -> KnowledgeSource:
     return KnowledgeSource(
-        org=ORG, namespace=namespace, name=name, kind="web", source_id=f"id-{name}", **changes
+        org=ORG, namespace=namespace, name=name, kind=kind, source_id=f"id-{name}", **changes
     )
 
 
@@ -269,6 +269,22 @@ async def test_live_sources_share_the_coverage_read(
     monkeypatch.setattr(coverage_sources, "SOURCE_READ_ROWS", 0)
     with pytest.raises(coverage_sources.SourcesOverBound):
         await coverage_sources.live_sources(ORG, ["ops"])
+
+
+async def test_live_sources_of_kinds_are_those_kinds_alone_from_the_same_read(
+    fake: _Store,
+) -> None:
+    """Fails when a facets dataset's `kinds` reads every source, or reads the sources
+    again per kind: the kept listing answers each kind's sources by the source's kind."""
+    fake.sources.append(_src("tickets", kind="tracker"))
+    every = {("team", n): f"id-{n}" for n in ("wiki", "archive", "drive", "tickets")}
+    assert await coverage_sources.live_sources(ORG, ["team"]) == every
+    tracker = await coverage_sources.live_sources(ORG, ["team"], kinds=["tracker"])
+    assert tracker == {("team", "tickets"): "id-tickets"}
+    both = await coverage_sources.live_sources(ORG, ["team"], kinds=["web", "tracker"])
+    assert both == every
+    assert await coverage_sources.live_sources(ORG, ["team"], kinds=["chat"]) == {}
+    assert fake.calls == ["sources", "states"]
 
 
 async def test_a_read_is_tagged_with_the_request_that_started_it_and_charged_to_the_org(

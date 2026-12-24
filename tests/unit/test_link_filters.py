@@ -4,7 +4,6 @@ its relations, and each filters exactly or refuses with the narrowing to send.""
 
 from __future__ import annotations
 
-import dataclasses
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -34,7 +33,7 @@ from server.knowledge.app.link_filters import (
 from server.knowledge.app.source_filter import SourceSelection
 from server.knowledge.domain.addresses import key
 from server.knowledge.domain.assigned_source import assigned_uri
-from server.knowledge.domain.item_links import AuthorityTerms, EndRow, RowPosition
+from server.knowledge.domain.item_links import RowPosition
 from server.knowledge.store.item_links import CandidateFilter
 from server.settings import settings
 from tests.fixtures.links.link_world import ORG, LinkWorld
@@ -71,24 +70,6 @@ class FilterWorld(LinkWorld):
 
     async def namespaces_to_search(self, org: str, namespace: str, scope: str, **_: Any) -> Split:
         return Split(sorted(self.reach - self.beyond), list(self.skipped))
-
-    async def end_rows(
-        self,
-        org: str,
-        keys: Sequence[int],
-        owners: Sequence[str],
-        *,
-        terms: AuthorityTerms,
-        **kw: Any,
-    ) -> list[EndRow]:
-        if _DOWNGRADED not in terms.served:
-            return await super().end_rows(org, keys, owners, terms=terms, **kw)
-        every = AuthorityTerms("", "if(0, 'lead', toString(authority))")
-        rows = await super().end_rows(org, keys, owners, terms=every, **kw)
-        served = [
-            r._replace(authority="lead") if r.asserter.startswith("extractor:") else r for r in rows
-        ]
-        return [r for r in served if r.authority == "strong"] if terms.where else served
 
     async def witness_candidates(
         self,
@@ -149,9 +130,6 @@ class FilterWorld(LinkWorld):
         monkeypatch.setattr(link_filters, "load_relations", load_relations)
         monkeypatch.setattr(link_filters, "readable_named", self.readable_named)
         monkeypatch.setattr(link_filters.store, "witness_candidates", self.witness_candidates)
-
-
-_DOWNGRADED = "startsWith(asserter, 'extractor:')"
 
 
 @pytest.fixture
@@ -313,18 +291,11 @@ async def test_the_item_namespace_widens_linked_to_alone(world: FilterWorld) -> 
     assert await unlinked() == ()
 
 
-async def test_a_link_a_downgraded_extractor_asserts_is_no_strong_link(
-    world: FilterWorld, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_a_link_a_downgraded_extractor_asserts_is_no_strong_link(world: FilterWorld) -> None:
     world.doc(ISSUE)
     world.doc(FIX)
     world.link(FIX, FIX, ISSUE, relation="fixes", asserter="extractor:issue-refs@1")
-    scope_for = item_links_read.scope_for
-
-    async def downgrading(*args: Any, **kw: Any) -> Any:
-        return dataclasses.replace(await scope_for(*args, **kw), downgraded=EVERY_EXTRACTOR)
-
-    monkeypatch.setattr(item_links_read, "scope_for", downgrading)
+    world.downgraded = EVERY_EXTRACTOR
 
     assert await linked(address=ISSUE) == ()
     assert await unlinked() == ()

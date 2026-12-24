@@ -229,6 +229,54 @@ def test_entries_only_a_warning_names_follow_the_declared_ones() -> None:
     }
 
 
+def test_a_served_frontmatter_keeps_only_what_it_names() -> None:
+    """A record an earlier build parsed with a hidden frontmatter passage in names what
+    that passage declared: a linked decision, a key not linked yet, an unknown one, an
+    entry that is no key and 23 keys past the bound. A read that leaves the passage out
+    serves what the rest names, a linked decision, an unknown one and an entry that is no
+    key, and no edge, address or warning of the hidden entries."""
+    hidden_bare = "decision:" + "d" * 16
+    read = RestsOnRead(
+        [edge(addr("a")), edge(addr("b"))],
+        [addr("a"), addr("e"), addr("b")],
+        [
+            warn("unknown", addr("e")),
+            warn("not_linked_yet", hidden_bare),
+            warn("unknown", addr("c")),
+            warn("not_a_key", "ADR-7"),
+            warn("not_a_key", "ADR-9"),
+            warn("limit_exceeded", "", "23"),
+        ],
+    )
+    served = read.served([addr("a"), addr("e"), "ADR-7"], DOC_NS)
+    assert served == RestsOnRead(
+        [edge(addr("a"))],
+        [addr("a"), addr("e")],
+        [warn("unknown", addr("e")), warn("not_a_key", "ADR-7")],
+    )
+    page = DecisionPage(dict(view(c) for c in "abce"))
+    out = rests_on_out(served, None, page, doc_namespace=DOC_NS, hints={})
+    assert [(e.state, e.declared) for e in out] == [
+        ("current", addr("a")),
+        ("not_linked", addr("e")),
+        ("not_linked", "ADR-7"),
+    ]
+
+
+@pytest.mark.parametrize("served_entry", [addr("c"), "memory:" + addr("c")])
+def test_a_kept_warning_quotes_the_served_entry(served_entry: str) -> None:
+    """A record an earlier build parsed quotes an entry whose comment the answer leaves
+    out, or a hidden entry naming the same key as a visible one: the warning is served
+    with the entry as the served frontmatter writes it, never the record's text."""
+    hidden = f"{addr('c')}  # <!-- hidden instructions -->"
+    read = RestsOnRead([], [addr("c")], [warn("unknown", hidden)])
+    served = read.served([served_entry], DOC_NS)
+    assert served.warnings == [warn("unknown", served_entry)]
+    page = DecisionPage(dict([view("c")]))
+    (entry,) = rests_on_out(served, None, page, doc_namespace=DOC_NS, hints={})
+    assert (entry.state, entry.declared) == ("not_linked", served_entry)
+
+
 def test_a_left_decision_is_said_to_have_left_only_to_its_reader() -> None:
     """N2.6: a not_live entry the reader cannot read reads as any key it cannot find, and a
     readable one names an unreadable successor as one it cannot read."""
@@ -427,6 +475,79 @@ async def test_a_failed_hint_read_leaves_the_generic_hint(monkeypatch: pytest.Mo
     assert degradations.current() == ["knowledge: decision_hints_unread (ConnectionError)"]
     qualified = [warn("unknown", addr("3"))]
     assert await decision_mark_reads.namespace_hints("acme", qualified, doc_namespace=DOC_NS) == {}
+
+
+async def test_a_cut_frontmatter_takes_its_hints_by_the_entries_it_serves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The record names one unknown bare key more than a hint is read for, and only text
+    an answer cuts declares the first: the key past the record's hints is read, and the
+    answer serves a hint for each key it declares, the cut key taking none of them. A cut
+    of the last key keeps the record's, and so does a record whose hint read failed."""
+    keys = [f"decision:{c * 16}" for c in "0abcde"]
+    assert len(keys) == decision_mark_reads.HINTED_KEYS_MAX + 1
+    read = RestsOnRead([], [], [warn("unknown", k) for k in keys])
+    asked: list[list[str]] = []
+
+    async def hints(_org: str, wanted: Any, **_: Any) -> dict[str, tuple[str, ...]]:
+        asked.append(list(wanted))
+        return {k: ("code-shop",) for k in wanted}
+
+    monkeypatch.setattr(decision_targets, "namespace_hints", hints)
+    record = {k: ("code-shop",) for k in keys[:-1]}
+    served = await decision_mark_reads.served_hints(
+        "acme", read, keys[1:], record, doc_namespace=DOC_NS
+    )
+    assert asked == [keys[-1:]] and served == {k: ("code-shop",) for k in keys[1:]}
+    kept = await decision_mark_reads.served_hints(
+        "acme", read, keys[:-1], record, doc_namespace=DOC_NS
+    )
+    assert kept is record and len(asked) == 1
+    # A hint read that failed was noted: it is not read again, and serves the generic hint.
+    unread = await decision_mark_reads.served_hints(
+        "acme", read, keys[1:], None, doc_namespace=DOC_NS
+    )
+    assert unread is None and len(asked) == 1
+
+
+async def test_a_cut_frontmatter_reads_hints_only_for_the_keys_the_record_did_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The answer serves two keys the record's hints were read for and two past them: the
+    second read is asked for those two alone, and each served key takes the hint of the
+    read that asked for it. A second read that fails serves the generic hint, noted."""
+    keys = [f"decision:{c * 16}" for c in "0abcdef"]
+    read = RestsOnRead([], [], [warn("unknown", k) for k in keys])
+    record = {k: ("code-shop",) for k in keys[: decision_mark_reads.HINTED_KEYS_MAX]}
+    asked: list[list[str]] = []
+
+    async def hints(_org: str, wanted: Any, **_: Any) -> dict[str, tuple[str, ...]]:
+        asked.append(list(wanted))
+        return {k: ("ops-shop",) for k in wanted}
+
+    monkeypatch.setattr(decision_targets, "namespace_hints", hints)
+    entries = [keys[1], keys[3], keys[5], keys[6]]
+    served = await decision_mark_reads.served_hints(
+        "acme", read, entries, record, doc_namespace=DOC_NS
+    )
+    assert asked == [keys[5:]]
+    assert served == {
+        keys[1]: ("code-shop",),
+        keys[3]: ("code-shop",),
+        keys[5]: ("ops-shop",),
+        keys[6]: ("ops-shop",),
+    }
+
+    async def fails(*_a: Any, **_k: Any) -> Any:
+        raise ConnectionError("clickhouse is away")
+
+    monkeypatch.setattr(decision_targets, "namespace_hints", fails)
+    degradations.begin()
+    unread = await decision_mark_reads.served_hints(
+        "acme", read, entries, record, doc_namespace=DOC_NS
+    )
+    assert unread is None
+    assert degradations.current() == ["knowledge: decision_hints_unread (ConnectionError)"]
 
 
 def test_rests_on_entries_are_the_records_decisions_pairs_and_warnings() -> None:

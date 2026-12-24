@@ -18,6 +18,7 @@ import httpx
 import pytest
 
 from server.memory.app import clean_up, clean_up_pass
+from server.memory.domain.record_kinds import CLEAN_UP_TAKEN
 from server.memory.store import next_version
 from server.memory.store.clean_up import LISTED_MAX
 from tests.integration import _in_process
@@ -52,6 +53,13 @@ async def _states(space: _Space) -> dict[str, tuple[str, bool]]:
     found = await _call(space, "memory.statuses", memory_ids=list(space.ids.values()))
     by_id = {row["memory_id"]: (row["status"], row["expired"]) for row in found["rows"]}
     return {key: by_id[memory_id] for key, memory_id in space.ids.items()}
+
+
+async def _taken(space: _Space, key: str) -> list[tuple[bool, bool]]:
+    """Of the three newest versions of `key`, whether each has the clean-up's tag and is a
+    delete: how the dashboard tells what the clean-up left from what came after an Undo."""
+    found = await _call(space, "memory.history", agent="bot", memory_key=key, limit=3)
+    return [(CLEAN_UP_TAKEN in v["tags"], bool(v["tombstoned_at"])) for v in found["rows"]]
 
 
 async def test_a_misleading_memory_expires_once_and_an_undo_brings_it_back(
@@ -120,11 +128,16 @@ async def test_a_misleading_memory_expires_once_and_an_undo_brings_it_back(
         "rollback": True,
     }
 
+    before, taken = (False, False), (True, False)
+    assert await _taken(space, "deploy") == [taken, before]
+
     # Before the sweep the expiry is cleared; after it, the delete is restored.
     undo = {"agent": "bot", "memory_key": "deploy", "clear_expiry": True}
     assert (await _call(space, "memory.touch", **undo))["touched"] is True
     await _call(space, "memory.sweep_expired")
     assert await _states(space) == {"deploy": live, "rollback": ("deleted", False), "typed": live}
+    assert await _taken(space, "rollback") == [(True, True), taken, before]
+    assert await _taken(space, "deploy") == [taken, taken, before]
     undo["memory_key"] = "rollback"
     assert (await _call(space, "memory.touch", **undo))["touched"] is False
     restored = await _call(space, "memory.restore", agent="bot", memory_key="rollback")

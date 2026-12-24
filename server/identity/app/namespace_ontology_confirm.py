@@ -13,7 +13,6 @@ from __future__ import annotations
 import shlex
 from collections.abc import Sequence
 from datetime import datetime
-from hashlib import sha256
 from typing import Any, Final
 
 from server.code.app.index import erasing
@@ -246,14 +245,14 @@ def _answer(
 def confirm_audit_subject(
     input: NamespaceConfirmOntologyInput, response: dict[str, Any]
 ) -> dict[str, Any]:
-    """What a confirmation's audit row records, never the note: the entry, the commits sent
-    and covered, the refs cleared, and the note's hash and length."""
+    """What a confirmation's audit row records, never the note nor a hash of it, which
+    would confirm a guess of a short one: the entry, the commits sent and covered, the
+    refs cleared, and the note's length."""
     return {
         "kind": input.kind,
         "name": input.name,
         "seen_commits": list(input.seen_commits),
         "commits": list(response.get("commits") or []),
         "cleared": int(response.get("cleared") or 0),
-        "note_sha256": sha256(input.note.encode()).hexdigest(),
         "note_chars": len(input.note),
     }

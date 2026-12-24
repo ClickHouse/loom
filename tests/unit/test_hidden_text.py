@@ -3,11 +3,14 @@ keeps. Pure."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from types import SimpleNamespace
+from typing import overload
 
 import pytest
 
 from server.knowledge.domain import hidden_text
+from server.knowledge.domain.frontmatter import read_frontmatter
 from server.knowledge.domain.hidden_text import (
     VISIBLE,
     ChunkMark,
@@ -228,6 +231,102 @@ def test_blank_ranges_keeps_offsets_and_line_breaks() -> None:
     blanked = hidden_text.blank_ranges(text, [(2, 10)])
     assert len(blanked) == len(text)
     assert blanked == "a\n        \nb"
+
+
+FRONT = "---\na: 1\n---\nbody\n---\nb: 2\n---\nmore " + "x" * 40
+
+
+CRLF = "---\r\na: 1\r\n---\r\nbody\r\n"
+BOM = "\ufeff---\na: 1\n---\nbody"
+
+
+@pytest.mark.parametrize(
+    ("text", "cut", "seen"),
+    [
+        (FRONT, [], "---\na: 1\n---\n"),  # no range: the block through its closing line
+        (FRONT, [(4, 8)], "---\n    \n---\n"),  # a blanked line declares nothing
+        (FRONT, [(60, 70)], "---\na: 1\n---\n"),  # a range past the block is not blanked
+        (FRONT, [(9, 12)], "---\na: 1\n   \nbody\n---\n"),  # its closing line cut
+        (FRONT, [(4, 9)], "---\n    \n---\n"),  # a range ending where the closing line starts
+        (FRONT, [(12, 13)], "---\na: 1\n---\n"),  # a range from the newline after it
+        (FRONT, [(7, 11)], "---\na:  \n  -\nbody\n---\n"),  # a range across it
+        (FRONT, [(0, 2)], ""),  # its opening line cut: no frontmatter
+        (FRONT, [(9, 12), (18, 21), (27, 30)], ""),  # every later `---` line cut: none
+        (CRLF, [], "---\r\na: 1\r\n---\r\n"),
+        (CRLF, [(5, 9)], "---\r\n    \r\n---\r\n"),
+        (BOM, [], "\ufeff---\na: 1\n---\n"),
+        (BOM, [(0, 1)], ""),  # a blanked mark is no mark: the opening line is no `---`
+        ("---\na: 1\nbody", [], ""),  # no closing line: no frontmatter
+        ("---\na: 1\nbody", [(4, 8)], ""),
+    ],
+)
+def test_frontmatter_text_is_the_start_a_frontmatter_is_read_from(
+    text: str, cut: list[tuple[int, int]], seen: str
+) -> None:
+    """Fails when the start returned is not what `read_frontmatter` reads of the whole
+    text so blanked, or blanks past it."""
+    assert hidden_text.frontmatter_text(text, cut) == seen
+    whole = read_frontmatter(hidden_text.blank_ranges(text, cut))
+    assert read_frontmatter(seen) == whole
+
+
+class _Edge(int):
+    """A range offset that counts each order comparison it takes part in, on either side:
+    a plain int compared with one defers to this subclass's reflected method."""
+
+    compared = 0  # by every edge; a test sets it to 0 before it counts
+
+    def _counted(self, result: bool) -> bool:
+        _Edge.compared += 1
+        return result
+
+    def __lt__(self, other: int) -> bool:
+        return self._counted(int.__lt__(self, other))
+
+    def __gt__(self, other: int) -> bool:
+        return self._counted(int.__gt__(self, other))
+
+    def __le__(self, other: int) -> bool:
+        return self._counted(int.__le__(self, other))
+
+    def __ge__(self, other: int) -> bool:
+        return self._counted(int.__ge__(self, other))
+
+
+class _Counted(Sequence[tuple[_Edge, _Edge]]):
+    """Ranges that count each read of one."""
+
+    def __init__(self, ranges: list[tuple[_Edge, _Edge]]) -> None:
+        self.ranges, self.reads = ranges, 0
+
+    def __len__(self) -> int:
+        return len(self.ranges)
+
+    @overload
+    def __getitem__(self, i: int) -> tuple[_Edge, _Edge]: ...
+    @overload
+    def __getitem__(self, i: slice) -> list[tuple[_Edge, _Edge]]: ...
+    def __getitem__(self, i: int | slice) -> tuple[_Edge, _Edge] | list[tuple[_Edge, _Edge]]:
+        self.reads += 1
+        return self.ranges[i]
+
+
+def test_frontmatter_text_checks_each_line_by_bisection() -> None:
+    """A frontmatter whose closing line and every later `---` line sit in a hidden
+    comment: each line is checked by bisection over the range ends, so the ranges are
+    read a few times each and compared O(n log n) times, not scanned or copied once per
+    line (quadratic, on every parse and every default read)."""
+    lines = 4000
+    text = "---\n" + "<!--\n---\n-->\n" * lines
+    ranges = _Counted([(_Edge(4 + 13 * n), _Edge(4 + 13 * n + 12)) for n in range(lines)])
+    _Edge.compared = 0
+    assert hidden_text.frontmatter_text(text, ranges) == ""
+    assert ranges.reads <= 3 * lines
+    # The opening line and each `---` line: a bisection of the `lines` ends, at most
+    # `lines.bit_length()` comparisons, then one start. More than the starts alone: the
+    # bisection's comparisons, a plain int's on the left, count. At most twice the most,
+    # so a check that bisects the starts too passes, and a scan of the ranges does not.
+    assert 2 * (lines + 1) < _Edge.compared <= 2 * (lines + 1) * (lines.bit_length() + 1)
 
 
 def test_chunk_marks_by_overlap() -> None:

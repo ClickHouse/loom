@@ -433,7 +433,7 @@ public sealed class LoomClient : IDisposable
         deadline.CancelAfter(_timeout);
         int status;
         var text = "";
-        byte[] bytes = [];
+        JsonElement? parsed;
         string requestIdEchoed;
         double? retryAfter;
         try
@@ -449,27 +449,12 @@ public sealed class LoomClient : IDisposable
             if (_protection is null)
             {
                 text = await response.Content.ReadAsStringAsync(deadline.Token).ConfigureAwait(false);
+                parsed = Parse(text);
             }
             else
             {
-                try
-                {
-                    // The body is read after the head, under the call's token and the HttpClient's
-                    // limit: the token ends the read on its connection, and a body over the limit
-                    // fails it. The wait ends at the deadline for a content that does not read its token.
-                    var held = new AnswerBuffer(_http.MaxResponseContentBufferSize);
-                    await SessionProtectionLatch.Watched(response.Content.CopyToAsync(held, deadline.Token))
-                        .WaitAsync(deadline.Token).ConfigureAwait(false);
-                    // The bytes as they came: the check decodes them itself.
-                    bytes = held.ToArray();
-                }
-                catch (Exception)
-                {
-                    // An answer that did not arrive whole cannot be checked: it is withheld, and the
-                    // exception of the read, which can quote the body, stays here.
-                    await _protection.MarkAsync(deadline.Token).ConfigureAwait(false);
-                    throw new SessionProtectionUnavailableException();
-                }
+                parsed = await _protection.ObserveAsync(
+                    response.Content, status, _http.MaxResponseContentBufferSize, deadline.Token).ConfigureAwait(false);
             }
             requestIdEchoed = response.Headers.TryGetValues("X-Request-Id", out var ids) ? ids.First() : requestId;
             retryAfter = response.Headers.RetryAfter?.Delta?.TotalSeconds;
@@ -491,10 +476,6 @@ public sealed class LoomClient : IDisposable
             throw NoAnswer(op, "UNREACHABLE", "no answer: " + e.Message, requestId, e);
         }
 
-        // With a store the answer is checked before any of it reaches the caller, an error's detail included.
-        var parsed = _protection is null
-            ? Parse(text)
-            : await _protection.ObserveAsync(bytes, status, deadline.Token).ConfigureAwait(false);
         if (status is < 200 or > 299)
         {
             if (parsed is null && text.Length > 0)

@@ -180,8 +180,8 @@ else:
 
 ## 6. Record runs
 
-A run is one execution of a task: its goal, what it recalled and relied on, what it wrote and
-its outcome. Recorded runs let ranking learn which memories help ([runs](../features/runs.md)).
+A run is one execution of a task: its goal, what it was served and what it used, what it wrote
+and its outcome. Recorded runs let ranking learn which memories help ([runs](../features/runs.md)).
 
 ```python
 async with agent.run_scope(goal="Fix the flaky CI job") as run:
@@ -194,7 +194,7 @@ The scope calls `run.begin` on entry and `run.complete` on exit, with status `co
 `failed` and, as `memories_used`, the keys its `memory.ask` answers cited plus those passed to
 `used()`. Writes inside the block carry its `run_id`. Without the SDK, call `run.begin` and
 `run.complete(run_id, status=..., memories_used=[...])` yourself. `memories_used` is what the
-agent relied on, not everything it was shown; recalled keys are tracked separately.
+agent used, not everything it was served; the served keys are recorded apart.
 
 An agent outside the plugins should also hand the finished transcript to
 `memory.set_from_messages` (or close an `agent.session(...)`), so the server extracts what was

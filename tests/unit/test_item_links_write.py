@@ -65,6 +65,7 @@ from server.knowledge.domain.item_links import (
     asserter_kind,
     owns,
 )
+from server.knowledge.domain.source_profile import STRIPPED_BY_KEY
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     REMOVAL_MARK,
@@ -997,7 +998,7 @@ async def test_off_loop_moves_a_long_text_step_to_a_thread() -> None:
 
 async def test_parse_uses_off_loop(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.knowledge.app.document_rules import NamespaceAnchorRules
-    from server.knowledge.domain.anchor_grammar import AnchorRules
+    from server.knowledge.domain.anchor_grammar import AnchorRules, RepoScope
     from server.knowledge.domain.frontmatter import read_frontmatter
 
     ran_on: list[int] = []
@@ -1012,7 +1013,9 @@ async def test_parse_uses_off_loop(monkeypatch: pytest.MonkeyPatch) -> None:
     for chars in (20_000, 1_000):
         row = doc("kb://docs/p.md", actor="agent:bot", tags=(), content="# Title\n" + "x" * chars)
         fm = read_frontmatter(row.content)
-        await anchoring._parse(row, fm, inputs, AnchorRules(), None, None)
+        scope = RepoScope((), "none", "")
+        setting = anchoring._Setting(None, fm, (), inputs, scope, {}, AnchorRules(), {})
+        await anchoring._parse(row, setting, None, None)
     loop_thread = threading.get_ident()
     assert ran_on[0] != loop_thread and ran_on[1] == loop_thread
 
@@ -1793,6 +1796,53 @@ async def test_a_failed_catch_up_defers_each_copy_once(
     uris = ["kb://docs/d.md", "kb://docs/d.md", "kb://docs/e.md"]
     assert (await catch_up(_source(), uris, lambda: False)).derived == 0
     assert deferred == [2]
+
+
+async def test_catch_up_names_a_copy_only_a_fetch_makes_whole_from_its_waves_heads(
+    links: Store, heads: dict[str, DocumentRow], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy a strip rule the profile no longer holds stripped lacks text only the
+    upstream holds: its wave names it for a fetch from the heads it read and derives it,
+    and a profile without strip rules reads no copy's metadata besides."""
+    stripped = doc("kb://docs/d.md").model_copy(
+        update={"metadata": json.dumps({STRIPPED_BY_KEY: ["footer@0123abcd"]})}
+    )
+    heads.update({r.source_uri: r for r in (stripped, doc("kb://docs/e.md"))})
+    metadata_reads: list[list[str]] = []
+
+    async def head_columns(org: str, ns: str, uris: list[str], *_: Any, **__: Any) -> Any:
+        metadata_reads.append(uris)
+        return {}
+
+    monkeypatch.setattr(item_links_write.documents_store, "head_columns", head_columns)
+    refetch: list[str] = []
+    done = await catch_up(_source(), list(heads), lambda: False, refetch=refetch)
+    assert done.derived == 2
+    assert refetch == [stripped.source_uri] and metadata_reads == []
+
+
+async def test_a_failed_wave_names_no_copy_for_a_fetch(
+    links: Store, heads: dict[str, DocumentRow], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy only a fetch makes whole is named once its wave is derived: a wave that
+    fails answers it among its failures, and the turn that derives it names it."""
+    stripped = doc("kb://docs/d.md").model_copy(
+        update={"metadata": json.dumps({STRIPPED_BY_KEY: ["footer@0123abcd"]})}
+    )
+    heads[stripped.source_uri] = stripped
+
+    def fails(i: DeriveInput) -> Contribution:
+        raise ValueError("a text this step cannot read")
+
+    monkeypatch.setattr(item_links_write, "record_links_deferred", lambda _: None)
+    monkeypatch.setattr(
+        item_links_write, "_CONTRIBUTORS", (Contributor("links", ("field:",), fails),)
+    )
+    refetch: list[str] = []
+    done = await catch_up(_source(), list(heads), lambda: False, refetch=refetch)
+    assert done.derived == 0 and refetch == []
+    [(wave, error)] = done.failed
+    assert wave == [stripped.source_uri] and isinstance(error, ValueError)
 
 
 async def test_behind_marks_copies_whose_record_is_not_current(

@@ -1,7 +1,8 @@
-"""The audit rows a memory handler writes itself name ids, keys and hashes, never the
-caller's free text or a stored fact's text: `loom.audit_log` holds no memory content
-and erasure never reaches it. Text is stored in the shape `audit.input_subject` gives
-the transport's row, and the actor comes from the token."""
+"""The audit rows a memory handler writes itself name ids and keys, never the caller's
+free text or a stored fact's text, nor a hash of either: `loom.audit_log` holds no memory
+content, erasure never reaches it, and a hash of a short text confirms a guess of it.
+Text is stored in the shape `audit.input_subject` gives the transport's row, its length,
+and the actor comes from the token."""
 
 from __future__ import annotations
 
@@ -16,7 +17,6 @@ import server.observability.budgets as budgets
 import server.transport._common as common
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
-from server.core.hashing import sha256_value
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory import store as memory_repo
 from server.memory.api.models_lifecycle import MemoryCopyToInput, MemoryCrossPromoteInput
@@ -51,10 +51,6 @@ def _row(namespace: str) -> MemoryRow:
         created_at=datetime(2026, 9, 12, tzinfo=UTC),
         expires_at=None,
     )
-
-
-def _hashed(text: str) -> dict[str, Any]:
-    return {"sha256": sha256_value(text), "chars": len(text)}
 
 
 @pytest.fixture
@@ -227,13 +223,13 @@ async def _close_one(monkeypatch: pytest.MonkeyPatch) -> int:
 
 
 @pytest.mark.asyncio
-async def test_a_closed_triple_is_audited_by_hash_with_the_token_actor(
+async def test_a_closed_triple_is_audited_by_length_with_the_token_actor(
     monkeypatch: pytest.MonkeyPatch, emitted: list[dict[str, Any]]
 ) -> None:
     assert await _close_one(monkeypatch) == 1
     (row,) = [r for r in emitted if r["event_type"] == "triple.follows_row_supersession"]
     _no_text(row["subject"], "dana reyes", "berlin")
-    assert row["subject"] == {"closed": _hashed("dana reyes lives_in berlin")}
+    assert row["subject"] == {"closed": {"chars": len("dana reyes lives_in berlin")}}
     assert row["actor"] == writer_actor() == "human:alice"
 
 

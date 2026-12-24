@@ -45,7 +45,7 @@ What you get once it is installed:
   (`LOOM_SHUNT_REPORT=off` records none).
 - **Blast radius, file context, test gate, working memory, run ledger** — as
   in the Claude Code plugin; the README there documents every knob. The run
-  the ledger keeps is not graded and names no memory as relied on; a pipeline
+  the ledger keeps is not graded and names no memory as used; a pipeline
   that starts a session can grade it
   ([grade runs from CI](../../docs/guides/grade-runs-from-ci.md)).
 

@@ -250,8 +250,9 @@ L = (
 
 
 def _excerpt(value: str, key: str) -> str:
-    """A search hit's excerpt of a string value: its JSON text, then the key."""
-    return f"{json.dumps(value)} (#{key})"
+    """A search hit's excerpt of a string value: its JSON text in its own characters, not
+    as escapes, then the key."""
+    return f"{json.dumps(value, ensure_ascii=False)} (#{key})"
 
 
 def _alice() -> Any:
