@@ -818,6 +818,7 @@ def _set_write(**body: Any) -> Any:
         new_sha="new",
         memory_id="mine",
         memory_row={},
+        held=False,  # no restatement of a protected row
     )
 
 
