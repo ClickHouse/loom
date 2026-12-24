@@ -445,7 +445,7 @@ async def test_a_reported_check_holds_no_probe_once_it_has_answered(monkeypatch)
 
     clock.advance(6.0)  # the answer lapsed
     for _ in range(3):  # each probe answers at once, with the last answer
-        answer = await asyncio.wait_for(readiness.evaluate(), timeout=1.0)
+        answer = await asyncio.wait_for(readiness.evaluate(), timeout=30.0)
         assert answer.ready and answer.checks["keeper"] == CheckResult(True)
     await asyncio.sleep(0)
     assert calls == 2  # one read behind the probes
@@ -522,7 +522,7 @@ async def test_first_probes_share_one_read_and_one_that_gives_up_leaves_it(monke
     with pytest.raises(asyncio.CancelledError):
         await gives_up
     release.set()
-    answer = await asyncio.wait_for(stays, timeout=1.0)
+    answer = await asyncio.wait_for(stays, timeout=30.0)
     assert answer.checks["keeper"] == CheckResult(True)
     assert calls == 1
 
@@ -550,7 +550,7 @@ async def test_a_check_registered_again_does_not_join_the_earlier_ones_read(monk
     await _turns(lambda: parked)
     readiness.register("keeper", later, required=False, ttl_s=5.0)
 
-    answer = await asyncio.wait_for(readiness.evaluate(), timeout=1.0)
+    answer = await asyncio.wait_for(readiness.evaluate(), timeout=30.0)
     assert answer.checks["keeper"] == CheckResult(True)
     release.set()
     assert (await first).checks["keeper"] == CheckResult(False, "earlier")

@@ -60,9 +60,10 @@ log = logging.getLogger(__name__)
 
 # How far past its TTL a reported check's last answer still answers a probe. Each web
 # process keeps its own answers and takes its share of its container's probes, so the gap
-# one process sees is the prober's period times the processes: under this for two
-# processes probed every 5 s or 10 s, and about 80 s, past it, for eight probed every
-# 10 s, where most probes wait for the read as they do for a required check's.
+# one process sees is on average the prober's period times the processes: 10 s or 20 s,
+# well under this, for two processes probed every 5 s or 10 s, and about 80 s, past it,
+# for eight probed every 10 s, where a probe often waits for the read as it does for a
+# required check's.
 # not a setting: a process probed less often only waits for each read, within its bound
 REPORTED_LAG_S: Final = 60.0
 
