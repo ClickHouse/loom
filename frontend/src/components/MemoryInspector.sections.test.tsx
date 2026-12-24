@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "../test/rtl";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MemoryDetail, MyNamespaceEntry, WhoAmI } from "../api";
 import { useStore } from "../lib/state";
@@ -308,11 +308,13 @@ describe("MemoryInspector reads what is open", () => {
       ],
     } as MemoryDetail);
     open();
-    await screen.findByText("Linked code");
-    expect(screen.getByText("a::Reader::read")).toBeInTheDocument();
-    expect(screen.getByText("Code changed since abc1234")).toBeInTheDocument();
-    expect(screen.getByText("Suggested: Reader.read returns bytes now")).toBeInTheDocument();
-    expect(screen.getByText("docs/b.md")).toBeInTheDocument();
+    const section = (await screen.findByText("Linked code")).closest("section");
+    if (!section) throw new Error("Missing Linked code section");
+    const links = within(section);
+    expect(links.getByText("a::Reader::read")).toBeInTheDocument();
+    expect(links.getByText("Code changed since abc1234")).toBeInTheDocument();
+    expect(links.getByText("Suggested: Reader.read returns bytes now")).toBeInTheDocument();
+    expect(links.getByText("docs/b.md")).toBeInTheDocument();
   });
 
   it("names where moved code is now and what the memory was written as", async () => {
