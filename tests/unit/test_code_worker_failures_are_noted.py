@@ -15,18 +15,7 @@ import pytest
 
 from server.workers import pass_context
 from server.workers.status_store import classify
-
-
-class _Cfg:
-    org = "o"
-    namespace = "code-x"
-    label = "o/code-x"
-    repo = "Org/Repo"
-    provider = "github"
-    pr_source = "github"
-    github_token = "tok"
-    git_dir = ""
-    source = "config"
+from tests.unit.code_fixtures import repo_config
 
 
 async def _boom(*_: Any, **__: Any) -> Any:
@@ -69,7 +58,10 @@ async def test_a_compiler_tier_repo_failure_makes_the_pass_partial(
     monkeypatch.setattr(compiler_tier, "worker_owns", _owns)
     with (
         patch("server.code.store.index.CodeRepo", return_value=AsyncMock()),
-        patch("server.code.domain.index.repos.configured_repos", return_value=[_Cfg()]),
+        patch(
+            "server.code.domain.index.repos.configured_repos",
+            return_value=[repo_config(github_token="tok")],
+        ),
     ):
         if worker == "code_scip_delta":
             from contextlib import asynccontextmanager
@@ -116,7 +108,10 @@ async def test_a_pr_history_repo_failure_makes_the_pass_partial(
     monkeypatch.setattr(w, "_sync_repo", _boom)
     with (
         patch("server.code.store.index.CodeRepo", return_value=AsyncMock()),
-        patch("server.code.domain.index.repos.configured_repos", return_value=[_Cfg()]),
+        patch(
+            "server.code.domain.index.repos.configured_repos",
+            return_value=[repo_config(github_token="tok")],
+        ),
     ):
         ctx = await _noted(w.run_pass)
     assert ctx.count == 1 and ctx.failures[0][0] == "code-x"
