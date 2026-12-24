@@ -5,10 +5,11 @@ labels, and the gate imports without pytest, as its image holds none. And its st
 a stand-in for the Kubernetes API and the sidecars' polls: a window opens at the last pod's
 acknowledgement, the HPA floors and the workloads' counts are put back, the reconcile Job is
 the workers pod template, F4 sends its erasures alone to the eraser pod, F3's sender is a
-running pod, F1 waits for another primary, each fault reports its backlog at the heal, and
-the stub embedder's processes serve one port and one mode. Every step of the hosted timeline
-is a method of the hosted runner that takes its args, and a bounded ledger keeps every read
-the oracle's read checks fault."""
+running pod and F3 heals once its held requests went upstream, F1 waits for another
+primary, each fault reports its backlog at the heal, and the stub embedder's processes
+serve one port and one mode. Every step of the hosted timeline is a method of the hosted
+runner that takes its args, and a bounded ledger keeps every read the oracle's read checks
+fault."""
 
 from __future__ import annotations
 
@@ -419,6 +420,35 @@ async def test_f3s_sender_is_a_running_pod_holding_an_insert(
         _ack(cell, "ch", "loom-web-b", held=True)
         await asyncio.wait_for(task, 5)
         assert runner.stopped == "loom-web-b"
+    finally:
+        await runner.wl.client.close()
+
+
+async def test_f3_heals_after_the_delay_its_sender_was_given(
+    cell: hosted.HostedDeployment, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """release_sender passes the sender at `stopped_s`, then waits out the delay
+    delay_sender set, for a request held just before the pass."""
+    runner = _runner(cell, tmp_path)
+    runner.stopped = "loom-web-b"
+    events: list[tuple[str, Any]] = []
+    real_sleep = asyncio.sleep
+
+    async def set_mode(group: str, mode: str, **_: Any) -> None:
+        events.append(("mode", (group, mode)))
+
+    async def sleep(s: float) -> None:
+        events.append(("sleep", s))
+        await real_sleep(0)
+
+    monkeypatch.setattr(runner, "set_mode", set_mode)
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    try:
+        await runner.delay_sender(90.0)
+        await runner.release_sender(30.0)
+        passed = events.index(("mode", ("pg", "pass")))
+        assert events[passed - 1][1] == pytest.approx(30.0, abs=1)
+        assert sum(s for kind, s in events[passed + 1 :] if kind == "sleep") >= 90.0
     finally:
         await runner.wl.client.close()
 

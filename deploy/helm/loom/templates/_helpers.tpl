@@ -1361,14 +1361,17 @@ initContainers:
 {{- end }}
 
 {{/* The faultProxy block, checked: "true" when on, "" when off. A release upgraded with
---reuse-values from a chart without the block has none. */}}
+--reuse-values from a chart without the block has none, so the values the block's defaults
+give are checked too. */}}
 {{- define "loom.faultProxy" -}}
 {{- $f := .Values.faultProxy | default dict -}}
 {{- if $f.enabled -}}
 {{- if not (dig "image" "repository" "" $f) }}{{ fail "faultProxy.enabled needs faultProxy.image.repository: the sidecar image deploy/fault-proxy/Dockerfile builds" }}{{ end -}}
 {{- if not (or (dig "image" "tag" "" $f) (dig "image" "digest" "" $f)) }}{{ fail "faultProxy.enabled needs faultProxy.image.tag or faultProxy.image.digest: the image built at the run's commit" }}{{ end -}}
+{{- if not $f.clickhousePort }}{{ fail "faultProxy.enabled needs faultProxy.clickhousePort: a --reuse-values upgrade from a chart without the block keeps none, so upgrade with --reset-then-reuse-values" }}{{ end -}}
 {{- if not $f.controlUrl }}{{ fail "faultProxy.enabled needs faultProxy.controlUrl: the gate's control endpoint the sidecars poll" }}{{ end -}}
 {{- if not (dig "tokenSecret" "name" "" $f) }}{{ fail "faultProxy.enabled needs faultProxy.tokenSecret.name: a sidecar starts only with the token" }}{{ end -}}
+{{- if not (dig "tokenSecret" "key" "" $f) }}{{ fail "faultProxy.enabled needs faultProxy.tokenSecret.key: a --reuse-values upgrade from a chart without the block keeps none, so upgrade with --reset-then-reuse-values" }}{{ end -}}
 {{- if not $f.gateServiceAccount }}{{ fail "faultProxy.enabled needs faultProxy.gateServiceAccount: the account the gate's Job runs as" }}{{ end -}}
 true
 {{- end -}}

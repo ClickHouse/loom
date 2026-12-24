@@ -1086,13 +1086,14 @@ suspend the analytics export, delete pods, raise the HPA's floor and run the rec
 The sidecar image is built from `deploy/fault-proxy/Dockerfile`; no release publishes it.
 
 The workflow upgrades the release with `--reset-then-reuse-values`, so a block the release
-was installed without takes the chart's defaults, which `--reuse-values` alone leaves out.
-The gate's Job mounts `postgres.caSecret` at `/etc/loom/pg-ca`, where the DSN in its env file
-names the CA bundle as the chart's DSN does. The cell's embedding base URL names the gate's
-Service, so the gate can take the embedder down. With `networkPolicy.enabled`, list the
-gate's pods, labelled `app.kubernetes.io/name=loom-fault-gate`, in
-`networkPolicy.ingressFrom`, and add a `networkPolicy.extraEgress` rule to them on ports
-8790 and 8791.
+was installed without takes the chart's defaults, which `--reuse-values` alone leaves out;
+the chart refuses the block on without `faultProxy.clickhousePort` or
+`faultProxy.tokenSecret.key`. The gate's Job mounts `postgres.caSecret` at
+`/etc/loom/pg-ca`, where the DSN in its env file names the CA bundle as the chart's DSN
+does. The cell's embedding base URL names the gate's Service, so the gate can take the
+embedder down. With `networkPolicy.enabled`, list the gate's pods, labelled
+`app.kubernetes.io/name=loom-fault-gate`, in `networkPolicy.ingressFrom`, and add a
+`networkPolicy.extraEgress` rule to them on ports 8790 and 8791.
 
 ## Checks
 

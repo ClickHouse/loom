@@ -162,6 +162,8 @@ def check_refused() -> None:
         ("faultProxy.image.tag=", "needs faultProxy.image.tag or faultProxy.image.digest"),
         ("faultProxy.controlUrl=", "needs faultProxy.controlUrl"),
         ("faultProxy.tokenSecret.name=", "needs faultProxy.tokenSecret.name"),
+        ("faultProxy.clickhousePort=null", "needs faultProxy.clickhousePort"),
+        ("faultProxy.tokenSecret.key=null", "needs faultProxy.tokenSecret.key"),
         ("faultProxy.gateServiceAccount=", "needs faultProxy.gateServiceAccount"),
     ):
         args = sets(*ON, value)

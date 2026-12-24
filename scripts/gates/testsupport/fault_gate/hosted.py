@@ -473,6 +473,7 @@ class HostedRunner(Runner):
         self.eraser = ""
         self.switched = 0.0  # F1: when another primary answered
         self.delays = 0  # F2: the sidecars' delayed requests before the window
+        self.sender_delay_s = 0.0  # F3: how long the sender's sidecar holds a request
 
     # -- phases and windows -----------------------------------------------------------------
 
@@ -776,16 +777,17 @@ class HostedRunner(Runner):
         its ClickHouse sidecar holds the insert's answer: it stands in for SIGSTOP."""
         await self.set_mode("ch", "pass")
         await self.set_mode("pg", "delay", pod=self.stopped, delay_s=delay_s)
+        self.sender_delay_s = delay_s
         self.stopped_at = time.monotonic()
         self.fact("sender", self.stopped)
 
     async def release_sender(self, stopped_s: float) -> None:
         """The sender's requests pass again `stopped_s` after the delay began, past its lane
-        slot's TTL. A request held just before the pass still waits out its delay, also
-        `stopped_s`, so F3 heals once that went upstream too, as F6 does."""
+        slot's TTL. A request held just before the pass still waits out the delay
+        delay_sender set, so F3 heals once that went upstream too, as F6 does."""
         await asyncio.sleep(max(0.0, self.stopped_at + stopped_s - time.monotonic()))
         await self.set_mode("pg", "pass")
-        await asyncio.sleep(stopped_s + 5)
+        await asyncio.sleep(self.sender_delay_s + 5)
 
     # -- F5: process loss -------------------------------------------------------------------
 

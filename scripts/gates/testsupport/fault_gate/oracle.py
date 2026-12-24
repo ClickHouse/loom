@@ -873,7 +873,9 @@ def judge_rung(
     and I2 over the whole ledger, and R over the partitions whose sums differed. No org is
     deleted at a rung."""
     report = Report()
-    invariant_1(judged, readback, docs, set(), erasures, set(), report)
+    # The snapshot holds the Postgres heads of the differing partitions only: a key with no
+    # head there passes under an open delete, as one with no row does.
+    invariant_1(judged, readback, docs, snapshot, erasures, set(), report)
     during_reads(reads, writes, erasures, report)
     invariant_2(writes, erasures, snapshot, set(), report)
     reconcile(snapshot, {w.ident() for w in writes if w.op in MEMORY_WRITES}, report)

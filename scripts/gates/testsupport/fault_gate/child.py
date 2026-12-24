@@ -92,8 +92,7 @@ async def meetings(payload: Mapping[str, Any]) -> list[str]:
             people = [
                 Participant(name, email, f"zoom-{n}") for n, (name, email) in enumerate(m["people"])
             ]
-            lines = [(who, words) for who, words in m["lines"]]
-            uris.append(await _speakers.meeting(src, m["title"], lines, people))
+            uris.append(await _speakers.meeting(src, m["title"], m["lines"], people))
     return uris
 
 
