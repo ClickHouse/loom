@@ -123,10 +123,9 @@ UNTRUSTED_NOTE: Final = (
 # change note, the repository path its text owner names (from its metadata, else its
 # address) and the checkout path a file hook reads it at, a listed document's preview
 # and uploaded file name, an outline's section text, a matching line's neighbours, a
-# locator's author names, the speakers of a chat or meeting, and the facet values a source
-# profile read of a document (its metadata, title or text; keyed by the profile's fields).
-# Not its headings (`section`, `section_path`): a citation names the section exactly as
-# the read holds it.
+# locator's author names, the speakers of a chat or meeting and the facet values its
+# source's rules read from its text or metadata. Not its headings (`section`,
+# `section_path`): a citation names the section exactly as the read holds it.
 UNTRUSTED_TEXT_FIELDS: Final = (
     "content",
     "value",
@@ -167,8 +166,9 @@ _TABLE_CELLS: Final = ("rows", "constants")
 # reached through (`via_path`) or matched by (`entity_via`). They come from the entity
 # graph and the namespace's identity, which other memories' text wrote, any of which may
 # be copied, and the graph keeps no memory behind an edge, so the hit's own class cannot
-# tell.
-UNTRUSTED_ANY_CLASS_FIELDS: Final = frozenset({"via_path", "entity_via"})
+# tell. And a search's facet counts (`facet_counts`), whose values the rules of copied
+# items' sources read from their text, counted over items the answer does not hold.
+UNTRUSTED_ANY_CLASS_FIELDS: Final = frozenset({"via_path", "entity_via", "facet_counts"})
 # The fields fenced on a record of any class held under one key: the names an `identity`
 # entry shows for a name the caller asked (`server.memory.api.models_identity`), which
 # the namespace's identity holds as other memories' text wrote them, as `entity_via` is;
@@ -201,7 +201,8 @@ UNTRUSTED_EXACT_FIELDS: Final = frozenset(
 # any text up to 320 characters; the revision stamp and permalink a fresh read serves
 # of a copied item (`server.core.fresh.Fresh`), which its upstream sets, up to 256 and
 # 4096 characters; the passage of a copied document's text or title a facet explanation
-# quotes (`KnowledgeFacetExplain.excerpt`); and the names a mark of a replaced decision
+# quotes, and the author its upstream names of the machine block a value was read from
+# (`KnowledgeFacetExplain.excerpt`, `.author`); and the names a mark of a replaced decision
 # quotes of a memory's text and of the decision's (`NamesReplaced.name`, `.about`), on a
 # search hit or a `names_replaced` worklist entry (`WorklistEntry.replaced`), which their
 # writers chose, kept to a name's characters but up to 60 of them. Not every `name`
@@ -210,7 +211,7 @@ UNTRUSTED_EXACT_FIELDS: Final = frozenset(
 UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "participants": frozenset({"name", "email"}),
     "fresh": frozenset({"revision", "permalink"}),
-    "facet_explain": frozenset({"excerpt"}),
+    "facet_explain": frozenset({"excerpt", "author"}),
     "names_replaced": frozenset({"name", "about"}),
     "replaced": frozenset({"name", "about"}),
 }

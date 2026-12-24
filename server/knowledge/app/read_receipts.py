@@ -1,5 +1,5 @@
-"""knowledge.search, knowledge.get, knowledge.list and knowledge.grep as the ops serve
-them: with a read receipt.
+"""knowledge.search, knowledge.get, knowledge.list, knowledge.grep and knowledge.links.audit
+as the ops serve them: with a read receipt.
 
 The receipt recorder lives with the memory plane's (`server.memory.app.read_receipts`),
 which an op declaration of this plane may not import, so the handlers are wrapped here
@@ -12,6 +12,7 @@ from __future__ import annotations
 from server.knowledge.app.document_reads import handle_knowledge_get, handle_knowledge_list
 from server.knowledge.app.grep import handle_knowledge_grep
 from server.knowledge.app.knowledge_search import handle_knowledge_search
+from server.knowledge.app.link_audits import handle_knowledge_links_audit
 from server.memory.app.read_receipts import (
     grep_items,
     knowledge_get_items,
@@ -29,3 +30,5 @@ receipted_knowledge_list = records_receipts(knowledge_list_items)(handle_knowled
 receipted_knowledge_grep = records_receipts(grep_items, required_from=RECEIPT_COVERAGE_MIGRATION)(
     handle_knowledge_grep
 )
+# An audit notes each owner whose text a sample's span shows.
+receipted_links_audit = records_receipts()(handle_knowledge_links_audit)

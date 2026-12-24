@@ -314,7 +314,7 @@ async def _reread(
     (res,) = await broker.run([leg], deadline, reach)
     if res.state != "searched" or not box:
         return _done(item, _unavailable(res))
-    return _done(item, _fresh(item, box[0]), src=src)
+    return _done(item, await _fresh(item, src, box[0]), src=src)
 
 
 def _failure(got: ReadUnavailable) -> LegFailure:
@@ -380,9 +380,13 @@ def _unavailable(res: LegResult) -> FreshUnavailable:
     return FreshUnavailable(reason="unavailable")
 
 
-def _fresh(item: FreshItem, read: ItemRead) -> Fresh | FreshUnavailable:
+async def _fresh(item: FreshItem, src: KnowledgeSource, read: ItemRead) -> Fresh | FreshUnavailable:
     """The answer of a reader that read `read`, a mirrored copy's as the caller may see
-    it (`_admitted`)."""
+    it (`_admitted`). With no revision to compare, the text is compared as the sync
+    stores it: without the boilerplate the source's profile strips
+    (`source_profile.strip_text`, its rules held a minute)."""
+    from server.knowledge.app import source_profile
+
     if read.state == "unknown":
         return FreshUnavailable(reason="unavailable")
     if read.state == "no_access":
@@ -392,7 +396,8 @@ def _fresh(item: FreshItem, read: ItemRead) -> Fresh | FreshUnavailable:
     elif read.revision and item.stored_revision:
         changed = read.revision != item.stored_revision
     elif read.text is not None and item.stored_sha256:
-        changed = sha256_text(read.text) != item.stored_sha256
+        stored = await source_profile.strip_text(src, read.text, cached=True)
+        changed = sha256_text(stored) != item.stored_sha256
     else:
         changed = False
     return Fresh(

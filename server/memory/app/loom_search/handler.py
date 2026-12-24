@@ -25,6 +25,7 @@ from server.core.read_envelope import (
 from server.core.request_work import mirror_marked
 from server.knowledge.app import bm25 as knowledge_bm25
 from server.knowledge.app import links_expand
+from server.knowledge.app.knowledge_search import refuse_past_facets
 from server.knowledge.app.repo_docs import RepoSearchRequest
 from server.knowledge.domain.documents import check_search_limits
 from server.knowledge.domain.search_match import check_every_token
@@ -148,7 +149,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
         )
         if expanded is not None:
             coverage_add_leg(cov, expanded)
-        coverage = _answer_coverage(plan, cov, pasts)
+        coverage, counted = _answer_coverage(plan, cov, pasts, payload)
         metrics.record_coverage("search.query", coverage)
         applied = [
             a
@@ -163,6 +164,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
                 "coverage": coverage,
                 "applied": applied,
                 "namespaces_unread_count": plan.unread_count,
+                "facet_counts": counted,
             }
         )
         out._memory_hits = memory_hits
@@ -253,8 +255,8 @@ def _reads(plan: SearchPlan) -> list[tuple[str, Sequence[str], bool]]:
 
 def _refuse_unsearchable(input: SearchInput) -> None:
     """Refuses, before any leg runs, a request no section may answer: a review filter
-    beside unit bodies, an unknown hit field, a date window that ends before it starts, or
-    a `match: "all"` query of more words than it takes."""
+    beside unit bodies, an unknown hit field, a date window that ends before it starts, a
+    `match: "all"` query of more words than it takes, or facets beside a time field."""
     if input.reviewed_only and input.bodies == "unit":
         # Refused before any read: a unit body is document text, which no review covers.
         raise ValidationError("reviewed_only cannot be combined with bodies")
@@ -264,12 +266,18 @@ def _refuse_unsearchable(input: SearchInput) -> None:
     date_window.window(input)  # refuses `until` earlier than `since`
     if input.match == "all":
         check_every_token(knowledge_bm25.tokenize(input.query))
+    if input.known_as_of is not None or input.as_of is not None:
+        refuse_past_facets(input.facets, input.facet_counts)
 
 
-def _answer_coverage(plan: SearchPlan, cov: Coverage, pasts: Sequence[Coverage]) -> Coverage:
+def _answer_coverage(
+    plan: SearchPlan, cov: Coverage, pasts: Sequence[Coverage], payload: dict[str, Any]
+) -> tuple[Coverage, dict[str, Any] | None]:
     """The answer's coverage block: its legs' coverage, finished, merged with `pasts`, the
     past-time blocks of the sections that read at another time when the plan asked for one
-    (`_at_a_time`), and incomplete for a named set the caller reads none of."""
+    (`_at_a_time`), and incomplete for a named set the caller reads none of; with the
+    knowledge section's facet counts, taken out of `payload`'s section since they answer
+    the request, which the block then says (`facet_counts_scope`)."""
     empty = not any(leg.hits for leg in cov.legs)
     narrowed = reach.narrowed()
     if plan.instants is not None:
@@ -280,7 +288,10 @@ def _answer_coverage(plan: SearchPlan, cov: Coverage, pasts: Sequence[Coverage])
     if plan.named == ():
         # A named set the caller reads none of: nothing it asked for was searched.
         coverage = coverage.model_copy(update={"complete": False})
-    return coverage
+    counted = (payload.get("knowledge") or {}).pop("facet_counts", None)
+    if counted is not None:
+        coverage.facet_counts_scope = "filters"
+    return coverage, counted
 
 
 def _at_a_time(

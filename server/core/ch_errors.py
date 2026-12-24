@@ -157,6 +157,14 @@ def retry_may_pass(e: BaseException) -> bool:
     return isinstance(e, (*BACKEND_NOT_NOW, OSError)) or is_passing_state(e) or no_answer(e)
 
 
+def store_wide(e: BaseException) -> bool:
+    """Whether a failure is the store's, which no item causes: it does not answer
+    (`no_answer`), or is in a state of its own that clears by itself
+    (`is_passing_state`). Any other failure a retry may pass is a statement past its
+    deadline, which an item's own size can cause at every pass."""
+    return no_answer(e) or is_passing_state(e)
+
+
 async def clickhouse_answers() -> bool:
     """ClickHouse answers a trivial query now."""
     from server.core.ch import get_client
@@ -325,4 +333,5 @@ __all__ = [
     "is_transient_network_error",
     "no_answer",
     "refused_a_row",
+    "store_wide",
 ]

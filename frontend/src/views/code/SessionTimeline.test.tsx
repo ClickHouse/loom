@@ -526,10 +526,11 @@ describe("Compare with…", () => {
     return screen.getByRole("dialog", { name: "Compare with another session" });
   }
 
-  it("lists this repository's sessions, or every one the caller reads, never this one", async () => {
+  it("lists this repository's sessions, or every one the caller reads, never this one or one without code", async () => {
     const user = userEvent.setup();
+    const recalled = sessionRow({ session_id: "sess-recalled-4", namespaces: [], memories_served: 2 });
     vi.mocked(codeAgentSessions).mockResolvedValue(
-      sessionsPage([own, other, sessionRow({ session_id: SESSION })], { next_cursor: "c2" }),
+      sessionsPage([own, other, sessionRow({ session_id: SESSION }), recalled], { next_cursor: "c2" }),
     );
     const dialog = await openDialog(user);
     await within(dialog).findByRole("button", { name: /^you · Claude Code · main · / });
@@ -1115,6 +1116,22 @@ describe("the memory steps and the cost", () => {
     await again.land(receiptOf(READS));
     expect(screen.getByText("9 memory steps added.")).toBeInTheDocument();
     expect(rows(steps())).toHaveLength(9);
+  });
+
+  // Fails when the reads of 30 days sit beside the code steps of 180, as if both were whole.
+  it.each<[string, () => Promise<SessionReceipt>]>([
+    ["lacks the memory steps", async () => receiptOf([], { reads: null, totals: null })],
+    ["fails", () => Promise.reject(new ApiError({ status: 500, message: "boom" }))],
+  ])("a read of a wider window that %s leaves no memory step of the narrower one", async (_, wider) => {
+    const user = userEvent.setup();
+    vi.mocked(codeSessionTimeline).mockResolvedValueOnce(timeline([]));
+    vi.mocked(sessionReceipt).mockResolvedValueOnce(receiptOf(READS)).mockImplementationOnce(wider);
+    show();
+    await user.click(await screen.findByRole("button", { name: "Code 0" }));
+    await user.click(screen.getByRole("button", { name: "Look back 180 days" }));
+    expect(await screen.findByText(/^Couldn't load the memory steps/)).toBeInTheDocument();
+    await waitFor(() => expect(kindsSaid()).toEqual(["All", "Code 4", "Memory"]));
+    expect(screen.queryByText(/^Showing the last read/)).toBeNull();
   });
 
   it("a change in the drawer after a failed re-read drops the failure and keeps the receipt", async () => {

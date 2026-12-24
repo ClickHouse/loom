@@ -34,6 +34,9 @@ export async function listMemories(
   limit: number = 200,
   opts: {
     include_tombstoned?: boolean;
+    // Only the rows a restore can bring back: the deleted ones and the expired ones. A
+    // server a release behind ignores it.
+    deletedOnly?: boolean;
     include_profile?: boolean;
     source_trace?: string;
     offset?: number;
@@ -82,6 +85,7 @@ export async function listMemories(
       limit: opts.peek ? limit + 1 : limit,
       ...(opts.offset ? { offset: opts.offset } : {}),
       include_tombstoned: opts.include_tombstoned ?? false,
+      ...(opts.deletedOnly ? { deleted_only: true } : {}),
       ...(opts.source_trace ? { source_trace: opts.source_trace } : {}),
       // a poll sends the version it has; unchanged → no rows
       ...(opts.known_version ? { known_version: opts.known_version } : {}),

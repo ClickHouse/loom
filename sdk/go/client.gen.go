@@ -245,6 +245,21 @@ type BlacklistSweepInput = wire.BlacklistSweepInput
 // BlacklistSweepOutput is the response from blacklist.sweep.
 type BlacklistSweepOutput = wire.BlacklistSweepOutput
 
+// BlockFacet is a model used by Loom operations.
+type BlockFacet = wire.BlockFacet
+
+// BlockFieldDef is a model used by Loom operations.
+type BlockFieldDef = wire.BlockFieldDef
+
+// BlockLink is a model used by Loom operations.
+type BlockLink = wire.BlockLink
+
+// BlockRule is a model used by Loom operations.
+type BlockRule = wire.BlockRule
+
+// BoilerplateRule is a model used by Loom operations.
+type BoilerplateRule = wire.BoilerplateRule
+
 // BranchDiffDefinition is a model used by Loom operations.
 type BranchDiffDefinition = wire.BranchDiffDefinition
 
@@ -1802,6 +1817,9 @@ type DerivedRule = wire.DerivedRule
 // DiagramNode is a model used by Loom operations.
 type DiagramNode = wire.DiagramNode
 
+// DictionaryFacet is a model used by Loom operations.
+type DictionaryFacet = wire.DictionaryFacet
+
 // DigestRow is a model used by Loom operations.
 type DigestRow = wire.DigestRow
 
@@ -2045,8 +2063,20 @@ type ExtractorDefault = wire.ExtractorDefault
 // ExtractorRoute is a model used by Loom operations.
 type ExtractorRoute = wire.ExtractorRoute
 
+// FacetFieldCounts is a model used by Loom operations.
+type FacetFieldCounts = wire.FacetFieldCounts
+
+// FacetFieldDeclared is a model used by Loom operations.
+type FacetFieldDeclared = wire.FacetFieldDeclared
+
+// FacetRange is a model used by Loom operations.
+type FacetRange = wire.FacetRange
+
 // FacetRule is a model used by Loom operations.
 type FacetRule = wire.FacetRule
+
+// FacetValueCount is a model used by Loom operations.
+type FacetValueCount = wire.FacetValueCount
 
 // FactCounts is a model used by Loom operations.
 type FactCounts = wire.FactCounts
@@ -2756,6 +2786,12 @@ type KnowledgeLegalHoldUpdateInput = wire.KnowledgeLegalHoldUpdateInput
 // KnowledgeLegalHoldUpdateOutput is the response from knowledge.legal_hold.update.
 type KnowledgeLegalHoldUpdateOutput = wire.KnowledgeLegalHoldUpdateOutput
 
+// KnowledgeLinksAuditInput is the request to knowledge.links.audit.
+type KnowledgeLinksAuditInput = wire.KnowledgeLinksAuditInput
+
+// KnowledgeLinksAuditOutput is the response from knowledge.links.audit.
+type KnowledgeLinksAuditOutput = wire.KnowledgeLinksAuditOutput
+
 // KnowledgeListEntry is a model used by Loom operations.
 type KnowledgeListEntry = wire.KnowledgeListEntry
 
@@ -2930,8 +2966,14 @@ type KnowledgeSourceAssignedItem = wire.KnowledgeSourceAssignedItem
 // KnowledgeSourceAssignment is a model used by Loom operations.
 type KnowledgeSourceAssignment = wire.KnowledgeSourceAssignment
 
+// KnowledgeSourceBlockIssue is a model used by Loom operations.
+type KnowledgeSourceBlockIssue = wire.KnowledgeSourceBlockIssue
+
 // KnowledgeSourceChannel is a model used by Loom operations.
 type KnowledgeSourceChannel = wire.KnowledgeSourceChannel
+
+// KnowledgeSourceCheck is a model used by Loom operations.
+type KnowledgeSourceCheck = wire.KnowledgeSourceCheck
 
 // KnowledgeSourceCheckInput is the request to knowledge.source.check.
 type KnowledgeSourceCheckInput = wire.KnowledgeSourceCheckInput
@@ -3397,6 +3439,15 @@ type LineageCandidate = wire.LineageCandidate
 
 // LineageSupporter is a model used by Loom operations.
 type LineageSupporter = wire.LineageSupporter
+
+// LinkAuditEnd is a model used by Loom operations.
+type LinkAuditEnd = wire.LinkAuditEnd
+
+// LinkAuditSample is a model used by Loom operations.
+type LinkAuditSample = wire.LinkAuditSample
+
+// LinkAuditSpan is a model used by Loom operations.
+type LinkAuditSpan = wire.LinkAuditSpan
 
 // LinkFieldRule is a model used by Loom operations.
 type LinkFieldRule = wire.LinkFieldRule
@@ -5099,6 +5150,9 @@ type PrecisionBucket = wire.PrecisionBucket
 // PreviewBackfill is a model used by Loom operations.
 type PreviewBackfill = wire.PreviewBackfill
 
+// PreviewBlock is a model used by Loom operations.
+type PreviewBlock = wire.PreviewBlock
+
 // PreviewFacet is a model used by Loom operations.
 type PreviewFacet = wire.PreviewFacet
 
@@ -5113,6 +5167,9 @@ type PreviewLink = wire.PreviewLink
 
 // PreviewMatch is a model used by Loom operations.
 type PreviewMatch = wire.PreviewMatch
+
+// PreviewStrip is a model used by Loom operations.
+type PreviewStrip = wire.PreviewStrip
 
 // Principal is a model used by Loom operations.
 type Principal = wire.Principal
@@ -6160,6 +6217,9 @@ type SpeakerUnchecked = wire.SpeakerUnchecked
 
 // StackEntry is a model used by Loom operations.
 type StackEntry = wire.StackEntry
+
+// StackSignatureFacet is a model used by Loom operations.
+type StackSignatureFacet = wire.StackSignatureFacet
 
 // StatusSet is a model used by Loom operations.
 type StatusSet = wire.StatusSet
@@ -10325,6 +10385,17 @@ func (s KnowledgeService) LegalHoldUpdate(ctx context.Context, holdID string, op
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeLegalHoldUpdateOutput](s.client, ctx, "knowledge.legal_hold.update", in)
+}
+
+// LinksAudit calls knowledge.links.audit.
+func (s KnowledgeService) LinksAudit(ctx context.Context, in KnowledgeLinksAuditInput) (*KnowledgeLinksAuditOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeLinksAuditOutput](s.client, ctx, "knowledge.links.audit", in)
 }
 
 // List calls knowledge.list.
@@ -15455,6 +15526,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.legal_hold.place":             {idempotent: false, readOnly: false, replays: true},
 	"knowledge.legal_hold.release":           {idempotent: false, readOnly: false, replays: true},
 	"knowledge.legal_hold.update":            {idempotent: false, readOnly: false, replays: true},
+	"knowledge.links.audit":                  {idempotent: false, readOnly: false, replays: true},
 	"knowledge.list":                         {idempotent: true, readOnly: true, replays: true},
 	"knowledge.move":                         {idempotent: true, readOnly: false, replays: true},
 	"knowledge.outline":                      {idempotent: true, readOnly: true, replays: true},
@@ -15938,12 +16010,12 @@ var appliedFieldOperations = map[string][]appliedField{
 	"knowledge.list":                         {{"cause", ""}, {"deleted_only", ""}, {"delimiter", ""}, {"exclude_replaced", ""}, {"has_open_draft", ""}, {"hidden_not_checked", ""}, {"holds_hidden_text", ""}, {"mine", ""}, {"my_drafts", ""}, {"property_equals", ""}, {"protected", ""}, {"repo", ""}, {"rests_on", ""}, {"stale", ""}, {"audience", "audience"}},
 	"knowledge.ingest":                       {{"recheck_hidden", ""}, {"transcription", ""}},
 	"knowledge.outline":                      {{"include_hidden", ""}, {"reply_offset", ""}, {"audience", "audience"}},
-	"knowledge.search":                       {{"collapse_documents", ""}, {"contains_whole", ""}, {"date", ""}, {"exclude", ""}, {"exclude_tags", ""}, {"expand", ""}, {"include_hidden", ""}, {"include_turns", ""}, {"kinds", ""}, {"lifecycle", ""}, {"linked_to", ""}, {"machine_authored", ""}, {"not_linked", ""}, {"page", ""}, {"recheck_permissions", ""}, {"reply_chars", ""}, {"sources", ""}, {"audience", "audience"}},
+	"knowledge.search":                       {{"collapse_documents", ""}, {"contains_whole", ""}, {"date", ""}, {"exclude", ""}, {"exclude_tags", ""}, {"expand", ""}, {"facet_counts", ""}, {"facet_values", ""}, {"facets", ""}, {"include_hidden", ""}, {"include_turns", ""}, {"kinds", ""}, {"lifecycle", ""}, {"linked_to", ""}, {"machine_authored", ""}, {"not_linked", ""}, {"page", ""}, {"recheck_permissions", ""}, {"reply_chars", ""}, {"sources", ""}, {"audience", "audience"}},
 	"knowledge.source.worker_assign":         {{"access", ""}, {"permission_lag_bound_s", ""}, {"discover_org_wide", ""}, {"modes", "contract"}, {"lag_bounds", "contract"}, {"terms", "contract"}, {"deletion_lag_action", "contract"}, {"audience", "audience"}},
 	"knowledge.source.worker_assign_preview": {{"access", ""}, {"permission_lag_bound_s", ""}, {"discover_org_wide", ""}, {"modes", ""}, {"lag_bounds", ""}, {"terms", ""}, {"deletion_lag_action", ""}},
 	"knowledge.synthesize":                   {{"include_hidden", ""}, {"include_turns", ""}, {"audience", "audience"}},
 	"knowledge.update_metadata":              {{"auto_anchors", ""}, {"check", ""}, {"confirm", "confirm_results"}, {"expected_revision", "outcome"}, {"hidden_visible", "hidden_visible"}, {"replaces", ""}, {"protected", "protected"}, {"audience", "audience"}},
-	"knowledge.upsert":                       {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"replaces", ""}, {"audience", "audience"}},
+	"knowledge.upsert":                       {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"labels", "label_checked"}, {"replaces", ""}, {"audience", "audience"}},
 	"knowledge.vector_search_set":            {{"scope", ""}, {"vector_class", ""}},
 	"knowledge.vector_search_status":         {{"vector_class", ""}, {"reply_offset", ""}},
 	"memory.export_evidence":                 {{"own", "own"}, {"reply_offset", ""}, {"audience", "audience"}},
@@ -15954,15 +16026,15 @@ var appliedFieldOperations = map[string][]appliedField{
 	"memory.search":                          {{"exclude_tags", ""}, {"since", ""}, {"tags_every", ""}, {"until", ""}, {"audience", "audience"}},
 	"memory.search_trace":                    {{"exclude_tags", ""}, {"tags_every", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"memory.link":                            {{"reaffirm", ""}, {"successor_key", ""}},
-	"memory.pin":                             {{"only_for", ""}, {"private", ""}, {"stage", ""}, {"audience", "audience"}},
-	"memory.set":                             {{"only_for", ""}, {"private", ""}, {"stage", ""}, {"audience", "audience"}},
+	"memory.pin":                             {{"derived_from", "label_checked"}, {"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}, {"only_for", ""}, {"private", ""}, {"stage", ""}, {"audience", "audience"}},
+	"memory.set":                             {{"derived_from", "label_checked"}, {"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}, {"only_for", ""}, {"private", ""}, {"stage", ""}, {"audience", "audience"}},
 	"memory.set_from_messages":               {{"source_class", ""}, {"audience", "audience"}},
 	"namespace.worklist":                     {{"upstream_key", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"ops.capabilities":                       {{"cursor", ""}},
 	"procedure.match":                        {{"page", ""}, {"audience", "audience"}},
 	"run.active":                             {{"my_repos", ""}, {"pr_number", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"run.begin":                              {{"parent_run", "parent_run"}},
-	"search.query":                           {{"block_types", ""}, {"collapse_documents", ""}, {"contains", ""}, {"contains_whole", ""}, {"date", ""}, {"exclude", ""}, {"exclude_tags", ""}, {"expand", ""}, {"formats", ""}, {"include_turns", ""}, {"kinds", ""}, {"lifecycle", ""}, {"linked_to", ""}, {"live_deadline_ms", ""}, {"match", ""}, {"namespaces", ""}, {"not_linked", ""}, {"order", ""}, {"recheck_permissions", ""}, {"reply_chars", ""}, {"session_ids", ""}, {"since", ""}, {"source_classes", ""}, {"sources", ""}, {"tags_every", ""}, {"until", ""}, {"uri_prefix", ""}, {"audience", "audience"}},
+	"search.query":                           {{"block_types", ""}, {"collapse_documents", ""}, {"contains", ""}, {"contains_whole", ""}, {"date", ""}, {"exclude", ""}, {"exclude_tags", ""}, {"expand", ""}, {"facet_counts", ""}, {"facet_values", ""}, {"facets", ""}, {"formats", ""}, {"include_turns", ""}, {"kinds", ""}, {"lifecycle", ""}, {"linked_to", ""}, {"live_deadline_ms", ""}, {"match", ""}, {"namespaces", ""}, {"not_linked", ""}, {"order", ""}, {"recheck_permissions", ""}, {"reply_chars", ""}, {"session_ids", ""}, {"since", ""}, {"source_classes", ""}, {"sources", ""}, {"tags_every", ""}, {"until", ""}, {"uri_prefix", ""}, {"audience", "audience"}},
 	"session.brief_list":                     {{"branch", ""}, {"key_prefixes", ""}, {"repo", ""}, {"saved_within_days", ""}, {"state", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"skill.decide":                           {{"dry_run", "dry_run"}, {"audience", "audience"}},
 	"task.counts":                            {{"question_namespaces", ""}, {"reply_offset", ""}},
@@ -16089,6 +16161,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"knowledge.legal_hold.place":             {{"audience", "audience"}},
 	"knowledge.legal_hold.release":           {{"audience", "audience"}},
 	"knowledge.legal_hold.update":            {{"audience", "audience"}},
+	"knowledge.links.audit":                  {{"audience", "audience"}},
 	"knowledge.query":                        {{"reply_offset", ""}, {"audience", "audience"}},
 	"knowledge.reads":                        {{"reply_offset", ""}},
 	"knowledge.reports.get":                  {{"reply_offset", ""}, {"audience", "audience"}},

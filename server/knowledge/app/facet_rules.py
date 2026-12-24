@@ -43,7 +43,7 @@ def facets_contributor(item: DeriveInput) -> Contribution:
     sections: Sequence[Section] = ()
     code: Sequence[tuple[int, int]] = ()
     code_end: int | None = None
-    if code_read or sections_read:
+    if code_read or sections_read or any(facets.reads_fences(r) for r in rules):
         prepared = reference_rules.prepare(item.text)
         text = prepared.text
         if code_read:  # what a capture over the text skips
@@ -52,8 +52,9 @@ def facets_contributor(item: DeriveInput) -> Contribution:
         if sections_read:
             # The hidden passages blanked, offsets kept: a heading the answer cuts opens none.
             sections = detect_sections(hidden_text.blank_ranges(text, item.hidden))
+    blocks = item.blocks.facet_blocks if item.blocks is not None else {}
     res = facets.extract(
-        FacetInput(title, text, item.metadata, sections, item.hidden, code, code_end),
+        FacetInput(title, text, item.metadata, sections, item.hidden, code, code_end, blocks),
         rules,
         limit=item.facet_limit,
         compiled=item.facet_compiled,

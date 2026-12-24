@@ -160,40 +160,6 @@ def test_whoami_with_a_valid_token_returns_its_claims(monkeypatch: pytest.Monkey
     assert body["audience"] is None
 
 
-def test_whoami_judges_private_notes_through_the_seam_the_wiring_fills(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """`server.auth` imports no plane: the memory plane's judgment of private notes is handed
-    in by the composition root. whoami answers it, and null when it is not handed in or
-    fails, never `available`."""
-    from server.memory.app import private_notes
-    from server.wiring import wire
-
-    wire()
-    assert routes._private_notes_availability is private_notes.availability
-    monkeypatch.setattr(rev, "_loaded", True)
-    token = mint_token(subject="alice", org="o", namespaces=["n"], roles=["writer"])
-    asked: list[tuple[str, str]] = []
-
-    async def judged(acting: object, org: str) -> dict[str, object]:
-        asked.append((getattr(acting, "subject", ""), org))
-        return {"available": False, "why": "no_person", "fix": ""}
-
-    async def unread(acting: object, org: str) -> dict[str, object]:
-        raise RuntimeError("unread")
-
-    def whoami() -> object:
-        headers = {"Authorization": f"Bearer {token}"}
-        return _client().get("/v1/whoami", headers=headers).json()["private_notes"]
-
-    monkeypatch.setattr(routes, "_private_notes_availability", judged)
-    assert whoami() == {"available": False, "why": "no_person", "fix": ""}
-    assert asked == [("alice", "o")]
-    for seam in (unread, None):
-        monkeypatch.setattr(routes, "_private_notes_availability", seam)
-        assert whoami() is None
-
-
 def test_whoami_echoes_the_audience_a_content_read_would_answer_for(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -317,6 +283,44 @@ def test_whoami_reports_the_subject_a_trusted_caller_acts_for(
     assert body["subject"] == "gateway" and body["roles"] == ["VIEWER"]
     assert (body["act"], body["acting_for_mode"]) == ("gateway", "attribution")
     assert set(body) == _WHOAMI_KEYS | {"holds_own_grant", "acted_for_active"}
+
+
+def test_whoami_asks_the_memory_plane_whether_a_note_can_be_kept_private(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the check `server.wiring.wire` hands in is not the memory plane's, or a
+    check that fails or was never handed in answers anything but null."""
+    from server.memory.app import private_notes
+
+    monkeypatch.setattr(rev, "_loaded", True)
+    ready = AsyncMock(return_value=False)
+    monkeypatch.setattr(private_notes, "ready", ready)
+    answer = _whoami_as("alice", "")["private_notes"]
+    assert isinstance(answer, dict)
+    assert (answer["available"], answer["why"]) == (False, "rollout") and answer["fix"]
+    ready.side_effect = OSError("no route")
+    with caplog.at_level(logging.WARNING, logger="server.auth.routes"):
+        assert _whoami_as("alice", "")["private_notes"] is None
+        assert "private notes were not judged (OSError)" in caplog.text
+        monkeypatch.setattr(routes, "_private_notes_check", None)
+        assert _whoami_as("alice", "")["private_notes"] is None
+        assert "the private notes check is not wired" in caplog.text
+
+
+def test_whoami_judges_private_notes_for_the_subject_acted_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the bearer's own notes are judged for a call that acts for a person."""
+    from server.auth import sharing
+
+    monkeypatch.setattr(rev, "_loaded", True)
+    monkeypatch.setattr(settings, "trusted_callers", "gateway")
+    monkeypatch.setattr(sharing, "holds_own_grant", AsyncMock(return_value=False))
+    check = AsyncMock(return_value={"available": True, "why": "", "fix": ""})
+    monkeypatch.setattr(routes, "_private_notes_check", check)
+    assert _whoami_as("gateway", "x")["private_notes"] == check.return_value
+    (auth, org), _ = check.await_args
+    assert (auth.subject, org) == ("x", "o")
 
 
 def test_whoami_describes_a_strict_bots_call_for_a_person(

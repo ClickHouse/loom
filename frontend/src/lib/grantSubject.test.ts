@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { displaySubject, isServiceSubject, namesMe, subjectLabel } from "./grantSubject";
+import { displaySubject, isServiceSubject, namesMe } from "./grantSubject";
+import { subjectLabel } from "./subjectLabel";
 
 describe("grant subjects", () => {
   it("names the person under any spelling, in any case, as the gate matches", () => {

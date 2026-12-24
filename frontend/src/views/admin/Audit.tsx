@@ -29,7 +29,8 @@ import { oneOf } from "../../lib/oneOf";
 import { usePageTab } from "../../lib/usePageTab";
 import { useUrlParam } from "../../lib/useUrlParam";
 import { sharedHealth } from "../../lib/sharedReads";
-import { canSeeReads, hasOrgAdminClaim } from "../../lib/role";
+import { canSeeReads } from "../../lib/namespaceUpdate";
+import { hasOrgAdminClaim } from "../../lib/role";
 import { NO_NAMESPACE_PICKED, useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { callReason, roleReason } from "../../lib/callReason";
 import { parseChTime } from "../../lib/chTime";
@@ -152,7 +153,7 @@ export function summarize(event_type: string, subject: Record<string, unknown>, 
     case "memory.promote":
       return `Promoted "${s("memory_key")}" to ${s("target_status") || "active"}`;
     case "memory.demote":
-      return `Demoted "${s("memory_key")}" back to private`;
+      return `Demoted "${s("memory_key")}" back to the namespace's own rows`;
     case "memory.cross_promote":
       return `Cross-promoted "${s("memory_key")}" to ${s("target_namespace") || s("namespace")}`;
     case "memory.copy_rule.run": {

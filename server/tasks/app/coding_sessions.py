@@ -68,6 +68,16 @@ async def own_run_namespaces(org: str, actors: Sequence[str]) -> list[str]:
     return await state_store.own_namespaces(get_client(), org, actors) if actors else []
 
 
+async def repo_run_namespaces(
+    org: str, repo_ids: Sequence[str], own_actors: Sequence[str]
+) -> tuple[list[str], bool]:
+    """The namespaces sessions in `repo_ids` ran in lately, those of `own_actors` first, and
+    whether there are more than the 512 answered."""
+    names = await state_store.repo_namespaces(get_client(), org, repo_ids, own_actors)
+    most = state_store.REPO_NAMESPACES
+    return names[:most], len(names) > most
+
+
 async def recent_sessions(
     org: str,
     namespaces: Sequence[str],
@@ -76,13 +86,18 @@ async def recent_sessions(
     own_actors: Sequence[str],
     since: datetime,
     repo: str = "",
+    repo_ids: Sequence[str] = (),
     branch: str = "",
+    clients: Sequence[str] = (),
     before: tuple[datetime, str] | None = None,
+    after: tuple[datetime, str] | None = None,
     limit: int,
 ) -> list[RecentSession]:
     """The sessions with a run in `namespaces`, latest activity first: everyone's in
-    `admin`, those of `own_actors` elsewhere. `repo` is any reference `run.begin` takes; one
-    that names no repository matches none, as a `branch` that names none does."""
+    `admin`, those of `own_actors` elsewhere, between `after` and `before` by (last
+    activity, session). `repo` is any reference `run.begin` takes; one that names no
+    repository matches none, as a `branch` that names none does. `repo_ids` names
+    repositories by their ids instead."""
     # Cleaned as a run's report stores it, so the two compare.
     named = clean(branch, BRANCH_CHARS)
     if branch and not named:
@@ -97,10 +112,12 @@ async def recent_sessions(
         admin=admin,
         own_actors=own_actors,
         since=since,
-        repo_ids=[ref.repo_id] if ref.repo_id else (),
+        repo_ids=[ref.repo_id] if ref.repo_id else repo_ids,
         repo_name="" if ref.repo_id else ref.name,
         branch=named,
+        clients=clients,
         before=before,
+        after=after,
         limit=limit,
     )
     return [

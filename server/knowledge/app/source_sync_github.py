@@ -196,8 +196,8 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     result = sync.TurnResult()
     sync.start_waits(result, detail)
     kept = _states_of(detail)
-    items = [i for i in src.items if i.get("type") == "repository" and i.get("id")]
-    keys = [str(i["id"]) for i in items]
+    items = github.repositories_of(src)
+    keys = list(items)
     whole = sync.full_due({"full_listed_at": detail.get(INSTALLATION_LISTED, "")})
     opened = await _installation(src, run, result, keys, whole=whole)
     if opened is None:
@@ -221,8 +221,8 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     ended = False  # a repository's full listing ended on this turn
     go_on = True
     read: list[_Repository] = []
-    for n, item in enumerate(items[start:] + items[:start]):
-        key = str(item["id"])
+    for n, key in enumerate(keys[start:] + keys[:start]):
+        item = items[key]
         repo = _Repository(key, item, dict(kept.get(key) or {}), github.ignore_digest(item))
         repo.copies = by_repo.get(key, {})
         kept[key] = repo.state
@@ -816,9 +816,10 @@ async def _access(
     if _number(state.get("withdrawn_listings")) >= WITHDRAWN_AFTER:
         # Its issues were retired: every one is written again.
         _list_again(state)
-    state.update(repo_id=found.repo_id, withdrawn_listings=0)
+    state.update(repo_id=found.repo_id, private=found.private, withdrawn_listings=0)
     # A stored attestation covers the private repositories it was given for, by GitHub's
-    # id: never one that turned private, or was made again, since.
+    # id: never one that turned private, or was made again, since. A fresh read applies
+    # the same rule to what the state records (`github.readable_id`).
     if found.private and found.repo_id not in github.attested_ids(src.kind_options):
         return _no_access(result, repo, "private_unattested")
     # Read this turn: what an earlier turn's failure or rate limit said no longer holds.

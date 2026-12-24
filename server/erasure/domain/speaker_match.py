@@ -368,6 +368,13 @@ def _turn_basis(
     return "name" if person.has_name(turn.speaker) and not tied_elsewhere else ""
 
 
+def turn_bases(person: PersonKeys, turn_map: TurnMap) -> list[tuple[Turn, str]]:
+    """Each turn of `turn_map` that is the person's, with what it names them by: 'email',
+    'uid', 'slack_id' or 'name'."""
+    ties = _ties(turn_map)
+    return [(t, b) for t in turn_map.turns if (b := _turn_basis(person, turn_map, t, ties))]
+
+
 def match_turn_map(
     person: PersonKeys, turn_map: TurnMap, text: str, *, selected: frozenset[str] | None
 ) -> DocMatch:
@@ -976,6 +983,7 @@ __all__ = [
     "resolve",
     "role_of",
     "runs_record",
+    "turn_bases",
     "turn_body",
     "turn_sha256",
     "upstream_id_of",

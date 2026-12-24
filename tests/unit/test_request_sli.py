@@ -1325,7 +1325,7 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # the caller's runs': `identity: session_reach_unverified`; a receipt or listing an
         # unverified check leaves empty is marked by its handler, which reads which check
         # of `SessionReach` could not be verified)
-        ("server/insights/app/session_receipt.py", "session_reach", never),
+        ("server/code/app/coding_session_reach.py", "session_reach", never),
         # (the merge times of a run's pull requests, from its repository's code namespace:
         # `run_links: merges_unread`)
         ("server/code/app/run_links.py", "_merge_times", never),
@@ -1435,6 +1435,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/tasks/app/inboxes.py", "handle_inbox_register", never),
         # A task's owner side, which marks only where it alone refused.
         ("server/tasks/app/common.py", "_owner_check", never),
+        # A write's `derived_from` item or declared namespace whose reach cannot be read
+        # refuses the write 503 `derivation_pending`, which is the server's on its own.
+        ("server/memory/app/labels.py", "_reaches", never),
         # A listing the caller did not scope.
         ("server/tasks/app/inboxes.py", "handle_inbox_list", never),
         # A repository group is listed either way; this picks whether its maintainer

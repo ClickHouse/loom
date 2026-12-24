@@ -4,6 +4,7 @@ that fills it.
 Platform packages never import a domain (tests/unit/test_package_contracts.py);
 where one needs a domain's answer it declares a seam and this module hands
 the answer in: the namespace directory the auth gate and the ledger read,
+the check behind whoami's `private_notes`,
 the domain facts the state gauges read, the observer the ClickHouse client
 calls after each insert (the memory plane's recent writes and the entity
 graph's write marks), the observer the outbound host check calls for each call to
@@ -15,9 +16,8 @@ person's own call that exempts it from a namespace's memory protection, what add
 protection's refusal the request a person may be sent, the reader of the
 required regression suites a memory commit asks, the content tables and writer the
 governance journal's guard and governed writes read, the reader of the orgs past their
-deletion's Postgres batches the release leg levels the legal hold record with, the
-live sources' cards the knowledge catalogue lists, and whoami's judgment of whether a
-caller can keep a note private.
+deletion's Postgres batches the release leg levels the legal hold record with, and the
+live sources' cards the knowledge catalogue lists.
 Every process entry point calls `wire()` once before it serves: server/main.py
 at import, the worker and the CLI before they run, the test suites from their
 conftest.
@@ -27,8 +27,8 @@ from __future__ import annotations
 
 
 def wire() -> None:
-    from server.auth import routes as auth_routes
     from server.auth.directory import use_directory
+    from server.auth.routes import use_private_notes
     from server.code.app.index import tier_health
     from server.code.app.index import tier_lags as tier_lag_rows
     from server.code.domain.index import repos, tier_lags
@@ -79,7 +79,7 @@ def wire() -> None:
     set_row_stamper(retention_stamp.stamp_rows)
     catalog.register_provider(LiveCards())
     use_directory(IdentityDirectory())
-    auth_routes.use_private_notes(private_notes.availability)
+    use_private_notes(private_notes.availability)
     use_observer(schedule)
     pg_publish.use_writer(provenance.writer_actor)
     governance_journal.install(

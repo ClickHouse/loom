@@ -2304,11 +2304,11 @@ async def _recut_rows(
     job: dict[str, Any], r: _Recheck, *, version: int, keys: KeyProfile | None
 ) -> tuple[list[ChunkInsertRow], str, str]:
     """A synced document's chunks cut again with its new hidden passages apart, so no
-    context or section path names a heading the original hid: a discussion's windows
-    snapped to the turns of its map, each one's stored vector reused when its embedding
-    input is unchanged, the rest embedded, and each keyed again by the key outputs of
-    the profile that keys the row's chunks (`keys`, `key_outputs.keyed`), the new
-    passages giving none. Each chunk's author kind is its turns', else the document's,
+    context or section path names a heading the original hid: a turn-mapped document's
+    windows snapped to its map's turns, each one's stored vector reused when its
+    embedding input is unchanged, the rest embedded, and each keyed again by the key
+    outputs of the profile that keys the row's chunks (`keys`, `key_outputs.keyed`), the
+    new passages giving none. Each chunk's author kind is its turns', else the document's,
     once a write of the same text would decide kinds (`writes._plan`): every live process
     stores them, or the head holds one; '' before. Returns the rows, the content class
     their windows were sized by and the `keys` digest they were keyed under

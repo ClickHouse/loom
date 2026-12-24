@@ -551,8 +551,8 @@ with no `must_not_state` or no `decline` case shows it. The answer holds case id
 case text; read the prompts and expectations with `knowledge.suites.get`.
 
 A pass says the candidate did not break these cases, and nothing about other questions.
-The graded runs of a proposal are a different measure: they count the runs that relied
-on the key and were graded with `run.grade`, for whatever content the key held then.
+The graded runs of a proposal are a different measure: they count the runs that used
+the key and were graded with `run.grade`, for whatever content the key held then.
 Results are the suite's cases for this exact content.
 
 ### The state on each pending proposal

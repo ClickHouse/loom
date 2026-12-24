@@ -29,16 +29,17 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 auth_router = APIRouter()
 
-type PrivateNotesAvailability = Callable[[AuthInfo, str], Awaitable[dict[str, object]]]
-# Whether a caller can keep a note private, as whoami answers it: the memory plane's
-# judgment (`server.memory.app.private_notes.availability`), handed in by the composition
-# root (`server.wiring`), since `server.auth` imports no plane. Unset, whoami answers null.
-_private_notes_availability: PrivateNotesAvailability | None = None
+PrivateNotesCheck = Callable[[AuthInfo, str], Awaitable[dict[str, object]]]
+
+# Whether a caller can keep notes private in an org: the memory plane's answer
+# (`server.memory.app.private_notes.availability`), which this package may not import.
+_private_notes_check: PrivateNotesCheck | None = None
 
 
-def use_private_notes(availability: PrivateNotesAvailability) -> None:
-    global _private_notes_availability
-    _private_notes_availability = availability
+def use_private_notes(check: PrivateNotesCheck) -> None:
+    """Hand in the check behind whoami's `private_notes` (`server.wiring.wire`)."""
+    global _private_notes_check
+    _private_notes_check = check
 
 
 @auth_router.get("/v1/.well-known/openid-configuration")
@@ -279,13 +280,12 @@ async def whoami(request: Request, ceiling_access: bool = False) -> dict[str, ob
 
 
 async def _private_notes(acting: AuthInfo) -> dict[str, object] | None:
-    """Whether the caller can keep a note private; None when a read it needs fails, and
-    before the wiring hands the judgment in."""
-    availability = _private_notes_availability
-    if availability is None:
+    """Whether the caller can keep a note private; None when a read it needs fails."""
+    if _private_notes_check is None:
+        log.error("whoami: the private notes check is not wired; answered as unknown")
         return None
     try:
-        return await availability(acting, acting.org)
+        return await _private_notes_check(acting, acting.org)
     except Exception as e:  # noqa: BLE001 — unknown is answered as unknown, never as available
         log.warning("whoami: private notes were not judged (%s)", type(e).__name__)
         return None

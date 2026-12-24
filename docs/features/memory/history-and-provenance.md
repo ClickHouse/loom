@@ -561,7 +561,7 @@ ranks the memory down or leaves it out for them:
 - its [linked code](../../concepts/memory.md#memories-linked-to-code) changed, was not found
   again or is gone;
 - code that its linked code calls or reads changed (`dependencies_changed`);
-- [a PR or issue](../../concepts/memory.md#memories-made-stale-by-a-pr-or-issue) it calls
+- [a PR or issue](../../concepts/memory.md#memories-a-pr-or-issue-made-out-of-date) it calls
   unfinished merged or closed;
 - [a memory it rests on](../../concepts/memory.md#when-what-a-fact-rests-on-changes)
   changed;
@@ -810,7 +810,7 @@ namespace that carry one are listed by
 [`namespace.worklist`](../namespaces-and-sharing.md#names-of-a-replaced-decision-in-the-worklist),
 `loom worklist --kind names_replaced` and the Review queue. `memory.ask`, a read for a past
 time and the rows a search answers in `taken_up_results` carry none. A
-[private note](../../architecture/security.md#private-notes) is marked by the decisions of the
+[private note](../namespaces-and-sharing.md#private-notes) is marked by the decisions of the
 team it is about, for its owner alone, and no list names it.
 
 **When.** A decision, a preference or a memory tagged `constraint` that applies to the whole

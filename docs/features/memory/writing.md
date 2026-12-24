@@ -9,31 +9,31 @@ merge, duplicate, conflict or rejected. The verdicts and conflict policies are i
 
 ## Choosing the operation
 
-| You want to                                           | Operation                       | Notes                                                                           |
-| ----------------------------------------------------- | ------------------------------- | ------------------------------------------------------------------------------- |
-| Save a fact                                           | `memory.set`                    | The default. Idempotent on (identity tuple, `memory_key`).                      |
-| Save many facts in one call                           | `memory.bulk_set`               | Up to 1,000 `entries`; per-entry verdicts. Not an MCP tool.                     |
-| Let the server decide what a transcript taught        | `memory.set_from_messages`      | See [extraction](./extraction.md).                                              |
-| Save a standing fact that later writes cannot replace | `memory.set` with `pinned`      | `memory.pin` is the same write.                                                 |
-| Keep a note for yourself, not for the team            | `memory.set` with `private`     | For you alone: [private notes](../../architecture/security.md#private-notes).   |
-| Correct a fact you found through search or ask        | `memory.update`                 | Resolves the key namespace-wide; keeps a pin.                                   |
-| Correct one exact row by id                           | `memory.update_by_id`           | Addressed by `(org, memory_id)`.                                                |
-| Correct what a fact says about a past period          | `memory.amend`                  | Keeps the current text; see [amend or update](#amend-or-update).                |
-| Say that a fact is still true                         | `memory.verify`                 | Clears its [out-of-date marks](./history-and-provenance.md#still-true).         |
-| Change only the expiry                                | `memory.touch`                  | One key or up to 1,000 `memory_keys`; value untouched.                          |
-| Retire a fact                                         | `memory.delete`                 | Tombstone and permanent refusal of the removed value.                           |
-| Rename a key and keep the old one readable            | `memory.move`                   | `keep_redirect` (default true) leaves a redirect.                               |
-| Guard a row against edits or deletion                 | `memory.lock` / `memory.unlock` | Unlock is admin.                                                                |
-| Apply one change to many existing rows                | `memory.apply`                  | Dry run by default; the write names the previewed rows.                         |
-| Clear an agent's or a user's rows                     | `memory.clear`                  | Admin; needs `confirm_subject`.                                                 |
-| Import a curated Markdown file section by section     | `memory.import_curated`         | One memory per heading at `heading_level` (default 2).                          |
-| Import facts another memory system already distilled  | `memory.import`                 | Up to 200 `entries`; see [importing](#importing-from-another-memory-system).    |
-| Mark a candidate fact as wrong                        | `memory.reject`                 | Keeps it from being re-extracted.                                               |
-| Try a fact out before it is served                    | `memory.set(proposed=true)`     | See [proposals](#proposals).                                                    |
-| Store a row with exact typed fields                   | `memory.record.write`           | See [typed records](#typed-records).                                            |
-| Store a document                                      | `knowledge.add`                 | Not a memory; see [knowledge](../knowledge.md).                                 |
-| Park scratch state (a cursor, a lease)                | `working_memory.set`            | Not embedded or ranked; see [working memory](./working-memory-and-profiles.md). |
-| Learn when a namespace's memory changes               | `webhook.register`              | Admin; see [change webhooks](#change-webhooks).                                 |
+| You want to                                           | Operation                       | Notes                                                                               |
+| ----------------------------------------------------- | ------------------------------- | ----------------------------------------------------------------------------------- |
+| Save a fact                                           | `memory.set`                    | The default. Idempotent on (identity tuple, `memory_key`).                          |
+| Save many facts in one call                           | `memory.bulk_set`               | Up to 1,000 `entries`; per-entry verdicts. Not an MCP tool.                         |
+| Let the server decide what a transcript taught        | `memory.set_from_messages`      | See [extraction](./extraction.md).                                                  |
+| Save a standing fact that later writes cannot replace | `memory.set` with `pinned`      | `memory.pin` is the same write.                                                     |
+| Keep a note for yourself, not for the team            | `memory.set` with `private`     | In your own namespace: [private notes](../namespaces-and-sharing.md#private-notes). |
+| Correct a fact you found through search or ask        | `memory.update`                 | Resolves the key namespace-wide; keeps a pin.                                       |
+| Correct one exact row by id                           | `memory.update_by_id`           | Addressed by `(org, memory_id)`.                                                    |
+| Correct what a fact says about a past period          | `memory.amend`                  | Keeps the current text; see [amend or update](#amend-or-update).                    |
+| Say that a fact is still true                         | `memory.verify`                 | Clears its [out-of-date marks](./history-and-provenance.md#still-true).             |
+| Change only the expiry                                | `memory.touch`                  | One key or up to 1,000 `memory_keys`; value untouched.                              |
+| Retire a fact                                         | `memory.delete`                 | Tombstone and permanent refusal of the removed value.                               |
+| Rename a key and keep the old one readable            | `memory.move`                   | `keep_redirect` (default true) leaves a redirect.                                   |
+| Guard a row against edits or deletion                 | `memory.lock` / `memory.unlock` | Unlock is admin.                                                                    |
+| Apply one change to many existing rows                | `memory.apply`                  | Dry run by default; the write names the previewed rows.                             |
+| Clear an agent's or a user's rows                     | `memory.clear`                  | Admin; needs `confirm_subject`.                                                     |
+| Import a curated Markdown file section by section     | `memory.import_curated`         | One memory per heading at `heading_level` (default 2).                              |
+| Import facts another memory system already distilled  | `memory.import`                 | Up to 200 `entries`; see [importing](#importing-from-another-memory-system).        |
+| Mark a candidate fact as wrong                        | `memory.reject`                 | Keeps it from being re-extracted.                                                   |
+| Try a fact out before it is served                    | `memory.set(proposed=true)`     | See [proposals](#proposals).                                                        |
+| Store a row with exact typed fields                   | `memory.record.write`           | See [typed records](#typed-records).                                                |
+| Store a document                                      | `knowledge.add`                 | Not a memory; see [knowledge](../knowledge.md).                                     |
+| Park scratch state (a cursor, a lease)                | `working_memory.set`            | Not embedded or ranked; see [working memory](./working-memory-and-profiles.md).     |
+| Learn when a namespace's memory changes               | `webhook.register`              | Admin; see [change webhooks](#change-webhooks).                                     |
 
 Each op is `POST /v1/<op>`, an SDK method, and, where exposed, the MCP tool
 `loom_<op with dots as underscores>`. The [operations reference](../../reference/operations.md#memory)
@@ -513,7 +513,7 @@ a row past that date. A key read does not. `memory.get` still returns the row, a
 fact and a direct read should still show it.
 
 `ttl_seconds` with `on_expire` `demote` hides the row once the clock passes, until
-`memory.sweep_expired` (admin) applies the demotion. On one write with `ttl_seconds` 2,
+`memory.sweep_expired` (admin) lowers its confidence. On one write with `ttl_seconds` 2,
 `on_expire` `demote` and an `expire_reason`, `memory.get` returned the row with
 `confidence` 1.0 and `on_expire` `demote` before the deadline. After the deadline, and
 before the sweep, `memory.get` returned `found: false`. The sweep answered `demoted: 1`.
@@ -747,7 +747,7 @@ fact. A proposal waits for review whatever its type or sensitivity: an `episodic
 render, the context pack and every search until they are accepted. The `relations` a
 proposal names stay out of the fact graph, and accepting it does not add them: state them
 again once it is established. A key that already holds a fact answers 409
-`KEY_HOLDS_FACT`. `memory.proposals` lists proposals with the graded runs that relied on
+`KEY_HOLDS_FACT`. `memory.proposals` lists proposals with the graded runs that used
 each. A run in the proposal's namespace counts toward its trial when it names the key in
 `run.complete(memories_used=…)`, is graded with `run.grade`, and started at or after the
 proposal's current text was first written. Pass thresholds mark a
@@ -1138,7 +1138,7 @@ they support the proposal. An accepted proposal keeps its grade and its referenc
 A proposal adds a fact under a key that holds none. A change to a fact that is already
 served goes through a [correction](../../architecture/corrections.md): a host
 investigates the doubtful fact and submits a change plan, each item a `revise` of one
-row at the version it read or an `add` under a free key, with the citations and reports
+row holding the content it read or an `add` under a free key, with the citations and reports
 it rests on. Nothing in a plan is served. An admin who did not prepare the plan
 [accepts it by its hash](../../architecture/corrections.md#accepting-a-plan), under the
 reviewer rule of a proposal, and each item is then published as that reviewer's own
@@ -1541,7 +1541,7 @@ on a server without sign-in, where every namespace is the caller's own, a reopen
 proposal that is still pending, a value an earlier deletion refuses, a `high` row
 decided from the list and from its full read, a proposal written with no token on a
 server that requires none, an acceptance of a key a required suite covers with no
-results for its text, a proposal two graded runs relied on, a proposal filed under one
+results for its text, a proposal two graded runs used, a proposal filed under one
 user, of a key a required suite covers, whose graded runs are under no user, and a
 proposal filed under one user that a fact under no user contradicts. Three decisions are
 corrected with ordinary writes: the writer deletes an accepted fact and a proposal whose
@@ -1835,14 +1835,14 @@ so a secret or a fact never goes in a key. Copies into the namespace (`memory.co
 the receiver reads the namespace again. The full list of writes that send none is below
 the table.
 
-| Event               | Sent after                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `memory.written`    | `memory.set` or `memory.bulk_set` writes a key that held no live row, or a proposal is accepted                                                                                                                                                                                                                                                                                                                                                                                  |
-| `memory.revised`    | a new value of a live key (for `memory.set`, also a new type, tags, expiry, confidence, `valid_at`, `valid_to`, sensitivity, files or source): `memory.set`, `memory.bulk_set`, `memory.update`, `memory.update_by_id`, `namespace.rollback`, the source of `memory.move` with `keep_redirect`, an expiry that demotes or anonymizes, a completed run's retention (`demote` or `expire`), the sensitivity sweep's new label, the peers a `conflicts.resolve` `revise` supersedes |
-| `memory.tombstoned` | `memory.delete`, `memory.delete_version`, `memory.clear` (one per row it clears), the row a `conflicts.resolve` `contract` tombstones, `memory.dedup_resolve` for the side it tombstones, `blacklist.add` and `blacklist.sweep` for each live row the sweep tombstones, `namespace.rollback` back to a tombstone or removing a key born later, the source of `memory.move` without `keep_redirect`, an expiry that tombstones                                                    |
-| `memory.restored`   | `memory.restore`, or `namespace.rollback` reviving a key that is tombstoned now                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `memory.redacted`   | `memory.redact` scrubs a historical version, and once for each profile key with versions built from that memory, naming its newest scrubbed version                                                                                                                                                                                                                                                                                                                              |
-| `memory.erased`     | an erasure saga completes (`erasure.request`, `collection.delete`, `code.repo.remove`, `code.repo.remove_all`)                                                                                                                                                                                                                                                                                                                                                                   |
+| Event               | Sent after                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory.written`    | `memory.set` or `memory.bulk_set` writes a key that held no live row, or a proposal is accepted                                                                                                                                                                                                                                                                                                                                                                                                |
+| `memory.revised`    | a new value of a live key (for `memory.set`, also a new type, tags, expiry, confidence, `valid_at`, `valid_to`, sensitivity, files or source): `memory.set`, `memory.bulk_set`, `memory.update`, `memory.update_by_id`, `namespace.rollback`, the source of `memory.move` with `keep_redirect`, an expiry that lowers the confidence or anonymizes, a completed run's retention (`demote` or `expire`), the sensitivity sweep's new label, the peers a `conflicts.resolve` `revise` supersedes |
+| `memory.tombstoned` | `memory.delete`, `memory.delete_version`, `memory.clear` (one per row it clears), the row a `conflicts.resolve` `contract` tombstones, `memory.dedup_resolve` for the side it tombstones, `blacklist.add` and `blacklist.sweep` for each live row the sweep tombstones, `namespace.rollback` back to a tombstone or removing a key born later, the source of `memory.move` without `keep_redirect`, an expiry that tombstones                                                                  |
+| `memory.restored`   | `memory.restore`, or `namespace.rollback` reviving a key that is tombstoned now                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `memory.redacted`   | `memory.redact` scrubs a historical version, and once for each profile key with versions built from that memory, naming its newest scrubbed version                                                                                                                                                                                                                                                                                                                                            |
+| `memory.erased`     | an erasure saga completes (`erasure.request`, `collection.delete`, `code.repo.remove`, `code.repo.remove_all`)                                                                                                                                                                                                                                                                                                                                                                                 |
 
 Ops that write through `memory.set` (procedures, profiles, learnings, decisions) send its
 events. A `memory.set` of the same value with the same type, tags, expiry, confidence,

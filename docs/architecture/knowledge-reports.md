@@ -200,7 +200,14 @@ So `recorded: false` does not say that the search did not serve the hit.
 
 `knowledge.reports.get` serves a report to its reporter and to the namespace's admins;
 anyone else is answered not found. Each get checks the target again: `target_changed`
-is true when its version or hash differs from what the report holds, or it is gone. A
+is true when it holds another hash than the report does, or it is gone. A document is
+also followed by its revision. A memory row whose hash the report holds is not followed
+by its version alone: an entity pass, a touch or a pin stores a served row again with
+the text it had, and readers are served the reported text. Such a row has also changed
+when it was stored again since the report and readers are not served it: a row that was
+superseded, rejected or marked a duplicate keeps its text and its hash. A row that was
+not served when it was reported has not changed while it is at the version the report
+holds. A
 caller who cannot read the target now sees the report with `target_readable` false and
 without the words written about it, which may quote it: the problem, the correction and
 a maintainer's reason. The reporter still reads their own problem and correction.
@@ -399,7 +406,10 @@ document, `resolution_revision` names the published revision that corrected the 
 not a draft or a recommendation: the revision number readers are served now, which must
 be newer than the reported one. Memory versions come from the clock, so a number between
 the two may never have been published. An unchanged or gone target is not resolved
-(dismiss it with a reason). For a report with no target the resolve names a reference
+(dismiss it with a reason). A resolve of a memory claim compares the version, where the
+report's `target_changed` compares the content: a row stored again with the content it
+had reads `target_changed: false` and still takes a resolve that names its new version.
+For a report with no target the resolve names a reference
 ([below](#resolving-a-report-with-no-target)) and sends no `resolution_revision`.
 
 A memory's revision must also be served as accepted

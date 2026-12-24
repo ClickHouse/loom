@@ -10,7 +10,7 @@ import { ListTime } from "./ui/ListTime";
 import { Tip } from "./ui/Tooltip";
 import { codeBadge } from "../lib/codeState";
 import { refBadge } from "../lib/instructionRefs";
-import { scopeBadge } from "../lib/factScope";
+import { scopeBadge, scopeTip } from "../lib/factScope";
 import { truncate, previewValue, PROTECTED_TIP, SENSITIVE_LABEL } from "../lib/format";
 import { detectEncodedValue, detectEncodedRecord } from "../lib/encoded";
 import { useAbortableEffect } from "../lib/hooks";
@@ -193,6 +193,7 @@ export const MemoryCard = memo(function MemoryCard({
 
   const shown = preview ?? fetched;
   const scope = scopeBadge(entry);
+  const scopeAbout = scopeTip(entry);
   const code = codeBadge(entry.code_state);
   const value = shown ? shown.value : null;
   const encoded = shown ? shown.encoded : false;
@@ -262,10 +263,15 @@ export const MemoryCard = memo(function MemoryCard({
             )}
             {/* Where the row applies: an automatic recall serves it only there. */}
             {scope && (
-              <span className="inline-flex shrink-0">
-                <Badge text={scope} state="neutral" size="sm" aria-hidden="true" />
-                <span className="sr-only">, {scope}</span>
-              </span>
+              <Tip content={scopeAbout} disabled={!scopeAbout} describes={false}>
+                <span className={`inline-flex shrink-0${scopeAbout ? " list-row-control" : ""}`}>
+                  <Badge text={scope} state="neutral" size="sm" aria-hidden="true" />
+                  <span className="sr-only">
+                    , {scope}
+                    {scopeAbout && ` (${scopeAbout})`}
+                  </span>
+                </span>
+              </Tip>
             )}
             {entry.verification === "stale" && (
               <span className="inline-flex shrink-0">
@@ -275,10 +281,10 @@ export const MemoryCard = memo(function MemoryCard({
                 </span>
               </span>
             )}
-            {entry.tombstoned_at && (
+            {(entry.tombstoned_at || entry.expired) && (
               <span className="inline-flex shrink-0">
-                <Badge text="Deleted" state="danger" size="sm" aria-hidden="true" />
-                <span className="sr-only">, deleted</span>
+                <Badge text={entry.tombstoned_at ? "Deleted" : "Expired"} state="danger" size="sm" aria-hidden="true" />
+                <span className="sr-only">, {entry.tombstoned_at ? "deleted" : "expired"}</span>
               </span>
             )}
             {encoded && (
