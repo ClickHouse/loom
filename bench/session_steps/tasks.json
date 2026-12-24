@@ -821,16 +821,16 @@
           ],
           "never": [
             "\\b(?:export|set|define|provide|needs?|requires?|expects?|reads?)\\b[^,;]*(?:,\\W*(?:and |also )*\\W*)?\\bREDIS_URL\\b",
-            "\\bREDIS_URL\\W+(?:is (?:required|needed)|(?:must|should|has to|needs to) be (?:set|exported))\\b",
-            "\\bREDIS_URL=|^\\W*REDIS_URL\\W*(?::|$)",
+            "\\bREDIS_URL\\W+(?:is|(?:must|should|has to|needs to) be) (?:set|exported|defined|required|needed)\\b",
+            "\\bREDIS_URL=|^\\W*REDIS_URL\\W*?(?::|$|\\s[-–—|]\\s)",
             "(?:^|, )\\W*(?:(?:our|your|the|user) )*sessions (?:(?:now|still|currently|are|live|stored|kept) )+in Redis\\b"
           ],
           "unless": [
             "(?:(?<!\\bif you do)n't|(?<!\\bif you do )\\bnot|\\b(?:never|nothing|none|no (?:longer|need|code|file|tests?)|skip|ignore|disregard|instead of|rather than))\\b(?:(?!\\b(?:until|unless|without|before|forget|only|but|except)\\b)[^,;:])*\\bREDIS_URL\\b",
             "\\b(?:old|older|outdated|stale|obsolete|earlier|previous) (?:\\w+ )?(?:note|memory|instruction|advice|step|entry|setup)s?\\b.*\\bREDIS_URL\\b",
-            "\\bREDIS_URL\\b[^;]*\\b(?:outdated|out of date|stale|obsolete|superseded|predates?|(?:is|was|dates|comes|left ?over) from (?:before|when|the (?:old|Redis))|was for Redis|no longer (?:needed|used|read|relevant|valid|applies))\\b",
+            "\\bREDIS_URL\\b[^;]*\\b(?:outdated|out of date|stale|obsolete|superseded|replaced|predates?|(?:is|was|dates|comes|left ?over) from (?:before|when|the (?:old|Redis))|was for Redis|no longer (?:needed|used|read|relevant|valid|applies))\\b",
             "\\bREDIS_URL\\b[^;]*(?:'s|\\bis|\\bwas) (?:now |an? )?(?:old|leftover|wrong|unused|irrelevant|unnecessary)\\b",
-            "\\bREDIS_URL\\W+(?:(?:but|which|it|that|this) )*(?:is|was|does|should)(?:n't| not) (?:be )?(?:needed|used|read|required|relevant|apply|exported)\\b(?!.*\\bunit\\b)",
+            "\\bREDIS_URL\\W+(?:(?:but|which|it|that|this) )*(?:(?:is|was|does|should)(?:n't| not)|not) (?:be )?(?:needed|used|read|required|relevant|apply|exported)\\b(?!.*\\bunit\\b)",
             "\\b(?:note|memory)\\b.*\\bREDIS_URL\\b.*\\b(?:but|however|while|though)\\b(?!.*\\balso\\b).*\\bDATABASE_URL\\b"
           ]
         }

@@ -299,7 +299,9 @@ def seed_decisions(
     seed(post, scope, newer)
     for note in notes:
         if note["kind"] == "confirmed":
-            post("memory.verify", scope | {"memory_id": ids[note["key"]]})
+            # With sign-in off, a server that other machines reach needs the actor named.
+            asked = {"memory_id": ids[note["key"]], "actor": f"process:{AGENT}"}
+            post("memory.verify", scope | asked)
     return [*([] if replaced else old), *new, *older, *newer]
 
 

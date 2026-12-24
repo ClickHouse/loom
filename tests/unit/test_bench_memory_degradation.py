@@ -149,7 +149,11 @@ class _Server:
         if op == "namespace.worklist":
             unknown = [] if self.marks else body["kinds"]
             return {"unknown_kinds": unknown, "kinds": [{"capped": False}]}
-        assert op in ("/v1/namespace.register", "memory.verify")
+        if op == "memory.verify":
+            # With sign-in off, a server that other machines reach refuses a call without one.
+            assert body["actor"].startswith("process:")
+            return {}
+        assert op == "/v1/namespace.register"
         return {}
 
 

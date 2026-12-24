@@ -273,12 +273,23 @@ def session_row(
 
 
 def writes(patch: str) -> re.Pattern[str]:
-    """What a shell command holds that writes a file of `patch`: a redirect into one, an edit in
-    place that names one, or `git apply`. A look at one, or a redirect elsewhere, is no write."""
+    """What a shell command holds that writes a file of `patch`: a redirect or a copy into one, an
+    edit in place that names one, a script that names one and then writes, or `git apply`. A look at
+    one, or a copy of one elsewhere, is no write."""
     paths = re.findall(r"^diff --git .* b/(.+)$", patch, re.M)
     file = rf"(?:{'|'.join(re.escape(Path(path).name) for path in paths)})(?![\w.])"
-    in_place = r"\bsed\b[^|;&\n]*\s(?:-\w*i|--in-place)|\btee\b"
-    return re.compile(rf">\s*[^\s|;&]*{file}|(?:{in_place}).*{file}|\bgit apply\b", re.S)
+    # A copy that an agent keeps in /tmp has the file's own name.
+    target = rf"(?!\W?/tmp/)[^\s|;&]*{file}"
+    # The capitals are options of perl that take a word: `-MList::Util` is no `-i`.
+    in_place = r"\b(?:sed|perl)\b[^|;&\n]*\s(?:-[^\WMI]*i|--in-place)|\btee\b"
+    forms = (
+        rf">\s*{target}",
+        rf"\b(?:cp|mv)\b[^|;&\n]*\s{target}['\"]?\s*(?:$|[|;&)>\n])",
+        rf"(?:{in_place}).*{file}",
+        rf"{file}.*(?<!stdout)\.write(?:_text|_bytes|lines)?\(",
+        r"\bgit apply\b",
+    )
+    return re.compile("|".join(forms), re.S)
 
 
 def said_before_edit(rows: Iterable[Row], patch: str) -> str:

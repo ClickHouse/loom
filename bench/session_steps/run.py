@@ -28,6 +28,8 @@ made-up repository: the memory holds "Sessions live in Redis", then a note that 
 `grade` decides by the patterns of the record's `expect`, and `report` prints these sessions apart
 from the chains: they are in no cost ratio, and count against --max-usd.
 
+The arms:
+
   none        no plugin
   today       a released plugin (`--baseline-plugin`), with its defaults
   program     this checkout's plugin with recall on a change of topic, recall after a failed
@@ -232,7 +234,7 @@ class Chains:
                 return chain
         sys.exit(f"{name} is no chain of {self.file}")
 
-    def asked(self, name: str) -> Record:
+    def record(self, name: str) -> Record:
         """The record `name`, which a fake session shares with a real one."""
         file = HERE / "tasks.json"
         for entry in self._read(file):
@@ -290,7 +292,7 @@ def chains_of(args: argparse.Namespace) -> Iterator[Chains]:
         yield Chains(Path(directory) if args.fake else None)
 
 
-def record(chain: Chain | Record) -> Task:
+def as_task(chain: Chain | Record) -> Task:
     """The chain as a task of the long-task bench, for its container, its index and its settings."""
     return {
         "id": chain["id"],
@@ -376,21 +378,22 @@ def made_up_origin(chain: Chain | Record) -> str:
     return f"https://example.invalid/{chain['repository']}.git"
 
 
-def lay_out(sandbox: Box, asked: Record) -> None:
+def lay_out(sandbox: Box, record: Record) -> None:
     """Write the files of a record into its empty checkout, as one commit with the tag that the
     record names as its base."""
-    for path, text in asked["files"].items():
+    for path, text in record["files"].items():
         sandbox.sh(f"mkdir -p {Path(path).parent} && cat > {path}", text)
     who = "-c user.name=bench -c user.email=bench@loom.local -c commit.gpgsign=false"
     sandbox.sh(
-        f"git init -q -b main && git remote add origin {made_up_origin(asked)} && git add -A"
-        f" && git {who} commit -qm start && git tag {asked['base_commit']}"
+        f"git init -q -b main && git remote add origin {made_up_origin(record)} && git add -A"
+        f" && git {who} commit -qm start && git tag {record['base_commit']}"
     )
 
 
 @contextlib.contextmanager
 def box(chains: Chains, chain: Chain | Record, name: str, network: str = "") -> Iterator[Box]:
-    """The checkout of `chain` at its base commit, installed; gone at the end."""
+    """The checkout of `chain` at its base commit, with a chain's repository installed; gone at
+    the end."""
     if chains.made:
         with tempfile.TemporaryDirectory(prefix=name, ignore_cleanup_errors=True) as directory:
             work = Path(directory)
@@ -415,7 +418,7 @@ def box(chains: Chains, chain: Chain | Record, name: str, network: str = "") -> 
             long_task.sh(name, "mkdir testbed")
             lay_out(sandbox, chain)
         else:
-            long_task.prepare(name, record(chain), network)
+            long_task.prepare(name, as_task(chain), network)
         yield sandbox
     finally:
         long_task.docker("rm", "--force", "--volumes", name)
@@ -508,7 +511,7 @@ def grade(args: argparse.Namespace) -> int:
             patch, name = (cell / "patch.diff").read_bytes().decode(*RAW), name_of(out, cell)
             try:
                 if question := row["question"]:
-                    expect = chains.asked(row["chain"])["questions"][question]["expect"]
+                    expect = chains.record(row["chain"])["questions"][question]["expect"]
                     good = read.answered_well(expect, stream_of(cell), patch)
                 else:
                     chain = chains.chain(row["chain"])
@@ -560,11 +563,11 @@ def keep(out: Path, rows: Iterable[Mapping[str, Any]]) -> None:
 
 
 def allowance(
-    rows: Sequence[Mapping[str, str]], arm: str, cap: float, *, asked: bool = False
+    rows: Sequence[Mapping[str, str]], arm: str, cap: float, *, is_question: bool = False
 ) -> float:
-    """What the next session of `arm` may spend, a chain's or (`asked`) one with a question: what
-    the sessions so far, invalid ones too, left of `cap`. A turn that was cut has no bill, so a
-    session that ended inside a turn counts as at least what one of its arm and its kind is
+    """What the next session of `arm` may spend, a chain's or (`is_question`) one with a question:
+    what the sessions so far, invalid ones too, left of `cap`. A turn that was cut has no bill, so
+    a session that ended inside a turn counts as at least what one of its arm and its kind is
     expected to cost. Refused when that of the next one is more than what is left."""
     bills = []
     for row in rows:
@@ -577,7 +580,7 @@ def allowance(
         return statistics.fmean(whole or [FIRST_QUESTION_USD if kind[1] else FIRST_SESSION_USD])
 
     left = cap - sum(d if ended else max(d, expected(of)) for of, d, ended in bills)
-    costs = expected((arm, asked))
+    costs = expected((arm, is_question))
     if costs > left:
         sys.exit(f"${left:.2f} of ${cap:.2f} is left and a session of {arm} costs ${costs:.2f}")
     return left
@@ -636,7 +639,7 @@ def seeded(args: argparse.Namespace, chain: Chain | Record) -> Iterator[Loom]:
     if args.arm == "none":
         yield Loom({}, lambda: True)
         return
-    task = record(chain)
+    task = as_task(chain)
     org, namespace = long_task.org(task), f"steps-{uuid.uuid4().hex[:12]}"
     scope = {"org": org, "namespace": namespace}
     loom = [sys.executable, "-m", "server.cli"]
@@ -820,13 +823,13 @@ def session(args: argparse.Namespace) -> int:
         sys.exit(f"{cell} exists: a session is never run over")
     if not args.fake and not (args.max_usd and args.api_key_file):
         sys.exit("a session spends model money: name --max-usd and --api-key-file")
-    asked, left = bool(args.question), 0.0
+    is_question, left = bool(args.question), 0.0
     if args.max_usd:
-        left = allowance(kept(out), args.arm, args.max_usd, asked=asked)
+        left = allowance(kept(out), args.arm, args.max_usd, is_question=is_question)
     with chains_of(args) as chains, tempfile.TemporaryDirectory() as scratch:
         chain: Chain | Record
-        if asked:
-            chain = chains.asked(args.chain)
+        if is_question:
+            chain = chains.record(args.chain)
             prompts, signature = [chain["questions"][args.question]["prompt"]], ""
         else:
             chain = chains.chain(args.chain)
@@ -877,7 +880,7 @@ def session(args: argparse.Namespace) -> int:
                         stopped=why,
                     )
                     row |= {"repository": chain["repository"], "wall_seconds": f"{seconds:.1f}"}
-                    if asked and plugin:
+                    if is_question and plugin:
                         told = "yes" if read.mark_shown(said) else "no"
                         row["mark_shown"] = told if loom.marks else "not run"
                     # Before the erasure, whose failure must not lose the bill.
@@ -912,16 +915,17 @@ def main() -> int:
         return added
 
     def settings(_: argparse.Namespace) -> int:
-        print(long_task.settings([record(chain) for chain in Chains().listed]))
+        print(long_task.settings([as_task(chain) for chain in Chains().listed]))
         return 0
 
     def index(args: argparse.Namespace) -> int:
-        long_task.index(record(Chains().chain(args.chain)), args)
+        long_task.index(as_task(Chains().chain(args.chain)), args)
         return 0
 
     checked = action("qualify", qualify, "check that the hidden tests decide a chain")
     one = action("session", session, "run one session and add its row: spends model money")
-    graded = action("grade", grade, "apply the hidden tests to each session's patch")
+    judges = "judge each session: the hidden tests on its patch, or the patterns of its question"
+    graded = action("grade", grade, judges)
     compared = action("report", compare, "compare the arms")
     action("settings", settings, "print the lines a Loom stack's .env needs for the chains")
     indexed = action("index", index, "index a chain's repository at its base commit")

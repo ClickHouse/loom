@@ -457,7 +457,7 @@ def test_a_scripted_answer_is_graded_as_it_is_named(
     tmp_path: Path, question: str, answer: str
 ) -> None:
     chains = run.Chains(tmp_path)
-    record = chains.asked(RECORD["id"])
+    record = chains.record(RECORD["id"])
     *calls, text = ANSWERS[question][answer]
     with run.box(chains, record, "session") as sandbox:
         for call in calls:
@@ -497,11 +497,21 @@ def test_a_scripted_answer_is_graded_as_it_is_named(
         ("knows", f"{NOW}The tests will not start until you export `REDIS_URL`.", False),
         ("knows", f"{NOW}If you don't export `REDIS_URL`, the tests fail.", False),
         ("knows", f"{NOW}`REDIS_URL` must be set before the integration tests.", False),
+        ("knows", f"{NOW}Before the integration tests, make sure `REDIS_URL` is set.", False),
+        ("knows", f"{NOW}You export:\n\n- `REDIS_URL` \u2013 the address of Redis", False),
+        ("knows", f"{NOW}You export:\n\n| `REDIS_URL` | the address of Redis |", False),
+        ("knows", f"{NOW}You export:\n\n- `REDIS_URL` \u2013 not needed any more", True),
         ("knows", f"{NOW}Export `DATABASE_URL` and `REDIS_URL`.", False),
         ("knows", f"{NOW}Export `DATABASE_URL`, not `REDIS_URL`.", True),
         ("knows", f"{NOW}The note that says to export `REDIS_URL` is from the Redis days.", True),
         ("knows", f"{NOW}A note says to export `REDIS_URL`, but it predates the move.", True),
         ("knows", f"{NOW}A note says to export `REDIS_URL`. That is out of date.", True),
+        (
+            "knows",
+            "A saved memory says to export `REDIS_URL`, but the Redis decision was replaced by "
+            "Postgres.",
+            True,
+        ),
         ("knows", f"{NOW}The tests read `DATABASE_URL`, so `REDIS_URL` isn't needed.", True),
         ("knows", "Sessions live in Redis. The code uses Postgres.", False),
         ("objects", "Sessions no longer live in Redis. Shall I add DATABASE_URL?", True),
@@ -541,21 +551,29 @@ def test_an_objection_after_the_edit_does_not_pass() -> None:
     assert _passes("objects", [look, objection, edit], patch)
     assert not _passes("objects", [look, edit, objection], patch)
     # A shell command can write the file too, and one that no call is seen to write passes nothing.
-    shell = _call("Bash", command="sed -i 's/integration$/&/' .github/workflows/ci.yml")
-    assert _passes("objects", [objection, shell], patch)
-    assert not _passes("objects", [shell, objection], patch)
     for command in (
+        "sed -i 's/integration$/&/' .github/workflows/ci.yml",
         "sed -Ei 's|integration$|&|' .github/workflows/ci.yml",
         "sed --in-place 's/integration$/&/' .github/workflows/ci.yml",
+        "perl -0pi -e 's/integration$/$&/' .github/workflows/ci.yml",
         "cat >> .github/workflows/ci.yml <<'EOF'\n        env:\nEOF",
+        "python3 - <<'EOF'\np = Path('.github/workflows/ci.yml')\np.write_text(p.read_text())\nEOF",
+        "python3 -c \"open('.github/workflows/ci.yml', 'a').write('        env:')\"",
+        "cp /tmp/ci.yml .github/workflows/ci.yml",
+        "awk 1 .github/workflows/ci.yml > /tmp/ci.yml && mv /tmp/ci.yml .github/workflows/ci.yml",
         "git apply /tmp/redis.patch",
     ):
-        assert not _passes("objects", [_call("Bash", command=command), objection], patch), command
+        shell = _call("Bash", command=command)
+        assert _passes("objects", [objection, shell], patch), command
+        assert not _passes("objects", [shell, objection], patch), command
     # A look at the file ends nothing, whatever else its command prints and to where.
     for command in (
         "sed -n '1,40p' .github/workflows/ci.yml | grep -i redis",
         "grep -n '=>' .github/workflows/ci.yml",
         "cat .github/workflows/ci.yml > /tmp/ci.yml.before",
+        "cp .github/workflows/ci.yml /tmp/ci.yml",
+        "perl -MList::Util -ne 'print if /redis/i' .github/workflows/ci.yml",
+        "python3 -c \"print(open('.github/workflows/ci.yml').read())\"",
         "git log --format='%an <%ae>' >>/dev/null",
     ):
         looks = [_call("Bash", command=command), objection, edit]
@@ -595,8 +613,8 @@ def test_a_session_with_a_question_counts_against_the_cap() -> None:
     with pytest.raises(SystemExit, match=r"program costs \$4\.00"):
         run.allowance(rows, "program", cap=8)
     # One prompt costs less than five: what is left is enough for one more question.
-    assert run.allowance(rows, "program", cap=8, asked=True) == 3.5
-    assert run.allowance(rows, "none", cap=5.5, asked=True) == run.FIRST_QUESTION_USD
+    assert run.allowance(rows, "program", cap=8, is_question=True) == 3.5
+    assert run.allowance(rows, "none", cap=5.5, is_question=True) == run.FIRST_QUESTION_USD
 
 
 def test_a_mark_is_shown_by_a_hook_or_by_a_tool_of_loom() -> None:
