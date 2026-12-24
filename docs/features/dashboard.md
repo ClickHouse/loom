@@ -3629,9 +3629,12 @@ The To decide tabs, in order:
   against by two memories is a conflict with each. Open either key to inspect
   that exact memory. A key starting with `hint:` also identifies a memory.
   **Swap A and B** changes which memory the decision applies to.
-  When two memories flag each other, **Keep A** retires B and **Allow both**
-  keeps both claims. A decision on that pair leaves a new conflict that
-  arrived after you opened it for separate review.
+  When both entries are loaded and flag each other, **Keep A** retires B and
+  **Allow both** keeps both claims. A new conflict that arrives while you
+  review the pair stays open. The suggested decision covers the same pair.
+  You can see B's text before its entry loads. Choose **Check next page**
+  to look for it. Until Loom finds the pair, it asks before applying a
+  decision to every open conflict involving A.
   Open **Other memories named by A** to see which other claims
   a decision can affect. **Keep A in all conflicts** retires the memories
   still flagged against A. **Allow all** can also save exceptions for earlier

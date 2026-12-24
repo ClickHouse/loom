@@ -566,11 +566,16 @@ export interface RevisionSuggestion {
   rationale: string;
 }
 
-/** POST /v1/conflicts.propose_revision: what to do about a conflict with all its peers,
- *  changing nothing. */
+/** Ask about the same peer or set of peers the decision would affect. */
 export async function proposeRevision(
   id: Scope,
   memoryId: string,
+  peerId?: string,
 ): Promise<{ found: boolean; suggestions: RevisionSuggestion[] }> {
-  return post("/v1/conflicts.propose_revision", { org: id.org, namespace: id.namespace, memory_id: memoryId });
+  return post("/v1/conflicts.propose_revision", {
+    org: id.org,
+    namespace: id.namespace,
+    memory_id: memoryId,
+    ...(peerId && { peer_id: peerId }),
+  });
 }

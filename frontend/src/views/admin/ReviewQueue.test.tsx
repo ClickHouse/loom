@@ -647,6 +647,7 @@ describe("ReviewQueue", () => {
     render(<ReviewQueue />);
     await userEvent.click(await screen.findByRole("button", { name: "Show resolver suggestions" }));
     const guidance = await screen.findByText("Can these claims coexist?");
+    expect(proposeRevision).toHaveBeenCalledWith(expect.anything(), "id-first", "id-second");
     expect(guidance.parentElement).toHaveTextContent("Choose Allow both only if both claims can hold.");
     expect(screen.getByText(/The resolver found a contradiction/)).toBeVisible();
     expect(screen.queryByText(/Different keys can both hold/)).toBeNull();
@@ -3002,7 +3003,7 @@ describe("ReviewQueue", () => {
     expect(screen.getByText(/a peer is pinned/)).toBeInTheDocument();
     // The reasons name this memory, A, in their own words: no note on what "target" means.
     expect(screen.queryByText(/Target/)).toBeNull();
-    expect(vi.mocked(proposeRevision).mock.calls[0]).toHaveLength(2);
+    expect(vi.mocked(proposeRevision).mock.calls[0][2]).toBeUndefined();
     // The link that was pressed is gone: the answer holds the focus.
     expect(screen.getByRole("status")).toHaveFocus();
     expect(resolveConflict).not.toHaveBeenCalled();
@@ -3384,6 +3385,66 @@ describe("ReviewQueue", () => {
     expect(decidedLine("allow", "note", "successor", 0)).toBe("note and successor both stand");
   });
 
+  it("confirms the full scope until the next page proves the two rows flag each other", async () => {
+    const [a, b] = pairOf("a", "b", 30);
+    vi.mocked(listConflicts)
+      .mockResolvedValueOnce({ rows: [a], next_before_version: 31 })
+      .mockResolvedValueOnce({ rows: [b], next_before_version: null });
+    vi.mocked(getMemoryById).mockResolvedValue({
+      found: true,
+      memory_id: b.memory_id,
+      namespace: "ns-a",
+      memory_key: b.memory_key,
+      value: "read by id",
+      version: 30,
+      pinned: false,
+      created_at: b.created_at,
+    });
+    vi.mocked(proposeRevision).mockResolvedValue({
+      found: true,
+      suggestions: [{ decision: "revise", rationale: "A is pinned." }],
+    });
+    vi.mocked(resolveConflict).mockResolvedValue({ resolved: true, affected_memory_ids: [a.memory_id, b.memory_id] });
+    seed("ns-a", "admin");
+    const user = userEvent.setup();
+    render(<ReviewQueue />);
+    await screen.findByText("read by id", {}, WAIT);
+    expect(screen.getByText(/Load more to check whether B also flags A/)).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Suggest a decision" }));
+    expect(await screen.findByText(/A is pinned/)).toBeVisible();
+    expect(vi.mocked(proposeRevision).mock.calls[0][2]).toBeUndefined();
+    for (const name of ["Keep A in all conflicts", "Allow all", "Drop A"]) {
+      confirmAction.mockResolvedValueOnce(false);
+      await user.click(screen.getByRole("button", { name }));
+      expect(confirmAction).toHaveBeenLastCalledWith(
+        expect.objectContaining({ message: expect.stringMatching(/all open conflicts|every memory still flagged/) }),
+      );
+    }
+    expect(resolveConflict).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Check next page" }));
+    await screen.findByText("value of b", {}, WAIT);
+    expect(screen.getByRole("region", { name: "Compare memories" })).toHaveFocus();
+    expect(screen.queryByRole("button", { name: "Check next page" })).toBeNull();
+    expect(screen.queryByText(/A is pinned/)).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Suggest a decision" }));
+    expect(proposeRevision).toHaveBeenLastCalledWith(expect.anything(), a.memory_id, b.memory_id);
+    await user.click(screen.getByRole("button", { name: "Keep A" }));
+    expect(resolveConflict).toHaveBeenCalledWith(expect.anything(), a.memory_id, "revise", { peer_id: b.memory_id });
+    expect(confirmAction).toHaveBeenCalledTimes(3);
+  });
+
+  it("requires a full decision even while the other memory is still loading", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("a")], next_before_version: null });
+    vi.mocked(getMemoryById).mockImplementationOnce(() => new Promise(() => {}));
+    confirmAction.mockResolvedValueOnce(false);
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await screen.findByText("value of a", {}, WAIT);
+    await userEvent.click(screen.getByRole("button", { name: /Keep A/ }));
+    expect(confirmAction).toHaveBeenCalledWith(expect.objectContaining({ confirmLabel: "Keep A in all conflicts" }));
+    expect(resolveConflict).not.toHaveBeenCalled();
+  });
+
   it("keeps the decision to the pair on screen and reads the new conflict that arrived meanwhile", async () => {
     vi.mocked(listConflicts)
       .mockResolvedValueOnce({ rows: pairOf("a", "b", 3), next_before_version: null })
@@ -3473,7 +3534,7 @@ describe("ReviewQueue", () => {
     render(<ReviewQueue />);
     await screen.findByText("value of a/x", {}, WAIT);
     await screen.findByText(/Conflict 1 of 3/, {}, WAIT);
-    await userEvent.click(screen.getByRole("button", { name: /Allow both/ }));
+    await userEvent.click(screen.getByRole("button", { name: /Allow all/ }));
     const table = screen.getByRole("table", { name: "Conflicts" });
     await waitFor(() => expect(within(table).queryByRole("button", { name: "a/peer" })).toBeNull(), WAIT);
     expect(within(table).queryByRole("button", { name: "a/x" })).toBeNull();
@@ -3577,7 +3638,7 @@ describe("ReviewQueue", () => {
     render(<ReviewQueue />);
     await screen.findByText("value of a/x", {}, WAIT);
     await userEvent.click(screen.getByRole("button", { name: "Load more" }));
-    await userEvent.click(screen.getByRole("button", { name: /Allow both/ }));
+    await userEvent.click(screen.getByRole("button", { name: /Allow all/ }));
     const table = screen.getByRole("table", { name: "Conflicts" });
     await waitFor(() => expect(within(table).queryByRole("button", { name: "a/x" })).toBeNull(), WAIT);
     // The page was read before the resolve wrote: it still lists the peer.
@@ -3852,7 +3913,7 @@ describe("ReviewQueue", () => {
     seed("ns-a", "admin");
     render(<ReviewQueue />);
     await screen.findByText("value of a/x", {}, WAIT);
-    await userEvent.click(screen.getByRole("button", { name: /Allow both/ }));
+    await userEvent.click(screen.getByRole("button", { name: /Allow all/ }));
     seed("ns-b", "admin");
     await screen.findByText("value of b/key", {}, WAIT);
     seed("ns-a", "admin");
@@ -4320,7 +4381,7 @@ describe("ReviewQueue", () => {
     render(<ReviewQueue />);
     await screen.findByText("value of city", {}, WAIT);
     const needs = "Needs admin on ns-a. An admin of it can grant that.";
-    for (const name of [/Allow both/, /Drop A/, /Keep A/]) {
+    for (const name of [/Allow all/, /Drop A/, /Keep A/]) {
       const button = screen.getByRole("button", { name });
       expect(button).toHaveAttribute("aria-disabled", "true");
       expect(button).toHaveAccessibleDescription(needs);
@@ -4360,7 +4421,7 @@ describe("ReviewQueue", () => {
     const user = userEvent.setup();
     render(<ReviewQueue />);
     await screen.findByText("value of city", {}, WAIT);
-    await user.click(screen.getByRole("button", { name: /Allow both/ }));
+    await user.click(screen.getByRole("button", { name: /Allow all/ }));
     await waitFor(() => expect(resolveConflict).toHaveBeenCalled(), WAIT);
     await openExceptions();
     await user.click(await screen.findByRole("button", { name: "Remove exception k/a and k/b" }, WAIT));
@@ -5350,8 +5411,8 @@ describe("ReviewQueue", () => {
     reason.focus();
     await user.keyboard("dup");
     // The suggestion comes before the decisions; the footer reads secondary first, primary
-    // last: Skip, Allow both, Drop A, Keep A.
-    for (const name of [/Suggest a decision/, /Skip/, /Allow both/, /Drop A/, /Keep A/]) {
+    // last: Skip, Allow all, Drop A, Keep A.
+    for (const name of [/Suggest a decision/, /Skip/, /Allow all/, /Drop A/, /Keep A/]) {
       await user.tab();
       expect(document.activeElement).toBe(screen.getByRole("button", { name }));
     }

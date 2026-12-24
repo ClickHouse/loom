@@ -1764,9 +1764,11 @@ function ConflictsPanel() {
   // page or already settled, so distinguish references from confirmed conflicts.
   const alsoWith = [...new Set(current.conflict_with)].filter((id) => id && id !== current.memory_id && id !== peerId);
   const multiple = !cut && (alsoWith.length > 0 || current.conflict_with_hidden === true);
-  // A pair on this page names each other. Limit that decision to the pair even if a
-  // third memory flags A later. A one-sided reference cannot be settled as a pair.
+  // Only the conflict list proves that the two memories name each other. A read by
+  // id can show B's value, but cannot justify a decision scoped to B.
   const pair = !multiple && !restate ? other : undefined;
+  const unpaired = !cut && !restate && !other && !multiple;
+  const allConflicts = multiple || unpaired;
   const decideReason = resolveReason ?? (cut ? CUT_PEER_REASON : null);
   // The server's count is cached for a minute; it is never less than the conflicts on hand.
   const held = total === null ? null : Math.max(total, queued.length);
@@ -1786,22 +1788,24 @@ function ConflictsPanel() {
     // A contract deletes side A: it asks first, as every delete of a memory does.
     if (decision === "contract") {
       const resting = restingNow(identity, [current.memory_key]);
+      const scope = !multiple && peerKey ? `${peerKey} stays. ` : "";
+      const settles = pair ? "" : " This settles all open conflicts involving A. The other memories stay.";
       const yes = await confirmAction({
         title: `Delete ${current.memory_key}?`,
         // A peer keeps A in its conflict list: a restore brings A back conflicted while a
         // peer then in conflict names it, else active (`_standing` in memory.restore).
-        message: `${multiple ? "This settles all open conflicts involving A. The other memories stay. " : peerKey ? `${peerKey} stays. ` : ""}Memories → Recently deleted can restore ${current.memory_key} for 14 days. It comes back active, unless a memory then in conflict still names it.${resting ? ` ${deleteAdds(resting.n)}` : ""}`,
+        message: `${scope}Memories → Recently deleted can restore ${current.memory_key} for 14 days. It comes back active, unless a memory then in conflict still names it.${settles}${resting ? ` ${deleteAdds(resting.n)}` : ""}`,
         confirmLabel: "Delete",
         danger: true,
       });
       if (!yes || visit.current !== myVisit || queueNow.current !== myQueue) return;
-    } else if (multiple) {
+    } else if (!pair) {
       const keep = decision === "revise";
       const yes = await confirmAction({
-        title: keep ? "Keep A in all its open conflicts?" : "Keep all these memories?",
+        title: keep ? "Keep A in all its open conflicts?" : "Allow all related memories?",
         message: keep
           ? `Keeping ${current.memory_key} retires every memory still flagged against it, including any outside this comparison.`
-          : `This keeps ${current.memory_key} and the other memories. Loom can save exceptions for pairs with two different, nonempty keys. This includes earlier conflicts that are already settled and proposals still on trial. The proposals stay on trial.`,
+          : `This settles all open conflicts involving A and keeps ${current.memory_key} and the other memories. Loom can save exceptions for pairs with two different, nonempty keys. This includes earlier conflicts that are already settled and proposals still on trial. The proposals stay on trial.`,
         confirmLabel: keep ? "Keep A in all conflicts" : "Allow all",
       });
       if (!yes || visit.current !== myVisit || queueNow.current !== myQueue) return;
@@ -2024,6 +2028,29 @@ function ConflictsPanel() {
             {cut ? "It names a memory outside your read scope." : "Deciding it here clears that flag too."}
           </p>
         )}
+        {unpaired && (
+          <p className="m-0 mb-3 text-sm">
+            {peerId && !byId.has(peerId) && next !== null ? (
+              <>
+                Load more to check whether B also flags A. Until then, a decision here covers all open conflicts
+                involving A.{" "}
+                <Link
+                  component="button"
+                  size="sm"
+                  disabled={busy || loadingMore || loadingResolver}
+                  onClick={() => {
+                    comparison.current?.focus();
+                    void loadMore();
+                  }}
+                >
+                  {loadingMore ? "Checking…" : "Check next page"}
+                </Link>
+              </>
+            ) : (
+              "The queue has no matching pair for A. A decision here covers all open conflicts involving A."
+            )}
+          </p>
+        )}
         {multiple && (
           <div className="mb-3 text-sm">
             <p className="m-0">
@@ -2102,9 +2129,10 @@ function ConflictsPanel() {
             restatement is kept or removed, not revised. */}
         {current.sensitivity !== "high" && !restate && (
           <RevisionHint
-            key={`${queueKey}/${current.memory_id}/${current.version}/${suggestionsAsked}`}
+            key={`${queueKey}/${current.memory_id}/${current.version}/${pair?.memory_id}/${suggestionsAsked}`}
             memoryId={current.memory_id}
-            multiple={multiple}
+            peerId={pair?.memory_id}
+            multiple={allConflicts}
             automatic={suggestionsAsked && !suggestions.has(selectedPair)}
           />
         )}
@@ -2146,7 +2174,7 @@ function ConflictsPanel() {
             <>
               <Unavailable reason={decideReason}>
                 <Button type="secondary" htmlType="button" onClick={() => decide("allow")} disabled={busy}>
-                  {multiple ? "Allow all" : "Allow both"}
+                  {allConflicts ? "Allow all" : "Allow both"}
                 </Button>
               </Unavailable>
               <Unavailable reason={decideReason}>
@@ -2168,7 +2196,7 @@ function ConflictsPanel() {
                   onClick={() => decide("revise")}
                   disabled={busy}
                 >
-                  {multiple ? "Keep A in all conflicts" : "Keep A"}
+                  {allConflicts ? "Keep A in all conflicts" : "Keep A"}
                 </Button>
               </Unavailable>
             </>
@@ -2286,9 +2314,18 @@ export function decidedLine(decision: ResolveDecision, a: string, b: string | un
   return others > 1 ? `${a} and ${rest} stand` : `${a} and ${rest} both stand`;
 }
 
-/** conflicts.propose_revision, read when asked: which decision fits the conflict, over
- *  every peer. It changes nothing. */
-function RevisionHint({ memoryId, automatic, multiple }: { memoryId: string; automatic: boolean; multiple: boolean }) {
+/** A rule-based suggestion for the same decision the buttons offer. */
+function RevisionHint({
+  memoryId,
+  peerId,
+  automatic,
+  multiple,
+}: {
+  memoryId: string;
+  peerId?: string;
+  automatic: boolean;
+  multiple: boolean;
+}) {
   const identity = useIdentity();
   // null until asked; `gone` when the conflict is no longer open.
   const [hint, setHint] = useState<RevisionSuggestion[] | "gone" | null>(null);
@@ -2298,7 +2335,7 @@ function RevisionHint({ memoryId, automatic, multiple }: { memoryId: string; aut
   const ask = async (manual = true) => {
     setBusy(true);
     try {
-      const r = await proposeRevision({ org: identity.org, namespace: identity.namespace }, memoryId);
+      const r = await proposeRevision({ org: identity.org, namespace: identity.namespace }, memoryId, peerId);
       if (!mounted.current) return;
       setHint(r.found ? r.suggestions : "gone");
       // The link that had focus is gone; the answer takes it.
