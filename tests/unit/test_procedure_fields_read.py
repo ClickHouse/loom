@@ -49,8 +49,7 @@ def _row(name: str, memory_type: str, **over: Any) -> dict[str, Any]:
 
 
 async def test_guidance_heads_read_no_value_json(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The head read, a procedure's head among them, sends one statement, which names no
-    `value_json`."""
+    """A procedure's head read sends one statement, which names no `value_json`."""
     statements: list[str] = []
 
     async def sliced(_ch: Any, sql: str, params: dict[str, Any], name: str) -> list[dict[str, Any]]:
