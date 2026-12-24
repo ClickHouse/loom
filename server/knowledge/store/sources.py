@@ -1954,6 +1954,14 @@ async def slack_follow_details(*, limit: int) -> list[str]:
     return await pg_sources.slack_follow_details(SYNC_STATE_CONSUMER, limit=limit)
 
 
+async def unshare_due_bys(*, limit: int) -> list[str]:
+    """When each active `notion` source passes its unshare bound, `limit` at most, under the
+    Postgres authority (`loom.knowledge.unshare_pass_overdue_seconds`). On ClickHouse the
+    probe's own statement reads them."""
+    await pg_cursors.require_done(SYNC_STATE_COPY)
+    return await pg_sources.unshare_due_bys(SYNC_STATE_CONSUMER, limit=limit)
+
+
 def _team(config: Any) -> str:
     """The team id of a Slack config, a source row's or its sync state's copy; '' when it
     holds none."""
@@ -2924,6 +2932,8 @@ async def _copy_rows(
         # holds one).
         "arrayStringConcat(JSONExtract(metadata, 'stripped_by', 'Array(String)'), ',')"
         " AS stripped_by, "
+        # The host's stable id of the item (`source_fields.DOCUMENT_ID_KEY`).
+        "JSONExtractString(metadata, 'source_document_id') AS document_id, "
         f"{access}{checks} FROM loom.documents FINAL {_TAGGED_COPIES} AND {where} "
         "ORDER BY source_uri",
         params=params,
@@ -2969,6 +2979,7 @@ async def _with_liveness(
             "derived_at": str(r.get("derived_at") or ""),
             "source_container": str(r.get("source_container") or ""),
             "stripped_by": str(r.get("stripped_by") or ""),
+            "document_id": str(r.get("document_id") or ""),
             "inline_pictures": "1" if r.get("inline_pictures") else "",
             "stored_content_sha256": str(r.get("stored_content_sha256") or ""),
         }
@@ -3009,6 +3020,20 @@ async def count_documents(
     with decision_reads():
         row = await (ch or _default_client()).query_one(
             f"SELECT count() AS n FROM loom.documents FINAL {_TAGGED_COPIES}",
+            params=_revision_params(org, namespace, tag, False),
+        )
+    return int((row or {}).get("n") or 0)
+
+
+async def count_items(org: str, namespace: str, tag: str, *, ch: _CHClient | None = None) -> int:
+    """How many store items the live documents the sync wrote under `tag` (`domain.home`)
+    came from: an item at two addresses, a moved one's held old copy beside its new one,
+    counts once. A decision statement: the count decides the unshare bound a page store
+    source holds."""
+    with decision_reads():
+        row = await (ch or _default_client()).query_one(
+            "SELECT uniqExact(JSONExtractString(metadata, 'ingested_from')) AS n "
+            f"FROM loom.documents FINAL {_TAGGED_COPIES}",
             params=_revision_params(org, namespace, tag, False),
         )
     return int((row or {}).get("n") or 0)
@@ -3434,6 +3459,7 @@ __all__ = [
     "count_stale_lists",
     "count_copies_by_source",
     "count_documents",
+    "count_items",
     "directory_row",
     "document_at",
     "every_copy",

@@ -187,6 +187,42 @@ describe("a GitHub add", () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
+  it("sends pulls on every repository once its switch is on, and shows the refused permission", async () => {
+    vi.mocked(addKnowledgeSource).mockRejectedValue(
+      new ApiError({
+        status: 400,
+        code: "CREDENTIAL_REFUSED",
+        message: "the installation does not read pull requests: pull_requests:read",
+        detail: {
+          reason: "permission_refused",
+          permissions: ["pull_requests:read"],
+          checks: [
+            PASSED[0],
+            {
+              name: "permissions",
+              outcome: "refused",
+              detail: "pull_requests: read is missing: an item that sets pulls reads pull requests",
+            },
+          ],
+        },
+      }),
+    );
+    open();
+    fill("acme/api\nacme/web");
+    const pulls = screen.getByRole("switch", { name: "Pull requests" });
+    expect(pulls).not.toBeChecked();
+    expect(pulls).toHaveAccessibleDescription(/needs the Pull requests: read permission/);
+    fireEvent.click(pulls);
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    const refused = await screen.findByText("Permissions: Refused.");
+    expect(refused.closest("li")).toHaveTextContent("pull_requests: read is missing");
+    expect(screen.getByRole("button", { name: "Add source" })).toBeDisabled();
+    expect(lastBody().items).toEqual([
+      { type: "repository", owner: "acme", name: "api", pulls: true },
+      { type: "repository", owner: "acme", name: "web", pulls: true },
+    ]);
+  });
+
   it("asks for the statement a private repository needs before Add", async () => {
     const attention: KnowledgeSourceCheckLine = {
       name: "private_repositories",

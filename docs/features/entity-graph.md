@@ -910,7 +910,8 @@ request's namespace only, so a record of another namespace is treated as a name-
 
 `entity.history` with an address in `entity` lists its decisions newest first (`address_decisions`, paged by `limit`
 and `cursor`, revoked ones unless `include_revoked: false`), and to a namespace admin the suggestions that name it
-(`address_suggestions`, on the first page); any other filter is refused with `field_not_allowed`.
+(`address_suggestions`, on the first page); any other filter is refused with `field_not_allowed`. When the admin
+check cannot be read, `address_suggestions` is null and `degraded` names `identity: address_suggestions_unverified`.
 
 `namespace.worklist` lists one `entity_suggestion` entry per entity kind with open suggestions, to a namespace admin:
 the kind, its open suggestions (`open_count`) and when the oldest opened. The kind's `total` is the number of entity

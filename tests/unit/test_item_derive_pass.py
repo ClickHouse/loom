@@ -15,8 +15,9 @@ idle source included, an address tried twice in a pass, a deleted item's pending
 left unread after a lap, a repair that reads the same pending records at every check,
 addresses to try again past one page left to later passes, a lap page reading the
 source's other pending records, a lap ended over items a gate that read closed left
-underived, a later build's lap walked or ended, a rewrite attributed to no org, a
-mirrored failure's text or a mirrored source's counts shown, or the alias catch-up
+underived, a later build's lap walked or ended, an item derived from the stored text
+after its source's lap left underived, a rewrite attributed to no org, a mirrored
+failure's text or a mirrored source's counts shown, or the alias catch-up
 reading a namespace again once done, writing in a deactivated one, one deactivated while
 under way included, held in place by a wave that fails past its deadline at every pass,
 running its repair, a failed one too, more than once an hour, starting a repair cut
@@ -66,8 +67,10 @@ from server.knowledge.domain.item_derive import REPAIR_EVERY_S, DeriveState, Pha
 from server.knowledge.domain.item_links import AliasReason
 from server.knowledge.domain.source_profile import (
     KEYS_CLASS,
+    SERVED_TEXT,
     STRIP_PROFILE_KEY,
     STRIPPED_BY_KEY,
+    TEXT_CLASS,
     SourceProfile,
     StoredProfile,
     boilerplate_digest,
@@ -155,7 +158,13 @@ class _World:
     sequential: dict[str, set[bool]] = field(default_factory=dict)  # by statement name
     wave_orgs: list[str] = field(default_factory=list)  # each alias wave's attributed org
     links_on: bool = True
+    served_on: bool = False  # every replica derives from the text a read serves
     page_error: BaseException | None = None
+    check_error: BaseException | None = None  # the served-text check's read's failure
+    written: dict[tuple[str, str, str], int] = field(default_factory=dict)  # record versions
+    # record versions without the `text` part a later one replaced, which a read with no
+    # FINAL still finds: (org, namespace, address, version)
+    replaced: list[tuple[str, str, str, int]] = field(default_factory=list)
     clock: ManualClock = field(default_factory=lambda: ManualClock(t=NOW))  # the pass's time
 
     # -- the world a test builds
@@ -165,7 +174,7 @@ class _World:
         self.profiles[src.source_id] = StoredProfile(profile, version)
 
     def wanted(self, src: KnowledgeSource) -> dict[str, str]:
-        return item_derive._wanted(self.profiles[src.source_id])
+        return item_derive._wanted(self.profiles[src.source_id], src.kind, self.served_on)
 
     def doc(
         self,
@@ -205,8 +214,12 @@ class _World:
         state: str = "current",
         namespace: str = NS,
         source_name: str | None = None,
+        at: float | None = None,
     ) -> None:
+        """A record version written at `at` (the clock's time by default)."""
         row = self.docs.get((src.org, namespace, uri))
+        moment = self.clock.t if at is None else at
+        self.written[(src.org, namespace, uri)] = int(moment * 1_000_000_000)
         self.records[(src.org, namespace, uri)] = DerivationRecord(
             uri,
             src.name if source_name is None else source_name,
@@ -349,6 +362,22 @@ class _World:
             and domain.behind(self.records.get((org, ns, r.source_uri)), r.revision, wanted)
         ][:n]
 
+    async def unstamped_since(
+        self, src: KnowledgeSource, ns: str, after: tuple[int, str], *, limit: int
+    ) -> list[tuple[str, int]]:
+        self._read("unstamped_records", src.org)
+        if self.check_error is not None:
+            raise self.check_error
+        part = f"{TEXT_CLASS}={SERVED_TEXT}"
+        found = [
+            (self.written.get((o, n, u), 0), u)
+            for (o, n, u), r in self.records.items()
+            if (o, n, r.source_name, r.state) == (src.org, ns, src.name, "current")
+            and part not in r.profile_digest.split(";")
+        ]
+        found += [(v, u) for o, n, u, v in self.replaced if (o, n) == (src.org, ns)]
+        return [(u, v) for v, u in sorted(p for p in found if p > after)][:limit]
+
     async def source_max_version(self, org: str, ns: str, tag: str) -> int:
         self._read("max_version", org)
         return self._top(org, ns)
@@ -393,10 +422,12 @@ class _World:
     def _derive(
         self, src: KnowledgeSource, uri: str, keys_digest: str | None, ns: str = NS
     ) -> None:
-        """A derive's record: the derive classes at the profile, the `keys` part the
-        check stamps or the record's own."""
+        """A derive's record: the derive classes at the profile, the `text` part, which
+        every derive of this build stamps, and the `keys` part the check stamps or the
+        record's own."""
         derives = item_links_write.derive_classes()
         parts = {c: d for c, d in self.wanted(src).items() if c in derives}
+        parts[TEXT_CLASS] = SERVED_TEXT
         held = self.records.get((src.org, ns, uri))
         keys = keys_digest
         if keys is None and held is not None:
@@ -572,7 +603,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(item_links_write, "catch_up", w.catch_up)
     monkeypatch.setattr(item_links_write, "catch_up_wave", w.catch_up_wave)
     monkeypatch.setattr(item_links_write, "pending_of", w.pending_of)
+    monkeypatch.setattr(item_links_write, "unstamped_since", w.unstamped_since)
     monkeypatch.setattr(item_links_write, "links_open", lambda: _const(w.links_on))
+    monkeypatch.setattr(item_links_write, "served_open", lambda: _const(w.served_on))
     monkeypatch.setattr(boilerplate, "defer_links", w.defer_links)
     monkeypatch.setattr(writes, "handle_knowledge_upsert", w.handle_knowledge_upsert)
     monkeypatch.setattr(item_derive, "get_embedder", lambda: SimpleNamespace(model_name="fake"))
@@ -817,7 +850,8 @@ async def test_keys_already_right_derive_without_a_rewrite(world: _World) -> Non
     await _run()
     assert world.upserts == []
     assert world.keys_checked == {"kb://a": (1, world.wanted(src)[KEYS_CLASS])}
-    assert digest_text(world.wanted(src)) == world.records[(ORG, NS, "kb://a")].profile_digest
+    stamped = {**world.wanted(src), TEXT_CLASS: SERVED_TEXT}  # whatever the gate reads
+    assert digest_text(stamped) == world.records[(ORG, NS, "kb://a")].profile_digest
 
 
 async def test_head_moved_is_not_a_failure(world: _World) -> None:
@@ -1383,6 +1417,209 @@ async def test_a_later_builds_lap_is_left_to_the_build_that_started_it(world: _W
     await _run()
     assert world.state(src) == lap and world.derived == []
     assert not {"page_keys", "behind_uris", "live_count", "read_keyed"} & set(world.names())
+
+
+async def test_every_item_is_derived_again_once_every_replica_derives_from_served_text(
+    world: _World,
+) -> None:
+    """A defect: an item an earlier build derived from the stored text, hidden passages
+    in, keeps what it took from a passage until it is written again. Before every replica
+    derives from the text a read serves, no lap starts and nothing is derived; once the
+    gate opens, a catch-up lap derives every item whose record holds no `text` part, and
+    the lap ends with each record holding it."""
+    src = _src()
+    world.source(src, PLAIN, 1)
+    for i in range(3):
+        world.doc(src, f"kb://{i}")
+    world.settled(src)
+    _no_alias_work(world)
+    await _run()
+    assert world.derived == [] and world.state(src).phase is Phase.IDLE
+    world.served_on = True
+    result, _ = await _run()
+    assert world.derived == [["kb://0", "kb://1", "kb://2"]]
+    assert result.counted.derived == 3 and result.counted.key_texts_read == 0
+    st = world.state(src)
+    assert (st.phase, st.done, st.total) == (Phase.IDLE, 3, 3)
+    assert digest_parts(st.target_digest)[TEXT_CLASS] == SERVED_TEXT
+    assert {digest_parts(r.profile_digest).get(TEXT_CLASS) for r in world.records.values()} == {
+        SERVED_TEXT
+    }
+    world.derived.clear()
+    await _run()
+    assert world.derived == []
+
+
+async def test_a_served_text_lap_is_left_to_a_process_that_reads_the_gate_open(
+    world: _World,
+) -> None:
+    """A process whose answer still reads the gate closed, for up to the fleet cache's
+    lag, compares no `text` part: it takes no page of a lap that targets one, so it passes
+    over no item behind on that part alone, and it starts no lap of its own."""
+    src = _src()
+    world.source(src, PLAIN, 1)
+    world.doc(src, "kb://a")
+    world.settled(src)
+    _no_alias_work(world)
+    world.served_on = True
+    lap = world.state(src)
+    lap.start(Phase.CATCH_UP, 1, world.wanted(src), 1.0)
+    key, _control = item_derive_keys(src)
+    world.states[(ORG, NS, key)] = lap.stored()
+    world.served_on = False
+    world.statements.clear()
+    await _run()
+    assert world.state(src) == lap and world.derived == []
+    assert not {"page_keys", "behind_uris", "live_count"} & set(world.names())
+
+
+async def test_an_item_derived_from_the_stored_text_after_the_lap_is_derived_again(
+    world: _World,
+) -> None:
+    """A rollback below the gate: the earlier build derives an item from the stored text
+    after the source's lap ended, so its record holds no `text` part while the lap's
+    target holds it, and no lap starts. The check, at most once an hour, reads the record
+    versions written since its last read, finds the item behind and starts a catch-up
+    lap that derives it. An item the lap gave up on is read and passed over, so no lap
+    starts at every check; before the gate no check runs."""
+    src = _src()
+    world.source(src, PLAIN, 1)
+    world.doc(src, "kb://a")
+    world.doc(src, "kb://b")
+    world.settled(src)
+    _no_alias_work(world)
+    await _run()
+    assert "unstamped_records" not in world.names()  # the gate reads closed
+    world.served_on = True
+    world.settled(src)
+    world.statements.clear()
+    await _run()
+    assert world.derived == [] and "unstamped_records" in world.names()
+    assert world.sequential["unstamped_records"] == {True}
+    assert not {"keys_at", "page_keys", "behind_uris", "live_count"} & set(world.names())
+    checked = world.state(src)
+    assert checked.text_checked_at == world.clock.t
+    assert (checked.text_checked_to, checked.text_checked_uri) == (_less_margin(world), "")
+    earlier = {c: d for c, d in world.wanted(src).items() if c != TEXT_CLASS}
+    world.record(src, "kb://b", earlier)  # the earlier build's derive
+    world.statements.clear()
+    await _run()  # within the hour
+    assert world.derived == [] and "unstamped_records" not in world.names()
+    world.clock.advance(REPAIR_EVERY_S)
+    await _run()
+    assert world.derived == [["kb://b"]]
+    assert {digest_parts(r.profile_digest)[TEXT_CLASS] for r in world.records.values()} == {
+        SERVED_TEXT
+    }
+    assert world.state(src).phase is Phase.IDLE
+    # an item the lap gave up on keeps a record without the part
+    gave_up = world.state(src)
+    gave_up.failures = {"kb://a@1": domain.MAX_ATTEMPTS}
+    key, _control = item_derive_keys(src)
+    world.states[(ORG, NS, key)] = gave_up.stored()
+    world.record(src, "kb://a", earlier)
+    world.derived.clear()
+    world.clock.advance(REPAIR_EVERY_S)
+    world.statements.clear()
+    await _run()
+    assert world.derived == [] and {"unstamped_records", "records"} <= set(world.names())
+    assert world.state(src).phase is Phase.IDLE
+
+
+def _less_margin(world: _World) -> int:
+    return int(world.clock.t * 1_000_000_000) - domain.TEXT_CHECK_MARGIN_S * 1_000_000_000
+
+
+async def test_an_item_derived_from_the_stored_text_while_the_lap_waited_in_its_end_check(
+    world: _World,
+) -> None:
+    """A defect: a rollback closes the gate while a lap is in its end check, past the
+    address it read to, so the lap waits, as no build takes a page of it. The earlier
+    build derives an item before that address from the stored text; the gate reopens and
+    the end check, reading past that address, ends the lap. A check that reads from the
+    lap's end less an hour never finds the item when the lap waited longer; one that
+    reads from its start does."""
+    src = _src()
+    world.source(src, PLAIN, 1)
+    world.doc(src, "kb://a")
+    world.doc(src, "kb://b")
+    world.served_on = True
+    world.settled(src)
+    _no_alias_work(world)
+    lap = world.state(src)
+    lap.start(Phase.CATCH_UP, 1, world.wanted(src), world.clock.t)
+    lap.walked, lap.swept_to = True, "kb://b"
+    key, _control = item_derive_keys(src)
+    world.states[(ORG, NS, key)] = lap.stored()
+    world.served_on = False  # a rollback: the lap waits
+    earlier = world.wanted(src)  # no `text` part
+    world.clock.advance(60)
+    world.record(src, "kb://a", earlier)  # the earlier build's derive
+    await _run()
+    assert world.derived == [] and world.state(src).phase is Phase.CATCH_UP
+    world.clock.advance(2 * REPAIR_EVERY_S)
+    world.served_on = True  # the gate reopens
+    await _run()
+    assert world.derived == [] and world.state(src).phase is Phase.IDLE  # the end check
+    await _run()
+    assert world.derived == [["kb://a"]]
+    assert world.state(src).phase is Phase.IDLE
+    assert digest_parts(world.records[(ORG, NS, "kb://a")].profile_digest)[TEXT_CLASS] == (
+        SERVED_TEXT
+    )
+
+
+async def test_a_full_page_of_replaced_versions_starts_no_lap_and_the_next_pass_reads_on(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read with no FINAL finds the record versions a lap's derives replaced: a full
+    page of them starts no lap, and the next pass reads past its last (version, address),
+    so an item behind later in the read is found; versions one wave wrote alike are each
+    read once."""
+    monkeypatch.setattr(item_derive, "TEXT_CHECK_ITEMS", 2)
+    src = _src()
+    world.source(src, PLAIN, 1)
+    for uri in ("kb://a", "kb://b", "kb://c", "kb://d"):
+        world.doc(src, uri)
+    world.served_on = True
+    world.settled(src)
+    _no_alias_work(world)
+    at = int(world.clock.t * 1_000_000_000) - 10
+    world.replaced = [(ORG, NS, u, at) for u in ("kb://a", "kb://b", "kb://c")]
+    earlier = {c: d for c, d in world.wanted(src).items() if c != TEXT_CLASS}
+    world.record(src, "kb://d", earlier)
+    await _run()
+    assert world.derived == []
+    st = world.state(src)
+    assert (st.text_checked_to, st.text_checked_uri) == (at, "kb://b")
+    assert st.text_checked_at == 0.0  # the check goes on at the next pass
+    await _run()
+    assert world.derived == [["kb://d"]]
+
+
+async def test_a_failed_served_text_check_waits_its_hour_and_the_repair_runs(
+    world: _World,
+) -> None:
+    """A defect: a check that fails, at its deadline on a large namespace, files no state,
+    so it runs again at every pass and the repair of pending records never runs."""
+    src = _src()
+    world.source(src, PLAIN, 1)
+    world.doc(src, "kb://a")
+    world.served_on = True
+    world.settled(src)
+    _no_alias_work(world)
+    world.check_error = TimeoutError("past its deadline")
+    result, _ = await _run()
+    assert result.failed == 0 and "max_version" in world.names()
+    st = world.state(src)
+    assert (st.text_checked_at, st.text_checked_to) == (world.clock.t, 0)
+    world.check_error = None
+    world.statements.clear()
+    await _run()
+    assert "unstamped_records" not in world.names()
+    world.clock.advance(REPAIR_EVERY_S)
+    await _run()
+    assert world.state(src).text_checked_to == _less_margin(world)
 
 
 async def test_a_cancel_answers_the_counts_only_of_a_source_shown_to_its_namespace(

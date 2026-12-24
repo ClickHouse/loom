@@ -91,6 +91,63 @@ def test_served_keeps_a_labelled_passage_and_re_offsets_it() -> None:
     )
 
 
+def test_a_span_of_the_served_text_maps_to_the_stored_text() -> None:
+    """Each end of a served span moves past the cuts before it, and a span across the
+    place a cut was made covers the cut."""
+    content, spans = _joined(Part("Alpha one."), Part("Hidden.", "vanish"), Part("Beta two."))
+    s = served(content, spans)
+    assert s.text == "Alpha one.\n\nBeta two."
+    beta = s.text.index("Beta")
+    stored = hidden_text.stored_span(s.cuts, beta, beta + 4)
+    assert content[slice(*stored)] == "Beta"
+    one = s.text.index("one")
+    across = hidden_text.stored_span(s.cuts, one, beta + 4)
+    assert content[slice(*across)] == "one.\n\nHidden.\n\nBeta"
+    assert hidden_text.stored_span((), 3, 5) == (3, 5)
+
+
+def test_spans_map_past_two_adjacent_cut_passages() -> None:
+    """Two passages side by side are two cuts with no text between them: both join the
+    served text at one place, and a span past them moves by both."""
+    content, spans = _joined(
+        Part("Alpha."), Part("First.", "vanish"), Part("Second.", "vanish"), Part("Beta.")
+    )
+    s = served(content, spans)
+    assert s.text == "Alpha.\n\nBeta."
+    join = len("Alpha.")
+    assert hidden_text.cut_points(s.cuts) == (join, join)
+    beta = s.text.index("Beta")
+    stored = hidden_text.stored_span(s.cuts, beta, beta + 4)
+    assert content[slice(*stored)] == "Beta"
+    across = hidden_text.stored_span(s.cuts, 0, beta + 4)
+    assert content[slice(*across)] == content[: content.index("Beta") + 4]
+
+
+def test_a_passage_at_the_start_takes_the_separator_after_it() -> None:
+    """With no separator before it, the cut takes the one after: the served text starts
+    with what followed, and its offsets map back past the passage and that separator."""
+    content, spans = _joined(Part("Hidden.", "vanish"), Part("Alpha one."))
+    s = served(content, spans)
+    assert s.text == "Alpha one."
+    assert s.cuts == ((0, len("Hidden.\n\n")),)
+    assert hidden_text.cut_points(s.cuts) == (0,)
+    one = s.text.index("one")
+    stored = hidden_text.stored_span(s.cuts, one, one + 3)
+    assert content[slice(*stored)] == "one"
+    # A span from the start of the served text starts past the cut, not inside it.
+    assert content[slice(*hidden_text.stored_span(s.cuts, 0, 5))] == "Alpha"
+
+
+def test_served_spans_serves_verified_spans_as_served_does() -> None:
+    content, spans = _joined(Part("A."), Part("Hidden.", "vanish"), Part("Slide.", "hidden_slide"))
+    s = served(content, spans)
+    assert hidden_text.served_spans(content, hidden_text.spans_of(spans)) == s
+    shown = hidden_text.served_spans(
+        content, hidden_text.spans_of(spans), [hidden_text.passage_sha256("Hidden.")]
+    )
+    assert shown.text == content and shown.omitted == 0
+
+
 def test_include_lists_every_passage_over_the_stored_text() -> None:
     content, spans = _joined(Part("A."), Part("Hidden.", "vanish"), Part("Slide.", "hidden_slide"))
     s = served(content, spans, include=True)
@@ -247,6 +304,8 @@ BOM = "\ufeff---\na: 1\n---\nbody"
         (FRONT, [(4, 8)], "---\n    \n---\n"),  # a blanked line declares nothing
         (FRONT, [(60, 70)], "---\na: 1\n---\n"),  # a range past the block is not blanked
         (FRONT, [(9, 12)], "---\na: 1\n   \nbody\n---\n"),  # its closing line cut
+        (FRONT, [(4, 9)], "---\n    \n---\n"),  # a range ending where the closing line starts
+        (FRONT, [(12, 13)], "---\na: 1\n---\n"),  # a range from the newline after it
         (FRONT, [(7, 11)], "---\na:  \n  -\nbody\n---\n"),  # a range across it
         (FRONT, [(0, 2)], ""),  # its opening line cut: no frontmatter
         (FRONT, [(9, 12), (18, 21), (27, 30)], ""),  # every later `---` line cut: none
@@ -268,33 +327,63 @@ def test_frontmatter_text_is_the_start_a_frontmatter_is_read_from(
     assert read_frontmatter(seen) == whole
 
 
-class _Counted(Sequence[tuple[int, int]]):
+class _Edge(int):
+    """A range offset that counts each order comparison it takes part in, on either side:
+    a plain int compared with one defers to this subclass's reflected method."""
+
+    compared = 0  # by every edge; a test sets it to 0 before it counts
+
+    def _counted(self, result: bool) -> bool:
+        _Edge.compared += 1
+        return result
+
+    def __lt__(self, other: int) -> bool:
+        return self._counted(int.__lt__(self, other))
+
+    def __gt__(self, other: int) -> bool:
+        return self._counted(int.__gt__(self, other))
+
+    def __le__(self, other: int) -> bool:
+        return self._counted(int.__le__(self, other))
+
+    def __ge__(self, other: int) -> bool:
+        return self._counted(int.__ge__(self, other))
+
+
+class _Counted(Sequence[tuple[_Edge, _Edge]]):
     """Ranges that count each read of one."""
 
-    def __init__(self, ranges: list[tuple[int, int]]) -> None:
+    def __init__(self, ranges: list[tuple[_Edge, _Edge]]) -> None:
         self.ranges, self.reads = ranges, 0
 
     def __len__(self) -> int:
         return len(self.ranges)
 
     @overload
-    def __getitem__(self, i: int) -> tuple[int, int]: ...
+    def __getitem__(self, i: int) -> tuple[_Edge, _Edge]: ...
     @overload
-    def __getitem__(self, i: slice) -> list[tuple[int, int]]: ...
-    def __getitem__(self, i: int | slice) -> tuple[int, int] | list[tuple[int, int]]:
+    def __getitem__(self, i: slice) -> list[tuple[_Edge, _Edge]]: ...
+    def __getitem__(self, i: int | slice) -> tuple[_Edge, _Edge] | list[tuple[_Edge, _Edge]]:
         self.reads += 1
         return self.ranges[i]
 
 
-def test_frontmatter_text_reads_each_range_a_bounded_number_of_times() -> None:
+def test_frontmatter_text_checks_each_line_by_bisection() -> None:
     """A frontmatter whose closing line and every later `---` line sit in a hidden
-    comment: each line is checked by bisection, so the ranges are read a few times each,
-    not once per line (quadratic, on every parse and every default read)."""
+    comment: each line is checked by bisection over the range ends, so the ranges are
+    read a few times each and compared O(n log n) times, not scanned or copied once per
+    line (quadratic, on every parse and every default read)."""
     lines = 4000
     text = "---\n" + "<!--\n---\n-->\n" * lines
-    ranges = _Counted([(4 + 13 * n, 4 + 13 * n + 12) for n in range(lines)])
+    ranges = _Counted([(_Edge(4 + 13 * n), _Edge(4 + 13 * n + 12)) for n in range(lines)])
+    _Edge.compared = 0
     assert hidden_text.frontmatter_text(text, ranges) == ""
     assert ranges.reads <= 3 * lines
+    # The opening line and each `---` line: a bisection of the `lines` ends, at most
+    # `lines.bit_length()` comparisons, then one start. More than the starts alone: the
+    # bisection's comparisons, a plain int's on the left, count. At most twice the most,
+    # so a check that bisects the starts too passes, and a scan of the ranges does not.
+    assert 2 * (lines + 1) < _Edge.compared <= 2 * (lines + 1) * (lines.bit_length() + 1)
 
 
 def test_chunk_marks_by_overlap() -> None:

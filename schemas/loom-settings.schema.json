@@ -113,7 +113,7 @@
           "maximum": 64000,
           "minimum": 1000,
           "type": "integer",
-          "description": "Characters of the source catalogue in a corpus answer's system block; past it, item descriptions, then item names, then counts and dates are left out, and a line says so."
+          "description": "Characters of the source catalogue in a corpus answer's system block. A facet-fields line takes up to a quarter of it first; past the rest, item descriptions, then item names, then counts and dates are left out, and a line says so."
         },
         "assistant_concurrent_answers": {
           "default": 2,
@@ -4153,6 +4153,13 @@
           "type": "integer",
           "description": "Seconds knowledge_chunk_terms waits, instead of its 60, after a pass that stopped at its budget with postings left to write (1 to 60)."
         },
+        "knowledge_composite_max_parts": {
+          "default": 16,
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The most parts, 1 to 64, one composite read may declare; a declaration with more is refused with 422 `too_many_parts`, which names this setting. Raising it lets one live.query call of a composite run more reads."
+        },
         "knowledge_connected_lease_ttl_s": {
           "default": 60.0,
           "exclusiveMinimum": 0,
@@ -4264,6 +4271,13 @@
           "type": "integer",
           "description": "The most `derived_from` sources one document write names (knowledge.add, upsert, a bulk_add entry), 1 to 1,000; a write naming more is refused with 422 `derived_from_limit`."
         },
+        "knowledge_derived_rule_max_path": {
+          "default": 3,
+          "maximum": 4,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The most relation steps a derived rule's path holds, 1 to 4; a longer path is refused at register with 422 `derived_path_too_long`, and a rule stored longer before the limit was lowered is skipped at read with warning `rule_too_long`."
+        },
         "knowledge_document_purge_behind_interval_seconds": {
           "default": 30,
           "maximum": 600,
@@ -4325,7 +4339,7 @@
           "maximum": 1.0,
           "minimum": 0.5,
           "type": "number",
-          "description": "The Wilson lower bound an extractor version's audited precision must reach to serve strong links, 0.5 to 1.0: a deployment extractor serves leads until it does, a default one once its labels show it below."
+          "description": "The Wilson lower bound an extractor version's audited precision must reach to serve strong links, 0.5 to 1.0: a deployment extractor serves leads until it does, a default one once its labels put it under the floor."
         },
         "knowledge_extractors_per_source_max": {
           "default": 64,
@@ -4513,7 +4527,7 @@
           "maximum": 100000,
           "minimum": 10,
           "type": "integer",
-          "description": "The visible links past which a node a links read reaches is a hub, listed and not walked through (an item read is always walked), and the links one read page takes per address key past the links a read wants, 10 to 100,000."
+          "description": "The visible links past which a node a links read reaches is a hub: listed, not walked through, and passed by no derived rule's path (an item read is always walked). Also the links one read page takes per address key past the links a read wants, 10 to 100,000."
         },
         "knowledge_links_per_item_max": {
           "default": 2000,
@@ -4541,7 +4555,7 @@
           "maximum": 200,
           "minimum": 1,
           "type": "integer",
-          "description": "The most items one links read starts from, 1 to 200 (the wire bound of `items`); a `knowledge.get` with `links` and more `items` is refused with 422 `limit_exceeded` naming this setting."
+          "description": "The most items one links read starts from, 1 to 200 (the wire bound of `items`); a `knowledge.get` with `links` and more `items` is refused with 422 `limit_exceeded` naming this setting. A step of a derived rule from more items stops the rule's walk with warning `seeds`."
         },
         "knowledge_live_search_max_ancestors": {
           "default": 3,
@@ -5256,6 +5270,13 @@
           "minimum": 0.0,
           "type": "number",
           "description": "Confidence (0 to 1) below which an uploaded transcript's words or turns are reported as low confidence beside the text; marks are made when the transcript is stored."
+        },
+        "knowledge_unresolved_samples_max": {
+          "default": 20,
+          "maximum": 200,
+          "minimum": 0,
+          "type": "integer",
+          "description": "The distinct sample addresses each group of a source's unresolved-reference report lists (knowledge.source.list with `unresolved`), 0 to 200; 0 lists none."
         },
         "knowledge_upload_max_bytes": {
           "default": 67108864,
@@ -6316,7 +6337,7 @@
           "maximum": 3600,
           "minimum": 1,
           "type": "integer",
-          "description": "Seconds the automatic clean-up waits, instead of `memory_clean_up_interval_s`, after a pass that left namespaces for the next one: 500 done, or the pass's time over (1 to 3600)."
+          "description": "Seconds the automatic clean-up waits, instead of `memory_clean_up_interval_s`, after a pass that stopped with namespaces left: more than its page of 500, or too little time before its deadline to take another (1 to 3600)."
         },
         "memory_clean_up_interval_s": {
           "default": 86400,
@@ -9843,7 +9864,7 @@
         "tracker_live_bisect_budget_ms": {
           "default": 6000,
           "type": "integer",
-          "description": "Budget of the tracker scans that ask for it, the bisect candidate, link and duplicate reads among them, ms: triage steps, not interactive ones."
+          "description": "Budget of the tracker scans that ask for it, the bisect candidate, link and duplicate reads among them, and of the bisect's read of an issue's `caused_by` links, ms: triage steps, not interactive ones."
         },
         "tracker_live_budget_ms": {
           "default": 300,

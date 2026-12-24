@@ -36,6 +36,7 @@ from typing import Any
 
 import pytest
 
+from server.auth import reach
 from server.core import ch_params, per_item_scope
 from server.core.ch import sequential_reads_active
 from server.core.errors import (
@@ -63,7 +64,7 @@ from server.knowledge.app import (
 from server.knowledge.app import worklist as knowledge_worklist
 from server.knowledge.app.item_links_read import EVERY_EXTRACTOR, LinkScope, Resolved, StrongOnly
 from server.knowledge.app.source_access import Admitted
-from server.knowledge.domain import reference_rules
+from server.knowledge.domain import hidden_text, reference_rules
 from server.knowledge.domain.addresses import key
 from server.knowledge.domain.link_audits import Verdict
 from server.knowledge.domain.source_profile import SourceProfile, StoredProfile, extractor_specs
@@ -81,7 +82,9 @@ from server.knowledge.store.documents import DocumentRow
 from server.knowledge.store.link_audits import Position
 from server.observability import degradations
 from server.operations.base import Role
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
+from server.transport import gates
 from tests.unit.principals import acting_as, over_http, principal
 
 ORG, NS = "acme", "eng"
@@ -300,8 +303,9 @@ class World:
         async def scope_for(org: str, namespace: str, **_: Any) -> LinkScope:
             w.scopes += 1
             # The (mirror, source) pairs as `source_access.prepare` binds them: only under a
-            # per-item scope that serves items.
+            # per-item scope that serves items, and for no audience that narrows the read.
             serves = per_item_scope.current().items is per_item_scope.Items.ADMITTED
+            serves = serves and not reach.narrowed()
             plan.sources = {(w.mirror, sid): NS for sid in w.bound} if w.mirror and serves else {}
             mirrored = tuple(sorted({m for m, _ in plan.sources}))
             return LinkScope(org, (NS,), 0, plan, mirrored, w.labels, EVERY_EXTRACTOR)  # type: ignore[arg-type]
@@ -669,6 +673,40 @@ async def test_a_link_whose_match_is_gone_is_not_drawn(world: World) -> None:
     assert answer.samples == [] and world.inserted == []
 
 
+def _hiding(doc: DocumentRow, passage: str) -> DocumentRow:
+    """`doc` with `passage` of its text marked as one its file hid (`vanish`), which no
+    person showed to agents."""
+    at = doc.content.index(passage)
+    span = hidden_text.HiddenSpan(
+        hidden_text.passage_sha256(passage), "vanish", "", at, at + len(passage)
+    )
+    return doc.model_copy(
+        update={"hidden_json": hidden_text.spans_json([span], checked=True), "hidden_checked": 1}
+    )
+
+
+async def test_the_match_is_found_in_the_text_a_read_serves(world: World) -> None:
+    """The extractor runs over the text the derive reads, without the passages a read
+    leaves out: a link only such a passage states, which the derive does not give, is
+    not drawn, and a match past one is cut from the stored text at its stored place, not
+    at the first match in the stored text, inside the passage."""
+    passage = "Waits on OPS-7."
+    only = _hiding(_doc(A, "Login fails", f"Slow.\n\n{passage}\n\nStill slow."), passage)
+    after = _hiding(_doc(B, "Login fails", f"{passage}\n\nBlocked by OPS-7."), passage)
+    world.docs = {A: only, B: after, TARGET: _doc(TARGET, "Root", "x")}
+    world.candidates = [
+        _link(A, sample_id="00000000000000a1"),
+        _link(B, sample_id="00000000000000b1"),
+    ]
+
+    answer = await link_audits.handle_knowledge_links_audit(_input(action="sample", count=2))
+
+    [shown] = answer.samples
+    assert shown.from_.address == B and shown.span is not None
+    at = len("Login fails\n\n") + after.content.index("Blocked by OPS-7") + len("Blocked by ")
+    assert (shown.span.start, shown.span.end, shown.span.text) == (at, at + 5, "OPS-7")
+
+
 async def test_a_revised_owner_is_cut_again_or_its_sample_retired(world: World) -> None:
     world.docs = {
         A: _doc(A, "Login fails", "Blocked by OPS-7."),
@@ -874,15 +912,22 @@ async def test_a_mirrored_source_is_drawn_from_its_mirror(world: World) -> None:
 
 
 _NO_ITEMS = per_item_scope.PerItemScope(per_item_scope.Items.NONE, per_item_scope.Rows.OWN)
+# A group audience, bound as the gate binds the one a request names.
+_GROUP = reach.Reach(org=ORG, audience=reach.Audience("group", name="g", sent="group:g"))
 
 
 @contextlib.contextmanager
 def _left_out(world: World, how: str) -> Iterator[None]:
     """Inside the block, a call whose read plan binds none of the mirrored source's
     copies: under a per-item scope that serves no item (`include_per_item` false or
-    "own"), or with the plan binding another source of the same mirror alone."""
+    "own"), for an audience that narrows the read, or with the plan binding another
+    source of the same mirror alone."""
     if how == "no_items":
         with per_item_scope.bound(_NO_ITEMS):
+            yield
+        return
+    if how == "audience":
+        with reach.bound(_GROUP):
             yield
         return
     bound, world.bound = world.bound, {OTHER_MIRRORED_ID}
@@ -892,14 +937,14 @@ def _left_out(world: World, how: str) -> Iterator[None]:
         world.bound = bound
 
 
-@pytest.mark.parametrize("how", ["no_items", "other_source"])
+@pytest.mark.parametrize("how", ["no_items", "audience", "other_source"])
 async def test_a_mirrored_sample_is_withheld_unless_the_plan_binds_its_source(
     world: World, how: str
 ) -> None:
     """A mirrored source's samples are read only where the caller's read plan binds its
     copies, as `knowledge.get` answers a copy outside the plan as no document: under a
-    per-item scope that serves no item, or a plan that binds only another source of the
-    mirror, none is drawn or shown, the mirror is not read, the draw's arms stay where
+    per-item scope that serves no item, for an audience, or a plan that binds only another
+    source of the mirror, none is drawn or shown, the mirror is not read, the draw's arms stay where
     they were, and a label of a sample drawn before answers as a missing one. The same
     caller, its source bound, is shown the sample."""
     world.source, world.owner_ns, world.mirror = MIRRORED, MIRROR, MIRROR
@@ -926,6 +971,21 @@ async def test_a_mirrored_sample_is_withheld_unless_the_plan_binds_its_source(
     with _left_out(world, how), pytest.raises(NotFoundError, match="no such audit"):
         await link_audits.handle_knowledge_links_audit(label)
     assert [r["label"] for r in world.rows.values()] == ["unlabelled"]
+
+
+async def test_the_answer_echoes_the_audience_the_request_names(world: World) -> None:
+    """Fails when the op takes no `audience`, which the gate then never reads from the
+    body, so the call is served for the caller alone, or when the answer leaves out the
+    echo by which a client tells an answer kept to its audience; one sent with none
+    carries no such key."""
+    op = OPERATIONS_BY_NAME["knowledge.links.audit"]
+    asked = _input(audience="group:g")
+    assert asked.audience == _GROUP.audience.sent
+    with reach.bound(_GROUP):
+        answer = gates.echoed(op, await link_audits.handle_knowledge_links_audit(asked))
+    assert answer.model_dump()["audience"] == "group:g"
+    alone = gates.echoed(op, await link_audits.handle_knowledge_links_audit(_input()))
+    assert "audience" not in alone.model_dump()
 
 
 async def test_an_ordinary_sources_samples_are_served_under_a_scope_that_serves_no_item(

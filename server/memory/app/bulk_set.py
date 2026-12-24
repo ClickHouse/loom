@@ -119,6 +119,7 @@ from server.memory.store import (
     pg_memory,
     pg_publish,
     protection_gate,
+    refusals,
     review_gate,
 )
 from server.memory.store import conflicts as conflicts_store
@@ -1779,7 +1780,8 @@ async def _write_batch(
     """One CH insert for all rows; one more for embeddings. Versions are
     each unique (nanosecond) to preserve LWW semantics.
 
-    - `dry_run`: return after the verdicts; no row is inserted.
+    - `dry_run`: return after the verdicts and the commit's refused-value check of the
+      rows that would land; no row is inserted.
     - `conflict_check_cap`: overrides `bulk_conflict_check_max_entries`.
     - `reinforce=False`: no `evidence` event for a restatement, merge or identity duplicate.
 
@@ -1940,6 +1942,9 @@ async def _bulk_phases(
         plan = await _bulk_verdicts(input, state, emb_idx_of, value_vectors, _bulk_clock)
     _require_whole_append(input, state)
     if dry_run:
+        # The rows the insert would send: its commit refuses the batch for one value its
+        # writer deleted, which no phase before it reads.
+        await refusals.check_rows(ch, state.memory_rows)
         _bulk_clock.finish()
         return _bulk_output(input, state, plan, _bulk_work)
     # After the verdicts: settling the batch moves entries to unchanged or pinned.

@@ -17,11 +17,12 @@ from server.auth.fanout import Split
 from server.core.errors import ValidationError
 from server.core.tag_sql import TagFilter
 from server.identity.domain import relations
+from server.identity.domain.relations import RelationDef
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.api.models_links import LinkedTo, NotLinked
 from server.knowledge.app import item_links_read, knowledge_search, link_filters
 from server.knowledge.app.copy_freshness import Withheld
-from server.knowledge.app.item_links_read import EVERY_EXTRACTOR
+from server.knowledge.app.item_links_read import EVERY_EXTRACTOR, StrongOnly
 from server.knowledge.app.knowledge_search import SearchScope
 from server.knowledge.app.link_filters import (
     NARROW,
@@ -58,7 +59,7 @@ class FilterWorld(LinkWorld):
     """A LinkWorld whose documents also answer the candidate read of a `not_linked`
     filter, each page recorded, and whose reach answers a check of a named namespace.
     `beyond` holds the namespaces of the reach a search's fan-out leaves out, which a
-    call may still name. A link a downgraded extractor asserts is served as a lead."""
+    call may still name."""
 
     candidate_reads: list[tuple[CandidateFilter, tuple[str, str], int]] = field(
         default_factory=list
@@ -119,15 +120,12 @@ class FilterWorld(LinkWorld):
         async def fleet(_migration: int) -> bool:
             return self.upgraded
 
-        async def load_relations(org: str, namespace: str) -> relations.RelationIndex:
-            return relations.index(())
-
         async def withheld(org: str, namespaces: Sequence[str]) -> Withheld:
             return self.held
 
         monkeypatch.setattr(link_filters.copy_freshness, "withheld", withheld)
         monkeypatch.setattr(link_filters, "fleet_at_cached", fleet)
-        monkeypatch.setattr(link_filters, "load_relations", load_relations)
+        monkeypatch.setattr(link_filters, "load_relations", self.load_relations)
         monkeypatch.setattr(link_filters, "readable_named", self.readable_named)
         monkeypatch.setattr(link_filters.store, "witness_candidates", self.witness_candidates)
 
@@ -172,6 +170,24 @@ async def test_linked_to_reads_relations_from_the_address_side(world: FilterWorl
     assert await linked(address=ISSUE, relations=["fixes"], direction="out") == ()
     assert await linked(address=FIX, relations=["fixes"], direction="out") == (("pub", ISSUE),)
     assert await linked(address=ISSUE) == (("pub", FIX), ("pub", "docs/note.md"))
+
+
+async def test_rows_under_a_derived_rules_name_match_no_filter(world: FilterWorld) -> None:
+    """Fails when a filter reads the rows a relation stored before its name became a
+    rule, which the links read never serves: a rule's links are computed at read."""
+    for uri in (ISSUE, FIX, "docs/note.md"):
+        world.doc(uri)
+    world.link(FIX, FIX, ISSUE, relation="fix_lines")
+    world.link("docs/note.md", "docs/note.md", ISSUE, relation="mentions")
+    rule = RelationDef("fix_lines", derived='{"path":[],"project":""}')
+    world.registries["pub"] = relations.index([rule])
+
+    assert await linked(address=ISSUE) == (("pub", "docs/note.md"),)
+    assert await linked(address=ISSUE, relations=["fix_lines"]) == ()
+    assert await unlinked(not_linked={"relations": ["fix_lines"], "direction": "in"}) == ()
+    assert await unlinked(not_linked={"relations": ["mentions"], "direction": "in"}) == (
+        ("pub", ISSUE),
+    )
 
 
 async def test_a_lead_counts_only_with_authority_all(world: FilterWorld) -> None:
@@ -292,11 +308,20 @@ async def test_the_item_namespace_widens_linked_to_alone(world: FilterWorld) -> 
 
 
 async def test_a_link_a_downgraded_extractor_asserts_is_no_strong_link(world: FilterWorld) -> None:
+    """Fails when a filter of strong links counts a link of an extractor version the
+    scope does not let serve strong links, or leaves out one it does: the version's link
+    is strong while the scope's serving state names it (`StrongOnly`), and a lead once
+    every extractor is downgraded. The scope asks for that state for its owner namespaces."""
     world.doc(ISSUE)
     world.doc(FIX)
     world.link(FIX, FIX, ISSUE, relation="fixes", asserter="extractor:issue-refs@1")
-    world.downgraded = EVERY_EXTRACTOR
+    world.downgraded = StrongOnly(frozenset({("pub", "extractor:issue-refs@1")}))
 
+    assert await linked(address=ISSUE) == (("pub", FIX),)
+    assert await unlinked() == (("pub", ISSUE),)
+    assert world.downgrade_reads and all(read == ["pub"] for read in world.downgrade_reads)
+
+    world.downgraded = EVERY_EXTRACTOR
     assert await linked(address=ISSUE) == ()
     assert await unlinked() == ()
     assert await linked(address=ISSUE, authority="all") == (("pub", FIX),)

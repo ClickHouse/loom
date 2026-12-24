@@ -1470,9 +1470,9 @@ settings:
   # [live]
   # assistant_turn_key_window_s: 3600
 
-  # Characters of the source catalogue in a corpus answer's system block; past it, item
-  # descriptions, then item names, then counts and dates are left out, and a line says
-  # so. [live]
+  # Characters of the source catalogue in a corpus answer's system block. A facet-fields
+  # line takes up to a quarter of it first; past the rest, item descriptions, then item
+  # names, then counts and dates are left out, and a line says so. [live]
   # assistant_catalog_chars: 12000
 
   # Characters of the namespace guide in a corpus answer's system block, its heading and
@@ -3791,6 +3791,11 @@ settings:
   # setting. [live]
   # knowledge_fetch_fresh_max_items: 10
 
+  # The most parts, 1 to 64, one composite read may declare; a declaration with more is
+  # refused with 422 `too_many_parts`, which names this setting. Raising it lets one
+  # live.query call of a composite run more reads. [live]
+  # knowledge_composite_max_parts: 16
+
   # How many top per-item hits, 0 to 50, a search may ask to recheck live with
   # `recheck_permissions`; a larger request is served at this many and `applied` names
   # this setting. A hit that takes a revoked hit's place is rechecked in a second round,
@@ -4677,9 +4682,10 @@ settings:
   # `links_capped`, not stored. [live]
   # knowledge_links_per_item_max: 2000
 
-  # The visible links past which a node a links read reaches is a hub, listed and not
-  # walked through (an item read is always walked), and the links one read page takes
-  # per address key past the links a read wants, 10 to 100,000. [live]
+  # The visible links past which a node a links read reaches is a hub: listed, not
+  # walked through, and passed by no derived rule's path (an item read is always
+  # walked). Also the links one read page takes per address key past the links a read
+  # wants, 10 to 100,000. [live]
   # knowledge_links_hub_degree: 200
 
   # The most nodes one links read answers, the items read included, 100 to 20,000; past
@@ -4716,8 +4722,14 @@ settings:
 
   # The most items one links read starts from, 1 to 200 (the wire bound of `items`); a
   # `knowledge.get` with `links` and more `items` is refused with 422 `limit_exceeded`
-  # naming this setting. [live]
+  # naming this setting. A step of a derived rule from more items stops the rule's walk
+  # with warning `seeds`. [live]
   # knowledge_links_traverse_max_seeds: 50
+
+  # The most relation steps a derived rule's path holds, 1 to 4; a longer path is
+  # refused at register with 422 `derived_path_too_long`, and a rule stored longer
+  # before the limit was lowered is skipped at read with warning `rule_too_long`. [live]
+  # knowledge_derived_rule_max_path: 3
 
   # The reference extractors one source profile runs, Loom's defaults it names included,
   # 1 to 512; a profile past it is refused with 422 `extractors_max`. [live]
@@ -4757,13 +4769,17 @@ settings:
 
   # The Wilson lower bound an extractor version's audited precision must reach to serve
   # strong links, 0.5 to 1.0: a deployment extractor serves leads until it does, a
-  # default one once its labels show it below. [live]
+  # default one once its labels put it under the floor. [live]
   # knowledge_extractor_precision_floor: 0.95
 
   # The labels an extractor version's audit needs before it gives any verdict, 20 to
   # 1,000; not the number that promotes it: at the default floor, 73 correct labels do.
   # A lead-serving version stays on the admins' worklist until it passes. [live]
   # knowledge_extractor_audit_min_labels: 50
+
+  # The distinct sample addresses each group of a source's unresolved-reference report
+  # lists (knowledge.source.list with `unresolved`), 0 to 200; 0 lists none. [live]
+  # knowledge_unresolved_samples_max: 20
 
   # ===== The live broker: legs read from upstreams at request time =====
 
@@ -5553,8 +5569,8 @@ settings:
   # memory_clean_up_interval_s: 86400
 
   # Seconds the automatic clean-up waits, instead of `memory_clean_up_interval_s`, after
-  # a pass that left namespaces for the next one: 500 done, or the pass's time over (1
-  # to 3600). [restart]
+  # a pass that stopped with namespaces left: more than its page of 500, or too little
+  # time before its deadline to take another (1 to 3600). [restart]
   # memory_clean_up_behind_interval_s: 300
 
   # `demote` multiplies confidence by this factor, never below
@@ -8262,7 +8278,8 @@ settings:
   # tracker_live_serve: true
 
   # Budget of the tracker scans that ask for it, the bisect candidate, link and
-  # duplicate reads among them, ms: triage steps, not interactive ones. [restart]
+  # duplicate reads among them, and of the bisect's read of an issue's `caused_by`
+  # links, ms: triage steps, not interactive ones. [restart]
   # tracker_live_bisect_budget_ms: 6000
 
   # Budget of the tracker reads that ask for it, the text-index and graph reads among

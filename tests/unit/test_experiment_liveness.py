@@ -435,12 +435,12 @@ def test_a_clear_hears_the_experiments_of_each_page_once(
 
     monkeypatch.setattr(lifecycle, "memory_rows_by_identity_keys", heads)
     monkeypatch.setattr(lifecycle, "reemit_embedding_rows_for_keys", reemitted)
-    total, _ = asyncio.run(
+    total, _, protected = asyncio.run(
         lifecycle._tombstone_ch_heads(
-            "agent = 'a'", {"at": NOW, "clear_version": 10}, None, ch=_CH()
+            "agent = 'a'", {"org": "o", "ns": "n", "at": NOW, "clear_version": 10}, None, ch=_CH()
         )
     )
-    assert total == 2
+    assert (total, protected) == (2, 0)
     assert heard.calls == [("n", "agent:a", [EXP], [])]
 
 
@@ -463,8 +463,10 @@ def test_a_clear_under_postgres_hears_each_committed_page(
     monkeypatch.setattr(lifecycle.pg_publish, "commit", commit)
     monkeypatch.setattr(lifecycle.pg_publish, "publish", pending)
     monkeypatch.setattr(lifecycle, "retire_vectors_for_keys", retired)
-    total, _, _ = asyncio.run(lifecycle._tombstone_heads("o", "n", None, "a", NOW, None, ch=None))
-    assert total == 2
+    total, _, _, protected = asyncio.run(
+        lifecycle._tombstone_heads("o", "n", None, "a", NOW, None, ch=None)
+    )
+    assert (total, protected) == (2, 0)
     assert heard.calls == [("n", "agent:a", [EXP], [])]
 
 

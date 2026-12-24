@@ -51,7 +51,8 @@ import hashlib
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from types import MappingProxyType
@@ -61,7 +62,7 @@ from pydantic import BaseModel
 from pydantic import ValidationError as ModelError
 
 from server.auth.authz import check_authorized
-from server.auth.context import current_auth_var
+from server.auth.context import current_auth_var, fanout_memo
 from server.auth.jwt import AuthInfo
 from server.core import request_work
 from server.core.background import create_deferred_task, detached_task, register_deferred_task
@@ -79,6 +80,7 @@ from server.knowledge.app import (
     catalog_stats,
     catalog_tags,
     document_reads,
+    fetch_items,
     knowledge_search,
 )
 from server.knowledge.domain.catalog_card import (
@@ -241,6 +243,21 @@ def viewer(src: KnowledgeSource) -> AuthInfo:
     )
 
 
+@contextmanager
+def _as_viewer(src: KnowledgeSource) -> Iterator[AuthInfo]:
+    """The probe's viewer (`viewer`) bound as the current principal, with none of the
+    fan-outs a principal before it resolved (`fanout_memo`, keyed without the principal);
+    both are back afterwards, however the block ends."""
+    auth = viewer(src)
+    bound = current_auth_var.set(auth)
+    resolved = fanout_memo.set(None)
+    try:
+        yield auth
+    finally:
+        fanout_memo.reset(resolved)
+        current_auth_var.reset(bound)
+
+
 async def _write(src: KnowledgeSource, probe: Probe) -> None:
     row = stat_row(
         src.org,
@@ -349,6 +366,29 @@ def check_before_read(payload: BaseModel) -> None:
         document_reads.check_document(payload, past=past)
 
 
+async def check_shown(src: KnowledgeSource, payload: BaseModel) -> None:
+    """Raise ValidationError for a `knowledge.get` input its handler refuses once it reads
+    the card its address names, as the probe's viewer reads it (`viewer`): a field a card
+    refuses beside the address of a card that viewer is shown (`catalog_fetch.check_shown`),
+    of the one document or of each item in the source's namespace. An item of another
+    namespace is read only through a grant, which this does not judge. The card is read
+    sequentially, as every read a card write decides by under the sources lease is; the
+    viewer's principal and the notes of its read are gone again afterwards."""
+    from server.knowledge.app import catalog_fetch  # catalog_fetch imports this module
+
+    if not isinstance(payload, KnowledgeGetInput):
+        return
+    reads = (
+        [payload]
+        if payload.items is None
+        else [fetch_items.item_input(payload, item) for item in payload.items]
+    )
+    with _as_viewer(src), degradations.scoped(), sequential_reads():
+        for read in reads:
+            if read.namespace == src.namespace:
+                await catalog_fetch.check_shown(read)
+
+
 def _refusal(e: Exception) -> str | None:
     """`call_refused:<CODE>` of a read refused for the example's sake: a 4xx other than
     429, or a plain reader's PermissionError. None for one the service could not serve, a
@@ -440,16 +480,12 @@ async def _results(src: KnowledgeSource, examples: Sequence[CardExample]) -> lis
     `unknown` and none is searched."""
     if not examples:
         return []
-    auth = viewer(src)
-    token = current_auth_var.set(auth)
-    try:
+    with _as_viewer(src) as auth:
         try:
             await check_authorized(auth, Role.VIEWER, src.org, src.namespace)
         except Exception as e:  # noqa: BLE001 — a namespace no plain reader reads flags nothing
             return [_unknown(i, error_kind(e)) for i in range(len(examples))]
         return [await _one(src, i, e) for i, e in enumerate(examples)]
-    finally:
-        current_auth_var.reset(token)
 
 
 async def run(src: KnowledgeSource) -> Probe | None:

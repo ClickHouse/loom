@@ -128,6 +128,7 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
     "memory.chain": ("memory.chain", _KEY),
     "memory.changes": ("memory.changes", {**_IDENT, "since": "2020-01-01T00:00:00Z"}),
     "memory.list": ("memory.list", _IDENT),
+    "memory.dedup_list": ("memory.dedup_list", {"org": "o", "namespace": "n"}),
     "memory.definitions.disputes": ("memory.definitions.disputes", _IDENT),
     # The shared heads hold the definitions it lists and the copy it traces.
     "memory.definitions.list": ("memory.definitions.list", {"org": "o", "namespace": "n"}),
@@ -339,7 +340,6 @@ EXEMPT: dict[str, str] = {
             "memory.agents_list",
             "memory.aggregate",
             "memory.backlinks",
-            "memory.dedup_list",
             "memory.export_evidence",
             "memory.exposure_summary",
             "memory.health",

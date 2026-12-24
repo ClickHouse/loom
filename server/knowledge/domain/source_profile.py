@@ -26,7 +26,7 @@ import re
 from bisect import bisect_left
 from collections.abc import Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Annotated, Any, Final, Literal, Self
 
 from pydantic import BaseModel, Discriminator, Field, Tag, field_validator, model_validator
@@ -118,6 +118,12 @@ BLOCKS_CLASS: Final = "blocks"
 # that class keeps a rule of these kinds as stored and runs none (`unread_facets`), so
 # its `facets` digest, over the rules it runs, is this build's.
 BLOCKS_FACET_KINDS: Final = frozenset({"block", "stack_signature", "dictionary"})
+# The part of a derivation record that names the text its derive read: SERVED_TEXT, the
+# text a read serves (`item_links_write.served_text`). No profile field drives it, so it
+# is no class of `class_digests`; a record an earlier build wrote holds none
+# (`with_text`).
+TEXT_CLASS: Final = "text"
+SERVED_TEXT: Final = "served"
 _CLASS_DIGEST_CHARS: Final = 16
 # The characters of a strip rule's digest in a stored item's `stripped_by` entries.
 _STRIP_DIGEST_CHARS: Final = 8
@@ -620,6 +626,15 @@ def key_kinds(p: SourceProfile) -> list[str]:
     return sorted({o.kind for s in specs for o in s.rule.output if o.type == "key"})
 
 
+def with_text(digests: Mapping[str, str], served: bool) -> dict[str, str]:
+    """`digests` with the `text` part at SERVED_TEXT when `served`: what every derive of
+    this build stamps, and what a record must hold to be current once every live replica
+    derives from the text a read serves. Before that the part is not compared, so a
+    record a build that derives from the stored text wrote, which holds none, reads as
+    current as one this build wrote."""
+    return {**digests, TEXT_CLASS: SERVED_TEXT} if served else dict(digests)
+
+
 def digest_text(classes: Mapping[str, str]) -> str:
     """`class=hex;class=hex`, sorted by class, '' parts left out: a derivation record's."""
     return ";".join(f"{c}={d}" for c, d in sorted(classes.items()) if d)
@@ -671,6 +686,36 @@ def merge(stored: SourceProfile, sent: SourceProfile) -> SourceProfile:
         stored.model_dump(mode="json")
         | sent.model_dump(mode="json", include=set(sent.model_fields_set))
     )
+
+
+def default_facets(
+    defaults: SourceProfile, ids: AbstractSet[str], fields: AbstractSet[str]
+) -> list[FacetRule]:
+    """The default facet rules of a source's kind (`defaults`, never stored) that a
+    source applies whose own facet rules, read or unread, have the ids `ids` and fill
+    `fields`: each whose id and field none of them has. A default left out this way is
+    the source's to state, so one field keeps one type."""
+    return [r for r in defaults.facets if r.id not in ids and r.field not in fields]
+
+
+def with_defaults(stored: StoredProfile, defaults: SourceProfile | None) -> StoredProfile:
+    """`stored` as a derive applies it: the default facet rules of its kind it applies
+    (`default_facets`) first, then its own. A change of the defaults changes the facets
+    digest, which derives the source's copies again."""
+    if defaults is None or not defaults.facets:
+        return stored
+    own = stored.profile.facets
+    unread = stored.unread_facets.values()
+    added = default_facets(
+        defaults,
+        {r.id for r in own} | stored.unread_facet_rules(),
+        {r.field for r in own} | {str(v.get("field") or "") for v in unread},
+    )
+    if not added:
+        return stored
+    # Not validated again: the defaults are never stored, and the stored bound is not theirs.
+    profile = stored.profile.model_copy(update={"facets": [*added, *own]})
+    return replace(stored, profile=profile)
 
 
 def rule_changes(before: SourceProfile, after: SourceProfile) -> dict[str, RuleChanges]:

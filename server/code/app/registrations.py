@@ -369,14 +369,17 @@ async def seed_registrations(
     *,
     up: bool = True,
     sent: Sent = MappingProxyType({}),
+    unread: Collection[str] = (),
     defined: Iterable[Any] = (),
     linked: Collection[tuple[str, str]] = LINKED,
 ) -> SeedRegistrations:
     """Where the first `SEEDS` functions of `seeds` are registered, and the candidate sites
     of the `linked` pairs: the calls that may reach them, or with `up` off what handles the
     events they send, which gives no registrations. `defined` are the symbols of the files in
-    `sent`. Without a registration it costs one statement; a failed or slow read leaves the
-    block out of the answer."""
+    `sent`. `unread` are the files an overlay replaces (a text the request sent, or a pull
+    request's head) whose facts could not be read from that text: their index rows answer,
+    and the answer notes it (`overlay_registrations_unread`). Without a registration it
+    costs one statement; a failed or slow read leaves the block out of the answer."""
     from server.code.app.symbol.resolve import definition_key
 
     def functions(rows: Iterable[Row]) -> list[_Seed]:
@@ -437,6 +440,10 @@ async def seed_registrations(
     except Exception as e:  # noqa: BLE001 — a side read never fails the answer
         degradations.partial("code_index", "registrations_unread", e)
         return SeedRegistrations()
+    if unread:
+        # The rows of these files describe the indexed text, not the overlay's: a
+        # registration the overlay adds is missing, and one it removes is still listed.
+        degradations.partial("code_index", "overlay_registrations_unread")
 
     def place(found: tuple[Row, Any]) -> tuple[bool, str, int]:
         """What the seeds' own files say comes first."""
