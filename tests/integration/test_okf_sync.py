@@ -738,8 +738,9 @@ def test_a_merge_made_by_an_import_reinforces_its_row_once(
 
     imp = ["import", bundle, "--org", DST_ORG, "--namespace", ns, "--agent", "okf-sync"]
     # A key that names the row's subject: a memory is embedded as its text with its key, and
-    # the conflict check finds the row to merge into by that vector. Under an unrelated key
-    # the test embedder's vector is too far from the row's, and the write is stored.
+    # the conflict check finds the row to merge into by that vector. A key that shares nothing
+    # with the row's can put the test embedder's vector too far from it, and the write is
+    # then stored.
     said = {
         "namespace": ns,
         "agent": "local",
