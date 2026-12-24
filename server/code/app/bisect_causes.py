@@ -13,6 +13,7 @@ as one the caller reads.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -142,17 +143,19 @@ async def _cause_ends(org: str, tracker_ns: str, address: str) -> list[tuple[str
     links in key order, so leads at the issue could cut a strong link out of it: only
     then does a second read take the strong links alone, and its links come first."""
     scope = await item_links_read.scope_for(org, tracker_ns)
-    [keys] = await item_links_read.seed_keys(scope, [((tracker_ns, address), address)])
-    if not keys:
+    at = item_links_read.SeedRef(tracker_ns, address, address, tracker_ns, ())
+    [keyed] = await item_links_read.with_keys(org, [at])
+    if not keyed.keys:
         return []
     # The issue is the tracker's row, not a document the caller was served: the seed
     # names no stored item, so the owner of every link is checked.
-    seed = item_links_read.SeedRef("", "", address, tracker_ns, tuple(keys))
+    seed = dataclasses.replace(keyed, namespace="", source_uri="")
+    hub_degree = settings.knowledge_links_hub_degree
 
     async def read(authority: Literal["strong", "all"]) -> item_links_read.NodeLinks:
         terms = item_links_read.authority_terms(scope, authority)
         got = await item_links_read.node_links(
-            scope, [seed], _CAUSED_BY, terms, CAUSES_READ, ends="stored"
+            scope, [seed], _CAUSED_BY, terms, CAUSES_READ, hub_degree=hub_degree, ends="stored"
         )
         return got[seed]
 
