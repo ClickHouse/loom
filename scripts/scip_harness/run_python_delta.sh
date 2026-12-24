@@ -75,6 +75,7 @@ async def m():
     from server.code.app.index.producer_inference import HEAD_KEYS, worker_owns
     from server.code.domain.index.repos import (
         INDEXED_ELSEWHERE,
+        RepoConfig,
         configured_repos,
         externally_indexed,
     )
@@ -114,8 +115,10 @@ async def m():
     own = str(tier_tree(cfg, "python")) if moved else ""
     shared = shared_tree(cfg, "python") if moved else ""
     given = os.environ.get("CHECKOUT_ARG")
-    if cfg and owner == "manual" and not moved and given:
-        shared = others_tree(cfg, "python", Path(given))
+    if owner == "manual" and not moved and given:
+        # a namespace whose entry is gone still moves no other entry's checkout
+        judged = cfg or RepoConfig(org, ns, "", "", "", "", (), "")
+        shared = others_tree(judged, "python", Path(given))
     fields = (org, ns, wm or "", head or "", bare, owner, own, shared)
     sys.stdout.write("".join(f"{v}\0" for v in fields))
     await c.disconnect()

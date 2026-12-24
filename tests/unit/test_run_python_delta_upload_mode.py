@@ -467,6 +467,8 @@ def _lib(cwd: Path, script: str, *args: str) -> subprocess.CompletedProcess[str]
         ("work/a\npp", "work/a\npp"),
         ("-dash/app", "-dash/app"),
         ("missing", ""),
+        ("missing/../app", ""),
+        ("a-file/../app", ""),
         ("app\n/", ""),
     ],
 )
@@ -479,6 +481,7 @@ def test_a_harness_reads_a_path_as_git_does(tmp_path: Path, given: str, want: st
         *("-dash/app", "elsewhere/work/app"),
     ):
         (tmp_path / name).mkdir(parents=True, exist_ok=True)
+    (tmp_path / "a-file").write_text("")
     (tmp_path / "link").symlink_to("real/sub", target_is_directory=True)
     (tmp_path / "linked").symlink_to("real", target_is_directory=True)
     (tmp_path / "named").symlink_to("real/app", target_is_directory=True)
@@ -1003,6 +1006,7 @@ def _real_ident(
     head: str,
     extra: dict[str, str] | None = None,
     others: list[RepoConfig] | None = None,
+    configured: list[RepoConfig] | None = None,
 ) -> str:
     """What the script's identity snippet prints for `cfg`, for the stub `python` to replay."""
     from unittest.mock import AsyncMock
@@ -1019,7 +1023,7 @@ def _real_ident(
     monkeypatch.setattr(store_index, "CodeRepo", lambda: repo)
     monkeypatch.setattr(ch, "get_client", lambda: AsyncMock())
     monkeypatch.setattr(settings, "code_scip_py_delta_enabled", py_worker)
-    monkeypatch.setattr(repos, "configured_repos", lambda: [cfg, *(others or [])])
+    monkeypatch.setattr(repos, "configured_repos", lambda: configured or [cfg, *(others or [])])
     monkeypatch.setattr(repo_registry, "read_registry", AsyncMock(return_value=True))
     monkeypatch.setenv("ORG_ARG", cfg.org)
     monkeypatch.setenv("NS_ARG", cfg.namespace)
@@ -1097,6 +1101,41 @@ def test_a_mirror_path_with_a_space_reaches_python_s_own_checkout(
     calls = Path(str(repos["calls"])).read_text()
     assert f"--source-root {own.resolve()}" in calls
     assert f"--commit {repos['c2']} --base {repos['c1']}" in calls
+
+
+@pytest.mark.parametrize("inside", [False, True], ids=["the-checkout", "one-that-holds-it"])
+def test_a_namespace_no_entry_configures_moves_no_entry_s_checkout(
+    repos, monkeypatch, capsys, inside: bool
+) -> None:
+    """The namespace keeps rows, its entry is gone. The manual pass still judges the tree it
+    is given: another entry works there, or in a folder of it."""
+    from tests.unit.code_fixtures import repo_config
+
+    checkout = Path(str(repos["checkout"]))
+    (checkout / "a.py").write_text("edited\n")
+    theirs = checkout / "sub" if inside else checkout
+    other = repo_config(
+        org="org",
+        namespace="code-y",
+        git_dir=str(repos["bare"]),
+        scip_checkout_dir=str(theirs),
+        scip_producer="none",
+    )
+    monkeypatch.setenv("CHECKOUT_ARG", str(checkout))
+    ident = _real_ident(
+        monkeypatch,
+        capsys,
+        repo_config(org="org", namespace="code-x"),
+        configured=[other],
+        py_worker=False,
+        wm=str(repos["c1"]),
+        head=str(repos["c2"]),
+    )
+    done = _script(repos, **_replay(repos, ident))
+    assert done.returncode != 0, done.stdout
+    assert ("holds the checkout" if inside else "the checkout of org/code-y") in done.stderr
+    assert _git(checkout, "rev-parse", "HEAD") == repos["c1"]
+    assert (checkout / "a.py").read_text() == "edited\n"
 
 
 def test_a_python_tier_beside_a_jvm_one_leaves_the_jvm_checkout_where_it_was(
