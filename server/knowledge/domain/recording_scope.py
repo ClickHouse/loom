@@ -21,10 +21,12 @@ must: every reader of the namespace, or each meeting's attendees, its copies the
 the namespace's mirror under lists that also name the source's groups. Every config key a
 build before its marker migration does not read waits for the whole fleet (`gate_of`).
 
-Two options apply to every scope: `transcripts` (`all` reads the store's meeting
+Three options apply to every scope: `transcripts` (`all` reads the store's meeting
 transcript of an instance with no cloud transcript, `cloud` reads cloud transcripts
-alone) and `summaries` (the store's summary of each meeting is copied beside its
-transcript). A build before RECORDING_CONTENT_MIGRATION reads neither.
+alone), `summaries` (the store's summary of each meeting is copied beside its
+transcript) and `transcribe` (a meeting that still has no transcript once it settled is
+transcribed from its audio). A build before RECORDING_CONTENT_MIGRATION reads neither of
+the first two, and one before SOURCE_MEDIA_MIGRATION does not read `transcribe`.
 """
 
 from __future__ import annotations
@@ -38,6 +40,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal, cast, get_args
 
 from server.core.errors import BadConfigError
+from server.knowledge.domain.media import SOURCE_MEDIA_MIGRATION
 from server.knowledge.domain.refusal_text import shown, unknown_keys
 
 WINDOW_DAYS = 30  # not a setting: the store lists at most one month a request
@@ -79,6 +82,7 @@ GATES: Mapping[str, int] = {
     "summaries": RECORDING_CONTENT_MIGRATION,
     "audience": RECORDING_AUDIENCE_MIGRATION,
     "audience_groups": RECORDING_AUDIENCE_MIGRATION,
+    "transcribe": SOURCE_MEDIA_MIGRATION,
 }
 # The config keys this build reads.
 KEYS = frozenset({"provider", "ids", *GATES})
@@ -158,6 +162,8 @@ class RecordingScope:
     # its members only once Loom holds their membership, which the meeting store does not
     # report.
     audience_groups: tuple[str, ...] = ()
+    # A settled meeting with no transcript is transcribed from its audio or video.
+    transcribe: bool = False
 
 
 # A participants audience's copies live where only each meeting's attendees read them: the
@@ -250,7 +256,7 @@ def parse(config: Mapping[str, Any]) -> tuple[RecordingScope, bool]:
     given (`participants_notified`). BadConfigError naming the field, in this order: an
     unknown key, the provider, the scope, the ids, the users, the excluded users, the
     backfill window, the statement, the transcripts, the summaries, the audience and its
-    groups. An account scope without an audience is refused with reason
+    groups, the transcription. An account scope without an audience is refused with reason
     `audience_required`."""
     if unknown := sorted(set(config) - KEYS):
         raise BadConfigError(f"unknown config {unknown_keys(unknown)}")
@@ -289,8 +295,21 @@ def parse(config: Mapping[str, Any]) -> tuple[RecordingScope, bool]:
     if not isinstance(summaries, bool):
         raise BadConfigError("config.summaries: true or false")
     audience, groups = _audience(config, cast("Scope", scope))
+    transcribe = config.get("transcribe", False)
+    if not isinstance(transcribe, bool):
+        raise BadConfigError("config.transcribe: true or false")
     scoped = RecordingScope(
-        provider, scope, ids, users, exclude, days, transcripts, summaries, audience, groups
+        provider,
+        scope,
+        ids,
+        users,
+        exclude,
+        days,
+        transcripts,
+        summaries,
+        audience,
+        groups,
+        transcribe,
     )
     return scoped, notified
 
@@ -399,6 +418,8 @@ def stored(rs: RecordingScope) -> dict[str, Any]:
         out["audience"] = rs.audience
     if rs.audience_groups:
         out["audience_groups"] = list(rs.audience_groups)
+    if rs.transcribe:
+        out["transcribe"] = True
     return out
 
 
@@ -433,8 +454,9 @@ def widens(before: RecordingScope | None, after: RecordingScope) -> bool:
     """Whether `after` reads meetings of people, or more of them, or shows them to more
     readers, than the notice of `before` said: a scope wider than ids, named users to the
     whole account, a user added, an excluded user taken back, a longer window, summaries
-    turned on, or a group added. Asked only when `after` is not an ids scope, and never
-    across audiences, which a source cannot change (`AUDIENCE_CHANGE_TEXT`)."""
+    or transcription turned on, or a group added. Asked only when `after` is not an ids
+    scope, and never across audiences, which a source cannot change
+    (`AUDIENCE_CHANGE_TEXT`)."""
     if before is None or before.scope == "ids":
         return True
     if before.scope == "users" and after.scope == "account":
@@ -450,6 +472,7 @@ def widens(before: RecordingScope | None, after: RecordingScope) -> bool:
         added
         or after.backfill_days > before.backfill_days
         or (after.summaries and not before.summaries)
+        or (after.transcribe and not before.transcribe)
         or bool(set(after.audience_groups) - set(before.audience_groups))
     )
 
@@ -558,6 +581,13 @@ def people(n: int) -> str:
     return "1 person" if n == 1 else f"{n} people"
 
 
+# The notice's clause for a source that transcribes meetings with no transcript.
+TRANSCRIBE_NOTICE = (
+    "A meeting with no transcript is transcribed from its audio by a speech-to-text service"
+    " this deployment runs or calls."
+)
+
+
 def notice_text(rs: RecordingScope, *, namespace_title: str) -> str:
     """The notice the people whose meetings a source reads are given before it reads them,
     built from fixed clauses: it names no person, and counts only the people it reads."""
@@ -586,6 +616,7 @@ def notice_text(rs: RecordingScope, *, namespace_title: str) -> str:
                 if rs.summaries
                 else ()
             ),
+            *((TRANSCRIBE_NOTICE,) if rs.transcribe else ()),
             readers,
             "To leave a meeting out or stop being named, ask the namespace's administrators.",
         )
@@ -618,6 +649,7 @@ __all__ = [
     "SETTLE_S",
     "SHOWN_KEYS",
     "TOO_MANY_USERS_TEXT",
+    "TRANSCRIBE_NOTICE",
     "TRANSCRIPTS",
     "USERS_SCOPE_TEXT",
     "WALK_KEYS",

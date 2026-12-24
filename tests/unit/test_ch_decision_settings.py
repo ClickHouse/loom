@@ -61,7 +61,7 @@ from server.auth.alias_rows import AliasClaim
 from server.auth.namespace_labels import _load as load_label_settings
 from server.auth.namespace_labels import _load_removals
 from server.auth.reader_identity import ReaderIdentity
-from server.cli import journal_widening
+from server.cli import doctor_rollback, journal_widening
 from server.cli.journal_replay import Opened
 from server.code.api.models_repos import CodeRepoAddBranchInput
 from server.code.app import person_rows, repo_admin
@@ -77,9 +77,11 @@ from server.core import (
     idempotency,
     lease_writes,
     org_admins,
+    pg,
 )
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now
+from server.core.label_scope import LABEL_READER_MIGRATION
 from server.core.store import governance_outbox
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
@@ -344,6 +346,20 @@ async def _held_name(client: _SettingsRecorder) -> None:
         patch.setattr(org_admins, "local", lambda: True)
         with pytest.raises(HTTPException):
             await self_signup.refuse_empowered(client, "acme", "team")
+
+
+async def _rollback_check(client: _SettingsRecorder) -> None:
+    """`loom doctor --rollback-to` below the reader release: its reads of the bot writers,
+    the registered bots and the labelled state, which decide whether a rollback is safe.
+    The doctor sends each over HTTP with `ch.query_settings()`."""
+
+    def query(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        client.sent.append((" ".join(sql.split())[:120], ch.query_settings()))
+        return [_Counts()]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(pg, "enabled", lambda: False)
+        doctor_rollback.rollback_checks(LABEL_READER_MIGRATION - 1, query=query)
 
 
 async def _mirror_check(client: _SettingsRecorder) -> None:
@@ -1080,6 +1096,18 @@ async def _alias_holders(client: _SettingsRecorder) -> None:
             "acme", ["ada@example.com", "bo@chat.example"], granted_on=["docs"], ch=client
         )
     assert len(client.sent) == 2
+
+
+async def _alias_removal_reread(client: _SettingsRecorder) -> None:
+    """A retirement page's re-read of the directory aliases it picked, which keeps one
+    changed since the pick, under the org's alias lease, stood in."""
+    picked = alias_rows.AliasRow(
+        "acme", "ada", "ada2@example.com", alias_rows.DIRECTORY, "verified", "", None, 1
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(alias_rows.leases, "cluster_lease", _held)
+        await alias_rows.remove_unchanged("acme", [picked])
+    assert len(client.sent) == 1
 
 
 async def _org_deletion_count(client: _SettingsRecorder) -> None:
@@ -1882,14 +1910,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "directory aliases a retirement picks": lambda c: alias_rows.directory_aliases(
         "acme", after=("", ""), limit=10
     ),
-    "directory alias removal re-read": lambda c: alias_rows.remove_unchanged(
-        "acme",
-        [
-            alias_rows.AliasRow(
-                "acme", "ada", "ada2@example.com", alias_rows.DIRECTORY, "verified", "", None, 1
-            )
-        ],
-    ),
+    "directory alias removal re-read": _alias_removal_reread,
     # A person's entity records, which name every row the person erasure deletes, and the
     # counts of those rows left, which gate the records' delete and pass the census.
     "person entity plan": lambda c: entity_person_erasure.plan("acme", ["k"], user_id="ada"),
@@ -2717,6 +2738,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
         ch=c,  # type: ignore[arg-type]
     ),
+    "rollback check": _rollback_check,
 }
 
 

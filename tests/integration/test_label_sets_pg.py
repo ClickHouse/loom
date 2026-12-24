@@ -7,22 +7,27 @@ that hold a person entry of the user, plain (`user:<p>`) or in a bot's form
 (`user:<p>/<bot>`), in any case and under any of the user's spellings, with the run reads
 of such an entry; a rerun's count of what was written since finds the same sets, the
 census counts none of them left, and the sets of another person or of namespaces alone
-stay. Runs in a database of its own; needs LOOM_PG_DSN, and LOOM_CH_HOST for the namespace
-label state the write reads."""
+stay. The first boot's copies (`label_state_boot`) store each set ClickHouse holds as it
+is, whatever its entry count, and each removal entry, a cleared one with its estimate; a
+second copy keeps each row already stored. Runs in a database of its own; needs
+LOOM_PG_DSN, and LOOM_CH_HOST for the namespace label state a write reads."""
 
 from __future__ import annotations
 
 import contextlib
+import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 
+from server import boot
 from server.auth import namespace_labels
-from server.core import grant_cache, pg, set_ids
+from server.core import boot_copies, grant_cache, label_scope, mode_steps, pg, set_ids
+from server.erasure.domain.scopes import unfinished
 from server.erasure.store import steps_pg
-from server.memory.app import labels, run_reads
+from server.memory.app import label_state_boot, labels, run_reads
 from server.memory.domain.labels import Claims, LabelSet, principal_of
 from server.memory.store import label_sets_pg, run_reads_pg
 from server.settings import settings
@@ -42,7 +47,9 @@ def _forget() -> None:
 
 
 @contextlib.asynccontextmanager
-async def _authority(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
+async def _own_postgres(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
+    """The Postgres authority on a database of the test's own, and an admin connection to
+    it."""
     import asyncpg
 
     async with own_database() as dsn:
@@ -50,14 +57,23 @@ async def _authority(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
         await pg.close_pool()
         monkeypatch.setattr(settings, "pg_dsn", dsn)
         monkeypatch.setattr(pg, "_expected", None)
-        _forget()
         admin = await asyncpg.connect(dsn)
+        try:
+            yield admin
+        finally:
+            await admin.close()
+            await pg.close_pool()
+
+
+@contextlib.asynccontextmanager
+async def _authority(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
+    """`_own_postgres` with the stores a labelled write reads, and nothing known stored."""
+    async with _own_postgres(monkeypatch) as admin:
+        _forget()
         try:
             async with _in_process.stores():
                 yield admin
         finally:
-            await admin.close()
-            await pg.close_pool()
             _forget()
 
 
@@ -182,3 +198,134 @@ async def test_a_user_erasure_takes_each_form_of_the_persons_entry(
         assert await admin.fetchval(kept, org) == [3, 4]
         runs = "SELECT array_agg(run_key) FROM loom.run_reads WHERE org = $1"
         assert await admin.fetchval(runs, org) == ["run:x1"]
+
+
+AT = datetime(2026, 1, 2, 3, 4, 5)  # a ClickHouse DateTime reads back naive, in UTC
+PERSON = f"{label_scope.PERSON_ENTRY_PREFIX}alice"
+# A person entry beyond ASCII, with a character outside the BMP: JSON text escapes both.
+WIDE = f"{label_scope.PERSON_ENTRY_PREFIX}jos\u00e9\U00010348"
+
+
+def _ch_set(namespace: str, *entries: str, **fields: Any) -> dict[str, Any]:
+    """A loom.label_sets row as the copy's walk reads it from ClickHouse."""
+    return {
+        "org": "acme",
+        "namespace": namespace,
+        "label_set_id": set_ids.set_id(entries),
+        "input_namespaces": list(entries),
+        "first_at": AT,
+        "actor": "bot",
+        "removed": 0,
+        **fields,
+    }
+
+
+# A page of one set of one entry, and a page of every shape a set takes: entry counts that
+# differ, no entry, person entries, removed, an id past the signed range.
+ONE_ENTRY = [_ch_set("c~derived", "r1#0")]
+MIXED = [
+    _ch_set("a~derived", "r1#0", "r2#0"),
+    _ch_set("b~derived", "r3#0", removed=1, label_set_id=2**63 + 5),
+    _ch_set("c~derived"),
+    _ch_set("d~derived", "r1#0", PERSON, WIDE),
+]
+
+
+def _ch_removal(namespace: str, **fields: Any) -> dict[str, Any]:
+    """A loom.label_removals row as the copy's walk reads it from ClickHouse."""
+    return {
+        "org": "acme",
+        "namespace": namespace,
+        "removed_namespace": "code-a",
+        "incarnation": 0,
+        "rule": "org_readable",
+        "est_rows": 7,
+        "counted_at": AT,
+        "cleared": 0,
+        "actor": "bot",
+        **fields,
+    }
+
+
+# A live entry, and a cleared one with its estimate at a large incarnation.
+HELD_REMOVALS = [
+    _ch_removal("c"),
+    _ch_removal(
+        "d", incarnation=1_700_000_000_000_000_000, rule="everyone", est_rows=40, cleared=1
+    ),
+]
+
+
+async def _copy(
+    monkeypatch: pytest.MonkeyPatch,
+    held: list[dict[str, Any]],
+    name: str = label_state_boot.SETS,
+    table: str = "loom.label_sets",
+) -> int:
+    """Run the one-time step `name` as the boot registers it over one page holding `held`,
+    given to its walk of `table` in place of a ClickHouse read; the rows it inserted."""
+
+    async def walk(
+        _ch: Any, walked: str, _key: Any, _columns: Any, after: Any
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        assert walked == table
+        return (held, json.dumps(["last"])) if after is None else ([], None)
+
+    monkeypatch.setattr(boot_copies, "walk", walk)
+    return await mode_steps.run_once(name, boot.MODE_STEPS[name](None, unfinished([])))
+
+
+async def _stored(admin: Any) -> list[dict[str, Any]]:
+    rows = await admin.fetch("SELECT * FROM loom.label_sets ORDER BY org, namespace")
+    return [
+        {
+            **dict(r),
+            "label_set_id": set_ids.u64(r["label_set_id"]),
+            "input_namespaces": list(r["input_namespaces"]),
+        }
+        for r in rows
+    ]
+
+
+def _as_copied(held: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [{**r, "first_at": AT.replace(tzinfo=UTC), "removed": bool(r["removed"])} for r in held]
+
+
+@pytest.mark.parametrize("held", [ONE_ENTRY, MIXED], ids=["one-entry", "mixed"])
+async def test_the_boot_copy_stores_each_set_as_clickhouse_holds_it(
+    monkeypatch: pytest.MonkeyPatch, held: list[dict[str, Any]]
+) -> None:
+    """Each set reads back field by field as ClickHouse held it. A second copy of the same
+    keys with other fields, as a rerun after a Postgres restore sends, inserts nothing and
+    changes no stored set."""
+    async with _own_postgres(monkeypatch) as admin:
+        assert await _copy(monkeypatch, held) == len(held)
+        assert await _stored(admin) == _as_copied(held)
+
+        changed = [{**r, "actor": "other", "removed": 1 - r["removed"]} for r in held]
+        async with pg.migration_session() as conn:
+            assert await label_sets_pg.copy_sets(conn, changed) == 0
+        assert await _stored(admin) == _as_copied(held)
+
+
+async def test_the_boot_copy_stores_each_removal_entry_as_clickhouse_holds_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each entry reads back field by field, a cleared one with its estimate. A second copy
+    of the same keys with other fields inserts nothing and changes no stored entry."""
+    read = "SELECT * FROM loom.label_removals ORDER BY org, namespace"
+    copied = [
+        {**r, "counted_at": AT.replace(tzinfo=UTC), "cleared": bool(r["cleared"])}
+        for r in HELD_REMOVALS
+    ]
+    async with _own_postgres(monkeypatch) as admin:
+        inserted = await _copy(
+            monkeypatch, HELD_REMOVALS, name=label_state_boot.REMOVALS, table="loom.label_removals"
+        )
+        assert inserted == 2
+        assert [dict(r) for r in await admin.fetch(read)] == copied
+
+        changed = [{**r, "est_rows": 1, "cleared": 1 - r["cleared"]} for r in HELD_REMOVALS]
+        async with pg.migration_session() as conn:
+            assert await label_sets_pg.copy_removals(conn, changed) == 0
+        assert [dict(r) for r in await admin.fetch(read)] == copied

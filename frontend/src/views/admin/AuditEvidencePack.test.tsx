@@ -165,7 +165,16 @@ describe("Evidence pack: Check", () => {
     await check();
     const last = vi.mocked(compliancePlan).mock.calls.at(-1)?.[0];
     expect(last?.read_rows).toBe(true);
-    expect(last?.sections).toEqual(["audit", "reads_summary", "canaries"]);
+    expect(last?.sections).toEqual([
+      "audit",
+      "reads_summary",
+      "grants",
+      "bots",
+      "credentials",
+      "governance",
+      "residency",
+      "canaries",
+    ]);
   });
 
   it("shows the upgrade line while the servers roll out", async () => {
@@ -367,7 +376,16 @@ describe("Evidence pack: Export", () => {
     setDay("To", "2026-01-31");
     await userEvent.click(screen.getByRole("checkbox", { name: "Read receipts, summarized by day" }));
     await userEvent.click(screen.getByRole("checkbox", { name: "Erasures" }));
-    await userEvent.click(screen.getByRole("checkbox", { name: "Security canary checks" }));
+    for (const name of [
+      "Grants",
+      "Bots and delegations",
+      "Credentials",
+      "Sources, retention and legal holds",
+      "Where the data is kept",
+      "Security canary checks",
+    ]) {
+      await userEvent.click(screen.getByRole("checkbox", { name }));
+    }
     await userEvent.click(screen.getByRole("switch", { name: "Include read-audit rows" }));
     await check();
     const estimate = await screen.findByRole("region", { name: "Estimate" });

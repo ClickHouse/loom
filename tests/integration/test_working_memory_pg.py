@@ -3,8 +3,9 @@ test's own (LOOM_PG_DSN): a write reads back field by field, concurrent appends 
 piece, a write queued behind a delete starts the block again, a write updates its row in
 place (HOT), the run and session reads use their indexes, an erasure page refuses the
 scope's writes and deletes its blocks in pages, and the first boot's copy inserts its rows
-and resumes from a key holding a NUL (server/memory/store/pg_working_memory.py,
-server/erasure/store/steps_pg.py, server/memory/app/working_memory_boot.py)."""
+with their label lists, of any length, and resumes from a key holding a NUL
+(server/memory/store/pg_working_memory.py, server/erasure/store/steps_pg.py,
+server/memory/app/working_memory_boot.py)."""
 
 from __future__ import annotations
 
@@ -44,6 +45,20 @@ IDENTITY = {
     "run_id": "-",
 }
 KEY = [*IDENTITY.values(), "notes"]
+# A block's label columns as ClickHouse holds them and the copy stores them: lists of
+# different lengths in one page, and a block with none.
+LABELLED = {
+    "input_namespaces": ["r1#0", "user:alice", "user:jos\u00e9\U00010348"],
+    "label_set_id": 7,
+    "reach_removed": ["e1#0:everyone"],
+    "derived_from_run": "run-1",
+}
+UNLABELLED = {
+    "input_namespaces": [],
+    "label_set_id": 0,
+    "reach_removed": [],
+    "derived_from_run": "",
+}
 
 
 @pytest.fixture
@@ -228,7 +243,7 @@ async def test_the_erasure_steps_delete_their_scope_in_pages(
     assert [tuple(r) for r in left] == [("kept", "v")] * 3
 
 
-async def test_the_boot_copy_inserts_its_rows_and_resumes_from_a_nul_key(
+async def test_the_boot_copy_inserts_its_rows_with_their_labels_and_resumes_from_a_nul_key(
     dsn: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     at = datetime(2026, 1, 2, 3, 4, 5)
@@ -241,6 +256,7 @@ async def test_the_boot_copy_inserts_its_rows_and_resumes_from_a_nul_key(
             "created_at": at,
             "updated_at": at + timedelta(seconds=1),
             "version": 7,
+            **LABELLED,
         },
         {
             **IDENTITY,
@@ -250,6 +266,7 @@ async def test_the_boot_copy_inserts_its_rows_and_resumes_from_a_nul_key(
             "created_at": at,
             "updated_at": at,
             "version": 0,
+            **UNLABELLED,
         },
     ]
     cursor = json.dumps([*IDENTITY.values(), "nul\x00key"])
@@ -284,6 +301,7 @@ async def test_the_boot_copy_inserts_its_rows_and_resumes_from_a_nul_key(
             "created_at": utc,
             "updated_at": utc + timedelta(seconds=1),
             "version": 7,
+            **LABELLED,
         },
         {
             **IDENTITY,
@@ -293,6 +311,7 @@ async def test_the_boot_copy_inserts_its_rows_and_resumes_from_a_nul_key(
             "created_at": utc,
             "updated_at": utc,
             "version": 1,
+            **UNLABELLED,
         },
     ]
     # Copied at version 1, the block reads as stored, not as the write's placeholder.

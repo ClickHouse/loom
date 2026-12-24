@@ -341,13 +341,15 @@ async def test_no_caller_bound_reads_nothing(people: People) -> None:
 
 @pytest.fixture
 def gated(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """The holders read, held until `gate` is set: the keys each read binds, in the order
-    the reads start, and the errors the next reads raise once let through."""
+    """The holders read, held until `gate` is set: the keys each read binds and the task
+    each runs in, in the order the reads start, and the errors the next reads raise once
+    let through."""
     real = entity_records.person_holders
-    state: dict[str, Any] = {"gate": asyncio.Event(), "keys": [], "fails": []}
+    state: dict[str, Any] = {"gate": asyncio.Event(), "keys": [], "tasks": [], "fails": []}
 
     async def holders(org: str, pairs: Any, keys: Any, **kwargs: Any) -> Any:
         state["keys"].append(list(keys))
+        state["tasks"].append(asyncio.current_task())
         await state["gate"].wait()
         if state["fails"]:
             raise state["fails"].pop()
@@ -366,10 +368,15 @@ async def _started(gated: dict[str, Any], reads: int) -> None:
     raise AssertionError(f"{len(gated['keys'])} holders reads started, not {reads}")
 
 
-async def _settled() -> None:
-    """Run the loop until a read let through has ended and its done callbacks ran."""
-    for _ in range(20):
+async def _settled(gated: dict[str, Any]) -> None:
+    """Run the loop until every holders read has ended, then one turn more, in which the
+    done callbacks each read's end scheduled run."""
+    for _ in range(1000):
+        if all(task.done() for task in gated["tasks"]):
+            await asyncio.sleep(0)
+            return
         await asyncio.sleep(0)
+    raise AssertionError("a holders read is still running")
 
 
 async def _looked_up(
@@ -433,8 +440,27 @@ async def test_a_failed_holders_read_is_read_again_by_the_next_lookup(
         with pytest.raises(asyncio.CancelledError):
             await waiting
         gated["gate"].set()
-        await _settled()
+        await _settled(gated)
         assert await _looked_up(memo, ("k-ben",)) == [ben.address]
     finally:
         memo.release()
     assert gated["keys"] == [["k-ana"], ["k-ana"], ["k-ben"], ["k-ben"]]
+
+
+async def test_release_cancels_a_holders_read_still_running(
+    people: People, gated: dict[str, Any]
+) -> None:
+    """A read whose only lookup was cancelled runs on, shielded, until `release` cancels
+    it, so no read outlives the call."""
+    people.records.append(Rec("people", "ana", "stream:chat", 0, ("k-ana",)))
+    memo = person_identity.HoldersMemo()
+    waiting = asyncio.create_task(_looked_up(memo, ("k-ana",)))
+    await _started(gated, 1)
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+    (read,) = gated["tasks"]
+    assert not read.done()
+    memo.release()
+    await _settled(gated)
+    assert read.cancelled()

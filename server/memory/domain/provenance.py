@@ -48,6 +48,13 @@ def is_declarable(source_class: str) -> TypeGuard[DeclaredSourceClass]:
     return source_class in CALLER_DECLARABLE
 
 
+def fenced_class(stored: str) -> str:
+    """The class a read names so the fence can read a record: `stored` when it is one of
+    `SOURCE_CLASSES`, else `imported`, so a row written before rows stored a class, or
+    one a read names `unknown`, is fenced as copied text."""
+    return stored if stored in SOURCE_CLASSES else "imported"
+
+
 # The mark of an OKF import (`loom import`). It starts the `source_trace` of every row
 # the import writes (`okf:<the concept's path in the bundle>`), the `source_url` of
 # every raw chunk it writes (`okf:<the chunk's file>`), and the tags it adds to a row,

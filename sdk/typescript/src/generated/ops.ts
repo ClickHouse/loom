@@ -4657,7 +4657,7 @@ export interface ComplianceExportInput {
   /** Window end, exclusive; clamped to now. */
   until: string; // date-time
   /** The sections to export; default every section. */
-  sections?: Array<"audit" | "reads_summary" | "erasures" | "canaries">;
+  sections?: Array<"audit" | "reads_summary" | "erasures" | "grants" | "bots" | "credentials" | "governance" | "residency" | "canaries">;
   /** Add the read-audit rows file (reads.jsonl) after the summary; default false: the summary only. */
   read_rows?: boolean;
 }
@@ -13008,7 +13008,7 @@ export interface KnowledgeSourceAddInput {
   links?: string[] | null;
   /** What the source reads in the form that names ids per kind, instead of items or links; gdrive: {folder_ids: [1-20 folder ids], include: [docs, slides, pdf, pptx, */
   config?: Record<string, unknown> | null;
-  /** gdrive with items or links: the file kinds read, of docs, slides, pdf, pptx, docx, sheets (every tab of a native spreadsheet), xlsx, md, txt, csv, html (default */
+  /** gdrive with items or links: the file kinds read, of docs, slides, pdf, pptx, docx, sheets (every tab of a native spreadsheet), xlsx, md, txt, csv, html, audio a */
   include?: string[] | null;
   /** Use shared credentials, your connected account, or approved Workspace delegation. */
   credential_mode?: "shared" | "connected" | "crawl";
@@ -13525,6 +13525,10 @@ export interface KnowledgeSourceSync {
   store_deleted?: number | null;
   /** Recording source that follows the store: store deletions held because they are more than knowledge_source_absent_share_max of the source's copies; none is remov */
   store_deleted_held?: number | null;
+  /** Media items handed to transcription and not yet written as copies; null for a source that transcribes nothing. */
+  pending_transcription?: number | null;
+  /** A source whose copies live in its namespace's mirror (a participants audience, a mirrored Drive source): which of pending_transcription, no_extractor and transc */
+  transcription_codes?: string[] | null;
   /** The purge that a revocation of the source's credential started while the source was rolling; null when none was started. */
   revocation?: KnowledgeSourceRevocation | null;
   documents_seen?: number;
@@ -14785,7 +14789,7 @@ export interface KnowledgeSourceUpdateInput {
   remove_links?: string[];
   /** Crawl only: replace the explicit delegation selectors; default unchanged. */
   crawl_options?: KnowledgeSourceCrawlOptions | null;
-  /** gdrive only: the file kinds read, of docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html, replacing the stored ones; default unchanged. */
+  /** gdrive only: the file kinds read, of docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html, audio, video, replacing the stored ones; default unchanged */
   include?: string[] | null;
   /** Recording only: the whole config, replacing the stored one and checked as on add (scope, ids, users, exclude_users, backfill_days, participants_notified, transc */
   config?: Record<string, unknown> | null;
@@ -18131,6 +18135,7 @@ export interface CurrentMemory {
   version_text: string;
   changed_by?: string;
   changed_at?: string | null;
+  source_class?: string;
 }
 
 export interface ChangeSuggestion {
@@ -18701,6 +18706,7 @@ export interface DefinitionEntry {
   verdict?: "governed" | "lapsed" | null;
   lapse_reason?: "not_namespace_wide" | "no_term" | "gone" | "superseded" | "conflicted" | "duplicate" | "not_active" | "expired" | "ended" | "changed" | "sensitive" | null;
   lost?: LostName[];
+  source_class?: string;
 }
 
 export interface LostName {
@@ -18873,6 +18879,7 @@ export interface MemoryEvidenceItem {
   thread_id?: string;
   msg_id?: string;
   recorded?: boolean | null;
+  source_class?: string;
 }
 
 export interface MemoryEvidenceOutput {
@@ -18884,6 +18891,7 @@ export interface MemoryEvidenceOutput {
   memory_key?: string;
   memory_id?: string;
   value?: string;
+  source_class?: string;
   items?: MemoryEvidenceItem[];
   truncated?: boolean;
   cited?: number;
@@ -20186,6 +20194,7 @@ export interface MemoryMoveOutput {
   memory_type?: string;
   value_preview?: string;
   sensitivity?: string;
+  source_class?: string;
   edges_carried?: CarriedEdge[];
   edges_refreshed?: CarriedEdge[];
   old_edges_kept?: boolean;
@@ -20547,6 +20556,7 @@ export interface MemoryProposal {
   said_by?: "" | "user" | "assistant" | "mixed";
   stage?: "" | "decided" | "undecided";
   label?: string;
+  source_class?: string;
 }
 
 export interface ProposalAdviceReason {
@@ -20578,6 +20588,7 @@ export interface ReplacedMemory {
   value_preview?: string;
   by_edit?: boolean;
   kept_tags?: string[];
+  source_class?: string;
 }
 
 export interface ProposalPolicy {
@@ -20828,6 +20839,7 @@ export interface MemoryRecordWriteInput {
   fields: Record<string, RecordFieldInput>;
   valid_at?: string | null;
   valid_to?: string | null;
+  if_record_version?: string | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -21450,6 +21462,7 @@ export interface StackEntry {
   actor?: string;
   namespace?: string;
   event?: EventFlag | null;
+  source_class?: string;
 }
 
 export interface MemoryStackOutput {
@@ -30152,7 +30165,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.record.conflicts", group: "memory", method: "recordConflicts", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.record.history", group: "memory", method: "recordHistory", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.record.query", group: "memory", method: "recordQuery", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"reply_offset": "", "audience": "audience"} },
-  { name: "memory.record.write", group: "memory", method: "recordWrite", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 150, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
+  { name: "memory.record.write", group: "memory", method: "recordWrite", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 150, audit: true, readOnly: false, appliedFields: {"if_record_version": "", "audience": "audience"} },
   { name: "memory.redact", group: "memory", method: "redact", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false, clientTimeoutMs: 300000 },
   { name: "memory.reindex", group: "memory", method: "reindex", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "memory.reject", group: "memory", method: "reject", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },

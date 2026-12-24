@@ -9015,6 +9015,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "stage": "",
         "audience": "audience",
     },
+    "memory.record.write": {"if_record_version": "", "audience": "audience"},
     "memory.set": {
         "derived_from": "label_checked",
         "derived_from_complete": "label_checked",
@@ -9266,7 +9267,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.record.conflicts": {"reply_offset": "", "audience": "audience"},
     "memory.record.history": {"reply_offset": "", "audience": "audience"},
     "memory.record.query": {"reply_offset": "", "audience": "audience"},
-    "memory.record.write": {"audience": "audience"},
     "memory.related": {"reply_offset": "", "audience": "audience"},
     "memory.search_trace_log": {"reply_offset": "", "audience": "audience"},
     "memory.set_aside": {"audience": "audience"},
@@ -16261,7 +16261,21 @@ class ComplianceExportInput(TypedDict, total=False):
     org: Required[str]
     since: Required[str]  # date-time as ISO-8601 text
     until: Required[str]  # date-time as ISO-8601 text
-    sections: NotRequired[list[Literal["audit", "reads_summary", "erasures", "canaries"]]]
+    sections: NotRequired[
+        list[
+            Literal[
+                "audit",
+                "reads_summary",
+                "erasures",
+                "grants",
+                "bots",
+                "credentials",
+                "governance",
+                "residency",
+                "canaries",
+            ]
+        ]
+    ]
     read_rows: NotRequired[bool]
 
 
@@ -16271,7 +16285,21 @@ class ComplianceExportBody(TypedDict, total=False):
     org: NotRequired[str]
     since: Required[str]  # date-time as ISO-8601 text
     until: Required[str]  # date-time as ISO-8601 text
-    sections: NotRequired[list[Literal["audit", "reads_summary", "erasures", "canaries"]]]
+    sections: NotRequired[
+        list[
+            Literal[
+                "audit",
+                "reads_summary",
+                "erasures",
+                "grants",
+                "bots",
+                "credentials",
+                "governance",
+                "residency",
+                "canaries",
+            ]
+        ]
+    ]
     read_rows: NotRequired[bool]
 
 
@@ -28127,6 +28155,8 @@ class KnowledgeSourceSync(TypedDict, total=False):
     no_transcript: NotRequired[Optional[int]]
     store_deleted: NotRequired[Optional[int]]
     store_deleted_held: NotRequired[Optional[int]]
+    pending_transcription: NotRequired[Optional[int]]
+    transcription_codes: NotRequired[Optional[list[str]]]
     revocation: NotRequired[Optional["KnowledgeSourceRevocation"]]
     documents_seen: NotRequired[int]
     changed: NotRequired[int]
@@ -33501,6 +33531,7 @@ class CurrentMemory(TypedDict, total=False):
     version_text: Required[str]
     changed_by: NotRequired[str]
     changed_at: NotRequired[Optional[str]]
+    source_class: NotRequired[str]
 
 
 class ChangeSuggestion(TypedDict, total=False):
@@ -34319,6 +34350,7 @@ class DefinitionEntry(TypedDict, total=False):
         ]
     ]
     lost: NotRequired[list["LostName"]]
+    source_class: NotRequired[str]
 
 
 class LostName(TypedDict, total=False):
@@ -34564,6 +34596,7 @@ class MemoryEvidenceOutput(TypedDict, total=False):
     memory_key: NotRequired[str]
     memory_id: NotRequired[str]
     value: NotRequired[str]
+    source_class: NotRequired[str]
     items: NotRequired[list["MemoryEvidenceItem"]]
     truncated: NotRequired[bool]
     cited: NotRequired[int]
@@ -34585,6 +34618,7 @@ class MemoryEvidenceItem(TypedDict, total=False):
     thread_id: NotRequired[str]
     msg_id: NotRequired[str]
     recorded: NotRequired[Optional[bool]]
+    source_class: NotRequired[str]
 
 
 class MemoryExportEvidenceInput(TypedDict, total=False):
@@ -36434,6 +36468,7 @@ class MemoryMoveOutput(TypedDict, total=False):
     memory_type: NotRequired[str]
     value_preview: NotRequired[str]
     sensitivity: NotRequired[str]
+    source_class: NotRequired[str]
     edges_carried: NotRequired[list["CarriedEdge"]]
     edges_refreshed: NotRequired[list["CarriedEdge"]]
     old_edges_kept: NotRequired[bool]
@@ -36973,6 +37008,7 @@ class MemoryProposal(TypedDict, total=False):
     said_by: NotRequired[Literal["", "user", "assistant", "mixed"]]
     stage: NotRequired[Literal["", "decided", "undecided"]]
     label: NotRequired[str]
+    source_class: NotRequired[str]
 
 
 class ProposalAdviceReason(TypedDict, total=False):
@@ -37006,6 +37042,7 @@ class ReplacedMemory(TypedDict, total=False):
     value_preview: NotRequired[str]
     by_edit: NotRequired[bool]
     kept_tags: NotRequired[list[str]]
+    source_class: NotRequired[str]
 
 
 class ProposalPolicy(TypedDict, total=False):
@@ -37337,6 +37374,7 @@ class MemoryRecordWriteInput(TypedDict, total=False):
     fields: Required[dict[str, "RecordFieldInput"]]
     valid_at: NotRequired[Optional[str]]
     valid_to: NotRequired[Optional[str]]
+    if_record_version: NotRequired[Optional[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -37359,6 +37397,7 @@ class MemoryRecordWriteBody(TypedDict, total=False):
     fields: Required[dict[str, "RecordFieldInput"]]
     valid_at: NotRequired[Optional[str]]
     valid_to: NotRequired[Optional[str]]
+    if_record_version: NotRequired[Optional[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -38427,6 +38466,7 @@ class StackEntry(TypedDict, total=False):
     actor: NotRequired[str]
     namespace: NotRequired[str]
     event: NotRequired[Optional["EventFlag"]]
+    source_class: NotRequired[str]
 
 
 class MemoryStatusesInput(TypedDict, total=False):

@@ -24,7 +24,7 @@ from server.erasure.app import speaker_entries
 from server.erasure.domain import scopes
 from server.erasure.domain import speaker_match as sm
 from server.knowledge.app import link_targets, recording_summaries, source_sync, writes
-from server.knowledge.domain import access_list, recording_copies, speaker_text
+from server.knowledge.domain import access_list, media, recording_copies, speaker_text
 from server.knowledge.domain.recording_copies import summary_address, transcript_address
 from server.knowledge.domain.recording_scope import walk_order
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
@@ -1083,6 +1083,32 @@ def test_a_meeting_only_summaries_name_is_listed_when_meeting_transcripts_are_re
     assert world.docs == {} and store.asked("transcript") == []
     assert store.summary_listings() == [ADA]
     assert _detail(world, "team-calls")["documents_seen"] == 0
+
+
+# Fails when a summary is read beside a transcriber's copy on an incremental turn, which
+# counts the copy unchanged, and never on a full one, which reads its meeting again.
+@pytest.mark.parametrize("full", [False, True])
+def test_a_machine_copy_has_no_summary_beside_it_on_any_turn(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+    full: bool,
+) -> None:
+    world.sources = [_scoped()]
+    started = _ago(6)
+    store.add_meeting(ADA, store.meeting("m-1", started, transcript=False))
+    store.meeting_transcripts["m-1"] = store.ready("m-1", _ago(5))
+    asyncio.run(source_sync.run_sync(full=True))
+    transcript = "https://api.zoom.us/v2/meetings/m-1/recordings"
+    # The copy a transcription job wrote, which no store transcript has replaced.
+    world.docs[transcript]["metadata"]["source_revision"] = media.machine_revision(started)
+    store.meeting_transcripts["m-1"] = {"can_download": False}
+    store.add_summary(ADA, "m-1", started, MARKDOWN)
+    store.requests.clear()
+    world.upserts.clear()
+    asyncio.run(source_sync.run_sync(full=full))
+    assert _detail(world, "team-calls")["status"] == "ok"
+    assert store.summary_listings() == [ADA] and store.asked("meeting_summary") == []
+    assert world.upserts == [] and summary_address(transcript) not in world.docs
 
 
 def test_the_summary_counts_are_sync_fields() -> None:

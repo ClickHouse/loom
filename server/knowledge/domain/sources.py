@@ -67,6 +67,12 @@ GDRIVE_MIME_TYPES = {
     "csv": "text/csv",
     "html": "text/html",
 }
+# Audio and video by media-type prefix, since the store names many types for each: a file
+# of a media kind is transcribed (a source media job), never fetched as a document. Listed
+# after GDRIVE_MIME_TYPES in a stored `include`.
+GDRIVE_MEDIA_KINDS = {"audio": "audio/", "video": "video/"}
+# Every name a config's `include` or a filter's `kinds` takes, in the order they are stored.
+_INCLUDE_KINDS = (*GDRIVE_MIME_TYPES, *GDRIVE_MEDIA_KINDS)
 # The kinds a config without `include` takes. `docx` is read when a config names it and
 # is left out of the default, so a build that does not know it still syncs every source
 # a default config made (docs/architecture/rolling-upgrades.md).
@@ -715,14 +721,12 @@ def parse_include(include: Any, where: str = "include") -> list[str]:
     """A `gdrive` source's file kinds, in the table's own order, so two equal
     configs store the same text; BadConfigError when unusable."""
     if not isinstance(include, list) or not include:
-        raise BadConfigError(f"{where}: a list of " + ", ".join(GDRIVE_MIME_TYPES))
+        raise BadConfigError(f"{where}: a list of " + ", ".join(_INCLUDE_KINDS))
     # Type first: a list or an object element is unhashable for the membership test.
-    bad = [k for k in include if not isinstance(k, str) or k not in GDRIVE_MIME_TYPES]
+    bad = [k for k in include if not isinstance(k, str) or k not in _INCLUDE_KINDS]
     if bad:
-        raise BadConfigError(
-            f"{where}: {shown(bad[0])} is not one of " + ", ".join(GDRIVE_MIME_TYPES)
-        )
-    return [k for k in GDRIVE_MIME_TYPES if k in include]
+        raise BadConfigError(f"{where}: {shown(bad[0])} is not one of " + ", ".join(_INCLUDE_KINDS))
+    return [k for k in _INCLUDE_KINDS if k in include]
 
 
 def _linear_config(config: dict[str, Any]) -> dict[str, Any]:
@@ -1236,10 +1240,10 @@ def _filter_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
         if (
             not isinstance(kinds, list)
             or not kinds
-            or not all(isinstance(k, str) and k in GDRIVE_MIME_TYPES for k in kinds)
+            or not all(isinstance(k, str) and k in _INCLUDE_KINDS for k in kinds)
         ):
-            raise BadConfigError(f"{where}.kinds: a list of " + ", ".join(GDRIVE_MIME_TYPES))
-        item["kinds"] = [k for k in GDRIVE_MIME_TYPES if k in kinds]
+            raise BadConfigError(f"{where}.kinds: a list of " + ", ".join(_INCLUDE_KINDS))
+        item["kinds"] = [k for k in _INCLUDE_KINDS if k in kinds]
     if "modified_after" in raw:
         when = raw["modified_after"]
         if not isinstance(when, str) or not _valid_date(when):
@@ -1326,14 +1330,41 @@ def unread_file_note(mime: str) -> str:
     """Why a `file` item of the store's type `mime` lists nothing."""
     if mime == _FOLDER_MIME:
         return "a folder; add it as a folder item"
-    if mime in GDRIVE_MIME_TYPES.values():
+    if mime in GDRIVE_MIME_TYPES.values() or media_kind_of(mime):
         return "not a kind the source's include names; name its kind in include"
     return f"{shown(mime)} is a type the sync does not read"
 
 
 def include_mime_types(include: list[str], kinds: list[str] | None = None) -> list[str]:
-    """The file types `include` names, narrowed to a filter's `kinds` when given."""
-    return [GDRIVE_MIME_TYPES[k] for k in include if kinds is None or k in kinds]
+    """The exact file types `include` names, narrowed to a filter's `kinds` when given; a
+    media kind names a prefix (`include_media_prefixes`), not a type."""
+    return [
+        GDRIVE_MIME_TYPES[k]
+        for k in include
+        if k in GDRIVE_MIME_TYPES and (kinds is None or k in kinds)
+    ]
+
+
+def include_media_prefixes(include: list[str], kinds: list[str] | None = None) -> list[str]:
+    """The media-type prefixes of the media kinds `include` names, narrowed to a filter's
+    `kinds` when given."""
+    return [
+        GDRIVE_MEDIA_KINDS[k]
+        for k in include
+        if k in GDRIVE_MEDIA_KINDS and (kinds is None or k in kinds)
+    ]
+
+
+def media_kind_of(mime: str) -> str:
+    """The media kind (`audio`, `video`) a store type falls under; '' for any other."""
+    return next((k for k, prefix in GDRIVE_MEDIA_KINDS.items() if mime.startswith(prefix)), "")
+
+
+def reads_mime(mime: str, mime_types: Sequence[str], prefixes: Sequence[str]) -> bool:
+    """Whether a Drive listing of the exact `mime_types` and the media-type `prefixes`
+    (`include_mime_types`, `include_media_prefixes`) reads a file of the store's type
+    `mime`."""
+    return mime in mime_types or mime.startswith(tuple(prefixes))
 
 
 def include_in(config: dict[str, Any]) -> list[str]:
@@ -2118,6 +2149,12 @@ SYNC_FIELDS: dict[str, type] = {
     # trash or answered deleted whose copies its turns recorded for removal since the last
     # full listing began (the state's `store_deleted_in` names that listing).
     "store_deleted": int,
+    # A recording or Drive source's media items handed to transcription and not yet
+    # written as copies; and a mirrored source's, without counts, which of
+    # `pending_transcription`, `no_extractor` and `transcription_failed:<code>` its last
+    # turn saw, since a mirror's figures stay in it.
+    "pending_transcription": int,
+    "transcription_codes": list,
     # With `UPSTREAM_DISABLED`: {reason, action, at}; and the last probe's record: a
     # passing check that released the source from `UPSTREAM_DISABLED`, or a scheduled
     # probe while it failed (`source_probe_state`).
@@ -2403,6 +2440,7 @@ _MIRRORED_SYNC_SHOWN = frozenset(
         "last_synced_at",
         "status",
         "dependency_hold",
+        "transcription_codes",
         *recording_scope.SHOWN_KEYS,
     }
 )
@@ -2486,6 +2524,7 @@ __all__ = [
     "GDRIVE_FORMATS",
     "GDRIVE_FORMATS_MIGRATION",
     "GDRIVE_ROLLING_MIGRATION",
+    "GDRIVE_MEDIA_KINDS",
     "GDRIVE_MIME_TYPES",
     "GITHUB_SOURCE_MIGRATION",
     "GROUP_EVIDENCE",
@@ -2599,6 +2638,7 @@ __all__ = [
     "id_list_config",
     "identity_options",
     "include_in",
+    "include_media_prefixes",
     "include_mime_types",
     "is_assigned",
     "is_worker_source",
@@ -2612,6 +2652,7 @@ __all__ = [
     "linear_mirrored",
     "mapped_groups",
     "mapped_users",
+    "media_kind_of",
     "meeting_id_of",
     "max_items",
     "mines",
@@ -2639,6 +2680,7 @@ __all__ = [
     "propose_item",
     "reads_as_added",
     "reads_issues",
+    "reads_mime",
     "recheck_after",
     "recording_mirrored",
     "repositories_shown",

@@ -135,6 +135,9 @@ ARCHIVE_WORDS: Final[Mapping[str, Mapping[str, str]]] = {
             "The source reached its document limit; ask an operator to raise it, then import again"
         ),
         "write_refused": "Refused when written",
+        "excluded: person": (
+            "Kept out after an erasure, stored at most as a placeholder that names no one"
+        ),
     },
     "live_status": {
         "not_held": "Not one of the source's channels; add it to the source, then import again",

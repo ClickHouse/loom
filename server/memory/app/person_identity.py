@@ -338,7 +338,8 @@ class HoldersMemo:
         return {k: found[k] for k in keys if k in found}
 
     def release(self) -> None:
-        """Stop every read no lookup awaits any more and drop what was read."""
+        """Cancel every read still running and drop what was read; called once the call's
+        lookups are over."""
         for reads in self._reads.values():
             for task in set(reads.values()):
                 task.cancel()

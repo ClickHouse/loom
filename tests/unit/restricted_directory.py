@@ -1,9 +1,9 @@
-"""A namespace directory for unit tests of the gate, in which `RESTRICTED` is the org's one
-restricted namespace and no namespace has a trunk or a repository.
+"""A namespace directory for unit tests of the gate (`RestrictedDirectory`):
 
     monkeypatch.setattr(authz, "directory", lambda: RestrictedDirectory())
 
-A case that needs another classification subclasses it and overrides `is_restricted`.
+A case that needs another classification subclasses it and overrides the methods its path
+reads.
 """
 
 from __future__ import annotations
@@ -14,7 +14,8 @@ RESTRICTED = "r-secret"
 
 
 class RestrictedDirectory:
-    """`RESTRICTED` is the org's one restricted namespace, with no trunk or repository."""
+    """`RESTRICTED` is the org's one restricted namespace, and no namespace has a trunk or a
+    repository."""
 
     async def is_restricted(self, org: str, ns: str) -> bool:
         return ns == RESTRICTED

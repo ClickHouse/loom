@@ -1812,6 +1812,18 @@ class KnowledgeSourceSync(BaseModel):
         "only once the store answers it missing, which may be when the store deletes it for "
         "good. Null when none is held.",
     )
+    pending_transcription: int | None = Field(
+        default=None,
+        description="Media items handed to transcription and not yet written as copies; "
+        "null for a source that transcribes nothing.",
+    )
+    transcription_codes: list[str] | None = Field(
+        default=None,
+        description="A source whose copies live in its namespace's mirror (a participants "
+        "audience, a mirrored Drive source): which of pending_transcription, no_extractor and "
+        "transcription_failed:<code> its last turn saw, without counts, since a mirror's "
+        "figures stay in it; null for every other source.",
+    )
     revocation: KnowledgeSourceRevocation | None = Field(
         default=None,
         description="The purge that a revocation of the source's credential started "
@@ -2887,7 +2899,8 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
         None,
         description="What the source reads in the form that names ids per kind, instead of "
         "items or links; gdrive: {folder_ids: [1-20 folder ids], include: [docs, slides, pdf, "
-        "pptx, docx, sheets, xlsx, md, txt, csv, html] (default docs, slides, pdf, pptx)}; "
+        "pptx, docx, sheets, xlsx, md, txt, csv, html, audio, video] (default docs, slides, "
+        "pdf, pptx; audio and video files are transcribed)}; "
         "linear: {project_ids: [1-20 project ids, "
         "UUIDs]}; notion: {page_ids: [...], database_ids: [...]} (1-20 ids in all); "
         "recording (config only): {provider: zoom, scope: ids|users (default ids), ids: [1-20 "
@@ -2897,14 +2910,17 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
         "to the people whose meetings it reads (never stored), transcripts: all|cloud (default "
         "all: a meeting with no cloud transcript is read from its meeting transcript), "
         "summaries: true to copy the store's summary of each meeting as a machine-authored "
-        "document derived from its transcript (default false)}; every recording option goes "
-        "in config, none in kind_options.",
+        "document derived from its transcript (default false), transcribe: true to "
+        "transcribe from its audio a meeting that still has no transcript once it settled, "
+        "by the deployment's speech-to-text service (default false)}; every recording option "
+        "goes in config, none in kind_options.",
     )
     include: list[str] | None = Field(
         None,
         description="gdrive with items or links: the file kinds read, of docs, slides, pdf, "
-        "pptx, docx, sheets (every tab of a native spreadsheet), xlsx, md, txt, csv, html "
-        "(default docs, slides, pdf, pptx).",
+        "pptx, docx, sheets (every tab of a native spreadsheet), xlsx, md, txt, csv, html, "
+        "audio and video (transcribed by the deployment's speech-to-text service) (default "
+        "docs, slides, pdf, pptx).",
         fail_fast=True,
     )
     credential_mode: Literal["shared", "connected", "crawl"] = Field(
@@ -3235,14 +3251,15 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     include: list[str] | None = Field(
         None,
         description="gdrive only: the file kinds read, of docs, slides, pdf, pptx, docx, "
-        "sheets, xlsx, md, txt, csv, html, replacing the stored ones; default unchanged.",
+        "sheets, xlsx, md, txt, csv, html, audio, video, replacing the stored ones; default "
+        "unchanged.",
         fail_fast=True,
     )
     config: dict[str, Any] | None = Field(
         default=None,
         description="Recording only: the whole config, replacing the stored one and checked "
         "as on add (scope, ids, users, exclude_users, backfill_days, participants_notified, "
-        "transcripts, summaries); default unchanged.",
+        "transcripts, summaries, transcribe); default unchanged.",
     )
     mine_decisions: bool | None = Field(
         None,

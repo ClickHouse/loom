@@ -26,7 +26,7 @@ from server.core.ch import sequential_reads
 from server.core.datetimes import to_naive_utc, utc_now
 from server.core.document_formats import KNOWN_FORMATS, MEDIA_FORMATS
 from server.knowledge.app import dependency_holds
-from server.knowledge.domain import job_routes
+from server.knowledge.domain import job_routes, media
 from server.knowledge.domain.ingest_states import OPEN_STATES
 from server.knowledge.store import ingestions, pg_documents, pg_jobs
 from server.knowledge.store.ingestions import Lane
@@ -64,6 +64,35 @@ async def open_for_source(org: str, namespace: str, source_uri: str) -> bool:
     if pg.enabled():
         return await pg_jobs.open_for_source(org, namespace, source_uri)
     return bool(await ingestions.open_for_source(org, namespace, source_uri, limit=1))
+
+
+async def latest_media_jobs(
+    org: str, namespace: str, source_id: str, *, after: str = "", limit: int
+) -> tuple[dict[str, dict[str, Any]], bool]:
+    """The latest job (the last one queued) of each of the source's media items held in
+    the namespace (or mirror), by job URI (`media.job_uri`): its `state`, `error_code`,
+    `media`, `created_at` and `updated_at` (naive UTC) and `sha256`; those of the lowest
+    `limit` job URIs past `after`, from either store, and whether the read held every one
+    left, so a cut read holds every job URI from `after` up to its last. One read."""
+    prefix = media.job_uri_prefix(source_id)
+    if pg.enabled():
+        jobs = await pg_jobs.latest_media_jobs(org, namespace, prefix, after=after, limit=limit + 1)
+    else:
+        jobs = await ingestions.latest_media_jobs(
+            org, namespace, prefix, after=after, limit=limit + 1
+        )
+    if len(jobs) <= limit:
+        return jobs, True
+    return dict(sorted(jobs.items())[:limit]), False
+
+
+async def open_media_items(org: str, namespace: str, source_id: str) -> int:
+    """How many of the source's media items held in the namespace (or mirror) have a job
+    still to run or running, from either store: one count, with no job read."""
+    prefix = media.job_uri_prefix(source_id)
+    if pg.enabled():
+        return await pg_jobs.open_media_items(org, namespace, prefix)
+    return await ingestions.open_media_items(org, namespace, prefix)
 
 
 async def upload_ended(org: str, namespace: str, upload_id: str) -> bool:

@@ -122,7 +122,7 @@ export function Overview({
         <p className="text-sm">{participantsUnavailableLine(detail.missing_scope ?? "")}</p>
       )}
       {detail.kind === "recording" &&
-        missingScopesLines(detail).map((line) => (
+        missingScopesLines(detail, detail.config?.transcribe === true).map((line) => (
           <p key={line} className="text-sm">
             {line}
           </p>
