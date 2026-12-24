@@ -20713,7 +20713,7 @@ in ClickHouse as before.
      a server that lists the word. A provisioning write on N-1 records no address history;
      the guard reads the provisioning store's users in any state on every decision, so only
      an address such a write dropped from a user row goes unrecorded, and a later write on
-     N, which records the addresses the row then holds, does not record it either. A
+     N, which records only the addresses it drops itself, does not record it either. A
      rollback leaves the column, which N-1 never reads, so a mail source's turns are then
      claimed with no mailbox withheld: pause every mail source before rolling back.
      `tests/unit/test_mail_guard.py` and `tests/unit/test_mail_guard_claim.py` check N's

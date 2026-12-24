@@ -2857,7 +2857,7 @@ Assign a document source to a worker subject, or change that assignment: the sub
 | `source_id` | `str` | The registration's id: the same across changes, new after a remove. |
 | `created` | `bool` | Whether this call made the source. |
 | `changed` | `bool` | Whether this call wrote the source's registry row or its card, false when the assignment was already as sent; a contract change shows in `contract`. |
-| `mailboxes` | `list[KnowledgeSourceMailbox] \| None` | Of a mail source: each mailbox with the verdict decided now; left out for any other source. |
+| `mailboxes` | `list[KnowledgeSourceMailbox] \| None` | Of a call that sends a mail field: each mailbox with the verdict decided now; left out otherwise. |
 | `switch` | `Literal['', 'narrow', 'widen']` | How this call switched who reads the source's copies: `narrow` (namespace to mirrored) or `widen` (mirrored to namespace); '' for no switch. |
 | `contract` | `ContractView \| None` | The source's contract after the call; null when the call set no contract field and approved no revision of the source's spec. |
 
@@ -2916,7 +2916,7 @@ Preview an assignment of a document source to a worker subject and write nothing
 | `copies` | `int` | With a switch: the source's live copies now, where they live now. |
 | `access_stale` | `int` | With a switch of a mirrored source: of `copies`, those whose access list is past the source's bound now; 0 otherwise. |
 | `readers` | `int` | With a widening: the live grants made on the namespace itself, whose holders then read the copies; 0 otherwise. |
-| `mailboxes` | `list[KnowledgeSourceMailbox] \| None` | Of a mail source: each mailbox with the verdict decided now, as the assignment would answer it; left out for any other source. |
+| `mailboxes` | `list[KnowledgeSourceMailbox] \| None` | Of a call that sends a mail field: each mailbox with the verdict decided now, as the assignment would answer it; left out otherwise. |
 | `preview_sha256` | `str` | With a widening: send it with knowledge.source.worker_assign to confirm the switch; '' otherwise. |
 | `spec` | `WorkerSpecSummary \| None` | What the spec of `profile_digest` is proven to do, from the newest qualification report of that digest on a source of this namespace. |
 

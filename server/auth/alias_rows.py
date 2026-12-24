@@ -230,6 +230,30 @@ async def held_by_accounts(org: str, forms: Collection[str]) -> set[str]:
     return set(await _account_holders(org, wanted, get_client()))
 
 
+async def released_by_accounts(org: str, forms: Collection[str]) -> set[str]:
+    """Those of `forms` (lower-cased) a released account of `org` keeps from the login a
+    release cleared (`released_aliases`, its handle and email): beside `held_by_accounts`,
+    what the personal-mailbox guard of a mail source counts as a person's. An account's
+    login changes only by a release, so the two reads hold every address an account held.
+    One decision statement on the head of the memory authority, read past another
+    replica's write; raises when it cannot be read."""
+    wanted = sorted({f.lower() for f in forms if f})
+    if not wanted:
+        return set()
+    if pg.enabled():
+        return await pg_alias_rows.released(org, wanted)
+    # A release adds to the stored list and no write takes from it, so every version of a
+    # row holds those before it: no FINAL.
+    with own_write_reads(), decision_reads():
+        rows = await get_client().query_all(
+            "SELECT DISTINCT arrayJoin(arrayIntersect(released_aliases, {wanted:Array(String)}))"
+            " AS address FROM loom.namespaces"
+            " WHERE org = {org:String} AND hasAny(released_aliases, {wanted:Array(String)})",
+            params={"org": org, "wanted": wanted},
+        )
+    return {str(r["address"]) for r in rows}
+
+
 async def _account_holders(org: str, wanted: list[str], ch: Any) -> dict[str, set[str]]:
     """The accounts of `org` holding each of `wanted` (`_holders`): one decision statement
     on the head of the memory authority, on `ch` under ClickHouse-only, read past another

@@ -1,7 +1,7 @@
--- loom.person_address_history: each address a provisioning write named as a person's, kept
--- after the person is deactivated, renamed or deleted, so the personal-mailbox guard of a
--- mail source (server/knowledge/app/mail_guard.py) still refuses a mailbox at an address
--- that was a person's. One row per (org, address hash, source), the address held only as
+-- loom.person_address_history: each address a provisioning write dropped from a user row,
+-- kept after it left the row, so the personal-mailbox guard of a mail source
+-- (server/knowledge/app/mail_guard.py) still refuses a mailbox at an address that was a
+-- person's. One row per (org, address hash, source), the address held only as
 -- `person_hash(org, "email", address)`, never in clear: `first_seen_at` is kept by every
 -- later write and `last_seen_at` moves with it. A refusal record that outlives the person on
 -- purpose, as the erasure keep-out entries do. Org '' holds what the cell's provisioning

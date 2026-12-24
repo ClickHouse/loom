@@ -859,8 +859,11 @@ async def _write(row: dict[str, Any]) -> None:
         addresses=[normalized(e["value"]) for e in entries],
         work_addresses=[normalized(e["value"]) for e in entries if normalized(e["type"]) == "work"],
     )
-    # Before the row: an address it drops stays known as a person's.
-    await _record_addresses(_org(row), sorted({row["email"], *prior, *row["addresses"]}))
+    # Before the row: an address the write drops stays known as a person's. The row keeps
+    # its email, which its id derives from, and the guard reads every address it still holds
+    # from the row itself.
+    if dropped := sorted(set(prior) - set(row["addresses"])):
+        await _record_addresses(_org(row), dropped)
 
     async def write() -> None:
         if pg.enabled():
@@ -880,9 +883,10 @@ async def _write(row: dict[str, Any]) -> None:
     )
 
 
-# What records the addresses a user row names before the row is written: the history the
-# personal-mailbox guard of a mail source reads (`server/wiring.py` hands it in). A process
-# nobody wired writes no user, since an address it could not record would be missed.
+# What records the addresses a write drops from a user row before the row is written: the
+# history the personal-mailbox guard of a mail source reads (`server/wiring.py` hands it
+# in). A process nobody wired writes no user that drops an address, since an address it
+# could not record would be missed.
 AddressRecorder = Callable[[str, Sequence[str]], Awaitable[object]]
 _recorder: AddressRecorder | None = None
 

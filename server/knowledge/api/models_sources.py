@@ -2829,10 +2829,10 @@ class KnowledgeSourceMailbox(BaseModel):
     credential_scope_verified: bool = True
     # The evidence the worker last reported; null before its first report.
     evidence: KnowledgeSourceMailboxEvidence | None = None
-    # The attestation's purpose and owner, as a person admin typed them; '' when none is
-    # given.
-    purpose: Annotated[str, CONTENT] = ""
-    owner: Annotated[str, CONTENT] = ""
+    # The attestation's purpose and owner, as a person admin typed them: admin
+    # configuration that names no address; '' when none is given.
+    purpose: str = ""
+    owner: str = ""
 
 
 class KnowledgeSourceEntry(BaseModel):
@@ -4956,8 +4956,8 @@ class KnowledgeSourceWorkerAssignOutput(AudienceEcho):
     mailboxes: list[KnowledgeSourceMailbox] | None = Field(
         None,
         exclude_if=lambda value: value is None,
-        description="Of a mail source: each mailbox with the verdict decided now; left out "
-        "for any other source.",
+        description="Of a call that sends a mail field: each mailbox with the verdict decided "
+        "now; left out otherwise.",
     )
     switch: AccessSwitch = Field(
         "",
@@ -5037,8 +5037,8 @@ class KnowledgeSourceWorkerAssignPreviewOutput(BaseModel):
     mailboxes: list[KnowledgeSourceMailbox] | None = Field(
         None,
         exclude_if=lambda value: value is None,
-        description="Of a mail source: each mailbox with the verdict decided now, as the "
-        "assignment would answer it; left out for any other source.",
+        description="Of a call that sends a mail field: each mailbox with the verdict decided "
+        "now, as the assignment would answer it; left out otherwise.",
     )
     preview_sha256: str = Field(
         "",

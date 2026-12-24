@@ -43,6 +43,7 @@ import { NameBadge } from "../../components/AgentBadge";
 import { ColumnValue } from "../../components/ColumnValue";
 import { ListTime, MetaList, MetaRow, SectionHeading } from "../../components/ui";
 import { CardBlock } from "./CardBlock";
+import { MailboxList } from "../MailSourceDialog";
 import { CutList } from "./CutList";
 import { UNVERIFIED, type DetailView } from "./view";
 
@@ -60,10 +61,10 @@ function retentionShortens(detail: KnowledgeSourceDetail): string {
 /**
  * What a source is, for every reader of its place: its card (description, tags, authority
  * grade, clocks and tier), its kind and what it reads, who connected or added it, its last
- * sync, its archive, how to leave one's messages out of a Slack source, and the documents
- * it wrote. Where the place's administrator excludes a listed document, `excludeButton`
- * draws its control on the row; `onEditCard` (the administrator) opens the Edit card
- * dialog.
+ * sync, its archive, how to leave one's messages out of a Slack source, a mail source's
+ * mailboxes to the place's administrator, and the documents it wrote. Where the place's
+ * administrator excludes a listed document, `excludeButton` draws its control on the row;
+ * `onEditCard` (the administrator) opens the Edit card dialog.
  */
 export function Overview({
   org,
@@ -198,6 +199,13 @@ export function Overview({
                 namespace admin alone, so only an admin reads that row. */}
             {detail.card?.derived && <MetaRow label={ASSIGNED_ROWS.derived}>{DERIVED_LINE}</MetaRow>}
             {!!detail.card?.owner_webhook && <MetaRow label={ASSIGNED_ROWS.ownerWebhook}>{OWNER_WEBHOOK_LINE}</MetaRow>}
+            {/* A mail source's mailboxes, answered to a namespace admin alone, each with
+                the guard's verdict as of the worker's last report. */}
+            {!!detail.mailboxes?.length && (
+              <MetaRow label={ASSIGNED_ROWS.mailboxes}>
+                <MailboxList mailboxes={detail.mailboxes} />
+              </MetaRow>
+            )}
           </>
         ) : hidden ? (
           <MetaRow label="Reads">{unavailable}</MetaRow>

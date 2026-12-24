@@ -3,7 +3,8 @@
  * mailboxes the source reads and, for a mailbox the directory reports no type for, a person
  * admin's attestation of its purpose and owning team. The review answers each mailbox's
  * verdict in the server's words: read, waiting for the worker's evidence, or refused with
- * the rule that refused it. A mailbox whose address is or was any person's, or that the
+ * the rule that refused it; the source's card lists each mailbox with the same text once a
+ * pass reported its evidence (`MailboxList`). A mailbox whose address is or was any person's, or that the
  * worker reports as a user mailbox, is refused, and no attestation reads it; the save of a
  * refused mailbox is refused with each one's text. The texts are the server's
  * (`sdk/testdata/refusals/mail_guard.json`), never written here.
@@ -98,6 +99,22 @@ export function mailFields(draft: MailDraft): Partial<SourceAssignment> | null {
 export function mailboxLines(mailboxes: MailboxVerdict[] | undefined): string[] {
   return (mailboxes ?? []).flatMap((m) =>
     [`${m.address}: ${m.text}`, m.scope_text, m.verdict === "refused" ? m.refusal : ""].filter(Boolean),
+  );
+}
+
+/** Each mailbox of a mail source as its card lists it after a pass, in the server's
+ *  words: its line, then its second line and a refused one's refusal. */
+export function MailboxList({ mailboxes }: { mailboxes: MailboxVerdict[] }) {
+  return (
+    <ul className="space-y-1">
+      {mailboxes.map((m) => (
+        <li key={m.address}>
+          {mailboxLines([m]).map((line) => (
+            <div key={line}>{line}</div>
+          ))}
+        </li>
+      ))}
+    </ul>
   );
 }
 

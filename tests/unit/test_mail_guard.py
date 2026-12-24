@@ -353,6 +353,7 @@ class _Stores:
 
         monkeypatch.setattr(scim, "addresses_held", reader("provisioning"))
         monkeypatch.setattr(alias_rows, "held_by_accounts", reader("accounts"))
+        monkeypatch.setattr(alias_rows, "released_by_accounts", reader("released"))
         monkeypatch.setattr(alias_rows, "addresses_named", reader("aliases"))
         monkeypatch.setattr(org_identity, "known_address", reader("directory"))
         monkeypatch.setattr(person_addresses, "held", history)
@@ -366,10 +367,11 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> _Stores:
 
 async def test_each_store_is_read_once_over_every_form(stores: _Stores) -> None:
     boxes = ["p@example.com", "a+desk@example.com", "d@example.com", "h@example.com"]
-    boxes.append("v@example.com")
+    boxes += ["v@example.com", "r@example.com"]
     stores.held = {
         "provisioning": {"p@example.com"},
         "accounts": {"v@example.com"},
+        "released": {"r@example.com"},
         "aliases": {"a@example.com"},
         "directory": {address_hash(ORG, "d@example.com")},
         "history": {address_hash("", "h@example.com")},
@@ -379,7 +381,7 @@ async def test_each_store_is_read_once_over_every_form(stores: _Stores) -> None:
         assert _decide(facts=facts, address=box).rule == "person_address", box
     assert _decide(facts=facts, address="free@example.com").rule == "mailbox_pending"
     assert {name: len(c) for name, c in stores.calls.items()} == dict.fromkeys(
-        ("provisioning", "accounts", "aliases", "directory", "history", "kept_out"), 1
+        ("provisioning", "accounts", "released", "aliases", "directory", "history", "kept_out"), 1
     )
     # The sub-address's base form is read too, and the cell's history by the cell's hash.
     ((org, forms),) = stores.calls["provisioning"]
@@ -401,7 +403,8 @@ async def test_an_erased_persons_kept_out_address_is_refused(stores: _Stores) ->
 
 
 @pytest.mark.parametrize(
-    "failing", ["provisioning", "accounts", "aliases", "directory", "history", "kept_out"]
+    "failing",
+    ["provisioning", "accounts", "released", "aliases", "directory", "history", "kept_out"],
 )
 async def test_a_store_that_cannot_be_read_refuses_every_mailbox(
     stores: _Stores, failing: str, caplog: pytest.LogCaptureFixture

@@ -301,8 +301,9 @@ def _mail_changes(ctx: CardContext, _sent: Mapping[str, Any]) -> dict[str, Any]:
     """A mail source's fields as merged over the stored ones (`_mail_context`), decided:
     the 422 of a refused mailbox, else the `mail` column."""
     src, mail = ctx.src, ctx.mail
-    if src is None or mail is None:
-        raise ValueError("a repository set takes no mail fields")
+    # A repository set writes its text fields alone, and `_context` reads the mail context
+    # whenever a mail field is sent.
+    assert src is not None and mail is not None, "a source's card write with a mail field"
     verdicts = mail_guard.decide_all(src.org, mail.after, mail.entries, mail.facts)
     mail_guard.require_none_refused(mail.after, verdicts)
     return {"mail": mail.after.as_json()}

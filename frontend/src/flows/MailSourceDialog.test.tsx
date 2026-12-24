@@ -1,18 +1,21 @@
 // A mail source from Add a source's worker-subject form: "Mailbox or list archive" sends the
 // shape, the mailboxes and each attestation typed; the review shows each mailbox's verdict
-// in the server's words and saves no refused mailbox; and a refused save names each
-// refused mailbox. The texts come from the server's own table
-// (sdk/testdata/refusals/mail_guard.json), never from this file.
+// in the server's words and saves no refused mailbox; a refused save names each refused
+// mailbox; and after a pass the source's card lists each mailbox with its evidence's text.
+// The texts come from the server's own table (sdk/testdata/refusals/mail_guard.json), never
+// from this file.
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { post } from "../api";
 import { ApiError } from "../lib/errors";
+import type { KnowledgeSourceDetail, SourceCaller } from "../lib/knowledgeSources";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
 import { repositoryText } from "../test/opNames";
-import { cleanup, fireEvent, render, screen, waitFor } from "../test/rtl";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import { AddSourceDialog } from "./KnowledgeSourceDialog";
 import { mailboxesOf, mailFields, MAIL_WORDS, type MailDraft } from "./MailSourceDialog";
+import { SourceDetailsDialog } from "./SourceDetailsDialog";
 
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
@@ -195,6 +198,121 @@ describe("a mail source from Add a source", () => {
     fireEvent.click(saveButton());
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(texts.join(" "));
+  });
+});
+
+describe("a mail source's card", () => {
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
+
+  const ADMIN: SourceCaller = { subject: "ada", admin: true, writer: true, platformAdmin: false, closed: false };
+  const LIST = "news@example.com";
+  const ROOM = "room@example.com";
+  const verdict = (address: string, over: Record<string, unknown>) => ({
+    address,
+    verdict: "ok",
+    rule: "",
+    text: "",
+    scope_text: "",
+    refusal: "",
+    credential_scope_verified: true,
+    purpose: "",
+    owner: "",
+    ...over,
+  });
+  // After a pass: a shared mailbox the directory typed, a list read on the acknowledgement,
+  // one read on its attestation, and one the directory reports as a user mailbox.
+  const PASSED = () => [
+    verdict(SHARED, { text: card("ok_directory").replace("{type}", "shared") }),
+    verdict(LIST, {
+      text: card("ok_directory").replace("{type}", "list"),
+      scope_text: card("scope_unverified"),
+      credential_scope_verified: false,
+    }),
+    verdict("desk@example.com", {
+      text: card("ok_attested").replace("{purpose}", "Support queue"),
+      purpose: "Support queue",
+      owner: "Support team",
+    }),
+    verdict(ROOM, {
+      verdict: "refused",
+      rule: "user_mailbox",
+      text: card("user_mailbox"),
+      refusal: refusalText("user_mailbox", ROOM),
+    }),
+  ];
+  const detail = (mailboxes?: unknown[]): KnowledgeSourceDetail => ({
+    name: "help",
+    kind: "mcp",
+    credential_mode: "worker",
+    access: "namespace",
+    worker_subject: "sa:fleet:mail",
+    managed_by: "ada",
+    reader: "mail_threads",
+    created_by: "",
+    created_at: "",
+    config: {},
+    items: [{ id: "inbox" }],
+    documents: [],
+    sync: {
+      requested_at: "",
+      last_synced_at: "",
+      status: "ok",
+      documents_seen: 0,
+      changed: 0,
+      removed: 0,
+      unconverted: 0,
+      unconverted_reasons: {},
+      skipped: 0,
+      error: "",
+    },
+    ...(mailboxes ? { mailboxes: mailboxes as KnowledgeSourceDetail["mailboxes"] } : {}),
+  });
+
+  async function openCard(answer: KnowledgeSourceDetail) {
+    vi.mocked(post).mockImplementation(async (path) => {
+      if (path === "/v1/knowledge.source.inspect") return answer as never;
+      return {} as never;
+    });
+    render(
+      <SourceDetailsDialog
+        {...NS}
+        name="help"
+        noun="repository"
+        caller={ADMIN}
+        onChanged={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    await screen.findByText("Assigned to", { selector: "dt" });
+  }
+
+  const mailboxRow = () => screen.getByText("Mailboxes", { selector: "dt" }).nextElementSibling as HTMLElement;
+  const linesOf = (item: HTMLElement) => [...item.children].map((line) => line.textContent);
+
+  // Fails when the card leaves out a mailbox, its evidence's line, the "Credential scope
+  // unverified" line of one read on the acknowledgement, or a refused one's refusal, or
+  // when any of them differs from the server's text.
+  it("lists each mailbox with its evidence after a pass", async () => {
+    await openCard(detail(PASSED()));
+    const [shared, list, desk, room] = within(mailboxRow()).getAllByRole("listitem");
+    expect(linesOf(shared)).toEqual([`${SHARED}: ${card("ok_directory").replace("{type}", "shared")}`]);
+    expect(linesOf(list)).toEqual([
+      `${LIST}: ${card("ok_directory").replace("{type}", "list")}`,
+      card("scope_unverified"),
+    ]);
+    expect(linesOf(desk)).toEqual([`desk@example.com: ${card("ok_attested").replace("{purpose}", "Support queue")}`]);
+    expect(linesOf(room)).toEqual([`${ROOM}: ${card("user_mailbox")}`, refusalText("user_mailbox", ROOM)]);
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  // Fails when a source the server answers no mailboxes for (any other source, or a
+  // caller who is no namespace admin) shows a Mailboxes row.
+  it("shows no mailbox row when the server answers none", async () => {
+    await openCard(detail());
+    expect(screen.queryByText("Mailboxes", { selector: "dt" })).toBeNull();
   });
 });
 

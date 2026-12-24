@@ -1082,8 +1082,8 @@ class _Turn(_Paced):
         # Whether the server stores a declared contract, and the one the last commit sends.
         self._declares = CONTRACT_DECLARED in features
         self._contract: dict[str, Any] | None = None
-        # A mail source's turn names its mailboxes; the last commit carries what the
-        # reader reports of each.
+        # A mail source's turn names its mailboxes; the last commit carries what a reader
+        # of mailbox evidence reports of each.
         self._mail = MAIL_SOURCES in features and isinstance(source.get("mailboxes"), list)
         self._mailbox_evidence: list[dict[str, Any]] | None = None
         self._mirrored = self._binding.access == "mirrored"
@@ -1253,12 +1253,14 @@ class _Turn(_Paced):
             self._mailbox_evidence = await self._mailboxes(reader)
         return await self._sync(reader)
 
-    async def _mailboxes(self, reader: SourceReader) -> list[dict[str, Any]]:
-        """The evidence of a mail source's mailboxes, as the reader reports it; none from
-        a reader that reads no mailbox evidence. The turn's deadline reached while the
-        share holds a call back fails the read as a `timeout`, which ends the turn."""
+    async def _mailboxes(self, reader: SourceReader) -> list[dict[str, Any]] | None:
+        """The evidence of a mail source's mailboxes, as the reader reports it. A reader
+        that cannot read mailbox evidence reports none, so the server keeps each mailbox
+        pending rather than unmapped by a mapping it does not have. The turn's deadline
+        reached while the share holds a call back fails the read as a `timeout`, which
+        ends the turn."""
         if not isinstance(reader, ReadsMailboxes):
-            return []
+            return None
         try:
             return await reader.mailbox_evidence(deadline=self._deadline)
         except _Spent:

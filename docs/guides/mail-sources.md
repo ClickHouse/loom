@@ -4,8 +4,10 @@ A mail source is a source assigned to a worker subject with the shape `email_thr
 names the mailboxes and list archives it reads, each one email address, and a thread is
 one document. Loom reads a shared, group, list or resource mailbox and refuses any mailbox
 that is or was a person's. Each mailbox is decided again at registration, at every change
-of the source's mail fields and at every pass, so the mailbox of a person found after the
-source was registered is withheld from the next pass.
+of the source's mail fields and at every pass. At a pass the claim names each mailbox the
+guard does not admit as withheld and counts each refused one, such as the mailbox of a
+person found after the source was registered. The worker's mapped reader reads no thread by
+mailbox yet, so withholding a mailbox does not change which threads a pass reads.
 
 ## Register a mail source
 
@@ -52,13 +54,14 @@ Each mailbox is decided by the first rule that holds:
 - **`person_address`.** Every form of the address, lower-cased and without a `+tag`
   sub-address, is looked up in each store that holds or held a person's address: the
   provisioning (SCIM) users in any state, deleted ones included; the account registry's
-  sign-in handles and verified emails; the org identity source's people in any state;
+  sign-in handles in any state, its verified emails, and the handle and email a released
+  account keeps; the org identity source's people in any state;
   the alias rows in any state; the address history; and the erasure keep-out entries of an
   erased person. No attestation and no acknowledgement admits such a mailbox. When any of
   these stores cannot be read, every mailbox is refused `mailbox_evidence_missing` and
-  nothing is admitted on a partial read. The registry is read as it stands: a sign-in
-  email an account replaced is refused only while another of these stores holds it, such
-  as the provisioning users, the org identity source or the alias rows.
+  nothing is admitted on a partial read. An account's sign-in changes only by a release,
+  which keeps the handle and email it cleared, so an address an account held stays
+  refused.
 - **`credential_too_wide`.** A credential that reaches more than the named mailboxes is
   always refused. One whose reach cannot be checked (the provider cannot scope it, or the
   mapping reports no scope) is refused until a person admin acknowledges it; the mailboxes
@@ -71,7 +74,8 @@ A pending mailbox is stored, and every claim names it withheld until its evidenc
 it. A refused one stops the call: the answer is 422 `VALIDATION_FAILED` with the first
 refused mailbox's `reason`, and `mailboxes` names each refused mailbox's address, rule and
 text, never whose address matched. At a pass a mailbox refused since its registration is
-withheld, and the copies already kept stay as they are.
+named withheld, and the copies already kept stay as they are; which threads the pass reads
+does not change ([Evidence from the worker](#evidence-from-the-worker)).
 
 ## Evidence from the worker
 
@@ -105,7 +109,9 @@ lists `mail_sources` among its `server_features`. The worker reads the evidence 
 mailbox the mapping names at every pass, withheld or not, so a pending mailbox's evidence
 arrives; its mapped reader reads no thread by mailbox, so `withheld` does not change which
 documents the mapping's listing reads. The turn's last commit reports the evidence
-(`mailbox_evidence`). An evidence read that fails for every mailbox at once (a timeout, a
+(`mailbox_evidence`). A mapped reader whose mapping has no `mailboxes` block reports none
+of them, so each is `mailbox_unmapped`; a reader that reads no mailbox evidence, such as a
+table or push profile, sends none, and each mailbox stays `mailbox_pending`. An evidence read that fails for every mailbox at once (a timeout, a
 rate limit, a tool whose definition changed) ends the turn with its error before any
 document is read, and the server keeps the evidence it holds. A mailbox the report
 leaves out is `mailbox_unmapped`; one whose read failed (`failed`) keeps the evidence the
@@ -140,8 +146,10 @@ the address.
 ## What is kept
 
 `loom.person_address_history` keeps the org-salted hash (`person_hash(org, "email",
-address)`) of each address a provisioning write named, with when it was first and last
-seen, so a mailbox stays refused after its person was renamed, deactivated or deleted. It
+address)`) of each address a provisioning write dropped from a user row (a changed entry,
+or every entry a deletion clears), with when it was first and last seen, so a mailbox stays
+refused after its address left the row. The user row keeps its email and the addresses it
+still holds in any state, deleted users included, and the guard reads them there. It
 holds no address, but anyone who can read the table can confirm a guessed address. A user
 erasure leaves it, as it leaves the keep-out entries; the org's deletion removes it. The
 metric `loom.knowledge.mail_mailboxes_refused` counts, at each claim, each mailbox the

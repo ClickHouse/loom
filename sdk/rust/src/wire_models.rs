@@ -3463,7 +3463,6 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("lag_bounds", ""),
             ("terms", ""),
             ("deletion_lag_action", ""),
-            ("audience", "audience"),
         ],
     ),
     (

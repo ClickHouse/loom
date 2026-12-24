@@ -234,8 +234,9 @@ async def _turn(tmp_path: Path, loom: _MailLoom, reader: type[Pages]) -> None:
     ("features", "mailboxes", "reader", "sent"),
     [
         ([sync.MAIL_SOURCES], [{"address": SHARED, "withheld": ""}], _MailPages, _REPORT),
-        # A reader that reports nothing reports every mailbox unmapped.
-        ([sync.MAIL_SOURCES], [{"address": SHARED, "withheld": ""}], Pages, []),
+        # A reader that cannot read evidence sends none, so every mailbox stays pending
+        # rather than unmapped by a mapping it does not have.
+        ([sync.MAIL_SOURCES], [{"address": SHARED, "withheld": ""}], Pages, None),
         # An older server, and a source that names no mailbox, are sent none.
         ([], [{"address": SHARED, "withheld": ""}], _MailPages, None),
         ([sync.MAIL_SOURCES], None, _MailPages, None),

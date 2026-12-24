@@ -2955,6 +2955,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "mail guard account addresses": lambda c: alias_rows.held_by_accounts(
         "acme", ["ada@example.com"]
     ),
+    "mail guard released account addresses": lambda c: alias_rows.released_by_accounts(
+        "acme", ["ada@example.com"]
+    ),
     "mail guard alias addresses": lambda c: alias_rows.addresses_named("acme", ["ada@example.com"]),
     "mail guard address history": lambda c: person_addresses.held([("acme", "a" * 64)]),
     "mail guard keep-out hashes": lambda c: speaker_suppressions.email_hashes_held(

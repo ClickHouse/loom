@@ -6,10 +6,10 @@ admin's attestations and acknowledgement (docs/guides/mail-sources.md).
 
 The facts are read fresh at every decision, from every store that holds or held a person's
 address: the provisioning store's users in any state, the account registry's login handles
-and verified emails, the org identity source's people in any state (the read
-`org_identity.known_address` makes), the alias rows in any state, the address history and
-the erasure keep-out entries. A store that cannot be read refuses every mailbox; nothing is
-admitted on a partial read.
+and verified emails with those a released account keeps, the org identity source's people
+in any state (the read `org_identity.known_address` makes), the alias rows in any state,
+the address history and the erasure keep-out entries. A store that cannot be read refuses
+every mailbox; nothing is admitted on a partial read.
 
 The sync state keeps, per mailbox, the evidence the worker last reported, the verdict of
 the last commit and whether that commit read every person store (`mail_mailboxes`), never
@@ -25,6 +25,7 @@ from datetime import datetime
 from typing import Any, Final
 
 from server.auth import alias_rows, machines, scim
+from server.auth.pg_scim import CELL
 from server.core import governance_journal
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
@@ -65,7 +66,6 @@ FEATURE: Final = "mail_sources"
 STATE_KEY: Final = "mail_mailboxes"  # the sync state's per-mailbox entries
 JOURNAL_KIND: Final = "mailbox_attestations"
 REFUSED_PREFIX: Final = "mailbox_refused:"
-_CELL = ""  # the org the cell's provisioning token's users are recorded under
 
 
 async def require_fleet() -> None:
@@ -86,26 +86,27 @@ async def facts_for(org: str, addresses: Collection[str]) -> Facts:
     if not forms:
         return Facts()
     by_hash = {address_hash(org, f): f for f in forms}
-    cell = {address_hash(_CELL, f): f for f in forms}
+    cell = {address_hash(CELL, f): f for f in forms}
     try:
         async with asyncio.TaskGroup() as group:
             provisioned = group.create_task(scim.addresses_held(org, forms))
             accounts = group.create_task(alias_rows.held_by_accounts(org, forms))
+            released = group.create_task(alias_rows.released_by_accounts(org, forms))
             aliases = group.create_task(alias_rows.addresses_named(org, forms))
             directory = group.create_task(org_identity.known_address(org, sorted(by_hash)))
             history = group.create_task(
-                person_addresses.held([*((org, h) for h in by_hash), *((_CELL, h) for h in cell)])
+                person_addresses.held([*((org, h) for h in by_hash), *((CELL, h) for h in cell)])
             )
             kept_out = group.create_task(speaker_entries.emails_held(org, sorted(by_hash)))
     except ExceptionGroup as e:  # every failed read, whatever it raised: none admits a mailbox
         failed = sorted({type(x).__name__ for x in e.exceptions})
         log.warning("mail guard facts unavailable: %s", ", ".join(failed))
         return UNREADABLE
-    found = {*provisioned.result(), *accounts.result(), *aliases.result()}
+    found = {*provisioned.result(), *accounts.result(), *released.result(), *aliases.result()}
     found |= {by_hash[h] for h in directory.result() | kept_out.result() if h in by_hash}
     recorded = history.result()
     found |= {by_hash[h] for o, h in recorded if o == org and h in by_hash}
-    found |= {cell[h] for o, h in recorded if o == _CELL and h in cell}
+    found |= {cell[h] for o, h in recorded if o == CELL and h in cell}
     return Facts(frozenset(address_hash(org, f) for f in found & set(forms)))
 
 

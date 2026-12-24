@@ -1,7 +1,8 @@
-"""`loom.person_address_history`: each provisioning write records the addresses its user
-row names before and after it, hashed and never in clear, keeping the first time each was
-seen; the guard's read answers the (org, hash) pairs a row holds in one statement; and a
-process with no recorder wired writes no user."""
+"""`loom.person_address_history`: each provisioning write records the addresses it drops
+from its user row, before the row, hashed and never in clear, keeping the first time each
+was seen, and a write that drops none records nothing; the guard's read answers the (org,
+hash) pairs a row holds in one statement; and a process with no recorder wired writes no
+user that drops an address."""
 
 from __future__ import annotations
 
@@ -91,33 +92,64 @@ def clickhouse_only(monkeypatch: pytest.MonkeyPatch) -> RecordingCH:
     return ch
 
 
-async def test_a_provisioning_write_records_every_address_before_and_after_it_first(
+@pytest.fixture
+def recorded(
     clickhouse_only: RecordingCH, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    recorded: list[tuple[str, list[str], str, int]] = []
+) -> list[tuple[str, list[str], str, int]]:
+    """Each record: its org, addresses and source, and how many user rows were written
+    before it."""
+    out: list[tuple[str, list[str], str, int]] = []
 
     async def record(org: str, addresses: Any, source: str) -> int:
-        recorded.append((org, list(addresses), source, len(clickhouse_only.inserted("scim_users"))))
+        out.append((org, list(addresses), source, len(clickhouse_only.inserted("scim_users"))))
         return len(addresses)
 
     monkeypatch.setattr(person_addresses, "record", record)
+    return out
+
+
+async def test_a_provisioning_write_records_the_addresses_it_drops_first(
+    clickhouse_only: RecordingCH, recorded: list[tuple[str, list[str], str, int]]
+) -> None:
     row = _user(
         "kim@example.com",
-        addresses=["kim.old@example.com"],
+        addresses=["kim.old@example.com", "kim+desk@example.com"],
         emails='[{"value": "Kim+Desk@Example.com", "type": "work"}]',
     )
     await scim._write(row)
     ((org, addresses, source, written_before),) = recorded
     assert org == "" and source == person_addresses.PROVISIONING
-    # The address the write drops stays known; the history comes before the row.
-    assert addresses == ["kim+desk@example.com", "kim.old@example.com", "kim@example.com"]
+    # The address the write drops stays known; the history comes before the row. The email
+    # and the address the row keeps are read from the row itself.
+    assert addresses == ["kim.old@example.com"]
     assert written_before == 0 and clickhouse_only.inserted("scim_users")
 
 
-async def test_a_process_with_no_recorder_writes_no_user(
+async def test_a_write_that_drops_no_address_records_nothing(
+    clickhouse_only: RecordingCH, recorded: list[tuple[str, list[str], str, int]]
+) -> None:
+    """Fails when a toggle, a rename or a retried deactivation sends the history a
+    statement for addresses the row still holds."""
+    held = '[{"value": "kim@example.com", "type": "work"}]'
+    await scim._write(_user("kim@example.com", addresses=["kim@example.com"], emails=held))
+    await scim._write(_user("lee@example.com", emails=held.replace("kim", "lee"), active=0))
+    assert recorded == [] and len(clickhouse_only.inserted("scim_users")) == 2
+
+
+async def test_a_delete_records_every_address_it_clears(
+    clickhouse_only: RecordingCH, recorded: list[tuple[str, list[str], str, int]]
+) -> None:
+    await scim._write(
+        _user("kim@example.com", addresses=["kim@example.com", "k@example.com"], deleted=1)
+    )
+    ((_, addresses, _, _),) = recorded
+    assert addresses == ["k@example.com", "kim@example.com"]
+
+
+async def test_a_process_with_no_recorder_writes_no_user_that_drops_an_address(
     clickhouse_only: RecordingCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(scim, "_recorder", None)
     with pytest.raises(RuntimeError, match="no address recorder"):
-        await scim._write(_user("kim@example.com"))
+        await scim._write(_user("kim@example.com", addresses=["kim.old@example.com"]))
     assert clickhouse_only.inserted("scim_users") == []

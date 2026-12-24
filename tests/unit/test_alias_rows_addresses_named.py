@@ -1,7 +1,8 @@
 """`alias_rows.addresses_named`: the forms an alias row of the org holds, in any state and
-whoever entered it, and `alias_rows.held_by_accounts`: the forms any account of the org
-holds as its login handle or verified email. Each read in one statement on the head of the
-memory authority, and a read that fails raises; under each authority."""
+whoever entered it; `alias_rows.held_by_accounts`: the forms any account of the org holds
+as its login handle or verified email; and `alias_rows.released_by_accounts`: the forms a
+released account keeps from the login its release cleared. Each read in one statement on
+the head of the memory authority, and a read that fails raises; under each authority."""
 
 from __future__ import annotations
 
@@ -57,6 +58,18 @@ def _account(org: str, owner: str, contact: str, active: bool, verified: bool) -
     }
 
 
+# The spellings each released account keeps: (org, released_aliases), stored lower-cased.
+RELEASED = [
+    ("acme", ["old.handle", "old@example.com"]),
+    ("acme", []),
+    ("other", ["bo.old@example.com"]),
+]
+
+
+def _released_of(org: str, wanted: set[str]) -> list[str]:
+    return sorted({a for o, kept in RELEASED if o == org for a in kept if a in wanted})
+
+
 def _accounts_of(rows: list[dict[str, Any]], org: str, names: set[str]) -> list[dict[str, Any]]:
     """The rows the registry read answers: those whose handle is one of `names`, or whose
     verified email is."""
@@ -103,13 +116,27 @@ def stores(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> _
         names = {a for k, v in params.items() if k.startswith("names") for a in v}
         return _accounts_of(s.accounts, params["org"], names)
 
-    ch = RecordingCH().on("FROM loom.person_aliases", answer).on("FROM loom.namespaces", accounts)
+    def released(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        s.ch.append(sql)
+        s.decision.append(ch_module.decision_reads_var.get())
+        if s.fail:
+            raise ConnectionError("down")
+        return [{"address": a} for a in _released_of(params["org"], set(params["wanted"]))]
+
+    ch = (
+        RecordingCH()
+        .on("FROM loom.person_aliases", answer)
+        .on("arrayIntersect(released_aliases", released)
+        .on("FROM loom.namespaces", accounts)
+    )
     ch.install(monkeypatch, "server.auth.alias_rows")
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
         s.pg.append((sql, args))
         if s.fail:
             raise ConnectionError("down")
+        if "unnest(n.released_aliases)" in sql:
+            return [{"a": a} for a in _released_of(args[0], set(args[1]))]
         if "FROM loom.namespaces" in sql:
             return _accounts_of(s.accounts, args[0], set(args[1]))
         org, addresses = args[0], set(args[1])
@@ -214,3 +241,37 @@ async def test_a_failed_account_read_raises(stores: _Stores) -> None:
     stores.fail = True
     with pytest.raises(ConnectionError):
         await alias_rows.held_by_accounts("acme", ["kim.lee@example.com"])
+
+
+# ---- the spellings a released account keeps ----
+
+
+async def test_a_form_a_released_account_keeps_is_held(stores: _Stores) -> None:
+    """Fails when an address stops counting once a release cleared the login that held
+    it: the registry keeps it only in `released_aliases`."""
+    forms = ["Old@example.com", "kim.lee@example.com", "bo.old@example.com", "x@example.com"]
+    # A live account's email is `held_by_accounts`'s; another org's release holds nothing.
+    assert await alias_rows.released_by_accounts("acme", forms) == {"old@example.com"}
+    wanted = ["bo.old@example.com", "kim.lee@example.com", "old@example.com", "x@example.com"]
+    if pg.enabled():
+        ((sql, args),) = stores.pg
+        assert stores.ch == [] and args == ("acme", wanted)
+        # On the GIN index of the released spellings' keys, under its predicate.
+        assert "n.released_aliases <> '{}'" in sql
+        assert "loom.email_keys(n.released_aliases) && loom.email_keys($2::text[])" in sql
+    else:
+        (sql,) = stores.ch
+        assert stores.pg == [] and stores.decision == [True]
+        # Every version of a row holds the spellings of those before it.
+        assert "FINAL" not in sql and "hasAny(released_aliases" in sql
+
+
+async def test_no_released_form_sends_no_statement(stores: _Stores) -> None:
+    assert await alias_rows.released_by_accounts("acme", ["", ""]) == set()
+    assert stores.ch == [] and stores.pg == []
+
+
+async def test_a_failed_released_read_raises(stores: _Stores) -> None:
+    stores.fail = True
+    with pytest.raises(ConnectionError):
+        await alias_rows.released_by_accounts("acme", ["old@example.com"])

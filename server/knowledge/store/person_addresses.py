@@ -4,12 +4,17 @@ person is deactivated, renamed or deleted, so a mail source's personal-mailbox g
 person's. Every statement of the table is here.
 
 A row holds `person_hash(org, "email", address)` and never the address. A provisioning
-write records every address its user row holds before and after it, the cell token's
-under org '' and an org token's under the org (`server.auth.scim`, through the recorder
-`server/wiring.py` hands it), so the guard reads both. A write keeps the first time an
-address was seen and moves the last one; nothing deletes a row but the org's own
-deletion: the table is a refusal record that outlives the person on purpose, as the
-erasure keep-out entries do."""
+write records each address it drops from a user row, before the row is written, the cell
+token's under org '' and an org token's under the org (`server.auth.scim`, through the
+recorder `server/wiring.py` hands it), so the guard reads both. The row keeps its email and
+every address it still holds, which the guard reads from the row itself. A write keeps the
+first time an address was seen and moves the last one; nothing deletes a row but the org's
+own deletion: the table is a refusal record that outlives the person on purpose, as the
+erasure keep-out entries do.
+
+The table lives beside the org identity source's store (`org_identity`), the other person
+store only the knowledge plane reads: the guard is its one reader, and the provisioning
+store, which writes it, reaches it through the recorder, as it must reach any plane."""
 
 from __future__ import annotations
 
