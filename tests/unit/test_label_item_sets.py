@@ -1,0 +1,180 @@
+"""A label's per-item entries as an interned item set: the set's id and the label's id
+(`label_scope.item_set_id`, `label_identity`), the kept person entry, and the stores that
+keep a set once (`label_item_sets`, its Postgres twin, `labels.record_item_set`)."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+
+from server.core import ch, pg, set_ids
+from server.core.errors import DerivationPendingError
+from server.core.label_scope import (
+    AdmitContext,
+    ItemRef,
+    entry_admitted,
+    is_kept_entry,
+    item_key,
+    item_set_id,
+    kept_entry,
+    label_identity,
+    person_of,
+)
+from server.memory.app import labels
+from server.memory.store import label_item_sets, label_item_sets_pg
+
+ORG = "acme"
+A = ItemRef("acl-" + "a" * 24, "https://docs.example.com/a")
+B = ItemRef("acl-" + "a" * 24, "https://docs.example.com/b")
+C = ItemRef("acl-" + "c" * 24, "https://docs.example.com/a")
+WAITED = {"insert_quorum": "auto", "insert_quorum_parallel": 0, "async_insert": 0}
+
+
+# --- identity -------------------------------------------------------------------------
+
+
+def test_an_item_set_id_ignores_order_and_repetition() -> None:
+    assert item_set_id([A, B, C]) == item_set_id([C, A, B, A]) != 0
+    assert item_set_id([]) == 0
+    assert item_set_id([A]) != item_set_id([B]) != item_set_id([C])
+    assert item_key(A) == f"{A.mirror}\x1f{A.source_uri}"
+
+
+def test_a_label_without_items_keeps_its_entries_id() -> None:
+    entries = ("r1#0", "user:p1")
+    assert label_identity(entries, 0) == set_ids.set_id(entries)
+    items = item_set_id([A, B])
+    assert label_identity(entries, items) not in (0, set_ids.set_id(entries))
+    assert label_identity(entries, items) != label_identity(entries, item_set_id([A]))
+    # A label of items alone has an id, so it is stored in a shadow as any other label.
+    assert label_identity((), items) != 0
+
+
+_CONTEXTS = [
+    AdmitContext(frozenset({"r1#0"})),
+    AdmitContext(reader="p1"),
+    AdmitContext(reader="p1", audience="user:p1"),
+    AdmitContext(reader="p1", audience="group:g"),
+    AdmitContext(reader="p1", bot="sa:x"),
+    AdmitContext(bot="sa:x", audience="user:p1"),
+    AdmitContext(bot="sa:x"),
+    AdmitContext(reader="p2"),
+]
+
+
+@pytest.mark.parametrize("ctx", _CONTEXTS)
+@pytest.mark.parametrize("entry", ["user:p1", "user:p1/sa:x", "user:p1/sa:y", "user:p10"])
+def test_a_kept_entry_is_held_as_the_entry_it_extends(entry: str, ctx: AdmitContext) -> None:
+    kept = entry + "#kept"
+    assert is_kept_entry(kept) and not is_kept_entry(entry)
+    assert entry_admitted(kept, ctx) == entry_admitted(entry, ctx)
+    assert person_of(kept) == person_of(entry)
+
+
+def test_the_kept_entry_of_a_person_is_lower_cased() -> None:
+    assert kept_entry("P1") == "user:p1#kept"
+    assert person_of(kept_entry("P1")) == "p1"
+
+
+# --- the ClickHouse store -------------------------------------------------------------
+
+
+class _CH:
+    def __init__(self) -> None:
+        self.inserts: list[tuple[str, list[dict[str, Any]], dict[str, Any]]] = []
+        self.reads: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
+        self.answer: list[dict[str, Any]] = []
+        self.fail = False
+
+    async def insert(
+        self, table: str, rows: list[dict[str, Any]], settings: dict[str, Any] | None = None
+    ) -> None:
+        if self.fail:
+            raise RuntimeError("quorum lost")
+        self.inserts.append((table, rows, dict(settings or {})))
+
+    async def query_all(
+        self, sql: str, params: Any = None, settings: Any = None, **_: Any
+    ) -> list[dict[str, Any]]:
+        sequential = {"sequential": ch.sequential_reads_active()}
+        self.reads.append((sql, dict(params or {}), {**(settings or {}), **sequential}))
+        return self.answer
+
+
+@pytest.fixture
+def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[_CH]:
+    fake = _CH()
+    monkeypatch.setattr(ch, "get_client", lambda: fake)
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    labels._known_item_sets.clear()
+    yield fake
+    labels._known_item_sets.clear()
+
+
+async def test_a_set_is_one_waited_insert_of_its_sorted_items(client: _CH) -> None:
+    await label_item_sets.insert_set(ORG, 7, [C, A, B, A])
+    ((table, rows, settings),) = client.inserts
+    assert table == "loom.label_item_sets" and settings == WAITED
+    assert [(r["mirror"], r["source_uri"]) for r in rows] == [
+        (A.mirror, A.source_uri),
+        (B.mirror, B.source_uri),
+        (C.mirror, C.source_uri),
+    ]
+    assert {r["item_set_id"] for r in rows} == {7} and {r["org"] for r in rows} == {ORG}
+
+
+async def test_the_sets_holding_an_item_are_read_consistently(client: _CH) -> None:
+    client.answer = [{"item_set_id": 3}, {"item_set_id": 9}]
+    assert await label_item_sets.sets_holding(ORG, [B, A, A]) == [3, 9]
+    ((sql, params, settings),) = client.reads
+    assert "(mirror, source_uri) IN {items:Array(Tuple(String, String))}" in sql
+    assert params["items"] == [(A.mirror, A.source_uri), (B.mirror, B.source_uri)]
+    assert settings == {"use_query_condition_cache": 0, "sequential": True}
+    assert await label_item_sets.sets_holding(ORG, []) == []
+    assert len(client.reads) == 1
+
+
+async def test_record_item_set_writes_a_set_once_and_answers_its_id(client: _CH) -> None:
+    set_id = await labels.record_item_set(ORG, [B, A])
+    assert set_id == item_set_id([A, B])
+    assert await labels.record_item_set(ORG, {A, B}) == set_id
+    assert len(client.inserts) == 1
+    assert await labels.record_item_set(ORG, []) == 0
+    assert len(client.inserts) == 1
+
+
+async def test_a_set_not_stored_is_refused_and_not_remembered(client: _CH) -> None:
+    client.fail = True
+    with pytest.raises(DerivationPendingError):
+        await labels.record_item_set(ORG, [A])
+    client.fail = False
+    await labels.record_item_set(ORG, [A])
+    assert len(client.inserts) == 1
+
+
+# --- the Postgres twin ----------------------------------------------------------------
+
+
+async def test_the_postgres_twin_binds_the_id_as_a_bigint(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def execute(sql: str, *args: Any) -> None:
+        sent.append((sql, args))
+
+    async def fetch_rows(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append((sql, args))
+        return [{"item_set_id": set_ids.pg_int64(2**63 + 5)}]
+
+    monkeypatch.setattr(label_item_sets_pg.pg, "execute", execute)
+    monkeypatch.setattr(label_item_sets_pg.pg, "fetch_rows", fetch_rows)
+    await label_item_sets_pg.insert_set(ORG, 2**63 + 5, [B, A])
+    sql, args = sent[0]
+    assert "ON CONFLICT (org, item_set_id, mirror, source_uri) DO NOTHING" in sql
+    mirrors, uris = [A.mirror, B.mirror], [A.source_uri, B.source_uri]
+    assert args == (ORG, set_ids.pg_int64(2**63 + 5), mirrors, uris)
+    assert await label_item_sets_pg.sets_holding(ORG, [A]) == [2**63 + 5]
+    # An item Postgres cannot store is held by no set, and reads nothing.
+    assert await label_item_sets_pg.sets_holding(ORG, [ItemRef("m", "a\x00b")]) == []
+    assert len(sent) == 2

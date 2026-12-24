@@ -69,7 +69,7 @@ from server.memory.domain.labels import (
     ns_of,
 )
 from server.memory.domain.run_reads import READS_MAX, RunReads, entry_text
-from server.memory.store import label_sets, label_sets_pg
+from server.memory.store import label_item_sets, label_item_sets_pg, label_sets, label_sets_pg
 from server.memory.store.label_sets import RemovalKey
 from server.observability import metrics, run_context
 from server.observability.invocation import call_transport
@@ -912,6 +912,29 @@ def set_stored(org: str, target: str, label: LabelSet) -> None:
     shadow = naming.shadow_of(target)
     _known_sets.put((org, shadow, label.label_set_id), True)
     namespace_labels.drop_shadow_sets(org, shadow)
+
+
+# The item sets this process stored, so a later write of the same items stores none again.
+_known_item_sets: TtlCache[tuple[str, int], bool] = TtlCache(
+    3600, name="memory.label_item_sets_written", maxsize=100_000
+)
+
+
+async def record_item_set(org: str, items: Collection[label_scope.ItemRef]) -> int:
+    """Store the item set of `items` and answer its id (0 for none), before the label set
+    that names it and before any row that carries it, by a waited insert (Postgres under
+    its authority). Raises `DerivationPendingError` when the write fails: the caller
+    stores neither, and retries."""
+    set_id = label_scope.item_set_id(items)
+    if not set_id or _known_item_sets.get((org, set_id)) is not None:
+        return set_id
+    store = label_item_sets_pg if pg.enabled() else label_item_sets
+    try:
+        await store.insert_set(org, set_id, sorted(set(items)))
+    except Exception as e:  # any failure: a set not stored names no row, the caller retries
+        raise DerivationPendingError(DERIVATION_PENDING_TEXT) from e
+    _known_item_sets.put((org, set_id), True)
+    return set_id
 
 
 async def _nothing() -> None:

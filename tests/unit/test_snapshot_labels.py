@@ -164,7 +164,15 @@ async def test_a_postgres_snapshot_reads_the_namespace_and_its_shadow(
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "live_heads_in", live_heads_in)
     monkeypatch.setattr(label_scope, "scope", scope)
-    monkeypatch.setattr(label_scope, "admits", lambda h, s: True)
+    modes: list[str] = []
+
+    def admits(h: Any, s: Any, *, per_item: str = "admitted") -> bool:
+        modes.append(per_item)
+        return True
+
+    monkeypatch.setattr(label_scope, "admits", admits)
     rows = await snapshot_rows.read_namespace(None, org="o", namespace="team")
     assert [r["memory_key"] for r in rows] == ["1", "2"]
     assert sorted(set(read)) == ["team", "team~derived"]
+    # A row whose label carries items is not exported: the payload carries no items.
+    assert set(modes) == {"none"}

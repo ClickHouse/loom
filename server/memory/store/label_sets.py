@@ -36,9 +36,17 @@ LIMIT {_ENTRIES_MAX}
 
 
 async def insert_set(
-    org: str, shadow: str, label_set_id: int, entries: Sequence[str], *, actor: str
+    org: str,
+    shadow: str,
+    label_set_id: int,
+    entries: Sequence[str],
+    *,
+    actor: str,
+    item_set_id: int = 0,
+    item_count: int = 0,
 ) -> None:
-    """Store one label set of `shadow`: the entries `label_set_id` stands for, live."""
+    """Store one label set of `shadow`: the entries `label_set_id` stands for and the item
+    set it carries with its size (0 for none, `label_item_sets`), live."""
     row = {
         "org": org,
         "namespace": shadow,
@@ -46,6 +54,8 @@ async def insert_set(
         "input_namespaces": list(entries),
         "actor": actor,
         "removed": 0,
+        "item_set_id": item_set_id,
+        "item_count": item_count,
     }
     await ch.get_client().insert(SETS, [row], settings=dict(_WRITE_SETTINGS))
 

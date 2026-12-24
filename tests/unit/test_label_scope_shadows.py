@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from server.auth import authz, namespace_labels, reach
-from server.auth.namespace_labels import NamespaceLabelFacts, _OrgState
+from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSet, _OrgState
 from server.core import label_scope
 from server.core.label_scope import AdmitContext, LabelScope
 from server.memory.api.models_crud import MemorySetOutput
@@ -162,7 +162,7 @@ class _Sets:
         self.asked.append(list(shadows))
         if self.fail:
             raise RuntimeError("replica down")
-        return {s: self.held.get(s, ()) for s in shadows}
+        return {s: tuple(ShadowSet(*x) for x in self.held.get(s, ())) for s in shadows}
 
 
 @pytest.fixture
@@ -174,7 +174,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
         return name in w.reads
 
     async def state(org: str) -> _OrgState:
-        return _OrgState(facts={}, hidden=frozenset())
+        return _OrgState(
+            facts={}, labelled=frozenset(), incarnations={}, default_labels={}, working=frozenset()
+        )
 
     async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
         return {n: NamespaceLabelFacts() for n in names}

@@ -95,7 +95,10 @@ async def test_residue_census_counts_the_whole_list() -> None:
     # `handler_checks`), and `loom.instance_transfer_orgs` has no namespace column.
     org_wide = ("FROM loom.idempotency", "FROM loom.instance_transfer_orgs")
     scoped = [q for q, _ in ch.queries if not any(t in q for t in org_wide)]
-    assert all("namespace IN {ns:Array(String)}" in q for q in scoped)
+    # A label's items belong to the namespace of their mirror.
+    by_mirror = [q for q in scoped if "FROM loom.label_item_sets" in q]
+    assert by_mirror and all("mirror IN {ns:Array(String)}" in q for q in by_mirror)
+    assert all("namespace IN {ns:Array(String)}" in q for q in scoped if q not in by_mirror)
     assert all(p["ns"] == ["a", "b"] for _, p in ch.queries)
 
 

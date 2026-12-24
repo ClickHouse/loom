@@ -28,6 +28,10 @@ from server.tasks.domain.reminders import REMINDER_KIND
 
 NS_EQ = "namespace = {ns:String}"
 NS_IN = "namespace IN {ns:Array(String)}"
+# A label's item of a mirror namespace (`loom.label_item_sets`): the namespace is the
+# item's mirror. A namespace list rewrites it to `IN` as NS_EQ (`ns_list_predicate`).
+MIRROR_NS_EQ = "mirror = {ns:String}"
+MIRROR_NS_IN = "mirror IN {ns:Array(String)}"
 
 
 def session_pred(column: str) -> str:

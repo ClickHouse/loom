@@ -147,9 +147,9 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
     # entries, the live sources' approved operations, the catalogue's counts and clocks
     # of each source, the links, aliases, facet values, derivation records and audit
     # samples derived from its items, the vocabulary refs anchored in a code namespace, and
-    # the label sets and removal entries of the namespace and its derived shadow, and the
-    # runs' reads of the namespace
-    assert len(out) == 165 and sum(out.values()) == 0
+    # the label sets and removal entries of the namespace and its derived shadow, the items
+    # of per-item labels in its mirrors, and the runs' reads of the namespace
+    assert len(out) == 167 and sum(out.values()) == 0
     # A tombstoned row is residue too: no count reads FINAL or a live predicate.
     for sql, _ in ch.query_one_calls:
         assert " FINAL" not in sql and "tombstoned_at" not in sql, sql
@@ -160,7 +160,9 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
         if "FROM loom.idempotency" in sql or "FROM loom.instance_transfer_orgs" in sql:
             assert "namespace" not in sql
             continue
-        assert "namespace = {ns:String}" in sql and params["ns"] == "ns"
+        # a label's items belong to the namespace of their mirror
+        scoped = "mirror" if "FROM loom.label_item_sets" in sql else "namespace"
+        assert f"{scoped} = {{ns:String}}" in sql and params["ns"] == "ns"
 
 
 def test_the_census_counts_every_row_of_the_scope_without_final() -> None:
@@ -276,9 +278,10 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
     assert {"loom.item_links", "loom.document_facet_items", "loom.link_audit_labels"} <= set(out)
     # the label sets that hold the user's person entry
     assert "loom.label_sets" in out and "loom.label_removals" not in out
+    assert "loom.label_item_sets" not in out  # an item names no person
     # the runs' reads the user made or that were made for them
     assert "loom.run_reads" in out
-    assert len(out) == 108
+    assert len(out) == 109
     assert "loom.shared" in out  # the copies promoted from the user or a summary of them
     assert "loom.blob_uploads" in out  # who uploaded what: the user's go
     # the user's supporter rows, and any bot-rule candidate left with no supporter

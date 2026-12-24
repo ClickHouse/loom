@@ -402,7 +402,7 @@ async def _set_entries(org: str, wanted: Mapping[str, set[int]]) -> set[str]:
             raise namespace_labels.LabelStateUnavailable() from e
         missing: dict[str, set[int]] = {}
         for shadow, ids in wanted.items():
-            held = dict(sets.get(shadow, ()))
+            held = {s.label_set_id: s.entries for s in sets.get(shadow, ())}
             for set_id in ids:
                 if set_id in held:
                     out.update(held[set_id])

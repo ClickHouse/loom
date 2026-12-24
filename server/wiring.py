@@ -11,8 +11,9 @@ an unlisted host (a metric, a log line and a ledger row), the guard it runs befo
 each statement in Postgres mode (the security mirrors' barrier and write guard), the
 retention stamps it puts on each row of a table under namespace retention, the writer
 a Postgres commit's audit row names and a namespace's review rule judges, the
-reader of the required regression suites a memory commit asks, and the content tables and
-writer the governance journal's guard and governed writes read.
+reader of the required regression suites a memory commit asks, the content tables and
+writer the governance journal's guard and governed writes read, and the check a label's
+per-item entries are read through.
 Every process entry point calls `wire()` once before it serves: server/main.py
 at import, the worker and the CLI before they run, the test suites from their
 conftest.
@@ -26,7 +27,15 @@ def wire() -> None:
     from server.code.app.index import tier_health
     from server.code.app.index import tier_lags as tier_lag_rows
     from server.code.domain.index import repos, tier_lags
-    from server.core import governance_journal, hosts, pg, pg_code_repos, pg_mirrors, pg_registry
+    from server.core import (
+        governance_journal,
+        hosts,
+        label_scope,
+        pg,
+        pg_code_repos,
+        pg_mirrors,
+        pg_registry,
+    )
     from server.core.ch import add_insert_observer, add_statement_guard
     from server.core.datetimes import utc_now
     from server.core.retention_stamps import set_row_stamper
@@ -34,7 +43,7 @@ def wire() -> None:
     from server.erasure.store.consent import ConsentPolicy, use_policy
     from server.identity.app import retention_stamp
     from server.identity.app.directory import IdentityDirectory
-    from server.knowledge.app import anchor_lag
+    from server.knowledge.app import anchor_lag, item_check
     from server.knowledge.domain.live_chunks import live_chunk_sql
     from server.memory.app import (
         blacklist_guard,
@@ -67,6 +76,7 @@ def wire() -> None:
         pg_registry.register_mirror()
         pg_code_repos.register_mirror()
     set_row_stamper(retention_stamp.stamp_rows)
+    label_scope.install_item_check(item_check.check)
     use_directory(IdentityDirectory())
     use_observer(schedule)
     pg_publish.use_writer(provenance.writer_actor)

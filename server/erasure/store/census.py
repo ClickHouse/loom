@@ -46,6 +46,7 @@ from server.erasure.store.predicates import (
     HOOK_CALLER_UP_TO,
     JOB_PERSON,
     LABEL_ACTOR,
+    MIRROR_NS_EQ,
     MISS_ASKER,
     NS_EQ,
     ORPHAN_LEARNINGS,
@@ -1020,11 +1021,13 @@ _CENSUS: tuple[Substrate, ...] = (
         SPELLING_TABLE, USER_LIVE_SEARCH_NAMESPACES, "term_aggregates.delete", "memory.retire"
     ),
     # Label state (docs/architecture/labels.md): which label entries each of a shadow's
-    # set ids stands for, and a target's removal entries; namespace names, set ids and
-    # person entries, no content. A user's sets are those that hold the user's person
-    # entry; a removal entry names no person.
+    # set ids stands for, a target's removal entries and the items per-item labels carry;
+    # namespace names, set ids, person entries and item addresses, no content. A user's
+    # sets are those that hold the user's person entry; a removal entry and an item name
+    # no person. An item belongs to the namespace of its mirror.
     Substrate("loom.label_sets", LABEL_SET_USER, "label_state.delete", "label_state.delete"),
     Substrate("loom.label_removals", None, "label_state.delete", None),
+    Substrate("loom.label_item_sets", None, "label_state.delete", None, ns_pred=MIRROR_NS_EQ),
 )
 
 # Steps that mutate a table the census does not count, with the reason. The

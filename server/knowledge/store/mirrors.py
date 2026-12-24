@@ -44,6 +44,26 @@ async def _ch_mirrors_of(
     return {str(r["mirror"]): str(r["namespace"]) for r in rows}
 
 
+async def namespaces_of(
+    org: str, mirrors: Sequence[str], *, live_only: bool = False, ch: _CHClient | None = None
+) -> dict[str, str]:
+    """The namespace of each of `mirrors` the registry names ({mirror: namespace}), the
+    reverse of `mirrors_of`: every one, written `deleted` or not, or with `live_only` those
+    not yet written `deleted`."""
+    if not mirrors:
+        return {}
+    if pg.enabled():
+        return await pg_knowledge_mirrors.namespaces_of(org, mirrors, live_only=live_only)
+    live = " AND NOT deleted" if live_only else ""
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT mirror, namespace FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND mirror IN {mirrors:Array(String)}"
+        f"{live} ORDER BY mirror",
+        params={"org": org, "mirrors": sorted(set(mirrors))},
+    )
+    return {str(r["mirror"]): str(r["namespace"]) for r in rows}
+
+
 async def owners_of(
     keys: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
 ) -> dict[tuple[str, str], str]:
@@ -148,6 +168,7 @@ __all__ = [
     "forget_frozen",
     "forget_mirrors",
     "mirrors_of",
+    "namespaces_of",
     "owners_of",
     "record_listing",
 ]

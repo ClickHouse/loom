@@ -7,8 +7,12 @@ within the quiet period, and names every registered writer bot with the commands
 pause and restore it. Below the release that reads them
 (`label_scope.LABEL_READER_MIGRATION`) a build would serve labelled rows to every reader of
 the target, so it also refuses while a shadow row, a row with removal entries or a
-namespace default label exists. Every line reads ClickHouse alone, with the deployment's
-credentials, and needs no running server (docs/operations/upgrades.md).
+namespace default label exists. Below the release that checks a label's per-item entries
+(`label_scope.PER_ITEM_LABEL_MIGRATION`) a build would serve a row whose label carries
+items to every reader its other entries admit, so the check refuses while an item set is
+stored. Every line reads ClickHouse alone, but the item sets under the Postgres memory
+authority, with the deployment's credentials, and needs no running server
+(docs/operations/upgrades.md).
 """
 
 from __future__ import annotations
@@ -16,10 +20,15 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from server.cli.doctor import FAIL, PASS, WARN, _doctor_ch_query
-from server.core import instances, naming
+from server.cli.doctor import FAIL, PASS, WARN, _doctor_ch_query, _doctor_pg_read
+from server.core import instances, naming, pg
 from server.core.ch import sequential_reads
-from server.core.label_scope import LABEL_MIGRATION, LABEL_READER_MIGRATION, LABELLED_TABLES
+from server.core.label_scope import (
+    LABEL_MIGRATION,
+    LABEL_READER_MIGRATION,
+    LABELLED_TABLES,
+    PER_ITEM_LABEL_MIGRATION,
+)
 from server.settings import settings
 
 Line = tuple[str, str, str]
@@ -71,6 +80,9 @@ FROM {table}"""
 
 _DEFAULT_LABELS = """
 SELECT count() AS n FROM loom.namespace_label_settings FINAL WHERE notEmpty(default_label)"""
+
+# Whether any label carries per-item entries: one stored item set is enough.
+_ITEM_SETS = "SELECT 1 AS held FROM loom.label_item_sets LIMIT 1"
 
 
 def _names(names: Sequence[str]) -> str:
@@ -205,28 +217,60 @@ def _label_state_line(query: Query) -> Line:
     return ("rollback_label_state", PASS, "no labelled state")
 
 
+def _pg_item_sets(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """`_ITEM_SETS` on the Postgres twin, where the item sets live under its authority."""
+
+    async def read(conn: Any) -> list[dict[str, Any]]:
+        return [dict(r) for r in await conn.fetch(sql)]
+
+    return _doctor_pg_read(read)
+
+
+def _per_item_line(query: Query) -> Line:
+    try:
+        held = bool(query(_ITEM_SETS, {}))
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("rollback_per_item_rows", FAIL, f"could not read the item sets: {e}")
+    if held:
+        return (
+            "rollback_per_item_rows",
+            FAIL,
+            "rows carry per-item entries that an older build would serve by namespace "
+            f"alone; a build below migration {PER_ITEM_LABEL_MIGRATION} runs no item's "
+            "check. Erase those rows first, or roll forward instead.",
+        )
+    return ("rollback_per_item_rows", PASS, "no label carries per-item entries")
+
+
 def rollback_checks(
     target_schema: int,
     *,
     quiet_s: int = 600,
     window_s: int = 86_400,
     query: Query | None = None,
+    pg_query: Query | None = None,
     now_ms: int | None = None,
 ) -> list[Line]:
     """The `rollback_*` doctor lines for a rollback to a build at `target_schema`. Each
     statement reads with sequential consistency; a line whose read fails FAILs (the
     registered bots' WARN says it could not read them), so the check never passes on an
-    unread store. `query` and `now_ms` stand in for ClickHouse and the clock in tests."""
+    unread store. `query` and `now_ms` stand in for ClickHouse and the clock in tests,
+    `pg_query` for Postgres under its authority."""
     import time
 
     run: Query = query or (lambda sql, params: _doctor_ch_query(settings, sql, params))
+    items: Query = run
+    if pg.enabled():
+        items = pg_query or _pg_item_sets
     now = int(time.time() * 1000) if now_ms is None else now_ms
     lines = [_target_line(target_schema)]
-    if lines[0][1] == FAIL or target_schema >= LABEL_MIGRATION:
+    if lines[0][1] == FAIL or target_schema >= PER_ITEM_LABEL_MIGRATION:
         return lines
     with sequential_reads():
-        lines += _writer_lines(run, quiet_s=quiet_s, window_s=window_s, now_ms=now)
-        lines.append(_registered_line(run))
+        if target_schema < LABEL_MIGRATION:
+            lines += _writer_lines(run, quiet_s=quiet_s, window_s=window_s, now_ms=now)
+            lines.append(_registered_line(run))
         if target_schema < LABEL_READER_MIGRATION:
             lines.append(_label_state_line(run))
+        lines.append(_per_item_line(items))
     return lines

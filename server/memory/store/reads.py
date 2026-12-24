@@ -647,8 +647,7 @@ async def get_by_id(
         return await _overlay_usage_totals(hydrated, ch) if include_usage_totals else hydrated
     params: dict[str, Any] = {"mid": memory_id, "org": org}
     label = await label_scope.scope(org, [namespace])
-    own = {"own_actor": own_actor, "table": "loom.memory"}
-    names = label_scope.key_sql(label, params, **own)
+    names = label_scope.key_sql(label, params, own_actor=own_actor, table="loom.memory")
     org_pred = f"AND org = {{org:String}} AND {names}" + scope_and(scope, params)
     # Discover the row's created_at and memory_key without FINAL, then read by them.
     # loom.memory is sorted by (org, namespace, agent, user_id, session_id, memory_key);
@@ -684,7 +683,7 @@ async def get_by_id(
         *scope_where(scope, params),
     ]
     where = [
-        label_scope.namespaces_sql(label, params, **own),
+        label_scope.namespaces_sql(label, params, own_actor=own_actor, table="loom.memory"),
         "created_at = {ca:DateTime}",
         "memory_id = {mid:UUID}",
     ]

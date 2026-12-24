@@ -514,12 +514,18 @@ def _count(counts: Counts, org: str, ns: str, section: str) -> None:
 
 
 async def _memories(
-    w: BundleWriter, ch: Any, selected: dict[str, list[str]], counts: Counts
+    w: BundleWriter,
+    ch: Any,
+    selected: dict[str, list[str]],
+    counts: Counts,
+    left_out: list[dict[str, Any]],
 ) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
     """Every live head of each namespace and of its derived shadow, as the snapshot
     payload's rows (a labelled row with its entries, which place it on import) plus their
     org and namespace; returns each (org, user id) of an end user they name, and each
-    (org, subject) of a verifier or locker."""
+    (org, subject) of a verifier or locker. A shadow row whose label carries per-item
+    entries stays behind, counted in `left_out`: the bundle carries a label as its entries
+    alone, and the target would serve the row by them."""
     from server.core.naming import is_anonymous_user, shadow_of
     from server.identity.api.models import _SnapshotMemoryRow
     from server.memory.app import snapshot_rows as snap
@@ -530,7 +536,12 @@ async def _memories(
     with w.section("memories") as sink:
         for org, names in selected.items():
             for ns, name in ((n, stored) for n in names for stored in (n, shadow_of(n))):
+                carried = await _item_label_sets(ch, org, name) if name != ns else frozenset()
+                behind = 0
                 async for r in memory_heads(ch, org, name):
+                    if carried and int(r.get("label_set_id") or 0) in carried:
+                        behind += 1
+                        continue
                     sink.write({"org": org, "namespace": ns, **snap.snapshot_fields(r, keep)})
                     _count(counts, org, ns, "memories")
                     if not is_anonymous_user(user := str(r.get("user_id") or "")):
@@ -538,7 +549,35 @@ async def _memories(
                     for col in ("verified_by", "locked_by"):
                         if who := subject_of(str(r.get(col) or "")):
                             actors.add((org, who))
+                if behind:
+                    left_out.append(
+                        {"kind": "memories_with_items", "org": org, "namespace": ns, "n": behind}
+                    )
     return users, actors
+
+
+async def _item_label_sets(ch: Any, org: str, shadow: str) -> frozenset[int]:
+    """The ids of the label sets of `shadow` that carry items, read where the label sets
+    live, with sequential consistency: each was stored before any row that carries it."""
+    from server.core.set_ids import u64
+
+    if pg.enabled():
+        if pg.unstorable((org, shadow)):
+            return frozenset()
+        rows = await pg.fetch(
+            "SELECT label_set_id FROM loom.label_sets "
+            "WHERE org = $1 AND namespace = $2 AND item_set_id <> 0",
+            org,
+            shadow,
+        )
+        return frozenset(u64(int(r["label_set_id"])) for r in rows)
+    with sequential_reads():
+        rows = await ch.query_all(
+            "SELECT label_set_id FROM loom.label_sets FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} AND item_set_id != 0",
+            params={"org": org, "ns": shadow},
+        )
+    return frozenset(int(r["label_set_id"]) for r in rows)
 
 
 async def memory_heads(ch: Any, org: str, ns: str) -> AsyncIterator[dict[str, Any]]:
@@ -561,8 +600,8 @@ async def memory_heads(ch: Any, org: str, ns: str) -> AsyncIterator[dict[str, An
             after = identity_key(page[-1])
     async for r in stream_rows(
         ch,
-        f"SELECT toString(memory_id) AS memory_id, {SNAPSHOT_SELECT} FROM loom.memory FINAL "
-        f"{usage_join('namespace')} "
+        "SELECT toString(memory_id) AS memory_id, label_set_id, "
+        f"{SNAPSHOT_SELECT} FROM loom.memory FINAL {usage_join('namespace')} "
         "WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL",
         {"org": org, "ns": ns},
     ):
@@ -888,7 +927,8 @@ async def _export(
         _write(w, "grants", grants)
         writers = await _identity_sections(w, ch, orgs, selected, content)
         counts: Counts = {}
-        users, actors = await _memories(w, ch, content, counts)
+        with_items: list[dict[str, Any]] = []
+        users, actors = await _memories(w, ch, content, counts, with_items)
         await _documents(w, ch, content, counts)
         await _deletion_refusals(w, ch, content)
         # No grant of a subject the source revoked lands, and an account it revoked lands with
@@ -896,6 +936,10 @@ async def _export(
         keys = _revocation_keys(rows, grants, users, actors | writers)
         _write(w, "revoked", await revocations(ch, keys))
         left = await _left_behind(ch, orgs, None if namespaces is None else content)
+        if with_items:
+            left["rows"] = sorted(
+                [*left["rows"], *with_items], key=lambda r: (r["kind"], r["org"], r["namespace"])
+            )
         # After the last read: one requested while the export read may have deleted rows
         # the bundle holds.
         await refuse_new_erasures(ch, orgs, erasures)

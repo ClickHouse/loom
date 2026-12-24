@@ -14,7 +14,7 @@ import pytest
 from server.auth import machines
 from server.auth.bot_flags import BotFlags
 from server.auth.jwt import AuthInfo
-from server.auth.namespace_labels import LabelStateUnavailable, NamespaceLabelFacts
+from server.auth.namespace_labels import LabelStateUnavailable, NamespaceLabelFacts, ShadowSet
 from server.core import ch, request_work
 from server.core.errors import OverloadedError, RunLabelUnavailableError
 from server.core.request_work import Served
@@ -87,7 +87,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_CH]:
         return {h for t in targets for h in SUMMARY.get(t, ())}
 
     async def shadow_sets(org: str, shadows: Any) -> dict[str, Any]:
-        return {s: SETS.get(s, ()) for s in shadows}
+        return {s: tuple(ShadowSet(*x) for x in SETS.get(s, ())) for s in shadows}
 
     monkeypatch.setattr(run_reads.namespace_labels, "facts", facts)
     monkeypatch.setattr(run_reads.namespace_labels, "removal_holders", removal_holders)

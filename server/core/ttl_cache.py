@@ -219,6 +219,7 @@ CACHE_NAMES = frozenset(
         "memory.instruction_refs_present",
         "memory.key_axis_shares",
         "memory.keyed_update_fleet",
+        "memory.label_item_sets_written",
         "memory.label_removals_written",
         "memory.label_sets_written",
         "memory.label_upkeep_resting",

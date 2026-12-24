@@ -75,11 +75,13 @@ without them. A namespace snapshot carries a row's entries and removals
 | -------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
 | `label_sets`               | `(org, namespace, label_set_id)`                         | a shadow's sets: the entries each set id stands for                                                     |
 | `label_removals`           | `(org, namespace, removed_namespace, incarnation, rule)` | the removal entries a target's rows carry, one row each                                                 |
+| `label_item_sets`          | `(org, item_set_id, mirror, source_uri)`                 | the items of each [per-item](#per-item-entries) label, one row per set and item                         |
 | `namespace_incarnations`   | `(org, namespace)`                                       | each erased namespace's incarnation, `0` for a namespace never erased                                   |
 | `namespace_label_settings` | `(org, namespace)`                                       | a namespace's `default_label`, the bots a working namespace works for, who may declassify, two switches |
 
-`label_sets` and `label_removals` have Postgres twins with the same keys. The last two
-hold no content. All four are `ReplacingMergeTree(version)`; the
+`label_sets`, `label_removals` and `label_item_sets` have Postgres twins with the same
+keys. The last two hold no content. `label_item_sets` is `ReplacingMergeTree(first_at)`
+and the others `ReplacingMergeTree(version)`; the
 [storage layout](storage-layout.md#the-clickhouse-tables) places them.
 
 `run_reads` holds what a write's labels are computed from: each namespace a run's content
@@ -807,6 +809,11 @@ made under it later reads those rows. A merge stores a memory through `memory.bu
 which labels only the import's own writes, so the plan refuses a merge of a row that
 carries a label or removals: land the namespace as a created one.
 
+Neither carries a row whose label carries [per-item entries](#per-item-entries): a
+payload and a bundle carry a label as its entries alone, and the restore or import would
+serve the row by them. A snapshot reads its rows under `per_item="none"`, and `loom
+instance export` leaves such a shadow row behind (`memories_with_items` in the manifest).
+
 ## Storing a labelled write
 
 A write whose label names a namespace is stored in its target's shadow
@@ -895,6 +902,59 @@ MCP lists `labels` on the memory and working-memory writes and hides `derived_fr
 `derived_from_run` and `derived_from_complete`; the coding listing, at its ceiling, leaves
 out `labels` on `memory.set` and `working_memory.set` too, and a call that sends it is still
 served. Over MCP the `derivation_required` refusal names only `labels`.
+
+## Per-item entries
+
+A label can carry per-item entries: the mirrored documents its row was derived from, each
+named by its mirror and source URI (`label_scope.ItemRef`). Such a row is served only to a
+request that every item's current access list admits, as a read of the item's mirror
+admits its copy.
+
+The items of a label are stored once per distinct set in `label_item_sets`, one row per
+set and item, under the set's id (`label_scope.item_set_id`, the id of its item keys,
+whatever their order). The label set names that id and how many items it holds
+(`label_sets.item_set_id`, `item_count`), and its own id covers them
+(`label_scope.label_identity`: the id of its entries with `items:<set id>` beside them),
+so a row's own columns do not change, and a label of items alone has an id and is stored
+in a shadow as any other label is. `labels.record_item_set` stores a set by a waited
+insert before the label set that names it and before any row that carries it; a set
+already stored is not written again. An item is never an entry of `input_namespaces`.
+
+`_with_shadows` loads the item set of each label set whose entries the request holds
+(`namespace_labels.item_sets`: one statement, read with sequential consistency, or from
+Postgres under its authority), once per request. A set that loads fewer items than its
+`item_count` is refused: an erasure took part of it. The items of the sets left are
+checked once per distinct item per request (`namespace_labels.items_admitted`) by the
+check the knowledge plane installs (`server/knowledge/app/item_check.py`): each mirror
+maps to the namespace it mirrors, the request must reach that namespace
+(`authz.row_reach`), and one read plan over the namespaces left checks each item, 500 at
+a time, as a mirror read checks a copy (`source_access.ReadPlan.check`): its document
+still serves it, its source's listing is current, and its list admits the reader. A read
+narrowed to an audience gets a plan that admits no item. A set is readable when every
+item is admitted: it joins the shadow's readable sets, and `LabelScope.per_item` names
+it. An answer that could not be verified, a check that fails and a process with no check
+installed admit nothing. Past `LABEL_ITEMS_CHECKED_MAX` (20,000) distinct items in one
+request, the remaining sets are refused and `loom.labels.per_item_check_capped` counts
+them; no reply says so. The check runs before any statement, so no page, count or cut
+sees a refused row. No set that carries items is withheld for a count: its check ran for
+the request alone.
+
+A read's `per_item` keyword (`label_scope.PerItemMode`) says which of those rows it lets
+in: `admitted` (the default) every readable one, `none` none, and `own` only those the
+reader wrote (its `actor`, on a table that names the writer; elsewhere `own` reads as
+`none`). `label_scope.per_item_ceiling` bounds every read inside a block. Past
+`SHADOW_IDS_BOUND_MAX` the subquery reads only the sets that carry no items, and the
+checked per-item sets are bound beside it, since no statement can run an item's check.
+
+A person entry has a kept form, `user:<p>#kept`, held as `user:<p>` is held.
+
+Some surfaces cannot run the check for whoever reads them, and each decides by the row's
+own namespace, never by the label state: every labelled row lives in a shadow, and a
+shadow's name is reserved. The SQL surface's views serve no row of a reserved name
+([SQL surface](../reference/sql-surface.md)). A change in a shadow raises no webhook
+event (`webhooks.announce`). The pull request block (`decision.pr_block`) and the
+instructions plan (`memory.instructions_plan`) read under `per_item_ceiling("none")`:
+their text is published to readers no check ran for.
 
 ## One current version per key
 
@@ -987,13 +1047,16 @@ the erasure was recorded, in nanoseconds, also the row's version, so a resumed r
 the same row and a replayed older erasure never takes a newer one back. A label entry of
 an earlier incarnation is then held by no reader, whatever later steps leave.
 `label_state.delete` deletes the namespaces' label sets and removal entries and the named
-namespaces' label settings, so a later owner of the name inherits none;
-`pg_label_state.delete` deletes the Postgres twins. A row of another namespace labelled
+namespaces' label settings, so a later owner of the name inherits none, and the item sets'
+rows of each erased mirror, so every label set that carried one of its items loads short
+and is read by no one; `pg_label_state.delete` deletes the Postgres twins. A document
+purge leaves the item rows that name it: a purged item admits no reader, so every label
+that carries it is refused, and the erasure of its mirror deletes them. A row of another namespace labelled
 with an erased namespace's earlier incarnation, or carrying a removal of it, is held by
 no reader once the incarnation moves: it is served to no one, and stays stored until an
 erasure of the namespace that holds it. `namespace.delete`, which keeps the data for a
 restore, moves no incarnation. A user erasure deletes the label sets
-that hold the user's person entry, plain or in a bot's form, in any case, in both stores; a
+that hold the user's person entry, plain, kept or in a bot's form, in any case, in both stores; a
 run's read of a person entry names that person among its `subjects`, so the same erasure
 reaches it.
 
@@ -1029,6 +1092,11 @@ A build before `label_scope.DERIVED_LABEL_MIGRATION` drops the label columns of 
 row it rewrites: an entity summary, a community, a thread, a link, a facet or a
 derivation record. Until every live build runs it, a derivation leaves out every row that
 carries removals, so no derived row needs them.
+
+A build before `label_scope.PER_ITEM_LABEL_MIGRATION` reads a label set by its entries
+alone, so it would serve a row whose label carries items to every reader those entries
+admit: `loom doctor --rollback-to` refuses a rollback below that migration while an item
+set is stored. From that migration on no webhook event leaves for a shadow row.
 
 A build that does not label working-memory blocks reads and writes a block under its
 target alone and serves no shadow row: its write over a block stored in the shadow starts

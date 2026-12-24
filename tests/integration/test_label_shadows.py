@@ -55,7 +55,7 @@ async def test_a_labelled_write_stores_its_set_and_removal_once(client: Any) -> 
     await labels.record_write(org, "c", label, actor="sa:x")  # the summary holds it live
     assert await _count(client, "loom.label_removals", org) == 1
     sets = await namespace_labels.shadow_sets(org, ["c~derived"])
-    assert sets["c~derived"] == ((label.label_set_id, ("r1#0", "r2#0")),)
+    assert sets["c~derived"] == (namespace_labels.ShadowSet(label.label_set_id, ("r1#0", "r2#0")),)
 
 
 async def test_a_shadow_past_the_id_bound_reads_its_sets_in_a_subquery(client: Any) -> None:

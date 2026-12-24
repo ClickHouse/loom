@@ -132,3 +132,57 @@ async def test_a_merge_refuses_a_row_that_carries_a_label_or_removals(
     for source in ROWS[1:]:
         why = await imp._landing_problem(merge, imp._row(run, merge, dict(source)), now)
         assert why is not None and why.startswith("it carries a label or removals")
+
+
+class _Sink:
+    def __init__(self) -> None:
+        self.rows: list[dict[str, Any]] = []
+
+    def __enter__(self) -> _Sink:
+        return self
+
+    def __exit__(self, *_: Any) -> None:
+        return None
+
+    def write(self, row: dict[str, Any]) -> None:
+        self.rows.append(row)
+
+
+async def test_an_export_leaves_a_row_whose_label_carries_items_behind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A bundle carries a label as its entries alone, so the target would serve a row whose
+    label carries items by them: the export leaves it behind and counts it."""
+    from server.cli import instance_export as exp
+    from server.core import pg
+
+    sink = _Sink()
+    heads = {
+        "team": [{**_head("plain"), "label_set_id": 0}],
+        "team~derived": [
+            {**_head("labelled"), "label_set_id": 7},
+            {**_head("items"), "label_set_id": 8},
+            {**_head("items2"), "label_set_id": 8},
+        ],
+    }
+    asked: list[tuple[str, dict[str, Any]]] = []
+
+    async def memory_heads(ch: Any, org: str, ns: str) -> AsyncIterator[dict[str, Any]]:
+        for r in heads[ns]:
+            yield r
+
+    class _CH:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            asked.append((sql, params))
+            return [{"label_set_id": 8}]
+
+    monkeypatch.setattr(exp, "memory_heads", memory_heads)
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    writer = SimpleNamespace(section=lambda name: sink)
+    left: list[dict[str, Any]] = []
+    await exp._memories(writer, _CH(), {"acme": ["team"]}, {}, left)  # type: ignore[arg-type]
+    assert [r["memory_key"] for r in sink.rows] == ["plain", "labelled"]
+    assert left == [{"kind": "memories_with_items", "org": "acme", "namespace": "team", "n": 2}]
+    # Only the shadow's label sets are read, those that carry items.
+    ((sql, params),) = asked
+    assert "item_set_id != 0" in sql and params == {"org": "acme", "ns": "team~derived"}

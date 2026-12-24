@@ -153,6 +153,7 @@ def set_current_auth(auth: AuthInfo | None) -> None:
     creator_grant_memo.set({} if getattr(auth, "creator", "") else None)
     namespace_labels.scope_memo.set(None)
     namespace_labels.reads_memo.set(None)
+    namespace_labels.items_memo.set(None)
     # every ClickHouse query of this request draws the caller's own quota bucket
     set_quota_key(quota_key_for(auth))
 

@@ -207,6 +207,11 @@ NOT_DOCUMENT_CONTENT: Final = {
         "an erasure's wait on a held document: an address and hold numbers, no text; the"
         " release leg marks it done, and a done row is deleted 90 days after it finished"
     ),
+    "loom.label_item_sets": (
+        "a label's reference to an item: an address, no text; a purged item is read by"
+        " nobody, so every label that carries it is refused, and the erasure of the mirror"
+        " deletes the references"
+    ),
 }
 # The floor of a whole purge: every version. Fits UInt64 and a Postgres bigint.
 FULL: Final = pg_documents.WHOLE

@@ -1,5 +1,6 @@
 """`loom doctor --rollback-to`: a rollback below the label releases is refused while bot
-writers or labelled state exist, and never passes on a store it could not read."""
+writers, labelled state or item sets exist, and never passes on a store it could not
+read."""
 
 from __future__ import annotations
 
@@ -11,7 +12,13 @@ import pytest
 
 from server.cli import doctor, doctor_rollback
 from server.cli.doctor import FAIL, PASS, WARN
-from server.core.label_scope import LABEL_MIGRATION, LABEL_READER_MIGRATION, LABELLED_TABLES
+from server.core import pg
+from server.core.label_scope import (
+    LABEL_MIGRATION,
+    LABEL_READER_MIGRATION,
+    LABELLED_TABLES,
+    PER_ITEM_LABEL_MIGRATION,
+)
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
 NOW_MS = 10_000_000_000
@@ -31,15 +38,19 @@ class FakeCH:
         shadow: int = 0,
         removed: int = 0,
         defaults: int = 0,
+        items: bool = False,
         broken: str = "",
     ) -> None:
         self.bots, self.ledger, self.audit = bots or [], ledger or [], audit or []
         self.shadow, self.removed, self.defaults, self.broken = shadow, removed, defaults, broken
+        self.items = items
         self.tables: list[str] = []
 
     def __call__(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         if self.broken and self.broken in sql:
             raise ConnectionError("connection refused")
+        if "label_item_sets" in sql:
+            return [{"held": 1}] if self.items else []
         if "machine_identities" in sql:
             return self.bots
         if "agent_events" in sql:
@@ -70,10 +81,44 @@ def _bot(name: str, **cols: Any) -> dict[str, Any]:
     }
 
 
-def test_a_target_at_or_above_the_label_release_checks_nothing_more() -> None:
-    lines = _lines(LABEL_MIGRATION, FakeCH(bots=[_bot("x")]))
+def test_a_target_at_or_above_the_per_item_release_checks_nothing_more() -> None:
+    lines = _lines(PER_ITEM_LABEL_MIGRATION, FakeCH(bots=[_bot("x")], items=True))
     assert list(lines) == ["rollback_target"]
     assert lines["rollback_target"][0] == PASS
+
+
+def test_a_target_that_writes_labels_checks_only_the_item_sets() -> None:
+    lines = _lines(LABEL_MIGRATION, FakeCH(bots=[_bot("x")]))
+    assert list(lines) == ["rollback_target", "rollback_per_item_rows"]
+    assert lines["rollback_per_item_rows"][0] == PASS
+
+
+@pytest.mark.parametrize("target", [BELOW, BETWEEN, PER_ITEM_LABEL_MIGRATION - 1])
+def test_below_the_per_item_release_a_stored_item_set_fails(target: int) -> None:
+    grade, detail = _lines(target, FakeCH(items=True))["rollback_per_item_rows"]
+    assert grade == FAIL and f"below migration {PER_ITEM_LABEL_MIGRATION}" in detail
+
+
+def test_an_unread_item_set_store_fails() -> None:
+    grade, detail = _lines(BETWEEN, FakeCH(broken="label_item_sets"))["rollback_per_item_rows"]
+    assert grade == FAIL and detail.startswith("could not read")
+
+
+def test_under_postgres_the_item_sets_are_read_from_its_twin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    asked: list[str] = []
+
+    def twin(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        asked.append(sql)
+        return [{"held": 1}]
+
+    out = doctor_rollback.rollback_checks(
+        LABEL_MIGRATION, query=FakeCH(), pg_query=twin, now_ms=NOW_MS
+    )
+    assert dict((n, g) for n, g, _ in out)["rollback_per_item_rows"] == FAIL
+    assert asked and "loom.label_item_sets" in asked[0]
 
 
 def test_an_idle_registered_bot_passes_and_is_named_with_its_commands() -> None:

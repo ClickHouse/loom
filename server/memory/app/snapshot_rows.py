@@ -11,7 +11,9 @@ A snapshot holds the labelled rows of the namespace's derived shadow its caller 
 each with its label entries and removals; a restore stores a row with entries in the
 target's shadow, as the write that labelled it did, and its label set and removal entries
 before the rows (`record_labels`), so a restore serves no row to a reader its label
-leaves out (docs/architecture/labels.md)."""
+leaves out (docs/architecture/labels.md). A row whose label carries per-item entries is
+left out: the payload carries a label as its entries alone, and a restore would serve
+the row by them."""
 
 from __future__ import annotations
 
@@ -105,20 +107,23 @@ async def read_namespace(ch: Any, *, org: str, namespace: str) -> list[dict[str,
     """The live loom.memory rows of the namespace and of its derived shadow, oldest first,
     with every column `snapshot_fields` reads. Under Postgres, the heads the authority
     holds (every persisted column): ClickHouse may not have a committed delete yet, or may
-    never (a parked delivery). Only the rows the request's label scope admits: a snapshot
-    exports what its caller may read."""
+    never (a parked delivery). Only the rows the request's label scope admits, and none
+    whose label carries items: a snapshot exports what its caller may read, and what its
+    restore can label again."""
     if pg.enabled():
         label = await label_scope.scope(org, [namespace])
         heads: list[dict[str, Any]] = []
         for name in (namespace, naming.shadow_of(namespace)):
             after = None
             while page := await pg_memory.live_heads_in(org, name, after=after):
-                heads += [h for h in page if label_scope.admits(h, label)]
+                heads += [h for h in page if label_scope.admits(h, label, per_item="none")]
                 after = identity_key(page[-1])
         return sorted(heads, key=lambda r: r["created_at"])
     # `ns` names the namespace of the usage totals joined to the rows.
     params: dict[str, Any] = {"org": org, "ns": namespace}
-    names = await label_scope.where(params, org=org, targets=[namespace], alias="memory")
+    names = await label_scope.where(
+        params, org=org, targets=[namespace], alias="memory", per_item="none"
+    )
     return list(
         await ch.query_all(
             f"""

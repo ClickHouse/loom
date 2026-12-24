@@ -13,13 +13,14 @@ import pytest
 from server.auth import aliases, authz, namespace_labels, reach
 from server.auth.bot_flags import BotFlags
 from server.auth.jwt import AuthorizationClaims
-from server.auth.namespace_labels import NamespaceLabelFacts, _OrgState
+from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSet, _OrgState
 from server.core import label_scope
 from server.core.label_scope import AdmitContext, LabelScope
 from server.settings import settings
 
 ORG = "acme"
 P1, P1_X, P1_Y = "user:p1", "user:p1/sa:x", "user:p1/sa:y"
+KEPT = label_scope.KEPT_SUFFIX
 
 
 def _ctx(reader: str = "", bot: str = "", audience: str = "", *allowed: str) -> AdmitContext:
@@ -45,6 +46,9 @@ def _ctx(reader: str = "", bot: str = "", audience: str = "", *allowed: str) -> 
 def test_who_holds_a_person_entry(ctx: AdmitContext, held: set[str]) -> None:
     entries = {P1, P1_X, P1_Y, "user:p10", "user:p10/sa:x"}
     assert {e for e in entries if label_scope.entry_admitted(e, ctx)} == held
+    # A kept entry is held exactly as the entry it extends.
+    kept = {e + KEPT for e in entries}
+    assert {e for e in kept if label_scope.entry_admitted(e, ctx)} == {e + KEPT for e in held}
 
 
 def test_a_set_with_a_person_needs_every_namespace_too() -> None:
@@ -63,7 +67,7 @@ def test_past_the_bound_the_subquery_admits_a_person_as_the_request_does() -> No
     sql = label_scope.namespaces_sql(_scope(ids, _ctx("p1", "", "", "r1#0")), params)
     assert (params["ls_l0_a"], params["ls_l0_a_pe"], params["ls_l0_a_pp"]) == (
         ["r1#0"],
-        [P1],
+        [P1, P1 + KEPT],
         "user:p1/",
     )
     assert (
@@ -73,7 +77,7 @@ def test_past_the_bound_the_subquery_admits_a_person_as_the_request_does() -> No
     ) in sql
     params = {}
     label_scope.namespaces_sql(_scope(ids, _ctx("", "sa:x", P1)), params)
-    assert (params["ls_l0_a_pe"], params["ls_l0_a_pp"]) == ([P1_X], "")
+    assert (params["ls_l0_a_pe"], params["ls_l0_a_pp"]) == ([P1_X, P1_X + KEPT], "")
     params = {}
     label_scope.namespaces_sql(_scope(ids, _ctx("p2", "sa:x", P1)), params)
     assert (params["ls_l0_a_pe"], params["ls_l0_a_pp"]) == ([], "")
@@ -88,7 +92,7 @@ def test_the_withheld_subquery_binds_the_caller_and_the_audience_apart() -> None
     )
     params: dict[str, Any] = {}
     label_scope.withheld_sql(scope, params)
-    assert (params["lw_i0_a_pe"], params["lw_i0_r_pe"]) == ([P1], [])
+    assert (params["lw_i0_a_pe"], params["lw_i0_r_pe"]) == ([P1, P1 + KEPT], [])
 
 
 # --- whom a request reads as -----------------------------------------------------------
@@ -160,13 +164,15 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     w = SimpleNamespace(auth=None, bound=None, reads={"r1"}, bot="")
 
     async def shadow_sets(org: str, shadows: Any) -> dict[str, Any]:
-        return {s: sets.get(s, ()) for s in shadows}
+        return {s: tuple(ShadowSet(*x) for x in sets.get(s, ())) for s in shadows}
 
     async def claims_reach(auth: Any, org: str, name: str, role: Any = None) -> bool:
         return name in w.reads
 
     async def state(org: str) -> _OrgState:
-        return _OrgState(facts={}, hidden=frozenset())
+        return _OrgState(
+            facts={}, labelled=frozenset(), incarnations={}, default_labels={}, working=frozenset()
+        )
 
     async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
         return {n: NamespaceLabelFacts() for n in names}
