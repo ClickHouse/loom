@@ -52,6 +52,16 @@ def test_an_entrys_own_declaration_replaces_the_implicit_one() -> None:
     assert cited == labels.Declared(derived_from_run="x0")
 
 
+def test_an_entry_declares_with_either_field_and_not_with_neither() -> None:
+    """Fails when an entry that sends `labels: []` or a run counts as declaring nothing,
+    so its source's flag is read for it, or one that sends neither counts as declaring."""
+    assert [labels.declares(e) for e in (_entry([]), _entry(run="x0"), _entry())] == [
+        True,
+        True,
+        False,
+    ]
+
+
 def test_the_rules_answer_an_implicit_label_as_implicit() -> None:
     implicit = compute(
         Evidence(labels_given=True, implicit=True),

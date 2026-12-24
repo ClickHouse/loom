@@ -2206,9 +2206,11 @@ def refuse_revision_put(turn: Turn, document_id: str) -> None:
 async def _put(turn: Turn, input: KnowledgeSourceWorkerPutInput) -> KnowledgeSourceWorkerPutOutput:
     refuse_revision_put(turn, input.document_id)
     now = utc_now()
-    declared = write_labels.source_entry_declaration(
-        input, derived=await source_push_turns.source_derived(turn.src, turn.config)
+    # The card's flag decides only for an entry that declares nothing.
+    derived = not write_labels.declares(input) and await source_push_turns.source_derived(
+        turn.src, turn.config
     )
+    declared = write_labels.source_entry_declaration(input, derived=derived)
     try:
         turn, permissions, home = await upload_home(turn, input, now)
     except AccessRefused as e:

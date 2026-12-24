@@ -223,7 +223,10 @@ async def handle_knowledge_source_worker_put_batch(
     turn = await turns.current(
         input.org, input.namespace, domain.normalize_name(input.name), input.claim
     )
-    derived = await source_push_turns.source_derived(turn.src, turn.config)
+    # The card's flag decides only for an entry that declares nothing.
+    derived = not all(map(write_labels.declares, input.entries)) and (
+        await source_push_turns.source_derived(turn.src, turn.config)
+    )
     src = turn.src
     async with contextlib.AsyncExitStack() as private:
         lane = _Lane(turn, input.entries, private, derived=derived)

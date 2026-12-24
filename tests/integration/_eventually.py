@@ -186,6 +186,22 @@ async def stamps_adopted() -> None:
     await asyncio.sleep(STAMP_CACHE_SECONDS + 1)
 
 
+async def until_searchable(found: Callable[[], bool], since: float) -> None:
+    """Asks `found` once a second until it holds; fails once the content lag bound of a
+    source on this deployment (its sync interval times the age objective factor, as the
+    catalogue's content clock reads it) has passed since `since`, a `time.monotonic()`."""
+    from server.knowledge.domain.source_contract import content_bound_s
+    from server.settings import settings
+
+    bound = content_bound_s(
+        settings.knowledge_source_sync_interval_seconds,
+        settings.knowledge_source_age_objective_factor,
+    )
+    while not found():
+        assert time.monotonic() - since <= bound, f"not searchable within {bound} s"
+        await asyncio.sleep(1)
+
+
 # The note in `degraded` of a search that answered without its term leg: the leg was
 # past its wait, or past its work bound, which the server notes alike.
 TERM_LEG_NOT_JOINED = "memory.search: term_definitions_withheld (TimeoutError)"

@@ -18,7 +18,8 @@ A full session replaces the source's set: `finish()` retires every copy the sess
 not name, unless the deployment's share guard holds the loss (`result.status == "held"`;
 `knowledge.source.sync_now` with `accept_absent` lets the next full session retire it).
 An incremental session (`full=False`, the default) adds and changes documents and
-retires nothing.
+retires nothing. On a source assigned `mirrored`, a copy whose access list is older than
+half the source's `permission_lag_bound_s` is sent again with the document's list.
 
 A turn lasts `turn_ends_in_s` seconds, the server's
 `knowledge_source_sync_max_pass_seconds`, and a full session must fit one turn: load a
@@ -37,8 +38,9 @@ import gzip
 import hashlib
 import time
 from collections import Counter, deque
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Literal, NotRequired, Required, TypedDict
 
@@ -174,8 +176,8 @@ class PushTurnExpired(PushError):
 
 class PushSession:
     """One turn of one push source. `full=True` replaces the source's set: `finish()`
-    retires every copy the session did not name, under the deployment's share guard.
-    `org` defaults to the Agent's."""
+    retires every copy the session did not name, under the deployment's share guard, and
+    refuses a session that named none. `org` defaults to the Agent's."""
 
     def __init__(
         self,
@@ -196,6 +198,9 @@ class PushSession:
         # Whether the claimed turn is full: one a waiting full request made full is, for an
         # incremental session too.
         self._turn_full = False
+        # Seconds after which a stored copy's access list is sent again: half the bound
+        # the server trusts a list for, on a mirrored source; 0 elsewhere.
+        self._refresh_after_s = 0
         self._claim = ""
         self._key_prefix = ""
         self._turn_ends_in_s = 0
@@ -205,6 +210,8 @@ class PushSession:
         self._buffer: list[dict[str, Any]] = []
         self._buffer_chars = 0
         self._named: set[str] = set()
+        # Ids keep() named whose stored access list is due: each may still be put once.
+        self._stale_kept: set[str] = set()
         self._counts: Counter[str] = Counter()
         self._refused: Counter[str] = Counter()
         self._written = self._unchanged = self._retired = self._absent_held = 0
@@ -250,9 +257,12 @@ class PushSession:
                 )
             await _sleep(float(answer.get("retry_after_s") or 0))
         if self.full and not self._turn_full:
-            await self._close("partial")
+            # The turn started with a plain request the full one could not replace, as one
+            # a running turn held when the session asked: its empty listing answers that
+            # request, and the full request waits for the next turn.
+            await self._close("complete")
             raise PushError(
-                "the claimed turn is not full: an earlier request of the source was waiting; "
+                "the claimed turn is not full: a plain request of the source was waiting; "
                 "run the session again"
             )
         return self
@@ -271,7 +281,7 @@ class PushSession:
         self._result = PushResult(status="partial")
         # The turn ends with the error; one that already ended answers CLAIM_LOST.
         with contextlib.suppress(LoomError):
-            await self._commit(done=True, error="internal", guarded=False)
+            await self._commit(done=True, error="internal")
 
     def _open(self, answer: dict[str, Any]) -> None:
         self._claim = str(answer["claim"])
@@ -281,9 +291,11 @@ class PushSession:
         turn = answer.get("source") or {}
         self._turn = (str(turn.get("namespace") or ""), str(turn.get("name") or ""))
         self._turn_full = bool(turn.get("full"))
+        if turn.get("access") == "mirrored":
+            self._refresh_after_s = int(turn.get("permission_lag_bound_s") or 0) // 2
 
     async def _close(self, listing: Literal["complete", "partial"]) -> None:
-        await self._commit(done=True, listing=listing, guarded=False)
+        await self._commit(done=True, listing=listing)
         self._result = PushResult(status="partial")
 
     # ---- documents --------------------------------------------------------------
@@ -293,10 +305,13 @@ class PushSession:
         self._require_open()
         entry = _entry(doc)
         document_id = entry["document_id"]
-        if document_id in self._named:
+        if document_id in self._stale_kept:
+            self._stale_kept.discard(document_id)  # keep() named it
+        elif document_id in self._named:
             raise ValueError(f"document {document_id!r} is put once a session")
-        self._named.add(document_id)
-        self._counts["listed"] += 1
+        else:
+            self._named.add(document_id)
+            self._counts["listed"] += 1
         chars = len(entry["payload"])
         if chars > BATCH_PAYLOAD_CHARS:
             # The server would refuse the whole call: the document alone is refused.
@@ -309,36 +324,57 @@ class PushSession:
         if len(self._buffer) >= BATCH_ENTRIES:
             await self._flush()
 
-    async def keep(self, ids: Iterable[str]) -> None:
+    async def keep(self, ids: Iterable[str]) -> list[str]:
         """Name documents of a full session that are stored and unchanged, without sending
-        them: `finish()` retires none of them."""
+        them: `finish()` retires none of them. On a mirrored source, a copy whose access
+        list is older than half the source's `permission_lag_bound_s` needs a fresh one:
+        keep() answers those ids, which stay named, and `put()` sends each with its list.
+        One left unsent keeps its copy, which search stops serving once the list is past
+        the bound."""
         self._require_open()
         if not self.full:
             raise ValueError("keep() names documents of a full session; this one is incremental")
-        for document_id in ids:
-            if document_id not in self._named:
-                self._named.add(document_id)
-                self._counts["listed"] += 1
-                self._counts["unchanged"] += 1
-                self._unchanged += 1
+        new = [i for i in dict.fromkeys(ids) if i not in self._named]
+        if not new:
+            return []
+        held = await self._held(new) if self._refresh_after_s else {}
+        due = [i for i in new if i in held and self._list_due(held[i])]
+        self._named.update(new)
+        self._stale_kept.update(due)
+        self._counts["listed"] += len(new)
+        self._counts["unchanged"] += len(new) - len(due)
+        self._unchanged += len(new) - len(due)
+        return due
 
     async def finish(self, *, complete: bool = True) -> PushResult:
         """Send what is buffered and end the turn. A full session finished complete
         retires each copy it did not name, `OBSERVATIONS_PER_COMMIT` a commit, and stops
-        once the share guard holds them; an incremental one retires nothing, and ends a
-        turn that a waiting full request made full partial, since it named only what it
-        sent. With `complete=False` the turn ends partial and retires nothing."""
+        once the share guard holds them; one that named no document retires nothing, ends
+        its turn partial and raises `PushError` (`EMPTY_LISTING`), as an empty set is more
+        likely a failed export than a source to empty. An incremental session retires
+        nothing, and ends a turn that a waiting full request made full partial, since it
+        named only what it sent. With `complete=False` the turn ends partial and retires
+        nothing."""
         self._require_open()
         await self._flush()
         checked = False
-        if complete and self.full and self._named:
+        if complete and self.full:
+            if not self._named:
+                await self._close("partial")
+                raise PushError(
+                    "a full session that names no document retires nothing; put() or keep() "
+                    "the source's documents, or remove the source to retire every copy",
+                    code="EMPTY_LISTING",
+                )
             absent = sorted(await self._stored_ids() - self._named)
             self._counts["absent"] = len(absent)
             for start in range(0, len(absent), OBSERVATIONS_PER_COMMIT):
                 if self._absent_held:
                     break  # nothing more retires until a person accepts the loss
                 await self._commit(
-                    listing="complete", observations=absent[start : start + OBSERVATIONS_PER_COMMIT]
+                    listing="complete",
+                    observations=absent[start : start + OBSERVATIONS_PER_COMMIT],
+                    guarded=True,
                 )
             checked = True
         whole = complete and (self.full or not self._turn_full)
@@ -377,6 +413,8 @@ class PushSession:
     async def _call(
         self, op: str, body: dict[str, Any], *, key: str | None = None, guarded: bool = True
     ) -> dict[str, Any]:
+        """`op` on the turn. A guarded call, one that starts new work, raises
+        `PushTurnExpired` instead when less than `DEADLINE_MARGIN_S` of the turn is left."""
         if guarded and self._ends_at - time.monotonic() < DEADLINE_MARGIN_S:
             raise PushTurnExpired(
                 f"the push turn ends in under {DEADLINE_MARGIN_S} s after "
@@ -413,8 +451,10 @@ class PushSession:
         error: str = "",
         observations: Sequence[str] = (),
         absence_checked: bool = False,
-        guarded: bool = True,
+        guarded: bool = False,
     ) -> dict[str, Any]:
+        """A commit records what was sent, so it is not guarded unless it carries
+        observations that retire copies."""
         self._seq += 1
         body = self._turn_body(
             seq=self._seq,
@@ -447,14 +487,27 @@ class PushSession:
     async def _stored_ids(self) -> set[str]:
         return {str(item["document_id"]) for item in await self._stored()}
 
-    async def _unstored(self, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """`entries` less those whose copy is searchable at the entry's revision, which
-        count unchanged."""
+    async def _held(self, ids: Sequence[str]) -> dict[str, dict[str, Any]]:
+        """The stored copies of `ids` by document id, `STORED_PAGE` ids a call."""
         held: dict[str, dict[str, Any]] = {}
-        for start in range(0, len(entries), STORED_PAGE):
-            ids = [e["document_id"] for e in entries[start : start + STORED_PAGE]]
-            for item in await self._stored(document_ids=ids):
+        for start in range(0, len(ids), STORED_PAGE):
+            for item in await self._stored(document_ids=list(ids[start : start + STORED_PAGE])):
                 held[str(item["document_id"])] = item
+        return held
+
+    def _list_due(self, copy: Mapping[str, Any]) -> bool:
+        """Whether the access list of the stored `copy` is sent again: on a mirrored
+        source, once it is older than half the bound the server trusts it for, or has no
+        time it was read."""
+        if not self._refresh_after_s:
+            return False
+        at = _epoch(str(copy.get("access_checked_at") or ""))
+        return at is None or time.time() - at >= self._refresh_after_s
+
+    async def _unstored(self, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """`entries` less those whose copy is searchable at the entry's revision, with an
+        access list that is not due, which count unchanged."""
+        held = await self._held([e["document_id"] for e in entries])
         fresh = []
         for entry in entries:
             copy = held.get(entry["document_id"])
@@ -462,6 +515,7 @@ class PushSession:
                 copy is not None
                 and copy.get("searchable")
                 and copy.get("revision") == entry["revision"]
+                and not self._list_due(copy)
             ):
                 self._answer("unchanged")
             else:
@@ -535,6 +589,16 @@ class PushSession:
                 retry_after_s=wait,
                 documents=self._answered(),
             )
+
+
+def _epoch(text: str) -> float | None:
+    """`text`, an ISO 8601 time with an offset, in seconds since the epoch; None for any
+    other text."""
+    try:
+        at = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return at.timestamp() if at.tzinfo is not None else None
 
 
 def _entry(doc: PushDocument) -> dict[str, Any]:

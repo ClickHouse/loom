@@ -24,6 +24,7 @@ from datetime import date, datetime
 from typing import Any, Literal, TypedDict, cast
 
 from server.core import ch_params
+from server.core.ch import decision_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.hashing import sha256_text
 from server.core.naming import MIRROR_PREFIX, not_reserved_sql
@@ -226,15 +227,17 @@ async def card_derived(
     org: str, namespace: str, card_key: str, source_id: str, *, ch: _CHClient | None = None
 ) -> bool:
     """Whether the card of `card_key` written for `source_id` says its source's documents
-    are produced from Loom reads; False for no card."""
-    rows = await _select(
-        ("derived",),
-        "org = {org:String} AND namespace = {ns:String} "
-        "AND (card_key, source_id) IN {keys:Array(Tuple(String, String))}",
-        {"org": org, "ns": namespace},
-        [(card_key, source_id)],
-        ch,
-    )
+    are produced from Loom reads; False for no card. A decision read: the flag decides
+    whether an entry that declares nothing is refused or labelled as from outside Loom."""
+    with decision_reads():
+        rows = await _select(
+            ("derived",),
+            "org = {org:String} AND namespace = {ns:String} "
+            "AND (card_key, source_id) IN {keys:Array(Tuple(String, String))}",
+            {"org": org, "ns": namespace},
+            [(card_key, source_id)],
+            ch,
+        )
     return bool(rows and rows[0]["derived"])
 
 

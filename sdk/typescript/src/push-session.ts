@@ -20,7 +20,8 @@
  * not name, unless the deployment's share guard holds the loss (`result.status === "held"`;
  * `knowledge.source.sync_now` with `accept_absent` lets the next full session retire it).
  * An incremental session (`full: false`, the default) adds and changes documents and
- * retires nothing.
+ * retires nothing. On a source assigned `mirrored`, a copy whose access list is older than
+ * half the source's `permission_lag_bound_s` is sent again with the document's list.
  *
  * A turn lasts `turn_ends_in_s` seconds, the server's
  * `knowledge_source_sync_max_pass_seconds`, and a full session must fit one turn: load a
@@ -187,9 +188,9 @@ const timer = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 
 /**
  * One turn of one push source. `full: true` replaces the source's set: `finish()` retires
- * every copy the session did not name, under the deployment's share guard. Open it with
- * `PushSession.run`, which ends the turn whatever the callback does, or with
- * `PushSession.open` and `close`.
+ * every copy the session did not name, under the deployment's share guard, and refuses a
+ * session that named none. Open it with `PushSession.run`, which ends the turn whatever the
+ * callback does, or with `PushSession.open` and `close`.
  */
 export class PushSession {
   readonly namespace: string;
@@ -202,6 +203,9 @@ export class PushSession {
   // Whether the claimed turn is full: one a waiting full request made full is, for an
   // incremental session too.
   private turnFull = false;
+  // Seconds after which a stored copy's access list is sent again: half the bound the
+  // server trusts a list for, on a mirrored source; 0 elsewhere.
+  private refreshAfterS = 0;
   private claim = "";
   private keyPrefix = "";
   private turnEndsInS = 0;
@@ -211,6 +215,8 @@ export class PushSession {
   private buffer: Entry[] = [];
   private bufferChars = 0;
   private readonly named = new Set<string>();
+  // Ids keep() named whose stored access list is due: each may still be put once.
+  private readonly staleKept = new Set<string>();
   private readonly counts: Record<string, number> = {};
   private readonly refused: Record<string, number> = {};
   private written = 0;
@@ -267,7 +273,7 @@ export class PushSession {
     }
     this.result = partial();
     try {
-      await this.commit({ done: true, error: "internal", guarded: false });
+      await this.commit({ done: true, error: "internal" });
     } catch (e) {
       if (!(e instanceof LoomError)) throw e;
     }
@@ -310,9 +316,12 @@ export class PushSession {
       await this.sleep(wait * 1000);
     }
     if (this.full && !this.turnFull) {
-      await this.closeTurn("partial");
+      // The turn started with a plain request the full one could not replace, as one a
+      // running turn held when the session asked: its empty listing answers that request,
+      // and the full request waits for the next turn.
+      await this.closeTurn("complete");
       throw new PushError(
-        "the claimed turn is not full: an earlier request of the source was waiting; run the session again",
+        "the claimed turn is not full: a plain request of the source was waiting; run the session again",
       );
     }
   }
@@ -327,10 +336,11 @@ export class PushSession {
     const turn = (answer.source ?? {}) as Json;
     this.turn = [String(turn.namespace ?? ""), String(turn.name ?? "")];
     this.turnFull = Boolean(turn.full);
+    if (turn.access === "mirrored") this.refreshAfterS = Math.floor(Number(turn.permission_lag_bound_s ?? 0) / 2);
   }
 
   private async closeTurn(listing: Listing): Promise<void> {
-    await this.commit({ done: true, listing, guarded: false });
+    await this.commit({ done: true, listing });
     this.result = partial();
   }
 
@@ -340,11 +350,14 @@ export class PushSession {
   async put(doc: PushDocument): Promise<void> {
     this.requireOpen();
     const entry = await toEntry(doc);
-    if (this.named.has(entry.document_id)) {
+    if (this.staleKept.has(entry.document_id)) {
+      this.staleKept.delete(entry.document_id); // keep() named it
+    } else if (this.named.has(entry.document_id)) {
       throw invalid(`document "${entry.document_id}" is put once a session`);
+    } else {
+      this.named.add(entry.document_id);
+      this.count("listed");
     }
-    this.named.add(entry.document_id);
-    this.count("listed");
     const chars = entry.payload.length;
     if (chars > BATCH_PAYLOAD_CHARS) {
       // The server would refuse the whole call: the document alone is refused.
@@ -357,41 +370,63 @@ export class PushSession {
     if (this.buffer.length >= BATCH_ENTRIES) await this.flush();
   }
 
-  /** Name documents of a full session that are stored and unchanged, without sending them:
-   *  `finish()` retires none of them. */
-  async keep(ids: Iterable<string>): Promise<void> {
+  /**
+   * Name documents of a full session that are stored and unchanged, without sending them:
+   * `finish()` retires none of them. On a mirrored source, a copy whose access list is older
+   * than half the source's `permission_lag_bound_s` needs a fresh one: keep() answers those
+   * ids, which stay named, and `put()` sends each with its list. One left unsent keeps its
+   * copy, which search stops serving once the list is past the bound.
+   */
+  async keep(ids: Iterable<string>): Promise<string[]> {
     this.requireOpen();
     if (!this.full) {
       throw invalid("keep() names documents of a full session; this one is incremental");
     }
-    for (const id of ids) {
-      if (this.named.has(id)) continue;
-      this.named.add(id);
-      this.count("listed");
-      this.count("unchanged");
-      this.unchanged += 1;
-    }
+    const added = [...new Set(ids)].filter((id) => !this.named.has(id));
+    if (!added.length) return [];
+    const held = this.refreshAfterS ? await this.held(added) : new Map<string, Json>();
+    const due = added.filter((id) => {
+      const copy = held.get(id);
+      return copy !== undefined && this.listDue(copy);
+    });
+    for (const id of added) this.named.add(id);
+    for (const id of due) this.staleKept.add(id);
+    this.count("listed", added.length);
+    this.count("unchanged", added.length - due.length);
+    this.unchanged += added.length - due.length;
+    return due;
   }
 
   /**
    * Send what is buffered and end the turn. A full session finished complete retires each
    * copy it did not name, `OBSERVATIONS_PER_COMMIT` a commit, and stops once the share guard
-   * holds them; an incremental one retires nothing, and ends a turn that a waiting full
-   * request made full partial, since it named only what it sent. With `complete: false` the
-   * turn ends partial and retires nothing.
+   * holds them; one that named no document retires nothing, ends its turn partial and throws
+   * `PushError` (`EMPTY_LISTING`), as an empty set is more likely a failed export than a
+   * source to empty. An incremental session retires nothing, and ends a turn that a waiting
+   * full request made full partial, since it named only what it sent. With
+   * `complete: false` the turn ends partial and retires nothing.
    */
   async finish(opts: { complete?: boolean } = {}): Promise<PushResult> {
     const complete = opts.complete ?? true;
     this.requireOpen();
     await this.flush();
     let checked = false;
-    if (complete && this.full && this.named.size) {
+    if (complete && this.full) {
+      if (!this.named.size) {
+        await this.closeTurn("partial");
+        throw new PushError(
+          "a full session that names no document retires nothing; put() or keep() the source's documents, " +
+            "or remove the source to retire every copy",
+          { code: "EMPTY_LISTING" },
+        );
+      }
       const stored = await this.storedIds();
       const absent = [...stored].filter((id) => !this.named.has(id)).sort();
       this.counts.absent = absent.length;
       for (let start = 0; start < absent.length; start += OBSERVATIONS_PER_COMMIT) {
         if (this.absentHeld) break; // nothing more retires until a person accepts the loss
-        await this.commit({ listing: "complete", observations: absent.slice(start, start + OBSERVATIONS_PER_COMMIT) });
+        const observations = absent.slice(start, start + OBSERVATIONS_PER_COMMIT);
+        await this.commit({ listing: "complete", observations, guarded: true });
       }
       checked = true;
     }
@@ -426,6 +461,8 @@ export class PushSession {
     return (await this.agent.client.call(op, input, key ? { idempotencyKey: key } : undefined)) as Json;
   }
 
+  /** `op` on the turn. A guarded call, one that starts new work, throws `PushTurnExpired`
+   *  instead when less than `DEADLINE_MARGIN_S` of the turn is left. */
   private async turnCall(op: OpName, body: Json, opts: { key?: string; guarded?: boolean } = {}): Promise<Json> {
     if ((opts.guarded ?? true) && this.endsAt - Date.now() < DEADLINE_MARGIN_S * 1000) {
       throw new PushTurnExpired(
@@ -462,6 +499,8 @@ export class PushSession {
     this.count(COUNTED.has(why) ? why : "failed");
   }
 
+  /** A commit records what was sent, so it is not guarded unless it carries observations
+   *  that retire copies. */
   private async commit(opts: CommitOptions): Promise<Json> {
     this.seq += 1;
     const body: Json = {
@@ -473,7 +512,7 @@ export class PushSession {
       observations: (opts.observations ?? []).map((id) => ({ document_id: id, kind: "absent" })),
     };
     if (opts.absenceChecked) body.absence_checked = true;
-    const answer = await this.turnCall("knowledge.source.worker.commit", body, { guarded: opts.guarded ?? true });
+    const answer = await this.turnCall("knowledge.source.worker.commit", body, { guarded: opts.guarded ?? false });
     this.retired += Number(answer.retired ?? 0);
     this.absentHeld = Math.max(this.absentHeld, Number(answer.absent_held ?? 0));
     return answer;
@@ -495,18 +534,32 @@ export class PushSession {
     return new Set((await this.stored()).map((item) => String(item.document_id)));
   }
 
-  /** `entries` less those whose copy is searchable at the entry's revision, which count
-   *  unchanged. */
-  private async unstored(entries: Entry[]): Promise<Entry[]> {
+  /** The stored copies of `ids` by document id, `STORED_PAGE` ids a call. */
+  private async held(ids: string[]): Promise<Map<string, Json>> {
     const held = new Map<string, Json>();
-    for (let start = 0; start < entries.length; start += STORED_PAGE) {
-      const ids = entries.slice(start, start + STORED_PAGE).map((e) => e.document_id);
-      for (const item of await this.stored({ document_ids: ids })) held.set(String(item.document_id), item);
+    for (let start = 0; start < ids.length; start += STORED_PAGE) {
+      const page = await this.stored({ document_ids: ids.slice(start, start + STORED_PAGE) });
+      for (const item of page) held.set(String(item.document_id), item);
     }
+    return held;
+  }
+
+  /** Whether the access list of the stored `copy` is sent again: on a mirrored source, once
+   *  it is older than half the bound the server trusts it for, or has no time it was read. */
+  private listDue(copy: Json): boolean {
+    if (!this.refreshAfterS) return false;
+    const at = Date.parse(String(copy.access_checked_at ?? ""));
+    return Number.isNaN(at) || Date.now() - at >= this.refreshAfterS * 1000;
+  }
+
+  /** `entries` less those whose copy is searchable at the entry's revision, with an access
+   *  list that is not due, which count unchanged. */
+  private async unstored(entries: Entry[]): Promise<Entry[]> {
+    const held = await this.held(entries.map((e) => e.document_id));
     const fresh: Entry[] = [];
     for (const entry of entries) {
       const item = held.get(entry.document_id);
-      if (item?.searchable && item.revision === entry.revision) this.answer("unchanged");
+      if (item?.searchable && item.revision === entry.revision && !this.listDue(item)) this.answer("unchanged");
       else fresh.push(entry);
     }
     return fresh;
