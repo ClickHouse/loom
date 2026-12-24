@@ -384,8 +384,8 @@ def _org_admin_change(what: str) -> str:
     )
 
 
-# One text for the reads of what an org trusts: its sign-in connections, token issuers
-# and mail domains.
+# One text for the reads of what an org trusts that no dashboard page shows: its sign-in
+# connections, token issuers and mail domains.
 _ORG_TRUST_READ = operator_read("over HTTP or an SDK", "the CLI's `loom call` with this operation")
 # One text for both alias changes: the Users page makes them.
 _ALIAS_CHANGE = person_decision(
@@ -598,6 +598,10 @@ _INSTEAD: dict[str, str] = {
     "org.issuers.get": _ORG_TRUST_READ,
     "org.issuers.set": _org_admin_change("registers the org's token issuers"),
     "org.issuers.delete": _org_admin_change("removes the org's token issuers"),
+    "org.identity_source": operator_read(
+        "in the dashboard's Settings → Identity, Org identity source",
+        "the CLI's `loom call` with this operation",
+    ),
     "org.domain.add": _org_admin_change("verifies the org's mail domain"),
     "org.domain.verify": _org_admin_change("verifies the org's mail domain"),
     "org.domain.list": _ORG_TRUST_READ,

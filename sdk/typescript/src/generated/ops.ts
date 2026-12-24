@@ -30713,7 +30713,6 @@ export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
   "loom_observe_record": "observe.record",
   "loom_ops_capabilities": "ops.capabilities",
   "loom_ops_incidents": "ops.incidents",
-  "loom_org_identity_source": "org.identity_source",
   "loom_org_model_calls": "org.model_calls",
   "loom_org_retention": "org.retention",
   "loom_policy_check": "policy.check",

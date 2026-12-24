@@ -728,12 +728,13 @@ an input field marked `CREDENTIAL` keeps its op off MCP
 (`tests/unit/test_mcp_credential_ops_hidden.py`). An org's administration is hidden too:
 an op that changes who administers the org or how its people sign in (`org.admin.*`,
 `org.sso.*`, `org.scim.*`), which token issuers or mail domains it trusts
-(`org.issuers.*`, `org.domain.*`) or who a person is (`person.alias_*`), and a setting of
-the whole org (`org.set_retention`, `extraction_policy.set` and `extraction_policy.clear`,
+(`org.issuers.*`, `org.domain.*`), whose directory it trusts (`org.set_identity_source`)
+or who a person is (`person.alias_*`), and a setting of the whole org
+(`org.set_retention`, `extraction_policy.set` and `extraction_policy.clear`,
 `org.set_model_calls`), is an administrator's act over HTTP, an SDK, the CLI or the
 dashboard, never an agent's. The reads of what an org trusts (`org.sso.get`,
-`org.issuers.get`, `org.domain.list`) are hidden with their writes, and so are the org's
-accounts (`admin.users`) and its repair queue of failed projections
+`org.issuers.get`, `org.domain.list`, `org.identity_source`) are hidden with their writes,
+and so are the org's accounts (`admin.users`) and its repair queue of failed projections
 (`ops.projection_failures.*`). `org.retention` and `org.model_calls`, which each read one
 value, and `extraction_policy.get` stay callable, and so does
 `delegation.admin_consent.list`, which lists the org's group consents cut to the admin's
