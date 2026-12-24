@@ -2,9 +2,10 @@
 of the link refuses before the record is written; a stored record asserts the agent's
 lead link under the finding's lease while it is the key's newest, reading the record's
 head and the owner's links there with sequential consistency as decision statements; a
-revised record moves its link and retracts the confirmations of the old one; and a
-failure after the record is stored, a link the store refuses included, says so. A record
-of a schema without a link answers as before and reads nothing more."""
+revised record moves its link and retracts the confirmations of the old one, or of
+another user's record; and a failure after the record is stored, a link the store
+refuses included, says so. A record of a schema without a link answers as before and
+reads nothing more."""
 
 from __future__ import annotations
 
@@ -222,6 +223,32 @@ def test_a_revision_naming_the_same_item_keeps_its_confirmation(world: World) ->
     ]
 
 
+def test_a_revision_by_another_user_retracts_the_confirmation_of_the_earlier_record(
+    world: World,
+) -> None:
+    """A confirmation carries the user of the record it confirmed, whom a user erasure
+    reaches it by: the same user's write in another session keeps it, and another user's
+    write of the key retracts it, the tombstone keeping the earlier user."""
+    first = write(record(key="k1"))
+    owner = world.owner(first.memory_key)
+    confirm(world, owner, ISSUE_2)
+    confirmed = ("person:ana@example.com", "suspected_cause", ISSUE_2, "decided", "strong")
+
+    write(record(key="k1").model_copy(update={"session_id": "s2"}))
+    assert world.live(owner) == [(*LEAD, ISSUE_2, "inferred", "lead"), confirmed]
+
+    write(record(key="k1").model_copy(update={"user_id": "cy@example.com"}))
+
+    assert world.live(owner) == [(*LEAD, ISSUE_2, "inferred", "lead")]
+    assert sorted(
+        (r["asserter"], r["user_id"], bool(r["removed"]))
+        for r in world.links.newest_links().values()
+    ) == [
+        ("agent:process:bot", "cy@example.com", False),
+        ("person:ana@example.com", "bo@example.com", True),
+    ]
+
+
 @pytest.mark.parametrize("item", [ISSUE_3, "no address"])
 def test_a_record_a_later_write_of_the_key_overtook_asserts_nothing(
     world: World, item: str
@@ -236,6 +263,17 @@ def test_a_record_a_later_write_of_the_key_overtook_asserts_nothing(
 
     assert out.finding is None and world.links.calls == []
     assert "finding" not in json.loads(out.model_dump_json())
+
+
+def test_a_record_no_longer_active_under_the_lease_asserts_nothing(world: World) -> None:
+    """The head read under the lease finds no active record of the key (an erasure or a
+    status change since the store): nothing is asserted for a record that is gone."""
+    world.answer_heads = lambda keys: {}
+
+    out = write(record(key="k1"))
+
+    assert out.finding is None and world.links.calls == []
+    assert [r.what for r in world.reads] == ["heads"]
 
 
 def test_a_replica_without_the_record_cannot_move_the_link_back(world: World) -> None:

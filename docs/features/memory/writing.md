@@ -1949,16 +1949,20 @@ outside the namespace, or whose schema or record is not active, answers 404 as a
 one.
 
 Writing the record again with another address moves the link and retracts every
-confirmation of the old one. Both rows carry the record's identity tuple, so erasing the
-record's user removes the finding's link with the record, and a namespace erasure removes
-both. Erasing the admin who confirmed removes the confirmation, and the finding reads as
-the agent's lead again.
+confirmation of the old one. Both rows carry the identity tuple of the record they were
+written for: the agent's link moves to each new record's writer, and a confirmation stays
+with the user of the record it confirmed, so a write of the key by another user retracts
+it. Erasing the record's user therefore removes the finding's link and its confirmations
+with the record, and a namespace erasure removes both. Erasing the admin who confirmed
+removes the confirmation, and the finding reads as the agent's lead again.
 
-Registering the schema again without `link` removes the link: later records assert none,
-and links already written stay until their record is written again or erased. The
-dashboard's New schema dialog sends no `link`, and says so before it replaces a schema
-that declares one. `memory.set_from_messages` does not register its inferred fields over
-a schema that declares a link; it writes the record against the stored schema.
+Registering the schema again without `link` removes the declaration: later records
+assert no link, and a confirmation answers `not_a_finding`. Links already written stay
+and still read, titled `<schema>/<memory_key>`, until the schema declares a link again
+and their record is written again, or until they are erased. The dashboard's New schema
+dialog sends no `link`, and says so before it replaces a schema that declares one.
+`memory.set_from_messages` does not register its inferred fields over a schema that
+declares a link; it writes the record against the stored schema.
 
 | Reason               | Status | Answered by                                                 | Means                                                                                                                                                     |
 | -------------------- | ------ | ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |

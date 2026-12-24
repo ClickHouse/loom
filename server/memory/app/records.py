@@ -151,7 +151,6 @@ class RecordHead(NamedTuple):
     user_id: str
     session_id: str
     record_json: str
-    created_at: datetime
 
 
 async def key_heads(
@@ -169,7 +168,6 @@ async def key_heads(
             r["user_id"],
             r["session_id"],
             r["record_json"],
-            r["created_at"],
         )
         for r in await record_store.key_heads(org, keys)
     }

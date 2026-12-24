@@ -568,11 +568,12 @@ class. Each assertion passes the registry as above; the per-item cap does not ap
 agent's finding, a record of a schema that declares `link`
 ([findings as links](../features/memory/writing.md#findings-as-links)), is owned by its
 record's address, `record:<namespace>/<schema>/<key>`. A record write asserts the agent's
-link with `assert_links` over the `agent:` class and retracts the confirmations of a link
-it moved with `assert_exact`; `knowledge.links.confirm` writes one person's decided
-assertion with `assert_exact`. Both hold one lease per finding and read the record's
-head under it (`server/knowledge/app/findings.py`), and a write whose record a later
-write of the key overtook asserts nothing, leaving the link to that write.
+link with `assert_links` over the `agent:` class and retracts with `assert_exact` the
+confirmations of a link it moved or of another user's record; `knowledge.links.confirm`
+writes one person's decided assertion with `assert_exact`. Both hold one lease per
+finding and read the record's head under it (`server/knowledge/app/findings.py`). A
+write whose record is no longer the key's newest active one asserts nothing: a later
+write of the key links it, and a record erased or retired since needs no link.
 
 A derive reads each written source item's stored row, never a fetch: its contributors
 (`Contributor`) read the text an agent's read serves of it, tags and fields with the

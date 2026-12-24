@@ -438,7 +438,7 @@ describe("StructureTab", () => {
     expect(within(dialog).queryByLabelText("Field 2")).toBeNull();
   });
 
-  it("warns that replacing a schema that declares a link removes the link", async () => {
+  it("warns that replacing a schema that declares a link drops the declaration", async () => {
     signIn("admin");
     vi.mocked(api.listRecordSchemas).mockResolvedValueOnce({
       schemas: [
@@ -458,7 +458,7 @@ describe("StructureTab", () => {
     await userEvent.type(within(dialog).getByLabelText("Name"), "finding");
     expect(
       within(dialog).getByText(
-        "finding exists: registering replaces its fields and removes its link (suspected_cause).",
+        "finding exists: registering replaces its fields and drops its link (suspected_cause), so new records assert none; links already written stay.",
       ),
     ).toBeInTheDocument();
   });

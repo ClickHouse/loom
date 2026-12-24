@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import datetime
 from typing import Any
 
 import pytest
@@ -39,9 +38,8 @@ class Records:
 
     def put(self, ns: str, key: str, fields: dict[str, Any], *, schema: str = "finding") -> str:
         self.heads[(ns, schema, key)] = RecordHead(
-            ns, schema, key, "r1", "bot", "bo@example.com", "s1", json.dumps(fields),
-            datetime(2026, 1, 2),
-        )  # fmt: skip
+            ns, schema, key, "r1", "bot", "bo@example.com", "s1", json.dumps(fields)
+        )
         self.schemas.setdefault((ns, schema), {"status": "active", "link_json": LINK_JSON})
         return finding_address(ns, schema, key)
 

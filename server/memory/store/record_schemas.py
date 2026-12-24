@@ -80,10 +80,9 @@ async def register(schema: Mapping[str, Any], field_rows: Sequence[Mapping[str, 
 async def propose(
     org: str, namespace: str, name: str, rows: Callable[[], Awaitable[SchemaRows]]
 ) -> SchemaRows | None:
-    """`register` the rows `rows()` validates and builds, unless an active schema holds
-    the name: the rows written, or None. ClickHouse reads the name first, so a proposal
-    over an active schema is refused before `rows()` checks its fields; Postgres decides
-    in the write, so a register of the name between the two cannot be replaced."""
+    """`register` the rows `rows()` builds, unless an active schema holds the name: the
+    rows written, or None. ClickHouse reads the name first; Postgres decides in the
+    write, so a register of the name between the two cannot be replaced."""
     if pg.enabled():
         built = await rows()
         return built if await pg_record_schemas.propose(*built) else None

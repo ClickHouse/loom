@@ -658,7 +658,7 @@ async def active_record(
 # sort key after `org`. `AS rid`: the alias would shadow the column.
 _KEY_HEADS = """
 SELECT namespace, schema_name, memory_key, toString(record_id) AS rid,
-       identity_agent, user_id, session_id, record_json, created_at
+       identity_agent, user_id, session_id, record_json
 FROM loom.memory_records FINAL
 WHERE org = {org:String}
   AND (namespace, schema_name, memory_key) IN {keys:Array(Tuple(String, String, String))}
@@ -672,9 +672,8 @@ async def key_heads(
     org: str, keys: Sequence[tuple[str, str, str]], *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """The newest active record of each (namespace, schema_name, memory_key) of `keys`:
-    its key, record id (`rid`), writer, JSON and write time; a key with none is absent.
-    Under Postgres its head. The keys go in parts of `ch_params.chunks`, each one keyed
-    read."""
+    its key, record id (`rid`), writer and JSON; a key with none is absent. Under
+    Postgres its head. The keys go in parts of `ch_params.chunks`, each one keyed read."""
     if pg.enabled():
         return await pg_records.key_heads(org, keys)
     ch = ch or _default_client()

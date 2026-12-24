@@ -271,7 +271,7 @@ function NewSchemaDialog({ existing, onClose }: { existing: RecordSchema[]; onCl
   const named = fields.filter((f) => f.name.trim());
   const ready = name.trim() !== "" && named.length > 0 && !busy;
   // Schemas are keyed by name: registering one that exists replaces its fields, and this
-  // dialog sends no link, so a link the schema declares is removed.
+  // dialog sends no link, so the schema's link declaration goes with them.
   const replaced = existing.find((s) => s.name === name.trim());
   const replaces = replaced !== undefined;
   const edit = (i: number, change: Partial<SchemaField>) =>
@@ -311,7 +311,7 @@ function NewSchemaDialog({ existing, onClose }: { existing: RecordSchema[]; onCl
               state="warning"
               text={
                 replaced.link
-                  ? `${replaced.name} exists: registering replaces its fields and removes its link (${replaced.link.relation}).`
+                  ? `${replaced.name} exists: registering replaces its fields and drops its link (${replaced.link.relation}), so new records assert none; links already written stay.`
                   : `${replaced.name} exists: registering replaces its fields.`
               }
             />

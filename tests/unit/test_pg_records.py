@@ -298,8 +298,8 @@ async def test_the_key_heads_read_answers_each_storable_keys_newest_head(
     """A finding's head read under the Postgres authority: one statement binds the keys
     column by column, sorted and once each, leaving out a key Postgres cannot store, and
     keeps the newest version of each key (DISTINCT ON the key, `version DESC`); its rows
-    come back as record heads with naive UTC times. The fake answers the statement as
-    Postgres would over `stored`."""
+    come back as record heads. The fake answers the statement as Postgres would over
+    `stored`."""
     other = "00000000-0000-0000-0000-0000000000a3"
     stored = [
         _record(PRIOR, version=1),
@@ -328,7 +328,6 @@ async def test_the_key_heads_read_answers_each_storable_keys_newest_head(
                 "user_id": r["user_id"],
                 "session_id": r["session_id"],
                 "record_json": r["record_json"],
-                "created_at": r["created_at"].replace(tzinfo=UTC),
             }
             for r in newest.values()
         ]
@@ -353,9 +352,9 @@ async def test_the_key_heads_read_answers_each_storable_keys_newest_head(
         ["vendor", "vendor", "vendor"],
         ["vendor:acme", "vendor:globex", "vendor:none"],
     )
-    assert {k: (h.record_id, h.agent, h.created_at) for k, h in heads.items()} == {
-        ("team", "vendor", "vendor:acme"): (NEW, "agent-1", NOW),
-        ("team", "vendor", "vendor:globex"): (other, "agent-1", NOW),
+    assert {k: (h.record_id, h.agent) for k, h in heads.items()} == {
+        ("team", "vendor", "vendor:acme"): (NEW, "agent-1"),
+        ("team", "vendor", "vendor:globex"): (other, "agent-1"),
     }
     assert await records.key_heads("acme", [("team", "vendor", "k\x00")]) == {}
     assert len(reads) == 1

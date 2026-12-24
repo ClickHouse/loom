@@ -132,9 +132,13 @@ class World:
             return None
         r = rows[-1]
         return RecordHead(
-            *key, r["record_id"], r["identity_agent"], r["user_id"], r["session_id"],
-            r["record_json"], r["created_at"],
-        )  # fmt: skip
+            *key,
+            r["record_id"],
+            r["identity_agent"],
+            r["user_id"],
+            r["session_id"],
+            r["record_json"],
+        )
 
     def put_head(self, key: tuple[str, str, str], item: str, *, record_id: str) -> None:
         """A record of `key` naming `item`, written by another call."""

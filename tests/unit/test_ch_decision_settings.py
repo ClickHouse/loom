@@ -1245,7 +1245,6 @@ _FINDING_HEAD = {
     "user_id": "-",
     "session_id": "-",
     "record_json": '{"item": "issue://example/app/2"}',
-    "created_at": datetime(2026, 1, 1),
 }
 _FINDING_LINK = '{"address_field":"item","relation":"suspected_cause","title_field":""}'
 
