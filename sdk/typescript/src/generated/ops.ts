@@ -10217,11 +10217,19 @@ export interface GraphEdge {
   attributes?: Record<string, string>;
   validity?: Validity;
   hop: number;
+  entity?: EntityResolution | null;
 }
 
 export interface Validity {
   from?: string | null;
   to?: string | null;
+}
+
+export interface EntityResolution {
+  targets?: string[];
+  strength?: "strong" | "lead" | null;
+  outcome: "exact" | "verified" | "suggested" | "tied" | "unresolved";
+  rule?: string | null;
 }
 
 export interface GraphCut {

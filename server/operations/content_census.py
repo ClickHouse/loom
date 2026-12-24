@@ -958,6 +958,8 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_legal_holds:WaitingErasure.reference": "id",
     "server.knowledge.api.models_legal_holds:WouldRun.deferred_deletions": "count",
     "server.knowledge.api.models_legal_holds:WouldRunErasure.reference": "id",
+    "server.knowledge.api.models_links:EntityResolution.rule": "not_content:a tie rule name or decision id",
+    "server.knowledge.api.models_links:EntityResolution.targets": "address",
     "server.knowledge.api.models_links:GraphEdge.asserters": "id",
     "server.knowledge.api.models_links:GraphEdge.from_": "address",
     "server.knowledge.api.models_links:GraphEdge.relation": "own_name",

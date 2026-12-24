@@ -4679,6 +4679,21 @@ settings:
   # retired longer ago reads as absent. [live]
   # knowledge_entity_catalog_history_days: 180
 
+  # Open entity suggestions kept per namespace, 100 to 1,000,000; past it the oldest
+  # open suggestion is dropped and counted. [live]
+  # knowledge_entity_suggestions_max: 10000
+
+  # Suggestions a name-only entity mention gets at most, 1 to 10, best name score first.
+  # [live]
+  # knowledge_entity_name_candidates_max: 4
+
+  # Seconds between entity suggestion passes, 60 to 86,400. [restart]
+  # knowledge_entity_resolution_interval_seconds: 300
+
+  # Seconds the entity suggestion pass waits, instead of its interval, after a pass that
+  # left a namespace a full window or stopped at its deadline (1 to 300). [restart]
+  # knowledge_entity_resolution_behind_interval_seconds: 15
+
   # The most hops one links read walks, 1 to 4; a deeper `depth` is read at this one and
   # named in `applied`. [live]
   # knowledge_links_traverse_max_hops: 3

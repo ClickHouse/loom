@@ -1895,6 +1895,9 @@ type EntityHistoryInput = wire.EntityHistoryInput
 // EntityHistoryOutput is the response from entity.history.
 type EntityHistoryOutput = wire.EntityHistoryOutput
 
+// EntityResolution is a model used by Loom operations.
+type EntityResolution = wire.EntityResolution
+
 // EntitySpec is a model used by Loom operations.
 type EntitySpec = wire.EntitySpec
 
