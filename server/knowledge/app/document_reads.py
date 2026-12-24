@@ -1182,7 +1182,7 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
         _price_turn_read(input, row)
         # A stale cursor is refused here, before any read the gather or `fresh` starts.
         start = discussion_hits.turns_start(row, input.turns_cursor) if row is not None else 0
-        if own is not None:
+        if own is not None:  # a mirrored copy is held by none
             held_task = asyncio.create_task(
                 legal_holds.admin_held_sets(input.org, [input.namespace])
             )

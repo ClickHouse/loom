@@ -1,6 +1,6 @@
-"""knowledge.get reads the namespace's own document beside the mirrors' plan, and the
-document's legal holds beside the reads that fill its answer: a get that sent them one after
-another would wait for each in turn."""
+"""knowledge.get reads, on ClickHouse, the namespace's own document beside the mirrors' plan,
+and the document's legal holds beside the reads that fill its answer: a get that sent them one
+after another would wait for each in turn."""
 
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ from server.knowledge.app import (
 from server.knowledge.app.source_access import Admitted
 from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.store import documents
+from server.operations.base import Role
 
 URI = "docs/runbook.md"
 
@@ -172,7 +173,6 @@ async def test_a_get_cancelled_during_the_plan_cancels_the_own_read(
     get.cancel()
     with pytest.raises(asyncio.CancelledError):
         await get
-    await asyncio.sleep(0)  # the cancellation is delivered on the read's next step
     assert cancelled == ["own document read"]
 
 
@@ -234,12 +234,16 @@ async def test_a_failed_read_of_the_answer_cancels_the_legal_holds_read(
 async def test_a_failed_admin_check_of_the_legal_holds_is_the_get_s_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def admin_held_sets(org: str, namespaces: Any) -> dict[str, HeldSet]:
-        raise RuntimeError("the admin check failed")
+    row_reach = legal_holds.authz.row_reach
+
+    async def failing_admin_check(org: str, namespace: str, role: Role) -> Any:
+        if role is Role.ADMIN:
+            raise RuntimeError("the admin check failed")
+        return await row_reach(org, namespace, role)
 
     monkeypatch.setattr(source_access, "prepare", _plan)
     monkeypatch.setattr(documents, "get_one", _own_row)
-    monkeypatch.setattr(legal_holds, "admin_held_sets", admin_held_sets)
+    monkeypatch.setattr(legal_holds.authz, "row_reach", failing_admin_check)
     with pytest.raises(RuntimeError, match="the admin check failed"):
         await document_reads.handle_knowledge_get(_get())
 
