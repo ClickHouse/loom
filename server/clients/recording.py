@@ -45,6 +45,8 @@ from server.core.datetimes import parse_iso_aware
 
 _ZOOM_TOKEN_URL = "https://zoom.us/oauth/token"
 _ZOOM_URL = "https://api.zoom.us/v2"
+# The upstream a source of this kind reads, as an evidence pack's governance file names it.
+ORIGIN = _ZOOM_URL
 # The URLs the trace spans of a user's and a meeting's paged requests record
 # (`bearer_get`'s `span_url`): a user's path names a person as configured, and a next
 # page's query carries its page token.
@@ -603,6 +605,7 @@ async def zoom_download(token: str, url: str, *, max_bytes: int) -> str:
 __all__ = [
     "MAX_PARTICIPANTS",
     "MEETING_TRANSCRIPT_SCOPES",
+    "ORIGIN",
     "PARTICIPANTS_SCOPE_NAMED",
     "PARTICIPANT_SCOPES",
     "RECORDINGS_PAGE",

@@ -24,7 +24,7 @@ import json
 import re
 from collections.abc import Callable, Mapping
 from datetime import datetime
-from functools import lru_cache
+from functools import lru_cache, partial
 from types import MappingProxyType
 from typing import Any, get_args
 
@@ -34,6 +34,7 @@ from server.core import request_work
 from server.core.ifc import DEFAULT_LABEL, UNTRUSTED_CLASSES
 from server.core.invisible_chars import json_literal
 from server.core.naming import SENTINEL
+from server.core.nesting import MAX_NESTING, nests_past
 from server.core.read_envelope import Coverage
 from server.knowledge.api.models_discussion import DiscussionHit, Turn
 from server.knowledge.app.hit_evidence import is_default_next
@@ -222,6 +223,25 @@ def lean_result(payload: Any, arguments: dict[str, Any] | None) -> Any:
     if not isinstance(payload, dict) or _explained(arguments):
         return payload
     return lean(payload, top=True)
+
+
+def sent_form(output_model: Any, arguments: dict[str, Any] | None) -> Callable[[Any], Any] | None:
+    """How an MCP reply to a call with `arguments` writes the JSON-mode dump of an answer
+    of `output_model` before it sends it, for a handler that measures its own answer
+    (`ReplyBudget.as_sent`): `answer_as_sent`; None for a call that keeps the full output,
+    whose answer is sent as dumped."""
+    return None if _explained(arguments) else partial(answer_as_sent, output_model)
+
+
+def answer_as_sent(output_model: Any, answer: Any) -> Any:
+    """`answer`, the JSON-mode dump of an answer of `output_model`, as the reply writes it
+    before an op's own trims (`mcp_op_result`): its empty values dropped (`lean`) and its
+    coverage block whole (`keep_coverage`). An answer that nests arrays and objects past
+    `MAX_NESTING` holds a value no write bounded, which the transport may serve cut for
+    its depth with every null kept (`arg_check.served`): it is returned as it is."""
+    if not isinstance(answer, dict) or nests_past(answer, MAX_NESTING):
+        return answer
+    return keep_coverage(output_model, answer, lean(answer, top=True))
 
 
 def _explained(arguments: dict[str, Any] | None) -> bool:
