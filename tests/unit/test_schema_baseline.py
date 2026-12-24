@@ -391,6 +391,7 @@ def test_the_journal_files() -> None:
         "325_audience_gate.sql",
         "332_label_state.sql",
         "358_run_reads.sql",
+        "377_knowledge_source_card_owner.sql",
     ]
 
 

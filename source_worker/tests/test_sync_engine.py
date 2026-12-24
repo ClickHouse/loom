@@ -56,6 +56,7 @@ _NO_COUNTS = dict.fromkeys(
         "over_budget",
         "absent",
         "access_missing",
+        "acl_stale",
         "withheld_n1",
     ),
     0,
@@ -374,6 +375,9 @@ class _Upstream:
 
     budgeted = True
     removal_needs_proof = False
+    # Whether a document a complete listing left out is gone; False for a table whose
+    # rows mark their own deletion.
+    absence_retires = True
 
     def __init__(self, documents: dict[str, str], *, page_size: int = 2) -> None:
         self.documents = dict(documents)

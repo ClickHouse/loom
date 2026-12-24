@@ -32,6 +32,7 @@ from ._syntax import canonical, https_origin, loads_once, visible_ascii
 from .conformance import cli as conformance_cli
 from .field_profile import FieldsSpec
 from .loom_client import HttpLoom, LoomOps
+from .readers.table_contract import ContractRefused
 from .service_backend import Profile, ServiceBackend, load_profiles, reader_classes
 from .sync import SyncLimits, run_turn
 from .sync_binding import SyncBackend
@@ -129,11 +130,14 @@ def parse_settings(raw: bytes) -> _Settings:
 
 def _backend(settings: _Settings) -> tuple[dict[str, Profile], ServiceBackend]:
     """The profiles of the settings' directory and their backend. A file that is no
-    profile, and a profile its reader does not admit, stop the process."""
+    profile, and a profile its reader does not admit, stop the process; one that breaks
+    its table contract names its file, the rule's keys and the rule's code."""
     try:
         profiles = load_profiles(Path(settings.profiles_dir))
         classes = reader_classes(call_timeout_s=settings.call_timeout_seconds)
         return profiles, ServiceBackend(profiles.values(), classes)
+    except ContractRefused as refused:
+        raise StartupError(f"invalid reader profile {refused.text} ({refused.code})") from None
     except (OSError, ValueError, TypeError, OverflowError, RecursionError):
         raise StartupError("invalid reader profile") from None
 

@@ -786,7 +786,12 @@ held. The copies are retired in one bulk delete under the turn's
 lease, with one `knowledge.delete` audit row that carries the source id, the count and
 the reason `reported`, before the checkpoint is written: a checkpoint never moves past a
 removal that was not applied. The answer's `retired` is the number of copies retired,
-and the source's `sync.removed` is the total its turn's commits retired.
+and the source's `sync.removed` is the total its turn's commits retired. A worker
+reader whose upstream marks each document it deletes sends no `absent` observation at
+all, so a copy its listing no longer names stays: a table profile with
+`deletion_mode: column` ([the table reader](source-mapping.md#the-table-reader)). One
+with `deletion_mode: snapshot` reports absence only after a listing whose row counts held
+while it was read, under the share below.
 
 **A retirement over the share is held.** A listing that comes back short for a reason
 the reader cannot see, such as a filter changed at the host or an account that lost a
@@ -947,9 +952,13 @@ turn ended. A `failed` source's back-off still holds when its registration chang
 `LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS` for a listed container whose reader
 cannot ask for changes since a time. A turn is `full` when a request asked for it, the
 registration changed, or no full listing completed within the full interval; a full
-listing that stops part-way stays owed. The source that waited longest is claimed
-first. `claim` answers `retry_after_s`, between 15 seconds and the sync interval, when
-nothing is due.
+listing that stops part-way stays owed. A push source's turn is full only when a request
+asked for it: only its owner lists it, so neither the age of its last full listing nor a
+registration change makes an incremental session's turn full
+([documents an owner's service pushes](../guides/document-worker-as-a-service.md#documents-an-owners-service-pushes)).
+The source that waited longest is claimed first; a claim that names a source (`name` and
+`namespace`, the name read as `sync_now` reads it) is offered that source alone. `claim`
+answers `retry_after_s`, between 15 seconds and the sync interval, when nothing is due.
 
 | How the turn ended                                                        | `status`          | `reason` | Next turn                                                                                  |
 | ------------------------------------------------------------------------- | ----------------- | -------- | ------------------------------------------------------------------------------------------ |
@@ -967,8 +976,12 @@ counts (`over_cap`, `over_budget`), not a status: the source stays `ok`, and
 `sync.unconverted_reasons` carries them. `sync_now` on an assigned source records the
 request under the namespace's source lease; a turn clears the request it started with,
 when its listing completed or it failed, and leaves one made during the turn for the
-next. A paused source is not claimed and refuses `sync_now` by name: `SOURCE_PAUSED`
-(409), with a message that names the resume.
+next. A `sync_now` with `full` over a plain request that waits records a full request,
+stamped then, in its place, or, while a turn that started with the plain request runs,
+beside it as `full_again`, as an exclusion's request is recorded
+([a source's exclusion list](#a-sources-exclusion-list)). A paused source is not claimed
+and refuses `sync_now` by name: `SOURCE_PAUSED` (409), with a message that names the
+resume.
 
 The subject that assigned the source pauses and resumes it with
 `knowledge.source.update` (`paused`), under the rule a re-sent assignment has: anyone

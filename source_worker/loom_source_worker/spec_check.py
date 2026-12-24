@@ -44,6 +44,7 @@ from .mapping_budget import (
 )
 from .mapping_budget import Rule as BudgetRule
 from .mapping_read import transport
+from .readers.table_contract import ContractRefused
 from .service_backend import (
     MAPPED_READERS,
     PROFILE_BYTES,
@@ -119,7 +120,8 @@ _HELD_PATH: Final = f"$.{_HELD}"
 
 class Finding(NamedTuple):
     """One key a check refuses: its JSON path, the reason, and a code, `missing`,
-    `invalid`, `too_large`, `credential_inline` or `budget:<rule>`."""
+    `invalid`, `too_large`, `credential_inline`, `budget:<rule>` or the code of a table
+    contract rule (`readers.table_contract`)."""
 
     path: str
     message: str
@@ -355,6 +357,9 @@ def check_profile(raw: bytes) -> tuple[Profile | None, list[Finding]]:
     except ProfileRefused as e:
         block = _conformance_findings(document["conformance"]) if e.where == "$.conformance" else []
         findings += block or [Finding(e.where, str(e), "invalid")]
+    except ContractRefused as e:
+        # A rule of the table contract, named by its code.
+        findings.append(Finding(e.where, e.text, e.code))
     except WrittenTwice as e:
         findings.append(_written_twice(e))
     except ValidationError as e:

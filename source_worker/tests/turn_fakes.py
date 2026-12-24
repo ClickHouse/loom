@@ -129,6 +129,7 @@ class Pages:
 
     budgeted = True
     removal_needs_proof = False
+    absence_retires = True
 
     def __init__(self, profile: Profile) -> None:
         documents = profile.config.get("documents")

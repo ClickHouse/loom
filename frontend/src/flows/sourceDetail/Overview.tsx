@@ -5,12 +5,14 @@ import {
   absentHeldLine,
   ASSIGNED_ROWS,
   copiesWithheld,
+  DERIVED_LINE,
   DOCUMENTS_IN_LIBRARY,
   evidenceWords,
   kindLabel,
   LAST_FULL_LISTING,
   NO_DOCUMENT_LIMIT,
   optoutLine,
+  OWNER_WEBHOOK_LINE,
   participantsUnavailableLine,
   rateLimitLine,
   RECORDING_LINKS_LABEL,
@@ -148,6 +150,10 @@ export function Overview({
                 {detail.uri_prefix}
               </MetaRow>
             )}
+            {/* A table or push source's owner fields: the owner webhook is answered to a
+                namespace admin alone, so only an admin reads that row. */}
+            {detail.card?.derived && <MetaRow label={ASSIGNED_ROWS.derived}>{DERIVED_LINE}</MetaRow>}
+            {!!detail.card?.owner_webhook && <MetaRow label={ASSIGNED_ROWS.ownerWebhook}>{OWNER_WEBHOOK_LINE}</MetaRow>}
           </>
         ) : hidden ? (
           <MetaRow label="Reads">{unavailable}</MetaRow>

@@ -446,6 +446,7 @@ class SitemapReader:
     budgeted: ClassVar[bool] = True
     # A complete sitemap that leaves a page out is evidence of its removal.
     removal_needs_proof = False
+    absence_retires = True
 
     def __init__(
         self, config: _Config, origin: PinnedOrigin, *, files_per_call: int = FILES_PER_CALL

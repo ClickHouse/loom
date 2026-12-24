@@ -497,6 +497,8 @@ class MappedReader:
     its evidence."""
 
     budgeted: ClassVar[bool] = True
+    # A document a whole listing no longer names is gone from the scope.
+    absence_retires = True
 
     def __init__(
         self,

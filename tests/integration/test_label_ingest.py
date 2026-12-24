@@ -6,8 +6,8 @@ computed; once its token or its run read a namespace, that read labels it in pla
 the implicit declaration, and a child run carries its parent's reads. The cases that
 compute the label in this process write the run records to ClickHouse, so they skip under
 the Postgres authority; the worker's put through a running server stores its copy in the
-source's namespace with no label and audits the implicit declaration. A source whose
-stored options say `derived` refuses an item that declares nothing and goes on with its
+source's namespace with no label and audits the implicit declaration. A table source
+whose card says `derived` refuses an item that declares nothing and goes on with its
 turn: an item that declares `labels: []` is stored, and one whose label names a namespace
 is refused, since a copy is kept in its home alone."""
 
@@ -26,8 +26,8 @@ from server.memory.app import labels, run_reads
 from server.memory.domain.labels import Claims, principal_of
 from server.observability import run_context
 from tests.integration._resources import unique_org
-from tests.integration._sources import put_source
 from tests.integration.test_source_worker_turn_ch import (
+    DIGEST,
     HOME,
     _assigned,
     _claimed,
@@ -129,24 +129,19 @@ def _audited(ch_client: Any, org: str) -> list[dict[str, Any]]:
     return [json.loads(subject) for (subject,) in rows]
 
 
-def _derive(ch_client: Any, org: str) -> None:
-    """Store the options of the org's source `notes` as saying `derived`, over its
-    registry row's other columns. No registration op sets the option yet."""
-    (row,) = ch_client.query(
-        "SELECT * FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND "
-        "namespace = {ns:String} AND name = 'notes'",
-        parameters={"org": org, "ns": HOME},
-    ).named_results()
-    put_source(
-        ch_client,
-        {**row, "options_json": json.dumps({"derived": True}), "version": row["version"] + 1},
-    )
+def _claimed_table(base: str, worker: str, org: str) -> dict[str, Any]:
+    """The turn a claim of the org's one table source answers."""
+    poll = {"org": org, "readers": ["table"], "profile_digests": [DIGEST]}
+    answer = _post(base, worker, "knowledge.source.worker.claim", poll)
+    assert answer.status_code == 200, answer.text[:300]
+    assert answer.json()["status"] == "claimed", answer.text[:300]
+    return dict(answer.json())
 
 
 def test_a_plain_sources_put_is_stored_unlabelled_in_its_home_and_audited_implicit(
     control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:
-    """Fails when a worker's upload of a source whose options do not say `derived`, under
+    """Fails when a worker's upload of a source whose card does not say `derived`, under
     a token no run of which recorded a read, is stored outside the source's namespace or
     with a label, or leaves no audit row declaring the implicit `labels: []`. The counter
     of implicit declarations lives in the server's process; the put's unit tests count
@@ -175,13 +170,10 @@ def test_a_plain_sources_put_is_stored_unlabelled_in_its_home_and_audited_implic
 def test_a_derived_sources_turn_refuses_an_undeclared_item_and_goes_on(
     control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:
-    """Fails when a source whose stored options say `derived` stores an item that sends
-    neither `labels` nor `derived_from_run`, when that refusal ends the turn, when an item
-    that declares `labels: []` is not stored unlabelled in the source's home and audited
-    `external`, or when an item whose label names a namespace is stored. The registry row
-    is seeded in ClickHouse, so the case skips under the Postgres authority."""
-    if pg.enabled():
-        pytest.skip("the case seeds the source's registry row in ClickHouse")
+    """Fails when a table source assigned as `derived` stores an item that sends neither
+    `labels` nor `derived_from_run`, when that refusal ends the turn, when an item that
+    declares `labels: []` is not stored unlabelled in the source's home and audited
+    `external`, or when an item whose label names a namespace is stored."""
     pages = [{"id": f"page-{n}"} for n in (1, 2, 3)]
     org, worker = _assigned(
         control_plane_url,
@@ -189,10 +181,11 @@ def test_a_derived_sources_turn_refuses_an_undeclared_item_and_goes_on(
         ch_client,
         worker_source_org,
         "ingest-derived",
+        reader="table",
         items=pages,
+        derived=True,
     )
-    _derive(ch_client, org)
-    turn = _claimed(control_plane_url, worker, org)
+    turn = _claimed_table(control_plane_url, worker, org)
     mine = {"org": org, "namespace": HOME, "name": "notes", "claim": turn["claim"]}
 
     def put(document_id: str, **declared: Any) -> Any:

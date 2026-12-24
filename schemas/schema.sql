@@ -3926,7 +3926,9 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_source_cards
     `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
     `examples` String DEFAULT '[]',
     `archived_on` Nullable(Date),
-    `preferred_sources` Array(String) DEFAULT []
+    `preferred_sources` Array(String) DEFAULT [],
+    `owner_webhook` String DEFAULT '',
+    `derived` Bool DEFAULT false
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, card_key, source_id)

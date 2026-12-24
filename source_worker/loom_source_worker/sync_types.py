@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, ClassVar, Literal, Protocol, runtime_checkable
+from typing import Any, ClassVar, Final, Literal, Protocol, runtime_checkable
 
 from .budget import Observation
 from .field_profile import FieldCounts
@@ -30,10 +30,22 @@ ReaderCode = Literal[
     # The record does not have the shape the reader's field profile needs: none of it
     # left the worker.
     "profile_refused",
+    # The document carries no access list the reader can read, or one read upstream
+    # longer ago than the source's permission lag: none of it left the worker.
+    "access_missing",
+    "acl_stale",
 ]
-# The codes that concern one document: the turn counts it and goes on.
-ONE_DOCUMENT: frozenset[ReaderCode] = frozenset(
-    {"protocol", "too_large", "denied", "not_found", "profile_refused"}
+# The codes that concern one document: the engine counts it and goes on with the turn.
+ONE_DOCUMENT: Final[frozenset[ReaderCode]] = frozenset(
+    {
+        "protocol",
+        "too_large",
+        "denied",
+        "not_found",
+        "profile_refused",
+        "access_missing",
+        "acl_stale",
+    }
 )
 
 
@@ -114,7 +126,10 @@ class SyncDocument:
     that reads one; None when the document carries none. `created_at` (ISO 8601 with an
     offset) and `author` (a display name) are empty when the upstream gives none: a date
     is never filled from the other one. `fields_digest` names the field profile its
-    record was read through, '' for none."""
+    record was read through, '' for none. `labels` names the namespaces whose Loom reads
+    the document was produced from, `()` for content from outside Loom and None when the
+    reader declares nothing; `derived_from_run` a run whose recorded reads it derives
+    from, '' for none."""
 
     id: str
     title: str
@@ -128,6 +143,8 @@ class SyncDocument:
     created_at: str = ""
     author: str = ""
     fields_digest: str = ""
+    labels: tuple[str, ...] | None = None
+    derived_from_run: str = ""
 
 
 @dataclass(frozen=True)
@@ -169,6 +186,10 @@ class SourceReader(Protocol):
     # True: the reader's answers prove no removal, so the turn retires no copy its full
     # listing leaves unnamed, and `removed` answers no `gone`.
     removal_needs_proof: bool
+    # True: a document a complete full listing no longer names is reported absent, and
+    # its copy retired. False, for an upstream that marks each removed document and may
+    # drop a row it no longer keeps: only a document the upstream reports gone is.
+    absence_retires: bool
 
     def list_since(
         self, checkpoint: str | None, *, full: bool, deadline: float
@@ -230,6 +251,16 @@ class Profiled(Protocol):
 
     fields_digest: str
     field_counts: FieldCounts
+
+
+@runtime_checkable
+class RevisionCarriesAccess(Protocol):
+    """A reader whose listed revision names when each document's access list was read
+    upstream, when `revision_carries_access` is True: a list read again is a new
+    revision, so a copy at the listed revision holds the newest list the upstream has,
+    and a mirrored turn never fetches it again only to read its list."""
+
+    revision_carries_access: bool
 
 
 @runtime_checkable

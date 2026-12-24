@@ -440,6 +440,18 @@ def summary_for(
     return summary
 
 
+def with_owner(
+    summary: SourceCardSummary, row: Mapping[str, Any] | None, *, admin: bool
+) -> SourceCardSummary:
+    """`summary` with the owner fields of the stored `row`, the blank card's for None:
+    `derived` to anyone, the owner webhook to an admin alone ('' for none)."""
+    held: Mapping[str, Any] = row or CARD_DEFAULTS
+    summary.derived = bool(held.get("derived"))
+    if admin:
+        summary.owner_webhook = str(held.get("owner_webhook") or "")
+    return summary
+
+
 def shown_examples(raw: str) -> list[card.CardExample]:
     """A card's stored examples (`raw`) as its answers show them (`summary_for`): each one
     whose query no refusing finding holds now. The probe runs these, so each of its
@@ -480,11 +492,15 @@ async def cards_of(
     archives = await lifecycle.card_lifecycles(srcs[0].namespace, list(own.values()), reach)
     out: dict[str, SourceCardSummary] = {}
     for (name, row), archive in zip(own.items(), archives, strict=True):
-        out[name] = summary_for(
-            _fields(row),
-            admin=shown and row is not None,
-            items=items,
-            item_maps_for_all=item_maps_for_all,
+        out[name] = with_owner(
+            summary_for(
+                _fields(row),
+                admin=shown and row is not None,
+                items=items,
+                item_maps_for_all=item_maps_for_all,
+            ),
+            row,
+            admin=shown,
         )
         out[name].tags_pending = pending.get(name)
         out[name].lifecycle = archive
@@ -520,6 +536,13 @@ async def _tags_pending(
     }
 
 
+def changes_card(stored: CardRow | None, changes: Mapping[str, Any]) -> bool:
+    """Whether `changes` sets a column of `stored`, or of the blank card for None, to
+    another value: what a card write writes a row for."""
+    base: Mapping[str, Any] = stored or CARD_DEFAULTS
+    return any(base[column] != value for column, value in changes.items())
+
+
 async def _write_card(
     org: str,
     namespace: str,
@@ -531,8 +554,7 @@ async def _write_card(
     """One row of `changes` over `stored`; nothing, and None, when no column changes. The
     caller holds the namespace's sources lease and read `stored` under it: the row
     written for `source_id`, or None."""
-    base: Mapping[str, Any] = stored or CARD_DEFAULTS
-    if all(base[column] == value for column, value in changes.items()):
+    if not changes_card(stored, changes):
         return None
     version = await catalog_store.card_next_version(org, namespace, key, source_id)
     row = catalog_store.card_row(
@@ -553,7 +575,7 @@ async def write_changes(
     src: KnowledgeSource, stored: CardRow | None, changes: Mapping[str, Any]
 ) -> CardRow | None:
     """The one card write of a source: `changes` over `stored`, the row of the source's id
-    the caller read under the namespace's sources lease (`_stored_card`), which it
+    the caller read under the namespace's sources lease (`stored_card`), which it
     holds."""
     return await _write_card(src.org, src.namespace, src.name, src.source_id, stored, changes)
 
@@ -586,7 +608,7 @@ async def _context(
     return CardContext(src, stored, await _source_names(src.org, src.namespace))
 
 
-async def _stored_card(org: str, namespace: str, key: str, source_id: str) -> CardRow | None:
+async def stored_card(org: str, namespace: str, key: str, source_id: str) -> CardRow | None:
     """The stored row of `key` written for `source_id`, read sequentially."""
     card = (namespace, key, source_id)
     with sequential_reads():
@@ -614,11 +636,15 @@ async def update_card(
                 f"no document source {domain.shown(src.name)} in {quoted_name(input.namespace)}",
                 code="SOURCE_NOT_FOUND",
             )
-        stored = await _stored_card(live.org, live.namespace, live.name, live.source_id)
+        stored = await stored_card(live.org, live.namespace, live.name, live.source_id)
         row = await write_changes(live, stored, _changes(await _context(live, stored, sent), sent))
     if row is not None:
         _after(live, stored or CARD_DEFAULTS, row)
-    shown = summary_for(_fields(row or stored), admin=True, items=True, advice=advice)
+    shown = with_owner(
+        summary_for(_fields(row or stored), admin=True, items=True, advice=advice),
+        row or stored,
+        admin=True,
+    )
     shown.lifecycle = await lifecycle.card_lifecycle(
         live.namespace, row or stored, reach_of(live.org)
     )
@@ -679,7 +705,7 @@ async def repository_card(
     nothing."""
     key = card_key_of_repository(repo_id)
     if not sent and moved_from in ("", namespace):
-        stored = await _stored_card(org, namespace, key, "")
+        stored = await stored_card(org, namespace, key, "")
         return summary_for(_fields(stored), admin=True, items=True)
     await require_cards_fleet()
     advice = check_card(sent, origins=origins) if sent else []
@@ -733,6 +759,6 @@ async def blank_card(src: KnowledgeSource) -> None:
     """A removed source's card written back blank for its id, every registered column at
     its default: removing a source removes its admin data. The caller holds the sources
     lease."""
-    stored = await _stored_card(src.org, src.namespace, src.name, src.source_id)
+    stored = await stored_card(src.org, src.namespace, src.name, src.source_id)
     if stored is not None:
         await write_changes(src, stored, catalog_store.blank_changes())

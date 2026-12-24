@@ -21,6 +21,7 @@ from loom_source_worker.conformance import cli
 from loom_source_worker.conformance.fixtures import fixtures_digest
 from loom_source_worker.mapping import digest, load
 from loom_source_worker.readers.http_mapped import HttpSite
+from loom_source_worker.readers.table_contract import ACCESS_COLUMNS
 from loom_source_worker.service_backend import ServiceBackend
 from loom_source_worker.spec_check import BUDGET
 from loom_source_worker.sync_types import SyncDocument
@@ -111,6 +112,30 @@ def test_a_table_profile_is_qualified_as_the_source_its_assignment_names(
     breaks = str(profiles["breaks"])
     assert _qualify(monkeypatch, "--offline", "--profile", breaks, "--namespace", "team") == 1
     assert f"{'listing':<22} failed duplicate_id  (fixtures)" in capsys.readouterr().out
+
+
+def test_a_per_document_table_profile_is_qualified_as_a_mirrored_source(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when a table profile whose rows carry their own access lists is qualified
+    as a namespace source, which its reader refuses before any request, or one without
+    them as a mirrored source."""
+    password = secret(tmp_path / "password", "table-password")
+    bound: list[Any] = []
+
+    def plan(backend: Any, binding: Any) -> None:
+        bound.append(binding)
+
+    monkeypatch.setattr(cli.ServiceBackend, "qualification_plan", plan)
+    for access in ("namespace", "per_document"):
+        document = profile_document(TABLE_PAIRS / "meets", password_file=password)
+        if access == "per_document":
+            columns = {**document["columns"], **{name: name for name in ACCESS_COLUMNS}}
+            document.update(access=access, permission_lag_s=3600, columns=columns)
+        path = tmp_path / f"{access}.json"
+        path.write_text(json.dumps(document))
+        assert _qualify(monkeypatch, "--offline", "--profile", str(path), "--namespace", "team")
+    assert [binding.access for binding in bound] == ["namespace", "mirrored"]
 
 
 def test_a_spec_that_cannot_be_qualified_exits_2(

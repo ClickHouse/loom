@@ -22,7 +22,18 @@ each put carries the document's list, and one without a list is answered
 every reader of the namespace. A mirrored turn sends a document again when the list its
 copy holds was read more than half the turn's `permission_lag_bound_s` ago, so the list
 is read again before readers stop trusting it, and a put answered `unchanged` spends
-none of the turn's uploads.
+none of the turn's uploads. A reader whose listed revision names when the list was read
+(`sync_types.RevisionCarriesAccess`) is not asked again: a list read again upstream is a
+new revision, so a copy at the listed revision holds the newest list there is. A reader
+that finds no list it can read for a document, or one read upstream too long ago, sends
+none of it: the document counts `access_missing` or `acl_stale`, and its copy keeps the
+list it holds until that one is too old to read.
+
+A document a complete full listing no longer names loses its copy, unless the reader
+says absence retires nothing (`absence_retires`): such an upstream marks each document
+it removes, which the listing reports gone, and may drop a row it no longer keeps. The
+copy of a dropped row stays as it was made, so such a listing says it judged every copy
+(`absence_checked`) only when it named each one.
 
 A put carries a document's `created_at` and `source_author` only to a server that stores
 them, one whose claim answer lists `put_dates`. An older server would drop both, and the
@@ -97,6 +108,7 @@ from .sync_types import (
     Profiled,
     ReaderError,
     ReportsOptions,
+    RevisionCarriesAccess,
     SourceReader,
     StepSpent,
     SyncDocument,
@@ -149,8 +161,12 @@ _COUNTS = (
     # The copies a full listing that completed no longer names, all of them: the server
     # measures that total against the share of a source one turn may retire.
     "absent",
-    # Uploads of a mirrored source the server did not store: they had no usable list.
+    # Documents of a mirrored source with no usable list: the server did not store the
+    # upload, or the reader read none and sent nothing.
     "access_missing",
+    # Documents the reader sent nothing of: their list was read upstream longer ago than
+    # the source's permission lag.
+    "acl_stale",
     # Documents with an access list that were not sent to a server that stores none.
     "withheld_n1",
 )
@@ -158,6 +174,8 @@ _COUNTS = (
 _PUT_COUNTED = frozenset({"unchanged", "too_large", "over_cap", "over_budget", "access_missing"})
 # What a put answers when the source holds the document at its revision afterwards.
 _PUT_HELD = frozenset({"stored", "unchanged"})
+# Those that keep a document back for its access list: each is a count of its name.
+_WITHHELD = frozenset({"access_missing", "acl_stale"})
 # The codes a commit's `error` may name.
 _TURN_ERRORS = frozenset(
     {
@@ -292,6 +310,7 @@ class _LiveReader:
     def __init__(self, reader: SourceReader, live: _Live) -> None:
         self._reader, self._live = reader, live
         self.removal_needs_proof = reader.removal_needs_proof
+        self.absence_retires = reader.absence_retires
 
     async def list_since(
         self, checkpoint: str | None, *, full: bool, deadline: float
@@ -468,6 +487,7 @@ class _Turn:
     ) -> None:
         source = _read(claimed, "source", dict)
         items = _read(source, "items", list)
+        bound = source.get("permission_lag_bound_s")
         self._loom, self._backend, self._limits, self._now = loom, backend, limits, now
         self._wall = wall
         self._claim: str = _read(claimed, "claim", str)
@@ -483,6 +503,10 @@ class _Turn:
             selection=_read(source, "selection", str),
             changed_since=_read(source, "changed_since", bool),
             items=tuple(_read(item, "id", str) for item in items if isinstance(item, dict)),
+            # An older server names no access: its sources are all namespace ones.
+            access="mirrored" if source.get("access") == "mirrored" else "namespace",
+            # An older server names no bound.
+            permission_lag_bound_s=bound if type(bound) is int and bound > 0 else 0,
         )
         # The source as a log line names it: its namespace and name, never an item.
         self.source = f"{self._binding.namespace}/{self._binding.name}"
@@ -509,9 +533,10 @@ class _Turn:
         # the last commit says so, and the server reads that listing as no evidence
         # about the copies it did not name.
         self._absence_cut = False
-        # Whether the absence check of a listing that completed ran to its end: the last
-        # commit says so, and only such a listing clears a held retirement or the mark
-        # of a changed field profile. One resumed from a checkpoint runs none.
+        # Whether the absence check of a listing that completed ran to its end, and, of a
+        # reader whose absence retires nothing, found no copy the listing did not name:
+        # the last commit says so, and only such a listing clears a held retirement or
+        # the mark of a changed field profile. One resumed from a checkpoint runs none.
         self._absence_checked = False
         # How long until the reader's pace lets the request it did not send start, once
         # that pace ended a step (`StepSpent`).
@@ -551,11 +576,10 @@ class _Turn:
         self._qualify = isinstance(source.get("qualify"), dict) and CONTRACT_V2 in features
         # The report the turn's last commit carries.
         self._qualification: dict[str, Any] | None = None
-        self._mirrored = _read(source, "access", str) == "mirrored"
+        self._mirrored = self._binding.access == "mirrored"
         # A mirrored copy's list is read again once it is older than half the bound the
-        # server trusts it for; an older server names no bound.
-        bound = source.get("permission_lag_bound_s")
-        self._refresh_after_s = bound // 2 if type(bound) is int and bound > 0 else 0
+        # server trusts it for, unless the bound reader's revision carries the list.
+        self._refresh_after_s = self._binding.permission_lag_bound_s // 2
         # The turn's share of the upstream budget, from a server that answers one.
         self.pacer = pacer
         pacer.take(claimed, features=features)
@@ -608,6 +632,9 @@ class _Turn:
             self._fields_digest = self._profiled.fields_digest if self._profiled else ""
             if isinstance(reader, FollowsMoves) and reader.follows_moves():
                 self._mover = reader
+            if isinstance(reader, RevisionCarriesAccess) and reader.revision_carries_access:
+                # A copy at the listed revision holds the newest list the upstream has.
+                self._refresh_after_s = 0
             if self._qualify:
                 await self._qualify_spec()
             if isinstance(reader, CallsPerStep):
@@ -927,9 +954,9 @@ class _Turn:
             # The reader stopped at its own bound: the next turn goes on from the cursor.
             return "partial"
         # Absence is evidence only after a full listing that the reader read whole, and
-        # that named every document of the scope and at least one. Finding it reads
-        # every copy the source holds, once, and asks a mover where the documents it
-        # stored nothing for live.
+        # that named every document of the scope and at least one. Finding it reads every
+        # copy the source holds, once, and asks a mover where the documents it stored
+        # nothing for live.
         if (
             self._full
             and complete
@@ -945,12 +972,17 @@ class _Turn:
                     held for held in copies if held not in seen and held not in self._excluded
                 }
                 await self._locate(unnamed)
-                if unnamed and self._now() >= self._deadline:
+                if unnamed and reader.absence_retires and self._now() >= self._deadline:
                     raise _Spent  # no time is left to report them
             except _Spent:
                 # The listing named every document: end `complete` and wait the interval, as
                 # a turn due at once would be cut at the same place; a held retirement stays.
                 self._absence_cut = True
+                return "complete"
+            if not reader.absence_retires:
+                # A copy the listing did not name stays as it was made: the listing judged
+                # every copy only when it named each one.
+                self._absence_checked = not unnamed
                 return "complete"
             absent = [(held, "absent") for held in sorted(unnamed)]
             # Declared on every commit from here on, the last one included: one commit
@@ -1031,7 +1063,8 @@ class _Turn:
 
     def _list_due(self, held: _Copy) -> bool:
         """Whether a mirrored turn reads the list of the copy `held` again: it is older
-        than half the turn's bound, by the wall clock, or has no time it was read."""
+        than half the turn's bound, by the wall clock, or has no time it was read, and
+        the reader's revision does not name when it was read."""
         if not self._mirrored or not self._refresh_after_s:
             return False
         at = _epoch(held.access_checked_at)
@@ -1079,8 +1112,9 @@ class _Turn:
             # A fetch that failed after the document moved still names where it lives
             # now, so the absence check keeps a copy there.
             moved = (self._mover.moved_to(item.id) if self._mover is not None else None) or ""
-            if e.code == "too_large":
-                counts["too_large"] += 1
+            if e.code == "too_large" or e.code in _WITHHELD:
+                # The copy it holds stays as it is.
+                counts[e.code] += 1
                 return "", moved
             if e.code == "profile_refused":
                 # Nothing of the record leaves: the copy it holds stays as it is.
@@ -1181,8 +1215,8 @@ class _Turn:
 
 def upload(document: SyncDocument, *, with_access: bool, with_dates: bool) -> dict[str, Any]:
     """The put op's arguments for `document`, less the turn's own; with `with_access`,
-    its access list when it has one, and with `with_dates` its creation time and author
-    when it has them."""
+    its access list when it has one, with `with_dates` its creation time and author when
+    it has them, and what it declares it was produced from when it declares it."""
     text = document.text.encode()
     payload, encoding = document.text, "identity"
     if len(text) > GZIP_ABOVE_BYTES:
@@ -1205,6 +1239,10 @@ def upload(document: SyncDocument, *, with_access: bool, with_dates: bool) -> di
         arguments["created_at"] = document.created_at
     if with_dates and document.author:
         arguments["source_author"] = document.author[:_AUTHOR_CHARS]
+    if document.labels is not None:
+        arguments["labels"] = list(document.labels)
+    if document.derived_from_run:
+        arguments["derived_from_run"] = document.derived_from_run
     access = document.access
     if with_access and access is not None:
         arguments["access"] = {

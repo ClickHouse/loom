@@ -1351,6 +1351,7 @@ jobs:
           tests/integration/test_assigned_mirror_source.py::test_a_list_older_than_the_bound_is_withheld_and_counted
           tests/integration/test_assigned_mirror_source.py::test_a_groups_only_list_admits_nobody
           tests/integration/test_assigned_mirror_source.py::test_a_widened_list_admits_the_reader_it_adds
+          tests/integration/test_table_contract.py::test_a_per_document_row_is_read_only_by_whom_its_fresh_list_names
           tests/integration/test_permission_bound_cap.py::test_a_namespace_admin_cannot_raise_the_cap
           tests/integration/test_access_explain.py
           tests/integration/test_library_sources_surfaces.py
