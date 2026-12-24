@@ -465,6 +465,18 @@ def _speaker_run(*listed: str) -> speaker_saga.SpeakerRun:
     return dataclasses.replace(sw.run_of(sw.stored(req)), code_logins=("ana",))
 
 
+async def _speaker_selection(client: _SettingsRecorder) -> None:
+    """A speaker run's read of a namespace's selection and of the labels its preview
+    showed, read once with no block open: the run keeps it for whichever step reads it
+    first (`speaker.rewrite` reads it outside any block), and the judgement of the
+    decisions, the version purge and the census decide by what it kept."""
+    uri = "zoom://acme/meetings/planning"
+    run = _speaker_run(uri)
+    assert list(await run.selection(sw.NS)) == [uri]
+    assert await run.shown(sw.NS) == {}
+    assert len(client.sent) == 1, client.sent
+
+
 async def _speaker_quoting_below(client: _SettingsRecorder) -> None:
     """The judgement `speaker.purge_versions` runs before it purges every row of an
     address: the selection and the labels the preview showed, which judge a turn below a
@@ -1142,6 +1154,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     "speaker erasure census": _speaker_census,
     "speaker release runner": _speaker_release,
+    "speaker selection": _speaker_selection,
     "speaker decisions below a head": _speaker_quoting_below,
     "speaker decisions step": _speaker_recorded_decisions,
     # The person's code-host logins and the changes they authored, which decide the code
