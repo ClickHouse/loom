@@ -224,20 +224,26 @@ async def test_under_postgres_the_check_is_the_commits_under_its_refusal_locks(
 ) -> None:
     """The commit takes the rows' refusal locks, which an erasure page holds exclusively,
     before it reads the policy on the same transaction. Fails when the check skips the
-    locks, reads on another connection, or reads ClickHouse's policy."""
+    locks, reads on another connection, or reads ClickHouse's policy, or when the
+    commit's refusal does not leave the check with its transaction ended."""
     steps: list[tuple[str, Any, Any]] = []
+    refused: list[ValidationError] = []
 
     @asynccontextmanager
     async def transaction() -> Any:
         steps.append(("begin", None, None))
-        yield "conn"
-        steps.append(("end", None, None))
+        try:
+            yield "conn"
+        finally:
+            steps.append(("end", None, None))
 
     async def lock(conn: Any, rows: Any) -> None:
         steps.append(("lock", conn, rows))
 
     async def check(conn: Any, rows: Any) -> None:
         steps.append(("check", conn, rows))
+        if refused:
+            raise refused[0]
 
     async def clickhouse(_ch: Any, _rows: Any) -> None:
         raise AssertionError("the Postgres authority holds the policy")
@@ -248,13 +254,22 @@ async def test_under_postgres_the_check_is_the_commits_under_its_refusal_locks(
     monkeypatch.setattr(refusals, "check_postgres", check)
     monkeypatch.setattr(refusals, "check_clickhouse", clickhouse)
     rows = [{"org": "o", "namespace": "n", "user_id": "u", "value": '"x"'}]
-    await refusals.check_rows(object(), rows)
-    assert steps == [
+    whole = [
         ("begin", None, None),
         ("lock", "conn", rows),
         ("check", "conn", rows),
         ("end", None, None),
     ]
+    await refusals.check_rows(object(), rows)
+    assert steps == whole
+    # The commit's refusal is the check's answer, and the locks go with the transaction.
+    steps.clear()
+    refused.append(ValidationError("refused by a previous deletion", reason="forgotten"))
+    with pytest.raises(ValidationError) as answered:
+        await refusals.check_rows(object(), rows)
+    assert answered.value is refused[0]
+    assert _refusal(answered.value) == (422, "VALIDATION_FAILED", {"reason": "forgotten"})
+    assert steps == whole
 
 
 @pytest.mark.asyncio
