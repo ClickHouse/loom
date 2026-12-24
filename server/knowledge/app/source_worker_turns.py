@@ -1043,6 +1043,8 @@ def _claimed(
             checkpoint=state.checkpoint if same else "",
             remaining_documents=max(0, config.max_documents - copies),
             excluded=started.excluded,
+            page_size_floor=settings.knowledge_page_size_floor,
+            page_retries=settings.knowledge_page_retries,
             access="mirrored" if mirrored else "namespace",
             permission_lag_bound_s=assigned_bound_s(config) if mirrored else 0,
             qualify=started.qualify,

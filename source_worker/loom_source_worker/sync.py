@@ -159,6 +159,7 @@ from .loom_client import (
     RateLimited,
     answered_error,
 )
+from .page_step import PageStep
 from .sync_binding import ReadsIdentities, SyncBackend, SyncBinding
 from .sync_types import (
     ONE_DOCUMENT,
@@ -616,6 +617,7 @@ def _binding_of(loom: LoomOps, source: dict[str, Any]) -> SyncBinding:
         access="mirrored" if source.get("access") == "mirrored" else "namespace",
         # An older server names no bound.
         permission_lag_bound_s=bound if type(bound) is int and bound > 0 else 0,
+        page_step=PageStep.from_claim(source),
     )
 
 

@@ -222,6 +222,18 @@
             "namespace": {
               "type": "string"
             },
+            "page_retries": {
+              "default": 6,
+              "maximum": 10,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "page_size_floor": {
+              "default": 1,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            },
             "permission_lag_bound_s": {
               "default": 0,
               "type": "integer"

@@ -430,6 +430,29 @@ or milliseconds as a JSON number. The checkpoint keeps it in ISO 8601. A listing
 filtered by time is never `complete`. A call with `full` true lists without the filter
 and restarts a filtered listing that was pending.
 
+### Page size
+
+A listing or a level whose call names `page_size` asks a failing page again smaller, as
+the claim's `page_size_floor` and `page_retries` say (the `knowledge_page_size_floor`
+and `knowledge_page_retries` settings). A page that answers `timeout`,
+`upstream_unavailable` or `too_large` is asked again after a pause of 1 second, doubling
+up to 16, at half the size before and never below the floor, and the level's later
+pages of the turn are asked at the size that answered. A page still failing after the
+retries, or whose next try would start at or past the step's deadline, ends the listing
+with its last error. Any other code ends it at once, a refusal of the turn's share
+(`rate_limited`) included. Each try after the first waits for the turn's share, and the
+page counts once against `max_pages_per_turn`. A claim without the two fields asks no
+failing page again.
+
+A position holds at any size: an offset or a cursor is sent as it was, with the smaller
+size. A page number listing asks the page at the smaller size that holds its next item
+and leaves out the items before it. Its checkpoint still names a page at the declared
+size, so a turn that resumes there lists some items again and misses none. A `Link`
+header or a `next_url` names its own size: the first page is asked again smaller, and a
+later one again at its link. The step is the worker's copy of the server's own
+(`server/clients/page_step.py`), and `tests/unit/test_page_step_copies.py` holds the two
+to the same sizes and pauses.
+
 ## Fetch
 
 In a JSON result the id is read at `id_path` and must equal the requested id. In a

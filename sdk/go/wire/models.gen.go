@@ -15248,6 +15248,8 @@ type KnowledgeSourceWorkerTurn struct {
 	Checkpoint          *string                                `json:"checkpoint,omitempty"`
 	RemainingDocuments  *int64                                 `json:"remaining_documents,omitempty"`
 	Excluded            *[]string                              `json:"excluded,omitempty"`
+	PageSizeFloor       *int64                                 `json:"page_size_floor,omitempty"`
+	PageRetries         *int64                                 `json:"page_retries,omitempty"`
 	Access              *string                                `json:"access,omitempty"`
 	PermissionLagBoundS *int64                                 `json:"permission_lag_bound_s,omitempty"`
 	Qualify             Optional[KnowledgeSourceWorkerQualify] `json:"qualify,omitempty"`

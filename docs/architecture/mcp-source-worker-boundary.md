@@ -360,8 +360,10 @@ administrator assigned to its subject, in the namespaces its token writes
 its digest, the SHA-256 of its canonical JSON, is what an administrator approves in the
 assignment's `profile_digest`. The worker claims only the digests it holds. `bind`
 answers the reader class registered for the profile's `reader`, built from that profile
-when the process starts; the claim supplies the source's key, its selection and its
-item ids, and no address. So a reader's origin, root and credential file come from the
+when the process starts; the claim supplies the source's key, its selection, its item
+ids and the page step a mapped listing asks a failing page again with
+(`page_size_floor`, `page_retries`; [page size](source-mapping.md#page-size)), and no
+address. So a reader's origin, root and credential file come from the
 approved profile at the worker and never from a row a namespace administrator can
 write. The refusals, each the turn's last commit:
 

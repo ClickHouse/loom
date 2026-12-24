@@ -709,6 +709,20 @@ def test_a_call_with_no_auth_context_or_an_acting_for_token_claims_nothing(world
     assert _commit(claim, 2, auth=_worker(agent_principal="scout")).status == "ok"
 
 
+def test_a_claim_names_the_page_step_the_settings_hold(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a claimed turn does not carry the floor and the retries a failing
+    listing page is asked again with, as the live settings hold them at the claim."""
+    world.assign()
+    monkeypatch.setattr(settings, "knowledge_page_size_floor", 5)
+    monkeypatch.setattr(settings, "knowledge_page_retries", 3)
+    source = _claim().source
+    assert (source.page_size_floor, source.page_retries) == (5, 3)
+    wire = source.model_dump(mode="json")
+    assert (wire["page_size_floor"], wire["page_retries"]) == (5, 3)
+
+
 def test_one_turn_per_source(world: _World) -> None:
     """Fails when two claims of one source both answer `claimed`."""
     world.assign()

@@ -298,6 +298,10 @@ class KnowledgeSourceWorkerTurn(BaseModel):
     # The host's ids of the documents on the source's exclusion list, as this claim
     # read it: the turn skips them, and an upload of one stores nothing.
     excluded: list[str] = Field(default_factory=list, max_length=MAX_ENTRIES)
+    # How a failing listing page of a mapping that sends its page size is asked again:
+    # the smallest size it is asked at, and how many times before the listing ends there.
+    page_size_floor: int = Field(default=1, ge=1, le=100)
+    page_retries: int = Field(default=6, ge=0, le=10)
     # `namespace`: every reader of the namespace reads the copies; `mirrored`: each copy is
     # read by the readers its upload's access list admits, and an upload without one is
     # not stored.

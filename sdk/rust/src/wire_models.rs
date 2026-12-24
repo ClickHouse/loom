@@ -79936,6 +79936,10 @@ pub struct KnowledgeSourceWorkerTurn {
     pub remaining_documents: Integer,
     #[serde(default = "default_knowledge_source_worker_turn_excluded")]
     pub excluded: Vec<String>,
+    #[serde(default = "default_knowledge_source_worker_turn_page_size_floor")]
+    pub page_size_floor: Integer,
+    #[serde(default = "default_knowledge_source_worker_turn_page_retries")]
+    pub page_retries: Integer,
     #[serde(default = "default_knowledge_source_worker_turn_access")]
     pub access: KnowledgeSourceWorkerTurnAccess,
     #[serde(default = "default_knowledge_source_worker_turn_permission_lag_bound_s")]
@@ -168452,6 +168456,12 @@ fn default_knowledge_source_worker_turn_remaining_documents() -> Integer {
 }
 fn default_knowledge_source_worker_turn_excluded() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_worker_turn_page_size_floor() -> Integer {
+    serde_json::from_str("1").expect("schema default")
+}
+fn default_knowledge_source_worker_turn_page_retries() -> Integer {
+    serde_json::from_str("6").expect("schema default")
 }
 fn default_knowledge_source_worker_turn_access() -> KnowledgeSourceWorkerTurnAccess {
     serde_json::from_str("\"namespace\"").expect("schema default")

@@ -4555,13 +4555,13 @@ settings:
   # knowledge_source_sync_max_pass_seconds: 600
 
   # The smallest page a source's listing asks for after a page failed with a server
-  # error or no answer; at this size a failing page is asked again at the same size.
-  # [live]
+  # error or no answer, a source worker's mapped listing included; at this size a
+  # failing page is asked again at the same size. [live]
   # knowledge_page_size_floor: 1
 
   # Times one failing listing page is asked again, each at half the size before and
-  # never below knowledge_page_size_floor, before the listing is stuck there; 0: stuck
-  # at once. [live]
+  # never below knowledge_page_size_floor, before the listing is stuck there, a source
+  # worker's mapped listing included; 0: stuck at once. [live]
   # knowledge_page_retries: 6
 
   # Seconds the source governance worker waits after a pass that left work it could do

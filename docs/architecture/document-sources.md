@@ -922,8 +922,11 @@ generation, profile digest, selection, items, whether to list everything (`full`
 `checkpoint` the last turn on this row version left, `remaining_documents` (the
 source's `max_documents` less its live copies) and `excluded`: the upstream ids of the
 documents on the source's [exclusion list](#a-sources-exclusion-list), at most 1,000,
-which the turn skips, and the source's `access` with, for a mirrored source, its
-`permission_lag_bound_s`. Each
+which the turn skips, the source's `access` with, for a mirrored source, its
+`permission_lag_bound_s`, and `page_size_floor` and `page_retries`: the
+`knowledge_page_size_floor` and `knowledge_page_retries` settings at the claim, which a
+mapped listing asks a failing page again with
+([page size](source-mapping.md#page-size)). Each
 commit carries a `seq` that rises by one, an opaque `checkpoint` of at most 4,096 bytes
 and the turn's counts so far. A commit whose `seq` the state already holds answers
 `ok` and writes nothing, so a retried commit is safe, the last one included. The last
