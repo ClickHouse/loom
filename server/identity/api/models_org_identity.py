@@ -9,12 +9,20 @@ group entries, and each person's other addresses as verified aliases.
 from __future__ import annotations
 
 from datetime import datetime
+from typing import NamedTuple
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, model_validator
 
 # A field adds its clause to the same sentence: the reference tables keep only the first.
 _NAMESPACE = "The collection the source is registered in"
 _NAME = "The source's name"
+
+
+class SourceName(NamedTuple):
+    """A source of the org by its namespace and its name."""
+
+    namespace: str
+    name: str
 
 
 class OrgSetIdentitySourceInput(BaseModel):
@@ -28,6 +36,10 @@ class OrgSetIdentitySourceInput(BaseModel):
     namespace: str = Field("", max_length=256, description=_NAMESPACE + "; not sent with clear.")
     name: str = Field("", max_length=64, description=_NAME + "; not sent with clear.")
     clear: bool = Field(False, description="Clear the designation instead.")
+    # Not on the wire: the source the call designated, None for a clear, each source whose
+    # designation it ended, and whether it changed the designation, for its audit row. Unset
+    # until the handler wrote them: a subject read before that raises.
+    _written: tuple[SourceName | None, tuple[SourceName, ...], bool] = PrivateAttr()
 
     @model_validator(mode="after")
     def _one_of(self) -> OrgSetIdentitySourceInput:

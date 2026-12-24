@@ -2432,15 +2432,17 @@ times, and after the session's end too. What a report adds once the run's client
 closed it has no outcome; on a run only the server closed, the report's outcome still
 applies.
 
-A run the server closed, which `metadata.closed_by` names (the
-[idle sweep](#a-run-its-client-never-completes), an [MCP session's](#mcp-sessions) end
-or idle close), judged nothing, so its client's close replaces it and says how the run
-ended. Two closes that both read the run active both apply as the first, and each credits
-what it reports, as long as neither reads the other's usage events. For two client closes,
-or a client's close and its MCP session's, the row that lands last keeps its status,
-`confidence` and `memories_used`: a row's version is the time it lands. The idle sweep's
-close takes the version of the row it read plus 1 s, below that of any client close since,
-so a client's close racing it stands whichever row lands last.
+A run the [idle sweep](#a-run-its-client-never-completes) closed, which
+`metadata.closed_by` names, judged nothing, so its client's close replaces it and says how
+the run ended. Two closes that both read the run active both apply as the first, and each
+credits what it reports, as long as neither reads the other's usage events. For two client
+closes, the row that lands last keeps its status, `confidence` and `memories_used`: a
+row's version is the time it lands. The idle sweep's close takes the version of the row it
+read plus 1 s, below that of any client close since, so a client's close racing it stands
+whichever row lands last. An [MCP session's](#mcp-sessions) own run takes no client's
+close: the server closes it at the session's end or once it is idle, names that close in
+`metadata.closed_by` too, and answers a `run.complete` on its id as for a run that does
+not exist ([ids the server reserves](#ids-the-server-reserves)).
 
 ## A run its client never completes
 
@@ -2537,7 +2539,8 @@ application began without knowing its id. Such a call [never closes the
 run](#one-close-a-run), whoever began it. The claim is not checked first: a run that is
 absent or out of the caller's reach answers as not found, as an id the caller sent does.
 With no header the call is refused for its missing `run_id`: it never reports on, or
-closes, the session's own run.
+closes, the session's own run. A call whose header or `run_id` names that run answers as
+not found ([ids the server reserves](#ids-the-server-reserves)).
 
 A call that takes the claimed run, a decision or a call of an SDK's connection, begins no
 session run: the session's run exists for the calls that fall back to it. A toolset
@@ -2629,10 +2632,14 @@ A `run.begin` that supplies an id of one of these shapes opens a run under an id
 server makes for that caller, as it does for an id another user holds. The answer carries
 the id to use, and the same begin sent again lands on the same run.
 
-The id of a curator pass or of a request is refused whether or not a row holds it.
-`run.complete` and `run.grade` on one answer as for a run that does not exist, and a
-grade addressed by `session_id` leaves such a row out. `run.get` and `run.list` serve a
-pass's row to whoever may read the namespace's runs. Neither row is an agent's work, so
+A `run.complete` on an id of one of these shapes answers as for a run that does not
+exist, whether or not a row holds it, and whether the call names the id in `run_id` or
+takes it from the `X-Loom-Run-Id` header. The server alone closes a session's run, which
+reports nothing, and a curator's row.
+
+`run.grade` on the id of a curator pass or of a request answers the same way, and a grade
+addressed by `session_id` leaves such a row out. `run.get` and `run.list` serve a pass's
+row to whoever may read the namespace's runs. Neither curator row is an agent's work, so
 three reads leave both out: `run.list(grade="ungraded")`, the run count of
 `namespace.inventory`, and the runs manifest of a context pack.
 

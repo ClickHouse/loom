@@ -113,6 +113,7 @@ from server.transport.lean_results import (
     keep_coverage,
     lean_result,
     search_reply_is_places,
+    sent_form,
     tool_text,
 )
 from server.transport.mcp_config import (
@@ -149,6 +150,7 @@ from server.transport.mcp_outcome import (
     _record_success_telemetry,
     _span_identity,
     _success_response,
+    reply_adds,
 )
 from server.transport.mcp_primer import (
     ACTIVATE_WITHOUT_PROFILE_OP,
@@ -672,7 +674,13 @@ async def _handled_within_budget(
 
     # Timed from the request's start, so the gates before the handler count.
     began = request_work.request_began()
-    budget = reply_budget(getattr(input_obj, "reply_chars", None), connection_chars(), mcp=True)
+    budget = reply_budget(
+        getattr(input_obj, "reply_chars", None),
+        connection_chars(),
+        mcp=True,
+        sent_form=sent_form(op.output_model, arguments),
+        sent_adds=reply_adds(call),
+    )
     with read_envelope.bind_budget(budget), read_receipts.deferring(), parked_refs(op.name, budget):
         try:
             with (
