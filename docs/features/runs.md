@@ -1857,7 +1857,7 @@ by content. Each element of `revisions` carries:
 | `flags`                             | A list of `{code, title}`. `repeated_failures`: two or more readable runs of the revision were graded `fail`. `problem_reported`: a problem report names it (admins only).           |
 | `reports`, `resolved_reports`       | For a namespace admin, the reports that name the revision and those it resolved ([problem reports](#problem-reports-on-a-revision)); else null.                                      |
 | `runs_listed`                       | The 50 readable runs served the revision most recently, newest first, each with `namespace`, `run_id`, `status`, `grade`, `grade_source`, `graded_at`, `duration_ms` and `reported`. |
-| `session_runs`                      | The distinct MCP sessions that read the revision under the session's own run ([MCP sessions](#mcp-sessions)). The counts read no grade from such a run.                              |
+| `session_runs`                      | The distinct MCP sessions that read the revision under the session's own run ([MCP sessions](#mcp-sessions)). Such a run holds no grade.                                             |
 | `readers`                           | How many readers the reads ran as. A reader is the user a read ran as, else the token's subject, in lower case. Reads that ran as no user under one token are one reader.            |
 | `statement`                         | The same facts in sentences.                                                                                                                                                         |
 
@@ -2044,7 +2044,7 @@ inside the task set:
 | `runs_without_duration`                             | The runs that hold no duration; they take no quantile.                                                                                                                               |
 | `values`                                            | For each of `agent`, `environment`, `model` and `consumer`: `top`, up to ten values with the runs of each, the most frequent first, and `other`, the runs with any other value.      |
 | `runs_examined`, `runs_elsewhere`, `runs_ambiguous` | The run labels served this revision and not the other; those with no row in the namespaces read; and those that rows of two namespaces hold, which take no grade.                    |
-| `session_runs`                                      | The MCP sessions that read the revision under the session's own run, from which the counts read no grade.                                                                            |
+| `session_runs`                                      | The MCP sessions that read the revision under the session's own run, which holds no grade.                                                                                           |
 | `cost`                                              | What the side's runs cost in agent execution, where that was recorded: see [the cost of a side](#the-cost-of-a-side).                                                                |
 
 Beside the sides the answer holds `served_both`, the run labels that were served both
@@ -2638,12 +2638,10 @@ takes it from the `X-Loom-Run-Id` header. The server alone closes a session's ru
 reports nothing, and a curator's row.
 
 `run.grade` on the id of a curator pass or of a request answers the same way, and a grade
-addressed by `session_id` leaves such a row out. A session's run is not left out: once it
-has closed, `run.grade` writes a verdict on it as on any other run, by its id or by its
-`session_id`. `run.get` and `run.list` serve a pass's row to whoever may read the
-namespace's runs. Neither curator row is an agent's work, so three reads leave both out:
-`run.list(grade="ungraded")`, the run count of `namespace.inventory`, and the runs
-manifest of a context pack.
+addressed by `session_id` leaves such a row out. `run.get` and `run.list` serve a pass's
+row to whoever may read the namespace's runs. Neither curator row is an agent's work, so
+three reads leave both out: `run.list(grade="ungraded")`, the run count of
+`namespace.inventory`, and the runs manifest of a context pack.
 
 ### Curator passes
 

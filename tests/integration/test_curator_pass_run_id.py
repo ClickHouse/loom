@@ -4,6 +4,8 @@ answer as for a run that does not exist, `run.get` and `run.list` serve a pass's
 and the row is no ungraded work and no run of the namespace's tally. The id of a request
 for the curator's opinions (`curq-` and ten digits) is the server's alone too: `run.begin`
 opens no run under one, and `run.get` and `run.complete` answer as for an id no run holds.
+The server alone closes an MCP session's own run (`mcp-` and 40 hex digits): `run.complete`
+answers its id as for an id no run holds.
 
 The pass rows are planted through `ch_client`: no op writes one.
 Skips without LOOM_BASE_URL (tests/integration/conftest.py).
@@ -20,7 +22,12 @@ from typing import Any
 import httpx
 import pytest
 
-from server.tasks.domain.session_runs import is_curator_run_id, is_pass_run_id
+from server.tasks.domain.session_runs import (
+    is_curator_run_id,
+    is_pass_run_id,
+    is_reserved_run_id,
+    session_run_id,
+)
 from tests.integration._resources import unique_org
 
 NS = "curator-pass"
@@ -131,6 +138,34 @@ async def test_a_caller_cannot_open_or_close_a_run_under_a_request_id(
         assert await _refusal(
             c, "run.complete", {**complete, "run_id": held}, held
         ) == await _refusal(c, "run.complete", {**complete, "run_id": missing}, missing)
+    still = ch_client.query(
+        "SELECT status, goal FROM loom.agent_runs FINAL WHERE org = {org:String} "
+        "AND namespace = {ns:String} AND run_id = {id:String}",
+        parameters={"org": org, "ns": NS, "id": held},
+    ).result_rows
+    assert still == [("active", GOAL)]
+
+
+@pytest.mark.asyncio
+async def test_a_sessions_run_is_not_completed_by_a_caller(
+    control_plane_url: str, ch_client: Any, mint_test_token: Callable[..., str]
+) -> None:
+    """A `run.complete` answering the id of an MCP session's run differently from an id no
+    run holds would confirm the run, and one that wrote would close it under its session."""
+    org = unique_org("curator-pass")
+    scope = {"org": org, "namespace": NS}
+    held, free = (session_run_id(org, "sa:agent", uuid.uuid4().hex) for _ in range(2))
+    assert is_reserved_run_id(held) and held != free
+    # Only the id matters: the refusal reads no column of the row.
+    _plant(ch_client, org, held, status="active")
+    async with _client(control_plane_url, mint_test_token(org=org)) as c:
+        missing = f"r-{uuid.uuid4().hex}"
+        complete = {**scope, "status": "completed"}
+        absent = await _refusal(c, "run.complete", {**complete, "run_id": missing}, missing)
+        assert absent[0] == 404
+        for supplied in (held, free):
+            refused = await _refusal(c, "run.complete", {**complete, "run_id": supplied}, supplied)
+            assert refused == absent, supplied
     still = ch_client.query(
         "SELECT status, goal FROM loom.agent_runs FINAL WHERE org = {org:String} "
         "AND namespace = {ns:String} AND run_id = {id:String}",

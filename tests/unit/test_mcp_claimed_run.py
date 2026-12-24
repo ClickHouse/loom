@@ -647,6 +647,13 @@ def test_a_claim_the_ledger_does_not_hold_is_not_found(
     assert answer["structuredContent"]["code"] == NotFoundError.code
 
 
+def _refusal(answer: dict[str, Any], run_id: str) -> tuple[str, str]:
+    """The code and the message of a refused call, with the id the message names taken
+    out."""
+    refused = answer["structuredContent"]
+    return refused["code"], str(refused["message"]).replace(run_id, "<id>")
+
+
 @pytest.mark.parametrize("named", [False, True])
 def test_a_report_on_the_sessions_own_run_is_not_found(
     report, monkeypatch: pytest.MonkeyPatch, named: bool
@@ -667,6 +674,10 @@ def test_a_report_on_the_sessions_own_run_is_not_found(
     assert answer["isError"] is True, answer
     assert answer["structuredContent"]["code"] == NotFoundError.code
     assert ch.events == [] and len(ch.versions) == 1 and ch.row["memories_used"] == []
+    # The id apart, it is the answer to an ordinary id the ledger does not hold.
+    ch.versions.clear()
+    absent, _ = report(handled=h.handle_run_complete, memories_used=["a"], run_id="r-none")
+    assert _refusal(answer, session_run) == _refusal(absent, "r-none")
 
 
 def test_a_report_through_the_claim_leaves_the_run_to_the_application_that_began_it(

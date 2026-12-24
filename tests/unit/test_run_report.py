@@ -409,6 +409,11 @@ def test_only_an_mcp_call_on_a_plugins_run_is_a_report(
     assert (ch.row["status"] == "completed") is ends
 
 
+def _id_apart(detail: dict[str, Any], run_id: str) -> str:
+    """A refusal's detail with the id it names taken out."""
+    return json.dumps(detail, sort_keys=True).replace(run_id, "<id>")
+
+
 def _session_run(ledger: Callable[..., _Ledger]) -> _Ledger:
     """A ledger whose one run is an MCP session's own: open, and in the caller's scope."""
     metadata = {"implicit": True, "transport": "mcp", "subject": "sa:claude"}
@@ -430,9 +435,12 @@ def test_a_close_that_names_a_sessions_run_is_answered_as_a_missing_run(
     assert (len(ch.versions), ch.row["status"], ch.row["memories_used"]) == (1, "active", [])
     ch.versions.clear()
     with pytest.raises(NotFoundError) as absent:
-        _complete(transport, run_id=SESSION_RUN, **report)
-    # Nothing in the answer says a row holds the id.
-    assert held.value.to_detail() == absent.value.to_detail()
+        _complete(transport, run_id="r-none", **report)
+    # Nothing in the answer says a row holds the id, or that the id is reserved: the id
+    # apart, it is the answer to an ordinary id no row holds.
+    assert _id_apart(held.value.to_detail(), SESSION_RUN) == _id_apart(
+        absent.value.to_detail(), "r-none"
+    )
 
 
 def test_the_transports_close_lands_on_a_sessions_run(ledger) -> None:
