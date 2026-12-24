@@ -1917,8 +1917,7 @@ The notice is the first of these that is due:
   sessions (_date_ _goal_; …). Your agent will ask whether to pin it." and a link to the
   Memories page. Under Codex or a hand-wired client, where the agent reads the notice, an
   offer whose words were copied from outside Loom says "Loom: a correction given in _n_
-  sessions (_date_ _goal_; …); its words are shown to your agent as data. Your agent will
-  ask whether to pin it." instead.
+  sessions (_date_ _goal_; …). Your agent will ask whether to pin it." instead.
 - **Memories waiting for review.** With the waiting line in the section: "Loom: _n_
   memories from your sessions are waiting for review. Say "review Loom memories" when
   you have a minute.", at most once a day.

@@ -1165,7 +1165,7 @@ in.
   they print in a recalled-data block of their own above the section, only
   when the offer's line printed. Its notice for the person keeps them only as
   a systemMessage (Claude Code); as a line of the section, which the agent
-  reads, it says the words are shown to the agent as data. The notice, the first due by priority: a start
+  reads, it leaves them out. The notice, the first due by priority: a start
   that could keep no record of a session continuing an off-the-record one, at
   every such start;
   a shared namespace that

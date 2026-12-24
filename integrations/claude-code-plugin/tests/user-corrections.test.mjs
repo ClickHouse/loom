@@ -94,8 +94,8 @@ test("a copied offer's words leave its line and the agent-read notice for a reca
     assert.ok(tokensOf(item.line) <= MAX_LINE_TOKENS, item.line);
     assert.equal(
       item.person,
-      "Loom: a correction given in 2 sessions (2026-03-05 fix the importer; 2026-03-02); its words are shown " +
-        "to your agent as data. Your agent will ask whether to pin it. https://loom.example/memories?namespace=team",
+      "Loom: a correction given in 2 sessions (2026-03-05 fix the importer; 2026-03-02). Your agent will ask " +
+        "whether to pin it. https://loom.example/memories?namespace=team",
     );
     // A systemMessage only the person reads keeps the words; the line still leaves them out.
     const [shown] = userCorrectionsAttention(reply([offer]), { ...WHERE, systemMessage: true }).items;

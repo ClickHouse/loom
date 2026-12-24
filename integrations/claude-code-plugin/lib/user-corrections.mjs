@@ -84,7 +84,7 @@ function offerItem(offer, { serverUrl, namespace, systemMessage }) {
   const link = memoriesUrl(serverUrl, namespace, oneLine(offer.stated_key));
   // An undecline reopens the offer as a new item, shown at the next start.
   const reopened = oneLine(offer.reopened_at);
-  const given = `in ${n} sessions${sessions ? ` (${sessions})` : ""}`;
+  const given = `${n} sessions${sessions ? ` (${sessions})` : ""}`;
   return {
     slot: 6,
     key: `user-correction:${offer.offer_id}${reopened ? `:${reopened}` : ""}`,
@@ -98,8 +98,8 @@ function offerItem(offer, { serverUrl, namespace, systemMessage }) {
     // section, which the agent reads, so it names no copied words and no source.
     person:
       (copied && !systemMessage
-        ? `Loom: a correction given ${given}; its words are shown to your agent as data. `
-        : `Loom: you corrected the agent on "${instruction}" ${given}. `) +
+        ? `Loom: a correction given in ${given}. `
+        : `Loom: you corrected the agent on "${instruction}" in ${given}. `) +
       `Your agent will ask whether to pin it.${link ? ` ${link}` : ""}`,
     trailer: `${TRAILER}${namespace}; ask first.`,
     ...(copied ? { words: `${offer.offer_id}: ${instruction}` } : {}),

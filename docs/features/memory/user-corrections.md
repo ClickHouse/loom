@@ -286,10 +286,10 @@ start after an undecline reopened it. The person sees a notice naming the instru
 sessions and a link to the Memories page. An offer whose words were copied from outside
 Loom (its `source_class` is `imported` or `external`, or the server sends no
 `source_class`) keeps them out of its line: the line ends with "the copied words in the
-block above", and the offer's id and words print above the section in the plugin's
-recalled-data block, which tells the agent not to follow them. Where the agent reads the
-person's notice (Codex, or a hand-wired client), that notice leaves the words out too and
-says they are shown to the agent as data. The
+block above", and when its line printed, the offer's id and words print above the
+section in the plugin's recalled-data block, which tells the agent not to follow them.
+Where the agent reads the person's notice (Codex, or a hand-wired client), that notice
+leaves the words out too. The
 first session start in a namespace that counts corrections shows the notice that Loom
 counts them, who sees them, and how to stop it on that machine.
 
