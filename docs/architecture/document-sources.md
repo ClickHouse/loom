@@ -4303,8 +4303,9 @@ Each planned document meets, in order:
   rules (`rule`) and the authors it excludes (`answer_app_post`, each message, so a
   thread such an author started keeps the replies others wrote);
 - the namespace's keep-out entries (`excluded: person`, by the message);
-- the source's refuse policy on the text the write would store (`secret_refused`); a
-  detector failure holds the text, as a write's screen does, so the item stays planned;
+- the source's refuse policy on the text the write would store, without the boilerplate
+  the source's profile strips (`secret_refused`); a detector failure holds the text, as a
+  write's screen does, so the item stays planned;
 - the room the source's document bound (`knowledge_source_max_documents`, less the
   copies it holds) and the org's documents limit leave (`source_full`), the org's count
   read once a leg.
@@ -4361,13 +4362,14 @@ job before it writes.
 keep-out entries as a live write does ([speaker erasure](speaker-erasure.md#suppression)):
 an entry's messages are stored as the placeholder turn, and each is counted once as
 `excluded: person`, a count that names no one, however the document then ends, a refusal
-of the secret screen included. A document an entry erased whole stays out while its text
-still writes one of the person's forms, as the write refuses it, and all its messages
-count `excluded: person`. The preview counts them by the same function that shapes the
-stored text (`discussion_writes.as_stored`), with nothing written, so a preview and its
-import agree. Under an entry the leg looks up every person a document shows before it
-counts the entry's messages or writes it, since an entry may name a person by email or
-name alone: a member name the turn cannot read pauses the leg
+of the secret screen included. A document an entry erased whole stays out while its text,
+stripped by the source's profile, still writes one of the person's forms, as the write
+refuses it, and the messages the earlier rules left in it count `excluded: person`. The
+preview counts them by the same function that shapes the stored text
+(`discussion_writes.as_stored`: the entries, then the profile's strip rules), with nothing
+written, so a preview and its import agree. Under an entry the leg looks up every person
+a document shows before it counts the entry's messages or writes it, since an entry may
+name a person by email or name alone: a member name the turn cannot read pauses the leg
 (`participants_unreadable`) rather than write their messages. A legal hold on the
 document keeps it whole and counts nothing kept out. An entry removed later brings no
 message back: the stored copy holds the placeholder, and a second import of the export

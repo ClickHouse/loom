@@ -3,7 +3,8 @@
 member ID or email through the thread's turn map, replaces their messages with the
 placeholder, records one `speaker.suppressed` row per write, keeps them under a legal hold
 with a wait row, and never retitles a chat. `as_stored` answers what the write would store
-with nothing written, and `keeps_out` whether the namespace holds an entry. The Slack turn
+with nothing written, stripped of the source's boilerplate before its keep-out test as the
+write strips it, and `keeps_out` whether the namespace holds an entry. The Slack turn
 has no suppressor call of its own, and its reply rotation does not rewrite a thread the
 suppressor changed."""
 
@@ -22,6 +23,7 @@ from server.erasure.domain import speaker_match as sm
 from server.knowledge.app import (
     discussion_writes,
     source_gate,
+    source_profile,
     source_sync,
     source_sync_slack,
     suppression,
@@ -32,6 +34,7 @@ from server.knowledge.domain.discussion import DiscussionItem, ItemMeta, TurnMap
 from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.slack import Person
 from server.knowledge.domain.source_controls import Controls
+from server.knowledge.domain.source_profile import SourceProfile, StoredProfile
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.domain.speaker_text import PLACEHOLDER
 from tests.unit.test_knowledge_source_slack import DESIGN, _added, _turn, _World
@@ -252,15 +255,26 @@ def test_a_held_slack_write_keeps_the_persons_messages_and_records_a_wait(
     assert wait["suppression_entry"] == "sx_1" and wait["turns"] == {item.meta.address: 2}
 
 
+def _stripping(monkeypatch: pytest.MonkeyPatch, pattern: str) -> None:
+    """The source's profile strips what `pattern` matches (`source_profile.strip_for`)."""
+    profile = SourceProfile.model_validate({"boilerplate": [{"id": "footer", "pattern": pattern}]})
+    strip = source_profile.strip_of(StoredProfile(profile, 1))
+
+    async def strip_for(src: KnowledgeSource) -> source_profile.Strip | None:
+        return strip
+
+    monkeypatch.setattr(source_profile, "strip_for", strip_for)
+
+
 def _as_stored(
     person: sm.HashedPerson | None,
     holds: dict[str, tuple[int, ...]],
     item: DiscussionItem | None = None,
     **entry: Any,
-) -> tuple[bool, DiscussionItem | None, int]:
+) -> tuple[bool, str | None, int]:
     """`keeps_out` and `as_stored` of `item` (`_thread()` by default) under `_gate`."""
 
-    async def go() -> tuple[bool, DiscussionItem | None, int]:
+    async def go() -> tuple[bool, str | None, int]:
         with source_gate.bound(_gate(person, holds, **entry)):
             stored, dropped = await discussion_writes.as_stored(SRC, item or _thread())
             return await discussion_writes.keeps_out(SRC), stored, dropped
@@ -275,7 +289,7 @@ def test_as_stored_answers_the_text_the_write_stores_and_writes_nothing(
     keeps, stored, dropped = _as_stored(_person(slack_user_ids=[ANA]), {})
     _write(_person(slack_user_ids=[ANA]), {})
     assert keeps and stored is not None and dropped == 2
-    assert w.stored == [stored.text] and stored.text.count(PLACEHOLDER) == 2
+    assert w.stored == [stored] and stored.count(PLACEHOLDER) == 2
     # Only the write left its row: the read stored, audited and waited on nothing.
     assert len(w.audits) == 1 and w.waits == []
 
@@ -283,7 +297,7 @@ def test_as_stored_answers_the_text_the_write_stores_and_writes_nothing(
 def test_as_stored_under_a_hold_answers_the_item_whole(monkeypatch: pytest.MonkeyPatch) -> None:
     w = _Writes(monkeypatch, holds=(4,))
     _keeps, stored, dropped = _as_stored(_person(slack_user_ids=[ANA]), {"other://doc": (9,)})
-    assert stored is not None and (stored.text, dropped) == (_thread().text, 0)
+    assert (stored, dropped) == (_thread().text, 0)
     assert w.stored == [] and w.audits == [] and w.waits == []
 
 
@@ -299,6 +313,24 @@ def test_as_stored_answers_none_where_an_entry_erased_the_document_whole() -> No
     # Without her name in Ben's reply the version writes no form of hers, and is stored.
     _keeps, stored, dropped = _as_stored(_person(slack_user_ids=[ANA]), {}, **erased)
     assert stored is not None and dropped == 2
+
+
+def test_as_stored_strips_the_text_before_the_keep_out_test(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`write_document` strips the source's boilerplate before its keep-out test: a form of
+    the person's only in what the strip rules remove keeps no version out, and the text
+    answered is the stripped one."""
+    item = _thread(reply="Agreed [footer: ask Ana Lima]")
+    erased = {
+        "added": frozenset({address_sha256(item.meta.address)}),
+        "forms": keep_out.form_sha256(ORG, keep_out.Identifiers(), ["Ana Lima"]),
+    }
+    assert _as_stored(_person(slack_user_ids=[ANA]), {}, item, **erased)[1:] == (None, 0)
+    _stripping(monkeypatch, r" \[footer:[^\]]*\]")
+    _keeps, stored, dropped = _as_stored(_person(slack_user_ids=[ANA]), {}, item, **erased)
+    assert stored is not None and dropped == 2
+    assert "Ben Ode (14:07 UTC): Agreed\n" in stored and "Ana Lima" not in stored
 
 
 def test_keeps_out_answers_whether_the_namespace_holds_an_entry() -> None:

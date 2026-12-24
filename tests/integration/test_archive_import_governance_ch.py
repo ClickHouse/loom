@@ -19,7 +19,7 @@ from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, source_tag
 from tests.integration._archive import imported_document
 from tests.integration._resources import unique_org
-from tests.integration.test_knowledge_pg_heads import _seed_delivery
+from tests.integration.test_knowledge_pg_heads import _seed_delivery, _seed_head
 from tests.integration.test_knowledge_pg_heads import pg_conn as pg_conn  # the fixture
 
 pytestmark = pytest.mark.asyncio
@@ -104,17 +104,9 @@ async def test_an_imported_copy_owed_its_publication_is_owed_under_the_channel(
 
     org = unique_org("archive-governance")
     for uri, job in ((IMPORTED, JOB), (LIVE, "")):
-        row = {"source_uri": uri, "actor": SYNC_WORKER_ACTOR, "content": "text"}
-        if job:
-            row["metadata"] = json.dumps({"source_import_job": job})
-        await pg_conn.execute(
-            "INSERT INTO loom.knowledge_heads "
-            "(org, namespace, source_uri, version, revision, deleted, user_id, row) "
-            "VALUES ($1, $2, $3, 1, 1, false, '-', $4::text::jsonb)",
-            org,
-            NS,
-            uri,
-            json.dumps(row),
+        metadata = {"source_import_job": job} if job else None
+        await _seed_head(
+            pg_conn, org, NS, uri, 1, deleted=False, actor=SYNC_WORKER_ACTOR, metadata=metadata
         )
         await _seed_delivery(pg_conn, org, NS, uri, 1)
     prefix = slack_domain.channel_prefix(TEAM, CHANNEL)

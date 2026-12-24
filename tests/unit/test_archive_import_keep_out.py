@@ -4,11 +4,12 @@ import"): a kept-out person's messages are stored as the placeholder, each docum
 written, and counted `excluded: person` with no id of theirs anywhere in the job, the
 preview counting what the run stores. A document the entry erased whole is neither
 planned nor written while it still names the person, and a name the document shows that
-the write cannot read again pauses the import, while one only an excluded author's left-out
-posts hold does not. Removing the entry later brings none of their messages into an
-imported copy, and a second import of the export writes nothing. A legal hold keeps the
-person's messages and counts none, and a credential only in a kept-out message refuses
-nothing."""
+the preview or the write cannot read pauses the import, while one only an excluded
+author's left-out posts hold does not. Removing the entry later brings none of their
+messages into an imported copy, and a second import of the export writes nothing. A legal
+hold keeps the person's messages and counts none, and a credential only in a kept-out
+message refuses nothing, nor does a form or a credential only in what the source's strip
+rules remove."""
 
 from __future__ import annotations
 
@@ -25,6 +26,7 @@ from server.erasure.domain import keep_out
 from server.knowledge.app import (
     discussion_writes,
     source_exclusions,
+    source_profile,
     source_sync,
     source_sync_slack,
     suppression,
@@ -46,7 +48,7 @@ from tests.unit.test_knowledge_source_sync_slack import BEN, _answer, _Docs, _ms
 from tests.unit.test_knowledge_source_sync_slack import docs as docs
 from tests.unit.test_knowledge_source_sync_slack_archive import LINKS, OLD, Leg, _excluding
 from tests.unit.test_knowledge_source_sync_slack_archive import leg as leg
-from tests.unit.test_slack_speaker_suppression import _person, _suppressor, _Writes
+from tests.unit.test_slack_speaker_suppression import _person, _stripping, _suppressor, _Writes
 
 # The real write, kept before the `docs` fixture replaces it.
 WRITE_ITEM = discussion_writes.write_item
@@ -104,7 +106,9 @@ def kept_out(
         extra_metadata: dict[str, Any] | None,
         **kw: Any,
     ) -> bool:
-        # The store's own keep-out test, which `write_document` runs before it writes.
+        # The source's strip and the store's own keep-out test, as `write_document` runs
+        # them before it writes.
+        content = await source_profile.strip_text(src, content)
         if await kw["suppressor"].kept_out_by(uri, f["name"], content):
             return False
         state.stored.setdefault(uri, []).append(content)
@@ -268,6 +272,25 @@ def test_a_name_the_write_cannot_read_again_pauses_the_import(
     assert kept_out.stored == {}
 
 
+def test_a_name_the_preview_cannot_read_pauses_it_with_nothing_counted(
+    world: _World, leg: Leg, kept_out: KeptOut, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # No rule compares names: the entry alone makes the preview read every name strictly.
+    source_sync_slack._CACHE.clear()
+    src = _added(world, links=LINKS)
+    _export(world)
+    world.suppressor = _suppressor(_person(emails=[BEN_EMAIL]))
+    world.slack.queue("users.info", httpx.Response(500, json={"ok": False}))
+    job = leg.job(world, src)
+    _turn(world, src, monkeypatch)
+
+    # Shown by id, Ben would be missed and his messages counted written: the preview waits.
+    row = leg.row(job)
+    assert (row.state, row.paused_reason) == ("previewing", "participants_unreadable")
+    assert ArchiveCounts.from_json(row.counts) == ArchiveCounts.from_json(job.counts)
+    assert kept_out.stored == {}
+
+
 def test_a_name_only_an_excluded_author_holds_may_stay_unread_at_the_write(
     world: _World, leg: Leg, kept_out: KeptOut, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -337,6 +360,38 @@ def test_a_credential_only_in_a_kept_out_message_is_not_refused(
         (text,) = kept_out.stored[T1_URI]
         assert KEY not in text and text.count(PLACEHOLDER) == 2
     assert leg.run_counts(job).to_json() == preview.to_json()
+
+
+def test_a_form_or_a_credential_only_in_stripped_boilerplate_keeps_nothing_out(
+    world: _World, leg: Leg, kept_out: KeptOut, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The write strips the source's boilerplate before its keep-out test and its screen,
+    and the preview reads the text the same way: Ben's thread, erased whole, is written
+    once his email is only in a footer, and Ana's thread is not refused for a key there."""
+    src = _added(world, links=LINKS)
+    _export(world, ana_root=f"the plan [footer: {KEY}]")
+    t2 = _ts(T2_AT)
+    world.slack.threads[(DESIGN, t2)].append(
+        _msg(T2_AT + timedelta(minutes=10), f"noted [footer: ask {BEN_EMAIL}]", thread_ts=t2)
+    )
+    _stripping(monkeypatch, r" \[footer:[^\]]*\]")
+    base = _suppressor(_person(slack_user_ids=[BEN]))
+    forms = keep_out.form_sha256(base.org, keep_out.Identifiers(emails=[BEN_EMAIL]), [])
+    erased = replace(base.entries[0], added=frozenset({address_sha256(T2_URI)}), forms=forms)
+    world.suppressor = suppression.Suppressor.of(base.org, [erased])
+    world.set_controls(src)
+    world.controls[src.name]["secret_policy"] = "refuse"
+    job = leg.job(world, src)
+    _turn(world, src, monkeypatch)
+    preview = ArchiveCounts.from_json(leg.row(job).counts)
+    leg.confirm(job)
+    _turn(world, src, monkeypatch)
+
+    assert preview.skipped == {"excluded: person": 5}
+    assert (preview.documents, preview.messages) == (3, 8)
+    assert leg.run_counts(job).to_json() == preview.to_json()
+    stored = [text for texts in kept_out.stored.values() for text in texts]
+    assert sorted(kept_out.stored) == sorted(BENS) and "footer" not in "".join(stored)
 
 
 def test_the_count_keys_are_the_reason_names(

@@ -27,7 +27,13 @@ from typing import Any
 
 from server.core.ch import own_write_reads
 from server.core.error_summary import error_summary
-from server.knowledge.app import attribution_optout, identity_stream, legal_holds, suppression
+from server.knowledge.app import (
+    attribution_optout,
+    identity_stream,
+    legal_holds,
+    source_profile,
+    suppression,
+)
 from server.knowledge.domain import access_list, kinds
 from server.knowledge.domain.attribution_optout import OptOut, relabel
 from server.knowledge.domain.discussion import (
@@ -313,20 +319,24 @@ async def keeps_out(src: KnowledgeSource) -> bool:
     return bool((await turn_suppressor(src)).entries)
 
 
-async def as_stored(
-    src: KnowledgeSource, item: DiscussionItem
-) -> tuple[DiscussionItem | None, int]:
-    """`item` as `write_item` would store it after the namespace's keep-out entries, and
-    the turns they removed: none while a legal hold keeps the item whole. None for the
-    item when an entry that erased the document at its address whole keeps this version
-    out, as `write_document` refuses it. Writes nothing: no document, audit row or wait
-    row. SuppressionUnreadable and HoldsUnreadable as `write_item`."""
+async def as_stored(src: KnowledgeSource, item: DiscussionItem) -> tuple[str | None, int]:
+    """The text `write_item` would store of `item`, and the turns the namespace's keep-out
+    entries removed from it: none while a legal hold keeps the item whole. The text is the
+    entries' version without the boilerplate the source's profile strips
+    (`source_profile.strip_for`), which `write_document` strips before its keep-out test
+    and the secret screen read it. None for the text when an entry that erased the
+    document at its address whole keeps this version out, as `write_document` refuses it.
+    Writes nothing: no document, audit row or wait row. SuppressionUnreadable and
+    HoldsUnreadable as `write_item`; a failed profile read as `write_document`'s."""
     suppress = await turn_suppressor(src)
     result, _hold_ids = await _suppressed(src, suppress, item)
     stored = result.item
-    if await suppress.kept_out_by(stored.meta.address, stored.title, stored.text):
+    text = stored.text
+    if (strip := await source_profile.strip_for(src)) is not None:
+        text = (await strip.off_loop(text)).text
+    if await suppress.kept_out_by(stored.meta.address, stored.title, text):
         return None, 0
-    return stored, result.dropped
+    return text, result.dropped
 
 
 def _doc(row: DocumentInsertRow | DocumentRow) -> DocumentRow:

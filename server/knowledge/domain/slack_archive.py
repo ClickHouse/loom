@@ -632,8 +632,9 @@ class Judged:
 
     @property
     def written(self) -> int:
-        """The messages of `kept` the write stores as they are."""
-        return len(self.kept) - self.kept_out
+        """The messages of `kept` the write stores as they are: none for an item kept out
+        whole, whose `kept_out` alone counts."""
+        return 0 if self.reason else len(self.kept) - self.kept_out
 
 
 class ArchivePaused(Exception):
