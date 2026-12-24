@@ -6471,6 +6471,17 @@ own `permission_lag_bound_s`. While an upgrade is in progress, an age is refused
 `rollout_incomplete` until every replica runs the build that keeps it
 ([rolling upgrades](../architecture/rolling-upgrades.md)).
 
+### Finding a document by part of its path
+
+Use `uri_contains` on `knowledge.list` to find a document by part of its address,
+even when the text never names the file. For example, `uri_contains="refund"`
+finds `Support/Refunds.md`. The match ignores case and treats punctuation literally.
+It applies before pagination. An empty string leaves the list unchanged.
+
+Combine it with `uri_prefix` to search inside a specific directory. A prefix
+matches the address exactly as stored. Leave out `uri_contains` when listing one
+folder with `delimiter` or browsing deleted documents with `deleted_only`.
+
 ### Leaving tagged documents out of a list
 
 `tags_none` on `knowledge.list` leaves out every document carrying any one of the tags

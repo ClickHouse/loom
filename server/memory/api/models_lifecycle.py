@@ -128,10 +128,12 @@ class DefinitionEntry(BaseModel):
     lapse_reason: LapseReason | None = None
     # The names a governed definition loses to another that holds them.
     lost: list[LostName] = Field(default_factory=list)
-    # The class the fence reads the definition's names by, not stored provenance: the
-    # class of the namespace-wide memory it was promoted from while that memory holds its
-    # text, and `imported` when the source changed, is gone, lapsed alone or names no
-    # class. "" for a capped entry, which serves no names.
+    # The class the fence reads the definition's names by, not stored provenance:
+    # `imported` or `external` when the namespace-wide memory it was promoted from was
+    # copied from outside Loom and holds its text, "" when that memory was written in Loom
+    # and holds its text, and `imported` when it changed, is gone or names no class, or the
+    # copy lapsed before its source was read. "" also for a capped entry and one the
+    # refusal check withholds, listed by its key alone: neither serves names.
     source_class: str = ""
 
 
@@ -475,8 +477,10 @@ class MemoryEvidenceItem(BaseModel):
     # True when `thread_id` names a conversation the caller can open; null when the turn's
     # capture named no session, the item is a memory, or its evidence row is not readable.
     recorded: bool | None = None
-    # The class the fence reads a `derived` item by: its source memory's stored class,
-    # `imported` for a row that names none; "" for a turn, which is read as the memory's.
+    # The class the fence reads a `derived` item by: `imported` or `external` when its
+    # source memory was copied from outside Loom, `imported` for a row that names no class
+    # (`provenance.fenced_class`). "" for a source memory written in Loom and for a turn;
+    # an item that names none is read as the memory is.
     source_class: str = ""
 
 
@@ -489,8 +493,9 @@ class MemoryEvidenceOutput(DecisionTrustOptional, AudienceEcho):
     memory_id: str = ""
     # The memory's value as text, clipped to 2000 characters.
     value: str = ""
-    # How the memory's content entered memory, as the row stores it, `imported` for a row
-    # that names none (`provenance.fenced_class`); "" when not found.
+    # `imported` or `external` when the memory's content was copied from outside Loom,
+    # `imported` for a row that names no class (`provenance.fenced_class`); "" for Loom's
+    # own text and when not found.
     source_class: str = ""
     # One item per live evidence link on this page, ordered by `observed_at`.
     items: list[MemoryEvidenceItem] = Field(default_factory=list)
@@ -640,10 +645,11 @@ class _StackEntry(DecisionTrustOptional, KindStateOptional):
     # The PR or issue whose merge or close makes a pinned or recent entry out of date; off
     # the wire when none does.
     event: EventFlag | None = None
-    # How the entry's text entered Loom: the memory's class for a pinned, recent or
-    # procedure entry, the document's for a knowledge one, `imported` for a row that names
-    # none (`provenance.fenced_class`); "" for the profile, which is rendered from many
-    # memories.
+    # `imported` or `external` when the entry's text was copied from outside Loom: the
+    # memory's for a pinned, recent or procedure entry, the document's for a knowledge one,
+    # `imported` for a row that names no class (`provenance.fenced_class`), as its
+    # `use_guidance.source_class` then reads too. "" for Loom's own text and for the
+    # profile, which is rendered from many memories.
     source_class: str = ""
 
     @model_serializer(mode="wrap")

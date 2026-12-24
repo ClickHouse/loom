@@ -505,6 +505,9 @@ class ConversationGetOutput(AudienceEcho):
     # Whether the caller may delete this session with `conversation.delete`: an admin of
     # the namespace, or every row of the session is the caller's. The delete checks again.
     deletable: bool = False
+    # Private, on a `ref` read: the namespace records conversations, so every reader of the
+    # namespace may read the turns; elsewhere only the session's writers may.
+    _recorded: bool = False
 
 
 class ConversationListInput(ReplyResume, PerItemInput, AudienceInput):
@@ -657,6 +660,9 @@ class _ConversationHit(BaseModel):
     # Whether the caller may delete this hit's session with `conversation.delete`: an admin
     # of its namespace, or every row of the session is the caller's. The delete checks again.
     deletable: bool = False
+    # Private: the hit's namespace records conversations, so every reader of the namespace
+    # may read the turn; elsewhere only the session's writers may (`session_reach`).
+    _recorded: bool = False
 
 
 class ConversationSearchOutput(AudienceEcho):
