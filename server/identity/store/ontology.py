@@ -264,6 +264,21 @@ async def read_vocabulary(
     return rows
 
 
+async def person_kind_specs(
+    org: str, *, limit: int, ch: _CHClient | None = None
+) -> list[tuple[str, str, str]]:
+    """(namespace, kind, spec) of each accepted entity type of the org whose spec marks
+    its records people, by namespace and kind, at most `limit`."""
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT namespace, name, entity_spec FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND kind = 'entity_type' AND status = 'accepted' "
+        "AND entity_spec != '' AND JSONExtractBool(entity_spec, 'person') "
+        "ORDER BY namespace, name LIMIT {limit:UInt32}",
+        params={"org": org, "limit": limit},
+    )
+    return [(str(r["namespace"]), str(r["name"]), str(r["entity_spec"])) for r in rows]
+
+
 async def next_entity_namespace(
     org: str, namespace: str, refused: Collection[str], *, ch: _CHClient | None = None
 ) -> tuple[str, str] | None:

@@ -2764,7 +2764,11 @@ class CodeSettings(BaseModel):
     # Seconds a code-table compaction waits for its OPTIMIZE to finish.
     code_compaction_timeout_s: Annotated[float, LIVE] = Field(default=900.0, gt=0)
     # Seconds one (org, namespace)'s index status serves every caller before it is
-    # computed again.
+    # computed again. The process computes a bounded number of statuses at a time, one at
+    # a time for each (org, namespace): a status that cannot start before it is one TTL
+    # old, counted from its date (taken before the state read it is built on), answers
+    # 503 OVERLOADED, and so does a `code.repos` listing that needs it. Raise the TTL for
+    # a listing refused on every call.
     code_status_ttl_s: Annotated[float, LIVE] = Field(default=30.0, gt=0)
     # Seconds an entry's symbol statistics are cached for its status.
     code_status_symbol_stats_ttl_s: Annotated[float, LIVE] = Field(default=600.0, gt=0)
@@ -2846,10 +2850,11 @@ class CodeSettings(BaseModel):
     code_mirror_gc_timeout_s: Annotated[float, LIVE] = Field(default=4 * 3600.0, gt=0)
     # Seconds before a failed compiler-tier full re-index of an entry is tried again.
     code_scip_full_retry_s: Annotated[int, LIVE] = Field(default=6 * 3600, gt=0)
-    # Seconds an entry's chunk counts are cached while it is still building: they move
-    # then without a watermark moving.
+    # Seconds an entry's chunk counts, and the compiler producers its tree calls for, are
+    # cached while it is still building: the counts move then without a watermark moving.
     code_status_building_counts_ttl_s: Annotated[float, LIVE] = Field(default=60.0, gt=0)
-    # Seconds an indexed entry's chunk counts are cached once it is no longer building.
+    # Seconds an indexed entry's chunk counts, and the compiler producers its tree calls
+    # for, are cached once it is no longer building.
     code_status_steady_counts_ttl_s: Annotated[float, LIVE] = Field(default=600.0, gt=0)
     # Milliseconds the history stage of the backport-gap check may run: one grep per
     # path and a few `-S` reads per undecided branch.
@@ -10703,6 +10708,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # a publish one sequential read of the caller's aliases, one waited audit insert and
     # one waited insert.
     "skill.decide": 600,
+    "skill.review": 600,
     # The claim on the namespace's skills, one read of the name's rows without text, one
     # waited audit insert, one waited insert, and a mutation that is queued, not waited
     # for, behind one read of the mutation queue.

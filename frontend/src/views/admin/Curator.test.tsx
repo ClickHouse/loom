@@ -1595,7 +1595,7 @@ describe("CuratorPanel's Stewardship card", () => {
     unavailable: "",
     ...over,
   });
-  const stewardCard = () => within(card("Stewardship"));
+  const stewardCard = () => within(card("Owners & review dates"));
   const NOT_POSTED = "Reminders are not posted: the inbox ops does not belong to the namespace.";
 
   // Fails when a state is drawn as its raw word or left out, or a number is not the server's.
@@ -1610,7 +1610,7 @@ describe("CuratorPanel's Stewardship card", () => {
       stewardship: stewardship({ by_state: Object.fromEntries(states.map((s, i) => [s, i + 1])), nobody_to_act: 40 }),
     });
     // After the Proposals card, in the order the server sent the states.
-    expect(cards()).toEqual(["Proposals", "Stewardship", ...CARDS.slice(1)]);
+    expect(cards()).toEqual(["Proposals", "Owners & review dates", ...CARDS.slice(1)]);
     const shown = stewardCard();
     states.forEach((state, i) => {
       expect(shown.queryByText(state)).toBeNull();
@@ -1624,7 +1624,7 @@ describe("CuratorPanel's Stewardship card", () => {
     expect(await axeViolations(container)).toEqual([]);
 
     // The card's link opens the tab that lists the items.
-    await userEvent.click(shown.getByRole("button", { name: "Open Stewardship" }));
+    await userEvent.click(shown.getByRole("button", { name: "Open Owners & review dates" }));
     expect(useStore.getState().view).toBe("admin:review_queue");
     expect(new URLSearchParams(window.location.search).get("tab")).toBe("stewardship");
   });
@@ -1721,11 +1721,11 @@ describe("CuratorPanel's Stewardship card", () => {
   it("a server without the section shows no card", async () => {
     await show(FULL);
     expect(cards()).toEqual(CARDS);
-    expect(screen.queryByRole("region", { name: "Stewardship" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Owners & review dates" })).toBeNull();
     expect(vi.mocked(curatorStatus).mock.calls[0][1]).not.toHaveProperty("sections");
     cleanup();
     await show({ ...FULL, stewardship: null });
-    expect(screen.queryByRole("region", { name: "Stewardship" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Owners & review dates" })).toBeNull();
   });
 });
 

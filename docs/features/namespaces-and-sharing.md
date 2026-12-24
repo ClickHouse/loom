@@ -274,11 +274,11 @@ it (`denied_in`). `search.query` refuses such a count the same way, before any s
 runs. Each denying namespace gets an audit row `knowledge.person_grouping_refused`
 naming the operation and the fields, never a person; a request with another fault, such
 as an unknown facet field, gets that refusal and leaves no row. A filter on one person
-(`facets: {"assignee": "<address>"}`), unless the field's class is hidden from you (403
-`field_class_not_granted`), an aggregate over the field and counts over every other field
-still work. A filter on a hidden field is refused before the person-grouping check, so
-its 403 writes no person-grouping audit row. A count or group-by over a person field
-whose namespaces' setting cannot be read answers 503 `OVERLOADED` (`retry_after_s` 1).
+(`facets: {"assignee": "<address>"}`), an aggregate over the field and counts over every
+other field still work. A filter on a field whose class is hidden from you is refused 403
+`field_class_not_granted` before the person-grouping check and writes no audit row. A
+count or group-by over a person field whose namespaces' setting cannot be read answers
+503 `OVERLOADED` (`retry_after_s` 1).
 
 An administrator of the namespace sets it through `namespace.register`, and an
 administrator of a collection through `collection.settings_set`. A call that sends the
@@ -1886,9 +1886,9 @@ or `learnings.list`.
 #### Skill drafts in the worklist
 
 The `skill_draft` kind lists the namespace's [skills](../architecture/skills.md) whose
-latest revision is a draft: a saved revision that no reader is served until an admin
-publishes it or sends it back. It is listed to a writer of the namespace
-(`listing_role: writer`), the role `skill.list` shows a draft to. A viewer gets the kind
+latest revision is a draft. Readers see the last published version until someone publishes
+the draft. Writers can approve another person's draft. Both the worklist and `skill.list`
+show drafts to writers and admins (`listing_role: writer`). A viewer gets the kind
 in `not_listed` with `cause: role`, and learns neither a draft nor a count.
 
 Each one is an entry: `target_kind` is `skill`, `target_key`, `ref` and `label` the
@@ -1899,10 +1899,11 @@ by name. `total` is exact: the read is every act of the addressed namespace's sk
 has no cap. Skills of other namespaces the caller reaches and built-in skills are not
 listed.
 
-A draft leaves the kind when an admin publishes or rejects it (`settle_op: skill.decide`,
-`settle_role: admin`) or the skill is deleted. A save over a published or a rejected
-revision is a new draft, listed with its own save time. The draft of an archived skill is
-listed like any other.
+An admin can publish or reject a draft (`settle_op: skill.decide`, `settle_role: admin`).
+An admin can also approve the draft so its author can publish that revision with
+`skill.review`. Publication, rejection or deletion removes the draft from the worklist.
+Saving over a published or rejected revision creates a new draft with its own save time.
+The worklist also includes drafts of archived skills.
 
 #### Document drafts in the worklist
 

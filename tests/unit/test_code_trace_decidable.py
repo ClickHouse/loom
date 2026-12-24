@@ -163,6 +163,8 @@ def _cut(text: str) -> str:
         ([(("filter", "k" * 2044), _STRING)], _ENDED),
         ([(("filter", "k" * 93), _STRING)], f"filter.{'k' * 93}: {_STRING}"),
         ([(("filter", "k" * 94), _STRING)], _ENDED),
+        # The share bounds the field up to its last name: an index after it can pass it.
+        ([(("filter", "k" * 93, 0), _STRING)], f"filter.{'k' * 93}.0: {_STRING}"),
         # What the bound would change: a line break, a run of spaces, a quote mark.
         ([(("filter", "a\nb"), _STRING)], _ENDED),
         ([(("filter", "a  b"), _STRING)], _ENDED),
@@ -191,6 +193,7 @@ def _cut(text: str) -> str:
         "listed-past-the-share",
         "at-the-share",
         "past-the-share",
+        "index-past-the-share",
         "line-break",
         "two-spaces",
         "quote-mark",
@@ -203,7 +206,7 @@ def _cut(text: str) -> str:
     ],
 )
 def test_the_error_text_of_a_row_names_a_key_whole_or_not_at_all(
-    errors: list[tuple[tuple[str, ...], str]], kept: str
+    errors: list[tuple[tuple[str | int, ...], str]], kept: str
 ) -> None:
     """Fails when the 200 characters a ledger row and a trace row keep of a refusal cut a
     segment of a field, change one, lose the first error's message to a long one, or lose

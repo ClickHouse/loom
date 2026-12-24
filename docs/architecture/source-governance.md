@@ -1010,9 +1010,11 @@ same lease, so of the two writes, the one that comes second refuses.
 
 ### Evidence of deletion
 
-Loom acts on positive evidence only. The store check asks Zoom's "get meeting recordings"
-(`GET /meetings/{uuid}/recordings`, `recording.recording_state`) for each stored
-transcript's meeting instance (`metadata.ingested_from`):
+Loom acts on positive evidence only. The store check reads cloud transcripts alone: a
+copy read from a meeting transcript (revision `<start>#meeting`) has no cloud recording
+to ask about, and a meeting's summary retires with its transcript. It asks Zoom's "get
+meeting recordings" (`GET /meetings/{uuid}/recordings`, `recording.recording_state`) for
+each stored transcript's meeting instance (`metadata.ingested_from`):
 
 | Zoom's answer                      | Series visible to the credential | Verdict                                                    |
 | ---------------------------------- | -------------------------------- | ---------------------------------------------------------- |

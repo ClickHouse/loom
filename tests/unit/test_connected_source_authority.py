@@ -168,7 +168,7 @@ class _World:
             assert params["sub"] in ("person", "person@example.com")
             rank = grant_rank(self.grant.name.lower()) if self.grant else 0
             return {
-                "grants": [("shared-space", rank)],
+                "grants": [("shared-space", rank, [])],
                 "spellings": ["person", "person@example.com"],
                 "held": ["person", "person@example.com"],
             }

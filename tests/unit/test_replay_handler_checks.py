@@ -802,6 +802,8 @@ _NOTES_NOTHING = {
     "unwielded_note": "words a refusal",
     "claim_cap": "a grant reader",
     "live_claims": "a grant reader",
+    "creator_grant": "a grant reader for a delegated token's creator",
+    "lists_as_flat_admin": "filters read-only listings for the caller and any creator",
     "grant_role_for": "a grant reader",
     "read_grant_role": "a grant reader",
     "may_be_restricted": "reads the classification",
@@ -826,6 +828,8 @@ _DECIDES_UNNOTED = {
     "platform_reach",
     "org_reach",
     "org_admin_of",
+    "creator_grant",
+    "lists_as_flat_admin",
     "own_reach",
     "grant_role_for",
     "read_grant_role",
@@ -909,6 +913,9 @@ _UNNOTED_CALLERS = {
     ("server/code/app/member_writes.py", "is_member"): (
         "asked by the role gate (`authorize_op`), which runs before a stored answer is read"
     ),
+    ("server/code/app/repos.py", "_listing_gate"): (
+        "filters closed namespaces in a read-only listing, which stores no answer"
+    ),
     ("server/code/app/repos.py", "_my_role"): (
         "words `my_role` of a read-only listing, which stores no answer"
     ),
@@ -931,6 +938,9 @@ _UNNOTED_CALLERS = {
         "reads the grant only with auth off; with auth on it asks `row_in_scope` at admin"
     ),
     ("server/identity/app/namespace.py", "admit_restrict"): "notes its verdict itself",
+    ("server/identity/app/namespace.py", "handle_namespace_browse"): (
+        "filters closed namespaces in a read-only listing, which stores no answer"
+    ),
     ("server/identity/app/namespace.py", "require_admin_of_existing"): (
         "asks `row_in_scope` at admin after the restricted gate; the owner a first write "
         "named, whom `owner_completes` admits by the row and the grants of others, records "

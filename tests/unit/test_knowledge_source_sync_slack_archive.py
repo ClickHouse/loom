@@ -1,0 +1,849 @@
+"""A `slack` source's sync turn previews its archive import after the live legs
+(`source_sync_slack._ArchiveSide`), over a fake Slack, an export built from it and job
+rows held in memory: channels are admitted by the statuses the turn probed, the floor is
+the channel's own, live sync's rules judge with nothing written or recorded in the gate
+(the exclusion list, the message bound, the opt-out reaction, retention, the source's
+rules, the authors it excludes and its secret policy), the leg asks Slack nothing a rule
+does not need, and a leg cut short by its pass's leg time asks for the next turn, in a
+sync turn of its own and in a request worker pass. The export's names stand in for a
+member lookup that turn alone."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from typing import Any, cast, get_args
+
+import httpx
+import pytest
+
+from server.clients import slack as slack_client
+from server.code.app.index import repo_registry
+from server.code.app.index.pass_budget import PassBudget
+from server.core import leases, org_quota
+from server.core.errors import OverloadedError
+from server.knowledge.app import (
+    archive_leg,
+    screening,
+    source_draw,
+    source_exclusions,
+    source_gate,
+    source_push,
+    source_requests,
+    source_sync,
+    source_sync_slack,
+)
+from server.knowledge.app import sources as source_ops
+from server.knowledge.app.archive_parts import ArchiveMember, ArchiveReader
+from server.knowledge.domain import screen
+from server.knowledge.domain import slack as slack_domain
+from server.knowledge.domain.archive_jobs import JobRow, new_job_id
+from server.knowledge.domain.slack import Person
+from server.knowledge.domain.slack_archive import ArchiveCounts, SkipReason
+from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
+from server.knowledge.domain.source_exclusions import Exclusion, ExclusionsUnreadable
+from server.knowledge.domain.sources import KnowledgeSource
+from server.workers import pass_context
+from tests.unit import test_knowledge_source_slack as slack_tests
+from tests.unit.archive_jobs_fake import FakeJobs
+from tests.unit.conftest import RequestMarkers
+from tests.unit.slack_archive_fake import FakeUploads, build_export, split
+from tests.unit.slack_fake import SCOPES, TEAM, TOKEN, refused
+from tests.unit.test_knowledge_source_slack import (
+    DESIGN,
+    LEADERSHIP,
+    RANDOM,
+    T0,
+    _added,
+    _gate,
+    _turn,
+    _World,
+)
+from tests.unit.test_knowledge_source_slack import fake as fake  # the fixtures
+from tests.unit.test_knowledge_source_slack import world as world
+from tests.unit.test_knowledge_source_slack_gate import _rule
+from tests.unit.test_knowledge_source_sync_slack import BEN, _answer, _Docs, _msg, _thread
+from tests.unit.test_knowledge_source_sync_slack import docs as docs
+from tests.unit.test_knowledge_sources import NS, ORG
+
+DAY = T0.replace(hour=12)  # after the channels' read_from: live sync's
+OLD = datetime(2026, 3, 1, 9, tzinfo=UTC)  # long before the read floor
+LINKS = [f"https://acme.slack.com/archives/{c}" for c in (DESIGN, LEADERSHIP)]
+REACTION = "no_entry_sign"
+ENG = "C0000ENG1"
+FOLLOW = {"type": "follow", "include": ["eng-*"]}
+CLOUD = "AKIA" + "Q7" * 8  # a cloud access key id the secret screen finds
+
+
+@dataclass
+class Leg:
+    jobs: FakeJobs
+    uploads: FakeUploads
+    leg_s: list[float]  # the leg time each turn's pass gives
+    passes: list[source_sync.Pass]
+    asked: list[KnowledgeSource]
+    # The Slack requests made while each leg ran a job.
+    during: list[list[str]]
+    # Every turn runs in its own copy of one pass, as a sync pass's turns do (`_turn_pass`).
+    shared: bool = False
+    # Whether each leg that ran a job changed what the turn's gate records.
+    gate_moved: list[bool] = field(default_factory=list)
+
+    def job(self, w: _World, src: KnowledgeSource) -> JobRow:
+        export = build_export(w.slack, dms=False)
+        shas = self.uploads.put_parts(src.org, src.namespace, split(export, 4096))
+        at = w.now[0] - timedelta(hours=1)
+        row = JobRow(
+            org=src.org,
+            namespace=src.namespace,
+            source_name=src.name,
+            source_id=src.source_id,
+            job_id=new_job_id(),
+            state="previewing",
+            created_at=at,
+            changed_at=at,
+            part_sha256=tuple(shas),
+        )
+        return self.jobs.seed(row)
+
+    def row(self, job: JobRow) -> JobRow:
+        return self.jobs.of(job.job_id).job
+
+
+@pytest.fixture
+def leg(world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch) -> Iterator[Leg]:
+    state = Leg(
+        FakeJobs(now=world.now[0]).install(monkeypatch),
+        FakeUploads().install(monkeypatch),
+        [300.0],
+        [],
+        [],
+        [],
+    )
+
+    def make_pass(left: int = 40) -> source_sync.Pass:
+        if state.shared and state.passes:
+            return source_sync._turn_pass(state.passes[0])
+        start = time.monotonic()
+        run = source_sync.Pass(
+            budget=PassBudget(start, start + 450.0),
+            left=left,
+            leg_time=source_sync.LegTime(state.leg_s[0]),
+        )
+        state.passes.append(run)
+        return source_sync._turn_pass(run) if state.shared else run
+
+    async def leg_open() -> bool:
+        return True
+
+    async def screen_open() -> bool:
+        return True
+
+    async def ask_sync(src: KnowledgeSource) -> None:
+        state.asked.append(src)
+
+    real = archive_leg._run_job
+
+    async def run_job(turn: Any, view: Any) -> bool:
+        before, gate = len(world.slack.requests), source_gate.current()
+        recorded = _recorded(gate)
+        more = await real(turn, view)
+        state.during.append([r.url.path for r in world.slack.requests[before:]])
+        state.gate_moved.append(_recorded(gate) != recorded)
+        return more
+
+    monkeypatch.setattr(slack_tests, "_pass", make_pass)
+    monkeypatch.setattr(archive_leg, "leg_open", leg_open)
+    monkeypatch.setattr(archive_leg, "_run_job", run_job)
+    monkeypatch.setattr(archive_leg, "_now", lambda: world.now[0])
+    monkeypatch.setattr(screening, "screen_open", screen_open)
+    monkeypatch.setattr(source_push, "ask_sync", ask_sync)
+    yield state
+
+
+def _recorded(gate: source_gate.Gate | None) -> Any:
+    """What a turn's gate records of the items it kept out or left undecided."""
+    if gate is None:
+        return None
+    kept = {reason: dict(items) for reason, items in gate.kept_now.items()}
+    return (kept, set(gate.cut_now), list(gate.known_new), dict(gate.unchecked_now))
+
+
+def _preview(
+    w: _World, leg: Leg, src: KnowledgeSource, monkeypatch: pytest.MonkeyPatch
+) -> tuple[JobRow, ArchiveCounts]:
+    """One turn of `src` with a previewing job of the export: the job's row and counts."""
+    job = leg.job(w, src)
+    _turn(w, src, monkeypatch)
+    row = leg.row(job)
+    return row, ArchiveCounts.from_json(row.counts)
+
+
+def _channels(w: _World) -> None:
+    """`design` holds two messages long before the floor, the second with the opt-out
+    reaction, and a thread on a day live sync reads; `random`, which the source does not
+    hold, one old message; `leadership` does not have the app."""
+    w.slack.channel(LEADERSHIP, "leadership", member=False)
+    reacted = {"name": "no_entry_sign", "users": ["U0000BEN1"], "count": 1}
+    w.slack.messages[DESIGN] = [
+        _msg(OLD, "kickoff"),
+        _msg(OLD + timedelta(hours=1), "leave me out", reactions=[reacted]),
+    ]
+    _thread(w, DESIGN, DAY, [DAY + timedelta(minutes=5)])
+    w.slack.messages[RANDOM] = [_msg(OLD + timedelta(days=1), "elsewhere")]
+
+
+def test_a_turn_previews_its_import_under_its_own_statuses_asking_slack_nothing(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.slack.scopes = SCOPES + ",reactions:read"
+    src = _added(world, links=LINKS)
+    world.set_controls(src, optout_reaction="no_entry_sign")
+    _channels(world)
+    job = leg.job(world, src)
+    result = _turn(world, src, monkeypatch)
+
+    row = leg.row(job)
+    counts = ArchiveCounts.from_json(row.counts)
+    assert (row.state, row.team_id) == ("previewed", TEAM)
+    by = counts.by_channel
+    assert (by[LEADERSHIP].reason, by[LEADERSHIP].days) == ("not_in_channel", 0)
+    assert (by[RANDOM].reason, by[RANDOM].live_status, by[RANDOM].days) == (
+        "not_read_live",
+        "not_held",
+        1,
+    )
+    # The old day is planned without the message that opts out; the thread on the
+    # floor's side is live sync's.
+    assert counts.skipped == {"opted_out": 1, "live_window": 2}
+    assert (counts.documents, by[DESIGN].documents, counts.messages) == (1, 1, 4)
+    assert leg.during == [[]]
+    # The leg wrote no document: every write is the live legs'.
+    old_day = slack_domain.day_address(TEAM, DESIGN, OLD.date())
+    assert old_day not in docs.written()
+    assert not result.continues and leg.asked == []
+    assert 0 < leg.passes[0].leg_time.left < 300.0
+
+
+def test_a_leg_cut_short_by_its_pass_s_leg_time_asks_for_the_next_turn(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = _added(world, links=LINKS)
+    _channels(world)
+    job = leg.job(world, src)
+    leg.leg_s[0] = 1e-9
+    result = _turn(world, src, monkeypatch)
+
+    assert result.continues and [s.name for s in leg.asked] == [src.name]
+    assert leg.row(job).state == "previewing" and leg.passes[0].leg_time.left <= 0
+    leg.leg_s[0] = 300.0
+    result = _turn(world, src, monkeypatch)
+    assert leg.row(job).state == "previewed" and not result.continues
+
+
+def test_a_request_the_sources_lease_refuses_at_a_stop_fails_no_turn_of_the_job(
+    world: _World,
+    docs: _Docs,
+    leg: Leg,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    src = _added(world, links=LINKS)
+    _channels(world)
+    job = leg.job(world, src)
+    leg.leg_s[0] = 1e-9
+
+    async def busy(src: KnowledgeSource) -> None:
+        raise OverloadedError("another change to the document sources is running; retry")
+
+    monkeypatch.setattr(source_push, "ask_sync", busy)
+    with caplog.at_level(logging.WARNING, logger=archive_leg.__name__):
+        result = _turn(world, src, monkeypatch)
+
+    # The turn still leaves its work to the next one, and the job keeps its stop.
+    row = leg.row(job)
+    assert result.continues
+    assert row.state == "previewing" and json.loads(row.checkpoint)["failures"] == 0
+    assert json.loads(row.checkpoint)["channel"] == DESIGN
+    assert any("next turn not asked: OverloadedError" in r.getMessage() for r in caplog.records)
+
+
+def test_a_leg_reached_after_its_pass_s_end_reads_nothing_and_asks_for_a_turn(
+    world: _World, docs: _Docs, leg: Leg
+) -> None:
+    src = _added(world, links=LINKS)
+    job = leg.job(world, src)
+    now = time.monotonic()
+    run = source_sync.Pass(
+        budget=PassBudget(now - 60.0, now - 1.0), left=40, leg_time=source_sync.LegTime(300.0)
+    )
+    result = source_sync.TurnResult()
+    side = source_sync_slack._ArchiveSide(
+        cast(Any, SimpleNamespace(run=run, result=result)), src, TEAM
+    )
+    asyncio.run(archive_leg.run_leg(side))
+
+    assert result.continues and [s.name for s in leg.asked] == [src.name]
+    assert leg.row(job) == job and leg.uploads.reads == [] and run.leg_time.left == 300.0
+
+
+def test_a_pass_that_gives_no_leg_time_asks_for_a_turn_and_reads_no_export(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = _added(world, links=LINKS)
+    _channels(world)
+    job = leg.job(world, src)
+    leg.leg_s[0] = 0.0
+    result = _turn(world, src, monkeypatch)
+
+    assert result.continues and len(leg.asked) == 1
+    assert leg.row(job) == job and leg.during == [] and leg.uploads.reads == []
+
+
+def test_a_turn_with_no_import_job_leaves_no_work(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = _added(world, links=LINKS)
+    _channels(world)
+    result = _turn(world, src, monkeypatch)
+
+    assert not result.continues and leg.asked == [] and leg.during == []
+
+
+@pytest.mark.parametrize(
+    ("scopes", "asked"),
+    [("users:read", []), ("users:read,users:read.email", ["U0000ANA1"])],
+    ids=["names", "emails"],
+)
+def test_an_export_s_names_stand_in_for_a_lookup_this_turn_only_without_emails(
+    monkeypatch: pytest.MonkeyPatch, scopes: str, asked: list[str]
+) -> None:
+    calls: list[str] = []
+
+    async def user_info(token: str, member: str) -> slack_client.SlackUser:
+        calls.append(member)
+        return slack_client.SlackUser(member, "Ana Lima", "ana@example.com", False, False)
+
+    monkeypatch.setattr(slack_client, "user_info", user_info)
+    team = "T0SEEDED1"  # no other test's workspace, so the process's cache holds none of it
+    users = source_sync_slack._Users(team, frozenset(scopes.split(",")), "token")
+    users.seed({"U0000ANA1": Person("U0000ANA1", "ana")})
+    people = asyncio.run(users.resolve({"U0000ANA1"}, strict=True))
+
+    assert calls == asked
+    assert people["U0000ANA1"].name == ("Ana Lima" if asked else "ana")
+    # A seeded name is never cached for a later turn.
+    cached = source_sync_slack._CACHE.get((team, "U0000ANA1", users.with_email))
+    assert (cached is not None) == bool(asked)
+
+
+@pytest.mark.parametrize(
+    ("leadership", "reason"),
+    [
+        ({"private": True}, "channel_private"),
+        ({"external": True}, "channel_external"),
+        ({"archived": True}, "archived"),
+        ({"member": False}, "not_in_channel"),
+    ],
+    ids=["private", "external", "archived", "no_app"],
+)
+def test_a_channel_the_turn_found_stopped_is_skipped_for_its_status(
+    world: _World,
+    docs: _Docs,
+    leg: Leg,
+    monkeypatch: pytest.MonkeyPatch,
+    leadership: dict[str, bool],
+    reason: str,
+) -> None:
+    src = _added(world, links=LINKS)
+    _channels(world)
+    world.slack.channel(LEADERSHIP, "leadership", **leadership)
+    world.slack.messages[LEADERSHIP] = [_msg(OLD, "plans")]
+    job = leg.job(world, src)
+    _turn(world, src, monkeypatch)
+
+    counts = ArchiveCounts.from_json(leg.row(job).counts)
+    assert (counts.by_channel[LEADERSHIP].reason, counts.by_channel[LEADERSHIP].days) == (
+        reason,
+        1,
+    )
+    assert counts.by_channel[DESIGN].documents == 1
+
+
+def test_a_followed_channel_waiting_for_its_notice_is_not_read_live_with_its_status(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The follow item resolves the channel this turn, and it waits for its notice: the
+    # turn does not read it live, so the import reads none of its day files.
+    world.slack.channel(ENG, "eng-api")
+    world.slack.messages[ENG] = [_msg(OLD, "plans"), _msg(OLD + timedelta(days=1), "more")]
+    src = _added(world, links=None, items=[FOLLOW], members_notified=False)
+    read: list[str] = []
+    real = ArchiveReader.read_json
+
+    async def read_json(self: ArchiveReader, m: ArchiveMember, parse: Any) -> Any:
+        read.append(m.name)
+        return await real(self, m, parse)
+
+    monkeypatch.setattr(ArchiveReader, "read_json", read_json)
+    row, counts = _preview(world, leg, src, monkeypatch)
+
+    eng = counts.by_channel[ENG]
+    assert row.state == "previewed"
+    assert (eng.reason, eng.live_status, eng.days, eng.messages) == (
+        "not_read_live",
+        "pending_notice",
+        2,
+        0,
+    )
+    assert read and not [name for name in read if name.startswith("eng-api/")]
+
+
+def test_a_channel_the_turn_could_not_settle_is_unreadable_and_the_rest_go_on(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = _added(world, links=LINKS)
+    _channels(world)
+    world.slack.messages[LEADERSHIP] = [_msg(OLD, "plans")]
+    world.slack.queue("conversations.info", refused("internal_error"))
+    job = leg.job(world, src)
+    _turn(world, src, monkeypatch)
+
+    counts = ArchiveCounts.from_json(leg.row(job).counts)
+    assert counts.by_channel[LEADERSHIP].reason == "state_unreadable"
+    assert counts.by_channel[DESIGN].documents == 1 and leg.row(job).state == "previewed"
+
+
+def test_a_turn_that_stops_before_its_legs_runs_no_import_leg(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = _added(world, links=LINKS)
+    _channels(world)
+    job = leg.job(world, src)
+
+    async def unreadable(src: KnowledgeSource) -> tuple[()]:
+        raise ExclusionsUnreadable("the exclusion list is not readable")
+
+    monkeypatch.setattr(source_exclusions, "held", unreadable)
+    result = _turn(world, src, monkeypatch)
+
+    assert result.error == EXCLUSIONS_UNREADABLE
+    assert leg.row(job) == job and leg.during == [] and leg.asked == []
+
+
+def test_the_turns_of_one_pass_share_its_leg_time(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = _added(world, links=LINKS)
+    _channels(world)
+    job = leg.job(world, src)
+    leg.shared, leg.leg_s[0] = True, 1e-9
+    _turn(world, src, monkeypatch)
+    assert len(leg.during) == 1 and leg.passes[0].leg_time.left <= 0
+    # A later turn of the same pass finds its leg time spent: no export is opened.
+    reads = len(leg.uploads.reads)
+    result = _turn(world, src, monkeypatch)
+
+    assert result.continues and len(leg.asked) == 2 and len(leg.during) == 1
+    assert len(leg.uploads.reads) == reads and leg.row(job).state == "previewing"
+
+
+def test_a_fleet_short_of_the_job_table_runs_no_leg(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = _added(world, links=LINKS)
+    _channels(world)
+    job = leg.job(world, src)
+    ran: list[Any] = []
+
+    async def closed() -> bool:
+        return False
+
+    async def run_leg(turn: Any) -> None:
+        ran.append(turn)
+
+    monkeypatch.setattr(archive_leg, "leg_open", closed)
+    monkeypatch.setattr(archive_leg, "run_leg", run_leg)
+    result = _turn(world, src, monkeypatch)
+
+    assert ran == [] and leg.row(job) == job and not result.continues
+
+
+# ---- live sync's rules, with nothing written or recorded --------------------------------
+
+
+@pytest.mark.parametrize(
+    ("policy", "skipped", "documents"),
+    [("refuse", {"secret_refused": 1}, 0), ("redact", {}, 1)],
+)
+def test_the_source_s_secret_policy_judges_an_old_day_holding_a_credential(
+    world: _World,
+    docs: _Docs,
+    leg: Leg,
+    monkeypatch: pytest.MonkeyPatch,
+    policy: str,
+    skipped: dict[str, int],
+    documents: int,
+) -> None:
+    # A masked value is still written; only a refusal keeps the day out. The policy is
+    # the one the turn's writes screen under (`_kind_turn` binds it).
+    src = _added(world, links=LINKS)
+    world.set_controls(src)
+    world.controls[src.name]["secret_policy"] = policy
+    world.slack.messages[DESIGN] = [_msg(OLD, f"the key is {CLOUD}")]
+    row, counts = _preview(world, leg, src, monkeypatch)
+
+    assert row.state == "previewed"
+    assert (counts.skipped, counts.documents, counts.messages) == (skipped, documents, 1)
+
+
+def test_a_detector_failure_leaves_an_old_day_planned_under_the_refuse_policy(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A write's screen holds a text its detector fails on, and refuses none: so does the
+    # preview, which plans the day and ends previewed.
+    src = _added(world, links=LINKS)
+    world.set_controls(src)
+    world.controls[src.name]["secret_policy"] = "refuse"
+    world.slack.messages[DESIGN] = [_msg(OLD, f"the key is {CLOUD}")]
+
+    def broken(text: str) -> Any:
+        raise ValueError("the detector failed")
+
+    monkeypatch.setattr(screen, "detect", broken)
+    row, counts = _preview(world, leg, src, monkeypatch)
+
+    assert row.state == "previewed"
+    assert (counts.skipped, counts.documents, counts.messages) == ({}, 1, 1)
+
+
+def test_a_judge_outside_a_sync_turn_s_screen_plans_nothing(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Every sync turn binds the policy its writes screen under; with none bound the judge
+    # fails the job's turn rather than plan an item no screen judged.
+    src = _added(world, links=LINKS)
+    world.slack.messages[DESIGN] = [_msg(OLD, "kickoff")]
+    monkeypatch.setattr(screening, "turn_policy", lambda: None)
+    row, counts = _preview(world, leg, src, monkeypatch)
+
+    assert row.state == "previewing" and json.loads(row.checkpoint)["failures"] == 1
+    assert counts.documents == 0
+
+
+def test_retention_cuts_an_old_thread_to_its_recent_messages_and_keeps_out_an_old_day(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A Slack thread kept under retention is written without its messages past it, as a
+    # live rewrite leaves it; a day whose last message is past it stays out whole.
+    src = _added(world, links=LINKS)
+    world.set_controls(src, retention_days=30)
+    world.slack.messages[DESIGN] = [_msg(OLD, "kickoff"), _msg(OLD + timedelta(hours=1), "plan")]
+    recent = world.now[0] - timedelta(days=40), world.now[0] - timedelta(days=5)
+    _thread(world, DESIGN, OLD + timedelta(hours=2), [OLD + timedelta(hours=3), *recent])
+    _thread(world, DESIGN, OLD + timedelta(hours=4), [OLD + timedelta(hours=5)])
+    _, counts = _preview(world, leg, src, monkeypatch)
+
+    # The day's two messages, the first thread's three past the cut, the second whole.
+    assert counts.skipped == {"retention": 7}
+    assert (counts.documents, counts.messages, counts.threads) == (1, 8, 2)
+    assert leg.gate_moved == [False]
+
+
+def test_a_rule_drops_its_message_from_an_old_day_and_keeps_out_a_thread_it_matches(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = _added(world, links=LINKS)
+    world.slack.messages[DESIGN] = [
+        _msg(OLD, "from ana"),
+        _msg(OLD + timedelta(minutes=1), "from ben", BEN),
+    ]
+    _thread(world, DESIGN, OLD + timedelta(hours=2), [OLD + timedelta(hours=3)])  # Ben replies
+    _rule(world, "r_1", "participant", {"slack_user_id": BEN}, age_s=7200)
+    _, counts = _preview(world, leg, src, monkeypatch)
+
+    assert counts.skipped == {"rule": 3}
+    assert (counts.documents, counts.messages) == (1, 4)
+    # Nothing is kept out in the gate's record: it describes live items.
+    assert leg.gate_moved == [False] and world.gates[-1].kept_now == {}
+
+
+def test_the_opt_out_reaction_on_a_root_keeps_its_thread_out_and_on_a_reply_does_not(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.slack.scopes = SCOPES + ",reactions:read"
+    src = _added(world, links=LINKS)
+    world.set_controls(src, optout_reaction=REACTION)
+    reacted = [{"name": REACTION, "users": [BEN], "count": 1}]
+    opted = _thread(world, DESIGN, OLD, [OLD + timedelta(hours=1)])
+    replied = _thread(world, DESIGN, OLD + timedelta(hours=2), [OLD + timedelta(hours=3)])
+    world.slack.threads[(DESIGN, opted)][0]["reactions"] = reacted
+    world.slack.threads[(DESIGN, replied)][1]["reactions"] = reacted
+    _, counts = _preview(world, leg, src, monkeypatch)
+
+    assert counts.skipped == {"opted_out": 2}
+    assert (counts.documents, counts.messages, counts.threads) == (1, 4, 2)
+
+
+def test_an_old_day_on_the_exclusion_list_stays_out(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = _added(world, links=LINKS)
+    world.slack.messages[DESIGN] = [_msg(OLD, "kickoff"), _msg(OLD + timedelta(hours=1), "plan")]
+    listed = slack_domain.day_address(TEAM, DESIGN, OLD.date())
+
+    async def held(src: KnowledgeSource) -> tuple[Exclusion, ...]:
+        return (Exclusion(listed, "doc_1", "design, 1 March"),)
+
+    monkeypatch.setattr(source_exclusions, "held", held)
+    _, counts = _preview(world, leg, src, monkeypatch)
+
+    assert (counts.skipped, counts.documents, counts.messages) == ({"excluded": 2}, 0, 2)
+
+
+def test_an_old_day_past_the_message_bound_is_too_large(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Live sync gives up a day or a thread past MAX_ITEM_MESSAGES whole; so does the plan.
+    monkeypatch.setattr(source_sync_slack, "MAX_ITEM_MESSAGES", 2)
+    src = _added(world, links=LINKS)
+    world.slack.messages[DESIGN] = [_msg(OLD + timedelta(minutes=i), f"m{i}") for i in range(3)]
+    world.slack.messages[DESIGN].append(_msg(OLD + timedelta(days=1), "next day"))
+    _, counts = _preview(world, leg, src, monkeypatch)
+
+    assert (counts.skipped, counts.documents, counts.messages) == ({"too_large": 3}, 1, 4)
+
+
+def _excluding(monkeypatch: pytest.MonkeyPatch, *, ready: bool = True) -> None:
+    """Whether every live process leaves the excluded authors out (`_excluded_authors`)."""
+
+    async def fleet(migration: int) -> bool:
+        return ready
+
+    monkeypatch.setattr(source_sync_slack, "fleet_at_cached", fleet)
+
+
+@pytest.mark.parametrize(
+    ("ready", "skipped", "documents"),
+    [(True, {"answer_app_post": 2}, 1), (False, {}, 2)],
+    ids=["excluded", "older_build_copies"],
+)
+def test_an_answer_app_post_is_left_out_and_its_thread_keeps_the_replies_people_wrote(
+    world: _World,
+    docs: _Docs,
+    leg: Leg,
+    monkeypatch: pytest.MonkeyPatch,
+    ready: bool,
+    skipped: dict[str, int],
+    documents: int,
+) -> None:
+    # The default list leaves the app's posts out of every copy once each live process
+    # does: a day of its posts alone plans nothing, and a thread it started keeps the
+    # reply a person wrote. Before that, live sync still copies them, and so does the plan.
+    _excluding(monkeypatch, ready=ready)
+    src = _added(world, links=LINKS)
+    world.slack.messages[DESIGN] = [_answer(OLD, "Refunds take five days.")]
+    ts = _thread(world, DESIGN, OLD + timedelta(hours=2), [OLD + timedelta(hours=3)])
+    root = world.slack.threads[(DESIGN, ts)][0]  # the listed parent too
+    root.update(_answer(OLD + timedelta(hours=2), "Returns too."))
+    row, counts = _preview(world, leg, src, monkeypatch)
+
+    assert row.state == "previewed" and counts.skipped == skipped
+    assert (counts.documents, counts.messages, counts.threads) == (documents, 3, 1)
+
+
+HELPER, HELPER_BOT = "U0000BOT1", "B0000BOT1"  # a bot member the source may exclude
+
+
+@pytest.mark.parametrize("entry", [HELPER, HELPER_BOT], ids=["member", "bot"])
+def test_an_author_the_source_excludes_by_id_never_reaches_the_screen(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch, entry: str
+) -> None:
+    # The author's messages are left out before the refuse policy reads the render, as a
+    # write leaves them out: a day of theirs alone plans nothing, and the credential they
+    # posted keeps no other message out.
+    _excluding(monkeypatch)
+    src = _added(world, links=LINKS)
+    world.set_controls(src)
+    world.controls[src.name] |= {"exclude_authors": [entry], "secret_policy": "refuse"}
+    leaked = f"the key is {CLOUD}"
+    world.slack.messages[DESIGN] = [
+        _msg(OLD, leaked, HELPER, bot_id=HELPER_BOT),
+        _msg(OLD + timedelta(days=1), "kickoff"),
+        _msg(OLD + timedelta(days=1, hours=1), leaked, HELPER, bot_id=HELPER_BOT),
+    ]
+    ts = _thread(world, DESIGN, OLD + timedelta(days=2), [OLD + timedelta(days=2, hours=1)])
+    world.slack.threads[(DESIGN, ts)][1].update(user=HELPER, bot_id=HELPER_BOT, text=leaked)
+    row, counts = _preview(world, leg, src, monkeypatch)
+
+    assert row.state == "previewed" and counts.skipped == {"answer_app_post": 3}
+    assert (counts.documents, counts.messages, counts.threads) == (2, 5, 1)
+
+
+@pytest.mark.parametrize("status", [s for s in slack_domain.CHANNEL_STATUSES if s != "ok"])
+def test_every_status_a_turn_stops_a_channel_for_skips_it_under_its_own_word(
+    status: str,
+) -> None:
+    # A private source's channel that turned public or is a group direct message is
+    # settled, as a public source's that turned private is: never `state_unreadable`,
+    # which a walk stopped there would wait on until it stalls.
+    t = SimpleNamespace(unreadable=set(), entries={ENG: {"status": status}}, items={ENG: {}})
+    side = source_sync_slack._ArchiveSide(cast(Any, t), cast(Any, None), TEAM)
+
+    assert status in get_args(SkipReason) and side.admission(ENG) == status
+
+
+def test_a_name_a_rule_compares_that_cannot_be_read_pauses_the_job_unadvanced(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The token reads emails, so the export's names stand in for no lookup.
+    source_sync_slack._CACHE.clear()
+    src = _added(world, links=LINKS)
+    world.slack.messages[DESIGN] = [_msg(OLD, "kickoff")]
+    _rule(world, "r_1", "participant", {"email": "c@example.com"}, age_s=7200)
+    world.slack.queue("users.info", httpx.Response(503, json={"ok": False}))
+    job = leg.job(world, src)
+    result = _turn(world, src, monkeypatch)
+
+    row = leg.row(job)
+    assert (row.state, row.paused_reason) == ("previewing", "participants_unreadable")
+    assert ArchiveCounts.from_json(row.counts) == ArchiveCounts.from_json(job.counts)
+    assert leg.during == [["/api/users.info"]]
+    assert result.continues and [s.name for s in leg.asked] == [src.name]
+
+
+@pytest.mark.parametrize(
+    ("dropped", "first"),
+    [
+        ({"rule": 1, "opted_out": 2}, "opted_out"),
+        ({"rule": 3, "opted_out": 2, "retention": 1}, "rule"),
+        ({"retention": 2, "rule": 2}, "retention"),
+    ],
+)
+def test_an_item_kept_out_whole_takes_the_reason_that_dropped_the_most(
+    dropped: dict[Any, int], first: str
+) -> None:
+    assert source_sync_slack._first(dropped) == first
+
+
+def test_a_turn_reads_the_org_s_room_only_for_a_job_and_inside_the_leg(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = _added(world, links=LINKS)
+    world.slack.messages[DESIGN] = [_msg(OLD, "kickoff")]
+
+    async def unreadable(org: str, unit: str, *, read: bool = False) -> int | None:
+        raise ConnectionError("the org's limit is not readable")
+
+    monkeypatch.setattr(org_quota, "room", unreadable)
+    # No job: nothing of the leg's is read, and the live turn ends as it would.
+    assert _turn(world, src, monkeypatch).status == "ok"
+    # A job: the failed read is one failed turn of the job, never of the live turn.
+    job = leg.job(world, src)
+    result = _turn(world, src, monkeypatch)
+
+    row = leg.row(job)
+    assert result.status == "ok" and row.state == "previewing"
+    assert json.loads(row.checkpoint)["failures"] == 1
+
+
+def test_a_preview_plans_no_more_documents_than_the_org_s_room_takes(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Three old days to plan and room for two in a counted org this process never saw at
+    # its limit: the leg reads the org's count anyway, once, and holds the third day back
+    # as the run would.
+    src = _added(world, links=LINKS)
+    world.slack.messages[DESIGN] = [_msg(OLD + timedelta(days=d), f"day {d}") for d in range(3)]
+    reads: list[tuple[str, str]] = []
+
+    async def counted(org: str, unit: str) -> int:
+        reads.append((org, unit))
+        return 8
+
+    monkeypatch.setattr(org_quota, "pg", SimpleNamespace(enabled=lambda: True))
+    monkeypatch.setattr(org_quota, "limit", lambda org, unit: 10)
+    monkeypatch.setattr(org_quota, "counted_usage", counted)
+    monkeypatch.setattr(org_quota, "_hints", {})
+    row, counts = _preview(world, leg, src, monkeypatch)
+
+    assert row.state == "previewed" and reads == [(ORG, org_quota.DOCUMENTS)]
+    assert (counts.documents, counts.skipped, counts.messages) == (2, {"source_full": 1}, 3)
+
+
+# ---- a request worker pass ------------------------------------------------------------
+
+
+def test_a_request_worker_pass_bounds_its_legs_and_serves_every_marker(
+    world: _World,
+    docs: _Docs,
+    leg: Leg,
+    request_markers: RequestMarkers,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Two sources, each with an import waiting: the first leg spends the pass's leg time
+    # and stops at its first day file, saved; the second source's turn still runs in the
+    # same pass, and its leg reads nothing and asks for a turn.
+    first = _added(world, links=LINKS)
+    _added(world, name="ops-slack", links=[f"https://acme.slack.com/archives/{RANDOM}"])
+    second = world.store.rows[(ORG, NS, "ops-slack")]
+    _channels(world)
+    jobs = [leg.job(world, src) for src in (first, second)]
+    served: list[tuple[str, source_sync.Pass]] = []
+    monkeypatch.setattr(source_sync, "ARCHIVE_PROMPT_LEG_MAX_S", 1e-9)
+    monkeypatch.setattr(source_ops, "credential_of", lambda s: TOKEN)
+    monkeypatch.setattr(source_sync, "store", world.store)
+    monkeypatch.setattr(source_requests, "_PROCESS", source_requests._Process())
+
+    async def sync_one(marker: KnowledgeSource, run: source_sync.Pass, *_: Any, **__: Any) -> None:
+        """The marker's source's real turn in the worker's pass, recorded."""
+        src = world.store.rows[(marker.org, marker.namespace, marker.name)]
+        served.append((src.name, run))
+        read = dict(world.store.states.get(src.name) or {})
+        end = source_sync._pass_end(run)
+        gate = _gate(world, src)
+        policy = screening.policy_for(gate.controls, source_name=src.name)
+        with (
+            source_gate.bound(gate),
+            screening.sync_turn(policy),
+            source_draw.sync_scope(src, deadline=end),
+        ):
+            result = await source_sync_slack.turn(src, read, run)
+        await source_sync._write_state(src, read, result)
+
+    async def no_holder(name: str, **_: Any) -> bool:
+        return False
+
+    async def no_repos(**_: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(source_sync, "_sync_one", sync_one)
+    monkeypatch.setattr(leases, "has_live_holder", no_holder)
+    monkeypatch.setattr(repo_registry, "refresh_db_repos", no_repos)
+    monkeypatch.setattr(source_requests, "require_registry_read", lambda: None)
+    for src in (first, second):
+        request_markers.pending[(ORG, NS, src.name)] = True
+
+    async def one_pass() -> None:
+        pass_context.begin(source_requests.WORKER, resume_cursor="")
+        try:
+            await source_requests.run_once()
+        finally:
+            pass_context.clear()
+
+    asyncio.run(one_pass())
+
+    assert [name for name, _ in served] == [first.name, second.name]
+    run = served[0][1]
+    assert served[1][1] is run and run.leg_time.left <= 0
+    stopped = leg.row(jobs[0])
+    assert stopped.state == "previewing" and json.loads(stopped.checkpoint)["channel"] == DESIGN
+    # One leg ran a job; the second opened no export and wrote nothing.
+    assert leg.row(jobs[1]) == jobs[1] and len(leg.during) == 1
+    assert [s.name for s in leg.asked] == [first.name, second.name]
