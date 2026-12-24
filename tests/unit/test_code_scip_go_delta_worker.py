@@ -766,6 +766,25 @@ def _stateful_repo(state: dict[str, str], details: dict[str, str] | None = None)
     return repo
 
 
+def _behind(repo: AsyncMock, *keys: str) -> None:
+    """`repo`'s state read on a replica behind the writes of `keys`: a read of one with
+    sequential consistency finds the row as it stands, and any other finds none."""
+    from server.core.ch import sequential_reads_active
+
+    read, read_entry = repo.get_state.side_effect, repo.get_state_entry.side_effect
+
+    async def get_state(org, ns, key):
+        return "" if key in keys and not sequential_reads_active() else await read(org, ns, key)
+
+    async def get_state_entry(org, ns, key):
+        if key in keys and not sequential_reads_active():
+            return None
+        return await read_entry(org, ns, key)
+
+    repo.get_state.side_effect = get_state
+    repo.get_state_entry.side_effect = get_state_entry
+
+
 async def _one_pass(monkeypatch, tmp_path: Path, state: dict[str, str], log: str) -> Any:
     _host(monkeypatch, Path(tempfile.mkdtemp(dir=tmp_path)))  # each pass its own host dirs
 
@@ -4078,6 +4097,90 @@ async def test_a_current_tier_whose_kept_windows_all_stay_owed_writes_no_key(
     monkeypatch.setattr(w, "_changed_paths", AsyncMock(side_effect=w.BaseUnknown("shallow")))
     await w._run_repo(repo, _Cfg(git_branch=""), w.CodeScipGoDeltaResult())
     assert json.loads(state[w.DELETED_SINCE]) == [_B] and w.DELETED_SINCE not in repo.writes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owed", ["upload", "full retry"])
+async def test_a_pass_keeps_an_owed_window_a_replica_behind_the_key_s_write_hides(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, owed: str
+) -> None:
+    """`DELETED_SINCE` owes the window from `older`, which this host's bare clone cannot
+    read, and the pass owes the one from its watermark too, an upload's or a full retry's,
+    which its full run lists no deletion of (`_owe_first`). Every write of the key is
+    built from the pass's read of it, so the pass reads it as the newest any replica
+    holds: a read that missed `older` would drop it, and no pass would retire its
+    window."""
+    from server.code.app.index.scip_delta import ScipApplyStats
+
+    older = "o" * 40
+    _host(monkeypatch, tmp_path)
+    state = {"git_head": _T, w.WATERMARK: _B, w.DELETED_SINCE: json.dumps([older])}
+    if owed == "full retry":
+        state[w.RETRY] = json.dumps({"a": ""})
+    repo = _stateful_repo(state, details={w.WATERMARK: "batch-1" if owed == "upload" else ""})
+    repo.paths_written_after.return_value = []
+    _behind(repo, w.DELETED_SINCE)
+    written: list[str] = []
+    set_state = repo.set_state.side_effect
+
+    async def recorded(org, ns, key, value, *a, **kw):
+        if key == w.DELETED_SINCE:
+            written.append(value)
+        await set_state(org, ns, key, value, *a, **kw)
+
+    repo.set_state.side_effect = recorded
+
+    async def changed(co, base, head, *, deleted_only: bool = False) -> list[str]:
+        if not deleted_only:
+            return ["a/x.go"]
+        if base == older:
+            raise w.BaseUnknown("shallow")
+        return ["a/gone.go"]
+
+    applied = AsyncMock(return_value=ScipApplyStats())
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", _harness("done a\n", holds=("a/x.go",)))
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["a"]))
+    monkeypatch.setattr(w, "_changed_paths", changed)
+    monkeypatch.setattr("server.code.app.index.scip_delta.apply_delta", applied)
+    await w._run_repo(repo, _Cfg(git_branch=""), w.CodeScipGoDeltaResult())
+    gone = [c.args[3].deleted_files for c in applied.await_args_list if c.args[3].deleted_files]
+    assert gone == [["a/gone.go"]]  # the watermark's window, retired
+    assert (state[w.WATERMARK], state[w.DELETED_SINCE]) == (_T, json.dumps([older]))
+    assert written and all(older in value for value in written), written
+
+
+@pytest.mark.asyncio
+async def test_a_pass_keeps_a_retry_a_replica_behind_the_key_s_write_hides_from_its_first_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The pass reads the retry key before it builds, on a replica behind the write that
+    owes `svc` from `a`, and runs the window's `lib` alone, which fails: the pass writes
+    the key owing `lib` from the window's base. Each write of the key is built from the
+    key as the pass reads it again under its claim (`_absorb`), with sequential
+    consistency, so `svc` stays owed beside `lib` past the move, as an entry another pass
+    wrote since the first read does."""
+    from server.code.app.index.scip_delta import ScipApplyStats
+
+    a = "a" * 40
+    _host(monkeypatch, tmp_path)
+    state = {"git_head": _T, w.WATERMARK: _B, w.RETRY: json.dumps({"svc": a})}
+    repo = _stateful_repo(state)
+    repo.paths_written_after.return_value = []
+    _behind(repo, w.RETRY)
+    harness = _harness("skip lib: scip-go failed: x\n")
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", harness)
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["lib", "svc"]))
+    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=["lib/x.go"]))
+    monkeypatch.setattr(
+        "server.code.app.index.scip_delta.apply_delta", AsyncMock(return_value=ScipApplyStats())
+    )
+    with pytest.raises(w.TierDegraded, match="lib: scip-go failed"):
+        await w._run_repo(repo, _Cfg(git_branch=""), w.CodeScipGoDeltaResult())
+    assert [c.args[1:5] for c in harness.await_args_list] == [(_B, _T, ANY, ["lib"])]
+    assert state[w.WATERMARK] == _T
+    assert json.loads(state[w.RETRY]) == {"lib": _B, "svc": a}
 
 
 @pytest.mark.asyncio

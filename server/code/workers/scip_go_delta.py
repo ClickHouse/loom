@@ -901,8 +901,9 @@ async def _uploaded(repo: CodeRepo, cfg: RepoConfig, read: Watermark) -> tuple[b
 
 async def _kept_commits(repo: CodeRepo, cfg: RepoConfig) -> list[str]:
     """The commits `DELETED_SINCE` holds: the bases of the windows whose Go deletions a
-    cleared watermark still owes."""
-    raw = await repo.get_state(cfg.org, cfg.namespace, DELETED_SINCE)
+    cleared watermark still owes, read as the newest any replica holds."""
+    with own_write_reads():  # each write of the key is built from this read
+        raw = await repo.get_state(cfg.org, cfg.namespace, DELETED_SINCE)
     try:
         kept = json.loads(raw) if raw else []
     except ValueError:
