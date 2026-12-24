@@ -556,8 +556,8 @@ def test_list_and_inspect_narrowed_to_an_audience_name_no_hold_of_a_revocation_p
     listed = KnowledgeSourceListInput(org=ORG, namespace=NS)
     inspected = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=src.name)
 
-    def read() -> dict[str, tuple[str, int, list[str] | None]]:
-        """The state, deferred count and holds of each revocation block answered."""
+    def read() -> dict[str, dict[str, Any]]:
+        """Each revocation block answered, whole."""
         out = asyncio.run(app.handle_knowledge_source_list(listed))
         shown = asyncio.run(app.handle_knowledge_source_inspect(inspected))
         blocks = {
@@ -565,25 +565,18 @@ def test_list_and_inspect_narrowed_to_an_audience_name_no_hold_of_a_revocation_p
             "inspect": shown.sync.revocation,
             **{f"revoked {r.name}": r.revocation for r in out.revoked_sources},
         }
-        return {
-            where: (block.state, block.deferred, block.hold_ids)
-            for where, block in blocks.items()
-            if block is not None
-        }
+        return {where: block.model_dump() for where, block in blocks.items() if block is not None}
 
     audience = reach.Audience("group", name="g", sent="group:g")
     with reach.bound(reach.Reach(org=ORG, audience=audience)):
         narrowed = read()
-    assert narrowed == {
-        "list": ("done", 2, None),
-        "inspect": ("done", 2, None),
-        "revoked old-drive": ("pending", 2, None),
-    }
-    assert read() == {
+    alone = read()
+    assert {w: (b["state"], b["deferred"], b["hold_ids"]) for w, b in alone.items()} == {
         "list": ("done", 2, ["H-3"]),
         "inspect": ("done", 2, ["H-3"]),
         "revoked old-drive": ("pending", 2, ["H-3"]),
     }
+    assert narrowed == {where: {**block, "hold_ids": None} for where, block in alone.items()}
 
 
 def test_a_connected_sources_revocation_purge_is_shown_to_its_admins_not_its_readers(

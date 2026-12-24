@@ -270,6 +270,7 @@ def test_a_source_list_narrowed_to_an_audience_answers_no_hold_field(
     `documents_on_hold` or `deferred_deletions`, or reads a hold count to leave it out."""
 
     async def counts(org: str, namespaces: list[str]) -> dict[tuple[str, str], int]:
+        held.statements.append("on_hold_by_source")
         return {(NS, "source:a"): 31}
 
     monkeypatch.setattr(store, "on_hold_by_source", counts)

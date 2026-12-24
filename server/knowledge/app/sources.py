@@ -1425,10 +1425,11 @@ async def _fill_revocations(
     """Set `revocation` on the sync block of each source a revocation purge was queued
     for, in one read, to whom the rest of its sync block is shown (an assigned source's
     to every reader of the namespace, any other's to a caller shown its `details`) and to
-    a namespace admin, whose audit log holds the purge's receipt: the counts and the
-    deferring holds to the admin, and the counts to anyone else only for a source whose
-    copies are not in a mirror, which only each copy's readers may count. Left null,
-    noted in `degraded`, when the queue cannot be read."""
+    a namespace admin, whose audit log holds the purge's receipt: the counts to the
+    admin, the deferring holds as `_revocation_shown` names them, and the counts to
+    anyone else only for a source whose copies are not in a mirror, which only each
+    copy's readers may count. Left null, noted in `degraded`, when the queue cannot be
+    read."""
     try:
         queued = await revocation_queue.of_sources(org, namespace, [s.source_id for s in found])
     except Exception as e:  # noqa: BLE001 — an unread queue leaves the blocks out
