@@ -1345,9 +1345,9 @@ async def namespace_vector_rows(org: str, namespace: str, *, ch: _CHClient | Non
     vector scan of it reads (the chunk leg's `memory_chunks` are not counted). A scan of one
     scope reads up to all of them, as the sort key holds the scope after the agent, user and
     session, so the index skips the other scope's granules only as far as those sort them
-    apart. The scan filters tombstones after `FINAL`, so tombstoned rows and versions not
-    yet merged away count; another model's rows count too, though the index may skip some of
-    their granules."""
+    apart. The scan filters tombstones after the head test (`fact_sql.head_rows_sql`), so
+    tombstoned rows and versions not yet merged away count; another model's rows count too,
+    though the index may skip some of their granules."""
     row = await (ch or _default_client()).query_one(
         "SELECT count() AS vector_rows FROM loom.memory_embeddings "
         "WHERE org = {org:String} AND namespace = {ns:String}",

@@ -1799,9 +1799,9 @@ graphs had been loaded, all 30 reads of the single-part graph missed the cache
 (`VectorSimilarityIndexCacheMisses`), reloaded it and took 4.8 s instead of 9 ms.
 
 The codes-first read is what cuts a large namespace's scan instead: at 100k rows and more it
-reads 6-11x fewer bytes than the exact scan, inside the tenant's granules. An index becomes
-worth revisiting when ClickHouse searches it within the primary-key ranges a read selects
-and serves only each row's newest version.
+reads 6-11x fewer bytes than the exact scan, inside the tenant's granules and under `FINAL`.
+An index becomes worth revisiting when ClickHouse searches it within the primary-key ranges
+a read selects and serves only each row's newest version.
 
 ### The memory vector index
 
