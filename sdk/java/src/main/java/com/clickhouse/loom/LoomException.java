@@ -141,7 +141,10 @@ public final class LoomException extends RuntimeException {
     return requestId;
   }
 
-  /** The whole {@code detail} object, for the fields a code adds (such as {@code current_sha256}). */
+  /**
+   * The whole {@code detail} object, for the fields a code adds (such as {@code current_sha256});
+   * for {@link LoomClient#PRIVATE_NOT_KEPT}, the answer of the save.
+   */
   public JsonNode detail() {
     return detail;
   }

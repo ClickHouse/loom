@@ -58,6 +58,12 @@ public final class LoomClient {
   public static final String PAST_TIME_NOT_ANSWERED = "PAST_TIME_NOT_ANSWERED";
 
   /**
+   * The {@link LoomException#code()} of a private save that the server stored for everyone who
+   * reads the namespace. The exception's {@link LoomException#detail()} is the server's answer.
+   */
+  public static final String PRIVATE_NOT_KEPT = "PRIVATE_NOT_KEPT";
+
+  /**
    * The reads whose {@code agent} defaults to every agent's rows ({@code OpFacts.every_agent} on
    * the server): sent with {@code "*"} there unless the call names an agent.
    */
@@ -281,7 +287,9 @@ public final class LoomClient {
 
   /**
    * {@code memory.set} with more input fields ({@code tags}, {@code memory_type}, {@code
-   * user_id}, …), named as docs/reference/operations/memory.md names them.
+   * user_id}, …), named as docs/reference/operations/memory.md names them. A save with {@code
+   * private} true whose answer does not say it is private throws {@link LoomException} with code
+   * {@link #PRIVATE_NOT_KEPT}: that server stored the text for everyone.
    */
   public SetResult set(String memoryKey, Object value, Map<String, ?> extra) {
     ObjectNode body = body("memory.set", extra);
@@ -556,6 +564,7 @@ public final class LoomClient {
           "internal", false, null, echoed, null, null);
     }
     requireCoverage(op, body, parsed, echoed);
+    requirePrivate(op, body, parsed, echoed);
     return parsed;
   }
 
@@ -677,6 +686,35 @@ public final class LoomClient {
             + " answers this way.";
     throw new LoomException(
         op, 200, PAST_TIME_NOT_ANSWERED, message, "dependency", true, null, requestId, null, null);
+  }
+
+  /**
+   * Throws when the request asked for a private note and the answer does not say it is one: a
+   * server that did not read {@code private} stored the text for everyone who reads the
+   * namespace. Not retryable, since the write stands; the answer is the exception's detail, so
+   * the caller can find the memory and delete it.
+   */
+  private static void requirePrivate(String op, ObjectNode body, JsonNode answer, String requestId) {
+    boolean asked =
+        ("memory.set".equals(op) || "memory.pin".equals(op))
+            && body.path("private").asBoolean()
+            && !body.path("dry_run").asBoolean();
+    if (!asked || answer.path("private").asBoolean()) {
+      return;
+    }
+    String namespace = answer.path("namespace").asText("");
+    if (namespace.isEmpty()) {
+      namespace = body.path("namespace").asText("");
+    }
+    String key = answer.path("merged_into_key").asText("");
+    if (key.isEmpty()) {
+      key = body.path("memory_key").asText("");
+    }
+    String message =
+        op + ": not kept private: the text is in the namespace '" + namespace + "' under '" + key
+            + "', for everyone who reads it. Delete it there or tell the person";
+    throw new LoomException(
+        op, 200, PRIVATE_NOT_KEPT, message, "dependency", false, null, requestId, answer, null);
   }
 
   private static LoomException noAnswer(

@@ -54,7 +54,10 @@ public sealed class LoomException : Exception
     /// <summary>The <c>X-Request-Id</c> of the call, which finds it in the server's log.</summary>
     public string RequestId { get; }
 
-    /// <summary>The whole <c>detail</c> object, for the fields a code adds (such as <c>current_sha256</c>).</summary>
+    /// <summary>
+    /// The whole <c>detail</c> object, for the fields a code adds (such as <c>current_sha256</c>); for
+    /// <see cref="LoomClient.PrivateNotKept"/>, the answer of the save.
+    /// </summary>
     public JsonElement Detail { get; }
 
     // The message of the error for an answer with a redirect status. It holds no part of the

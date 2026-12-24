@@ -17411,9 +17411,10 @@ in ClickHouse as before.
      `OVERLOADED` (`reason: "rollout_incomplete"`) and saves nothing, the MCP listing
      leaves `private` out and `GET /v1/whoami` says `why: "rollout"`. The cutting does not
      wait for the fleet: N cuts what repeats a note that exists, whatever servers run. A
-     call that reaches N-1 all the same raises the not-applied error of every SDK, which
-     in Python is `PrivateNotKept` and names where the text is. Rolled back to N-1 with
-     notes stored: they stay in their owners' own namespaces under the reserved tag
+     call that reaches N-1 all the same raises in every SDK: `PrivateNotKept` in Python and
+     a `LoomException` with code `PRIVATE_NOT_KEPT` in Java and .NET, which name where the
+     text is, and the not-applied error in the others. Rolled back to N-1 with notes
+     stored: they stay in their owners' own namespaces under the reserved tag
      `private-to:<team>`, and N-1 serves them to whoever reads those, but it saves a new
      private note in the team's namespace and files what a session repeats of an old one
      there. `tests/integration/test_private_notes.py` and
