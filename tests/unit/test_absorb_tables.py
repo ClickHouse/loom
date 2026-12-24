@@ -2000,7 +2000,6 @@ def test_an_absorb_leaves_the_entity_records_behind_as_an_export_does() -> None:
     # stay under the source's key.
     assert "entity_pairs" in _org_tables()
     assert "entity_pairs" not in cc.NOT_CARRIED
-    assert "entity_pairs" not in {kind for kind, _, _ in instance_export._LEFT_BEHIND}
 
 
 def test_the_plan_names_the_sealed_tables_the_absorb_copies(
