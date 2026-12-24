@@ -139,6 +139,9 @@ def admin_sql(user: str, reader: str | None) -> list[str]:
         # on Cloud plain REMOTE also grants writes to any host through remote();
         # a self-managed server shows it as REMOTE but still refuses those writes.
         f"GRANT READ ON REMOTE TO `{user}`",
+        # The settings a server applies, where `loom doctor` reads the memory limit and,
+        # under the Postgres authority, the SQL surface each replica's collection storage.
+        f"GRANT SELECT ON system.server_settings TO `{user}`",
         *_sql_surface_grants(user),
         *reader_part,
     ]
@@ -157,7 +160,6 @@ def _sql_surface_grants(user: str) -> list[str]:
     return [
         f"GRANT NAMED COLLECTION ADMIN ON `{collection(database())}` TO `{user}`",
         f"GRANT TABLE ENGINE ON PostgreSQL TO `{user}`",
-        f"GRANT SELECT ON system.server_settings TO `{user}`",
     ]
 
 

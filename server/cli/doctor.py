@@ -638,6 +638,64 @@ def _doctor_keeper_check(settings: Any) -> tuple[str, str, str]:
     return ("keeper", PASS, "Keeper present; leases and claims are KeeperMap keys")
 
 
+# not a setting: the memory docs/operations/deployment.md says a ClickHouse server needs
+_CH_MEMORY_MIN_GIB = 4
+# not a setting: ClickHouse's default `max_server_memory_usage_to_ram_ratio`, the largest
+# share of the memory it sees that a server limits itself to
+_CH_MEMORY_SHARE = 0.9
+# `system.server_settings` answers the limit in force, not the configuration's 0: at most
+# that share of the memory the server sees, less where its configuration sets a lower
+# limit and, on a server that recomputes the limit while it runs, while other processes
+# hold that memory. No row from a server that holds no such setting.
+_CH_MEMORY_SQL = (
+    "SELECT toUInt64OrZero(value) AS bytes FROM system.server_settings "
+    "WHERE name = 'max_server_memory_usage'"
+)
+
+
+def _doctor_clickhouse_memory_check(settings: Any) -> tuple[str, str, str]:
+    """The `clickhouse_memory` doctor line: WARN while the memory limit of the ClickHouse
+    server that answers is below the one a server that sees the documented minimum sets
+    itself. A lower limit refuses statements for memory sooner, whether the server sees
+    less memory, its configuration sets the limit or other processes hold the memory.
+    Skipped on Loom Lite: its engine runs in the Loom process, so this read would reach
+    another server or none."""
+    name = "clickhouse_memory"
+    if settings.storage == "chdb":
+        return (name, PASS, "skipped (Loom Lite's engine runs in the Loom process)")
+    unread = "could not read system.server_settings"
+    try:
+        rows = _doctor_ch_query(settings, f"{_CH_MEMORY_SQL} FORMAT JSONEachRow", {})
+        limit = int(rows[0]["bytes"]) if rows else None
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return (
+            name,
+            WARN,
+            f"{unread}: {e}; if the server refused the read, an admin can run "
+            f"GRANT SELECT ON system.server_settings TO `{settings.ch_user}`",
+        )
+    if limit is None:
+        return (name, WARN, f"{unread}: it holds no max_server_memory_usage")
+    if not limit:
+        return (name, PASS, "the server sets no memory limit (max_server_memory_usage is 0)")
+    # Whole MiB, the unit both values print in, so a warning never prints two equal ones.
+    floor = int(_CH_MEMORY_MIN_GIB * 1024 * _CH_MEMORY_SHARE)
+    read = f"max_server_memory_usage is {limit >> 20} MiB"
+    least = (
+        f"the {floor} MiB a server that sees the minimum of {_CH_MEMORY_MIN_GIB} GiB of "
+        "memory sets itself"
+    )
+    if limit >> 20 >= floor:
+        return (name, PASS, f"{read}, not below {least}")
+    return (
+        name,
+        WARN,
+        f"{read}, below {least}. Give the server at least {_CH_MEMORY_MIN_GIB} GiB of "
+        "memory of its own, or raise the limit its configuration sets: see "
+        "docs/operations/deployment.md#clickhouse-requirements",
+    )
+
+
 # Tables whose guarantees rest on a sequentially consistent read seeing every acknowledged
 # insert: the sign-in/sign-up limits and the single signing-key retire (under
 # ClickHouse-only; the Postgres authority holds both tables in Postgres), task.create's
@@ -1200,6 +1258,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
                     "signing_keyring",
                     "trusted_proxies",
                     "keeper",
+                    "clickhouse_memory",
                     "replica_consistency",
                     "run_reads_durability",
                     "block_number_columns",
@@ -1224,6 +1283,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
         _doctor_keyring_check(settings),
         _doctor_trusted_proxies_check(settings),
         _doctor_keeper_check(settings),
+        _doctor_clickhouse_memory_check(settings),
         _doctor_replica_consistency_check(settings),
         _doctor_run_reads_durability_check(settings),
         _doctor_block_columns_check(settings),

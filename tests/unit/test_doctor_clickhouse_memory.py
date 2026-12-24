@@ -1,0 +1,116 @@
+"""The `clickhouse_memory` doctor line: a ClickHouse server whose memory limit is below the
+one a server that sees the documented 4 GiB of memory sets itself."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from server.cli import doctor
+from tests.unit import clickhouse_local
+
+ROOT = Path(__file__).resolve().parents[2]
+GIB = 2**30
+MIB = 2**20
+_SERVER = SimpleNamespace(storage="clickhouse", ch_user="loom_app")
+_LITE = SimpleNamespace(storage="chdb")
+
+
+def _limit(monkeypatch: pytest.MonkeyPatch, value: object) -> list[tuple[str, dict[str, Any]]]:
+    """The server answers `value` as its limit; returns the statements the line sends."""
+    asked: list[tuple[str, dict[str, Any]]] = []
+
+    def rows(_settings: Any, sql: str, params: dict[str, Any]) -> list[dict[str, object]]:
+        asked.append((sql, params))
+        return [{"bytes": value}]
+
+    monkeypatch.setattr(doctor, "_doctor_ch_query", rows)
+    return asked
+
+
+@pytest.mark.parametrize(
+    ("limit", "grade", "says"),
+    [
+        # A 64-bit integer arrives quoted or bare, by the server's JSON settings.
+        (str(2 * GIB), doctor.WARN, "max_server_memory_usage is 2048 MiB, below the 3686 MiB"),
+        (4 * GIB, doctor.PASS, "max_server_memory_usage is 4096 MiB"),
+        # A server limits itself to nine tenths of the memory it sees unless its
+        # configuration sets a limit: one that sees 4 GiB reads 3686 MiB, one with 3 GiB 2764.
+        (int(4 * GIB * 0.9), doctor.PASS, "max_server_memory_usage is 3686 MiB"),
+        (int(3 * GIB * 0.9), doctor.WARN, "max_server_memory_usage is 2764 MiB, below the 3686"),
+        # One byte under the least whole MiB that passes: the two values printed differ.
+        (3686 * MIB - 1, doctor.WARN, "max_server_memory_usage is 3685 MiB, below the 3686 MiB"),
+        (0, doctor.PASS, "no memory limit"),
+    ],
+)
+def test_the_memory_line(
+    monkeypatch: pytest.MonkeyPatch, limit: object, grade: str, says: str
+) -> None:
+    asked = _limit(monkeypatch, limit)
+    name, got, detail = doctor._doctor_clickhouse_memory_check(_SERVER)
+    assert (name, got) == ("clickhouse_memory", grade) and says in detail
+    assert asked == [(doctor._CH_MEMORY_SQL + " FORMAT JSONEachRow", {})]
+
+
+def test_a_warning_names_the_minimum_and_the_section_that_documents_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _limit(monkeypatch, 2 * GIB)
+    detail = doctor._doctor_clickhouse_memory_check(_SERVER)[2]
+    assert "the minimum of 4 GiB" in detail
+    assert "docs/operations/deployment.md#clickhouse-requirements" in detail
+    page = (ROOT / "docs/operations/deployment.md").read_text()
+    section = page.split("\n## ClickHouse requirements\n", 1)[1].split("\n## ", 1)[0]
+    assert "`clickhouse_memory`" in section
+
+
+def test_a_failed_read_warns_and_names_the_grant_a_refused_read_needs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def refused(*_: object) -> list[dict[str, object]]:
+        raise PermissionError("Not enough privileges")
+
+    monkeypatch.setattr(doctor, "_doctor_ch_query", refused)
+    assert doctor._doctor_clickhouse_memory_check(_SERVER) == (
+        "clickhouse_memory",
+        doctor.WARN,
+        "could not read system.server_settings: Not enough privileges; if the server refused "
+        "the read, an admin can run GRANT SELECT ON system.server_settings TO `loom_app`",
+    )
+
+
+def test_a_server_that_lists_no_limit_warns(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(doctor, "_doctor_ch_query", lambda *_: [])
+    assert doctor._doctor_clickhouse_memory_check(_SERVER) == (
+        "clickhouse_memory",
+        doctor.WARN,
+        "could not read system.server_settings: it holds no max_server_memory_usage",
+    )
+
+
+def test_the_line_is_skipped_when_clickhouse_does_not_answer() -> None:
+    lines = {name: (grade, detail) for name, grade, detail in doctor._doctor_ch_read_checks(None)}
+    assert lines["clickhouse_memory"] == (doctor.PASS, "skipped (ClickHouse not reachable)")
+
+
+def test_loom_lite_reads_no_limit_and_passes_as_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
+    def never(*_: object) -> list[dict[str, object]]:
+        raise AssertionError("the read reaches a ClickHouse server, which Lite's engine is not")
+
+    monkeypatch.setattr(doctor, "_doctor_ch_query", never)
+    assert doctor._doctor_clickhouse_memory_check(_LITE) == (
+        "clickhouse_memory",
+        doctor.PASS,
+        "skipped (Loom Lite's engine runs in the Loom process)",
+    )
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_an_engine_with_no_limit_configured_answers_the_limit_it_applies() -> None:
+    """`system.server_settings` holds the limit in force, which the engine derives from the
+    memory it sees where its configuration sets none, and not the configuration's 0."""
+    [row] = clickhouse_local.run([], doctor._CH_MEMORY_SQL)
+    assert int(row["bytes"]) > 0
