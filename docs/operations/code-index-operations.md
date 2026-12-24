@@ -1091,8 +1091,10 @@ nonempty directories without their own working tree are refused without replacin
 their contents. Use a separate empty path for the compiler checkout, or point
 `scip_checkout_dir` at an existing standalone checkout root. A tier other than the entry's
 primary one needs a directory of its own: a `<scip_checkout_dir>.<producer>` that is a
-link, one that `scip_checkout_dir` links to even while it is missing, or one another entry
-names as its `scip_checkout_dir`, is refused before any Git command.
+link, one that `scip_checkout_dir` links to even while it is missing, one another entry
+names as its `scip_checkout_dir`, or one that holds the checkout or the mirror of any entry
+is refused before any Git command. The JVM tier cleans its checkout, so it refuses such a
+tree as the entry's `scip_checkout_dir` too. The mirror may be the checkout's own `.git`.
 `scip_checkout_dir` itself may be a link, and so may a directory above both.
 A worker whose project prerequisites are absent records a skip in `workers.status`; the Tree-sitter tier
 remains available. The text a pass records there (a skip, a failed installer and its
@@ -1200,8 +1202,9 @@ memory the workers process has. The full index of such a tree takes about an hou
   `loom code scip-full` runs the same index by hand (`--keep-delta` saves the delta so an
   interrupted apply can be re-run with `--apply-delta`), and `loom code scip-delta` one
   delta pass, which prints a `RESULT:` line. `--checkout` names another tree for that run.
-  A tree that another tier or another entry works in is refused, also through a link, and
-  `run_python_delta.sh` refuses one too.
+  A tree that another tier or another entry works in is refused, also through a link, and so
+  is a tier's `<scip_checkout_dir>.<producer>` that holds an entry's checkout or mirror.
+  `run_python_delta.sh` refuses both too.
 - **C/C++ submodules.** The tier fetches submodule pins with the entry's access
   token, so a private submodule whose `.gitmodules` URL is an absolute https URL under
   the remote's owner needs no other credential. The owner is matched as written, case
