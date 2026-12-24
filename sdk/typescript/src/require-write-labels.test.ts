@@ -2,7 +2,7 @@
  *  `ops.capabilities` reads `write_labels: "enforced"`; until then it throws the not-applied
  *  error and sends nothing. `enforced` is kept for its life, `pending` for 30 s. */
 import { describe, expect, it } from "vitest";
-import { Capabilities, capabilities } from "./capabilities.js";
+import { Capabilities, capabilities, type WriteLabels, writeLabelsOf } from "./capabilities.js";
 import { LoomClient } from "./client.js";
 import { NotAppliedError } from "./errors.js";
 import { OPS } from "./generated/ops.js";
@@ -98,5 +98,14 @@ describe("requireWriteLabels", () => {
     state.writeLabels = undefined;
     expect((await capabilities(client)).writeLabels).toBe("pending");
     expect(new Capabilities([], "", "", undefined).writeLabels).toBe("pending");
+  });
+
+  it.each<[unknown, WriteLabels]>([
+    ["enforced", "enforced"],
+    ["pending", "pending"],
+    ["unknown", "pending"],
+    [undefined, "pending"],
+  ])("writeLabelsOf reads write_labels %s as %s", (answer, expected) => {
+    expect(writeLabelsOf({ write_labels: answer })).toBe(expected);
   });
 });

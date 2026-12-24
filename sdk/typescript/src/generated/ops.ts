@@ -4657,7 +4657,7 @@ export interface ComplianceExportInput {
   /** Window end, exclusive; clamped to now. */
   until: string; // date-time
   /** The sections to export; default every section. */
-  sections?: Array<"audit" | "reads_summary" | "erasures" | "canaries">;
+  sections?: Array<"audit" | "reads_summary" | "erasures" | "grants" | "bots" | "credentials" | "governance" | "residency" | "canaries">;
   /** Add the read-audit rows file (reads.jsonl) after the summary; default false: the summary only. */
   read_rows?: boolean;
 }
@@ -13008,7 +13008,7 @@ export interface KnowledgeSourceAddInput {
   links?: string[] | null;
   /** What the source reads in the form that names ids per kind, instead of items or links; gdrive: {folder_ids: [1-20 folder ids], include: [docs, slides, pdf, pptx, */
   config?: Record<string, unknown> | null;
-  /** gdrive with items or links: the file kinds read, of docs, slides, pdf, pptx, docx, sheets (every tab of a native spreadsheet), xlsx, md, txt, csv, html (default */
+  /** gdrive with items or links: the file kinds read, of docs, slides, pdf, pptx, docx, sheets (every tab of a native spreadsheet), xlsx, md, txt, csv, html, audio a */
   include?: string[] | null;
   /** Use shared credentials, your connected account, or approved Workspace delegation. */
   credential_mode?: "shared" | "connected" | "crawl";
@@ -13525,6 +13525,10 @@ export interface KnowledgeSourceSync {
   store_deleted?: number | null;
   /** Recording source that follows the store: store deletions held because they are more than knowledge_source_absent_share_max of the source's copies; none is remov */
   store_deleted_held?: number | null;
+  /** Media items handed to transcription and not yet written as copies; null for a source that transcribes nothing. */
+  pending_transcription?: number | null;
+  /** A source whose copies live in its namespace's mirror (a participants audience, a mirrored Drive source): which of pending_transcription, no_extractor and transc */
+  transcription_codes?: string[] | null;
   /** The purge that a revocation of the source's credential started while the source was rolling; null when none was started. */
   revocation?: KnowledgeSourceRevocation | null;
   documents_seen?: number;
@@ -14785,7 +14789,7 @@ export interface KnowledgeSourceUpdateInput {
   remove_links?: string[];
   /** Crawl only: replace the explicit delegation selectors; default unchanged. */
   crawl_options?: KnowledgeSourceCrawlOptions | null;
-  /** gdrive only: the file kinds read, of docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html, replacing the stored ones; default unchanged. */
+  /** gdrive only: the file kinds read, of docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html, audio, video, replacing the stored ones; default unchanged */
   include?: string[] | null;
   /** Recording only: the whole config, replacing the stored one and checked as on add (scope, ids, users, exclude_users, backfill_days, participants_notified, transc */
   config?: Record<string, unknown> | null;

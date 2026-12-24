@@ -307,8 +307,8 @@ def _wire_hit(
 def _stamp_row_fields[HitT](leg_hit: Any, wire_hit: HitT) -> HitT:
     """What a service-layer hit read of its stored row, kept on the wire hit privately:
     a fact-table leg's `tags` (chunk / summary / record hits read none and stay unstamped;
-    the belt does not judge them), a fact row's identity, a chunk's identity, and whether
-    the hit is a chunk made into its row's hit."""
+    the belt does not judge them), a fact row's identity, a chunk's identity, a record's
+    parent, and whether the hit is a chunk made into its row's hit."""
     if _tagged_row_hit(wire_hit):
         _stamp_row_tags(wire_hit, getattr(leg_hit, "tags", None))
     if (identity := getattr(leg_hit, "identity", None)) is not None:
@@ -317,6 +317,8 @@ def _stamp_row_fields[HitT](leg_hit: Any, wire_hit: HitT) -> HitT:
         wire_hit._row_content_sha256 = digest  # type: ignore[attr-defined]
     if (chunk := getattr(leg_hit, "chunk", None)) is not None:
         wire_hit._row_chunk = chunk  # type: ignore[attr-defined]
+    if (parent := getattr(leg_hit, "record_parent", None)) is not None:
+        wire_hit._record_parent = parent  # type: ignore[attr-defined]
     if "folded_from_chunk" in (getattr(leg_hit, "score_components", None) or {}):
         wire_hit._chunk_typed = True  # type: ignore[attr-defined]
     return wire_hit
