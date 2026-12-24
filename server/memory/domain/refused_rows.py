@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from server.core.errors import ValidationError
-from server.core.listed_names import quoted_name
+from server.core.listed_names import quoted_name, shown_name
 from server.core.naming import SENTINEL
 
 # The entries `detail.refused_rows` serves; `refused_rows_total` counts every one.
@@ -23,9 +23,11 @@ class RefusedRows:
     the copy would write it: `memory_key`, `agent`, `user_id` and `session_id`. A
     deletion refuses a text for one user, so a key and an agent alone would also name
     the rows of the users it does not refuse. A payload can hold a row more than once:
-    each of them is counted, and the identity is listed once. The caller sent these
-    names in the payload or, as an administrator of the namespace, reads them in its
-    history (`memory.changes`); a value or what matched it is never served."""
+    each of them is counted, and the identity is listed once. A row with a name an
+    answer may not repeat (`shown_name`: one too long to list) is counted and not listed,
+    so the detail stays bounded whatever the payload names. The caller sent these names
+    in the payload or, as an administrator of the namespace, reads them in its history
+    (`memory.changes`); a value or what matched it is never served."""
 
     listed: list[dict[str, str]] = field(default_factory=list)
     total: int = 0
@@ -37,17 +39,23 @@ class RefusedRows:
             "user_id": str(row.get("user_id") or SENTINEL),
             "session_id": str(row.get("session_id") or SENTINEL),
         }
+        self.total += 1
+        if any(shown_name(name) is None for name in entry.values()):
+            return
         # At most `WIRE_MAX` comparisons a row: a full list is not searched.
         if len(self.listed) < WIRE_MAX and entry not in self.listed:
             self.listed.append(entry)
-        self.total += 1
 
     def detail(self) -> dict[str, Any]:
         return {"refused_rows": list(self.listed), "refused_rows_total": self.total}
 
     def message(self, why: str) -> str:
         """`why` as a single write words it, said of the first row, then how many others.
-        The row is named by its key and agent, and by the user and the session it has."""
+        The row is named by its key and agent, and by the user and the session it has.
+        With no row listed, the count of the refused rows and `why`."""
+        if not self.listed:
+            rows = "row is" if self.total == 1 else "rows are"
+            return f"{self.total} {rows} refused: {why}"
         first, more = self.listed[0], self.total - 1
         others = f"; {more} more {'row is' if more == 1 else 'rows are'} refused" if more else ""
         who = f"agent {quoted_name(first['agent'])}"

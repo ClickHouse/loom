@@ -24,6 +24,7 @@ from server.identity.api.models import NamespaceRestoreInput, NamespaceSnapshotO
 from server.identity.app import namespace_snapshot as namespaces
 from server.memory import store
 from server.memory.app import blacklist_guard, namespace_rollback, snapshot_rows
+from server.memory.domain.refused_rows import RefusedRows
 from server.memory.domain.rollback import RollbackAction, RollbackPlan
 from server.memory.store import pg_memory, refusals
 from server.observability import audit
@@ -440,6 +441,21 @@ def _restoring(monkeypatch: pytest.MonkeyPatch, ledger: _Policy) -> SimpleNamesp
     monkeypatch.setattr(namespaces, "_restore_types", writes.types)
     monkeypatch.setattr(audit, "emit_strict", writes.audit)
     return writes
+
+
+def test_a_row_with_a_name_too_long_to_list_is_counted_and_not_listed() -> None:
+    """Fails when a refusal repeats a name of any length for each listed row: fifty rows
+    under one long agent name would answer many times the size of the request."""
+    long = "a" * 5000
+    refused = RefusedRows()
+    refused.add({"memory_key": "k1", "agent": long})
+    assert refused.detail() == {"refused_rows": [], "refused_rows_total": 1}
+    assert refused.message("why") == "1 row is refused: why"
+    refused.add({"memory_key": "k2", "agent": "a", "session_id": long})
+    refused.add({"memory_key": "k3", "agent": "a"})
+    assert refused.detail() == {"refused_rows": named("k3"), "refused_rows_total": 3}
+    assert refused.message("why") == "'k3' (agent 'a'): why; 2 more rows are refused"
+    assert long not in json.dumps(refused.forgotten().to_detail())
 
 
 @pytest.mark.deleted_value_check

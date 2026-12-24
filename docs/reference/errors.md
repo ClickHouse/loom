@@ -188,16 +188,19 @@ A non-2xx response from `POST /v1/<op>` has one body shape:
   each as the identity the row would be written under, its `memory_key`, `agent`,
   `user_id` and `session_id`, where `-` stands for no user or no session and the agent of
   a restore that sends `rebind_agent` is that one. A row a payload holds more than once
-  is listed once. `detail.refused_rows_total` counts every refused row, and the message
-  names the first listed row, by its key, its agent and the user and session it has, and
-  how many other rows are refused. No entry holds a value, and `pattern_id`, `scope` and
+  is listed once and counted each time, and a row with a name too long to list is
+  counted and not listed. `detail.refused_rows_total` counts every refused row, and the
+  message names the first listed row, by its key, its agent and the user and session it
+  has, and how many other rows are refused. A call refused under one of the two codes can
+  be refused under the other once its listed rows are taken out: a pattern is checked
+  before a deleted text. No entry holds a value, and `pattern_id`, `scope` and
   `reason` are those of the first listed row. The `loom` command line prints each listed
   row on its own line under the refusal, as `'<memory_key>' (agent '<agent>')`, with
   `, user '<user_id>'` and `, session '<session_id>'` after the agent for a row that has
   one, and then `and <n> more not listed` when the count is higher than the rows listed;
   a client command of the server package and the dashboard show the message. The Python,
-  TypeScript, Ruby, Rust, Java and .NET clients keep both fields on the error's `detail`;
-  the Go client's error carries the code and the message. A replica of the previous
+  TypeScript, Ruby, Rust, Java and .NET clients keep both fields on the error's `detail`,
+  and the Go client returns them from `Error.Detail()`. A replica of the previous
   release answers both codes without the two fields and names no row.
 - The `X-Request-Id` response header (echoed from your request when it is 1 to 64
   letters, digits, `.`, `_` or `-`, else a fresh UUID)

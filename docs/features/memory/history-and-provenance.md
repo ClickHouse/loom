@@ -1032,7 +1032,9 @@ versions, so it can be undone the same way.
 - `dry_run=false` on a plan that would reinstate a text the namespace refuses answers
   422 before its first batch and writes nothing: `BLACKLISTED` for a text a blacklist
   pattern matches, `VALIDATION_FAILED` with `reason: "forgotten"` for a text the
-  namespace's writers deleted. The refusal lists the refused rows in `refused_rows`, up
+  namespace's writers deleted. A deletion that lands after that check refuses the
+  batch that holds its text, with no row list: the batches before it stay, and the audit
+  row records `completed: false`. The refusal lists the refused rows in `refused_rows`, up
   to 50 in the plan's order, each with its `memory_key`, `agent`, `user_id` and
   `session_id`, and counts them all in `refused_rows_total`, as a
   [refused restore](#snapshots-namespacesnapshot-and-namespacerestore) does. Roll back

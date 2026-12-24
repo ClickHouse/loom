@@ -759,7 +759,8 @@ async def enforce_rows(
     `refused`, a row a pattern matches is added to it and the check goes on, so the
     caller refuses once, naming every row (`Blacklisted.refuse`). Each such row counts
     one hit of its pattern (`note_hit`), as each refused entry of a `memory.bulk_set`
-    does."""
+    does, also when a later value that is too long to check ends the check with its own
+    refusal, which names none of them."""
     from server.core import pg
 
     generations = dict(policy or {})
