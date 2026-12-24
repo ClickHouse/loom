@@ -652,6 +652,12 @@ request there, or a member's request for a higher role, with a link to the page 
 shows the namespace. The email is sent once the grant's claim is released.
 `namespaces.login_emails` finds the account an admin's grant names, by handle or by a
 verified email, and each mailbox, as the limits below fold an address, gets one email.
+On a restricted namespace the email also says that the request is approved or declined
+only from a token whose own role there is admin: the sign-in of an org admin or platform
+admin, or a token an operator mints in the admin's name. The join counts every admin by
+grant there, since each decides on such a token, and the server cannot tell which of them
+signs in as an org admin: an org sign-in connection's admin group gives that role at
+sign-in and stores it nowhere.
 The same request again, or one made with no token, tells no one. At most four mailboxes
 are asked, the first in address order (one past its limit is not replaced by the next),
 one per mail thread, so no send queues behind another of the request and one request
@@ -683,12 +689,14 @@ statement reads only the namespaces its map names at admin. A grant of the subje
 stands in for the gate. On a restricted namespace that gate also needs the token's own
 role at admin, beside the direct admin grant and the name in its claim, so the request is
 listed to the sign-in of an org admin or platform admin who administers the namespace, or
-to a token an operator mints at `admin` there in such an admin's name (`loom mint-token`),
-and not to the `writer` sign-in of a person who is no org admin, which `grants.approve`
-refuses there too. A token a person makes (`loom token create`, the dashboard,
-`admin/token.mint`) holds at most `writer` on a restricted namespace, so it never lists
-or decides those requests. A namespace whose settings carry a
-default label, which the gate refuses to every caller
+to a token an operator mints at `admin` there in the name of an admin of the namespace
+(`loom mint-token`), and not to the `writer` sign-in of a person who is no org admin,
+which `grants.approve` refuses there too. Every delegated token (one with a creator: a
+token a person makes with `loom token create`, the dashboard or `admin/token.mint`, and a
+bot's token under a consent or a group consent) counts at most `writer` as its own role
+on a restricted namespace (`authz.restricted_own_role`), whatever its claim or the bot's
+roles say, so it never lists or decides those requests. A namespace whose settings carry
+a default label, which the gate refuses to every caller
 ([labels](labels.md#a-namespace-with-a-default-label)), has its requests listed to no
 one. Rows the gate refuses are skipped by reading further windows of at least 500 rows,
 at most four a poll; behind a longer run of refused rows, older requests are not listed

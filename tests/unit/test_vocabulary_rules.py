@@ -16,6 +16,12 @@ from server.identity.domain.vocabulary import deliverable, kept
         ("accepted", "", [], False),
         ("pending", "Excludes test accounts.", ["0123456789:models/customer.py"], False),
         ("tombstoned", "Excludes test accounts.", [], False),
+        # A seed relation's row that applies, whether memory facts use it or not; hidden,
+        # it delivers nothing.
+        ("follows", "Blocks a release.", [], True),
+        ("unused", "", ["0123456789:models/customer.py"], True),
+        ("tombstoned_follows", "Blocks a release.", [], False),
+        ("tombstoned_unused", "Blocks a release.", [], False),
     ],
 )
 def test_an_accepted_entry_with_notes_or_refs_is_deliverable(

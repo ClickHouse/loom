@@ -864,7 +864,10 @@ name an original of the user's upload records, and both are counted below.
 `erasure.request`, `erasure.status` and
 `erasure.list` answer an admin of the namespaces `held_skipped`, the documents the erasure
 skipped, and
-`waiting_on_holds`, per hold the documents not erased yet. A document counts under the
+`waiting_on_holds`, per hold the documents not erased yet. A person erasure's derived
+documents (scope types `speaker_derived` and `speaker_derived_scrub`) wait apart and count
+in neither ([speaker erasure](speaker-erasure.md#legal-holds-and-release)). A document
+counts under the
 lowest active hold that keeps it now: through the source it recorded, its address, or
 another `source:` tag of its head. Rows are counted in groups, and only a row that a hold
 keeps by address or by another tag is read on its own. An entry's `hold_id` is null when

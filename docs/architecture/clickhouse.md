@@ -921,7 +921,7 @@ flush never fails a request; a crash loses the queue.
 - **Fixed-length placeholders.** Rows awaiting an embedding store zero vectors with
   `embedding_dim = 0` (`server/core/vectors/placeholders.py`). Every vector leg filters
   `embedding_dim > 0`. A minmax index on `embedding_dim` lets the `embedding_worker`'s
-  stub read skip every granule without a stub.
+  scan for stubs skip every granule without a stub.
 - **No in-place updates on vector tables.** Write, fold, reject and tombstone paths write
   new versions; reinforcement lives in `memory_reinforcement`. A lightweight `UPDATE` on
   `memory_embeddings` would leave a patch part, and the patch-parts probe keeps
@@ -3017,10 +3017,12 @@ and the lineage links `assert_lineage_links` erases.
   ([the receipt stream](../features/observability/audit.md#the-receipt-stream)).
 
 - **A decision's lineage erase** (`item_links.delete_owned_keys`) deletes every version of
-  each lineage key the decision holds outside its new set: the end rows of
+  each lineage key the decision holds, live or tombstoned, that its write does not keep: a
+  key outside the new set, or one in it dropped by the link writer's checks or the
+  per-item cap (`knowledge_links_per_item_max`). It deletes the end rows of
   `loom.item_link_ends` in both orientations, then the rows of `loom.item_links`, so a run
-  stopped between the two finds the keys again. Each is a lightweight `DELETE FROM`, a form
-  field's worth of keys at a time, waited for on every replica
+  stopped between the two finds the keys again. Each is a lightweight `DELETE FROM`, a
+  form field's worth of keys at a time, waited for on every replica
   (`lightweight_deletes_sync = 2`); neither table carries a projection. Only
   `assert_lineage_links` with `erase` runs it
   ([links](links.md#decision-addresses-and-lineage-links)).
@@ -3634,8 +3636,10 @@ published before the pass;
 `knowledge.get` that explains its facets or may leave text out (the item's derivation
 record, then its facet values, which a derive writes before the record;
 [links](links.md#facets)), a knowledge delete's read after a restore and, under the
-Postgres authority, four more: the read that confirms a knowledge head ClickHouse does
-not hold, the erasure's read of the document ids it refuses afterwards
+Postgres authority, five more: the read that confirms a knowledge head ClickHouse does
+not hold, the erasure's read of the document ids it refuses afterwards, a publication's
+read of the privacy removal records in state `purged` at the addresses it claimed, which
+decides the deliveries it sends
 ([storage authority](storage-authority.md#knowledge-documents)), the originals sweep's
 ClickHouse read after its read of the unpublished commits
 ([knowledge](../features/knowledge.md#replacing-editing-and-deleting)) and a
@@ -3795,10 +3799,12 @@ decisions mined from a document's versions (`_judged_decisions` in
 showed, read once a namespace and kept for the steps and the census that read it next
 (`SpeakerRun.selection`), and the rest of `speaker.decisions`' reads in a namespace
 (`_record_decisions`: the documents it loads, the decisions mined late from a recorded
-document and those read back from the person's changes), the org deletion's residue count,
-the residue count of a released hold's documents and the whole speaker release runner, the
-reads of the legal holds an erasure works beside, which say what its steps keep, its
-record of held documents writes and a release erases
+document and those read back from the person's changes), every read of `speaker.derived`
+(`speaker_derived.step`), the read of whether a confirmed preview record holds a derived
+row (`speaker_derived.holds_derived`), and the release runners of held derived documents,
+the org deletion's residue count, the residue count of a released hold's documents and the
+whole speaker release runner, the reads of the legal holds an erasure works beside, which
+say what its steps keep, its record of held documents writes and a release erases
 (`server/erasure/store/steps_held.py`, where one function sends every ClickHouse statement
 of the module, which `tests/unit/test_ch_decision_settings.py` checks by the module's
 source), a document purge's read of the originals the stored versions of held documents

@@ -1760,16 +1760,6 @@ def _token(**over: Any) -> AuthInfo:
     return AuthInfo(**base)
 
 
-@pytest.fixture()
-def _active_creator(monkeypatch):
-    import server.auth.delegation as delegation
-
-    async def _active(org: str, creator: str) -> bool:
-        return True
-
-    monkeypatch.setattr(delegation, "creator_account_active", _active)
-
-
 @pytest.mark.parametrize(
     "token",
     [
@@ -1784,7 +1774,7 @@ def _active_creator(monkeypatch):
 )  # fmt: skip
 @pytest.mark.asyncio
 async def test_a_token_whose_own_ceiling_misses_the_restricted_namespace_is_refused(
-    _cfg, _active_creator, token
+    _cfg, token
 ) -> None:
     """The token's own role on the restricted namespace caps what the grant gives,
     as at the restricted gate: alice (the creator, or the subject) holds admin there."""
@@ -1794,40 +1784,22 @@ async def test_a_token_whose_own_ceiling_misses_the_restricted_namespace_is_refu
 
 
 @pytest.mark.asyncio
-async def test_a_delegated_token_needs_its_own_grant_and_its_creators(
-    _cfg, _active_creator
-) -> None:
-    """As at the restricted gate for a delegated token: the subject's own direct
-    admin grant and its creator's, within the token's own role there."""
+async def test_a_delegated_token_never_administers_a_restricted_namespace(_cfg) -> None:
+    """As at the restricted gate: a delegated token's own role there counts as `writer` at
+    most (`authz.restricted_own_role`), so its claim naming the namespace at admin, its own
+    direct admin grant and its creator's do not admit it. A primary token with the same
+    claim and grant (an operator's) is admitted."""
     ch = _cfg
     await handle_tracker_source_add(_restricted_only())  # alice holds admin there
-    child = _token(creator="alice", namespaces=(_PRIVATE,))
-    with pytest.raises(AuthInsufficientError):
-        await _rotate_as(child)  # the child holds no grant of its own
-    ch.grant_admin("sa:bot", _PRIVATE)
-    await _rotate_as(child)
-    assert qs.credentials_for(KEY) == ("o", "p")
-    ch.revoke_all()
-    ch.grant_admin("sa:bot", _PRIVATE)  # its own grant alone, the creator's gone
+    child = _token(creator="alice", namespaces=(_PRIVATE,), write_namespaces=(_PRIVATE,))
+    # Its own role there counts as writer, with or without a grant of its own.
     with pytest.raises(AuthInsufficientError):
         await _rotate_as(child)
-
-
-@pytest.mark.asyncio
-async def test_a_delegated_tokens_inherited_write_claim_does_not_stand_for_its_namespaces(
-    _cfg, _active_creator
-) -> None:
-    """A child's write claim, inherited whole from its parent, names the restricted
-    namespace and its own namespaces leave it out: refused, though it and its creator
-    hold admin there; with the namespace in its own namespaces it is admitted."""
-    ch = _cfg
-    await handle_tracker_source_add(_restricted_only())  # alice holds admin there
     ch.grant_admin("sa:bot", _PRIVATE)
     with pytest.raises(AuthInsufficientError):
-        await _rotate_as(
-            _token(creator="alice", namespaces=("team-a",), write_namespaces=(_PRIVATE,))
-        )
-    await _rotate_as(_token(creator="alice", namespaces=(_PRIVATE,), write_namespaces=(_PRIVATE,)))
+        await _rotate_as(child)
+    await _rotate_as(_token(namespaces=(_PRIVATE,), write_namespaces=(_PRIVATE,)))
+    assert qs.credentials_for(KEY) == ("o", "p")
 
 
 @pytest.mark.asyncio
@@ -2955,3 +2927,301 @@ async def test_a_change_in_flight_while_its_source_takes_other_namespaces_writes
     registered = rs.find(ORG, "clickstack")
     assert registered is not None and registered.created_at == first["created_at"]
     assert sorted(registered.namespaces) == ["tracker-clickstack"]
+
+
+# ---------------------------------------------------------------- a binding on Loom's store
+
+READ_NS = "items-team"
+
+
+def _loom_input(**over: Any) -> TrackerSourceAddInput:
+    base: dict[str, Any] = {
+        "org": ORG,
+        "name": "clickstack",
+        "store": "loom",
+        "store_spec": {"read_namespaces": [READ_NS]},
+        "namespaces": [
+            TrackerSourceNamespaceSpec(
+                namespace="tracker-clickstack", repos=["ClickHouse/clickstack"]
+            )
+        ],
+    }
+    base.update(over)
+    return TrackerSourceAddInput(**base)
+
+
+def _loom_gates(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    fleet: bool = True,
+    admin: bool | None = True,
+    rules: tuple[str, ...] = (),
+) -> None:
+    """Every replica reads the binding (or not), the caller administers each read
+    namespace (False: does not; None: the grant could not be read), and each read
+    namespace registers `rules` as derived rules."""
+    from server.auth import authz, machines
+    from server.identity.app import namespace_ontology
+    from server.identity.domain import relations
+
+    async def require_fleet(ch: Any, migration: int) -> None:
+        if not fleet:
+            raise machines.rollout_refusal()
+
+    async def row_reach(org: str, namespace: str, role: Any = None) -> bool | None:
+        return admin
+
+    async def load_relations_of(org: str, names: Any) -> dict[str, Any]:
+        derived = [relations.RelationDef(r, derived='{"path":[],"project":""}') for r in rules]
+        return {ns: relations.index(derived) for ns in names}
+
+    monkeypatch.setattr(machines, "require_fleet", require_fleet)
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(namespace_ontology, "load_relations_of", load_relations_of)
+
+
+@pytest.mark.asyncio
+async def test_add_on_loom_binds_the_read_namespaces_without_an_endpoint(_cfg, monkeypatch) -> None:
+    from server.tracker.domain import store_loom
+    from server.tracker.domain.namespaces import tracker_namespace
+
+    ch = _cfg
+    _loom_gates(monkeypatch)
+    probe = AsyncMock()
+    monkeypatch.setattr(ob, "probe_credential", probe)
+    out = await handle_tracker_source_add(_loom_input())
+    probe.assert_not_called()  # no external database to probe
+    assert (out.store, out.host, out.database, out.my_role) == ("loom", "", "", "admin")
+    assert out.store_spec == store_loom.default_spec([READ_NS])
+    assert out.contract["ok"] and out.contract["mode"] == "loom"
+    (row,) = ch.inserted["loom.qa_sources"]
+    assert (row["store"], row["host"], row["user"], row["password_enc"]) == ("loom", "", "", "")
+    assert store_loom.parse_spec(row["store_spec"]) == out.store_spec
+    assert ("alice", "tracker-clickstack", "admin") in {
+        (g["subject"], g["namespace"], g["role"]) for g in ch.inserted["loom.namespace_grants"]
+    }
+    cfg = tracker_namespace(ORG, "tracker-clickstack")
+    assert cfg is not None and cfg.store == "loom" and cfg.store_spec == out.store_spec
+    assert cfg.database == store_loom.LOOM_STORE_DB
+    listed = await handle_tracker_source_list(TrackerSourceListInput(org=ORG))
+    card = next(s for s in listed.sources if s["name"] == "clickstack")
+    assert (card["store"], card["mode"], card["configured"]) == ("loom", "loom", True)
+    assert card["store_spec"]["read_namespaces"] == [READ_NS]
+    assert card["contract"]["ok"] and card["breaker"]["state"] == "CLOSED"
+    checked = await handle_tracker_source_check(TrackerSourceCheckInput(org=ORG, name="clickstack"))
+    assert checked.store == "loom" and checked.contract["ok"]
+    # the credential inventory lists no credential for it: it holds none
+    facts = await sources_app.credential_facts(ORG)
+    assert facts and "clickstack" not in {f.name for f in facts}
+    assert await sources_app.credential_facts(ORG, {"clickstack"}) == []
+
+
+@pytest.mark.asyncio
+async def test_a_dry_run_on_loom_checks_the_spec_and_writes_nothing(_cfg, monkeypatch) -> None:
+    ch = _cfg
+    _loom_gates(monkeypatch)
+    out = await handle_tracker_source_add(_loom_input(dry_run=True))
+    assert out.dry_run and not out.written and out.store == "loom"
+    assert "loom.qa_sources" not in ch.inserted
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("over", "code", "says"),
+    [
+        ({"host": "cs.example.com"}, "BAD_INPUT", "takes no host"),
+        ({"password": "x"}, "BAD_INPUT", "takes no host"),
+        ({"store_spec": None}, "BAD_INPUT", "store_spec.read_namespaces"),
+        (
+            {"store_spec": {"read_namespaces": ["acl-0123456789abcdef01234567"]}},
+            "BAD_STORE_SPEC",
+            "mirror or derived",
+        ),
+        (
+            {
+                "store_spec": {
+                    "read_namespaces": [READ_NS],
+                    "kinds": {"issue": {"kind": "nope", "address": "nope://{container}/{number}"}},
+                }
+            },
+            "BAD_STORE_SPEC",
+            "is not a source kind",
+        ),
+        (
+            {
+                "store_spec": {
+                    "read_namespaces": [READ_NS],
+                    "kinds": {"issue": {"kind": "github", "address": "gh://{container}/{number}"}},
+                }
+            },
+            "BAD_STORE_SPEC",
+            "must start with",
+        ),
+        (
+            {
+                "store_spec": {
+                    "read_namespaces": [READ_NS],
+                    "kinds": {
+                        "issue": {
+                            "kind": "linear",
+                            "address": "linear://{container}/issue/{number}",
+                        }
+                    },
+                }
+            },
+            "BAD_STORE_SPEC",
+            "keeps no numbered items: its item addresses carry no number",
+        ),
+        (
+            {"store_spec": {"read_namespaces": [READ_NS], "relations": {"fixes": "closes"}}},
+            "BAD_STORE_SPEC",
+            "'closes' is not registered",
+        ),
+    ],
+)
+async def test_add_on_loom_refuses_what_it_cannot_bind(
+    _cfg, monkeypatch, over: dict[str, Any], code: str, says: str
+) -> None:
+    _loom_gates(monkeypatch)
+    with pytest.raises(ValidationError, match=re.escape(says)) as refused:
+        await handle_tracker_source_add(_loom_input(**over))
+    assert refused.value.to_detail()["code"] == code
+    assert "loom.qa_sources" not in _cfg.inserted
+
+
+@pytest.mark.asyncio
+async def test_add_on_loom_refuses_a_relation_a_read_namespace_derives(_cfg, monkeypatch) -> None:
+    """A derived rule's links are computed at read: no read of the binding finds one."""
+    _loom_gates(monkeypatch, rules=("closes",))
+    spec = {"read_namespaces": [READ_NS], "relations": {"fixes": "closes"}}
+    with pytest.raises(ValidationError, match="'closes' is a derived rule") as refused:
+        await handle_tracker_source_add(_loom_input(store_spec=spec))
+    assert refused.value.to_detail()["code"] == "BAD_STORE_SPEC"
+    assert "loom.qa_sources" not in _cfg.inserted
+
+
+@pytest.mark.asyncio
+async def test_an_external_source_takes_no_spec_and_needs_its_endpoint(_cfg) -> None:
+    with pytest.raises(ValidationError, match="store loom only"):
+        await handle_tracker_source_add(_add_input(store_spec={"read_namespaces": [READ_NS]}))
+    with pytest.raises(ValidationError, match="required for store external"):
+        await handle_tracker_source_add(_add_input(host=""))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("admin", [False, None])
+async def test_add_on_loom_reads_only_namespaces_its_caller_administers(
+    _cfg, monkeypatch, admin: bool | None
+) -> None:
+    from server.auth import fail_closed
+
+    unverified: list[bool] = []
+    monkeypatch.setattr(fail_closed, "note_answered_unverified", lambda: unverified.append(True))
+    _loom_gates(monkeypatch, admin=admin)
+    with pytest.raises(AuthInsufficientError, match=f"read namespace '{READ_NS}'"):
+        await handle_tracker_source_add(_loom_input())
+    assert "loom.qa_sources" not in _cfg.inserted
+    # a grant that could not be read answers as a refusal, and the request says so
+    assert unverified == ([True] if admin is None else [])
+
+
+@pytest.mark.asyncio
+async def test_add_on_loom_waits_for_every_replica(_cfg, monkeypatch) -> None:
+    _loom_gates(monkeypatch, fleet=False)
+    with pytest.raises(Exception, match="not every Loom server runs this version") as refused:
+        await handle_tracker_source_add(_loom_input())
+    assert getattr(refused.value, "status_code", 0) == 503
+    assert "loom.qa_sources" not in _cfg.inserted
+
+
+@pytest.mark.asyncio
+async def test_a_binding_on_loom_takes_no_credential_mapping_or_store_switch(
+    _cfg, monkeypatch
+) -> None:
+    _loom_gates(monkeypatch)
+    await handle_tracker_source_add(_loom_input())
+    for call in (
+        lambda: handle_tracker_source_rotate(
+            TrackerSourceRotateInput(org=ORG, name="clickstack", user="u", password="p")
+        ),
+        lambda: handle_tracker_source_set_mapping(
+            TrackerSourceSetMappingInput(org=ORG, name="clickstack", mapping=None)
+        ),
+        lambda: handle_tracker_source_inspect(
+            TrackerSourceInspectInput(org=ORG, name="clickstack")
+        ),
+    ):
+        with pytest.raises(ValidationError) as refused:
+            await call()
+        assert refused.value.to_detail()["code"] == "NOT_EXTERNAL"
+    rows = _cfg.inserted["loom.qa_sources"]
+    written = len(rows)
+    for field, value in (("store", "external"), ("store_spec", {"read_namespaces": [READ_NS]})):
+        with pytest.raises(ValidationError) as switch:
+            await handle_tracker_source_set_mapping(
+                TrackerSourceSetMappingInput(
+                    org=ORG, name="clickstack", mapping=None, **{field: value}
+                )
+            )
+        detail = switch.value.to_detail()
+        assert (detail["reason"], detail["field"]) == ("store_switch_unsupported", field)
+        assert "retry_after_s" not in detail
+    assert len(rows) == written  # nothing written
+
+
+@pytest.mark.asyncio
+async def test_an_audience_on_loom_is_checked_against_its_spec_with_no_external_read(
+    _cfg, monkeypatch
+) -> None:
+    """The github kind lower-cases a repository in its addresses: a binding stores its
+    repositories and audience containers so, whatever spelling the caller sent."""
+    from server.tracker.domain.namespaces import tracker_namespace
+
+    async def no_external_read(*a: Any, **kw: Any) -> Any:
+        raise AssertionError("a binding on Loom's store read an external database")
+
+    ch = _cfg
+    _loom_gates(monkeypatch)
+    private = TrackerSourceNamespaceSpec(
+        namespace=PRIVATE, repos=["ClickHouse/stack-private"], restricted=True
+    )
+    added_out = await handle_tracker_source_add(_loom_input(namespaces=[private]))
+    assert added_out.namespaces[0]["repos"] == ["clickhouse/stack-private"]
+    cfg = tracker_namespace(ORG, PRIVATE)
+    assert cfg is not None and cfg.repos == ("clickhouse/stack-private",)
+    monkeypatch.setattr(sources_app.contract, "check_shared", no_external_read)
+    monkeypatch.setattr(source_health, "containers_present", no_external_read)
+    check = TrackerSourceCheckInput(org=ORG, name="clickstack")
+    (undeclared,) = (await handle_tracker_source_check(check)).audiences
+    assert (undeclared.namespace, undeclared.declared, undeclared.ok) == (PRIVATE, False, False)
+    assert undeclared.problem == sources_app._NO_AUDIENCE.format(ns=PRIVATE)
+    out = await _audience_change(PRIVATE, "ClickHouse/stack-private")
+    assert out.written and out.check.declared and out.check.ok
+    assert out.check.notes == [sources_app._LOOM_UNSAMPLED]
+    assert out.audience is not None and out.audience.containers == ["clickhouse/stack-private"]
+    (declared,) = (await handle_tracker_source_check(check)).audiences
+    assert declared == out.check
+    added, written = ch.inserted["loom.qa_sources"]
+    assert (written["store"], written["store_spec"]) == ("loom", added["store_spec"])
+    stored = json.loads(written["namespaces_json"])[PRIVATE]
+    assert stored["repos"] == ["clickhouse/stack-private"]
+    assert stored["audience"]["containers"] == ["clickhouse/stack-private"]
+    cfg = tracker_namespace(ORG, PRIVATE)
+    assert cfg is not None and cfg.aud_containers == ("clickhouse/stack-private",)
+
+
+@pytest.mark.asyncio
+async def test_removing_a_binding_on_loom_retires_its_row_with_its_store(_cfg, monkeypatch) -> None:
+    from server.tracker.domain import store_loom
+
+    ch = _cfg
+    _loom_gates(monkeypatch)
+    await handle_tracker_source_add(_loom_input())
+    out = await handle_tracker_source_remove(
+        TrackerSourceRemoveInput(org=ORG, name="clickstack", confirm="clickstack")
+    )
+    assert out.deactivated
+    added, retired = ch.inserted["loom.qa_sources"]
+    assert retired["active"] is False and retired["store"] == "loom"
+    assert retired["store_spec"] == added["store_spec"]
+    assert store_loom.parse_spec(retired["store_spec"]) == store_loom.default_spec([READ_NS])

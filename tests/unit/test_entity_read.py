@@ -807,13 +807,13 @@ def _fits_a_field(calls: Sequence[Any]) -> bool:
     )
 
 
-async def test_the_decision_read_binds_whole_groups_a_form_field_at_a_time() -> None:
+async def test_the_decision_read_binds_every_group_in_one_read_a_form_field_a_parameter() -> None:
     """Records with long keys outgrow one form field: the decisions read binds the records
-    one address reached whole, a field's worth of addresses a read, so no decision between
-    two of them is lost, and serves a decision two reads find once."""
+    every address reached in one read, their ends in as many parameters as they need, so
+    no decision between two of them is lost, and serves each decision once."""
     long = "entity:service/" + "x" * 500
     groups = [("eng", [f"{long}-{i:03}a", f"{long}-{i:03}b"]) for i in range(150)]
-    groups.append(groups[0])  # an address read again with another read's records
+    groups.append(groups[0])  # a group named twice, its decisions served once
     stored = [
         pairs_store.pair_row(
             "acme",
@@ -831,16 +831,17 @@ async def test_the_decision_read_binds_whole_groups_a_form_field_at_a_time() -> 
     ]
 
     def among(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        ends = {e for name, part in params.items() if name.startswith("ends") for e in part}
         return [
             d
             for d in stored
-            if d["namespace"] in params["nss"]
-            and {d["left_address"], d["right_address"]} <= set(params["ends"])
+            if d["namespace"] in params["nss"] and {d["left_address"], d["right_address"]} <= ends
         ]
 
     ch = RecordingCH().on("decision_id != ''", among)
     got = await pairs_store.decisions_among("acme", "service", groups, ch=ch)  # type: ignore[arg-type]
-    assert len(ch.calls) > 2 and _fits_a_field(ch.calls)
+    (read,) = ch.calls
+    assert sum(name.startswith("ends") for name in read.params) > 2 and _fits_a_field(ch.calls)
     assert sorted(d.decision_id for d in got) == [d["decision_id"] for d in stored]
 
 
@@ -882,7 +883,7 @@ async def test_the_decision_read_pages_past_a_full_page_and_cuts_none() -> None:
         ("", "", "", ""),
         last,
     ]
-    flat = " ".join(pairs_store.DECISIONS_AMONG.split())
+    flat = " ".join(ch.calls[0].sql.split())
     assert flat.endswith(
         "ORDER BY namespace, left_address, right_address, decision_id LIMIT {n:UInt32}"
     )

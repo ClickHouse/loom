@@ -321,9 +321,12 @@ async def test_a_delegated_flat_admin_is_shown_a_request_only_where_its_creator_
     """A delegated `*` token keeps its flat `admin` claim whatever its creator holds now,
     and the real gate admits it at admin only where its creator holds admin on that
     namespace (`authz._check_delegated`). So the request is not listed to it when its
-    creator holds no grant, a writer grant or an admin grant elsewhere in the org, and is
-    listed when the creator holds admin on its namespace: the gate admits the token, so a
-    refusal for another reason cannot pass for the cap."""
+    creator holds no grant, a writer grant or an admin grant elsewhere in the org.
+    The last case is a probe of the gate, not a state the poll meets at rest. The statement
+    answers `has_admin: false` for a namespace where the creator's cached map holds admin
+    only while a grant change is in flight, one read landing before the change and the
+    other after it. There the gate admits the token, so the refusals above come from the
+    cap and not from another check."""
     from unittest.mock import AsyncMock
 
     import server.identity.app.namespace_classification as nc
@@ -539,6 +542,43 @@ async def test_a_restricted_namespace_is_listed_only_to_a_token_whose_own_role_i
 
 
 @pytest.mark.asyncio
+async def test_a_restricted_request_is_not_listed_to_a_token_acting_for_its_admin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a token acting for a person (one with a creator), here a group consent's
+    token carrying the bot's `admin`, is shown a request on a restricted namespace the
+    person administers: the gate counts its own role there as `writer` at most, so
+    `grants.approve` refuses it. A token an operator mints in the person's name with the
+    same map decides it, and is shown it."""
+    from server.auth import delegation
+    from server.auth.jwt import mint_token, verify_token
+    from tests.unit.delegation_tokens import CONSENT, delegation_token
+
+    async def _active(org: str, creator: str) -> bool:
+        return True
+
+    roles = {"ns-a": "admin", "ns-b": "admin"}
+    group = verify_token(
+        delegation_token(
+            "boss", ORG, ns_roles=roles, parents=[CONSENT, "f" * 32], delegation_group="eng"
+        )
+    )
+    operator = verify_token(mint_token("boss", ORG, list(roles), [], ns_roles=roles, jti="op-1"))
+    assert group.creator == "boss" and not operator.creator
+    monkeypatch.setattr(delegation, "creator_account_active", _active)
+    for token, listed in ((group, ["ns-a"]), (operator, ["ns-a", "ns-b"])):
+        _wire(monkeypatch, token, [_IN_A, _IN_B], admitted=set())
+        _real_gate(monkeypatch)
+        _held(
+            monkeypatch,
+            {"boss": {"ns-a": "admin", "ns-b": "admin"}},
+            restricted=frozenset({"ns-b"}),
+        )
+        out = await grants_mod.handle_grants_pending_for_me(GrantsPendingForMeInput(org=ORG))
+        assert [r.namespace for r in out.rows] == listed, token.creator
+
+
+@pytest.mark.asyncio
 async def test_a_refusal_the_gate_could_not_verify_marks_the_poll_the_servers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -570,6 +610,77 @@ async def test_a_refusal_the_gate_could_not_verify_marks_the_poll_the_servers(
     out = await grants_mod.handle_grants_pending_for_me(GrantsPendingForMeInput(org=ORG))
     assert [r.namespace for r in out.rows] == ["orphan", "team"]
     assert fail_closed.answered_unverified()
+
+
+@pytest.mark.asyncio
+async def test_an_unverified_refusal_in_a_namespace_the_subject_administers_marks_the_poll(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The subject's admin grant does not stand in for the gate: with the directory
+    unreadable for `ns-b`, which the person administers, the gate refuses its request,
+    the request is not listed, and the poll counts as the server's failure, not a clean
+    answer."""
+    from server.auth import fail_closed
+    from server.auth.directory import ClassificationUnavailable, directory
+    from server.core import request_work
+
+    async def _is_restricted(org: str, namespace: str) -> bool:
+        if namespace == "ns-b":
+            raise ClassificationUnavailable("no snapshot")
+        return False
+
+    _wire(
+        monkeypatch,
+        _token(roles=(Role.WRITER,), namespaces=("personal",)),
+        [_IN_A, _IN_B],
+        admitted=set(),
+    )
+    _real_gate(monkeypatch)
+    _held(monkeypatch, {"boss": {"ns-a": "admin", "ns-b": "admin"}})
+    monkeypatch.setattr(directory(), "is_restricted", _is_restricted)
+    request_work.begin()
+    out = await grants_mod.handle_grants_pending_for_me(GrantsPendingForMeInput(org=ORG))
+    assert [r.namespace for r in out.rows] == ["ns-a"]
+    assert fail_closed.answered_unverified()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("roles", "labelled", "listed"),
+    [
+        # Controls: with no default label, each caller is shown what it decides.
+        ((Role.WRITER,), False, ["ns-a", "ns-b"]),
+        ((Role.ORG_ADMIN,), False, ["ns-a", "ns-b", "lab"]),
+        ((Role.WRITER,), True, ["ns-a"]),
+        ((Role.ORG_ADMIN,), True, ["ns-a"]),
+    ],
+)
+async def test_a_namespace_with_a_default_label_is_listed_to_no_one(
+    monkeypatch: pytest.MonkeyPatch, roles: tuple[Role, ...], labelled: bool, listed: list[str]
+) -> None:
+    """The gate refuses every caller a namespace whose settings carry a default label
+    (`namespace_labels.filter_reach`), so `grants.approve` admits no one there: its
+    request is listed neither to the sign-in of a person who administers it nor to an org
+    admin, and one on such a namespace with no admin is not listed to the org admin
+    either."""
+    from server.auth import namespace_labels
+
+    hidden = [{"namespace": ns, "default_label": [ns]} for ns in ("ns-b", "lab")]
+
+    async def _state(org: str) -> Any:
+        return namespace_labels._state_of(hidden if labelled else [])
+
+    _wire(
+        monkeypatch,
+        _token(roles=roles, namespaces=("personal",)),
+        [_IN_A, _IN_B, _request("lab", "eve", datetime(2026, 9, 18, 10))],
+        admitted=set(),
+    )
+    _real_gate(monkeypatch)
+    _held(monkeypatch, {"boss": {"ns-a": "admin", "ns-b": "admin"}})
+    monkeypatch.setattr(namespace_labels, "_state", _state)
+    out = await grants_mod.handle_grants_pending_for_me(GrantsPendingForMeInput(org=ORG))
+    assert [r.namespace for r in out.rows] == listed
 
 
 @pytest.mark.asyncio

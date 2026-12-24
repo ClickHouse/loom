@@ -401,6 +401,22 @@ def test_every_refused_record_counts_once_and_names_nobody(
     assert "u9" not in out.model_dump_json()
 
 
+def test_the_users_refused_are_answered_by_their_position(world: _World, stream: Any) -> None:
+    """Fails when the positions of the users whose entity records were refused, which the
+    org identity source's page does not count again, miss one `record_input` could not
+    build or name a position other than that of the user `put_records` refused."""
+    records, _groups = stream
+    records.answer = PutResult(1, 0, (), {"person_excluded": 1}, {}, refused_rows=(1,))
+    src = _identity_source(world, mirrored=False)
+    users = [
+        SimpleNamespace(id=uid, name="", email=f"{uid}@example.com", email_verified=True)
+        for uid in ("u1", "Not A Key!", "u3")
+    ]
+    written = identity_stream.Written()
+    assert asyncio.run(identity_stream.write_users(src, users, written)) == {1, 2}
+    assert written.users_refused == 2
+
+
 def test_members_are_stored_normalized_and_an_incomplete_group_admits_nobody(
     world: _World, upstream_budgets: FakeBudgets, mirror: Any, stream: Any
 ) -> None:

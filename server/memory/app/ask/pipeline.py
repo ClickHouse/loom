@@ -501,7 +501,8 @@ async def ask(
             search_input, question or search_input.query, enabled=knowledge
         )
     with prepared_knowledge.scope():
-        if prepared_knowledge.plan.marked:
+        # Run notes are no part of a precedent's key or evidence.
+        if prepared_knowledge.plan.marked or scratchpad:
             precedent_key = ""
         recent_block = recent_turns_block(recent_messages or [])
         search_input, precedent_key = _pin_identity(_unmarked(search_input), precedent_key)

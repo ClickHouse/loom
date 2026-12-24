@@ -2292,6 +2292,10 @@
               "body",
               "options"
             ],
+            "ontology_verbs": [
+              "body",
+              "options"
+            ],
             "register": [
               "body",
               "options"
@@ -2313,6 +2317,10 @@
               "options"
             ],
             "search_categories": [
+              "body",
+              "options"
+            ],
+            "set_inherited_ontology": [
               "body",
               "options"
             ],
@@ -2431,6 +2439,10 @@
               "body",
               "options"
             ],
+            "identity_source": [
+              "body",
+              "options"
+            ],
             "issuers_delete": [
               "body",
               "options"
@@ -2460,6 +2472,10 @@
               "options"
             ],
             "scim_revoke": [
+              "body",
+              "options"
+            ],
+            "set_identity_source": [
               "body",
               "options"
             ],

@@ -5,7 +5,9 @@ stored, the table taking their quorum inserts one at a time. With the second rep
 detached the quorum insert fails: a writing bot's content read is refused 503
 `run_label_unavailable`, and a person's is served once its plain marker lands, which
 `reads_of` reports from the live replica after a restart while the sequential
-`read_level` alone does not return it."""
+`read_level` alone does not return it. The label of the person's later write from that run
+reads the marker too, before the replica returns: into a target that labels people's
+writes, it answers 503 `derivation_pending` and stores nothing."""
 
 from __future__ import annotations
 
@@ -21,8 +23,8 @@ from server.auth.jwt import AuthInfo
 from server.auth.namespace_labels import NamespaceLabelFacts
 from server.core import ch, request_work
 from server.core.ch import describe_cache_clear
-from server.core.errors import RunLabelUnavailableError
-from server.memory.app import run_reads
+from server.core.errors import DerivationPendingError, RunLabelUnavailableError
+from server.memory.app import labels, run_reads
 from server.memory.store import run_reads as store
 from server.observability import run_context
 from server.operations.base import Role
@@ -37,6 +39,7 @@ pytestmark = [
 ]
 
 GET = OPERATIONS_BY_NAME["memory.get"]
+SET = OPERATIONS_BY_NAME["memory.set"]
 
 
 def _bot(org: str, token: str = "jti-repl") -> AuthInfo:
@@ -221,3 +224,38 @@ async def test_with_one_of_two_replicas_down_a_person_is_served_and_the_run_mark
     assert got.incomplete and not got.recorded
     assert await store.read_level(org, ["run:p-run"], 10) == []
     assert await store.incomplete_of(org, ["run:p-run"], 10) == {"run:p-run"}
+
+
+async def test_with_one_of_two_replicas_down_a_persons_write_from_the_marked_run_is_pending(
+    org: str, raw: Any, replicas: tuple[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    auth = _person(org)
+    person = run_reads.principal(auth)
+    assert person is not None
+    await run_reads.begin(org, "p-run", person)
+    monkeypatch.setattr(run_context, "claimed_run", lambda: "p-run")
+
+    async def labels_people(org: str, namespace: str) -> bool:
+        return namespace == "c"
+
+    monkeypatch.setattr(labels.namespace_labels, "label_person_writes", labels_people)
+    _down(raw, replicas[1])
+    assert await _get(auth, "r1") == {"memory": {"namespace": "r1", "key": "k"}}
+    _restart()
+    ctx = labels.WriteContext(org, "c", SET, auth, person, "")
+    with pytest.raises(DerivationPendingError) as refused:
+        await labels.label_for_write(ctx, labels.Declared())
+    detail = refused.value.to_detail()
+    assert refused.value.status_code == 503
+    assert (detail["reason"], detail["category"], detail["retryable"]) == (
+        "derivation_pending",
+        "configuration",
+        False,
+    )
+    # The label is computed before anything of the write is stored: the record holds the
+    # run's begin row and the marker its lost read left, and nothing else.
+    kinds = raw.query(
+        f"SELECT kind FROM {replicas[0]}.run_reads WHERE org = %(org)s ORDER BY kind",
+        parameters={"org": org},
+    ).result_rows
+    assert kinds == [("begin",), ("incomplete",)]

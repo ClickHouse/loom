@@ -70,18 +70,25 @@ async def read_entries(
     status: str | None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The namespace's entries, by kind and then name. `kind` filters when set, and
-    `status` filters every kind but relation verbs, which are read at every status: a
-    namespace's pending or retired relation hides the seed relation of its name."""
+    """The rows a list of `kind` at `status` (None: every one) derives its answer from, by
+    kind and then name. The list filters the merged view itself, so a relation verb of the
+    kind is read at every status (a seed relation's row serves a status it does not store,
+    `ontology_layers.served_status`), and the accepted entity types under any filter,
+    which the answer's extraction offer and warnings count."""
     ch = ch or _default_client()
     where = "org = {org:String} AND namespace = {ns:String}"
     params: dict[str, Any] = {"org": org, "ns": namespace}
+    listed: list[str] = []
     if kind is not None:
-        where += " AND kind = {kind:String}"
+        listed.append("kind = {kind:String}")
         params["kind"] = kind
     if status is not None:
-        where += " AND (status = {status:String} OR kind = 'relation_verb')"
+        listed.append("(status = {status:String} OR kind = 'relation_verb')")
         params["status"] = status
+    if listed:
+        where += (
+            f" AND (({' AND '.join(listed)}) OR (kind = 'entity_type' AND status = 'accepted'))"
+        )
     rows: list[dict[str, Any]] = await ch.query_all(
         f"SELECT {_ENTRY} FROM {TABLE} FINAL WHERE {where} ORDER BY kind, name",
         params=params,
@@ -92,14 +99,14 @@ async def read_entries(
 async def read_live_code_refs(
     org: str, namespace: str, *, ch: _CHClient | None = None
 ) -> list[str]:
-    """The code refs of the namespace's entries that are not retired, by kind and then
-    name, each entry's in its order: the code its vocabulary is about. Reads only the
-    refs."""
+    """The code refs of the namespace's entries that are neither retired nor hidden
+    (`ontology_layers.is_hidden`), by kind and then name, each entry's in its order: the
+    code its vocabulary is about. Reads only the refs."""
     ch = ch or _default_client()
     rows: list[dict[str, Any]] = await ch.query_all(
         f"SELECT code_refs FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} "
-        "AND status != 'tombstoned' AND notEmpty(code_refs) ORDER BY kind, name",
+        "AND NOT startsWith(status, 'tombstoned') AND notEmpty(code_refs) ORDER BY kind, name",
         params={"org": org, "ns": namespace},
     )
     return [ref for r in rows for ref in r["code_refs"]]
@@ -229,8 +236,11 @@ async def entity_kind_namespaces(
     return [str(r["namespace"]) for r in rows]
 
 
-# The rows agents may be told: accepted, with usage notes or code refs.
-_DELIVERABLE = "status = 'accepted' AND (usage_notes != '' OR notEmpty(code_refs))"
+# The rows agents may be told: accepted, or a seed relation's row that applies
+# (`ontology_layers.refs_live`), with usage notes or code refs.
+_DELIVERABLE = (
+    "status IN ('accepted', 'follows', 'unused') AND (usage_notes != '' OR notEmpty(code_refs))"
+)
 
 
 async def any_vocabulary(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:

@@ -435,7 +435,8 @@ async def find_by_key_facet(
     return await ch.query_all(
         f"""
         SELECT agent, user_id, session_id, memory_key, memory_type, content_excerpt,
-               toString(created_at) AS created_at, version
+               toString(created_at) AS created_at,
+               toString(valid_at) AS valid_at, version
         FROM loom.memory_embeddings FINAL
         WHERE {" AND ".join(where)}
         ORDER BY memory_key ASC
