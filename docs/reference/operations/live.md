@@ -89,7 +89,7 @@ Register a ClickHouse or Postgres database, a Prometheus-compatible API, or a ma
 | `credential_mode` | `str` |  |
 | `generation` | `int` | Raised by every re-add, rotate and spec approval. |
 | `check_state` | `Literal['pending', 'ready', 'refused']` |  |
-| `serving` | `Literal['ready', 'pending', 'refused', 'stale']` | Whether the source answers live calls now: its check state, or stale once its last passing check is older than live_registration_check_max_age_s. |
+| `serving` | `Literal['ready', 'pending', 'refused', 'stale']` | Whether the source's checks let it answer live calls now: its check state, or stale once its last passing check is older than live_registration_check_max_age_s. |
 | `checked_at` | `datetime \| None` |  |
 | `check_ok_at` | `datetime \| None` | When every check last passed; null when none has. |
 | `check_expires_at` | `datetime \| None` | When the last passing check stops standing, so the source stops serving unless a check passes before; null with no passing check. |
@@ -153,7 +153,7 @@ Approve a live source's pending spec by its digest.
 | `credential_mode` | `str` |  |
 | `generation` | `int` | Raised by every re-add, rotate and spec approval. |
 | `check_state` | `Literal['pending', 'ready', 'refused']` |  |
-| `serving` | `Literal['ready', 'pending', 'refused', 'stale']` | Whether the source answers live calls now: its check state, or stale once its last passing check is older than live_registration_check_max_age_s. |
+| `serving` | `Literal['ready', 'pending', 'refused', 'stale']` | Whether the source's checks let it answer live calls now: its check state, or stale once its last passing check is older than live_registration_check_max_age_s. |
 | `checked_at` | `datetime \| None` |  |
 | `check_ok_at` | `datetime \| None` | When every check last passed; null when none has. |
 | `check_expires_at` | `datetime \| None` | When the last passing check stops standing, so the source stops serving unless a check passes before; null with no passing check. |
@@ -216,7 +216,7 @@ Run a live source's checklist again with its stored credential, and store what i
 | `credential_mode` | `str` |  |
 | `generation` | `int` | Raised by every re-add, rotate and spec approval. |
 | `check_state` | `Literal['pending', 'ready', 'refused']` |  |
-| `serving` | `Literal['ready', 'pending', 'refused', 'stale']` | Whether the source answers live calls now: its check state, or stale once its last passing check is older than live_registration_check_max_age_s. |
+| `serving` | `Literal['ready', 'pending', 'refused', 'stale']` | Whether the source's checks let it answer live calls now: its check state, or stale once its last passing check is older than live_registration_check_max_age_s. |
 | `checked_at` | `datetime \| None` |  |
 | `check_ok_at` | `datetime \| None` | When every check last passed; null when none has. |
 | `check_expires_at` | `datetime \| None` | When the last passing check stops standing, so the source stops serving unless a check passes before; null with no passing check. |
@@ -328,7 +328,7 @@ Replace a live source's credential.
 | `credential_mode` | `str` |  |
 | `generation` | `int` | Raised by every re-add, rotate and spec approval. |
 | `check_state` | `Literal['pending', 'ready', 'refused']` |  |
-| `serving` | `Literal['ready', 'pending', 'refused', 'stale']` | Whether the source answers live calls now: its check state, or stale once its last passing check is older than live_registration_check_max_age_s. |
+| `serving` | `Literal['ready', 'pending', 'refused', 'stale']` | Whether the source's checks let it answer live calls now: its check state, or stale once its last passing check is older than live_registration_check_max_age_s. |
 | `checked_at` | `datetime \| None` |  |
 | `check_ok_at` | `datetime \| None` | When every check last passed; null when none has. |
 | `check_expires_at` | `datetime \| None` | When the last passing check stops standing, so the source stops serving unless a check passes before; null with no passing check. |

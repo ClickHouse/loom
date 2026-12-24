@@ -4771,7 +4771,7 @@ A [live source](../guides/live-clickhouse-registration.md#environment-tier) carr
 the same way (`server/live/app/registration_tiers.py`):
 
 - **Adding.** `live.source.add` takes `tier` and `tier_override_reason` (the op is a
-  namespace admin's already, and MCP serves none): a tier that differs from the
+  namespace admin's already, and MCP does not serve it): a tier that differs from the
   deployment's is refused with 422 `tier_mismatch` without a reason, before the checklist
   contacts the target. A re-add without `tier` keeps the stored tier and its override, and
   `''` takes the deployment's.

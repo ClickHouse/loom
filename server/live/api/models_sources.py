@@ -510,8 +510,9 @@ class LiveSourceRow(ProjectedRow, AudienceEcho):
     # Raised by every re-add, rotate and spec approval.
     generation: int
     check_state: CheckState
-    # Whether the source answers live calls now: its check state, or stale once its last
-    # passing check is older than live_registration_check_max_age_s.
+    # Whether the source's checks let it answer live calls now: its check state, or stale
+    # once its last passing check is older than live_registration_check_max_age_s. A
+    # source whose tier_check state is mismatch answers no call, whatever this says.
     serving: ServingState
     checked_at: datetime | None = None
     # When every check last passed; null when none has.

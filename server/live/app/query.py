@@ -178,6 +178,13 @@ _PLACEHOLDER_EXPIRY: Final = datetime(9999, 12, 31, 23, 59, 59, 999_999, tzinfo=
 _UNSTORED_RETRY_S: Final = int(machines.FLEET_CACHE_S)
 # The call options a reduction leaves out, since it reads the whole result.
 _WHOLE_ONLY: Final = ("max_rows", "fields", "estimate_only")
+# Each reason a live source serves nothing for, and the sentence that names it with the
+# source's `{name}`.
+_NOT_SERVING: Final[Mapping[str, str]] = {
+    "registration_refused": outcomes.REGISTRATION_REFUSED,
+    "tier_mismatch": outcomes.TIER_MISMATCH,
+    "credential": outcomes.CREDENTIAL_UNREADABLE,
+}
 # (org, namespace, source name, spec digest, engine, database)
 _SpecTablesKey = tuple[str, str, str, str, str, str]
 # Each approved spec's operations' tables, by registration, digest, engine and database.
@@ -313,17 +320,17 @@ def _reach_unverified(call_id: str, op: str) -> LiveCallResult:
 
 
 def _unavailable(
-    call_id: str, op: str, source: LiveCallSource, reason: str, text: str, **extra: Any
+    call_id: str, op: str, source: LiveCallSource, reason: str, **extra: Any
 ) -> LiveCallResult:
-    """The answer of a call on `source` that serves nothing for `reason`, as the broker's
-    classify step answers its legs; `text` is the outcomes sentence that names it."""
+    """The answer of a call on `source` that serves nothing for `reason`, a key of
+    `_NOT_SERVING`, as the broker's classify step answers its legs."""
     return LiveCallResult(
         id=call_id,
         op=op,
         source=source,
         status="unavailable",
         reason=reason,
-        rewrite={"text": text.format(name=source.name)},
+        rewrite={"text": _NOT_SERVING[reason].format(name=source.name)},
         **extra,
     )
 
@@ -383,9 +390,7 @@ async def resolve(
         return not_found(call_id, call.op)
     adapter = engines.adapter(head.engine)
     if adapter is None or adapter.runner is None:
-        return _unavailable(
-            call_id, call.op, _source(head), "registration_refused", outcomes.REGISTRATION_REFUSED
-        )
+        return _unavailable(call_id, call.op, _source(head), "registration_refused")
     spec = await registrations.active_spec(head)
     op = spec.operations.get(operation) if spec is not None else None
     if op is None or await reach.audience_admits(namespace, op.audience) is not True:
@@ -518,13 +523,9 @@ async def _adhoc_source(
         rewrite = {"param": text_field, "schema": None, "value": None, "text": text}
         return _refused(call_id, address, source, "param_invalid", rewrite, **adhoc)
     if registration_tiers.held(reg):
-        return _unavailable(
-            call_id, address, source, "tier_mismatch", outcomes.TIER_MISMATCH, **adhoc
-        )
+        return _unavailable(call_id, address, source, "tier_mismatch", **adhoc)
     if registrations.serving_state(reg, utc_now())[0] != "ready":
-        return _unavailable(
-            call_id, address, source, "registration_refused", outcomes.REGISTRATION_REFUSED, **adhoc
-        )
+        return _unavailable(call_id, address, source, "registration_refused", **adhoc)
     runner = adapter.adhoc_runner if adapter is not None else None
     return _AdhocSource(row, reg, source, runner if source_handlers.ad_hoc_allowed(row) else None)
 
@@ -1593,12 +1594,8 @@ def _rewrite(name: str, r: LegResult) -> dict[str, Any] | None:
     if r.reason == "breaker_open":
         wait = r.retry_after_s or 0.0
         return {"text": outcomes.BREAKER_OPEN.format(name=name, retry_after_s=wait)}
-    if r.reason == "registration_refused":
-        return {"text": outcomes.REGISTRATION_REFUSED.format(name=name)}
-    if r.reason == "tier_mismatch":
-        return {"text": outcomes.TIER_MISMATCH.format(name=name)}
-    if r.reason == "credential":
-        return {"text": outcomes.CREDENTIAL_UNREADABLE.format(name=name)}
+    if (text := _NOT_SERVING.get(r.reason or "")) is not None:
+        return {"text": text.format(name=name)}
     return None
 
 

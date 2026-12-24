@@ -67,8 +67,8 @@ _KEY = "org = {org:String} AND namespace = {ns:String} AND source_name = {name:S
 # `{dep:String}`, the rule of `registration_tiers.held`: the deployment or the
 # registration sets no tier, the two match, or its stored override is one
 # `environment_tier.override_from_json` reads (a reason, an actor and a time) for their
-# pair. An override's time ClickHouse reads and Python's ISO reader does not still
-# differs; `environment_tier.override_json` writes none. The check worker's queues and
+# pair. A time ClickHouse parses but `datetime.fromisoformat` refuses still serves here
+# and holds in Python; `override_json` never writes one. The check worker's queues and
 # gauges leave a held one out: nothing checks or probes it, so its check and probe times
 # never move.
 TIER_SERVES: Final = (
@@ -235,8 +235,8 @@ async def unsafe_counts(
 ) -> tuple[int, int]:
     """How many registrations their last check refused, and how many ready ones no check
     passed within `max_age_s`: (refused, stale). One held for its tier on a deployment of
-    `deployment_tier` (TIER_SERVES) counts in neither: an admin's choice, which no check
-    renews."""
+    `deployment_tier` (TIER_SERVES) counts in neither: a tier configuration, not a failing
+    check, which no check renews."""
     row = await (ch or _default_client()).query_one(
         "SELECT countIf(check_state = 'refused') AS refused, "
         "countIf(check_state = 'ready' "

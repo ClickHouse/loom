@@ -1102,11 +1102,14 @@ others. Its passing check then ages, so a registration held past
 `live_registration_check_max_age_s` lists `stale`, and serves again after the first check
 that passes once the tiers agree.
 
-`registrations.serving_state` is the one rule for whether a registration serves, read by
-the broker's classify step and by `live.source.list` (`serving`, `check_expires_at`): a
-pending or refused registration reads its check state; a ready one serves until
-`check_ok_at` plus `live_registration_check_max_age_s`, and reads `stale` past it or with
-no passing check. Native sources have no checklist and are not aged.
+Two rules decide whether a registration serves, and the broker's classify step and
+`live.source.list` read both. The first is its environment tier
+(`registration_tiers.held`): a registration whose `tier_check.state` is `mismatch`
+answers no call, whatever `serving` says. The second is `registrations.serving_state`
+(`serving`, `check_expires_at`): a pending or refused registration reads its check state;
+a ready one serves until `check_ok_at` plus `live_registration_check_max_age_s`, and reads
+`stale` past it or with no passing check. Native sources have no checklist and are not
+aged.
 
 ### Probes
 

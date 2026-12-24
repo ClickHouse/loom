@@ -295,7 +295,7 @@ async def test_sources_held_for_their_tier_leave_the_pass_to_the_others(
 ) -> None:
     """Fails when held sources, which no check renews, take the pass's page ahead of a
     source that serves, are claimed and counted as checked, keep the pass from going idle,
-    or count as unsafe for a hold an admin chose."""
+    or count as unsafe for a hold, a tier configuration rather than a failing check."""
     monkeypatch.setattr(settings, "environment_tier", "staging")
     monkeypatch.setattr(worker, "_DUE_MAX", 2)
     claims: list[str] = []

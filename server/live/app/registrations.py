@@ -210,11 +210,12 @@ async def active_spec(reg: Registration) -> Spec | None:
 def serving_state(
     reg: Registration | SourceRow, now: datetime
 ) -> tuple[ServingState, datetime | None]:
-    """Whether `reg` answers at `now`, and until when its last passing check stands
-    (`check_expires_at`: that check plus `live_registration_check_max_age_s`; None with no
-    passing check). A pending or refused registration reads its check state, any state
-    this build does not know reads refused, and a ready one past its check's age, or with
-    no passing check, reads `stale`."""
+    """Whether `reg`'s checks let it answer at `now`, and until when its last passing check
+    stands (`check_expires_at`: that check plus `live_registration_check_max_age_s`; None
+    with no passing check). A pending or refused registration reads its check state, any
+    state this build does not know reads refused, and a ready one past its check's age, or
+    with no passing check, reads `stale`. One held for its tier
+    (`registration_tiers.held`) answers nothing, whatever this reads."""
     if isinstance(reg, SourceRow):
         state, passed = reg.check_state, instant(reg.check_ok_at)
     else:

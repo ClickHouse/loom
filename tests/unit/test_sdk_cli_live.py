@@ -666,7 +666,7 @@ def test_list_prints_each_tier_and_a_tier_line_with_the_commands_that_set_it(
     assert code == 0
     lines = out.splitlines()
     assert lines[:3] == [
-        "events  clickhouse  ready  last passing check 3h ago  tier production (not serving)",
+        "events  clickhouse  not serving  last passing check 3h ago  tier production (mismatch)",
         "other  clickhouse  ready  last passing check -  tier production (override)",
         "plain  clickhouse  ready  last passing check -",
     ]

@@ -15,8 +15,8 @@ import pytest
 from server.live.domain.model import Operation
 from server.live.domain.spec import canonical_operation
 from server.live.store import specs
+from tests.fixtures.live.registrations import stored_override
 from tests.unit import clickhouse_local
-from tests.unit.test_live_registration_tiers import _override
 
 pytestmark = pytest.mark.skipif(
     clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed"
@@ -90,9 +90,11 @@ _SOURCES = [
     _source("served", org="shut"),  # an org the pass takes no work of
     _source("held", tier="production"),  # held for its tier on a staging deployment
     _source(
-        "other_pair", tier="production", tier_override=_override(deployment_tier="development")
+        "other_pair",
+        tier="production",
+        tier_override=stored_override(deployment_tier="development"),
     ),
-    _source("overridden", tier="production", tier_override=_override(deployment_tier=_TIER)),
+    _source("overridden", tier="production", tier_override=stored_override(deployment_tier=_TIER)),
 ]
 _OPS = [
     _op("served", "errors", probed_s_ago=600),

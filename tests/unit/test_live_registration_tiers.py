@@ -11,8 +11,9 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -26,12 +27,18 @@ from server.live.api.models_sources import (
     LiveSourceRemoveInput,
     LiveSourceRow,
 )
-from server.live.app import broker, registration_tiers
+from server.live.app import broker, engines, registration_tiers, registrations
 from server.live.app import sources as handlers
-from server.live.domain.model import SourceRow
+from server.live.domain.model import Registration, SourceRow, Spec
 from server.settings import settings
 from tests.fixtures.live.engine import ScriptedEngine
-from tests.fixtures.live.registrations import leg, reach, registration
+from tests.fixtures.live.registrations import (
+    leg,
+    operation,
+    reach,
+    registration,
+    stored_override,
+)
 from tests.unit.test_live_sources import (  # noqa: F401 — fixture reuse
     Store,
     _add,
@@ -51,7 +58,6 @@ from tests.unit.test_live_spec_ops import (  # noqa: F401 — fixture reuse
 )
 
 ROOT = Path(__file__).resolve().parents[2]
-_AT = datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
 
 
 @pytest.fixture
@@ -60,13 +66,32 @@ def staging(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "environment_tier", "staging")
 
 
-def _override(tier: str = "production", deployment_tier: str = "staging") -> str:
-    """The stored form of an override of `tier` on a `deployment_tier` deployment."""
-    return environment_tier.override_json(
-        environment_tier.TierOverride(
-            "a read-only replica", "human:admin@example.com", _AT, tier, deployment_tier
-        )
-    )
+@pytest.fixture
+def reached(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """What the broker's legs reached on the way to their upstream, in order: a slot of
+    the registration's in-flight cap (`slot`), the scope of its upstream budget
+    (`budget`) and an `obo` source's sealed key (`sealed key`). Each still runs."""
+    seen: list[str] = []
+    caps = broker._Caps()
+    take, scope, sealed = caps.take, broker.budget_scope, registrations.sealed_key
+
+    async def take_slot(reg: Registration, *, until: float) -> bool:
+        seen.append("slot")
+        return await take(reg, until=until)
+
+    def open_budget(*args: Any, **kwargs: Any) -> Any:
+        seen.append("budget")
+        return scope(*args, **kwargs)
+
+    async def read_key(reg: Registration) -> str:
+        seen.append("sealed key")
+        return await sealed(reg)
+
+    monkeypatch.setattr(broker, "_CAPS", caps)
+    monkeypatch.setattr(caps, "take", take_slot)
+    monkeypatch.setattr(broker, "budget_scope", open_budget)
+    monkeypatch.setattr(registrations, "sealed_key", read_key)
+    return seen
 
 
 def test_the_gate_names_the_migration_that_adds_the_columns() -> None:
@@ -82,38 +107,71 @@ def test_the_gate_names_the_migration_that_adds_the_columns() -> None:
 # The broker and the other paths that reach the upstream.
 
 
-async def test_a_held_leg_is_unavailable_and_reaches_nothing(staging: None) -> None:
+async def test_a_held_leg_is_unavailable_and_reaches_nothing(
+    staging: None, reached: list[str]
+) -> None:
     """Fails when a source whose tier differs from the deployment's, with no override for
-    the pair, runs its leg; a held source whose check went stale still says why it is
+    the pair, runs its leg, or first takes a slot, opens its budget or reads an `obo`
+    source's sealed key; a held source whose check went stale still says why it is
     held."""
     engine = ScriptedEngine()
     held = replace(registration(), tier="production")
     stale = replace(registration(check_ok_at=datetime(2000, 1, 1)), tier="production")
-    results = await broker.run(
-        [leg(held, engine), leg(stale, engine, leg_id="stale")], time.monotonic() + 2, reach()
-    )
-    assert [(r.state, r.reason) for r in results] == [("unavailable", "tier_mismatch")] * 2
-    assert engine.calls["live:docs"] == 0
+    obo = replace(registration("signed", credential_mode="obo"), tier="production")
+    legs = [leg(held, engine), leg(stale, engine, leg_id="stale"), leg(obo, engine)]
+    # A person's own sign-in, which an `obo` source runs for.
+    signed_in = reach(signed_in_subject="alice@example.com")
+    results = await broker.run(legs, time.monotonic() + 2, signed_in)
+    assert [(r.state, r.reason) for r in results] == [("unavailable", "tier_mismatch")] * 3
+    assert (reached, engine.calls) == ([], {})
+
+
+async def test_a_service_run_on_a_held_source_reaches_nothing(
+    staging: None, reached: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when Loom's own call of a held source's operation (a probe, a catalogue
+    refresh) takes a slot, opens its budget or runs."""
+    engine = ScriptedEngine()
+    held, op = replace(registration(), tier="production"), operation()
+
+    async def head(org: str, namespace: str, name: str, *, fresh: bool = False) -> Registration:
+        return held
+
+    async def active_spec(reg: Registration) -> Spec:
+        return Spec(reg.active_spec, reg.namespace, reg.source_name, {op.id: op})
+
+    monkeypatch.setattr(registrations, "head", head)
+    monkeypatch.setattr(registrations, "active_spec", active_spec)
+    monkeypatch.setattr(engines, "adapter", lambda name: SimpleNamespace(runner=engine))
+    result = await broker.run_service("acme", "team", "docs", op.id, {}, time.monotonic() + 2)
+    assert (result.state, result.reason) == ("unavailable", "tier_mismatch")
+    assert (reached, engine.calls) == ([], {})
 
 
 @pytest.mark.parametrize(
     ("tier", "tier_override"),
-    [("", ""), ("staging", ""), ("production", _override())],
+    [("", ""), ("staging", ""), ("production", stored_override())],
     ids=["inherited", "match", "override"],
 )
-async def test_a_leg_whose_tier_checks_runs(staging: None, tier: str, tier_override: str) -> None:
-    """Fails when an inherited, matching or overridden tier holds the source."""
+async def test_a_leg_whose_tier_checks_runs(
+    staging: None, reached: list[str], tier: str, tier_override: str
+) -> None:
+    """Fails when an inherited, matching or overridden tier holds the source, or when
+    `reached` no longer sees what a leg takes on the way to its upstream."""
     engine = ScriptedEngine()
     reg = replace(registration(), tier=tier, tier_override=tier_override)
     [result] = await broker.run([leg(reg, engine)], time.monotonic() + 2, reach())
     assert result.state == "searched" and engine.calls["live:docs"] == 1
+    assert reached == ["slot", "budget"]
 
 
 async def test_an_override_for_another_pair_holds_the_source(staging: None) -> None:
     """Fails when an override recorded on a deployment of another tier serves this one."""
     engine = ScriptedEngine()
     reg = replace(
-        registration(), tier="production", tier_override=_override(deployment_tier="development")
+        registration(),
+        tier="production",
+        tier_override=stored_override(deployment_tier="development"),
     )
     [result] = await broker.run([leg(reg, engine)], time.monotonic() + 2, reach())
     assert (result.state, result.reason) == ("unavailable", "tier_mismatch")
@@ -208,17 +266,17 @@ async def test_a_readd_without_a_tier_keeps_the_tier_and_its_override(
 ) -> None:
     """Fails when a re-add that leaves the tier out drops the stored tier or override,
     which would hold a source an admin let serve."""
-    store.seed(tier="production", tier_override=_override())
+    store.seed(tier="production", tier_override=stored_override())
     await handlers.handle_add(_add(objects=["db.events"]))
     head = store.newest("acme", "team", "events")
     assert head is not None
-    assert (head["tier"], head["tier_override"]) == ("production", _override())
+    assert (head["tier"], head["tier_override"]) == ("production", stored_override())
 
 
 async def test_an_empty_tier_takes_the_deployment_s_and_drops_the_override(
     store: Store, staging: None
 ) -> None:
-    store.seed(tier="production", tier_override=_override())
+    store.seed(tier="production", tier_override=stored_override())
     out = await handlers.handle_add(_add(tier=""))
     head = store.newest("acme", "team", "events")
     assert head is not None and (head["tier"], head["tier_override"]) == ("", "")
@@ -262,7 +320,7 @@ async def test_a_readd_that_clears_the_tier_is_audited_on_a_deployment_with_none
     """Fails when an add that drops a stored tier and its override leaves no trace in the
     audit row because the deployment checks no tier, or when an add that changes neither
     records one."""
-    store.seed(tier="production", tier_override=_override())
+    store.seed(tier="production", tier_override=stored_override())
     cleared = _add(tier="")
     out = await handlers.handle_add(cleared)
     subject = handlers.audit_subject(cleared, out.model_dump())
@@ -277,7 +335,7 @@ async def test_a_removed_source_keeps_no_override_reason(store: Store, staging: 
     """Fails when the row a remove writes keeps the override, whose reason is an admin's
     own words, past the source it was given for: only a namespace erasure deletes the
     rows."""
-    store.seed(tier="production", tier_override=_override())
+    store.seed(tier="production", tier_override=stored_override())
     await handlers.handle_remove(
         LiveSourceRemoveInput(org="acme", namespace="team", name="events", apply=True)
     )
@@ -292,7 +350,7 @@ async def test_every_other_writer_keeps_the_tier_and_its_override(
     """Fails when a spec set, an approval, a rotate or a check writes the row without the
     tier or the override a namespace admin recorded, which would hold a source that
     serves."""
-    store.seed(check_items=_PASSED, tier="production", tier_override=_override())
+    store.seed(check_items=_PASSED, tier="production", tier_override=stored_override())
     steps = {
         "set_spec": lambda: handlers.handle_set_spec(_set()),
         "approve": lambda: handlers.handle_approve(_approve()),
@@ -306,17 +364,17 @@ async def test_every_other_writer_keeps_the_tier_and_its_override(
         await write()
         head = store.newest("acme", "team", "events")
         assert len(store.rows) > written and head is not None, step
-        assert (head["tier"], head["tier_override"]) == ("production", _override()), step
+        assert (head["tier"], head["tier_override"]) == ("production", stored_override()), step
 
 
 async def test_an_override_stays_while_the_deployment_sets_no_tier(store: Store) -> None:
     """Fails when a re-add on a deployment that checks no tier drops the override of the
     tier the source still has, which would hold it once the deployment sets its tier
     again."""
-    store.seed(tier="production", tier_override=_override())
+    store.seed(tier="production", tier_override=stored_override())
     await handlers.handle_add(_add(objects=["db.events"], tier="production"))
     head = store.newest("acme", "team", "events")
-    assert head is not None and head["tier_override"] == _override()
+    assert head is not None and head["tier_override"] == stored_override()
 
 
 # The list.
@@ -325,7 +383,7 @@ async def test_an_override_stays_while_the_deployment_sets_no_tier(store: Store)
 async def test_the_list_shows_each_tier_and_the_reason_to_admins_alone(
     store: Store, staging: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    store.seed(tier="production", tier_override=_override())
+    store.seed(tier="production", tier_override=stored_override())
     store.seed(source_name="other", source_id="src-2", tier="development")
     store.seed(source_name="plain", source_id="src-3")
     rows = {r.name: r for r in (await handlers.handle_list(_list())).sources}

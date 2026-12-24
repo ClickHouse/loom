@@ -77,9 +77,12 @@ TIER_MISMATCH: Final = "tier_mismatch"
 TIER_OVERRIDE_HINT: Final = (
     'Add --tier-override-reason "<why>" (a namespace admin) to add it anyway.'
 )
+# A list row's tier check whose tier does not match the deployment's: the row's state
+# reads NOT_SERVING whatever its checks say, as the broker serves it no call.
+MISMATCH, NOT_SERVING = "mismatch", "not serving"
 # How a list row's tier reads beside the tier, by its check's state.
 _TIER_NOTES: Final[Mapping[str, str]] = MappingProxyType(
-    {"override": " (override)", "mismatch": " (not serving)"}
+    {"override": " (override)", MISMATCH: " (mismatch)"}
 )
 # What a refused checklist left as it was: the tab's sentences.
 REFUSED_LINES: Final[Mapping[str, str]] = MappingProxyType(
@@ -698,14 +701,16 @@ def _pending_lines(
 
 
 def _tier_cell(check: object) -> str:
-    """A list row's tier: `<tier>`, `<tier> (override)` or `<tier> (not serving)`; '' for
-    a row with no tier check."""
+    """A list row's tier: `<tier>`, `<tier> (override)` or `<tier> (mismatch)`; '' for a
+    row with no tier check."""
     if not isinstance(check, Mapping):
         return ""
     return f"  tier {_line(check.get(TIER_FIELD))}{_TIER_NOTES.get(str(check.get('state')), '')}"
 
 
-def tier_line(args: argparse.Namespace, namespace: str, name: str, check: Mapping[str, Any]) -> str:
+def _tier_line(
+    args: argparse.Namespace, namespace: str, name: str, check: Mapping[str, Any]
+) -> str:
     """The `TIER` line of a source whose tier does not match the deployment's, with the
     commands that set its tier."""
     words = ["loom", "live", "source", "add", "--namespace", namespace, "--name", name]
@@ -723,13 +728,16 @@ def tier_line(args: argparse.Namespace, namespace: str, name: str, check: Mappin
 
 
 def list_lines(args: argparse.Namespace, namespace: str, answer: Mapping[str, Any]) -> list[str]:
-    """One line per live source: its engine, whether it serves, when its checks last
-    passed (when they expired, for a stale one) and its tier where the answer carries its
-    check; then its host and login when the answer shows them, one line per operation with
-    its probe state, and a namespace admin's pending spec. After them, a `TIER` line
-    (`tier_line`) per source whose tier does not match the deployment's."""
+    """One line per live source: its engine, whether it serves (NOT_SERVING for one whose
+    tier does not match the deployment's), when its checks last passed (when they expired,
+    for a stale one) and its tier where the answer carries its check; then its host and
+    login when the answer shows them, one line per operation with its probe state, and a
+    namespace admin's pending spec. After them, a `TIER` line (`_tier_line`) per source
+    whose tier does not match the deployment's."""
     lines, held = [], []
     for row in answer.get(ROWS_FIELD) or []:
+        check = row.get(TIER_CHECK_FIELD)
+        mismatch = isinstance(check, Mapping) and check.get("state") == MISMATCH
         state = row.get(SERVING_FIELD) or row.get(STATE_FIELD) or "-"
         if state == "stale":
             when = f"check expired at {utc_minute(row.get(EXPIRES_FIELD))}"
@@ -739,10 +747,10 @@ def list_lines(args: argparse.Namespace, namespace: str, answer: Mapping[str, An
             age = _age(passed) if passed else "-"
             when = "last passing check " + ("-" if age == "-" else f"{age} ago")
         name, engine = _line(row.get(NAME_FIELD)), _line(row.get("engine") or "-")
-        check = row.get(TIER_CHECK_FIELD)
-        lines.append(f"{name}  {engine}  {_line(state)}  {when}{_tier_cell(check)}")
-        if isinstance(check, Mapping) and check.get("state") == "mismatch":
-            held.append(tier_line(args, namespace, str(row.get(NAME_FIELD, "")), check))
+        shown = NOT_SERVING if mismatch else state
+        lines.append(f"{name}  {engine}  {_line(shown)}  {when}{_tier_cell(check)}")
+        if mismatch:
+            held.append(_tier_line(args, namespace, str(row.get(NAME_FIELD, "")), check))
         if row.get(HOST_FIELD) or row.get(LOGIN_FIELD):
             where = (_line(row.get(field) or "-") for field in (HOST_FIELD, LOGIN_FIELD))
             lines.append(f"  {'  '.join(where)}")

@@ -14,8 +14,8 @@ import pytest
 
 from server.core import environment_tier
 from server.live.store import sources
+from tests.fixtures.live.registrations import stored_override
 from tests.unit import clickhouse_local
-from tests.unit.test_live_registration_tiers import _override
 
 pytestmark = pytest.mark.skipif(
     clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed"
@@ -50,9 +50,11 @@ _SOURCES = [
     # The longest unchecked are held: production on a staging deployment.
     *(_source(f"held{n}", 10 - n, tier="production") for n in range(3)),
     *(_source(name, 8, tier="production", override=raw) for name, raw in _UNREAD.items()),
-    _source("other_pair", 7, tier="production", override=_override(deployment_tier="development")),
+    _source(
+        "other_pair", 7, tier="production", override=stored_override(deployment_tier="development")
+    ),
     _source("held_refused", 7, state="refused", tier="development"),
-    _source("overridden", 6, tier="production", override=_override(deployment_tier=_TIER)),
+    _source("overridden", 6, tier="production", override=stored_override(deployment_tier=_TIER)),
     _source("matched", 5, tier=_TIER),
     _source("inherited", 4),
     _source("refused", 3, state="refused"),
@@ -100,7 +102,8 @@ def test_a_deployment_with_no_tier_checks_every_registration() -> None:
 
 
 def test_the_unsafe_counts_leave_held_registrations_out() -> None:
-    """Fails when a hold an admin chose counts as a refused or stale registration."""
+    """Fails when a hold, a tier configuration rather than a failing check, counts as a
+    refused or stale registration."""
     counts = asyncio.run(sources.unsafe_counts(7200, deployment_tier=_TIER, ch=_CH))  # type: ignore[arg-type]
     assert counts == (1, 3)  # refused; overridden, matched, inherited
     every = asyncio.run(sources.unsafe_counts(7200, deployment_tier="", ch=_CH))  # type: ignore[arg-type]
