@@ -36,13 +36,16 @@ from server.knowledge.domain.catalog_card import (
     COST_WINDOW_DAYS,
     INDEX_INCOMPLETE,
     INDEX_MARKER_TYPE,
+    TEAM_ITEM,
 )
+from server.knowledge.domain.linear_address import ADDRESS_PREFIX as TRACKER_PREFIX
 from server.knowledge.domain.slack import ADDRESS_PREFIX as CHAT_PREFIX
 from server.knowledge.domain.source_fields import (
     AUTHOR_KEY,
     CATALOG_TAGS_KEY,
     CREATED_KEY,
     ITEM_TYPE_KEY,
+    SOURCE_CONTAINER,
 )
 from server.knowledge.domain.sources import json_object
 from server.knowledge.store import sources
@@ -88,16 +91,21 @@ STATE_TABLE = "loom.code_index_state"
 # not a setting: rows of one deployment-wide card read, a card per repository set
 # (`repository_cards`) or per source card with examples (`cards_with_examples`)
 CARDS_FLEET_READ = 100_000
-# `catalog_card.item_key_of` over `source_uri`: `channel:<id>` of a chat address that
-# names a channel, else ''.
+# `catalog_card.item_key_of` over `source_uri` and `source_container`: `channel:<id>` of
+# a chat address that names a channel, `team:<id>` of a tracker issue whose metadata names
+# its team, else ''.
 _CHANNEL_SQL = f"splitByChar('/', substring(source_uri, {len(CHAT_PREFIX) + 1}))[2]"
+_TRACKER_KIND_SQL = f"splitByChar('/', substring(source_uri, {len(TRACKER_PREFIX) + 1}))[2]"
+_CONTAINER_SQL = f"JSONExtractString(metadata, '{SOURCE_CONTAINER}')"
 ITEM_KEY_SQL = (
-    f"if(startsWith(source_uri, '{CHAT_PREFIX}') AND {_CHANNEL_SQL} != '',"
-    f" concat('{CHANNEL_ITEM}', {_CHANNEL_SQL}), '')"
+    f"multiIf(startsWith(source_uri, '{CHAT_PREFIX}') AND {_CHANNEL_SQL} != '',"
+    f" concat('{CHANNEL_ITEM}', {_CHANNEL_SQL}),"
+    f" startsWith(source_uri, '{TRACKER_PREFIX}') AND {_TRACKER_KIND_SQL} = 'issue'"
+    f" AND {_CONTAINER_SQL} != '', concat('{TEAM_ITEM}', {_CONTAINER_SQL}), '')"
 )
 # The metadata a copy's managed tags are computed from: its stamp and these facts, read
 # in one parse of each row's metadata, as a named tuple the driver answers by name.
-_FACTS = (CREATED_KEY, AUTHOR_KEY, ITEM_TYPE_KEY)
+_FACTS = (CREATED_KEY, AUTHOR_KEY, ITEM_TYPE_KEY, SOURCE_CONTAINER)
 _FACTS_TYPE = f"Tuple({CATALOG_TAGS_KEY} Array(String), {', '.join(f'{k} String' for k in _FACTS)})"
 
 

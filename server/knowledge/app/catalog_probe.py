@@ -68,7 +68,13 @@ from server.core import request_work
 from server.core.background import create_deferred_task, detached_task, register_deferred_task
 from server.core.ch import query_tag, sequential_reads
 from server.core.datetimes import as_aware_utc, naive_utc_now_ms
-from server.core.errors import AuthInsufficientError, LoomServerError, ValidationError, error_kind
+from server.core.errors import (
+    AuthInsufficientError,
+    BackendUnavailableError,
+    LoomServerError,
+    ValidationError,
+    error_kind,
+)
 from server.knowledge.api.models_catalog import ExampleResult
 from server.knowledge.api.models_knowledge import (
     KnowledgeGetInput,
@@ -124,6 +130,9 @@ RANK_DEPTH = 10  # not a setting: the catalogue hits a routing read asks for
 PROBE_SUBJECT = "worker:catalog-probe"
 # An example's `reason` when its read missed and noted a part it could not read.
 PARTIAL = "partial"
+# The `reason` of a card write whose example names a card the probe's reader may be
+# shown, which a look-up could not verify (`check_shown`).
+CARD_SHOWN_UNVERIFIED: Final = "card_shown_unverified"
 # An example's `reason` when its call sets an argument its op does not take. A write
 # refuses one, so it is a key a later build's op takes, which this build cannot judge.
 UNKNOWN_ARGUMENT = "unknown_argument"
@@ -373,7 +382,10 @@ async def check_shown(src: KnowledgeSource, payload: BaseModel) -> None:
     of the one document or of each item in the source's namespace. An item of another
     namespace is read only through a grant, which this does not judge. The card is read
     sequentially, as every read a card write decides by under the sources lease is; the
-    viewer's principal and the notes of its read are gone again afterwards."""
+    viewer's principal and the notes of its read are gone again afterwards. A look-up
+    that answers no card shown while it noted a part it could not read, such as a
+    composite card whose namespace's reach could not be verified, proves nothing:
+    BackendUnavailableError, retryable, once no read refused the input."""
     from server.knowledge.app import catalog_fetch  # catalog_fetch imports this module
 
     if not isinstance(payload, KnowledgeGetInput):
@@ -387,6 +399,15 @@ async def check_shown(src: KnowledgeSource, payload: BaseModel) -> None:
         for read in reads:
             if read.namespace == src.namespace:
                 await catalog_fetch.check_shown(read)
+        unread = degradations.current()
+    if unread:
+        raise BackendUnavailableError(
+            "whether the probe's reader is shown the card an example's call names could not"
+            " be read; nothing was written, so resend the call",
+            reason=CARD_SHOWN_UNVERIFIED,
+            retry_after_s=5,
+            retryable=True,
+        )
 
 
 def _refusal(e: Exception) -> str | None:

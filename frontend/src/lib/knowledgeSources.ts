@@ -343,8 +343,15 @@ export interface KnowledgeSourceTeam {
   private: boolean;
   /** A private team's issues left out at its last full listing; null before one. */
   withheld?: number | null;
-  /** The copies the source holds of the team's issues; null to a caller shown its name alone. */
+  /** The team's copies the caller may read; null to a caller shown its name alone. */
   documents?: number | null;
+  /** A source that keeps private teams for their members: fresh, stale or unknown
+   *  (`containerStateWords`); "" or absent for any other source. */
+  listing_state?: string;
+  /** The same source's read of a private team's members, to a caller shown the team in
+   *  full: ok, unread or members_over_limit (`containerStateWords`); "" or absent
+   *  otherwise. */
+  acl_state?: string;
 }
 
 /** One repository of a github source, as its sync turns left it. */
@@ -421,16 +428,21 @@ const TEAM_STATUS_WORDS: Record<string, string> = {
   not_visible: "Not visible to the key: its copies stay",
 };
 
-/** One team's line in a source's details: its status in words, then its counts. A team the
- *  key no longer sees is taken as private when `private` says so, and its copies go. */
+/** One team's line in a source's details: its status in words, then its counts, then how
+ *  a source that keeps private teams for their members read its lists. A team the key no
+ *  longer sees is taken as private when `private` says so, and its copies go. */
 export function teamLine(t: KnowledgeSourceTeam): string {
-  const words =
-    t.status === "not_visible" && t.private
-      ? "Not visible to the key: taken as private; its copies are removed"
-      : (TEAM_STATUS_WORDS[t.status] ?? t.status);
+  let words = TEAM_STATUS_WORDS[t.status] ?? t.status;
+  if (t.status === "not_visible" && t.private) {
+    words = "Not visible to the key: taken as private; its copies are removed";
+  } else if (t.status === "ok" && t.private) {
+    words = "Private: its issues are read";
+  }
   const parts = [words];
   if (t.documents != null) parts.push(`${fmtInt(t.documents)} ${t.documents === 1 ? "copy" : "copies"}`);
   if (t.withheld != null) parts.push(`${fmtInt(t.withheld)} ${t.withheld === 1 ? "issue" : "issues"} withheld`);
+  if (t.acl_state) parts.push(containerStateWords(t.acl_state));
+  if (t.listing_state && t.listing_state !== "fresh") parts.push(containerStateWords(t.listing_state));
   return parts.join("; ");
 }
 
@@ -707,6 +719,9 @@ export interface KnowledgeSource {
    *  "unavailable", the scope it lacks; "" for any other source. */
   participants?: "" | "available" | "unavailable";
   missing_scope?: string;
+  /** A recording source: each option its credential cannot serve, with the scope it
+   *  lacks, as its last sync pass found; absent from an older server. */
+  missing_scopes?: KnowledgeSourceMissingScope[];
   /** Active exclusion rules by kind, and the items they kept out of the store's current
    *  listing window by rule kind: served to every reader, absent from an older server. */
   rule_counts?: Record<string, number>;
@@ -929,11 +944,23 @@ export interface KnowledgeSourceKindOptions {
   /** github: a person stated that the namespace's readers are its private repositories'
    *  audience; an entry answers it `true` once stored. */
   private_repositories_attested?: boolean | null;
+  /** linear, team or workspace items: keep an archived issue, marked archived, or retire
+   *  it; an entry answers the stored value, `keep` by default, and an older server none. */
+  archived?: ArchivedChoice | null;
+  /** linear, team or workspace items: who reads the copies of the private teams' issues;
+   *  null or absent leaves private teams out. Set when the source is added. */
+  private_teams?: { access: PrivateAccess } | null;
+  /** linear: a person attested that every reader of the namespace may read the private
+   *  teams' issues (`PRIVATE_TEAMS_ATTESTATION`); an entry answers it `true` once stored. */
+  private_teams_attested?: boolean | null;
 }
 
 /** Who reads a private slack source's copies: each channel's current members, or every
  *  reader of the namespace. Set when the source is added. */
 export type PrivateAccess = "members" | "namespace";
+
+/** A tracker source's archived issues: kept, marked archived (the default), or retired. */
+export type ArchivedChoice = "keep" | "retire";
 
 /** The author-tag choice on the add form and the item editor: `default` sends nothing and
  *  the kind's default applies. */
@@ -1346,6 +1373,10 @@ export interface KnowledgeSourceList {
    *  sources; whether the namespace is restricted is `namespace.get`'s. Absent from an
    *  older server. */
   slack_private_channels?: boolean;
+  /** Whether a tracker source may keep its private teams for each team's members here,
+   *  for a caller who may add sources: the deployment runs sign-in and mirrored sources.
+   *  Absent from an older server. */
+  linear_private_team_members?: boolean;
   /** How many of the namespace's assigned sources lost their copies to the age bound
    *  within seven days, how many are silent and how many have withheld copies; absent
    *  from an older server. */
@@ -1356,8 +1387,9 @@ export interface KnowledgeSourceList {
   /** The reference extractors Loom ships, sorted by id; absent from an older server. */
   extractor_defaults?: ExtractorDefault[] | null;
   /** The facet fields the namespace's active sources declare, by name, each with its
-   *  declared value types; null when they could not be read, absent from an older server. */
-  facet_fields?: { field: string; types: string[] }[] | null;
+   *  declared value types and `masked` when its class is one the caller's access does not
+   *  include; null when they could not be read, absent from an older server. */
+  facet_fields?: { field: string; types: string[]; masked?: boolean }[] | null;
   /** The most fields one search counts; absent from a server that counts none. */
   facet_count_fields_max?: number | null;
 }
@@ -1465,6 +1497,9 @@ export interface KnowledgeSourceProbe {
   channels?: KnowledgeSourceChannel[];
   participants?: "" | "available" | "unavailable";
   missing_scope?: string;
+  /** A recording source: each option the token cannot serve, with the scope it lacks;
+   *  the participant scope stays in `missing_scope`. Absent from an older server. */
+  missing_scopes?: KnowledgeSourceMissingScope[];
   /** A recording source read by scope: the people whose meetings it reads; `documents`
    *  then counts the newest month of the first of them. Null otherwise. */
   users?: number | null;
@@ -1573,6 +1608,13 @@ export function unattestedRepositories(e: unknown): string[] | null {
   if (!(e instanceof ApiError) || e.detail.reason !== "private_not_attested") return null;
   const named = e.detail.repositories;
   return Array.isArray(named) ? named.map(String) : [];
+}
+
+/** A recording source's option its credential cannot serve, and the first scope it
+ *  lacks for it. */
+export interface KnowledgeSourceMissingScope {
+  feature: "meeting_transcripts" | "summaries";
+  scope: string;
 }
 
 export interface KnowledgeSourceAddResult {
@@ -3039,7 +3081,7 @@ export const KIND_FORM: Record<SourceKind, { about: string; reads: string; noCre
   },
   linear: {
     about:
-      "A project tracker's projects' documents, or its teams' issues with their comments, projects, project updates and project documents. Paste a read-only API key of an account that sees them, or an app's client credentials; Loom checks the credential, and the projects or teams, before anything is stored. A private team's issues are left out.",
+      "A project tracker's projects' documents, or its teams' issues with their comments, projects, project updates and project documents. Paste a read-only API key of an account that sees them, or an app's client credentials; Loom checks the credential, and the projects or teams, before anything is stored. A private team's issues are left out unless Private teams says who reads them.",
     reads: "The credential reads the projects",
     noCredential: "Paste the read-only API key.",
   },
@@ -3088,6 +3130,67 @@ export const SLACK_PRIVATE_WORDS = {
   command: (namespace: string) => `loom namespace set ${namespace} classification=restricted --apply`,
   guide: "Restricted namespaces",
 };
+
+/** The statement a person attests for a tracker source whose private teams every reader
+ *  of the namespace reads: the server's PRIVATE_TEAMS_ATTESTATION, whose hash the stored
+ *  attestation holds. */
+export const PRIVATE_TEAMS_ATTESTATION =
+  "Every reader of this namespace may read the issues of the tracker's private teams this source reads.";
+
+/** What the Private teams choice of a tracker source of teams says, on the add form and,
+ *  read-only, in Edit items. */
+export const PRIVATE_TEAMS_WORDS = {
+  legend: "Private teams",
+  leaveOut: "Leave out",
+  leaveOutHint: "A private team's issues are not read.",
+  members: "Members of each private team",
+  membersHint:
+    "Each private team's issues are readable by that team's members, as the last sync read them; people who leave the team lose them.",
+  namespace: "Every reader of the namespace",
+  namespaceHint: "Includes people who are not members of the team.",
+  fixed: "Who reads the private teams is set when the source is added and cannot be changed later.",
+  /** Edit items' stored state of a source that leaves private teams out. */
+  leftOut: "Left out, so their issues are not read",
+  /** Edit items' note under the stored state, by whether the source holds the statement. */
+  change:
+    "Set when the source was added; to change it, remove the source, which retires its copies, then add a new one.",
+  withdraw:
+    "Set when the source was added, with the statement that every reader of the namespace may read the private teams' issues; to withdraw the statement, remove the source, which retires its copies, then add a new one that leaves private teams out or keeps them for their members.",
+};
+
+/** A stored tracker source's private teams in words, by who reads them; "" leaves them
+ *  out. */
+export function privateTeamsWords(access: PrivateAccess | ""): string {
+  if (access === "members") return PRIVATE_TEAMS_WORDS.members;
+  if (access === "namespace") return PRIVATE_TEAMS_WORDS.namespace;
+  return PRIVATE_TEAMS_WORDS.leftOut;
+}
+
+/** What the Archived issues choice of a tracker source of teams says. */
+export const ARCHIVED_WORDS = {
+  label: "Archived issues",
+  keep: "Keep",
+  keepHint: "An archived issue stays, marked archived.",
+  retire: "Retire",
+  retireHint: "An archived issue is removed from Loom at the next sync.",
+};
+
+export const ARCHIVED_OPTIONS: readonly { value: ArchivedChoice; label: string; hint: string }[] = [
+  { value: "keep", label: ARCHIVED_WORDS.keep, hint: ARCHIVED_WORDS.keepHint },
+  { value: "retire", label: ARCHIVED_WORDS.retire, hint: ARCHIVED_WORDS.retireHint },
+];
+
+/** A tracker source's private teams and archived issues as its entry answers them; null
+ *  for a source that takes neither (another kind, project items, an older server, or a
+ *  caller shown no options). */
+export function trackerOptions(
+  s: Pick<KnowledgeSource, "kind" | "kind_options">,
+): { archived: ArchivedChoice; privateTeams: PrivateAccess | "" } | null {
+  const o = s.kind === "linear" ? s.kind_options : null;
+  if (!o || (o.archived !== "keep" && o.archived !== "retire")) return null;
+  const access = o.private_teams?.access;
+  return { archived: o.archived, privateTeams: access === "members" || access === "namespace" ? access : "" };
+}
 
 /** Add choices name the active stores; stored recordings keep their generic kind label. */
 export const KIND_OPTIONS = SOURCE_KINDS.map((k) => ({
@@ -3262,6 +3365,12 @@ export interface SourceForm {
   teams: string;
   /** linear, teams or workspace: the data sets each item reads, in LINEAR_DATA_SETS order. */
   linearInclude: string[];
+  /** linear, teams or workspace: who reads the private teams' issues; "" leaves them out. */
+  privateTeams: "" | PrivateAccess;
+  /** linear, namespace access: the person attested `PRIVATE_TEAMS_ATTESTATION`. */
+  privateTeamsAttested: boolean;
+  /** linear, teams or workspace: whether an archived issue is kept or retired. */
+  archived: ArchivedChoice;
   /** notion: page ids and database ids, or their links. */
   pages: string;
   databases: string;
@@ -3437,6 +3546,8 @@ function linearTeamProblems(f: SourceForm): string[] {
     if (bad.length > 0) problems.push(`Not a team key or id: ${bad.join(", ")}.`);
   }
   if (f.linearInclude.length === 0) problems.push("Pick at least one data set.");
+  if (f.privateTeams === "namespace" && !f.privateTeamsAttested)
+    problems.push("Tick the statement under Private teams, or choose another option.");
   return problems;
 }
 
@@ -3453,6 +3564,9 @@ export function emptySourceForm(): SourceForm {
     linearScope: "projects",
     teams: "",
     linearInclude: [...LINEAR_DEFAULT_INCLUDE],
+    privateTeams: "",
+    privateTeamsAttested: false,
+    archived: "keep",
     pages: "",
     databases: "",
     notionWorkspace: false,
@@ -4266,13 +4380,19 @@ export function sourceLinks(text: string): string[] {
   return [...new Set(text.split(/\s+/).filter(Boolean))];
 }
 
-/** A shared add's `kind_options`: the author tags chosen, on gdrive the comments ticked and
- *  on github the private repositories' statement; none when each takes the kind's default. */
+/** A shared add's `kind_options`: the author tags chosen, on gdrive the comments ticked, on
+ *  github the private repositories' statement, and on a tracker source of teams the
+ *  archived issues retired and who reads the private teams, with the attestation for
+ *  namespace access; none when each takes the kind's default. */
 function addKindOptions(f: SourceForm): { kind_options?: KnowledgeSourceKindOptions } {
+  const teams = linearTeams(f);
   const options: KnowledgeSourceKindOptions = {
     ...authorTagsBody(f.authorTags).kind_options,
     ...(f.kind === "gdrive" && f.comments ? { include_comments: true } : {}),
     ...(f.kind === "github" && f.privateAttested ? { private_repositories_attested: true } : {}),
+    ...(teams && f.archived === "retire" ? { archived: "retire" as const } : {}),
+    ...(teams && f.privateTeams ? { private_teams: { access: f.privateTeams } } : {}),
+    ...(teams && f.privateTeams === "namespace" && f.privateTeamsAttested ? { private_teams_attested: true } : {}),
   };
   return Object.keys(options).length ? { kind_options: options } : {};
 }
@@ -4349,14 +4469,16 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
 export function sourceFormFingerprint(f: SourceForm): string {
   // Neither the statement, the links switch nor the source's options are what was checked:
   // changing them keeps the check. A slack source's private access is: the check reads
-  // other scopes and channels for it, and its notice names who finds the copies.
+  // other scopes and channels for it, and its notice names who finds the copies. So is a
+  // tracker source's: who reads the copies, which the check answers, follows from it.
   const {
     members_notified: _,
     recording_links: __,
     kind_options: ___,
     ...checked
   } = sourceAddBody("", "", f, true) as Record<string, unknown>;
-  return JSON.stringify(f.kind === "slack" ? { ...checked, private_channels: f.privateChannels } : checked);
+  if (f.kind === "slack") return JSON.stringify({ ...checked, private_channels: f.privateChannels });
+  return JSON.stringify(linearTeams(f) ? { ...checked, private_teams: f.privateTeams } : checked);
 }
 
 /** `next` with the members' statement cleared when what it was given for changed: the
@@ -4502,6 +4624,16 @@ export function missingScopeLine(probe: Pick<KnowledgeSourceProbe, "participants
   if (probe.missing_scope?.startsWith("meeting:"))
     return `Without ${probe.missing_scope}, meetings are stored with no participants.`;
   return "";
+}
+
+/** What a recording source's credential cannot do for the options it was given, a line
+ *  for each `missing_scopes` entry; [] when it serves them all. */
+export function missingScopesLines(source: { missing_scopes?: KnowledgeSourceMissingScope[] }): string[] {
+  return (source.missing_scopes ?? []).map((m) =>
+    m.feature === "meeting_transcripts"
+      ? `Without ${m.scope}, meetings with no cloud recording are not copied (counted as no transcript yet).`
+      : `Without ${m.scope}, meeting summaries are not read.`,
+  );
 }
 
 /** A slack source's channel items as the list answered them; from its items, with no

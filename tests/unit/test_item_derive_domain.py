@@ -317,10 +317,10 @@ def test_the_served_text_check_reads_past_its_position_or_the_last_lap_start() -
     assert text_check_from(DeriveState(SID)) == (0, "")
     st.started_at, st.finished_at = NOW - 7_200, NOW - 10
     assert text_check_from(st) == (int((NOW - 7_200) * ns) - margin, "")
-    st.text_read(NOW, (int(NOW * ns), "kb://b"))  # a full page with none behind
+    st.text_checked(NOW, (int(NOW * ns), "kb://b"))  # a full page with none behind
     assert text_check_due(st, served, NOW)
     assert text_check_from(st) == (int(NOW * ns), "kb://b")
-    st.text_read(NOW, None)  # the check ended
+    st.text_checked(NOW, None)  # the check ended
     assert not text_check_due(st, served, NOW + REPAIR_EVERY_S - 1)
     assert text_check_due(st, served, NOW + REPAIR_EVERY_S)
     assert text_check_from(st) == (int(NOW * ns) - margin, "")

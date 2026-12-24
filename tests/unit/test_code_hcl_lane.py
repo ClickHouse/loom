@@ -171,7 +171,8 @@ async def test_a_top_level_read_drops_the_row_a_root_directory_shared_until_root
     """A build that named the top level `root` gave `main.tf` and `root/variables.tf` one
     key, `root::var.region`, and the key one row, naming the file read last. A read of
     `main.tf` by this build tombstones that row, since the file no longer holds the key, and
-    `root/`'s definition has no live row until `root/variables.tf` is read again."""
+    `root/`'s definition has no live row until `root/variables.tf` is read again. Then the
+    two keys are apart: a later read of `main.tf` leaves `root/`'s row live."""
     region = b'variable "region" {\n  type = string\n}\n'
     nested = parse_hcl("root/variables.tf", region).symbols
     store = MemoryStore()
@@ -198,6 +199,8 @@ async def test_a_top_level_read_drops_the_row_a_root_directory_shared_until_root
         k: v for k, v in before.items() if k not in stamps
     }
     assert after["indexed_commit"] == "b" * 40
+    await read("main.tf", parse_hcl("main.tf", region).symbols, "c" * 40)
+    assert live() == [("/::var.region", "main.tf"), ("root::var.region", "root/variables.tf")]
 
 
 def test_module_sources_and_terragrunt_paths_resolve_to_files() -> None:

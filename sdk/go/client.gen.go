@@ -221,6 +221,9 @@ type BacklinkRelated = wire.BacklinkRelated
 // BacklinkVersion is a model used by Loom operations.
 type BacklinkVersion = wire.BacklinkVersion
 
+// BackportRule is a model used by Loom operations.
+type BackportRule = wire.BackportRule
+
 // BindingIn is a model used by Loom operations.
 type BindingIn = wire.BindingIn
 
@@ -2186,6 +2189,9 @@ type FieldRule = wire.FieldRule
 // FindingEvidence is a model used by Loom operations.
 type FindingEvidence = wire.FindingEvidence
 
+// FindingLink is a model used by Loom operations.
+type FindingLink = wire.FindingLink
+
 // FindingSection is a model used by Loom operations.
 type FindingSection = wire.FindingSection
 
@@ -2870,6 +2876,12 @@ type KnowledgeLinksAuditInput = wire.KnowledgeLinksAuditInput
 // KnowledgeLinksAuditOutput is the response from knowledge.links.audit.
 type KnowledgeLinksAuditOutput = wire.KnowledgeLinksAuditOutput
 
+// KnowledgeLinksConfirmInput is the request to knowledge.links.confirm.
+type KnowledgeLinksConfirmInput = wire.KnowledgeLinksConfirmInput
+
+// KnowledgeLinksConfirmOutput is the response from knowledge.links.confirm.
+type KnowledgeLinksConfirmOutput = wire.KnowledgeLinksConfirmOutput
+
 // KnowledgeListEntry is a model used by Loom operations.
 type KnowledgeListEntry = wire.KnowledgeListEntry
 
@@ -3101,6 +3113,9 @@ type KnowledgeSourceHeldInput = wire.KnowledgeSourceHeldInput
 // KnowledgeSourceHeldOutput is the response from knowledge.source.held.
 type KnowledgeSourceHeldOutput = wire.KnowledgeSourceHeldOutput
 
+// KnowledgeSourceIdentities is a model used by Loom operations.
+type KnowledgeSourceIdentities = wire.KnowledgeSourceIdentities
+
 // KnowledgeSourceImportArchiveInput is the request to knowledge.source.import_archive.
 type KnowledgeSourceImportArchiveInput = wire.KnowledgeSourceImportArchiveInput
 
@@ -3136,6 +3151,9 @@ type KnowledgeSourceLiveInput = wire.KnowledgeSourceLiveInput
 
 // KnowledgeSourceLiveOutput is the response from knowledge.source.live.
 type KnowledgeSourceLiveOutput = wire.KnowledgeSourceLiveOutput
+
+// KnowledgeSourceMissingScope is a model used by Loom operations.
+type KnowledgeSourceMissingScope = wire.KnowledgeSourceMissingScope
 
 // KnowledgeSourceParseLinksInput is the request to knowledge.source.parse_links.
 type KnowledgeSourceParseLinksInput = wire.KnowledgeSourceParseLinksInput
@@ -3317,6 +3335,12 @@ type KnowledgeSourceWorkerEnrollInput = wire.KnowledgeSourceWorkerEnrollInput
 // KnowledgeSourceWorkerEnrollOutput is the response from knowledge.source.worker_enroll.
 type KnowledgeSourceWorkerEnrollOutput = wire.KnowledgeSourceWorkerEnrollOutput
 
+// KnowledgeSourceWorkerIdentityGroup is a model used by Loom operations.
+type KnowledgeSourceWorkerIdentityGroup = wire.KnowledgeSourceWorkerIdentityGroup
+
+// KnowledgeSourceWorkerIdentityUser is a model used by Loom operations.
+type KnowledgeSourceWorkerIdentityUser = wire.KnowledgeSourceWorkerIdentityUser
+
 // KnowledgeSourceWorkerItem is a model used by Loom operations.
 type KnowledgeSourceWorkerItem = wire.KnowledgeSourceWorkerItem
 
@@ -3343,6 +3367,12 @@ type KnowledgeSourceWorkerProfilesInput = wire.KnowledgeSourceWorkerProfilesInpu
 
 // KnowledgeSourceWorkerProfilesOutput is the response from knowledge.source.worker_profiles.
 type KnowledgeSourceWorkerProfilesOutput = wire.KnowledgeSourceWorkerProfilesOutput
+
+// KnowledgeSourceWorkerPutIdentitiesInput is the request to knowledge.source.worker.put_identities.
+type KnowledgeSourceWorkerPutIdentitiesInput = wire.KnowledgeSourceWorkerPutIdentitiesInput
+
+// KnowledgeSourceWorkerPutIdentitiesOutput is the response from knowledge.source.worker.put_identities.
+type KnowledgeSourceWorkerPutIdentitiesOutput = wire.KnowledgeSourceWorkerPutIdentitiesOutput
 
 // KnowledgeSourceWorkerPutInput is the request to knowledge.source.worker.put.
 type KnowledgeSourceWorkerPutInput = wire.KnowledgeSourceWorkerPutInput
@@ -5993,6 +6023,9 @@ type SchemaFieldInput = wire.SchemaFieldInput
 // SchemaFieldOutput is a model used by Loom operations.
 type SchemaFieldOutput = wire.SchemaFieldOutput
 
+// SchemaLinkInput is a model used by Loom operations.
+type SchemaLinkInput = wire.SchemaLinkInput
+
 // ScopeStatus is a model used by Loom operations.
 type ScopeStatus = wire.ScopeStatus
 
@@ -6128,6 +6161,9 @@ type SettledRow = wire.SettledRow
 // Silent is a model used by Loom operations.
 type Silent = wire.Silent
 
+// SkillApproval is a model used by Loom operations.
+type SkillApproval = wire.SkillApproval
+
 // SkillBinding is a model used by Loom operations.
 type SkillBinding = wire.SkillBinding
 
@@ -6211,6 +6247,12 @@ type SkillOperation = wire.SkillOperation
 
 // SkillOrigin is a model used by Loom operations.
 type SkillOrigin = wire.SkillOrigin
+
+// SkillReviewInput is the request to skill.review.
+type SkillReviewInput = wire.SkillReviewInput
+
+// SkillReviewOutput is the response from skill.review.
+type SkillReviewOutput = wire.SkillReviewOutput
 
 // SkillRow is a model used by Loom operations.
 type SkillRow = wire.SkillRow
@@ -10586,6 +10628,17 @@ func (s KnowledgeService) LinksAudit(ctx context.Context, in KnowledgeLinksAudit
 	return callOperation[KnowledgeLinksAuditOutput](s.client, ctx, "knowledge.links.audit", in)
 }
 
+// LinksConfirm calls knowledge.links.confirm.
+func (s KnowledgeService) LinksConfirm(ctx context.Context, in KnowledgeLinksConfirmInput) (*KnowledgeLinksConfirmOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeLinksConfirmOutput](s.client, ctx, "knowledge.links.confirm", in)
+}
+
 // List calls knowledge.list.
 // Use WithInput to supply additional request fields.
 func (s KnowledgeService) List(ctx context.Context, opts ...Option[KnowledgeListInput]) (*KnowledgeListOutput, error) {
@@ -11125,6 +11178,17 @@ func (s KnowledgeService) SourceWorkerPut(ctx context.Context, in KnowledgeSourc
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeSourceWorkerPutOutput](s.client, ctx, "knowledge.source.worker.put", in)
+}
+
+// SourceWorkerPutIdentities calls knowledge.source.worker.put_identities.
+func (s KnowledgeService) SourceWorkerPutIdentities(ctx context.Context, in KnowledgeSourceWorkerPutIdentitiesInput) (*KnowledgeSourceWorkerPutIdentitiesOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceWorkerPutIdentitiesOutput](s.client, ctx, "knowledge.source.worker.put_identities", in)
 }
 
 // SourceWorkerRenew calls knowledge.source.worker.renew.
@@ -14656,6 +14720,17 @@ func (s SkillService) List(ctx context.Context, opts ...Option[SkillListInput]) 
 	return callOperation[SkillListOutput](s.client, ctx, "skill.list", in)
 }
 
+// Review calls skill.review.
+func (s SkillService) Review(ctx context.Context, in SkillReviewInput) (*SkillReviewOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[SkillReviewOutput](s.client, ctx, "skill.review", in)
+}
+
 // Save calls skill.save.
 func (s SkillService) Save(ctx context.Context, in SkillSaveInput) (*SkillSaveOutput, error) {
 	if in.Namespace == "" {
@@ -15614,7 +15689,7 @@ var operationPolicies = map[string]operationPolicy{
 	"cost.budget_status":                     {idempotent: true, readOnly: true, replays: true},
 	"cost.record_turns":                      {idempotent: true, readOnly: false, replays: true},
 	"cost.summary":                           {idempotent: true, readOnly: true, replays: true},
-	"credentials.list":                       {idempotent: true, readOnly: false, replays: true},
+	"credentials.list":                       {idempotent: true, readOnly: false, replays: false},
 	"curator.opinions_request":               {idempotent: true, readOnly: false, replays: true},
 	"curator.status":                         {idempotent: true, readOnly: false, replays: true},
 	"decision.outcome":                       {idempotent: false, readOnly: false, replays: true},
@@ -15629,7 +15704,7 @@ var operationPolicies = map[string]operationPolicy{
 	"delegation.consent_link":                {idempotent: true, readOnly: false, replays: false},
 	"delegation.grant":                       {idempotent: false, readOnly: false, replays: false},
 	"delegation.list":                        {idempotent: true, readOnly: true, replays: true},
-	"delegation.revoke":                      {idempotent: true, readOnly: false, replays: true},
+	"delegation.revoke":                      {idempotent: true, readOnly: false, replays: false},
 	"entity.decide":                          {idempotent: true, readOnly: false, replays: false},
 	"entity.history":                         {idempotent: true, readOnly: true, replays: true},
 	"entity.suggestions":                     {idempotent: true, readOnly: false, replays: false},
@@ -15720,6 +15795,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.legal_hold.release":           {idempotent: false, readOnly: false, replays: true},
 	"knowledge.legal_hold.update":            {idempotent: false, readOnly: false, replays: true},
 	"knowledge.links.audit":                  {idempotent: false, readOnly: false, replays: true},
+	"knowledge.links.confirm":                {idempotent: true, readOnly: false, replays: true},
 	"knowledge.list":                         {idempotent: true, readOnly: true, replays: true},
 	"knowledge.move":                         {idempotent: true, readOnly: false, replays: true},
 	"knowledge.outline":                      {idempotent: true, readOnly: true, replays: true},
@@ -15762,6 +15838,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.source.worker.claim":          {idempotent: false, readOnly: false, replays: false},
 	"knowledge.source.worker.commit":         {idempotent: false, readOnly: false, replays: true},
 	"knowledge.source.worker.put":            {idempotent: false, readOnly: false, replays: false},
+	"knowledge.source.worker.put_identities": {idempotent: false, readOnly: false, replays: false},
 	"knowledge.source.worker.renew":          {idempotent: false, readOnly: false, replays: false},
 	"knowledge.source.worker.stored":         {idempotent: true, readOnly: false, replays: true},
 	"knowledge.source.worker_accounts":       {idempotent: true, readOnly: true, replays: true},
@@ -16030,6 +16107,7 @@ var operationPolicies = map[string]operationPolicy{
 	"skill.fork":                             {idempotent: true, readOnly: false, replays: true},
 	"skill.get":                              {idempotent: true, readOnly: true, replays: true},
 	"skill.list":                             {idempotent: true, readOnly: true, replays: true},
+	"skill.review":                           {idempotent: true, readOnly: false, replays: true},
 	"skill.save":                             {idempotent: true, readOnly: false, replays: true},
 	"skill.usage":                            {idempotent: true, readOnly: true, replays: true},
 	"stewardship.assign":                     {idempotent: true, readOnly: false, replays: true},
@@ -16140,6 +16218,15 @@ var sessionContentOperations = map[string]bool{
 	"working_memory.set":        true,
 }
 
+// Operations that store content under a label the server computes: a client
+// built with RequireWriteLabels sends one only once the server reports labels
+// enforced.
+var storesContentOperations = map[string]bool{
+	"knowledge.upsert": true,
+	"memory.pin":       true,
+	"memory.set":       true,
+}
+
 // Operations whose answer carries the coverage block: the request fields that ask
 // for another time, and the answer field that holds the block.
 var pastTimeOperations = map[string]pastTimeOperation{
@@ -16174,7 +16261,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"code.review_brief":                      {{"order", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"code.repo.set_documents":                {{"auto_anchor_exclude", ""}, {"auto_anchors", ""}, {"body_marks", ""}, {"description", "card"}, {"item_descriptions", "card"}, {"tags", "card"}, {"audience", "audience"}},
 	"code.repo.set_pr_decisions":             {{"read_back", "read_back"}},
-	"collection.settings_set":                {{"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"dry_run", ""}},
+	"collection.settings_set":                {{"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"dry_run", ""}, {"facet_person_grouping", ""}},
 	"conversation.search":                    {{"page", ""}, {"audience", "audience"}},
 	"cost.summary":                           {{"measures", ""}, {"reply_offset", ""}},
 	"decision.precedents":                    {{"namespaces", ""}, {"page", ""}, {"audience", "audience"}},
@@ -16182,8 +16269,9 @@ var appliedFieldOperations = map[string][]appliedField{
 	"delegation.consent_link":                {{"audiences", "audiences"}},
 	"erasure.list":                           {{"person_email", ""}, {"reply_offset", ""}},
 	"facts.traverse":                         {{"closure", ""}, {"reply_offset", ""}, {"audience", "audience"}},
+	"grants.create":                          {{"field_classes", ""}},
 	"insights.query":                         {{"doc_sets", "doc_sets"}, {"audience", "audience"}},
-	"namespace.register":                     {{"archived_down_rank_factor", ""}, {"archived_on", ""}, {"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"classification", "classification"}, {"clean_up_auto", ""}, {"document_auto_anchors", "document_rules"}, {"document_repo", "document_rules"}, {"document_review", "document_rules"}, {"dry_run", ""}, {"link_suggestions", ""}, {"memory_protection", "memory_protection"}, {"preferred_namespaces", ""}, {"protected_prefixes", "document_rules"}},
+	"namespace.register":                     {{"archived_down_rank_factor", ""}, {"archived_on", ""}, {"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"classification", "classification"}, {"clean_up_auto", ""}, {"document_auto_anchors", "document_rules"}, {"document_repo", "document_rules"}, {"document_review", "document_rules"}, {"dry_run", ""}, {"facet_person_grouping", ""}, {"link_suggestions", ""}, {"memory_protection", "memory_protection"}, {"preferred_namespaces", ""}, {"protected_prefixes", "document_rules"}},
 	"namespace.list_mine":                    {{"include_review_counts", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"namespace.register_ontology":            {{"code_refs", ""}, {"if_match_sha256", ""}, {"transitive", ""}, {"usage_notes", ""}, {"audience", "audience"}},
 	"namespace.list_ontology":                {{"names", ""}, {"reply_offset", ""}, {"audience", "audience"}},
@@ -16231,6 +16319,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"search.query":                           {{"block_types", ""}, {"collapse_documents", ""}, {"contains", ""}, {"contains_whole", ""}, {"date", ""}, {"exclude", ""}, {"exclude_tags", ""}, {"expand", ""}, {"facet_counts", ""}, {"facet_values", ""}, {"facets", ""}, {"formats", ""}, {"include_turns", ""}, {"kinds", ""}, {"lifecycle", ""}, {"linked_to", ""}, {"live_deadline_ms", ""}, {"match", ""}, {"namespaces", ""}, {"not_linked", ""}, {"order", ""}, {"recheck_permissions", ""}, {"reply_chars", ""}, {"session_ids", ""}, {"since", ""}, {"source_classes", ""}, {"sources", ""}, {"tags_every", ""}, {"until", ""}, {"uri_prefix", ""}, {"audience", "audience"}},
 	"session.brief_list":                     {{"branch", ""}, {"key_prefixes", ""}, {"repo", ""}, {"saved_within_days", ""}, {"state", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"skill.decide":                           {{"dry_run", "dry_run"}, {"audience", "audience"}},
+	"stewardship.assign":                     {{"dry_run", "dry_run"}, {"audience", "audience"}},
 	"task.counts":                            {{"question_namespaces", ""}, {"reply_offset", ""}},
 	"task.history":                           {{"since_seq", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"task.list":                              {{"for_me", ""}, {"reply_offset", ""}, {"audience", "audience"}},
@@ -16490,7 +16579,6 @@ var appliedFieldOperations = map[string][]appliedField{
 	"skill.list":                             {{"reply_offset", ""}, {"audience", "audience"}},
 	"skill.save":                             {{"audience", "audience"}},
 	"skill.usage":                            {{"reply_offset", ""}},
-	"stewardship.assign":                     {{"audience", "audience"}},
 	"stewardship.get":                        {{"reply_offset", ""}, {"audience", "audience"}},
 	"stewardship.list":                       {{"reply_offset", ""}, {"audience", "audience"}},
 	"stewardship.review":                     {{"audience", "audience"}},

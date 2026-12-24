@@ -191,6 +191,19 @@ def test_every_field_an_input_marks_ledger_hidden_is_listed() -> None:
     assert marked == sorted((op_name, field) for op_name, field, _, _ in _HIDDEN)
 
 
+def test_every_input_field_named_alias_id_is_ledger_hidden() -> None:
+    """Fails when an op's input takes an alias's id without `LEDGER_HIDDEN`: the id is an
+    unkeyed hash of its address (`alias_rows.alias_id`), so whichever op takes it hides it."""
+    takes = [
+        (op.name, info)
+        for op in ALL_OPERATIONS
+        for name, info in op.input_model.model_fields.items()
+        if name == "alias_id"
+    ]
+    assert takes
+    assert [n for n, info in takes if not any(m is LEDGER_HIDDEN for m in info.metadata)] == []
+
+
 _ROOT = Path(__file__).resolve().parents[2]
 # The keyed hashes an audit row or a proof holds a caller's value as.
 _KEYED_HASHES = frozenset(

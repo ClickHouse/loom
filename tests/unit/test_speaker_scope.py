@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from server.erasure.domain import scopes
+from server.erasure.domain.person_hash import person_hash
 from server.erasure.domain.speaker_match import HashedPerson, label_hash
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH
 
@@ -63,6 +64,32 @@ def test_the_stored_form_parses_hashed_and_holds_no_clear_identifier() -> None:
     assert scope.narrowed["eng"]["kb://eng/m1"] == (label_hash("o", "Ana Ruiz"),)
     assert len(scope.speaker_names) == 2
     assert scope.title_tokens
+
+
+def test_the_ids_found_by_identity_join_the_stored_ids_of_their_kind_sorted_once() -> None:
+    """Fails when a found id is stored beside the request's of another kind, in another
+    order or twice, so one person's erasure fences differ by how the id was found, or when
+    no found id changes the stored text."""
+    given = person_hash("o", "slack_id", "U0123")
+    member = [person_hash("o", "slack_id", "W0999"), given]
+    uid = [person_hash("o", "uid", "linear:a0000001-aaaa-4aaa-8aaa-000000000001")]
+
+    def stored(found: scopes.IdentifiedHashes | None = None) -> str:
+        return scopes.hash_speaker_scope(
+            "o",
+            scopes.parse_speaker_scope(_request()),
+            preview_sha256="b" * 64,
+            narrowed={},
+            decisions_reach="scope",
+            **({} if found is None else {"identified": found}),
+        )
+
+    both = stored(scopes.IdentifiedHashes(frozenset(member), frozenset(uid)))
+    scope = scopes.parse_speaker_scope(both)
+    assert (scope.slack_user_ids, scope.upstream_ids) == (tuple(sorted(member)), tuple(uid))
+    assert stored(scopes.IdentifiedHashes()) == stored()
+    assert "upstream_ids" not in json.loads(stored())["identifiers"]
+    assert "W0999" not in both and "a0000001" not in both
 
 
 @pytest.mark.parametrize(
@@ -167,6 +194,27 @@ def test_a_speaker_fence_covers_the_documents_of_each_mirror_it_includes() -> No
     # A mirror line that is no mirror's name fences every namespace.
     broken = _fence_form(stored).replace(MIRROR, "eng-copy")
     assert scopes.may_cover_documents("speaker", broken, LEFT)
+
+
+def test_a_speaker_scope_fences_the_mention_links_its_entity_step_reaches() -> None:
+    """Fails when the link target check pass writes a check row back after a speaker
+    erasure's entity step deleted its link: an org-wide confirmation reaches every
+    namespace, a namespace admin's its scope's namespaces and no mirror."""
+    org_wide = _stored("org")
+    scoped = _stored(mirrors={MIRROR: "include"})
+    for value in (org_wide, _fence_form(org_wide)):
+        assert scopes.may_cover_links("speaker", value, "sales")
+        assert not scopes.may_cover("speaker", value, "sales")
+    for value in (scoped, _fence_form(scoped)):
+        assert scopes.may_cover_links("speaker", value, "eng")
+        assert not scopes.may_cover_links("speaker", value, "sales")
+        assert not scopes.may_cover_links("speaker", value, MIRROR)
+    # An unreadable value fences every namespace's links; any other scope answers as
+    # `may_cover` does.
+    assert scopes.may_cover_links("speaker", "not json", "sales")
+    assert scopes.may_cover_links("user_id", "ada", "sales")
+    assert scopes.may_cover_links("namespace", "eng", "eng")
+    assert not scopes.may_cover_links("namespace", "eng", "sales")
 
 
 def test_a_stored_scope_says_it_reads_an_included_mirror_by_every_version() -> None:

@@ -106,7 +106,6 @@ server/code/app/index/tier_health.py::record::1                                 
 server/code/app/index/tier_health.py::refresh_failing::1                               logged_only_nonanswer  # the registry refresh timer's failing-tier snapshot keeps its last reading
 server/code/app/index_status.py::_commit_missing::1                                    noted_by_caller  # lag_between notes git_mirror: lag_unknown
 server/code/app/index_status.py::_publish_status_snapshot::1                           write
-server/code/app/index_status.py::_refresh_repo_status::1                               logged_only_nonanswer
 server/code/app/index_status.py::_table_summary_cached::2                              write
 server/code/app/index_status.py::published_status_snapshot::1                          cache_fallback
 server/code/app/ingest.py::_one_refresh::1                                            write
@@ -218,6 +217,7 @@ server/knowledge/app/hold_release.py::_finish_scrubs::1                         
 server/knowledge/app/hold_release.py::_finish_scrubs::2                                logged_only_nonanswer  # one namespace's delete of a scrubbed hold's older versions; the next pass tries again
 server/knowledge/app/hold_release.py::_judge::1                                        logged_only_nonanswer  # one cause's evaluator failing keeps its records deferred; the release leg goes on
 server/knowledge/app/hold_release.py::_guarded::1                                      logged_only_nonanswer  # one namespace's release failing keeps its records deferred; the next round walks it again
+server/knowledge/app/identity_stream.py::write_cap::1                                  fail_closed  # an over-cap count that cannot be read stores '*', which caps every reader of the source until a later turn counts it
 server/knowledge/app/ingest.py::_media_format::timeout::1                              answer  # a transcriber not read in time is listed with available null, the value knowledge.formats answers for a service it could not read
 server/knowledge/app/ingest.py::_queue_media::timeout::1                               answer  # a transcriber not read in time queues the job pending, as one that cannot be read: the transcribe stage reads its route again
 server/knowledge/app/ingest_run.py::_map_published::1                                  logged_only_nonanswer  # the ingest worker's turn-map step for a published transcript: the job ends ready and its document reads its 5-minute sections
@@ -225,6 +225,7 @@ server/knowledge/app/ingest_run.py::_run_recheck::1                             
 server/knowledge/app/ingest_run.py::_transcribe_once::1                                logged_only_nonanswer  # the transcribe worker's job run; the job ends in a state (_after_failure)
 server/knowledge/app/ingest_run.py::run::1                                             logged_only_nonanswer  # the ingest worker's job run; the job ends failed with code internal
 server/knowledge/app/item_derive.py::_Page._rewrite::1                                 logged_only_nonanswer  # the derive worker's rewrite of one stored item: a failure of the store raises; any other counts against the item's revision alone (a program's own error on an unmirrored source is also logged), and the page goes on
+server/knowledge/app/item_derive.py::_Page.unstamped::1                                logged_only_nonanswer  # the derive worker's check for items a build derived from the stored text: a failed check waits its hour as one that ended, from where it was (logged for an unmirrored source), and the repair still runs
 server/knowledge/app/item_derive.py::_alias_round::1                                   logged_only_nonanswer  # the derive worker's alias catch-up: one org's failure is noted on the pass and logged, and a later pass takes the org up again
 server/knowledge/app/item_derive.py::_mirrored_turn::1                                 logged_only_nonanswer  # the derive worker's page of a mirrored source: a failure is noted on the pass as SYNC_FAILED alone, and a later pass resumes the lap from its stored cursor
 server/knowledge/app/item_derive.py::_turn::1                                          logged_only_nonanswer  # the derive worker's page of one source: a failure is noted on the pass and logged, and a later pass resumes the lap from its stored cursor
@@ -287,6 +288,7 @@ server/knowledge/app/source_access.py::_assigned_mirror_eligible::1             
 server/knowledge/app/source_access.py::_connected_eligible::1                          fail_closed  # an unverifiable connection admits no private leg, as a refused one
 server/knowledge/app/source_access.py::_eligible_sources::1                            fail_closed  # an unverifiable crawl authority admits no mirror leg, as a refused one
 server/knowledge/app/source_access.py::_reader_own_subject::1                          fail_closed  # a reader without standing owns no worker source, so no copy is admitted
+server/knowledge/app/source_access.py::_reader_reading_subject::1                      fail_closed  # a reader without standing reads no connected copy live, so a copy past its recheck age is withheld as recheck_unavailable
 server/knowledge/app/source_access.py::_worker_copy_eligible::1                        fail_closed  # unverifiable worker authority admits no copy, as a refused one
 server/knowledge/app/source_access.py::current_access_admits::1                        fail_closed  # access evidence that cannot be read admits nobody: the fresh read answers unavailable
 server/knowledge/app/source_controls.py::_after_controls_change::1                     write  # the governance row's counts after knowledge.source.set_retention, whose answer carries none; the next governance pass writes them
@@ -355,14 +357,14 @@ server/knowledge/app/source_sync_github.py::_write::1                           
 server/knowledge/app/source_sync_github.py::_write_pull::1                             logged_only_nonanswer  # the sync worker's pull request write; it waits for a later pass
 server/knowledge/app/source_sync_linear.py::_fetch_and_write::1                        logged_only_nonanswer  # the sync worker's document write; it waits for a later pass
 server/knowledge/app/source_sync_linear.py::_project_turn::timeout::1                  logged_only_nonanswer  # the sync worker's Linear project turn; recorded as credential_invalid
-server/knowledge/app/source_sync_linear_teams.py::_deferred::1                         logged_only_nonanswer  # the sync worker's read of the source's hold deferrals: unread, the turn hands no copy to the privacy removal, and a later turn hands them again
+server/knowledge/app/source_sync_linear_teams.py::_deferred::1                         logged_only_nonanswer  # the sync worker's read of the source's hold deferrals: unread, the turn hands no copy to the privacy removal and widens no list, and a later turn does both
 server/knowledge/app/source_sync_linear_teams.py::_remove_for_privacy::1               logged_only_nonanswer  # the sync worker's read of the heads it hands to the privacy removal: unread, it removes nothing, and a later turn hands them again
 server/knowledge/app/source_sync_linear_teams.py::_write::1                            logged_only_nonanswer  # the sync worker's document write; it waits for a later pass
 server/knowledge/app/source_sync_linear_teams.py::turn::timeout::1                     logged_only_nonanswer  # the sync worker's Linear team turn; recorded as credential_invalid
 server/knowledge/app/source_sync_notion.py::read_page::1                               logged_only_nonanswer  # the sync worker's page fetch; the page waits for a later pass
 server/knowledge/app/source_sync_notion.py::stored_pages::1                            logged_only_nonanswer  # the sync turn's read of its copies' turn maps: unread, it marks no copy for a re-read and the next turn reads them again
 server/knowledge/app/source_sync_notion.py::_write::1                                  logged_only_nonanswer  # the sync worker's page write; the page waits for a later pass
-server/knowledge/app/source_sync_notion.py::turn::timeout::1                           logged_only_nonanswer  # the sync worker's Notion turn; recorded as credential_invalid
+server/knowledge/app/source_sync_notion.py::_turn::timeout::1                          logged_only_nonanswer  # the sync worker's Notion turn; recorded as credential_invalid
 server/knowledge/app/source_sync_recording.py::fetch_and_write::1                      logged_only_nonanswer  # the sync worker's transcript fetch; it waits for a later pass
 server/knowledge/app/source_sync_recording.py::fetch_and_write::2                      logged_only_nonanswer  # the sync worker's transcript write; it waits for a later pass
 server/knowledge/app/source_sync_slack.py::_claimed_by_older::1                        logged_only_nonanswer  # the sync worker's Slack turn; an unread source list resolves no follow item, so no channel is followed on a guess
@@ -472,6 +474,7 @@ server/memory/app/bulk_set.py::_bulk_run_projections._projection._run::1        
 server/memory/app/bulk_set.py::_bulk_settle_verdicts::1                                write
 server/memory/app/bulk_set.py::_bulk_settle_verdicts::2                                write
 server/memory/app/bulk_set.py::_close_overtaken_edges::1                               write
+server/memory/app/bulk_set.py::_evidence_due::1                                        write
 server/memory/app/bulk_set.py::_record_evidence::1                                     write
 server/memory/app/bulk_set.py::_type_floor::1                                          cache_fallback
 server/memory/app/capacity.py::_count::1                                               telemetry
@@ -671,6 +674,8 @@ server/memory/app/period_digest.py::_write_period::5                            
 server/memory/app/period_digest.py::_write_period::6                                   logged_only_nonanswer
 server/memory/app/period_digest.py::_write_period::7                                   logged_only_nonanswer
 server/memory/app/period_digest.py::run_period_digest::1                               logged_only_nonanswer
+server/memory/app/person_identity.py::_held_back::1                                    write  # an unloaded entity key: the turn map is stored without person keys, counted unavailable; no answer reads them
+server/memory/app/person_identity.py::_link::1                                         write  # a failed record read: participants keep their own emails' keys, counted unavailable
 server/memory/app/pg_admission.py::wait_confirmed::1                                   answer  # no fallback: a failed or cut confirm keeps its markers; the wait asks again, then answers 503 PROJECTION_BEHIND at its deadline
 server/memory/app/pg_delivery.py::_beside::1                                           logged_only_nonanswer
 server/memory/app/pg_delivery.py::_confirmed::1                                        logged_only_nonanswer  # a lane's send: what no confirm saw is cleared with markers, which a sweep or a search's wait deletes

@@ -300,4 +300,6 @@ def test_the_bounds_are_the_ops_bounds() -> None:
     taken = {
         name for name, op in _WIRE.items() if "rate_limit_answers" in op["input"]["properties"]
     }
-    assert taken == {f"knowledge.source.worker.{op}" for op in ("commit", "put", "renew")}
+    assert taken == {
+        f"knowledge.source.worker.{op}" for op in ("commit", "put", "put_identities", "renew")
+    }

@@ -14,7 +14,8 @@ and any token's write claim (`ns_write`), must also reach it, so a join never ta
 token past the claim it was minted with.
 
 `authorize_op` is the transports' gate; `assert_own_row` is the handlers'
-second check, once the row is known.
+second check, once the row is known (`assert_own_unread_row` for a row the caller may
+not read).
 """
 
 from __future__ import annotations
@@ -183,21 +184,24 @@ def refusal_hint(existing: Any, *, op: str, hidden: bool = False) -> dict[str, A
     }
 
 
+def _written_by_caller(row: Any) -> bool:
+    """Whether the server-stamped `actor` of `row` is the caller's."""
+    from server.memory.app.provenance import writer_actor
+
+    mine = writer_actor()
+    return bool(mine) and str(getattr(row, "actor", "") or "") == mine
+
+
 def assert_own_row(existing: Any, *, op: str, hidden: bool = False) -> None:
     """The second check: under the member rule, a row written by another principal (its
     server-stamped `actor`) is refused 403 — a member revises and deletes only their own
     rows — with a `hint` naming the author, the key and what the member can do instead
     (`hidden` as for `refusal_hint`). A no-op for a call the ordinary gate admitted (a
     maintainer), or when there is no row."""
-    if existing is None or not _member_write.get():
+    if existing is None or not _member_write.get() or _written_by_caller(existing):
         return
     from fastapi import HTTPException
 
-    from server.memory.app.provenance import writer_actor
-
-    mine = writer_actor()
-    if mine and str(getattr(existing, "actor", "") or "") == mine:
-        return
     hint = refusal_hint(existing, op=op, hidden=hidden)
     raise HTTPException(
         status_code=403,
@@ -210,5 +214,27 @@ def assert_own_row(existing: Any, *, op: str, hidden: bool = False) -> None:
                 f"Instead: {'; or '.join(hint['next'])}."
             ),
             "hint": hint,
+        },
+    )
+
+
+def assert_own_unread_row(row: Any, key: str, *, op: str) -> None:
+    """`assert_own_row` for a row the caller may not read, such as a head another label
+    set wrote under the key: the refusal names the key the caller sent and nothing of the
+    row, no author, kind or namespace."""
+    if row is None or not _member_write.get() or _written_by_caller(row):
+        return
+    from fastapi import HTTPException
+
+    raise HTTPException(
+        status_code=403,
+        detail={
+            "code": "AUTH_INSUFFICIENT",
+            "message": (
+                f"{op}: {key!r} holds a row another principal wrote; a member of this code "
+                "namespace may change only the rows they wrote. Store the rule under its "
+                "own key."
+            ),
+            "memory_key": key,
         },
     )

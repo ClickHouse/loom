@@ -50,10 +50,11 @@ def test_the_canonical_remote_is_the_one_the_server_hashes(url: str) -> None:
     canonical = _checkout.canonical_remote(url)
     assert canonical == "git.example/acme/api" and "made-up" not in canonical
     assert reference_tag(url) == reference_tag(canonical) == "repo:f838eeb29e"
+    assert _checkout.repo_id(url) == "f838eeb29e"
 
 
 def test_a_reference_with_no_host_has_no_canonical_remote() -> None:
-    assert _checkout.canonical_remote("acme/api") == ""
+    assert _checkout.canonical_remote("acme/api") == _checkout.repo_id("acme/api") == ""
 
 
 def test_a_repo_reference_is_sent_without_a_credential() -> None:

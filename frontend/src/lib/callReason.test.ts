@@ -245,6 +245,11 @@ describe("PAGE_OP_MIN_ROLE", () => {
     expect(PAGE_OP_MIN_ROLE["knowledge.access.explain"]).toBe("admin");
   });
 
+  // Fails when a finding's Confirm in the Links section is offered to a role below the registry's.
+  it("carries a finding's Confirm at namespace admin", () => {
+    expect(PAGE_OP_MIN_ROLE["knowledge.links.confirm"]).toBe("admin");
+  });
+
   // An op in both maps would have two roles to keep in step, and `callReason` reads this one.
   it("holds no op that canCall.ts's table holds", () => {
     expect(Object.keys(PAGE_OP_MIN_ROLE).filter((op) => op in OP_MIN_ROLE)).toEqual([]);

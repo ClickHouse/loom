@@ -56,7 +56,7 @@ Discover the namespaces in the org a person can join or ask for: public ones and
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `query` | `str` | `''` | Substring match on the namespace name or description, or on a public namespace's guide summary. |
 | `limit` | `int` | `50` | At most this many rows, most members first. |
-| `include_closed` | `bool` | `False` | `closed` rows (bench/scratch) are omitted unless asked for, and then listed only where the caller, or a delegated token's creator, holds a grant or request, or to a flat admin. |
+| `include_closed` | `bool` | `False` | `closed` rows (bench/scratch) are omitted unless asked for, and then listed only where the caller, or a delegated token's creator, holds a grant or request, or to a flat admin (a delegated token only where its creator holds an admin grant… |
 | `kinds` | `list[str]` | *(computed)* | Only these kinds (`memory`, `code`, `bench`), e.g. ["code"] for the Code view; empty lists every kind. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
@@ -177,7 +177,7 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `found` | `bool` | False when the namespace has no registry row; every other field is then None, or 0 and false for the recording change time and the ownership fields. |
+| `found` | `bool` | False when the namespace has no registry row; every other field is then None, or 0 and false for the recording change time and the ownership fields, false for `memory_protection_ready` and '' for `document_rules_note`. |
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `kind` | `str \| None` | `memory`, `code` (an indexed repository branch) or `bench` (a throwaway harness). |
 | `owner_email` | `str \| None` | The subject named as owner when the namespace was registered. |
@@ -231,6 +231,7 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 | `preferred_namespaces` | `list[str] \| None` | The namespaces that replace it, only those the caller reaches; None when not found. |
 | `archived_down_rank_factor` | `float \| None` | The factor a search's lifecycle down_rank multiplies its archived hits by; None when the server's search_archived_down_rank_factor applies. |
 | `attribution_opt_out` | `list[OptOutEntryOut] \| None` | The attribution opt-out list, oldest first; null unless the caller administers the namespace. |
+| `facet_person_grouping` | `Literal['allow', 'deny'] \| None` | `deny` when facet counts and facets group_by over person-typed fields are refused here (a stored value this build does not know reads as deny), else `allow`; None when not found. |
 | `created_at` | `datetime \| None` | When the namespace was first registered (UTC). |
 | `updated_at` | `datetime \| None` | When the registry row was last written (UTC). |
 
@@ -499,7 +500,7 @@ List namespaces the caller is a member of (own + granted).
 
 ## `namespace.list_ontology`
 
-List the ontology terms (entity and relation kinds) registered for a namespace, with the seed relations the namespace does not register itself; with `names`, those with one of the names or aliases…
+List the ontology terms (entity and relation kinds) registered for a namespace, with the seed relations the namespace does not register itself, and each decision relation's seed entry in place of the…
 
 `POST /v1/namespace.list_ontology` · MCP `loom_namespace_list_ontology` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
 
@@ -595,12 +596,13 @@ Create a shared memory workspace within an org; on a new name the caller (a dele
 | `curator_mode` | `Literal['off', 'findings', 'assist'] \| None` | `None` | `off`, `findings` or `assist`, which calls a model: In this mode the curator sends content of this namespace to the deployment's model provider: the namespace's guide, the text of each pending proposal of its shared scope that is not… |
 | `review_policy` | `Literal['off', 'independent'] \| None` | `None` | Whether new shared memory (no `user_id` and no `session_id`) from a service account or a pipeline is refused with 403 `AUTH_INSUFFICIENT`, reason `review_required`: `off` (the default) or `independent`. |
 | `memory_protection` | `Literal['off', 'people'] \| None` | `None` | Who may change a memory a person pinned or verified: `off` (the default), any writer, or `people`, only a person on their own call. |
-| `clean_up_auto` | `Literal['', 'misleading', 'misleading_and_unused'] \| None` | `None` | Whether Loom expires memories here on its own once a day: '' (the default) does not, `misleading` expires those agents reported as misleading at least twice and more often than used, `misleading_and_unused` also those served on 10 or more… |
+| `clean_up_auto` | `Literal['', 'misleading', 'misleading_and_unused'] \| None` | `None` | Whether Loom expires memories here daily; left out keeps the stored choice, the empty string turns it off, `misleading` expires those agents reported as misleading at least twice and more often than used, and `misleading_and_unused` also… |
 | `archived_on` | `date \| None` | `None` | The date the namespace is archived from: searches label its hits archived and name its replacements; null clears it. |
 | `preferred_namespaces` | `list[str] \| None` | `None` | The namespaces that replace this one, at most 8; [] clears them and null keeps them. |
 | `archived_down_rank_factor` | `float \| None` | `None` | The factor, 0 to 1, a search with lifecycle down_rank multiplies this namespace's archived hits by; null uses the server's search_archived_down_rank_factor. |
 | `attribution_opt_out_add` | `list[str] \| None` | `None` | People to add to the attribution opt-out list: an email, or `Name <email>` so a transcript that shows only the name is covered too. |
 | `attribution_opt_out_remove` | `list[str] \| None` | `None` | Emails to take off the attribution opt-out list. |
+| `facet_person_grouping` | `Literal['allow', 'deny'] \| None` | `None` | `deny` refuses facet counts and facets group_by over person-typed fields in this namespace, while a filter on one person still works; a new namespace allows them, and null keeps the stored value. |
 | `dry_run` | `bool` | `False` | Answer the preview of the call's previewed changes (the attribution opt-out list) with its `preview_sha256`, and write nothing. |
 | `preview_sha256` | `str \| None` | `None` | The `preview_sha256` the dry run of this same change answered: confirms every previewed change of the call. |
 
@@ -680,7 +682,7 @@ Register an entity type or relation verb for a namespace.
 | `name` | `str` | The name registered (echoes the request). |
 | `status` | `str` | The status stored (echoes the request). |
 | `previous` | `_OntologyEntry \| None` | The entry before this call: the stored one, the seed entry of the name, or null. |
-| `entry` | `_OntologyEntry \| None` | The entry as list_ontology now serves it; null from a server a release behind. |
+| `entry` | `_OntologyEntry \| None` | The entry as list_ontology now serves it, for a decision relation's name the namespace's own row (listed with origin `namespace`); null from a server a release behind. |
 | `sha256` | `str` | Digest of the entry now stored, as list_ontology serves it. |
 | `written` | `bool` | False when the stored entry already equalled the request: nothing was stored and nothing needs retrying. |
 

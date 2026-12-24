@@ -2939,7 +2939,7 @@
           "default": 60.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds an entry's chunk counts are cached while it is still building: they move then without a watermark moving."
+          "description": "Seconds an entry's chunk counts, and the compiler producers its tree calls for, are cached while it is still building: the counts move then without a watermark moving."
         },
         "code_status_ledger_passes_ttl_s": {
           "default": 15.0,
@@ -2957,7 +2957,7 @@
           "default": 600.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds an indexed entry's chunk counts are cached once it is no longer building."
+          "description": "Seconds an indexed entry's chunk counts, and the compiler producers its tree calls for, are cached once it is no longer building."
         },
         "code_status_symbol_stats_ttl_s": {
           "default": 600.0,
@@ -2969,7 +2969,7 @@
           "default": 30.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds one (org, namespace)'s index status serves every caller before it is computed again."
+          "description": "Seconds one (org, namespace)'s index status serves every caller before it is computed again. The process computes a bounded number of statuses at a time, one at a time for each (org, namespace): a status that cannot start before it is one TTL old, counted from its date (taken before the state read it is built on), answers 503 OVERLOADED, and so does a `code.repos` listing that needs it. Raise the TTL for a listing refused on every call."
         },
         "code_summary_churn_days": {
           "default": 365,
@@ -3790,6 +3790,11 @@
           "type": "string",
           "description": "What facts.traverse's per-hop trim ranks by: `co_occur` (most co-mentioned pairs), `specificity` (via_co_occur / degree; request option only, it fills hop 1 with singletons) or `cosine` (via_co_occur / sqrt(degree))."
         },
+        "field_classes_custom": {
+          "default": "",
+          "type": "string",
+          "description": "Comma-separated custom field classes, beside the built-in contact, customer_id and security_posture: lowercase letters, digits and _, starting with a letter, at most 64 characters and 64 names. A facet or grant naming a class defined in neither is refused (422). Removing a name refuses new uses only: stored ones still mask and unmask."
+        },
         "git_history": {
           "default": "local",
           "enum": [
@@ -4146,6 +4151,13 @@
           "type": "integer",
           "description": "Live chunks from which a namespace's keyword ranking reads only the postings that can reach the page, with the same results; a smaller namespace scores every posting."
         },
+        "knowledge_change_alias_commits_max": {
+          "default": 50,
+          "maximum": 5000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Commits a github pull request is aliased by (merge and head first), 1 to 5,000; each 100 past the first costs one more GraphQL query, and the rest count as `commits_omitted`."
+        },
         "knowledge_chunk_terms_behind_interval_seconds": {
           "default": 10,
           "maximum": 60,
@@ -4480,7 +4492,7 @@
           "maximum": 100000,
           "minimum": 1,
           "type": "integer",
-          "description": "Groups of one person counted for an audience that names them; past it no group grant counts, only what the person's own grants and everyone's admit."
+          "description": "Groups of one person counted for an audience that names them; past it no group grant counts, only what the person's own grants and everyone's admit. Also the groups of one mirrored source that admit one reader: past it no listed group of that source admits the reader, only an entry that names them, from the end of the source's next crawl publication or identity turn."
         },
         "knowledge_ingest_enabled": {
           "default": true,
@@ -4945,6 +4957,13 @@
           "minimum": 1,
           "type": "integer",
           "description": "Seconds the source governance worker waits after a pass that left work it could do at once (what a released legal hold let go beyond one pass's share); a pass with nothing left waits the worker's 900 s interval."
+        },
+        "knowledge_source_linear_comment_reconcile_days": {
+          "default": 7,
+          "maximum": 30,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Days between whole comment listings of a tracker team: a comment deleted upstream with no other change to its issue leaves the issue's copy within this many days."
         },
         "knowledge_source_max_documents": {
           "default": 500000,
@@ -8314,7 +8333,7 @@
           "default": 2000,
           "minimum": 1,
           "type": "integer",
-          "description": "Milliseconds a Postgres write (a memory or knowledge commit, a dataset write, a ClickHouse send, an intake check, a shared-row write, the digest) or a `memory.redact` waits for any one lock before answering a retryable 503, so a long knowledge erasure, a forget or a slow commit does not hold every pooled connection it blocks. A memory write does not wait for its namespace's refusal lock or its user's erasure lock: an erasure holding one answers it 503 at once. It is also how long a read that judges a head once it settles (a write whose commit answer was lost, a sensitivity relabel's close of its owed facts, by the sweep or the projection repair) waits on each head's lock, and how long a read that drops a knowledge head ClickHouse no longer backs waits for each lock it takes (its namespace's, its org's rows) before it leaves the head to a later read."
+          "description": "Milliseconds a Postgres write (a memory or knowledge commit, a dataset write, a ClickHouse send, an intake check, a shared-row write, the digest) or a `memory.redact` waits for any one lock before answering a retryable 503, so a long knowledge erasure, a forget or a slow commit does not hold every pooled connection it blocks. A memory write does not wait for its namespace's refusal lock or its user's erasure lock: an erasure holding one answers it 503 at once. It is also how long a read that judges a head once it settles (a write whose commit answer was lost, a sensitivity relabel's close of its owed facts, by the sweep or the projection repair) waits on each head's lock."
         },
         "pg_content_key_retire_interval_s": {
           "default": 86400,

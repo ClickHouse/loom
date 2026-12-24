@@ -367,7 +367,7 @@ def test_a_new_name_takes_writer_by_the_gate_s_check(
     async def _admin_elsewhere(*_: Any, **__: Any) -> Role:
         return Role.ADMIN
 
-    monkeypatch.setattr(authz, "_creator_grant", _no_grant)
+    monkeypatch.setattr(authz, "creator_grant", _no_grant)
     monkeypatch.setattr("server.auth.delegation.creator_account_active", _active)
     monkeypatch.setattr("server.auth.delegation.creator_best_grant", _admin_elsewhere)
     for token in (

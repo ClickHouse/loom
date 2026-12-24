@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from server.identity.store.grants import find_active_grant, insert_row, list_active
+from server.identity.store.grants import find_active_grant, insert_row, list_active, with_classes
 
 
 class StubCH:
@@ -141,3 +141,35 @@ async def test_lineage_reach_reads_the_postgres_head(monkeypatch: pytest.MonkeyP
     assert "namespace = ANY($2::text[])" in sql and "GROUP BY subject" in sql
     assert args == ("acme", ["team"])
     assert await grants.lineage_reach("acme", []) == {} and len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_row_without_classes_keeps_its_live_rows_and_a_revocation_lists_none() -> None:
+    """A grant row is written whole: one that does not name its field classes takes those
+    of its key's live row (none for a new grant) from one read, a revocation lists none,
+    and a row that names them keeps them."""
+    ch = StubCH()
+    ch.query_all_returns = [[{"namespace": "ns", "subject": "alice", "field_classes": ["contact"]}]]
+    base = {"org": "acme", "namespace": "ns", "role": "writer", "revoked_at": None, "version": 2}
+    revoked = datetime(2030, 1, 2, tzinfo=UTC)
+    rows = await with_classes(
+        [
+            {**base, "subject": "alice"},
+            {**base, "subject": "bob"},
+            {**base, "subject": "carol", "field_classes": ["customer_id"]},
+            {**base, "subject": "dave", "revoked_at": revoked},
+        ],
+        ch=ch,
+    )
+    assert [r["field_classes"] for r in rows] == [["contact"], [], ["customer_id"], []]
+    ((sql, params),) = ch.query_all_calls
+    assert "revoked_at IS NULL" in sql and "FINAL" in sql
+    assert params["org"] == "acme" and sorted(params["keys"]) == [("ns", "alice"), ("ns", "bob")]
+
+
+@pytest.mark.asyncio
+async def test_rows_that_all_name_their_classes_read_nothing() -> None:
+    ch = StubCH()
+    row = {"org": "acme", "namespace": "ns", "subject": "alice", "field_classes": []}
+    assert await with_classes([row], ch=ch) == [row]
+    assert ch.query_all_calls == []

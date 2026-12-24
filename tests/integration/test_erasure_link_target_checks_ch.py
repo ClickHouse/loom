@@ -145,7 +145,9 @@ async def test_a_user_erasure_during_a_page_leaves_no_check_row_of_its_links(
     async with stores():
         first = await link_checks.run_pass()
         spellings = await saga_steps.folded_spellings(org, user)
-        left = await census.residue_census(org, "user_id", user, spellings=spellings)
+        left = await census.residue_census(
+            org, "user_id", user, contact_keys=[], spellings=spellings
+        )
         after_first = _checks(ch_client, org)
         # The next pass waits out the erasure's ledger margin, then reads the page again.
         monkeypatch.setattr(ledger_reads, "LEDGER_CLOCK_MARGIN_S", 0)

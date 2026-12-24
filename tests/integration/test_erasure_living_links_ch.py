@@ -115,8 +115,10 @@ def test_erasing_a_sources_namespace_leaves_no_link_naming_it(
         "knowledge.upsert",
         {"namespace": src, "source_uri": SOURCE, "content": "# Refunds\n\n30 days.\n"},
     )
+    # Through knowledge.add, which labels no write: knowledge.upsert would store a page
+    # built from another namespace apart from `pages`.
     post(
-        "knowledge.upsert",
+        "knowledge.add",
         {
             "namespace": pages,
             "source_uri": PAGE,

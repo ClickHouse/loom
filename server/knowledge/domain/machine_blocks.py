@@ -315,8 +315,9 @@ def _in_hidden(text: str, raw: RawBlock, hidden: Sequence[hidden_text.HiddenSpan
     """Whether a block overlaps a passage the text hides. A block written as an HTML
     comment is hidden by its form and read all the same, but only when no other passage
     overlaps it: one in hidden text is not read. The stored spans merge overlapping
-    passages into one named by the first, so the comment exempts only a comment passage
-    that lies within the block."""
+    passages into one named by a held secret's placeholder among them, else by the first
+    (`hidden_text.merged`), so the comment exempts only a comment passage that lies within
+    the block."""
     comment = text.startswith(OPEN, raw.start)
 
     def its_form(s: hidden_text.HiddenSpan) -> bool:

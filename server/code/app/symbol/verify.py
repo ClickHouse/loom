@@ -20,6 +20,7 @@ from server.code.app.common import (
 )
 from server.code.app.index.ingest_stats import shown_index_error
 from server.code.app.index.symbol_forms import natural_name
+from server.code.app.registrations import CALLED_INDIRECTLY, spanned_registrations
 from server.code.app.spans import code_span, set_code_span_attributes, span_attrs
 from server.code.app.symbol.coverage import _ctor_edges_absent, _has_ctor_seed, _scip_coverage
 from server.code.app.symbol.edges import _GRAPH_EDGE_KINDS
@@ -335,7 +336,8 @@ async def _verify_unused(
 ) -> CodeVerifyOutput:
     """`unused`: any recorded caller edge refutes; none is never a proof. A constructor
     subject in an index that may lack constructor calls through factories says so: the
-    class may be constructed where no edge says so."""
+    class may be constructed where no edge says so. A subject without a caller edge says
+    where it is registered, which changes no verdict."""
     with code_span("verify.edge_lookup", kind=input.kind) as sp:
         rows = _prefer_scip_edges(
             await repo.edges_for_symbols(
@@ -379,12 +381,16 @@ async def _verify_unused(
                     **graph_floors,
                 },
             )
+    found = await spanned_registrations(repo, org, ns, seeds, span="verify.registrations")
     return CodeVerifyOutput(
         verdict="not_established",
         reason="no_caller_edges",
         explanation=f"no caller edges recorded for {input.subject} — "
-        "'unused' can never be confirmed from a floor graph.",
+        "'unused' can never be confirmed from a floor graph."
+        + (f" {CALLED_INDIRECTLY}" if found.sure else ""),
         floors=graph_floors,
+        registrations=list(found.facts),
+        registrations_more=found.more,
     )
 
 

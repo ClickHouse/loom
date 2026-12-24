@@ -18,9 +18,9 @@ import { requireApplied } from "../../lib/notApplied";
 import { isOpAbsent } from "../../lib/opAbsent";
 import type { SettingsSubject, SettingsTab } from "./tabs";
 
-/** How a row is set: a date or a list of names edited in place and sent by the tab's
- *  Save, or a list of people changed through its own dry run and confirm. */
-export type ControlKind = "date" | "namespaces" | "emails";
+/** How a row is set: a date, a list of names or an allow-or-deny choice edited in place and
+ *  sent by the tab's Save, or a list of people changed through its own dry run and confirm. */
+export type ControlKind = "date" | "namespaces" | "emails" | "allow_deny";
 
 export interface SettingField {
   /** The field the subject's read-back (`namespace.get`) carries. */
@@ -47,6 +47,13 @@ export const SETTING_FIELDS: readonly SettingField[] = [
     governance: false,
     label: "Use instead",
     control: "namespaces",
+  },
+  {
+    name: "facet_person_grouping",
+    tab: "general",
+    governance: true,
+    label: "Person grouping",
+    control: "allow_deny",
   },
   {
     name: "attribution_opt_out",
@@ -173,22 +180,25 @@ export function refusalWords(e: unknown, subject: SettingsSubject): string {
   return subject.kind === "collection" && isOpAbsent(e) ? COLLECTION_SETTINGS_ABSENT : errorLine(e);
 }
 
-/** A text row's stored value as its control holds it: a date, or names separated by commas. */
+/** A draft row's stored value as its control holds it: a date, names separated by commas,
+ *  or the choice, which reads as allow unless the server stored deny. */
 export function storedText(field: SettingField, info: NamespaceInfo | null): string {
   const value: unknown = info?.[field.name];
+  if (field.control === "allow_deny") return value === "deny" ? "deny" : "allow";
   if (field.control === "date") return typeof value === "string" ? value : "";
   return Array.isArray(value) ? value.join(", ") : "";
 }
 
-/** What a text row's control sends for `text`: an emptied date clears it, and a list is
- *  its names as typed, each once. */
+/** What a draft row's control sends for `text`: an emptied date clears it, a list is its
+ *  names as typed, each once, and a choice is sent as picked. */
 export function sentValue(field: SettingField, text: string): SettingValues {
+  if (field.control === "allow_deny") return { [field.name]: text } as SettingValues;
   return { [field.name]: field.control === "date" ? text || null : commaEntries(text) } as SettingValues;
 }
 
-/** Whether a row's control holds a value a tab's Save sends: a date or a list of names.
- *  The other rows change through their own dry run and confirm. */
-export const isTextRow = (field: SettingField): boolean => field.control === "date" || field.control === "namespaces";
+/** Whether a row's control holds a draft a tab's Save sends: a date, a list of names or a
+ *  choice. The other rows change through their own dry run and confirm. */
+export const isDraftRow = (field: SettingField): boolean => field.control !== "emails";
 
 /** Whether `list` still holds every entry of `before`, a repeated one as often: a removal
  *  that took no one off leaves it so, whatever was added since. An entry is its hint and

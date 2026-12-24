@@ -220,12 +220,13 @@ afterEach(() => {
 });
 
 /** Renders the panel for an admin over `status`, as its read on open answers it. */
-async function show(status: CuratorStatus) {
+async function show(status: CuratorStatus, mode: "overview" | "all" = "all") {
   vi.mocked(curatorStatus).mockResolvedValueOnce(status);
   seed("admin");
   const view = render(<CuratorPanel />);
   await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(1));
   await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+  if (mode === "all") await userEvent.click(await screen.findByRole("button", { name: "Full report" }));
   return view;
 }
 
@@ -614,6 +615,11 @@ describe("CuratorPanel", () => {
     await waitFor(() =>
       expect(opened()).toEqual({ key: "refund-window", agent: "support", owner: { user_id: "-", session_id: "-" } }),
     );
+    expect(useStore.getState().inspectedScope).toEqual({
+      namespace: "team",
+      exact: true,
+      memoryId: "id-refund-window",
+    });
     // The holder is read by the finding's id, without a high-sensitivity value.
     const [org, id, opts] = vi.mocked(getMemoryById).mock.calls[0];
     expect([org, id, opts?.omit_high_value]).toEqual(["acme", "id-refund-window", true]);
@@ -1150,6 +1156,7 @@ describe("CuratorPanel", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't load the curator's findings");
     expect(screen.queryByText(/not available on this deployment/)).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Full report" }));
     await waitFor(() => expect(cards()).toEqual(CARDS));
     expect(curatorStatus).toHaveBeenCalledTimes(2);
   });
@@ -1170,6 +1177,63 @@ const lastPass = (over: Partial<CuratorLastPass> = {}): CuratorLastPass => ({
 const passCard = () => within(card("Scheduled pass"));
 
 describe("CuratorPanel's scheduled pass", () => {
+  it("keeps the startup budget warning when there are too many pins to measure", async () => {
+    const primer = { ...must(FULL.primer, "the primer"), pinned: 0, pinned_tokens: 0, unavailable: "too_large" };
+    await show({ primer }, "overview");
+    expect(screen.getByText(/Some checks were incomplete/)).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Startup budget" }));
+    const budget = within(card("Startup budget"));
+    expect(budget.getByText("Over budget")).toBeVisible();
+    expect(budget.getByText("Too many pinned facts to measure")).toBeVisible();
+  });
+
+  it("keeps reports visible when there are no flagged memories", async () => {
+    await show(reported({ items: [], reports: { ...NO_REPORTS, missing: 2 } }), "overview");
+    await userEvent.click(screen.getByRole("button", { name: "Needs a second look" }));
+    expect(card("Needs a second look")).toHaveTextContent(/2 missing/);
+    await userEvent.click(screen.getByRole("button", { name: "Overview" }));
+    expect(screen.queryByRole("region", { name: "Needs a second look" })).toBeNull();
+  });
+
+  it("distinguishes incomplete checks from a clear report", async () => {
+    await show({ pin: { items: [], partial: BREADTH_UNREAD } }, "overview");
+    expect(screen.getByText("No findings in the checks that finished.")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Full report" }));
+    expect(card("Worth pinning")).toBeVisible();
+  });
+
+  it("jumps to live findings when scheduled reviews are off and preserves the count limit", async () => {
+    await show(
+      {
+        ...FULL,
+        state: "off",
+        stale: {
+          items: Array.from({ length: 50 }, (_, i) => finding(`memory-${i}`, "stale_link", "Linked code changed")),
+        },
+        pin: { items: [], unavailable: "unavailable" },
+      },
+      "overview",
+    );
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.getByText(/Some checks were incomplete/)).toBeVisible();
+    expect(screen.getByText("loom curator run --org=acme --namespace=team")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Copy team review command" })).toBeVisible();
+    const summary = within(screen.getByRole("navigation", { name: "Current findings" }));
+    expect(summary.getByRole("button", { name: "Proposals (3)" })).toBeVisible();
+    expect(summary.queryByText(/Worth pinning/)).toBeNull();
+    await userEvent.click(summary.getByRole("button", { name: "Proposals (3)" }));
+    expect(card("Proposals")).toHaveFocus();
+    expect(fireEvent.keyDown(card("Proposals"), { key: "ArrowDown" })).toBe(true);
+    summary.getByRole("button", { name: "Out of date (50+)" }).focus();
+    await userEvent.keyboard("{Enter}");
+    expect(screen.queryByRole("region", { name: "Proposals" })).toBeNull();
+    const stale = within(card("Out of date"));
+    expect(stale.getByRole("button", { name: "memory-0" })).toHaveFocus();
+    await userEvent.keyboard("{ArrowDown}");
+    expect(stale.getByRole("button", { name: "memory-1" })).toHaveFocus();
+    expect(curatorStatus).toHaveBeenCalledTimes(1);
+  });
+
   // Fails when the state is not said above the cards, the last pass is missing, or the link
   // opens anything but the curator's runs.
   it("shows the state line and links to the pass history", async () => {
@@ -1193,15 +1257,15 @@ describe("CuratorPanel's scheduled pass", () => {
   it.each([
     {
       state: "off",
-      badge: "Off",
-      says: /^No scheduled pass reads this namespace\. .* computed each time the tab opens, in either mode\.$/,
+      badge: "Schedule off",
+      says: /^Only scheduled reviews are off\. The findings on this page refresh whenever you open it\./,
       due: null,
       pass: null,
     },
     {
       state: "deployment_off",
       badge: "Not running",
-      says: /^An operator has not turned the curator on for this deployment, so no scheduled pass runs\./,
+      says: /^Scheduled reviews cannot run on this deployment yet\./,
       due: null,
       pass: null,
     },
@@ -1377,6 +1441,18 @@ describe("CuratorPanel's scheduled pass", () => {
       .queryAllByRole("listitem")
       .map((item) => item.textContent);
 
+  it("shows the unmet requirement when scheduling is enabled but replicas are not ready", async () => {
+    const setup = [need("deployment_on", "pass", "operator", true), need("fleet_ready", "pass", "operator", false)];
+    await show({ ...FULL, mode: "findings", state: "deployment_off", setup }, "overview");
+    expect(screen.getByText("Not running")).toBeVisible();
+    expect(screen.queryByText(/operator must enable/)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Full report" }));
+    expect(unmet()).toEqual([
+      "Title of fleet_ready. Needed for a pass. An operator of this deployment can change this.",
+    ]);
+    expect(passCard().queryByText(/operator has not turned/)).toBeNull();
+  });
+
   // Fails when a met entry is listed, when an unmet one is listed without what it is
   // needed for or who can change it, or when a mode that asks no model lists what only
   // the opinions or a draftable question need.
@@ -1521,7 +1597,7 @@ describe("CuratorPanel's Stewardship card", () => {
     unavailable: "",
     ...over,
   });
-  const stewardCard = () => within(card("Stewardship"));
+  const stewardCard = () => within(card("Owners & review dates"));
   const NOT_POSTED = "Reminders are not posted: the inbox ops does not belong to the namespace.";
 
   // Fails when a state is drawn as its raw word or left out, or a number is not the server's.
@@ -1536,7 +1612,7 @@ describe("CuratorPanel's Stewardship card", () => {
       stewardship: stewardship({ by_state: Object.fromEntries(states.map((s, i) => [s, i + 1])), nobody_to_act: 40 }),
     });
     // After the Proposals card, in the order the server sent the states.
-    expect(cards()).toEqual(["Proposals", "Stewardship", ...CARDS.slice(1)]);
+    expect(cards()).toEqual(["Proposals", "Owners & review dates", ...CARDS.slice(1)]);
     const shown = stewardCard();
     states.forEach((state, i) => {
       expect(shown.queryByText(state)).toBeNull();
@@ -1550,7 +1626,7 @@ describe("CuratorPanel's Stewardship card", () => {
     expect(await axeViolations(container)).toEqual([]);
 
     // The card's link opens the tab that lists the items.
-    await userEvent.click(shown.getByRole("button", { name: "Open Stewardship" }));
+    await userEvent.click(shown.getByRole("button", { name: "Open Owners & review dates" }));
     expect(useStore.getState().view).toBe("admin:review_queue");
     expect(new URLSearchParams(window.location.search).get("tab")).toBe("stewardship");
   });
@@ -1647,11 +1723,11 @@ describe("CuratorPanel's Stewardship card", () => {
   it("a server without the section shows no card", async () => {
     await show(FULL);
     expect(cards()).toEqual(CARDS);
-    expect(screen.queryByRole("region", { name: "Stewardship" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Owners & review dates" })).toBeNull();
     expect(vi.mocked(curatorStatus).mock.calls[0][1]).not.toHaveProperty("sections");
     cleanup();
     await show({ ...FULL, stewardship: null });
-    expect(screen.queryByRole("region", { name: "Stewardship" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Owners & review dates" })).toBeNull();
   });
 });
 

@@ -236,7 +236,9 @@ async def test_a_failed_threshold_or_policy_read_falls_back_to_the_namespace(
 
     monkeypatch.setattr("server.memory.store.record_usage_event", record_usage_event)
     # The type's policy unread: the namespace's, `auto_reinforce`, bumps the peer.
-    ident = SimpleNamespace(org="acme", namespace="team", memory_type="fact", agent="a")
+    ident = SimpleNamespace(
+        org="acme", namespace="team", memory_type="fact", agent="a", source_trace=""
+    )
     cfg = WriteConfig(policy="auto_reinforce")
     await conflicts.auto_reinforce_peer(ident, "peer", ch=None, cfg=cfg)
     assert events == ["peer"]

@@ -2,7 +2,12 @@
 name, or retires it by registering it `tombstoned`. Each passes the validator a
 registration does (`tests/unit/test_relation_seed.py`). `related_to` and `backports` are
 the spellings tracker rows store, so those rows read under `references` and
-`backport_of`."""
+`backport_of`.
+
+The decision relations (`RESERVED`) are Loom's own: only decision lineage writes them
+(`item_links_write.assert_lineage_links`), a namespace can neither override nor retire
+them for links, and their decision end is `addresses.DECISION_END`, which the identity
+plane cannot import (`tests/unit/test_relation_seed.py` holds the two equal)."""
 
 from __future__ import annotations
 
@@ -11,6 +16,7 @@ from typing import Final
 from server.identity.domain.relations import RelationDef
 
 _ITEM = ("item",)
+_DECISION = ("item:decision",)
 
 SEED: Final[tuple[RelationDef, ...]] = (
     RelationDef(
@@ -99,4 +105,47 @@ SEED: Final[tuple[RelationDef, ...]] = (
         origin="seed",
         description="The item now lives at the other item's address.",
     ),
+    RelationDef(
+        "decided_in",
+        inverse="decided_from",
+        direction=("item", "item:decision"),
+        authority_class="strong",
+        from_types=_ITEM,
+        to_types=_DECISION,
+        origin="seed",
+        reserved=True,
+        description="A source item in which the decision was stated (decision lineage).",
+    ),
+    RelationDef(
+        "supersedes",
+        inverse="superseded_by",
+        authority_class="strong",
+        from_types=_DECISION,
+        to_types=_DECISION,
+        origin="seed",
+        reserved=True,
+        description="A version of a decision that replaced an earlier version.",
+    ),
+    RelationDef(
+        "restates",
+        inverse="restated_by",
+        authority_class="strong",
+        from_types=_DECISION,
+        to_types=_DECISION,
+        origin="seed",
+        reserved=True,
+        description="A decision in another scope that states an earlier-said decision again.",
+    ),
+    RelationDef(
+        "revises",
+        inverse="revised_by",
+        authority_class="strong",
+        from_types=_DECISION,
+        to_types=_DECISION,
+        origin="seed",
+        reserved=True,
+        description="A decision in another scope that changes an earlier-said decision.",
+    ),
 )
+# The decision relations: written only by decision lineage.
+RESERVED: Final[frozenset[str]] = frozenset(r.name for r in SEED if r.reserved)

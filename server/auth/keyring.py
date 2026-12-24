@@ -53,6 +53,7 @@ from typing import Any
 
 from server.auth import pg_keyring
 from server.core import mode_steps, pg, readiness
+from server.core.datetimes import elapsed_s, to_naive_utc
 from server.core.errors import BackendUnavailableError, LoomServerError
 from server.core.repo_base import _CHClient
 from server.core.secrets_at_rest import SealingUnavailable, seal, unseal
@@ -111,9 +112,11 @@ class _View:
     # The `default` row: "match" (sealed under this root secret), "other"
     # (another root's), "absent", or None before a read.
     root_row: str | None = None
-    # The store's clock (Postgres's under the Postgres authority, else the ClickHouse
-    # server's) minus this host's: `activate_at` is on the store's clock.
-    skew: timedelta = timedelta(0)
+    # (the store's time at the read, `elapsed_s()` then): the store's clock (Postgres's under
+    # the Postgres authority, else the ClickHouse server's), which `activate_at` is on, is
+    # counted on from it (`server_now`). None before a read gave a time: an empty keyring's
+    # rows carry none, and it holds no `activate_at` to judge.
+    anchor: tuple[datetime, float] | None = None
     # time.monotonic() of the read that gave this view; None = never read.
     read_at: float | None = None
     # Tokens may be judged: a read landed, or an offline mint signs as `default`.
@@ -241,9 +244,14 @@ def _now() -> datetime:
 
 def server_now(view: _View | None = None) -> datetime:
     """The keyring store's clock (Postgres's under the Postgres authority, else the
-    ClickHouse server's), as of the read that gave `view` (by default this process's
-    last keyring read)."""
-    return _now() + (_view if view is None else view).skew
+    ClickHouse server's): its time at the read that gave `view` (by default this process's
+    last keyring read), counted on by `elapsed_s`, which a step of this host's wall clock
+    does not move. This host's wall clock before any read gave a time."""
+    view = _view if view is None else view
+    if view.anchor is None:
+        return _now()
+    store_at, elapsed = view.anchor
+    return store_at + timedelta(seconds=elapsed_s() - elapsed)
 
 
 def _root() -> SigningKey:
@@ -544,8 +552,8 @@ def _keep_retired(view: _View, seen: _View) -> _View:
 
 def _parse(rows: list[dict[str, Any]]) -> _View:
     """The keyring `rows` hold, opened with this root secret. Rows that do not
-    say what time it is keep the last read's skew."""
-    local_now = _now()
+    say what time it is keep the last read's anchor."""
+    elapsed = elapsed_s()
     keys: dict[str, SigningKey] = {}
     unsealable: set[str] = set()
     public_only: dict[str, str] = {}
@@ -582,13 +590,13 @@ def _parse(rows: list[dict[str, Any]]) -> _View:
             kid, str(r["algorithm"]), secret, str(r["public_pem"]), r["activate_at"]
         )
     at = rows[0].get("server_now") if rows else None
-    skew = at.replace(tzinfo=None) - local_now if isinstance(at, datetime) else _view.skew
+    anchor = (to_naive_utc(at), elapsed) if isinstance(at, datetime) else _view.anchor
     return _View(
         keys,
         frozenset(str(r["kid"]) for r in rows if r["retired"]),
         frozenset(unsealable),
         root_row,
-        skew,
+        anchor,
         retired_public=frozenset(
             _key_id(str(r["public_pem"])) for r in rows if r["retired"] and r["public_pem"]
         ),

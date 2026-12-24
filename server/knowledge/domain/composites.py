@@ -20,6 +20,7 @@ from typing import Any, Final, Literal
 
 from server.core.errors import ValidationError
 from server.core.hashing import sha256_value
+from server.core.listed_names import quoted_name, shown_name
 from server.knowledge.domain import mark_notes
 from server.knowledge.domain.catalog_card import DESCRIPTION_MAX
 from server.settings.catalog import COMPOSITE_PARTS_CEILING
@@ -200,11 +201,12 @@ def _check_request(part_id: str, kind: PartKind, request: Mapping[str, Any]) -> 
         return
     for key in sorted(request):
         if key not in LIVE_PART_FIELDS:
+            # A caller's key: the sentence holds it escaped, and `field` only one it can show.
             raise _invalid(
-                f"Part {part_id} sets request.{key}; a live part takes only "
+                f"Part {part_id} sets {quoted_name(f'request.{key}')}; a live part takes only "
                 f"{', '.join(sorted(LIVE_PART_FIELDS))}.",
                 part=part_id,
-                field=f"request.{key}",
+                field=f"request.{key}" if shown_name(key) else "request",
             )
     op = request.get("op")
     names = op.split("/") if isinstance(op, str) else []

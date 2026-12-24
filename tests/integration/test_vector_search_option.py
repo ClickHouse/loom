@@ -155,7 +155,17 @@ async def test_a_namespace_set_to_hnsw_is_searched_through_its_index_and_back(
 
     back = await ns.op("knowledge.vector_search_set", method="brute_force")
     assert back["changed"] is True, back
-    assert back["applied"] == [{"field": "method", "requested": "brute_force", "served": scan}]
+    # Every field of the entry: a method's set names no bounding setting, reason or count.
+    assert back["applied"] == [
+        {
+            "field": "method",
+            "requested": "brute_force",
+            "served": scan,
+            "setting": None,
+            "reason": None,
+            "left_out": None,
+        }
+    ]
     assert (whole_scope(back)["configured"], whole_scope(back)["serving"]) == (scan, scan), back
     scanned = await ns.ranked_by(query, "brute_force")
     assert scanned["vector_index_skipped"] == [] and "degraded" not in scanned

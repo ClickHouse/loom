@@ -72,17 +72,18 @@ export function codeResponsePaths(body, { max = 50 } = {}) {
   for (const entry of rows(body.lead)) take(entry?.callers?.top);
   // symbol: the lines that name it, all of them or the first few
   take(body.uses?.top ?? body.uses);
-  // symbol, and edit_context for each name: what is shown beside the definitions
+  // symbol, and edit_context for each name: what is shown beside the definitions, and, as in
+  // callers, impact and verify, where a function is registered
   for (const about of [body, ...rows(body.edit_targets)]) {
     take(about?.candidates);
     take(about?.hierarchy?.supertypes);
     take(about?.hierarchy?.subtypes);
     take(about?.documented_in);
+    take(about?.registrations);
   }
   take(body.read_sources); // edit_context: members read for it, and where it reads them
   for (const source of rows(body.read_sources)) take(source?.sites);
-  // callers / callees: where a function is registered, and the sites that may call it
-  take(body.registrations);
+  // callers / callees: the sites that may call it
   for (const group of rows(body.candidate_sites?.groups)) take(group?.sites);
   return [...out].slice(0, max);
 }

@@ -14,10 +14,11 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncIterator, Collection, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from typing import Any, Final
+from typing import Any, ClassVar, Final
 from urllib.parse import urlsplit
 
 import pydantic
+from pydantic_core import ErrorDetails
 
 from server.auth import authz, machines
 from server.core import ch, leases
@@ -29,6 +30,7 @@ from server.core.errors import (
     OverloadedError,
     ValidationError,
 )
+from server.core.listed_names import KEY_NOT_SHOWN, names_fit, quoted_name, shown_loc
 from server.core.read_envelope import Applied
 from server.knowledge.api.models_catalog import CatalogCard, CompositeCardView
 from server.knowledge.api.models_composite import (
@@ -53,6 +55,7 @@ from server.knowledge.app.catalog import IndexLine
 from server.knowledge.domain import catalog_card, mark_notes
 from server.knowledge.domain import composites as dom
 from server.knowledge.store import composites as store
+from server.operations.arguments import unread_paths
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -81,16 +84,43 @@ def example(decl: dom.Declaration, namespace: str) -> dict[str, Any]:
     return {"op": call_op(namespace, decl.name), "params": dom.example_params(decl)}
 
 
-def _request_loc(kind: dom.PartKind, loc: Sequence[str | int]) -> str:
-    """Where an op's input refuses a part, from the part's request: `request.top_k`."""
-    return ".".join(["request", *map(str, dom.request_loc(kind, loc))])
+def _request_error(kind: dom.PartKind, err: ErrorDetails) -> FieldError:
+    """The op input's error as a part's, at its place in the part's request:
+    `request.top_k`. A key an answer cannot repeat, such as a caller's key under a closed
+    model, ends the place at its parent (`shown_loc`), as such a top-level key ends it at
+    `request` (`_unread`), and the message says a key's name is not shown."""
+    at, hidden = shown_loc(dom.request_loc(kind, err["loc"]))
+    msg = str(err["msg"])[:200] + (KEY_NOT_SHOWN if hidden else "")
+    return FieldError(loc=".".join(["request", *map(str, at)]), msg=msg)
+
+
+def _unread(
+    op_name: str, kind: dom.PartKind, model: type[pydantic.BaseModel], payload: Any
+) -> list[FieldError]:
+    """An error for each key of a part's op input (`dom.op_payload`), at the top level or
+    inside an object a field of the input reads, that the model there has no field for
+    (`unread_paths`): the op would drop it, so a stored request holds none. A key a
+    transport reads off a call (`TRANSPORT_KEYS`) is one too unless the op has a field for
+    it: a part runs through no transport, so nothing would read it. Each error is at the
+    key's place in the part's request, `request.where.0.opp`. The keys are named together
+    or, when they cannot all be listed (`names_fit`), not at all, in one error at
+    `request`."""
+    unread = [dom.request_loc(kind, at) for at in unread_paths(model, payload)]
+    if not names_fit(str(at[-1]) for at in unread):
+        told = f"The request holds keys {op_name} has no field for; their names are not shown"
+        return [FieldError(loc="request", msg=told)]
+    return [
+        FieldError(loc=".".join(["request", *map(str, at)]), msg=f"{op_name} has no such field")
+        for at in unread
+    ]
 
 
 def validate_part(org: str, namespace: str, decl: dom.Declaration, part: dom.Part) -> PartCheck:
     """The part's request, its bindings filled with placeholders, checked against its op's
-    own input model; an error under a path a column fills is left to the run, where the
-    value exists. The op's handler limits apply at run, and the part's namespace is not
-    checked for reach: a part may read a namespace only some callers read."""
+    own input model, a key it has no field for refused at any depth; an error under a path
+    a column fills is left to the run, where the value exists. The op's handler limits
+    apply at run, and the part's namespace is not checked for reach: a part may read a
+    namespace only some callers read."""
     from server.operations.registry import OPERATIONS_BY_NAME  # the registry imports this module
 
     op_name = dom.PART_OPS[part.kind]
@@ -100,18 +130,20 @@ def validate_part(org: str, namespace: str, decl: dom.Declaration, part: dom.Par
         return PartCheck(id=part.id, kind=part.kind, op=op_name, valid=False, errors=[error])
     body = dom.placeholder_request(decl, part)
     ns = dom.part_namespace(part.kind, body, namespace)
+    payload = dom.op_payload(part.kind, org, ns, part.id, body)
     errors: list[FieldError] = []
     try:
-        op.input_model.model_validate(dom.op_payload(part.kind, org, ns, part.id, body))
+        op.input_model.model_validate(payload)
     except pydantic.ValidationError as e:
         errors = [
-            FieldError(loc=_request_loc(part.kind, err["loc"]), msg=str(err["msg"])[:200])
+            _request_error(part.kind, err)
             for err in e.errors(include_url=False, include_input=False)
             if not dom.column_bound(part, err["loc"])
         ]
     except LoomServerError as e:  # an input model's own refusal, such as a field pair
         where = str(e.extra.get("field") or "")
         errors = [FieldError(loc=f"request.{where}" if where else "request", msg=e.message[:200])]
+    errors += _unread(op_name, part.kind, op.input_model, payload)
     return PartCheck(id=part.id, kind=part.kind, op=op_name, valid=not errors, errors=errors)
 
 
@@ -243,7 +275,10 @@ async def handle_set(input: CompositeSetInput) -> CompositeSetOutput:
         first = bad[0]
         field = first.errors[0].loc
         raise ValidationError(
-            mark_notes.refusal_text("composite_invalid_part", part=first.id, field=field),
+            # `field` may name a caller's key, which the sentence holds escaped.
+            mark_notes.refusal_text(
+                "composite_invalid_part", part=first.id, field=quoted_name(field)
+            ),
             reason="invalid_part",
             part=first.id,
             field=field,
@@ -423,24 +458,31 @@ async def handle_list(input: CompositeListInput) -> CompositeListOutput:
     return CompositeListOutput(composites=entries, applied=applied, truncated=truncated)
 
 
-def set_audit_subject(i: CompositeSetInput, o: CompositeSetOutput) -> dict[str, Any]:
+# The audit builders read the answer as the transport passes it, the dumped response body,
+# by index: a renamed answer field raises rather than audits a null.
+def set_audit_subject(i: CompositeSetInput, response: dict[str, Any]) -> dict[str, Any]:
     """The name and the digest: never the description or a request, since the audit log
     outlives erasures and the digest names the version."""
     return {
         "name": i.name,
-        "digest": o.digest,
-        "state": o.state,
+        "digest": response["digest"],
+        "state": response["state"],
         "dry_run": i.dry_run,
         "parts": len(i.parts),
     }
 
 
-def approve_audit_subject(i: CompositeApproveInput, o: CompositeApproveOutput) -> dict[str, Any]:
-    return {"name": i.name, "digest": i.digest, "superseded": o.superseded, "changed": o.changed}
+def approve_audit_subject(i: CompositeApproveInput, response: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "name": i.name,
+        "digest": i.digest,
+        "superseded": response["superseded"],
+        "changed": response["changed"],
+    }
 
 
-def remove_audit_subject(i: CompositeRemoveInput, o: CompositeRemoveOutput) -> dict[str, Any]:
-    return {"name": i.name, "digest": i.digest, "removed": o.removed}
+def remove_audit_subject(i: CompositeRemoveInput, response: dict[str, Any]) -> dict[str, Any]:
+    return {"name": i.name, "digest": i.digest, "removed": response["removed"]}
 
 
 # ---- the catalogue cards ----------------------------------------------------------------
@@ -495,6 +537,8 @@ async def _approved(
 class CompositeCards:
     """The catalogue's composite reads: a card per approved composite, and its index
     line."""
+
+    card_type: ClassVar[catalog_card.CardType] = CARD_TYPE
 
     async def cards(
         self, org: str, namespaces: Sequence[str], *, names: Collection[str] = ()

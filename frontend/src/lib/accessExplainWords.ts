@@ -23,6 +23,8 @@ export const ACCESS_CODE_WORDS: Record<string, string> = {
   listed_domain: "The person's verified domain is on a copy's access list.",
   listed_group: "The person is in a group on a copy's access list, its members read recently enough.",
   membership_stale: "A group on a copy's access list holds the person, but its members were read too long ago.",
+  group_cap_exceeded: "A listed group holds the person, but they are in more of the source's groups than allowed.",
+  group_cap_unknown: "A listed group holds the person, but how many of the source's groups they are in is not known.",
   not_listed: "No entry of a copy's access list names the person, or the copy is kept for its owner alone.",
   not_discoverable: "A copy's access list admits the person, but search and listing leave it out for them.",
 };

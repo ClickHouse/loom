@@ -410,28 +410,50 @@ is the one rule, asked before any credential is used. It reads the request's bou
 ([reading for an audience](sharing.md#reading-for-an-audience)), with the person by login
 handle (`aliases.canonical_subject`), the spelling a connected account's owner is stored
 under, so an email spelling of the owner is the owner. A person's own sign-in session is
-the one token `reader_identity.signed_in_subject` names, the line
-`connected_accounts.own_subject` holds for a connected account's other readers: a token
-with no sign-in session, one a person minted, one reading as its creator (such as an
-assistant's answer token), a bot's and one reading as another user are not. It is wider
-than `sessions.is_primary_session`, which an act only the person may take requires, such
-as connecting an account: it admits a third-party client's sign-in session and a token
-made from a session (`parents`), as connected search does, so such a client runs
-`connected` legs as the owner and `obo` legs with no bot.
+the one token `reader_identity.signed_in_subject` names. With their personal agent token
+that carries `live_accounts` (below), and that token's assistant answer token, which
+keeps the claim, it is the only reader `connected_accounts.reading_subject` admits to a
+connected account: any other token with no sign-in session, one reading as its creator
+without the claim (such as a sign-in session's assistant answer token), a bot's and one
+reading as another user are not. The session is wider than
+`sessions.is_primary_session`, which an act only the person may take requires, such as
+connecting an account: it admits a third-party client's sign-in session and a token made
+from a session (`parents`), as connected search does, so such a client runs `connected`
+legs as the owner and `obo` legs with no bot.
 
-| Mode              | Runs for                                                                             | Skipped otherwise                                                                                                                                                                                        |
-| ----------------- | ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `service`, `none` | every caller the reach admits                                                        |                                                                                                                                                                                                          |
-| `connected`       | the account owner's own sign-in session, with no bot                                 | `owner` for any other request that carries a person: another person, or the owner through another token, a delegation token or a trusted caller acting for them; `identity` for a request with no person |
-| `obo`             | a person's own sign-in session, with no bot, and a bot holding a person's delegation | `identity`: a bot alone, another token of the person, or a trusted caller acting for a person, who gave no consent                                                                                       |
+A person's own agent reads their accounts too. The personal agent token they mint for it
+("My coding agent", `POST /v1/me/personal_tokens.create`) carries the signed
+`live_accounts` claim unless they turned it off at mint, and
+`reader_identity.live_accounts_subject` names its creator: a token that reads as its
+creator (`reads_as_creator`), made from another token, of one org, with an issue time, and
+no delegation token. `ReachView.live_creator` holds that creator's login handle, and the
+rule runs the token's `connected` legs as the owner and its `obo` legs as the person with
+the token as the bot (the bot `agents.bot_of` names it by, the hop grant's `bot`).
+Missing means false: a personal token minted with the option off or by a server that
+does not sign the claim, a Standard token, a token a personal token delegated and a token
+that carries the claim without `reads_as_creator` name nobody, so the rule skips them. The
+claim reads the same accounts the session does, through
+`connected_accounts.reading_subject`, which checks the creator's standing and the token's
+own lineage as `own_subject` checks a session's; connecting an account, adding a
+connected source, changing its items, probing or retiring one stay with `own_subject`.
+
+| Mode              | Runs for                                                                                                                                                                       | Skipped otherwise                                                                                                                                                                                                                               |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `service`, `none` | every caller the reach admits                                                                                                                                                  |                                                                                                                                                                                                                                                 |
+| `connected`       | the account owner's own sign-in session, and the owner's personal agent token that carries `live_accounts`, with no bot either way                                             | `owner` for any other request that carries a person: another person, another person's personal agent token, or the owner through another token, a delegation token or a trusted caller acting for them; `identity` for a request with no person |
+| `obo`             | a person's own sign-in session, with no bot; a person's personal agent token that carries `live_accounts`, with that token as the bot; and a bot holding a person's delegation | `identity`: a bot alone, another token of the person, or a trusted caller acting for a person, who gave no consent                                                                                                                              |
 
 A delegation lets a bot read what a person reads in Loom; it never drives the person's
 connected account, which only an `obo` leg reads for a bot, under a grant the upstream can
 check. A request under a narrowed audience skips both modes with `audience` before the
-rule runs, and a request with no reach bound skips both with `identity`. `owner` and
-`identity` narrow: the leg is listed, not selected, and the answer stays complete. The
-bound request reads each login handle once (`reach.login_handle`), so its
-connected-account check and the broker share one directory read. A person whose login
+rule runs, and a request with no reach bound skips both with `identity`. A personal agent
+token reads as no person of its own (`reach.person_of`), so every audience narrows it,
+one naming its creator included. A revoked token is refused at the gate; a creator who is
+disabled, deprovisioned or revoked, and a connected account that was disconnected or
+replaced, refuse the leg as they refuse the session's. `owner` and `identity` narrow: the
+leg is listed, not selected, and the answer stays complete. The bound request reads each
+login handle once (`reach.login_handle`), so its connected-account check and the broker
+share one directory read. A person whose login
 handle cannot be read makes the leg `unavailable: reach_unverified`. The runner reads whom
 it runs as from `LegContext.identity`, never the caller's token, reach or request headers.
 
@@ -641,9 +663,10 @@ answers `credential` or `deadline`, which the fresh read answers as `unavailable
   its org. A `shared` source reads under its own credential, as a `service` leg. A
   `connected` source reads only for its owner, under the owner's own account. Before the
   leg starts, `fresh._refusal` answers `not_permitted` to a read other than in the owner's
-  own sign-in session (`connected_accounts.own_subject`): anyone else's, one with no
-  person, and the owner's through a token with no live session of its own (a minted,
-  service, password sign-in or acting-for token, or an expired one). An owner whose
+  own sign-in session or under their personal agent token with `live_accounts`
+  (`connected_accounts.reading_subject`): anyone else's, one with no person, and the
+  owner's through any other token with no live session of its own (a minted, service,
+  password sign-in or acting-for token, or an expired one). An owner whose
   standing the directory, account, SCIM or revocation evidence no longer holds reads
   `not_permitted` there too. Around the call, `connected_accounts.resolve` and the
   checkout it hands the reader check the session, the owner's standing and the caller's
@@ -679,9 +702,13 @@ answers `credential` or `deadline`, which the fresh read answers as `unavailable
   `excluded`, paused or not.
 - **A mirrored copy.** A present item is shown only when its current access list, read
   now, admits the caller (`source_access.current_access_admits`): by the caller's
-  verified identity, the list's owner and the source's group evidence within
-  `knowledge_source_acl_stale_seconds`, as a mirror read admits a copy. A bot reading on
-  its own token passes as the principals the source's `reads_as` mapping names for its
+  verified identity, the list's owner and the source's group evidence within the
+  source's bound (`source_access.membership_bound_s`: an assigned source's
+  `permission_lag_bound_s` while its identity stream is on, and none while it is off;
+  another source's `knowledge_source_acl_stale_seconds`), as a mirror read admits a
+  copy: a group admits no caller the source's over-cap row names, and nobody while that
+  row is `*` ([identity stream](access-lists.md#identity-stream)). A bot reading on its
+  own token passes as the principals the source's `reads_as` mapping names for its
   labels, as a mirror read admits it
   ([who may read](document-sources.md#who-may-read)). Any other caller with no verified
   identity passes only a list open to anyone. A connected source's list also
@@ -1238,13 +1265,16 @@ range that leaves out its start, and answers a too-wide range's `rewrite` with `
 `schema` and `value` where this build sends `text` and `params`. A leg's `estimate` is one
 more audit subject field. Whom a leg runs as adds no stored shape: a build before it runs a
 connected leg for any caller with a person behind it, signs no grant and serves no engine
-that takes `obo`. Ad hoc SQL adds no column: an earlier build refuses a call with
-`source` and `sql` with 422, names `live.source.add`'s `ad_hoc_sql` in `ignored_args` and
-keeps the stored switch on its re-add, so turn a source's switch on once every replica
-runs this build. A `live.source.list` whose `fields` names a column an earlier build does
-not serve, such as a namespace admin's `breaker`, `rate` or `pending`, is refused there
-with 422 naming it in `unknown_fields`; the dashboard's Health → Sources then reads the
-list again with every column, which that build answers without the column.
+that takes `obo`. A personal agent token's `live_accounts` claim adds none either: a build
+that does not read it runs neither mode for the token, and a token minted there carries
+none ([rolling upgrades](rolling-upgrades.md), rule 781).
+Ad hoc SQL adds no column: an earlier build refuses a call with `source` and `sql` with
+422, names `live.source.add`'s `ad_hoc_sql` in `ignored_args` and keeps the stored switch
+on its re-add, so turn a source's switch on once every replica runs this build. A
+`live.source.list` whose `fields` names a column an earlier build does not serve, such as
+a namespace admin's `breaker`, `rate` or `pending`, is refused there with 422 naming it
+in `unknown_fields`; the dashboard's Health → Sources then reads the list again with
+every column, which that build answers without the column.
 A Postgres registration adds no column: an earlier build refuses `engine: postgres` at
 add with 422, its check pass leaves the row alone, and a call to the source reads
 `unavailable: registration_refused`, as for any engine a build does not serve, so add a

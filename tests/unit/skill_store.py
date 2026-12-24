@@ -43,6 +43,7 @@ from server.core.errors import OverloadedError
 from server.identity.api.models_skills import SkillFile, SkillForkInput, SkillSaveInput
 from server.identity.app import (
     namespace_membership,
+    skill_decide,
     skill_delete,
     skill_evidence,
     skill_from_memories,
@@ -573,6 +574,7 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Skills:
     monkeypatch.setattr(skill_delete.audit, "emit_strict", emit_strict)
     monkeypatch.setattr(skill_save.machines, "fleet_at", fleet_at)
     monkeypatch.setattr(skill_save, "get_client", lambda: None)
+    monkeypatch.setattr(skill_decide, "get_client", lambda: None)
     monkeypatch.setattr(skill_save, "kind_map", kind_map)
     monkeypatch.setattr(skill_save.leases, "holding", holding)
     monkeypatch.setattr(authz.CachedGate, "admits", admits)

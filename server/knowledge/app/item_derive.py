@@ -41,6 +41,7 @@ from datetime import UTC, datetime
 from itertools import batched, chain
 from typing import Any, Final, Literal
 
+from server.auth.machines import rollout_refusal
 from server.code.app.index.pass_budget import rotate_to
 from server.core import leases, org_registry
 from server.core.ch import sequential_reads
@@ -83,7 +84,6 @@ from server.knowledge.domain.source_profile import (
     KEYS_CLASS,
     ProfileUnreadable,
     StoredProfile,
-    class_digests,
     digest_parts,
     needs_refetch,
     strip_entries,
@@ -212,16 +212,19 @@ def _cursor_of(src: KnowledgeSource) -> str:
     return source_key(src.org, src.namespace, src.name)
 
 
-def _wanted(stored: StoredProfile, kind: str, served_text_open: bool) -> dict[str, str]:
-    """The class digests this build applies under `stored`, a source of `kind`'s, with
-    the kind's default facet rules (`source_profile.with_kind_defaults`), as the derive
-    applies it: the derive's and the write path's (`item_links_write.applied_classes`),
-    with the `text` part once every replica derives from the text a read serves
-    (`served_text_open`: `item_links_write.served_open`). A lap that targets that part is
-    foreign to a process whose answer still reads closed (`domain.item_derive.due`), so
-    only a process that compares it walks the lap."""
-    applied = source_profile.with_kind_defaults(stored, kind).profile
-    digests = class_digests(applied, item_links_write.applied_classes())
+def _wanted(
+    stored: StoredProfile, kind: str, *, links: bool, served_text_open: bool
+) -> dict[str, str]:
+    """The class digests this build applies under `stored`, a source of `kind`'s
+    (`item_links_write.applied_digests`): the derive's with the kind's default rules under
+    its gate's answer `links` (`source_profile.applied_profile`), and the write path's
+    under `stored` alone, as a write keys its chunks, with the `text` part once every
+    replica derives from the text a read serves (`served_text_open`:
+    `item_links_write.served_open`). A lap that targets that part is foreign to a process
+    whose answer still reads closed (`domain.item_derive.due`), so only a process that
+    compares it walks the lap."""
+    applied = source_profile.applied_profile(stored, kind, links=links).profile
+    digests = item_links_write.applied_digests(stored.profile, applied)
     return with_text(digests, served_text_open)
 
 
@@ -277,14 +280,16 @@ async def _with_work(
         except Exception as e:  # noqa: BLE001 — one org's profile read must not stop the others
             result.failed += len(srcs)
             result.errors.append(f"{org}: profiles: {type(e).__name__}")
+    # each kind's gate once: while one cannot be read, no derive of its sources runs
+    gates = await source_profile.kind_gates(s.kind for s in found)
     now = time.time()
     served_text_open = await item_links_write.served_open()
     work = []
     for s in found:
-        if (stored := profiles.get(s.source_id)) is None:
+        if (stored := profiles.get(s.source_id)) is None or (links := gates[s.kind]) is None:
             continue
+        wanted = _wanted(stored, s.kind, links=links, served_text_open=served_text_open)
         key, control_key = item_derive_keys(s)
-        wanted = _wanted(stored, s.kind, served_text_open)
         state = DeriveState.of(rows.of(s, key), s.source_id)
         control = Control.of(rows.of(s, control_key), s.source_id)
         d = due(state, control, stored.version, wanted, now)
@@ -780,7 +785,7 @@ class _Page:
         name, as a lap's page reads them: an item behind there that the last lap did not
         give up on starts a catch-up lap. A full page with none, of versions a later
         one replaced or of items given up on, leaves the next pass to read past it
-        (`DeriveState.text_read`). A failed check waits its hour as one that ended, so
+        (`DeriveState.text_checked`). A failed check waits its hour as one that ended, so
         the repair still runs; it logs the source, never an address."""
         st, src = self.st, self.work.src
         try:
@@ -800,7 +805,7 @@ class _Page:
                 )
             return False
         full = len(found) >= TEXT_CHECK_ITEMS and not behind_any
-        st.text_read(now, (found[-1][1], found[-1][0]) if full else None)
+        st.text_checked(now, (found[-1][1], found[-1][0]) if full else None)
         return behind_any
 
     async def _behind_among(self, uris: Sequence[str]) -> bool:
@@ -1153,32 +1158,48 @@ def _iso(at: float) -> str:
 
 
 async def current_states(
-    org: str, sources: Sequence[KnowledgeSource], profiles: Mapping[str, StoredProfile]
+    org: str,
+    sources: Sequence[KnowledgeSource],
+    profiles: Mapping[str, StoredProfile],
+    *,
+    wanted: Mapping[str, Mapping[str, str]] | None = None,
 ) -> dict[str, tuple[str, DeriveState]]:
     """Each source's home and state by name, with its control row and its profile
     (`profiles`, by name) applied as its next page would apply them (`due`, nothing
-    written): one keyed read for all of them. None before every live replica runs the
-    link writers, when no lap runs, and none for a source this build does not re-derive
-    or whose copies have no home."""
+    written): one keyed read for all of them. `wanted`: the class digests the caller took
+    of each source by name (`_wanted`); without them each kind's gate is read once here.
+    None before every live replica runs the link writers, when no lap runs, and none for
+    a source this build does not re-derive, whose copies have no home or whose kind's
+    gate cannot be read."""
     known = [s for s in sources if governed(s) and s.name in profiles]
     if not known or not await item_links_write.links_open():
+        return {}
+    if wanted is None:
+        gates = await source_profile.kind_gates(s.kind for s in known)
+        served_text_open = await item_links_write.served_open()
+        wanted = {
+            s.name: _wanted(
+                profiles[s.name], s.kind, links=links, served_text_open=served_text_open
+            )
+            for s in known
+            if (links := gates[s.kind]) is not None
+        }
+    if not (known := [s for s in known if s.name in wanted]):
         return {}
     homes = await _homes(org, known)
     keys = [(homes[s.name], k) for s in known if s.name in homes for k in item_derive_keys(s)]
     with sequential_reads():
         held = await store.read_keyed(org, keys)
     now = time.time()
-    served_text_open = await item_links_write.served_open()
     out = {}
     for s in known:
         if (at := homes.get(s.name)) is None:
             continue
         key, control_key = item_derive_keys(s)
-        stored = profiles[s.name]
         state = DeriveState.of(held.get((at, key), {}), s.source_id)
         control = Control.of(held.get((at, control_key), {}), s.source_id)
-        wanted = _wanted(stored, s.kind, served_text_open)
-        out[s.name] = (at, due(state, control, stored.version, wanted, now).state)
+        version = profiles[s.name].version
+        out[s.name] = (at, due(state, control, version, wanted[s.name], now).state)
     return out
 
 
@@ -1196,8 +1217,9 @@ async def set_derivation(
 ) -> KnowledgeSourceDerivation:
     """Cancel the source's running lap, or resume a cancelled one, by its control row,
     which the next page applies (`due`): the answer is the state with it applied, and
-    nothing else is written. Refused before every live replica runs the link writers
-    (503), with 409 when no lap runs to cancel or none is cancelled to resume, and with
+    nothing else is written. Refused before every live replica runs the link writers and
+    while the source kind's gate cannot be read (503), with 409 when no lap runs to
+    cancel or none is cancelled to resume, and with
     409 `profile_unreadable` over a stored profile row this build cannot decode, whose
     laps only the release that wrote it runs. The caller checked the namespace admin."""
     if not await item_links_write.links_open():
@@ -1206,8 +1228,13 @@ async def set_derivation(
         stored = await source_profile.read(src)
     except ProfileUnreadable as e:
         raise source_profile.unreadable_refusal(e) from e
-    found = (await current_states(src.org, [src], {src.name: stored})).get(src.name)
-    at, state = found if found is not None else ("", DeriveState(src.source_id))
+    if (links := await source_profile.kind_gate(src.kind)) is None:
+        raise rollout_refusal()
+    wanted = _wanted(
+        stored, src.kind, links=links, served_text_open=await item_links_write.served_open()
+    )
+    states = await current_states(src.org, [src], {src.name: stored}, wanted={src.name: wanted})
+    at, state = states.get(src.name) or ("", DeriveState(src.source_id))
     if action == "cancel" and not state.lap:
         raise PreconditionFailedError(
             "the source has no re-derivation to cancel", reason="derivation_not_running"
@@ -1220,7 +1247,6 @@ async def set_derivation(
     control = Control(src.source_id, action, state.profile_version, writer_actor(), time.time())
     _key, control_key = item_derive_keys(src)
     await source_store.write_backfill_state(src.org, at, control_key, control.stored())
-    wanted = _wanted(stored, src.kind, await item_links_write.served_open())
     applied = due(state, control, stored.version, wanted, time.time()).state
     # Counts only for a source every reader of its namespace is shown, as inspect answers.
     return shown(applied, counts=served(src))

@@ -183,7 +183,7 @@ class DeriveState:
         self.unprocessed, self.failures = {}, {}
         self.started_at, self.finished_at = now, 0.0
 
-    def text_read(self, now: float, last: tuple[int, str] | None) -> None:
+    def text_checked(self, now: float, last: tuple[int, str] | None) -> None:
         """A page of the check ran. `last`: the position of the last record of a full
         page with no item behind, which the next pass reads past; None when the check
         ended, and the next one, REPAIR_EVERY_S on, reads past `now` less
@@ -439,7 +439,7 @@ def text_check_due(state: DeriveState, wanted: Mapping[str, str], now: float) ->
     that derives from the stored text derived: once every replica derives from the text
     a read serves (`wanted` holds the `text` part), at most once per REPAIR_EVERY_S after
     a check that ended or failed, and at the next pass after a full page with no item
-    behind (`DeriveState.text_read`)."""
+    behind (`DeriveState.text_checked`)."""
     return (
         TEXT_CLASS in wanted
         and state.phase is Phase.IDLE
