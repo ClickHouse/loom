@@ -1476,6 +1476,11 @@ here** or **Configuration**. A list an operator entry sets is shown and never ch
 there. The controls show only to those the `code.repo.set_access` gate admits on the trunk.
 
 - A maintainer of a standard repository adds a group (`group:<id>`) and removes any entry.
+  Each change sends the whole list as the card shows it, and the server stores that list.
+  When another change had moved the list since the card was read, the card names the
+  entries the save put back or took away, so the maintainer can undo it. A save that would
+  put back **Public: readable outside the org** after another change removed it stores
+  nothing, and the card shows the stored list.
 - **Grant readable outside the org…** is offered to a maintainer who is also an org admin,
   and to a platform admin; anyone else sees it disabled, with the reason. It runs the dry
   run on the list stored at that moment and shows the code chunks, files and rows written
@@ -1487,9 +1492,9 @@ there. The controls show only to those the `code.repo.set_access` gate admits on
 - On a restricted repository, only an org admin with a direct admin grant on it adds a
   group, its maintainers remove entries, and nobody makes it readable outside the org.
 
-A server that does not apply `audience_grants` answers the call with the field in
-`ignored_args`, and the card says the change was not applied. From the command line, the
-call sends the whole new list, one token per entry:
+A server a release behind refuses the call and stores nothing, and the card says the change
+was not applied. From the command line, the call sends the whole new list, one token per
+entry:
 
 ```bash
 loom call code.repo.set_access org=acme namespace=code-app audience_grants=group:eng

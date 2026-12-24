@@ -5,7 +5,8 @@ import { CODE_REPO, codeReposFixture, installApi } from "./fixtures";
 // A repository's card lists its trunk's audience grants to every reader. A maintainer adds
 // and removes groups, each change one `code.repo.set_access` call that sends the whole list;
 // readable outside the org is a dry run with its counts, then its confirm with the dry
-// run's hash. A server that ignores the field says the change was not applied.
+// run's hash. A server a release behind refuses the call, and the card says the change was
+// not applied.
 
 const HASH = "a".repeat(64);
 const COUNTS = { namespaces: ["code-clickhouse", "code-clickhouse-25-8"], chunks: 1200, files: 340, rows: 7 };
@@ -16,7 +17,7 @@ type Body = Record<string, unknown>;
 
 async function open(
   page: Page,
-  opts: { role: "viewer" | "admin"; viewer?: boolean; ignoring?: boolean },
+  opts: { role: "viewer" | "admin"; viewer?: boolean; releaseBehind?: boolean },
 ): Promise<{ grants: ReturnType<Page["getByRole"]>; posted: Body[] }> {
   let held = ["group:eng"];
   const rows = () =>
@@ -27,40 +28,50 @@ async function open(
       trunk_namespace: r.primary_namespace,
       ...(r.namespace === r.primary_namespace ? { audience_grants: held, audience_grants_source: "op" } : {}),
     }));
-  await installApi(page, {
-    codeRepos: rows(),
-    viewer: opts.viewer,
-    ...(opts.ignoring ? { ignoring: { "code.repo.set_access": ["audience_grants"] } } : {}),
-  });
+  await installApi(page, { codeRepos: rows(), viewer: opts.viewer });
   // `code.repos` as a server with audience grants answers it, the trunk named on every row,
   // whatever `fields` names.
   await page.route("**/v1/code.repos", (route) => route.fulfill({ json: { repos: rows() } }));
   const posted: Body[] = [];
-  if (!opts.ignoring)
-    await page.route("**/v1/code.repo.set_access", async (route) => {
-      const body = route.request().postDataJSON() as Body;
-      posted.push(body);
-      const previous = held;
-      const next = body.audience_grants as string[];
-      if (body.dry_run === true)
-        return route.fulfill({
-          json: {
-            audience_grants: previous,
-            previous_audience_grants: previous,
-            audience_grants_source: "op",
-            audience_preview: { ...COUNTS, preview_sha256: HASH },
-          },
-        });
-      held = next;
+  await page.route("**/v1/code.repo.set_access", async (route) => {
+    const body = route.request().postDataJSON() as Body;
+    posted.push(body);
+    // A server a release behind has no audience grants: its access call asks for the rest.
+    if (opts.releaseBehind)
       return route.fulfill({
+        status: 422,
         json: {
-          audience_grants: next,
-          previous_audience_grants: previous,
-          audience_grants_source: "op",
-          ...(body.preview_sha256 ? { audience_applied: COUNTS } : {}),
+          detail: {
+            code: "VALIDATION_FAILED",
+            message: "code.repo.set_access: invalid arguments.",
+            errors: [
+              { loc: ["classification"], msg: "Field required" },
+              { loc: ["join_policy"], msg: "Field required" },
+            ],
+          },
         },
       });
+    const previous = held;
+    const next = body.audience_grants as string[];
+    if (body.dry_run === true)
+      return route.fulfill({
+        json: {
+          audience_grants: previous,
+          previous_audience_grants: previous,
+          audience_grants_source: "op",
+          audience_preview: { ...COUNTS, preview_sha256: HASH },
+        },
+      });
+    held = next;
+    return route.fulfill({
+      json: {
+        audience_grants: next,
+        previous_audience_grants: previous,
+        audience_grants_source: "op",
+        ...(body.preview_sha256 ? { audience_applied: COUNTS } : {}),
+      },
     });
+  });
   await page.goto("/repositories");
   const region = page.getByRole("region", { name: CODE_REPO, exact: true });
   await region.getByRole("button", { name: CODE_REPO, exact: true }).click();
@@ -110,10 +121,12 @@ test("a viewer reads the list with no control to change it", async ({ page }) =>
   expect(posted).toHaveLength(0);
 });
 
-test("a server that ignores audience grants says the change was not applied", async ({ page }) => {
-  const { grants } = await open(page, { role: "admin", ignoring: true });
+test("a server a release behind refuses a group, and the card says the change was not applied", async ({ page }) => {
+  const { grants } = await open(page, { role: "admin", releaseBehind: true });
   await grants.getByLabel("Group", { exact: true }).fill("group:qa");
   await grants.getByRole("button", { name: "Add group" }).click();
-  await expect(grants.getByRole("alert")).toContainText("audience grants");
+  await expect(grants.getByRole("alert")).toHaveText(
+    "Not applied by this server: audience grants. Try again after the upgrade.",
+  );
   await expect(grants.getByText("group:qa", { exact: true })).toHaveCount(0);
 });

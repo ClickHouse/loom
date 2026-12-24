@@ -1,13 +1,15 @@
 // A repository's audience grants on its card: every reader sees the list and who may set it;
-// whom the op's gate admits on the trunk adds and removes groups in one call each; Public is
-// a dry run on the list stored now and its confirm, offered by publicGrantAllowed; a
-// restricted repository takes groups only from an org admin with a grant of their own and is
-// never public; a configured list is read-only.
+// whoever the op's gate admits on the trunk adds and removes groups in one call each, and a
+// save on a list another change moved names what it put back or took away; Public is a dry
+// run on the list stored now and its confirm, offered by publicGrantAllowed; a restricted
+// repository takes groups only from an org admin with a grant of their own and is never
+// public; a configured list is read-only; a server a release behind stores nothing.
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { type CodeRepoSetAudienceResult, type CodeRepoSummary, setCodeRepoAudienceGrants } from "../api";
 import { toast } from "../components/Toast";
 import { ApiError } from "../lib/errors";
+import { PUBLIC_TYPED } from "../lib/publicGrantWords";
 import { PUBLIC_REPO_REASON } from "../lib/role";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
@@ -16,7 +18,8 @@ import { render, screen, waitFor, within } from "../test/rtl";
 import {
   appliedLine,
   CONFIG_NOTE,
-  PUBLIC_TYPED,
+  movedLine,
+  PUBLIC_REMOVED_LINE,
   RESTRICTED_GROUP_REASON,
   RESTRICTED_WHO_SETS,
   RepoAudienceGrants,
@@ -35,6 +38,7 @@ vi.mock("../components/Toast", async (importOriginal) => ({
 const set = vi.mocked(setCodeRepoAudienceGrants);
 const ORG = "dev";
 const RESTRICTED = "Restricted content cannot be readable outside the org.";
+const NOT_APPLIED = "Not applied by this server: audience grants. Try again after the upgrade.";
 const COUNTS = { namespaces: [ROLE_NAMESPACE, "team-26-x"], chunks: 1200, files: 40, rows: 7 };
 
 /** The trunk's row for the caller the store holds: a maintainer by their admin grant. */
@@ -79,8 +83,7 @@ const onSaved = vi.fn();
 const view =
   (over: Partial<CodeRepoSummary> = {}) =>
   () => {
-    const row = trunk(over);
-    return <RepoAudienceGrants trunk={row} served={row.audience_grants ?? []} busy={false} onSaved={onSaved} />;
+    return <RepoAudienceGrants trunk={trunk(over)} busy={false} onSaved={onSaved} />;
   };
 
 /** Signs in as `role`, its token covering the trunk as the gate asks: a claim role's names
@@ -162,7 +165,9 @@ describe("RepoAudienceGrants: a maintainer who is not an org admin", () => {
 
   it("adds a group in one call that sends the whole list and nothing else", async () => {
     const user = userEvent.setup();
-    set.mockResolvedValue(answer({ audience_grants: ["group:eng", "group:ops"] }));
+    set.mockResolvedValue(
+      answer({ audience_grants: ["group:eng", "group:ops"], previous_audience_grants: ["group:eng"] }),
+    );
     render(view({ audience_grants: ["group:eng"] })());
     await user.type(screen.getByRole("textbox", { name: "Group" }), "group:ops");
     await user.click(screen.getByRole("button", { name: "Add group" }));
@@ -172,11 +177,12 @@ describe("RepoAudienceGrants: a maintainer who is not an org admin", () => {
     expect(toast).toHaveBeenCalledWith("Saved the audience grants", "ok");
     // The answer's list shows until the repositories are read again.
     expect(screen.getByText("group:ops")).toBeInTheDocument();
+    expect(screen.queryByRole("status")).toBeNull();
   });
 
   it("removes an entry with one call that sends the shorter list", async () => {
     const user = userEvent.setup();
-    set.mockResolvedValue(answer({ audience_grants: ["public"] }));
+    set.mockResolvedValue(answer({ audience_grants: ["public"], previous_audience_grants: ["group:eng", "public"] }));
     render(view()());
     await user.click(screen.getByRole("button", { name: "Remove group eng" }));
     await waitFor(() => expect(set).toHaveBeenCalledWith(ORG, ROLE_NAMESPACE, ["public"], {}));
@@ -218,16 +224,56 @@ describe("RepoAudienceGrants: a maintainer who is not an org admin", () => {
     expect(onSaved).not.toHaveBeenCalled();
   });
 
-  it("reports a change an older server ignored as not applied, a failure", async () => {
+  it("names what a save put back and took away when another change had moved the list", async () => {
     const user = userEvent.setup();
-    set.mockResolvedValue(answer({ ignored_args: ["audience_grants"] }));
+    // Read as group:eng and group:a; another maintainer has since removed group:a and added
+    // group:c, and the save replaces the stored list with the one sent.
+    set.mockResolvedValue(
+      answer({
+        audience_grants: ["group:eng", "group:a", "group:b"],
+        previous_audience_grants: ["group:eng", "group:c"],
+      }),
+    );
+    render(view({ audience_grants: ["group:eng", "group:a"] })());
+    await user.type(screen.getByRole("textbox", { name: "Group" }), "group:b");
+    await user.click(screen.getByRole("button", { name: "Add group" }));
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Another change had moved the list since it was read: this save restored group:a, and removed group:c.",
+    );
+    expect(set).toHaveBeenCalledWith(ORG, ROLE_NAMESPACE, ["group:eng", "group:a", "group:b"], {});
+    expect(onSaved).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports a change an older server refused as not applied, a failure", async () => {
+    const user = userEvent.setup();
+    // A server a release behind has no audience grants: its access call asks for the rest.
+    set.mockRejectedValue(
+      new ApiError({
+        status: 422,
+        code: "VALIDATION_FAILED",
+        detail: {
+          errors: [
+            { loc: ["classification"], msg: "Field required" },
+            { loc: ["join_policy"], msg: "Field required" },
+          ],
+        },
+      }),
+    );
     render(view()());
     await user.click(screen.getByRole("button", { name: "Remove group eng" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Not applied by this server: audience grants. Try again after the upgrade.",
-    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(NOT_APPLIED);
+    expect(screen.getByText("group:eng")).toBeInTheDocument();
     expect(toast).not.toHaveBeenCalled();
     expect(onSaved).not.toHaveBeenCalled();
+  });
+});
+
+describe("movedLine", () => {
+  it("is null when nothing had moved, and names the public grant in words", () => {
+    expect(movedLine(["group:a"], ["group:a"], ["group:a", "group:b"])).toBeNull();
+    expect(movedLine(["group:a"], ["group:a", "public"], [])).toBe(
+      "Another change had moved the list since it was read: this save removed the grant readable outside the org.",
+    );
   });
 });
 
@@ -351,6 +397,45 @@ describe("RepoAudienceGrants: Public, a dry run and its confirm", () => {
     expect(appliedLine({ namespaces: [], chunks: 1, files: 1, rows: 1 })).toBe(
       "Readable outside the org: 1 code chunk, 1 file and 1 row.",
     );
+  });
+
+  it("stores nothing when a group save would put back public, which another change removed", async () => {
+    signIn("org_admin");
+    const user = userEvent.setup();
+    // Adding public answers its dry run unless a confirm sends the hash: nothing is stored.
+    set.mockResolvedValue(
+      answer({
+        audience_grants: ["group:eng"],
+        previous_audience_grants: ["group:eng"],
+        audience_preview: { ...COUNTS, preview_sha256: "x" },
+      }),
+    );
+    render(view()());
+    await user.type(screen.getByRole("textbox", { name: "Group" }), "group:b");
+    await user.click(screen.getByRole("button", { name: "Add group" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(PUBLIC_REMOVED_LINE);
+    expect(set).toHaveBeenCalledWith(ORG, ROLE_NAMESPACE, ["group:eng", "public", "group:b"], {});
+    expect(screen.queryByText("Public: readable outside the org")).toBeNull();
+    expect(screen.getByRole("button", { name: "Grant readable outside the org…" })).toBeInTheDocument();
+    expect(toast).not.toHaveBeenCalled();
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  it("reports a dry run an older server refused as not applied", async () => {
+    signIn("platform_admin");
+    const user = userEvent.setup();
+    set.mockRejectedValue(
+      new ApiError({
+        status: 422,
+        code: "UNKNOWN_ARGUMENT",
+        message: "This server does not know `dry_run` on code.repo.set_access; nothing was changed.",
+        detail: { ignored_args: ["audience_grants", "dry_run"] },
+      }),
+    );
+    render(view({ audience_grants: [] })());
+    await user.click(publicButton());
+    expect(await screen.findByRole("alert")).toHaveTextContent(NOT_APPLIED);
+    expect(screen.queryByRole("region", { name: "Make this readable outside the org?" })).toBeNull();
   });
 
   it("shows the server's words when it refuses the dry run", async () => {

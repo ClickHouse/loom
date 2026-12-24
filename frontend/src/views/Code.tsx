@@ -834,7 +834,7 @@ function RepositoriesHome({
         void handlers.current.setAccess(g, b, classification, join_policy, opening),
       onSetInheritance: (b, on) => void handlers.current.setInheritance(b, on),
       onSetSource: (g, namespaces) => void handlers.current.bindSource(g, namespaces),
-      onDocumentsChanged: () => handlers.current.onChanged(),
+      onRepoOptionChanged: () => handlers.current.onChanged(),
       trackerSources: tracker.sources,
       onRegisterSource: tracker.selfService ? (g) => setRegistering({ group: g }) : undefined,
     }),
