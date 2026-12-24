@@ -627,6 +627,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "knowledge.legal_hold.place",
             "knowledge.legal_hold.release",
             "knowledge.legal_hold.update",
+            "knowledge.links.audit",
             "knowledge.move",
             "knowledge.query_history.add",
             "knowledge.query_history.remove",
