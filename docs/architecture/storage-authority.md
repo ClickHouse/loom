@@ -3590,6 +3590,7 @@ A ClickHouse-authority server opens no Postgres connection. Two tests hold this:
   lease. Every other memory and knowledge op is exempt with its reason. The four ops of a
   source worker's turn that refuse a caller that is no worker are sent as that caller,
   which each refuses before any row, and as a worker, where each answers 503 the same way.
+  The worker's poll is sent both ways too: no worker is answered `none`, and a worker 503.
 
 Code reads the mode one way: a decision calls `pg.enabled()` on the module, never a by-name
 import of it, and code that shows or compares the mode's name calls `pg.authority()`, which

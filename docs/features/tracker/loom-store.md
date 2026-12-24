@@ -197,8 +197,12 @@ read:
   counted.
 
 A read namespace whose grant could not be verified refuses the read, and so does a
-directory or label state that cannot be read. A namespace the directory classifies
-restricted gives private rows, which a standard tracker namespace does not serve.
+directory or label state that cannot be read. A withhold state that cannot be read does
+not refuse: the read leaves out what it could not judge, such as every copy in a namespace
+whose copy stamps were not read or every document with a `source:` tag in one whose
+withhold cards were not, and its `degraded` notes say `knowledge: copy_stamps_unread` or
+`knowledge: source_withhold_unread`. A namespace the directory classifies restricted gives
+private rows, which a standard tracker namespace does not serve.
 Background workers never read a binding on Loom's store: it has no caller. So the link
 candidates and the embedding workers skip it, and the nightly backport report and the
 weekly risk fit leave out a code namespace bound to it.

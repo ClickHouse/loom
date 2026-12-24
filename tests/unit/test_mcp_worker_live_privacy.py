@@ -203,6 +203,32 @@ def test_direct_live_call_still_refuses_a_narrow_protected_context(monkeypatch) 
         protected._require_context("test-org", narrow)
 
 
+@pytest.mark.parametrize("declared", [False, True])
+def test_direct_live_call_reads_the_declaration_its_transport_carries(
+    monkeypatch, declared: bool
+) -> None:
+    """Fails when `knowledge.source.live` reads a worker for a client that did not declare
+    session protection: the check reads the request's own declaration, not a stand-in."""
+    from server.auth.jwt import AuthInfo
+    from server.auth.session_protection import request_declaration
+    from server.knowledge.app import mcp_worker_protected as protected
+    from server.knowledge.app.mcp_worker_read import WorkerReadRefused
+
+    auth = AuthInfo(
+        subject="alice", org="test-org", namespaces=("docs",), roles=(), is_service_account=False
+    )
+    monkeypatch.setattr(type(protected.settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(protected.settings, "knowledge_mirrored_sources_enabled", True)
+    monkeypatch.setattr(protected, "current_auth", lambda: auth)
+    headers = [(b"x-loom-session-protection", b"v1")] if declared else []
+    with request_declaration({"headers": headers}):
+        if declared:
+            protected._require_context("test-org", auth)
+        else:
+            with pytest.raises(WorkerReadRefused, match="^denied$"):
+                protected._require_context("test-org", auth)
+
+
 @pytest.mark.parametrize(
     "req_id, invalid",
     [

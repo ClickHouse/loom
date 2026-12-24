@@ -10,12 +10,13 @@ docs/architecture/legal-holds.md has the design."""
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import json
 import logging
 import time
 from collections import Counter
-from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
@@ -28,7 +29,7 @@ from server.auth import context as auth_context
 from server.auth.fail_closed import note_answered_unverified
 from server.auth.grant_claims import account_change
 from server.code.domain.index.repo_documents import rid_of
-from server.core import ch, leases
+from server.core import ch, label_scope, leases
 from server.core.ch import sequential_reads
 from server.core.cursors import decode_bound_key, encode_bound_key, not_issued
 from server.core.datetimes import naive_utc_now_ms
@@ -43,6 +44,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.label_scope import LabelScope
 from server.core.listed_names import quoted_name
 from server.core.naming import is_mirror_name
 from server.erasure.domain.scopes import HOLD_WAITS_MIGRATION
@@ -194,24 +196,36 @@ async def held_set(org: str, namespace: str) -> HeldSet:
     return held_set_in(namespace, await _active_holds(org, namespace))
 
 
-async def _stored_heads(org: str, namespace: str, uris: Sequence[str]) -> store.Presence:
-    """The head names and titles of `uris` as ClickHouse stores them. HoldsUnreadable on a
-    failed read."""
+def _admits(scope: LabelScope | None) -> Callable[[Mapping[str, Any]], bool] | None:
+    """The label condition of one stored head under `scope`; None without a scope."""
+    return None if scope is None else functools.partial(label_scope.admits, scope=scope)
+
+
+async def _stored_heads(
+    org: str, namespace: str, uris: Sequence[str], *, scope: LabelScope | None = None
+) -> store.Presence:
+    """The head names and titles of `uris` as ClickHouse stores them, a head `scope` does
+    not admit read as none. HoldsUnreadable on a failed read."""
+    admits = _admits(scope)
     try:
         with sequential_reads():
-            return await store.source_tags_of(org, namespace, list(uris))
+            return await store.source_tags_of(org, namespace, list(uris), admits=admits)
     except Exception as e:  # an unread head means the document is held
         raise HoldsUnreadable(type(e).__name__) from e
 
 
-async def _presence(org: str, namespace: str, uris: Sequence[str]) -> store.Presence:
+async def _presence(
+    org: str, namespace: str, uris: Sequence[str], *, scope: LabelScope | None = None
+) -> store.Presence:
     """The head names and titles of `uris`: those of the head ClickHouse stores and, under
     the Postgres authority, the source names of the head committed in Postgres at the
     address too, which ClickHouse may not store yet (`store.committed_names_of`, a keyed
-    read, one statement per slice of `uris`). HoldsUnreadable on a failed read of either."""
-    stored = await _stored_heads(org, namespace, uris)
+    read, one statement per slice of `uris`), a head `scope` does not admit read as none.
+    HoldsUnreadable on a failed read of either."""
+    stored = await _stored_heads(org, namespace, uris, scope=scope)
     try:
-        return _with_names(stored, await store.committed_names_of(org, namespace, uris))
+        committed = await store.committed_names_of(org, namespace, uris, admits=_admits(scope))
+        return _with_names(stored, committed)
     except Exception as e:  # an unread head means the document is held
         raise HoldsUnreadable(type(e).__name__) from e
 
@@ -264,6 +278,7 @@ async def assert_not_held(
     named: int | None = None,
     prior_names: Mapping[str, frozenset[str]] | None = None,
     holds_of: str = "",
+    scope: LabelScope | None = None,
 ) -> None:
     """Refuse a call that would delete, move (`verb` 'delete' or 'move') or strip the
     source tags of (`retag`) a held document of `uris`, or move a document over a held
@@ -274,9 +289,11 @@ async def assert_not_held(
     read. None for `caller_is_admin` asks the caller's role only when something is held.
     `prior_names` adds, per address, the source names of the row the caller read to its
     ClickHouse head's: under the Postgres authority a committed row may not be published
-    there yet. A mirror's refusal names no hold: nobody administers a mirror. `holds_of`:
-    the namespace whose holds apply and whose admin reads them, when it is not the one
-    the documents are stored in (a derived shadow's target); the refusal names it."""
+    there yet. `scope`, the request's label scope: a head it does not admit reads as
+    none, so no refusal depends on, or names, a document the caller is not served. A
+    mirror's refusal names no hold: nobody administers a mirror. `holds_of`: the
+    namespace whose holds apply and whose admin reads them, when it is not the one the
+    documents are stored in (a derived shadow's target); the refusal names it."""
     message = unreadable_message(verb)  # a verb no caller words fails before any read
     uris = list(dict.fromkeys(uris))
     if not uris:
@@ -288,7 +305,7 @@ async def assert_not_held(
         if held.empty():
             return
         presence = (
-            _with_names(await _presence(org, namespace, uris), prior_names or {})
+            _with_names(await _presence(org, namespace, uris, scope=scope), prior_names or {})
             if held.has_sources()
             else {}
         )
@@ -304,7 +321,7 @@ async def assert_not_held(
     )
     named = len(uris) if named is None else named
     if admin and named == 1 and not presence:
-        presence = await _titles(org, namespace, uris)
+        presence = await _titles(org, namespace, uris, scope=scope)
     raise _refusal(verb, holder, named, uris, hits, holds, presence, admin=admin)
 
 
@@ -351,12 +368,14 @@ def _with_names(presence: store.Presence, names: Mapping[str, frozenset[str]]) -
     return out
 
 
-async def _titles(org: str, namespace: str, uris: Sequence[str]) -> store.Presence:
-    """The heads of `uris` as ClickHouse stores them, for a refusal's wording: the head
-    committed in Postgres adds no title, so it is not read. {} on a failed read, which
-    words the refusal by address."""
+async def _titles(
+    org: str, namespace: str, uris: Sequence[str], *, scope: LabelScope | None = None
+) -> store.Presence:
+    """The heads of `uris` as ClickHouse stores them, for a refusal's wording, a head
+    `scope` does not admit read as none: the head committed in Postgres adds no title, so
+    it is not read. {} on a failed read, which words the refusal by address."""
     try:
-        return await _stored_heads(org, namespace, uris)
+        return await _stored_heads(org, namespace, uris, scope=scope)
     except HoldsUnreadable:
         return {}
 

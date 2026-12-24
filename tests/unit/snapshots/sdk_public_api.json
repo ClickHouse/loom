@@ -4840,7 +4840,8 @@
               "agent_id",
               "valid_at",
               "valid_to",
-              "namespace"
+              "namespace",
+              "if_record_version"
             ]
           }
         },

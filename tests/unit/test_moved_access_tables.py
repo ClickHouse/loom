@@ -129,6 +129,7 @@ SITES = {
     "server/auth/aliases.py::_rows_in_postgres": "pg: the heads joined",
     "server/auth/aliases.py::_ties_in_clickhouse": "ch_only: _ties_in_postgres joins the heads under Postgres",
     "server/auth/aliases.py::_ties_in_postgres": "pg: the heads joined",
+    "server/auth/aliases.py::account_handle": "ch_only: pg_registry.select reads the head under Postgres",
     "server/auth/aliases.py::held_by_loom_principal": "ch_only: pg_grants.subject_held and _account_held read the heads under Postgres",
     "server/auth/default_namespace.py::_warn_on_stranded_namespaces": "ch_only: the head's writer or reader under Postgres",
     "server/auth/default_namespace.py::ensure_default_namespace_cached": "ch_only: the head's writer or reader under Postgres",

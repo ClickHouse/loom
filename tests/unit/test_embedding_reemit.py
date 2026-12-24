@@ -19,7 +19,7 @@ from server.core.hashing import sha256_value
 from server.core.vectors.index import state as index_state
 from server.memory import store as M
 from server.memory.domain.vector_index import MEMORY_INDEX
-from tests.unit.memory_store import heads_from
+from tests.unit.memory_store import heads_from, pair_read_from
 
 
 @pytest.fixture(autouse=True)
@@ -942,6 +942,7 @@ async def _site_delete(ch, mp):
 
     mp.setattr(handlers, "get_client", lambda: ch)
     mp.setattr("server.memory.store.get_by_key", get_by_key)
+    pair_read_from(mp, get_by_key)
     await handlers.handle_memory_delete(
         MemoryDeleteInput(
             org="o", namespace="n", agent="a", user_id="u", session_id="s", memory_key="k"
@@ -1022,7 +1023,7 @@ async def _site_consolidated_dependent(ch, mp):
     summary = _memory_row(tags=["consolidated", "src:gone"])
 
     async def summaries(*_a, **_k):
-        return {M.identity_key(summary): frozenset({"gone"})}
+        return {M.identity_key(summary): {"tags": summary.tags}}
 
     async def none_live(*_a, **_k):
         return set()
@@ -1049,9 +1050,10 @@ async def _site_consolidate_merge(ch, mp):
     await consolidate._retire_merged(
         ch,
         MemoryConsolidateInput(org="o", namespace="n", agent="a", user_id="u", session_id="s"),
-        [{"memory_id": "mid", "memory_key": "k", "session_id": "s"}],
+        [{"memory_id": "mid", "namespace": "n", "memory_key": "k", "session_id": "s"}],
         canonical_key="canon",
         now_naive=datetime.now(),
+        namespace="n",
     )
 
 
@@ -1555,25 +1557,34 @@ async def test_a_merge_retires_only_the_rows_still_holding_the_text_it_read(monk
         object(),
         MemoryConsolidateInput(org="o", namespace="n", agent="a", user_id="u", session_id="s"),
         [
-            {"memory_id": "m-same", "memory_key": "k-same", "content_sha256": sha256_value("text")},
+            {
+                "memory_id": "m-same",
+                "namespace": "n",
+                "memory_key": "k-same",
+                "content_sha256": sha256_value("text"),
+            },
             {
                 "memory_id": "m-rewritten",
+                "namespace": "n",
                 "memory_key": "k-rewritten",
                 "content_sha256": sha256_value("text"),
             },
             {
                 "memory_id": "m-pinned",
+                "namespace": "n",
                 "memory_key": "k-pinned",
                 "content_sha256": sha256_value("text"),
             },
             {
                 "memory_id": "m-locked",
+                "namespace": "n",
                 "memory_key": "k-locked",
                 "content_sha256": sha256_value("text"),
             },
         ],
         canonical_key="canon",
         now_naive=datetime.now(),
+        namespace="n",
     )
     assert asked["strong"] is True and retired == ["k-same"]
 

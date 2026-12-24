@@ -229,6 +229,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
         "replaces an item whole",
     ),
     "speaker_suppressions": ("builder", "test_erasure_suppressions.py"),
+    "speaker_outside_rows": ("builder", "test_outside_rows.py"),
     "idempotency": ("gap", "platform"),
     "label_sets": ("builder", "test_record_write.py"),
     "label_removals": ("builder", "test_record_write.py"),

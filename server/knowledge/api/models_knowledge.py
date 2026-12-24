@@ -2311,8 +2311,9 @@ class KnowledgeListInput(ReplyChars, PerItemInput, AudienceInput):
     # every field. `namespace` and `source_uri` always ride, and so do the
     # `source_link`, `source_modified_at`, `anchor_warnings` and `properties` a document
     # has and its living-document fields (`text_owner`, `marks`, `tracks_code_in`,
-    # `steward`, `responsible`) unless null or an empty list. The Documents page names the
-    # eleven fields its rows render and drops the 24 kB of content_preview.
+    # `steward`, `responsible`) unless null or an empty list, and a held document's
+    # `on_hold` and `hold_ids`. The Documents page names the eleven fields its rows render
+    # and drops the 24 kB of content_preview.
     fields: list[str] | None = Field(default=None, fail_fast=True)
     # Only documents with an open draft (writers of their namespace only); `drafts` then
     # lists every author's drafts of the last 30 days.
@@ -2358,6 +2359,9 @@ class KnowledgeListInput(ReplyChars, PerItemInput, AudienceInput):
     # brings back. Documents deleted for good for privacy are not listed. Combines with
     # `uri_prefix`, `limit`, `cursor` and `fields` only (filter_combination); default false.
     deleted_only: bool = False
+
+
+_LIST_HOLD_FIELDS = frozenset({"on_hold", "hold_ids"})
 
 
 class _KnowledgeListEntry(ProjectedRow):
@@ -2439,7 +2443,7 @@ class _KnowledgeListEntry(ProjectedRow):
     # does.
     replaced_by: ReplacedByOut | None = None
     # Whether a legal hold preserves the document, and which ("H-7"); namespace admins
-    # only.
+    # only. Both ride whatever `fields` names on a document a hold preserves.
     on_hold: bool | None = None
     hold_ids: list[str] | None = None
 
@@ -2487,7 +2491,13 @@ class _KnowledgeListEntry(ProjectedRow):
 
     @model_serializer(mode="wrap")
     def _project(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        return project(omit_none(handler(self), ("on_hold", "hold_ids")), self._projection)
+        # The lists set the hold fields once a row's projection is fixed, so a held
+        # document's row keeps both here. A reader that named them would get a 422 from a
+        # replica still on a build without them.
+        keep = self._projection
+        if keep is not None and self.on_hold:
+            keep = keep | _LIST_HOLD_FIELDS
+        return project(omit_none(handler(self), _LIST_HOLD_FIELDS), keep)
 
 
 class DirectoryPrefix(BaseModel):

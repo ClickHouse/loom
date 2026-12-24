@@ -275,17 +275,18 @@ conflicting peer the caller may not read, not even by its id, under any read sco
 (`conflict_with_hidden`); `memory.dedup_list` names no canonical the caller may not read.
 
 A write that goes above a key's head, or whose refusals guard live data, reads the head
-with `get_by_key_for_write`, which leaves no row out. `memory.set` and its pin land above
-a head their caller cannot read under either authority, as `memory.bulk_set` does: the new
-version keeps the head's memory_id and label columns. Such a head restates no value, in a
-set or in a batch entry, so its lock refuses every value, the head's own included, and its
-pin every write that does not pin. A refusal over it (`label_scope.hides`) names none of
-its lock's reason, locker or expiry, nor its author or kind. Its pin's refusal, and the
-423 of a lock that lets a value through, name the head's id, which the write that lands
-above the head answers too; a lock that refuses every value lets no write land, so its 423
-names no id. A set's `if_match_sha256` holds over such a head for no hash, `absent`
-included: the 409 says that no precondition holds over a row the caller cannot read, and
-its empty `current_sha256` is no hash to retry with. The read of the pinned row that holds
+with `get_by_key_for_write`, which leaves no row out. `memory.bulk_set` lands above a head
+its caller cannot read under either authority: the new version keeps the head's memory_id
+and label columns. Such a head restates no value in a batch entry, so its lock refuses
+every value, the head's own included, and its pin every entry that does not pin. A refusal
+over it names none of its lock's reason, locker or expiry, nor its author or kind. Its
+pin's refusal, and the 423 of a lock that lets a value through, name the head's id, which
+the write that lands above the head answers too; a lock that refuses every value lets no
+write land, so its 423 names no id. `memory.set` reads the key's versions under both names
+and is guarded by the version its caller is served alone
+([one current version per key](#one-current-version-per-key)): a version it is not served
+meets no lock, pin or `if_match_sha256`, and the write lands above it as a new row. The
+read of the pinned row that holds
 a write's key under any agent or session (`conflict_candidates.pinned_key_holders`) leaves
 no row out either: one the caller may not read refuses the write, its own text included,
 and its refusal names no id, since no write lands above that row.
@@ -542,11 +543,11 @@ or `org_readable` for org-readable code).
 The first refusal that applies answers, 422 `VALIDATION_FAILED` with its `reason` and the
 `namespaces` it names, at most 64 of them, its message counting the rest:
 
-| Reason                | When                                                                                                                                                                                                                                                        |
-| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `derived_from_mirror` | The label would name an access mirror, whose items each have their own readers                                                                                                                                                                              |
-| `label_too_wide`      | More than `LOOM_WRITE_LABEL_MAX_NAMESPACES` (16) namespaces remain after the removals (`cause: width`), a run's record holds more reads than one label reads (`reads`), or the label names more than one person (`persons`, `limit` 1)                      |
-| `derivation_required` | A bot's write declares nothing and its runs recorded no read, or declares `labels: []` after reading other namespaces, which the body names; a personal agent's undeclared write into a target that labels people's writes (`setting: label_person_writes`) |
+| Reason                | When                                                                                                                                                                                                                                                                                     |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `derived_from_mirror` | The label would name an access mirror, whose items each have their own readers                                                                                                                                                                                                           |
+| `label_too_wide`      | More than `LOOM_WRITE_LABEL_MAX_NAMESPACES` (16) namespaces remain after the removals, or in the union with the version a write revises (`cause: width`), a run's record holds more reads than one label reads (`reads`), or the label names more than one person (`persons`, `limit` 1) |
+| `derivation_required` | A bot's write declares nothing and its runs recorded no read, or declares `labels: []` after reading other namespaces, which the body names; a personal agent's undeclared write into a target that labels people's writes (`setting: label_person_writes`)                              |
 
 A bot's write that declares nothing and read nothing is stored without a label instead
 on a stable op (`memory.set`), and on every op until every live replica records runs'
@@ -606,66 +607,43 @@ write stores them once it is judged, right before its row: a `memory.set` or `me
 after its review, quota, precondition, blacklist and conflict check, a `knowledge.upsert`
 once the write is judged and prepared, so a refused write leaves none.
 
-Everything else the write decides runs on the target: its blacklist, conflict check,
-dedupe, policies and checks. A pin or a conditional `memory.set` holds the key lock where
-the row lands, as an unpin or a retirement of that row takes it, and a conditional
-`memory.set` stored apart holds the target's key lock too, the two taken in name order.
-Under Postgres its commit is held to the target's head it read and, when it read none,
-judges the target's generation, so a head created there since sends it back. The conflict
-check and dedupe weigh a write against the rows of its own readers
-(`label_scope.beside_write`): an unlabelled write against the target's rows alone, and a
-labelled one against those and the shadow rows of its own label set, so no write folds
-into, duplicates or is refused by a row some of its readers cannot see. Under Postgres a
-labelled write's verdict is reached at the generations of both the target and the shadow,
-and its commit judges both, so what either committed since is checked as commits to a
-written namespace are (`write._verdict_generations`, `pg_memory._judged_scopes`). A
-`knowledge.upsert` is judged by the target's review rules and required suites, and keeps
-the source tags the target's legal holds cover (`legal_holds.assert_tags_kept` with
-`holds_of`). What would derive from the row in the target's own tables is not written: a
-row in a shadow flags, retires and refines no row of the target, projects no entity edge
-or stated relation, and runs no restate probe. Its `refines` verdict keeps the shadow rows
-of its own label set alone, which it retires in the shadow as any write does, one of
-higher standing aside, and with none of them left the write is clear. Its `conflict`
-verdict is clear and flags no row (`set_commit._within_shadow`), and so is a `refines`
-verdict that a row of higher standing turned into one as it landed: that row stays live
-and its refusal is recorded. No shadow row is ever flagged
-(`conflicts.mark_peers_conflicted`): no operation settles a pair stored in a shadow, since
-`conflicts.resolve` reads its rows in the target, so both rows stay served as they were
-written. The conflict resolver judges no shadow row, and a labelled write leaves none owed
-a judgement: a shadow holds rows of several label sets whose readers differ, and the
-resolver reads a row's cluster with no label set, so it would judge one set's row against
-another's. A labelled write that merges into a target row adds that row no evidence and
-links none of its relations to it, since the row's readers may not read what the write was
-derived from.
+Everything else the write decides runs on the target: its key lock, blacklist, conflict
+check, dedupe, policies and checks. The conflict check and dedupe weigh a write against
+the rows of its own readers (`label_scope.beside_write`): an unlabelled write against the
+target's rows alone, and a labelled one against those and the shadow rows of its own label
+set, so no write folds into, duplicates or is refused by a row some of its readers cannot
+see. Under Postgres a labelled write's verdict is reached at the generations of both the
+target and the shadow, and its commit judges both, so what either committed since is
+checked as commits to a written namespace are (`write._verdict_generations`,
+`pg_memory._judged_scopes`). A `knowledge.upsert` is judged by the target's review rules
+and required suites, and keeps the source tags the target's legal holds cover
+(`legal_holds.assert_tags_kept` with `holds_of`). What would derive from the row in the
+target's own tables is not written: a row in a shadow flags, retires and refines no row of
+the target, projects no entity edge or stated relation, and runs no restate probe. Its
+`refines` verdict keeps the shadow rows of its own label set alone, which it retires in
+the shadow as any write does, one of higher standing aside, and with none of them left the
+write is clear. Its `conflict` verdict is clear and flags no row
+(`set_commit._within_shadow`), and so is a `refines` verdict that a row of higher standing
+turned into one as it landed: that row stays live and its refusal is recorded. No shadow
+row is ever flagged (`conflicts.mark_peers_conflicted`): no operation settles a pair
+stored in a shadow, since `conflicts.resolve` reads its rows in the target, so both rows
+stay served as they were written. The conflict resolver judges no shadow row, and a
+labelled write leaves none owed a judgement: a shadow holds rows of several label sets
+whose readers differ, and the resolver reads a row's cluster with no label set, so it
+would judge one set's row against another's. A labelled write that merges into a target
+row adds that row no evidence and links none of its relations to it, since the row's
+readers may not read what the write was derived from.
 
-A shadow holds one row per key or address, of whichever label set wrote it last. A write
-reads that head in the shadow alone, and continues it only when its own label set wrote it
-(`write._own_head`, `writes._continued`): a head another set wrote lends the new row
-nothing, no id, column, pin, original or answer, and the new row is written above its
-version and replaces it, adding no live head to the org's count. That head's protection
-still holds: a code-namespace member replaces only a head they wrote (403
-`AUTH_INSUFFICIENT`), a lock in force refuses the write (423 `LOCKED`, naming no unlock,
-since `memory.unlock` reads the key through the caller's label scope), a pin refuses a
-write that does not pin (409 `PINNED_CONFLICT`), and a legal hold of the target refuses a
-document that drops a held source tag, each refusal naming only the key or address the
-caller sent (`write._guard_other_head`). The target's own live head at the key holds the
-same way: a reader of both names is served the shadow's row in place of it, so a
-`memory.set` stored apart reads it beside the shadow's head and meets its lock, pin and
-code-namespace writer as it would another set's. The reply's `chunks_superseded` counts
-the chunks of the write's own label set alone. A conditional `memory.set` compares its
-hash with the head it would continue, or, when it continues none, with the head a reader
-of both names is served in place of the new row: another set's head in the shadow or the
-target's live head, whichever a keyed read serves first, which lends the new row nothing.
-Its `absent` fails over each of those heads that is live, as the same write unlabelled
-fails over the target's (409 `PRECONDITION_FAILED` with the served head's hash). A head
-among them the caller's label scope leaves out meets no precondition, `absent` included
-(`write._set_check_if_match`).
-A document stored in a shadow keeps its claim, head and own effects there; a
-`derived_from` entry that names no namespace still names the target; a write that sends
-`replaces` is refused 422, and a write the review would hold as a draft is refused 403
-`review_required`, since no reviewer of the target reads a draft stored apart. A labelled
-`memory.set` the review rule would hold as a proposal, or that sends `proposed`, is
-refused 403 `review_required` for the same reason.
+A memory write versions its row over the head under the name it lands in, and reads,
+compares and supersedes the key's versions under both names ([one current version per
+key](#one-current-version-per-key)). A document stored in a shadow keeps its head and
+effects there and takes the target's source claim; a `derived_from` entry that names no
+namespace still names the target; a write that sends `replaces` is refused 422, and a
+write the review would hold as a draft is refused 403 `review_required`, since no reviewer
+of the target reads a draft stored apart. A labelled `memory.set` the review rule would
+hold as a proposal, or that sends `proposed`, is refused 403 `review_required` for the
+same reason. A document at the address the caller is not served is written over as none,
+and the reply's `chunks_superseded` counts none of its chunks.
 No index is built, and no method, cluster or copy kept, for a shadow: `state.write_build`,
 `write_method` and `write_slot` refuse one, a chunk write takes no copy row of a shadow's
 chunk (`vector_copy.holds`) and the copy back-fill walks no shadow, so no index, cluster
@@ -769,6 +747,143 @@ MCP lists `labels` on the memory writes and hides `derived_from`, `derived_from_
 call that sends it is still served. There `memory.set` stores a bot's undeclared write
 that read nothing unchecked, and the one refusal that names `labels` answers a call that
 sent it. Over MCP the `derivation_required` refusal names only `labels`.
+
+## One current version per key
+
+A memory key, a record key and a memory id are each one logical row across a target and
+its shadow. A write reads the key's live versions under both names (`labels.key_pair`,
+`labels.record_pair`; one statement over the two names, the only read of a shadow that
+does not take the label condition) and splits them by the request's label scope
+(`server.memory.domain.labels.Pair`): `served` is the newest version the scope admits,
+under either name, and `hidden` holds the rest. After a rollback both names may hold a
+live version; the newest served one wins. Under the Postgres authority the head a write's
+commit is checked against is the pair read's version under the name the write lands in, a
+tombstoned one included.
+
+- **Compare.** The pin and lock guards, `if_match_sha256` (`absent` matches when nothing
+  is served), `memory.record.write`'s `if_record_version`, the row's version, expiry,
+  `created_at`, entities and the reply all read `served` alone. A hidden version is never
+  compared, inherited, counted or named: the answer over a key whose only version is
+  hidden is the answer over a key with none.
+- **Union.** A keyed write stores its own label with the served version's entries and
+  removals added (`labels.stored_label`), so a revision reaches no reader the text it
+  replaces did not; a write that computes no label (a server-internal one) stores the
+  served version's. `memory.consolidate` stores the union of its merged rows' labels,
+  at a key no live row it did not merge holds under either name, whatever its label
+  (`live_heads_of_key`). The union selects the name the row lands in. A union is held
+  to `LOOM_WRITE_LABEL_MAX_NAMESPACES` where it widens a label (`labels.widened`): one
+  that names more namespaces than the limit and than each label it joins is refused
+  `label_too_wide`, as a computed label of that width is, and a consolidation cluster
+  whose summary label would be that wide fails (`label_too_wide`). A write that adds no
+  namespace to a version stored under a higher limit keeps that version's label. The
+  union adds entries and removals alone, so the write's audit row carries the label
+  fields the write computed, on `memory.set` and `knowledge.upsert` alike.
+- **Supersede.** Once the new row is stored, each live version under the other name is
+  tombstoned with its vectors and chunks (`handlers.tombstone_unannounced`, `source_trace`
+  `superseded:label`), drawn over the version read. What follows the key (a procedure's
+  run ledger, the summaries that cite it, its kind records) stays with the new row. The
+  tombstone sends no webhook and refuses no value. On ClickHouse it writes no audit row,
+  which would name a version the caller may not be served: the write's own row records
+  the key. Under the Postgres authority each tombstone is a commit of its own after the
+  row's, which writes the hash-only `memory.revision` row every committed version has,
+  under the version's own name. It cannot join the row's commit: a commit's idempotency
+  record lists every revision it committed and a retry is answered from it, and the
+  erasure and refused-value checks judge every row of a commit, so either would answer
+  over a version the caller is not served. A failure to tombstone is logged and leaves the
+  stored row: writing first means a crash or failure between the two leaves two live
+  versions, which reads resolve by the served one; the reverse order could remove a
+  version without its replacement. A proposal retires no fact: it is refused
+  `KEY_HOLDS_FACT` over an accepted fact in any version of the key the caller is served,
+  under either name, and an accepted version under the other name that the caller is not
+  served stays live. The guard reads every identity's facts under both names through the
+  label scope, in one statement that stops at the first, so a fact the caller reads
+  refuses the proposal and one carrying a removal the caller does not hold refuses
+  nothing. On ClickHouse a record write supersedes the active
+  records under both names, and one served under the shadow is superseded without
+  folding its fields into the new record; with `if_record_version` it holds the key's
+  record lock from its read to its insert. Under the Postgres authority a record write
+  reads and supersedes the key's head under the namespace it names, in one transaction:
+  no record write computes a label, so none is stored in a shadow.
+- **Delete.** `memory.delete` deletes the served version and then the version under the
+  other name (`source_trace` `deleted:label`), inside one governance removal whose
+  record names every version's id under the target; the key's run ledger and kind
+  records go once. With nothing served it deletes the hidden versions inside a removal
+  of their own, whose record names their ids, with no webhook and, on ClickHouse, no
+  audit row, and answers as for a missing key. When that removal's record cannot be
+  written it removes nothing, and when one of its writes fails what it did not remove
+  stays; either way it still answers as for a missing key, since an error would say the
+  key holds a version. The `agent="*"` fallback runs over served versions alone.
+  When the version under the other name cannot be tombstoned, the summaries are judged
+  all the same, and the delete fails only when that version is one the caller is served,
+  which reads serve next; one it is not served is logged and stays for the next delete.
+  The summaries that cite the key, read under both names, are judged once, after every
+  version of the key is tombstoned, on every live version of their sources under either
+  name, whoever deletes, so what a delete removes never depends on what its caller
+  reads; the reply counts the ones the caller reads. A delete that answers as for a
+  missing key leaves the summaries the caller reads as they are. The cost is one bit:
+  a summary the caller reads whose other source is live only in a version the caller is
+  not served is downgraded, not tombstoned, so its state and the reply's counts tell the
+  caller that such a version exists. A summary `memory.consolidate` builds carries its
+  sources' labels, so this needs a source labelled after its summary was built. Judging
+  on the served versions alone would instead let a caller without the label tombstone a
+  summary whose evidence its readers still hold. `memory.unpin` answers a missing key
+  when nothing is served.
+- **Own writer.** `memory.update_by_id`, `memory.delete` and `memory.unpin` also admit the
+  caller's own versions (`label_scope.OWN_ACTOR_COLUMNS`: the `actor` column of
+  `loom.memory`), so the writer of a row its reach no longer admits may revise or delete
+  it. Reads never take this clause: the writer still cannot read the row.
+- **Ids.** `namespace_for_id` maps each stored namespace to its target, authorizes the
+  target and returns it, so an id held under both names resolves to one namespace; the
+  fetch then applies the label condition.
+- **Names.** The key lock, the record lock and the document source claim hash the
+  target's name, so a write to a target and one to its shadow serialize on one name, and
+  a build that never writes a shadow takes the same name. A build that stores labelled
+  writes in a shadow ships with these names. Blacklist patterns are looked up on the
+  target. `blacklist.sweep` matches the namespace and its shadow, or every namespace of
+  the org for an org pattern, and counts, announces and records only the matches the
+  caller's scope admits: the rest (a shadow row it may not read, and for an org pattern a
+  mirror's or code store's row) are tombstoned unannounced, as a delete removes a
+  version it does not serve. A failure over those is logged and answered as if they had
+  not matched. Under the Postgres authority the sweep's parked heads are read under the
+  namespace and its shadow too, with the label columns they are judged by.
+- **Documents.** A source address is one document across a target and its shadow
+  (`source_claims.document_pair`). `knowledge.get` serves the newest document the request
+  admits under either name; with `include_superseded` it serves a deleted one only when
+  no live one is served, since the tombstone a removal writes outranks the live document
+  under the other name. `knowledge.upsert` unions the label of the document its
+  caller is served, read before the address's claim since the label decides where the
+  write is stored, and once its revision is published, removes the document under the
+  other name when it is older, read again under the claim; a newer one stays, and reads
+  resolve the two by the served one. `knowledge.delete` deletes the served document, then
+  the other name's; with none served it removes the hidden ones and then runs as for a
+  missing document, retiring the target's orphan chunks at the address unless a hidden
+  document there holds them. The target's legal holds cover the address under both
+  names: the delete checks them before its claim on the address and the target's head,
+  read through the request's label scope, so a head the caller is not served reads as
+  none and a hold on a hidden document never refuses; under the claim it checks them
+  again on the own source tags of a served shadow document, the one it deletes or one it
+  removes with the target's, since a removed one a hold kept would be served next. Its
+  governance records are filed under the target. A document removed unserved goes
+  unjudged and unannounced, and one a hold covers stays and is not named. A failure
+  removing a document the caller is not served is logged and leaves it, so the answer is
+  unchanged. A served document under the other name that stays fails the call, since it
+  would be served next: a hold placed since the check keeps it (423), as do holds that
+  cannot be read (503), a head that moved since its read (409) and a failure removing it.
+  A document
+  write's prior and compare read the head under the name the write lands in, under the
+  claim: that head also carries the document's sticky columns, original, marks and
+  reusable chunks, which a write under the other name does not inherit. A head there the
+  caller is not served is written over as none: the write settles, is judged, inherits
+  and answers as over no document, and under the claim the head is removed unserved
+  before the row is stored. Its revision still numbers the write's, as the side tables
+  of a document are keyed by revision, and a legal hold on its source tags still refuses
+  a write that changes them.
+- **Revise.** `memory.update_by_id` of a shadow row reads its write configuration on the
+  target and judges it against the peers the request reads under the target, never a
+  shadow row it may not read.
+- **Promote.** `memory.promote` refuses a labelled source row (422 `labelled_row`):
+  `loom.shared` carries no label column, so the copy would reach readers the label
+  excludes.
 
 ## Erasure
 

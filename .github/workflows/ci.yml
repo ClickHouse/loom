@@ -2827,18 +2827,18 @@ jobs:
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
-      # Only the lite stage opens chDB, so only it installs the engine.
-      - name: Install Loom from uv.lock (dev, code extras), and for the lite stage the newest engine Lite takes
+      - name: Install Loom from uv.lock (dev, code extras)
         env:
           PYTHON_PATH: ${{ steps.python.outputs.python-path }}
-          STAGE: ${{ matrix.stage }}
         run: |
           uv sync --locked --python "${PYTHON_PATH}" --extra dev --extra code
-          if [ "$STAGE" = lite ]; then
-            engine=$(sed -n 's/^ *"\(chdb-core>=[^"]*\)".*/\1/p' lite/pyproject.toml)
-            uv pip install --python "$PWD/.venv/bin/python" "$engine"
-          fi
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      # Only the lite stage opens chDB.
+      - name: Install the newest engine Lite takes
+        if: matrix.stage == 'lite'
+        run: |
+          engine=$(sed -n 's/^ *"\(chdb-core>=[^"]*\)".*/\1/p' lite/pyproject.toml)
+          uv pip install --python "$PWD/.venv/bin/python" "$engine"
       # The ladder's moves each carry 3000 memories and 200000 agent events.
       - name: The ${{ matrix.stage }} stage
         env:

@@ -28,6 +28,7 @@ if TYPE_CHECKING:
 import server.auth.bearer as bearer_mod
 from server.core.errors import BackendTimeoutError, BackendUnavailableError, LoomServerError
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.restricted_directory import RESTRICTED, RestrictedDirectory
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
@@ -215,31 +216,6 @@ def test_a_strict_caller_acts_for_nobody_with_a_delegated_token(
     assert gateway.effective_auth(_strict(creator="bob"), "").subject == "sa:gateway"
 
 
-_RESTRICTED = "r-secret"
-
-
-class _Directory:
-    """`_RESTRICTED` is the org's one restricted namespace, with no trunk or repository."""
-
-    async def is_restricted(self, org: str, ns: str) -> bool:
-        return ns == _RESTRICTED
-
-    async def restricted_set(self, org: str) -> frozenset[str]:
-        return frozenset({_RESTRICTED})
-
-    def config_classification(self, org: str, ns: str) -> str:
-        return "restricted" if ns == _RESTRICTED else "standard"
-
-    def code_entry(self, org: str, ns: str) -> None:
-        return None
-
-    async def trunk_of(self, org: str, namespace: str) -> str:
-        return ""
-
-    def inheriting_branches(self, org: str, trunks: Any) -> dict[str, tuple[str, ...]]:
-        return {}
-
-
 @pytest.mark.parametrize(("acting_for", "admin"), [("strict", False), ("attribution", True)])
 def test_a_strict_caller_never_administers_a_restricted_namespace_for_its_admin(
     monkeypatch: pytest.MonkeyPatch, acting_for: str, admin: bool
@@ -257,18 +233,18 @@ def test_a_strict_caller_never_administers_a_restricted_namespace_for_its_admin(
     from server.transport import http as http_mod
 
     async def grant_role_for(org: str, ns: str, subject: str) -> Role | None:
-        return Role.ADMIN if (org, ns, subject) == ("clickhouse", _RESTRICTED, "alice") else None
+        return Role.ADMIN if (org, ns, subject) == ("clickhouse", RESTRICTED, "alice") else None
 
     async def active(org: str, creator: str) -> bool:
         return True
 
     monkeypatch.setattr(authz, "grant_role_for", grant_role_for)
-    monkeypatch.setattr(authz, "directory", lambda: _Directory())
+    monkeypatch.setattr(authz, "directory", lambda: RestrictedDirectory())
     monkeypatch.setattr(delegation, "creator_account_active", active)
     monkeypatch.setattr(http_mod.settings, "trusted_callers", "sa:gateway")
     bot = replace(
         _auth(),
-        namespaces=(_RESTRICTED,),
+        namespaces=(RESTRICTED,),
         roles=(Role.ADMIN,),
         bot_flags=BotFlags(acting_for=acting_for),
     )
@@ -277,7 +253,7 @@ def test_a_strict_caller_never_administers_a_restricted_namespace_for_its_admin(
 
     async def admitted(role: Role) -> bool:
         try:
-            await authz.check_authorized(acting, role, "clickhouse", _RESTRICTED)
+            await authz.check_authorized(acting, role, "clickhouse", RESTRICTED)
         except PermissionError:
             return False
         return True
