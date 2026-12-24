@@ -14,6 +14,7 @@ import pytest
 from bench import bench_namespaces
 from bench import stale_memory as sm
 from bench.stale_memory import DryWorld
+from server.memory.domain.assumption import LATER_ROWS
 
 
 def _run(world: DryWorld, *flags: str) -> sm.Run:
@@ -265,6 +266,7 @@ def test_the_files_are_written_before_the_erasure(
         ("--dry --again run.json --limit 2 --later-session", "value of --later-session, --limit"),
         ("--dry --again run.json --questions SR,PR,IPA --seed 0", "value of --questions, --seed"),
         ("--dry --again run.json --out ./run", "--out would overwrite the file of --again"),
+        ("--dry --server-log one.log", "--server-log is the log of the second server"),
     ],
 )
 def test_flags_that_do_not_go_together_are_refused(
@@ -556,3 +558,105 @@ def test_again_refuses_a_run_it_cannot_pair_with(
     with pytest.raises(sm.SetupError, match="did not have --keep-namespaces"):
         _run(world, "--again", str(out))
     assert len(world.bodies("memory.ask")) == sent + 10  # those of the run that kept nothing
+
+
+class Logged(Servers):
+    """Server `two` prints the memories of the sessions `shown` picks under the question and
+    logs them under the id of the request, unless its log is another file."""
+
+    def __init__(self, log: Path, shown: Callable[[str], bool], *, here: bool = True) -> None:
+        super().__init__()
+        self.log, self.shown, self.here = log, shown, here
+        log.write_text("INFO started\n")
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.request_id = request.headers.get("x-request-id", "")
+        return super().__call__(request)
+
+    def reply(self, op: str, body: Any) -> dict[str, Any]:
+        out = super().reply(op, body)
+        if op != "memory.ask" or self.host == "one":
+            return out
+        rows = [f"{sid}:job" for sid in self.sent[body["namespace"]] if self.shown(sid)]
+        if rows and self.here:
+            line = f"{LATER_ROWS} {' '.join(rows)}"
+            as_json = json.dumps({"msg": line, "request_id": self.request_id})
+            as_text = f"[req={self.request_id}] INFO server.memory — {line}"
+            with open(self.log, "a") as log:
+                print(as_json if "s3" in line else as_text, file=log)
+        return {**out, "prompt_blocks": {"system": 900, "later": 80} if rows else {"system": 900}}
+
+
+@pytest.mark.parametrize(
+    ("shown", "here", "change", "says"),
+    [
+        (lambda sid: sid not in ("s0", "s1"), True, True, "for 2 stale answers, not known for 0"),
+        # The rest of the old fact's conversation is dated later and is not the change.
+        (lambda sid: sid.endswith("-rest"), True, False, "for 0 stale answers, not known for 0"),
+        (lambda sid: False, True, False, "for 0 stale answers, not known for 0"),
+        (lambda sid: sid.endswith("-rest"), False, None, "for 0 stale answers, not known for 2"),
+    ],
+)
+def test_the_log_tells_whether_the_change_was_under_the_question(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    shown: Callable[[str], bool],
+    here: bool,
+    change: bool | None,
+    says: str,
+) -> None:
+    log, out = tmp_path / "two.log", tmp_path / "logged"
+    data = ("--dataset", str(_with_rest(tmp_path / "cases.json")), "--later-session")
+    world = Logged(log, shown, here=here)
+    asked = ("--questions", "PR", "--server-log", str(log), "--out", str(out))
+    _run(world, *TWO, *data, *asked)
+    result = json.loads(Path(f"{out}.json").read_text())
+    rows = {(a["server"], a["arm"]): a for a in result["answers"]}
+    assert rows[2, "stale"]["change_in_block"] is change
+    assert {rows[at]["change_in_block"] for at in rows if at != (2, "stale")} == {None}
+    later = 80 if shown("s1-rest") else 0
+    assert [rows[2, arm]["later_tokens"] for arm in ("stale", "control")] == [later] * 2
+    assert len({a["request_id"] for a in result["answers"]}) == len(result["answers"]) == 8
+    counted = 2 if later else 0
+    assert result["later"] == {
+        "stale": 2,
+        "stale_with_later": counted,
+        "control": 2,
+        "control_with_later": counted,
+        "change_in_block": 2 if change else 0,
+        "change_not_known": 2 if change is None else 0,
+    }
+    assert says in capsys.readouterr().out
+
+
+def test_an_answer_whose_search_for_later_memories_failed_is_not_scored() -> None:
+    class Dropped(Servers):
+        def reply(self, op: str, body: Any) -> dict[str, Any]:
+            note = "memory.ask:assumption_search_dropped (TimeoutError)"
+            failed = op == "memory.ask" and self.host == "two"
+            return super().reply(op, body) | ({"degraded": [note]} if failed else {})
+
+    state = _run(Dropped(), *TWO, "--questions", "PR")
+    assert {(a.server, a.verdict is None) for a in state.answers} == {(1, False), (2, True)}
+    assert all("assumption_search_dropped" in a.error for a in state.answers if a.server == 2)
+
+
+def test_a_log_that_could_tell_nothing_is_refused_before_the_first_write(tmp_path: Path) -> None:
+    world, log = Servers(), tmp_path / "two.log"
+    with pytest.raises(sm.SetupError, match="--server-log: .*two.log"):
+        _run(world, *TWO, "--server-log", str(log))
+    log.touch()
+    with pytest.raises(sm.SetupError, match="--server-log needs --answer ask"):
+        _run(world, *TWO, "--server-log", str(log), "--answer", "search")
+    assert not world.sends
+
+
+def test_a_log_that_is_gone_at_the_end_loses_no_result(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    log = tmp_path / "two.log"
+    world = Logged(log, lambda sid: log.unlink(missing_ok=True) or True, here=False)
+    state = _run(world, *TWO, "--questions", "PR", "--server-log", str(log))
+    assert all(a.verdict is not None for a in state.answers)
+    printed = capsys.readouterr()
+    assert "not known for 2" in printed.out and "change_in_block stays empty" in printed.err

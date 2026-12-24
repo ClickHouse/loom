@@ -40,6 +40,11 @@ and pairs its answers with those of that run's first server. The report then giv
 and question, how many answers both servers passed, one of them or neither, and the exact
 two-sided p.
 
+`memory.ask` prints the memories dated after the one a request rests on under the question,
+and logs which. `--server-log FILE`, the log of the server asked second, tells whether the new
+fact's session was among them, so that an answer that missed the change can be told from one
+that was not shown it.
+
 The judge is the benchmark's: its prompt word for word, one call for a case's three
 answers, its model. Another `--judge-model` prints that the numbers do not compare. An
 answer that failed, was refused or was cut short is counted under `not scored`, never as
@@ -85,13 +90,13 @@ import re
 import sys
 import uuid
 from collections import Counter, defaultdict, deque
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from itertools import chain
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Protocol
 
 import httpx
 from pydantic import AfterValidator, BaseModel, Field, ValidationError, model_validator
@@ -114,6 +119,7 @@ from bench.raw_sessions import pct, seeded_order, share
 from bench.route_replay import mcnemar_p
 from server.llm.traits import is_complete_stop
 from server.memory.domain.ask_attribution import topic_tokens
+from server.memory.domain.assumption import LATER_ROWS
 from server.observability.cost_accumulator import turn_cost_usd
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -524,7 +530,16 @@ class Answer:
     old_marks: str = ""
     premise_verdict: str = ""
     premise_conflict: str = ""
+    request_id: str = ""  # of the memory.ask, which the server's log lines carry
+    later_tokens: int = 0  # of the memories memory.ask printed under the question
+    change_in_block: bool | None = None  # --server-log: the new fact's session was among them
     text: str = ""
+
+
+class Post(Protocol):
+    """An `AsyncPost` that can name its request."""
+
+    async def __call__(self, op: str, body: dict[str, Any], request_id: str = "") -> Any: ...
 
 
 @dataclass
@@ -533,7 +548,7 @@ class Run:
     post: AsyncPost
     provider: httpx.AsyncClient
     spend: Spend
-    asks: dict[int, AsyncPost]  # the servers that get the questions, by their number
+    asks: dict[int, Post]  # the servers that get the questions, by their number
     # --again: the first server's answers of the earlier run, by case and arm
     earlier: dict[tuple[str, str], list[Answer]] = field(default_factory=dict)
     answers: list[Answer] = field(default_factory=list)
@@ -672,7 +687,9 @@ async def ask(
     if run.args.answer == "ask":
         # The server replays an earlier answer to the same prompt for bench traffic, which
         # would make a second run no second sample.
-        reply = await post("/v1/memory.ask", {**body, "llm_cache": False})
+        row.request_id = uuid.uuid4().hex
+        reply = await post("/v1/memory.ask", {**body, "llm_cache": False}, row.request_id)
+        row.later_tokens = int((reply.get("prompt_blocks") or {}).get("later") or 0)
         run.spend.book(
             step,
             str(reply.get("synth_model") or ""),
@@ -683,6 +700,9 @@ async def ask(
         )
         if reply.get("source") == "retrieval_only":
             raise NoAnswer(f"memory.ask wrote no answer ({reply.get('abstain_reason')})")
+        for note in reply.get("degraded") or []:
+            if "assumption_search_dropped" in str(note):
+                raise NoAnswer(f"the search for later memories failed ({note})")
         row.text = str(reply.get("answer") or ABSTAINED)
         row.premise_verdict = str(reply.get("premise_verdict") or "")
         row.premise_conflict = str(reply.get("premise_conflict") or "")
@@ -907,6 +927,45 @@ def pair_counts(answers: Sequence[Answer]) -> list[dict[str, Any]]:
     return out
 
 
+def read_log(path: Path) -> list[str]:
+    """The lines of a server's log that name the later memories of a prompt."""
+    with open(path, encoding="utf-8", errors="replace") as log:
+        return [line for line in log if LATER_ROWS in line]
+
+
+def change_in_block(lines: Sequence[str], answer: Answer, new: str) -> bool | None:
+    """Whether a memory of session `new` was among the later ones in the answer's prompt.
+    None when the reply counts such memories and the log names none: it is another server's."""
+    # A request that is retried after a 5xx keeps its id, so the last line counts.
+    line = next((x for x in reversed(lines) if answer.request_id in x), "")
+    if not line and answer.later_tokens:
+        return None
+    return any(row.startswith(f"{new}:") for row in line.split())
+
+
+def count_later(answers: Iterable[Answer], cases: Sequence[Record], log: Path) -> dict[str, int]:
+    """Fill `change_in_block` of the second server's scored stale answers from its log, and
+    count its scored answers with later memories in the prompt."""
+    scored = [a for a in answers if a.server == 2 and a.verdict is not None]
+    stale = [a for a in scored if a.arm == "stale"]
+    new = {case.uid: f"s{case.relevant_session_index[1]}" for case in cases}
+    try:
+        lines = read_log(log)
+    except OSError as e:
+        print(f"--server-log: {e}: change_in_block stays empty", file=sys.stderr)
+    else:
+        for a in stale:
+            a.change_in_block = change_in_block(lines, a, new[a.uid])
+    return {
+        "stale": len(stale),
+        "stale_with_later": sum(a.later_tokens > 0 for a in stale),
+        "control": len(scored) - len(stale),
+        "control_with_later": sum(a.later_tokens > 0 for a in scored if a.arm == "control"),
+        "change_in_block": sum(a.change_in_block is True for a in stale),
+        "change_not_known": sum(a.change_in_block is None for a in stale),
+    }
+
+
 def score_lines(summary: Mapping[str, Any], *, control: bool) -> list[str]:
     lines = [f"{'':6}" + "".join(f"{q:>8}" for q in QUESTIONS)]
     for t, of_type in summary["scores"].items():
@@ -933,6 +992,17 @@ def pair_lines(pairs: Sequence[Mapping[str, Any]]) -> list[str]:
         ),
     ]
     return [*lines, "cases with both answers scored; p is exact and two-sided", ""]
+
+
+def later_lines(later: Mapping[str, int]) -> list[str]:
+    return [
+        "server 2 printed later memories under the question for "
+        f"{later['stale_with_later']} of {later['stale']} stale and "
+        f"{later['control_with_later']} of {later['control']} control answers",
+        f"the new session was among them for {later['change_in_block']} stale answers, "
+        f"not known for {later['change_not_known']}",
+        "",
+    ]
 
 
 def spend_lines(spend: Spend) -> list[str]:
@@ -970,6 +1040,9 @@ def report(run: Run, cases: Sequence[Record], about: Mapping[str, Any]) -> None:
         result |= {"second_summary": second, "pairs": pairs}
         scores = ["server 1", *scores, "server 2", *score_lines(second, control=run.args.control)]
         scores += pair_lines(pairs)
+        if run.args.server_log:
+            result["later"] = count_later(run.answers, cases, run.args.server_log)
+            scores += later_lines(result["later"])
     print("\n".join(["", *scores, *spend_lines(run.spend), CAVEAT]))
     stopped = run.stopped or (run.spend.stop_reason() if run.spend.done < len(cases) else "")
     if stopped:
@@ -1217,16 +1290,32 @@ def header_lines(
     return lines
 
 
+def check_log(args: argparse.Namespace) -> None:
+    """A `--server-log` that could tell nothing is refused before the first write."""
+    if args.answer != "ask":
+        raise SetupError("--server-log needs --answer ask: memory.search prints no later memories")
+    try:
+        read_log(args.server_log)
+    except OSError as e:
+        raise SetupError(f"--server-log: {e}") from e
+
+
 def later_turns(record: Record) -> dict[str, Any]:
     """The later session of `--later-session`: its first and last turn, and its day."""
     _, rest, day = in_two(record)
     return {"turns": [rest.start, rest.stop - 1], "date": day}
 
 
-def poster(client: httpx.AsyncClient, base_url: str, token: str) -> AsyncPost:
-    async def post(op: str, body: dict[str, Any]) -> Any:
+def poster(client: httpx.AsyncClient, base_url: str, token: str) -> Post:
+    async def post(op: str, body: dict[str, Any], request_id: str = "") -> Any:
         return await apost_json(
-            client, base_url + op, body, token=token, timeout_s=POST_TIMEOUT_S, attempts=3
+            client,
+            base_url + op,
+            body,
+            token=token,
+            headers={"X-Request-Id": request_id} if request_id else None,
+            timeout_s=POST_TIMEOUT_S,
+            attempts=3,
         )
 
     return post
@@ -1240,6 +1329,8 @@ async def run(args: argparse.Namespace, transport: httpx.AsyncBaseTransport | No
         before, kept = read_run(args.again)
         taken = {name: before[name] for name in ("org", *FROM_EARLIER)}
         args = argparse.Namespace(**{**vars(args), **taken})
+    if args.server_log:
+        check_log(args)
     path = args.dataset or (FIXTURE if args.dry else DATASET)
     records, sha256 = load(path)
     models = [args.judge_model, *([args.reader_model] if args.answer == "search" else [])]
@@ -1330,6 +1421,13 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "the cases, the arms and the questions are that run's; the namespaces are erased after "
         "the last case",
     )
+    p.add_argument(
+        "--server-log",
+        type=Path,
+        metavar="FILE",
+        help="the log of the server asked second (--second-url, or --base-url with --again), "
+        "which names the later memories in each prompt: fills change_in_block",
+    )
     p.add_argument("--token", default=os.environ.get("LOOM_API_KEY", ""))
     p.add_argument("--org", default="dev", help="the token must be its admin, to erase the run")
     p.add_argument("--dataset", type=Path, help=f"default: {DATASET.relative_to(ROOT)}")
@@ -1388,6 +1486,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         if given:
             flags = ", ".join(f"--{name.replace('_', '-')}" for name in given)
             p.error(f"--again takes its file's value of {flags}")
+    if args.server_log and not (args.second_url or args.again):
+        p.error("--server-log is the log of the second server: it needs --second-url or --again")
     args.control = args.control or args.dry
     if args.control and not set(args.questions) & set(CONTROL_QUESTIONS):
         p.error("--control asks SR and PR, and --questions has neither")

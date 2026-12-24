@@ -1304,9 +1304,11 @@ each a short request before its first write and stops if one does not answer.
 output tokens), the judge's fingerprint, the dataset's SHA-256, the case order and, with
 `--later-session`, the turns and the day of each case's later session; `<out>.csv` has one row
 per answer, with its server and namespace, the `premise_verdict` and `premise_conflict` of the
-reply, whether any memory was served, whether the old and the new session were served and which
-mark the old one carried (`conflicted`, `upstream_changes`). A superseded memory is not served, so
-it leaves no mark: the old session shows as not served, unless another of its memories was.
+reply, the `request_id` of its `memory.ask`, the tokens of the later memories printed under the
+question (`later_tokens`, the reply's `prompt_blocks.later`), whether any memory was served,
+whether the old and the new session were served and which mark the old one carried (`conflicted`,
+`upstream_changes`). A superseded memory is not served, so it leaves no mark: the old session
+shows as not served, unless another of its memories was.
 
 Two builds are compared on the same stored memories, so no part of the difference comes from a
 second extraction. Run both servers on one ClickHouse, with one `LOOM_JWT_SECRET` and the same
@@ -1335,6 +1337,17 @@ python bench/stale_memory.py --base-url "$THIRD_URL" --again bench/out/two.json 
   servers passed, only the first, only the second and neither, with the exact two-sided p of
   that split (McNemar). A case counts when both answers have a verdict. The scores are given
   for each server, and `<out>.json` names both builds.
+- **`--server-log FILE`** tells an answer that missed the change from one that was not shown it.
+  `memory.ask` prints the memories dated after the one a request rests on under the question and
+  logs their sessions and keys. `FILE` is the log of the server asked second: that of
+  `--second-url`, or of `--base-url` with `--again`. It is read when the run ends, and
+  `change_in_block` in `<out>.csv` says for each of that server's scored stale answers whether
+  the new fact's session was among those memories; it is empty when the reply counts such
+  memories and the log names none, as the log of another server does. The report counts the
+  answers with later memories in each arm, those with the new session among them and those not
+  known. The flag is refused without one of those two options, with `--answer search`, and
+  before the first write when `FILE` cannot be read. With or without it, an answer whose search
+  for later memories failed is not scored.
 - **The answer model.** `/v1/health` does not name it. The answers of the second server are the
   step `answer 2` of the spend table, which counts toward `--max-usd` and shows each server's
   answer model: two models there mean the pairs compare the models too. After `--again` compare
