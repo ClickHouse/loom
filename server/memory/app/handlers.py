@@ -508,47 +508,56 @@ async def _point_lookup(
 
     A get names a key, not the agent that wrote it: a Claude Code session (agent
     `claude-code`) asking for a key loom_search just served must find the row even when the
-    MCP default agent wrote it. The exact identity is tried first so a caller's own row wins
-    over a namesake; the `*` form is the fallback, filtered to the caller's user, and it
-    answers a live row before another agent's retired one (`reads.WILDCARD_KEY_ORDER`)."""
+    MCP default agent wrote it. The caller's own row wins over a namesake; the `*` form is
+    the fallback, filtered to the caller's user, and it answers a live row before another
+    agent's retired one (`reads.WILDCARD_KEY_ORDER`). Both are read at once: most gets name
+    a key another agent wrote, so reading the fallback only after the own row missed would
+    add a round trip to most of them. The fallback's failure fails a get only when the own
+    row is missing."""
     import server.memory.store as memory_repo
     from server.observability.otel import traced
 
     strong = bool(getattr(input, "_strong_read", False))  # procedure RMW: latest version
-    with_totals = usage and reads_usage_totals()
-    with traced("ch.query.memory", op="point_lookup", memory_key=input.memory_key):
-        row = await memory_repo.get_by_key(
-            identity,
-            input.memory_key,
-            include_usage_totals=with_totals,
-            fresh=True,  # moot here: the caller's own_write_reads makes it one sequential read
-            strong=strong,
-            include_expired=False,  # an expired fact reads as gone, like search
-            scope=request_scope(),
-        )
-    if row is not None or identity.agent == "*" or not wide:
-        return row
-    scope = user_scope(identity.user_id)
+
+    async def read(lookup: Any, scope: ReadFilters, op: str) -> Any:
+        with traced("ch.query.memory", op=op, memory_key=input.memory_key):
+            return await memory_repo.get_by_key(
+                lookup,
+                input.memory_key,
+                fresh=True,  # moot here: the caller's own_write_reads makes it one sequential read
+                strong=strong,
+                include_expired=False,  # an expired fact reads as gone, like search
+                scope=scope,
+            )
+
+    scope = user_scope(identity.user_id) if wide and identity.agent != "*" else None
     if scope is None:
-        return None
-    namespace_wide = memory_repo.Identity(
-        org=identity.org,
-        namespace=identity.namespace,
-        agent="*",
-        user_id=identity.user_id,
-        session_id="*",
-    )
-    with traced("ch.query.memory", op="point_lookup_wide", memory_key=input.memory_key):
-        row = await memory_repo.get_by_key(
-            namespace_wide,
-            input.memory_key,
-            include_usage_totals=with_totals,
-            fresh=True,
-            strong=strong,
-            include_expired=False,
-            scope=scope,
+        row = await read(identity, request_scope(), "point_lookup")
+    else:
+        namespace_wide = memory_repo.Identity(
+            org=identity.org,
+            namespace=identity.namespace,
+            agent="*",
+            user_id=identity.user_id,
+            session_id="*",
         )
-    return row if row is not None and same_user(row, identity) else None
+        own, any_agent = await asyncio.gather(
+            read(identity, request_scope(), "point_lookup"),
+            read(namespace_wide, scope, "point_lookup_wide"),
+            return_exceptions=True,
+        )
+        if isinstance(own, BaseException):
+            raise own
+        if own is not None:
+            row = own
+        elif isinstance(any_agent, BaseException):
+            raise any_agent
+        else:
+            row = any_agent if any_agent is not None and same_user(any_agent, identity) else None
+    if row is None or not (usage and reads_usage_totals()):
+        return row
+    [row] = await memory_repo.overlay_usage_totals_many([row])
+    return row
 
 
 def _within_read_scope(input: MemoryGetInput) -> MemoryGetInput:
