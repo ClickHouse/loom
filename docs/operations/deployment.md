@@ -527,6 +527,16 @@ Later migrations follow the engine of `_migrations` even if you omit the setting
 Loom rejects an explicit value that conflicts with that engine. Changing the setting
 does not convert existing tables.
 
+Send every Loom process (each server, the workers and the command line) to the same
+ClickHouse replica, and keep the other replicas for failover. On self-managed
+`ReplicatedMergeTree` tables a read with sequential consistency waits only for inserts
+written with a quorum, which Loom does not use, so a read on one replica can miss a row
+that another replica acknowledged a moment before. Two servers on different replicas
+then disagree for that moment: a skill archived through one can still be served by the
+other. [Read-your-writes](../architecture/clickhouse.md#read-your-writes) lists the
+guarantees that need one replica, and the `replica_consistency` line of `loom doctor`
+warns while a table they rest on has more than one replica.
+
 ### Recommended ClickHouse settings
 
 These settings let Loom store and search compact vector codes. Make sure Loom's ClickHouse
