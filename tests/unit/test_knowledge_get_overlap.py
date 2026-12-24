@@ -137,14 +137,13 @@ async def test_a_get_cancelled_during_the_plan_cancels_the_own_read(
     async def prepare(*_: Any, **__: Any) -> Any:
         await asyncio.Event().wait()
 
-    async def get_one(*_: Any, **__: Any) -> documents.DocumentRow:
+    async def get_one(*_: Any, **__: Any) -> Any:
         own_started.set()
         try:
             await asyncio.Event().wait()
         except asyncio.CancelledError:
             cancelled.append("own document read")
             raise
-        return _row()
 
     monkeypatch.setattr(source_access, "prepare", prepare)
     monkeypatch.setattr(documents, "get_one", get_one)
