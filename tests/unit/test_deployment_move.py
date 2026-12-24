@@ -2511,15 +2511,23 @@ class _Deployment(deployment_scenario.Api):
         super().__init__("http://loom.test", "")
         self.memories: dict[tuple[str, str, str, str], dict[str, Any]] = {}
         self.written: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        # What each run read before a write named it, and each write after the change with
+        # its run and that run's reads.
+        self.read_in_run: dict[str, set[tuple[str, str]]] = {}
+        self.after: list[tuple[tuple[str, str], str, set[tuple[str, str]]]] = []
         self._ids = itertools.count(1)
 
-    def call(self, op: str, body: dict[str, Any], *, timeout: float = 60) -> Any:
+    def call(self, op: str, body: dict[str, Any], *, timeout: float = 60, run: str = "") -> Any:
         if op == "memory.update_by_id":
             [row] = [r for r in self.memories.values() if r["memory_id"] == body["memory_id"]]
             row["versions"].append(body["value"])
             return {}
         scope = (body["org"], body["namespace"])
         key = (*scope, body.get("agent", ""), body.get("memory_key", ""))
+        if run and op != "memory.set":
+            self.read_in_run.setdefault(run, set()).add(scope)
+        if op == "memory.set" and body["memory_key"].startswith("after-"):
+            self.after.append((scope, run, set(self.read_in_run.get(run, ()))))
         if op in ("memory.set", "memory.pin"):
             row = self.memories.setdefault(
                 key, {"memory_id": f"m{next(self._ids)}", "versions": []}
@@ -2573,6 +2581,12 @@ def test_the_scenario_reads_back_every_seeded_item_under_the_org_a_merge_renamed
     # refusal, the document and its original file, the grant, the run, the task, the
     # conversation, the procedure and a write after the change.
     assert (report.failures, report.passed) == ([], 18)
+    # Each write after the change names a run of its own, which read its namespace alone:
+    # a bot's write takes the label of what its run read, and a labelled write is refused.
+    scopes = [("merged", ns) for ns in expected["namespaces"]]
+    assert [(scope, bool(run), read) for scope, run, read in deployment.after] == [
+        (scope, True, {scope}) for scope in scopes
+    ]
 
 
 def test_a_merged_org_is_checked_for_what_a_merge_carries_alone() -> None:

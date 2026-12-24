@@ -78,14 +78,15 @@ class Api:
     url: str
     token: str
 
-    def call(self, op: str, body: dict[str, Any], *, timeout: float = 60) -> Any:
+    def call(self, op: str, body: dict[str, Any], *, timeout: float = 60, run: str = "") -> Any:
         req = urllib.request.Request(
             f"{self.url.rstrip('/')}/v1/{op}",
             data=json.dumps(body).encode(),
             # The promise every SDK sends: a server that mirrors session content
             # admits a session-content op only from a client that protects it.
             headers={"Content-Type": "application/json", "x-loom-session-protection": "v1"}
-            | ({"Authorization": f"Bearer {self.token}"} if self.token else {}),
+            | ({"Authorization": f"Bearer {self.token}"} if self.token else {})
+            | ({"X-Loom-Run-Id": run} if run else {}),
             method="POST",
         )
         try:
@@ -352,9 +353,9 @@ def _find(answer: Any, key: str) -> Any:
     return None
 
 
-def _try(api: Api, op: str, body: dict[str, Any]) -> Any:
+def _try(api: Api, op: str, body: dict[str, Any], *, run: str = "") -> Any:
     try:
-        return api.call(op, body)
+        return api.call(op, body, run=run)
     except ApiError as e:
         return {"__error__": e.status, "body": e.body[:300]}
 
@@ -413,13 +414,28 @@ def verify(
             grants = _try(api, "grants.list", base)
             rep.check(n["viewer"] in _text(grants), f"{where}: grant to {n['viewer']} is listed")
             _history_kinds(api, base, n, tag, where, rep)
-        # The deployment still writes and reads where it was moved.
+        # The deployment still writes and reads where it was moved. The write is made in a
+        # run that read this namespace alone, as an agent's is: a bot's write takes the label
+        # of what its run read, else of everything its token read, here the other
+        # namespaces too, and a labelled write is refused (docs/architecture/labels.md).
+        agent = {**base, "agent": n["agent"]}
+        began = _try(api, "run.begin", {**agent, "goal": "write after the change"})
+        run = began.get("run_id", "") if isinstance(began, dict) else ""
+        _try(api, "memory.get", {**agent, "memory_key": n["pinned"][0]}, run=run)
         stamp = time.time_ns()
         key = f"after-{tag}-{stamp}"
         value = f"{_words(tag, ns, 'after', stamp)}: written after the change by {tag}."
-        _try(api, "memory.set", {**base, "agent": n["agent"], "memory_key": key, "value": value})
+        wrote = _try(api, "memory.set", {**agent, "memory_key": key, "value": value}, run=run)
         got = _try(api, "memory.get", {**base, "agent": n["agent"], "memory_key": key})
-        rep.check(value in _text(got), f"{where}: a new memory writes and reads")
+        rep.check(
+            value in _text(got),
+            f"{where}: a new memory writes and reads"
+            + (
+                ""
+                if value in _text(got)
+                else f" (run.begin: {_text(began)[:200]}; memory.set: {_text(wrote)[:300]})"
+            ),
+        )
 
 
 def _verify_volume(
