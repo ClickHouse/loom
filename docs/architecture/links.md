@@ -1589,6 +1589,65 @@ the pure document-set filter cannot import that module. Every statement of a req
 binds the same lists, so their terms are rendered once and kept for the last few
 requests.
 
+### Authority in cause ranking
+
+`code.bisect_candidates` with an `issue_number` takes the issue's causes from its
+`caused_by` links (`server/code/app/bisect_causes.py`), read at the keys of the issue's
+address: the address, its lookup forms and the aliases of the item stored at it in the
+tracker namespace. The scope is that of a links read addressed to the tracker namespace,
+whose row names the issue. A `node_links` read with `authority_terms(scope, "all")`, in
+which a downgraded row counts as a lead, as a fetch with `authority: all` shows it, pages
+through the rows until it holds more than 64 links or the rows end. A read cut short
+keeps its first 65 links in key order, so leads at the issue could cut a strong link
+out of it: only then does a second read take the strong links alone, with
+`authority_terms(scope, "strong")`. The issue seeds the reads as an address, not as a
+served item, so the owner of every link is checked: a link whose owner the caller cannot
+read is dropped and counted nowhere. The reads share the bisect's budget
+(`LOOM_TRACKER_LIVE_BISECT_BUDGET_MS`, or less when the call's deadline is nearer, and
+none when too little of it is left); past it, or on an error, the causes are the
+tracker's edges alone, and a cut by the deadline is named `cause_links` in
+`partial_reason`. A record that already names the introducing commit is answered
+without them, unless the call re-scans.
+
+The reads keep each other end as stored (`ends="stored"`): a pull request usually lives
+in the tracker and need not be a stored document, which a resolved read would drop. An
+end counts when its path is `/<owner>/<repo>/pull/<n>` for one of the tracker's
+repositories, at the strongest authority of its links, and only once the tracker
+answers its `repo#number` as a pull request row under the authorized tracker namespace,
+so another repository's row of the same number neither stands in for it nor drops it.
+The tracker's edges are those of the issue's own `repo#number`, not of another
+repository's item of the same number. One row read asks at most 64 refs, strong links'
+first, then the tracker's edges', then the leads of links; any other end is used
+nowhere. The causes are keyed by number: of two repositories' pull requests of one
+number, the first asked is kept. A scanned candidate is a cause's pull request when it
+has the web address of the cause's tracker row, compared ignoring case, so another
+repository's pull request of the same number in the scanned pool is neither marked nor
+taken for it.
+
+- **A strong link** names the culprit: its pull requests, at most 8, are the candidates,
+  scored 3.0, the scan is not run and the verdict is `graph_named`. On a re-scan the scan
+  runs, and a pull request a strong link names is marked `named_by: caused_by_edge`
+  where it ranks or, when the scan did not reach it, appended at 0.0 whatever its merge
+  time: it is the record's claim the re-scan checks. As no scan hit, it never turns
+  `no_candidates` into `candidates`.
+- **A lead**, a link no trusted asserter wrote or a tracker `caused_by` edge, which
+  carries no provenance, names no culprit and does not stop the fix candidate's read.
+  The scan runs, and once its ranking stages have ordered the pool, each pull request a
+  lead names, at most 8, is marked `named_by: caused_by_lead`. It keeps its scan score
+  and is placed below the candidates the pool's order ties it with: its neighbours of
+  the same demotion tier and the same fused score or, unfused, the same score with the
+  symbol bonus. A place a later stage gave on other evidence (a later pull request's
+  cause statement, the fix's blame, the rerank) is kept. A lead the scan did not reach
+  is appended at 0.0 only when the tracker holds it as merged at a known time no later
+  than the report and inside the bounds the scan holds its own candidates to: a release
+  of the scanned range or, with none, a merge inside the scan's time window. With
+  neither, as when no failing version is known and no scan runs, the report alone
+  bounds it. As no scan hit, it never turns `no_candidates` into `candidates`.
+
+A machine block's `caused_by` link is strong only when its author is listed and a trust
+entry matches ([machine blocks](#machine-blocks-and-boilerplate)), so a block by any
+other account is a lead, and it never skips the scan.
+
 ### Re-deriving after a profile change
 
 The `knowledge_item_derive` worker (`server/knowledge/app/item_derive.py`) derives a

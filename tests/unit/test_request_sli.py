@@ -1399,6 +1399,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # The admin check of the read receipts of a namespace an `audit.reads` call names:
         # an unverified verdict refuses and marks.
         ("server/insights/app/reads.py", "_admin_on", cond),
+        # The admin check that adds the suggestions naming an entity address to the first
+        # page of its `entity.history`: an unread check leaves them out and marks.
+        ("server/memory/app/entity_address_decide.py", "history_for_address", cond),
         # A namespace a sync records in or names as unwritable: an unverified verdict marks.
         ("server/memory/app/instructions.py", "_reaches", cond),
         # Who may switch a namespace's recording: an unread admin check marks.

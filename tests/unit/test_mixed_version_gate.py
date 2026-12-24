@@ -4079,3 +4079,58 @@ def test_n_refuses_an_undeclared_facet_and_a_base_build_names_the_facet_fields(
     assert refused == (["N-1", "N"] if base_knows else ["N"])
     for body in served:
         assert body["facets"] == {"component": "A"} and body["facet_counts"] == ["component"]
+
+
+_ROLLING_OUT = (503, {"retry_after_s": 30, "reason": "rollout_incomplete"})
+_UNSUPPORTED = (422, {"reason": "entity_address_unsupported", "field": "entity"})
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "pairs_table", "failures", "asked_n"),
+    [
+        pytest.param(_UNSUPPORTED, _ROLLING_OUT, False, 0, 2, id="refused-until-the-fleet"),
+        pytest.param((404, {}), _ROLLING_OUT, False, 0, 2, id="older-base-printed"),
+        pytest.param(
+            _UNSUPPORTED, (422, {"reason": "kind_unknown"}), False, 2, 2, id="n-reads-first"
+        ),
+        pytest.param(
+            (422, {"reason": "entity_address_unsupported", "retry_after_s": 30}),
+            _ROLLING_OUT,
+            False,
+            1,
+            2,
+            id="base-asks-a-retry",
+        ),
+        pytest.param(_UNSUPPORTED, (200, {}), True, 0, 0, id="base-carries-the-table"),
+    ],
+)
+def test_n_refuses_decisions_on_entity_addresses_while_a_base_without_the_pairs_table_serves(
+    tmp_path,
+    old: tuple[int, dict[str, object]],
+    new: tuple[int, dict[str, object]],
+    pairs_table: bool,
+    failures: int,
+    asked_n: int,
+) -> None:
+    """Fails when N reads before its fleet gate or an N-1 that refuses entity addresses
+    asks for a retry; skips N where N-1 carries the entity pairs migration."""
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    if pairs_table:
+        (migrations / "379_entity_pairs.sql").write_text("")
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path), "N": SimpleNamespace()}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    asked: list[tuple[str, str, dict[str, object]]] = []
+
+    def answer(build: str, op: str, body: dict[str, object]) -> tuple[int, dict[str, object]]:
+        asked.append((build, op, body))
+        return old if build == "N-1" else new
+
+    scenario.answer = answer  # type: ignore[method-assign,assignment]
+    scenario.entity_address_decisions_wait_for_the_fleet()
+    assert len(scenario.failures) == failures
+    assert {op for _, op, _ in asked} == {"entity.decide"}
+    assert [b["dry_run"] for build, _, b in asked if build == "N"] == [True, False][:asked_n]
+    assert all(b["entity"].startswith("entity:service/") for _, _, b in asked)  # type: ignore[union-attr]

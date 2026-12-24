@@ -20,7 +20,7 @@ to a form field, and the decision read pages on so no decision is cut."""
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -104,6 +104,8 @@ class World:
         self.marked: frozenset[str] = frozenset()
         # (kind, groups) of each decisions read
         self.decision_reads: list[tuple[str, list[tuple[str, list[str]]]]] = []
+        # (kind, namespace -> ends) of each read of the decisions naming a record
+        self.naming_reads: list[tuple[str, dict[str, list[str]]]] = []
         self.form_reads: list[tuple[list[str], list[str], list[str]]] = []
         self.facet_reads: list[tuple[list[tuple[str, str]], list[str]]] = []
         self.sequential: list[str] = []
@@ -167,6 +169,18 @@ class World:
                 )
             ]
 
+        async def record_decisions_naming(
+            org: str, kind: str, groups: Mapping[str, Sequence[str]], **kw: Any
+        ) -> list[PairRow]:
+            self.naming_reads.append((kind, {ns: list(ends) for ns, ends in groups.items()}))
+            return [
+                d
+                for d in self.decisions
+                if d.kind == kind
+                and d.pair_kind == "record_record"
+                and not set(d.ends).isdisjoint(groups.get(d.namespace, ()))
+            ]
+
         async def open_suggestion_forms(
             org: str, nss: Sequence[str], kinds: Sequence[str], forms: Sequence[str], **kw: Any
         ) -> dict[str, list[str]]:
@@ -206,6 +220,7 @@ class World:
         monkeypatch.setattr(entity_read, "context_facets", context_facets)
         monkeypatch.setattr(entity_read.entity_key, "ensure", ensure)
         monkeypatch.setattr(pairs_store, "decisions_among", decisions_among)
+        monkeypatch.setattr(pairs_store, "record_decisions_naming", record_decisions_naming)
         monkeypatch.setattr(pairs_store, "open_suggestion_forms", open_suggestion_forms)
         monkeypatch.setattr(
             entity_read.namespace_write_marks, "identity_keys_within", identity_keys_within

@@ -1,5 +1,6 @@
 // Identity decisions about entity names: the Graph view's Identity section, the memory
-// drawer's entity chip, the decision dialog and Settings → Structure's Entity identity panel.
+// drawer's entity chip, the decision dialog and Settings → Structure's Entity identity panel;
+// and the Review queue's Entity suggestions tab, which decides on entity addresses.
 // The types mirror `server/memory/api/models_entity.py` and the `identity` field of
 // `models_admin.py::MemoryHealthOutput`. Kept out of `api.ts`: only those surfaces import it.
 import { post } from "../api";
@@ -92,6 +93,88 @@ export interface DecideInput {
   allow_unknown?: boolean;
 }
 
+/** A decision on two entity addresses. */
+export interface AddressDecisionView {
+  decision_id: string;
+  decision: "same" | "different";
+  left: string;
+  right: string;
+  pair_kind: PairKind;
+  /** The address a `same` shows. */
+  keep?: string | null;
+  reason?: string;
+  actor: string;
+  decided_at: string;
+  revoked_by?: string | null;
+  revoked_at?: string | null;
+  revoke_reason?: string | null;
+}
+
+export type PairKind = "mention_record" | "record_record";
+export type SuggestionState = "open" | "decided" | "dropped";
+
+/** How a mention link resolves: its targets, how strongly, and by which rule. */
+export interface MentionResolution {
+  targets: string[];
+  strength: string;
+  outcome: string;
+  rule?: string | null;
+}
+
+/** A mention a decision on entity addresses resolves differently, now and with the decision. */
+export interface ReResolved {
+  item: string;
+  namespace: string;
+  address: string;
+  before: MentionResolution;
+  after: MentionResolution;
+}
+
+/** What one end of a suggested pair is: a record of the namespace, or a name-only mention. */
+export interface PairEnd {
+  end: "record" | "mention";
+  /** A record's first names. */
+  names?: string[];
+  origin?: string | null;
+  partition?: string | null;
+  state?: "live" | "retired" | null;
+  /** A mention's text, and one item the caller may read that mentions it. */
+  text?: string | null;
+  example_item?: string | null;
+  example_namespace?: string | null;
+}
+
+export interface SuggestedPair {
+  kind: string;
+  left: string;
+  right: string;
+  left_view: PairEnd;
+  right_view: PairEnd;
+  pair_kind: PairKind;
+  evidence: { shared_keys: string[]; name_score: number; co_mentions: number };
+  state: SuggestionState;
+  opened_at: string;
+  dropped_reason?: string | null;
+  /** With `state: decided`: the decision in force; null when none is, as after a revoke that
+   *  failed before it opened the suggestion again, which a revoke by both addresses finishes. */
+  decision?: AddressDecisionView | null;
+}
+
+export interface SuggestionsInput {
+  kind?: string;
+  state?: SuggestionState;
+  limit?: number;
+  cursor?: string;
+}
+
+export interface SuggestionsAnswer {
+  pairs: SuggestedPair[];
+  open_total: number;
+  dropped_total: number;
+  next_cursor?: string | null;
+  truncated?: boolean;
+}
+
 export interface DecideAnswer {
   dry_run: boolean;
   decision_id?: string | null;
@@ -107,7 +190,20 @@ export interface DecideAnswer {
   rows_not_separated?: number | null;
   type_conflict?: Record<string, string[]> | null;
   preview_incomplete?: PreviewCount[];
-  warnings?: Array<"identifier_mismatch" | "unknown_name" | "type_conflict" | "identity_capped">;
+  warnings?: Array<
+    | "identifier_mismatch"
+    | "unknown_name"
+    | "type_conflict"
+    | "identity_capped"
+    | "allow_unknown_ignored"
+    | "allow_identifier_mismatch_ignored"
+  >;
+  /** On entity addresses: the decision, and the mentions it resolves differently (at most 50 of
+   *  `re_resolved_total`; `re_resolved_capped` when more may follow). */
+  address_decision?: AddressDecisionView | null;
+  re_resolved?: ReResolved[];
+  re_resolved_total?: number;
+  re_resolved_capped?: boolean;
   did_you_mean?: Record<string, string[]>;
   /** What the answer left out, one note each (`<op>: identity_unavailable (…)`). */
   degraded?: string[];
@@ -200,6 +296,27 @@ export function entityHistory(scope: Scope, input: HistoryInput, opts: RequestOp
 /** POST /v1/entity.decide: a dry run unless `dry_run: false` is sent. */
 export function entityDecide(scope: Scope, input: DecideInput, opts: RequestOpts = {}): Promise<DecideAnswer> {
   return post("/v1/entity.decide", { org: scope.org, namespace: scope.namespace, ...input }, opts.signal);
+}
+
+/** The namespace's entity kinds: its accepted entity types with an identity spec
+ *  (`namespace.list_ontology`), by name. */
+export async function listEntityKinds(scope: Scope, opts: RequestOpts = {}): Promise<string[]> {
+  const r = await post<{ entries: { name: string; entity?: unknown }[] }>(
+    "/v1/namespace.list_ontology",
+    { org: scope.org, namespace: scope.namespace, kind: "entity_type", status: "accepted" },
+    opts.signal,
+  );
+  return r.entries.filter((e) => e.entity != null).map((e) => e.name);
+}
+
+/** POST /v1/entity.suggestions: the namespace's entity suggestions with their evidence
+ *  (namespace admin). */
+export function listEntitySuggestions(
+  scope: Scope,
+  input: SuggestionsInput,
+  opts: RequestOpts = {},
+): Promise<SuggestionsAnswer> {
+  return post("/v1/entity.suggestions", { org: scope.org, namespace: scope.namespace, ...input }, opts.signal);
 }
 
 /** The one-time identity pass of the namespace, from `memory.health` with `events_only`;

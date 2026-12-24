@@ -28,7 +28,7 @@ from server.knowledge.app.item_links_read import (
     authority_terms,
     node_links,
 )
-from server.knowledge.domain.addresses import key
+from server.knowledge.domain.addresses import canonical, key
 from server.knowledge.domain.item_links import (
     LinkPosition,
     RowPosition,
@@ -280,6 +280,28 @@ async def links_of(
     """`seed`'s strong links as `node_links` reads them, under the hub degree set now."""
     terms, hub = authority_terms(scope, "strong"), settings.knowledge_links_hub_degree
     return (await node_links(scope, [seed], [], terms, want, hub_degree=hub))[seed]
+
+
+async def test_stored_ends_are_kept_as_stored_and_every_owner_is_checked(
+    world: LinkWorld,
+) -> None:
+    """Fails when a read of stored ends drops a link whose other end no stored item holds,
+    or keeps one whose owner the reader cannot read: it checks the owners alone and
+    leaves each other end for its caller to check."""
+    pr = "https://code.example.com/acme/app/pull/7"  # no stored item holds it
+    world.doc("docs/owner.md", ns="restricted")
+    world.link(SEED, SEED, pr)
+    world.link("docs/owner.md", SEED, "docs/open.md", ns="restricted")
+    scope = await item_links_read.scope_for(ORG, "pub")
+    terms, hub = authority_terms(scope, "strong"), settings.knowledge_links_hub_degree
+    seed = item_links_read.SeedRef("", "", SEED, "pub", (key(ORG, SEED),))
+
+    resolved = (await node_links(scope, [seed], [], terms, 10, hub_degree=hub))[seed]
+    stored = (await node_links(scope, [seed], [], terms, 10, hub_degree=hub, ends="stored"))[seed]
+
+    assert resolved.links == []
+    assert [link.other_address for link in stored.links] == [canonical(pr)]
+    assert stored.resolved == {}
 
 
 @pytest.mark.parametrize("last_first", [False, True])

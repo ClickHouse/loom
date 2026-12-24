@@ -280,7 +280,7 @@ describe("trackerGraphFrom: the selected issue's typed, directed neighbourhood",
     line: "",
   });
 
-  it("draws caused_by to the seed as the named culprit and fixed_by as fixes", () => {
+  it("draws caused_by to the seed as a recorded cause edge and fixed_by as fixes", () => {
     const items = new Map<number, TrackerItem>([
       [
         97288,
@@ -303,7 +303,7 @@ describe("trackerGraphFrom: the selected issue's typed, directed neighbourhood",
     expect(cause).toMatchObject({
       kind: "pr",
       role: "cause",
-      namedByGraph: true,
+      causedByEdge: true,
       known: true,
       title: "Show schema for parameterized_view",
     });
