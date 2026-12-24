@@ -33,13 +33,13 @@ _READ = 10_000  # not a setting: MAX_RULES per source, so 100 sources a statemen
 # not a setting: one row per ruled source of the deployment, or per source of an org
 # whose profile declares a key kind
 _FLEET_READ = 100_000
-# The rows one profile read takes: a source may hold PROFILE_ROWS_MAX of them (each
-# extractor is a row) and most hold a few, so a page of sources still takes few reads.
-_PROFILE_READ = 40_000  # not a setting
-# The sources one profile read takes, so their rows never pass _PROFILE_READ: a cut would
-# decode a partial profile. A source name is at most 32 characters, so the list fits a
-# parameter.
-_PROFILE_NAMES = _PROFILE_READ // PROFILE_ROWS_MAX
+# The sources one profile read takes, so a page of sources takes few reads. A source
+# name is at most 32 characters, so the list fits a parameter.
+_PROFILE_NAMES = 64  # not a setting
+# The rows that read takes: as many as its sources may hold (PROFILE_ROWS_MAX each, each
+# extractor and facet rule a row; most hold a few), so no profile is cut short, which
+# would decode a partial one.
+_PROFILE_READ = _PROFILE_NAMES * PROFILE_ROWS_MAX
 _COLUMNS = (
     "source_name, rule_id, toString(source_id) AS source_id, kind, value, match_keys, note, "
     "state, created_by, created_at, reason, requester, version"

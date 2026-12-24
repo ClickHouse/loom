@@ -758,7 +758,9 @@ name.
 one item's revisions with the reads of each
 ([the op that reads an item's revisions](#the-op-that-reads-an-items-revisions)), and
 `audit.reads` lists the receipts of the namespaces its caller administers
-([the op that lists receipts](#the-op-that-lists-receipts)); every other question is
+([the op that lists receipts](#the-op-that-lists-receipts)), and `session.receipt` lists
+the memories one coding session was served
+([the op that reads a session](#the-op-that-reads-a-session)); every other question is
 answered with SQL. Bound every statement by time: an item that is read often has many rows, and a
 run's rows sit in every namespace it read.
 
@@ -778,17 +780,17 @@ For a document, filter `kind = 'document'` with the source URI as `item_key`, an
 
 A session capture that counts [user corrections](../features/memory/user-corrections.md)
 reads the memory keys its run was served, newest first (`keys_served_to_run`): the start
-pack, prompt recall and file context the session's reads were labelled with. The
-plugin's file-context lookups (`memory.for_file`) and its packs for a session's start, a
-prompt, a subagent's task and a failed command (`context.pack`) send the session's run
-in `X-Loom-Run-Id`, so the rows they print are filed under that run. A pack's body names
-the run too, which files its receipts and its ledger row; the search inside the pack is
-handed no run, so its exposure row takes the header's. The statement filters on `run_id`
-alone, which `run_id_bloom_idx` serves; an `OR session_id` would read the namespace's
-receipts of the whole month. For a correction of a memory the corrections call was shown
-but the session was not served, one more statement asks whether the session or its run
-read that key (`keys_read_in_session`). Both return key names only, which never leave
-the server.
+pack, prompt recall, a subagent's recall, the lookup after a failed command and file
+context the session's reads were labelled with. The plugin's file-context lookups
+(`memory.for_file`) and its packs for a session's start, a prompt, a subagent's task and a
+failed command (`context.pack`) send the session's run in `X-Loom-Run-Id`, so the rows
+they print are filed under that run. A pack's body names the run too, which files its
+receipts and its ledger row; the search inside the pack is handed no run, so its exposure
+row takes the header's. The statement filters on `run_id` alone, which `run_id_bloom_idx`
+serves; an `OR session_id` would read the namespace's receipts of the whole month. For a
+correction of a memory the corrections call was shown but the session was not served, one
+more statement asks whether the session or its run read that key (`keys_read_in_session`).
+Both return key names only, which never leave the server.
 
 A [copy rule](copy-rules.md#candidates) whose conditions hold `served_to` reads the table
 when it is evaluated: the receipts of kind `memory` in the rule's source namespace, by
@@ -1127,6 +1129,12 @@ reported key reads `reported_and_served` only when the version it names is among
 versions of a revision this statement returned for the item, so the state is derived
 from the record and never from the report alone. The answer carries the named version
 as `reported_version`, and no content hash.
+
+The run's `misled` and `likely_used` lists only mark the items that hold their keys. The
+first is the agent's word. The second is the client's: the coding agent plugins compare
+the memories served with the commands the agent then ran and the files it opened, on the
+agent's machine, and send the keys that match. A match is no report, so it never makes an
+item `reported_and_served`.
 
 - **The named namespaces are checked before anything is read.** The handler passes the
   run's namespace and every name to `readable_namespaces`, the check a document search
@@ -1589,6 +1597,69 @@ groups by the set of the two revisions each label was served.
   under the two stored content hashes to an administrator of the namespace, the role
   `knowledge.suites.results` takes, and nothing to any other caller. The hashes never
   reach the answer.
+
+### The op that reads a session
+
+`session.receipt` reads what one coding session was served, beside what it cost
+([one session's receipt](../features/observability/cost-and-usage.md#one-sessions-receipt)).
+The handler is `server/insights/app/session_receipt.py`.
+
+- **A label finds rows and opens none.** A client sends its session's id, so anyone can send
+  another's. The namespaces that hold rows of the session are found first, org-wide, by its
+  receipts, its ledger rows and its runs. Of those the caller keeps the ones it reads that
+  are not another person's own place (`session_reach`: `readable_among`, then
+  `others_places`). Every later statement binds these names and the condition
+  `namespace IN {admin} OR lowerUTF8(actor) IN {own_subjects}` (`seen` in
+  `server/core/session_sql.py`): all rows where the caller is admin, its own elsewhere.
+- **Turns, runs and background rows name no person.** They count only in a namespace the
+  caller administers or has a request row or a receipt of its own in. A caller that sends
+  another's session on a call of its own so reads, in that namespace, what the session's
+  turns and background work add up to and how its client's recalls went: sums that
+  `cost.agent_summary`, `cost.summary` and `run.get` give a viewer of the namespace. When
+  no namespace is left, the answer is that of a session that does not exist.
+- **Two branches find the rows**: `session_id = {sid}`, and `run_id IN {runs}` for the rows
+  that name one of the session's runs and not this session, whether they name none or
+  another one. They are joined with `UNION ALL`, since an `OR` over two columns uses neither
+  bloom index, and the second leaves out the first's rows, so a row counts once in a
+  receipt. A call made before its run moved to another session names the session it was made
+  in and the run, so it is in the receipts of both.
+- **One serving is one memory in one answer.** The statement (`session_servings`) groups by
+  namespace, key and request, so a memory two legs of one search noted is one serving, and
+  one whose versions `memory.history` lists is one, at the newest of them. It lists the
+  first 5,000 in time order.
+- **What became of a memory is read now.** `heads_at_keys` reads the heads of the served keys
+  inside the caller's label scope, and `since_of` (`server/memory/domain/session_memory.py`)
+  compares text hashes: a pin or a verification writes a version and changes no text. A
+  receipt with no hash is `current` at the same version and unknown at another. A slice of
+  keys with more than 20,000 heads fails the read, since a head left out would read as a
+  deleted memory.
+- **The session's reports are read from the usage events** of its runs, not from the runs'
+  rows, which never name a private note. A serving takes one outcome, the strongest reported
+  of `misled`, `used` and `likely_used`, on the newest serving before the report.
+- **The private store is not read**, so an answer that carried a mirror's text is in no
+  receipt.
+- **Reading a session leaves no receipt and no usage event.** `session.receipt` is in
+  `NO_RECEIPT` as an inspection.
+- **A call about a session is no part of it.** The ledger rows of `session.receipt`,
+  `code.session_timeline`, `run.list`, `memory.changes`, `memory.digests`,
+  `memory.export_evidence` and `namespace.inventory` name the session looked at or listed by,
+  those of `run.get`, `run.reliance`, `decision.pr_block`, `memory.search_trace_log` and
+  `conversation.list` the run, and those of `run.grade` and `run.retract_credit` what a later
+  verdict is on. The statements leave these ops out (`_LOOKS` in
+  `server/insights/store/session_cost.py`): none of them makes an unknown session exist, or
+  the session of another person's run the caller's. Every other call that names a session or a
+  run is in the session as a call of the caller's own. A search filtered by one is, since its
+  embedding is a cost of that session, and so is a memory op that names one in its identity
+  tuple. `run.progress` is too, since the session's own client sends it, so a CI job that posts
+  its checks on a run has a row of its own in the session.
+- **The two halves are read side by side** inside what is left of the op's latency budget, 800 ms
+  unless an operator changes it. One that fails leaves the other, unless that one shows the caller
+  nothing: the op then answers the error, since only both halves tell that a session is not the
+  caller's. The live state of the runs is read beside them; when it cannot be read, `repo` and
+  `branch` are empty and `client` is the one the turns name. The whole receipt is cached for 30
+  seconds per caller, reach, label scope, session and window; a later page checks the reach again.
+
+`session.list` counts a page's servings with `served_counts`, by the session's id alone.
 
 ## Cost
 
@@ -2362,7 +2433,9 @@ on an insert only, so the rows already stored stay, and a rollback keeps it.
 - `server/memory/store/receipt_reads.py` (`READER`, `SERVED`, `served_params`: what
   every count of served reads shares; `revision_pairs`, `revision_counts`, `run_tally`: the
   statements `run.revision_runs` runs over the record; `run_comparison` and `runs_cost`:
-  the runs of two revisions and what they cost, for `run.compare_revisions`; `broad_readers`: the readers of every memory key
+  the runs of two revisions and what they cost, for `run.compare_revisions`;
+  `receipt_namespaces`, `session_servings` and `served_counts`: what a coding session was
+  served; `broad_readers`: the readers of every memory key
   of a namespace, for the `pin` section of `curator.status`) and
   `server/memory/app/receipt_reads.py`, which serves them to another handler
 - `server/knowledge/app/read_receipts.py` (the document ops' wrapped handlers, and

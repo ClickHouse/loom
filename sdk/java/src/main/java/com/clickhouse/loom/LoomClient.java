@@ -347,7 +347,7 @@ public final class LoomClient {
     return SearchResult.of(call("memory.search", body));
   }
 
-  /** Tombstone a memory by key (recoverable from the dashboard for 14 days). */
+  /** Tombstone a memory by key; its value stays refused, so it is not restored or saved again. */
   public DeleteResult delete(String memoryKey) {
     return delete(memoryKey, Map.of());
   }

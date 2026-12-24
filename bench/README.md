@@ -339,6 +339,14 @@ External harnesses with loom plugged in live in their own folders:
   run's own reader printed it, and `results/issue_fix_timeline_settings.txt` the server settings
   off their defaults as the run printed them before its first session. [Protocol](../docs/benchmarks/issue-fix-timeline.md).
 
+- **`session_steps/run.py`** — what a coding session of five turns on two bugs of one
+  repository costs for each resolved session: no plugin, a released plugin, this checkout's
+  with recall on a change of topic and after a failed command, and the same with prose about
+  gardening in place of every recalled text. `session_steps/tasks.json` lists the pairs of bugs
+  and the notes a session's memory starts with, `qualify` checks that the hidden tests decide a
+  pair, and `session_steps/preregistration.txt` fixes the comparison before a paid run. Only
+  `session` spends model money; `--fake` runs all four arms on a made-up repository with a
+  scripted model, which CI does. [How to run it](../docs/benchmarks/running.md#sessions-of-five-turns).
 - **`op_planning.py`** — did the agent pick the right loom operation (tool,
   required args, literal args, no extras), and does the gold plan leave the
   store in the right state? Tasks in `fixtures/op_planning_tasks.jsonl`, or
@@ -1034,6 +1042,7 @@ Langfuse's run-comparison view shows which queries moved. Details:
 | Does an answer notice a fact that a later event made untrue?                   | `stale_memory.py --control` (paid; `--dry` offline)                           |
 | Does an agent answer as well from raw sessions as from extracted memory?       | `make bench-raw-vs-extracted` (and its cost; `DRY=1` for the free plan)       |
 | Are team terms told within budget, and free without terms?                     | `python -m bench.vocabulary_delivery` (free; `--dry` offline)                 |
+| Does recall in a longer coding session pay for itself?                         | `session_steps/run.py` (paid; `--fake`: the made-up chain, no spend)          |
 | Does aggregation still work?                                                   | `aggregate.py`                                                                |
 | Does a coding agent get the right answer and reuse prior fixes?                | `coding_agent_qa.py` (`--dry` for the offline gate)                           |
 | Does write/search latency degrade at scale?                                    | `locomo.py`                                                                   |

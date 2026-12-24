@@ -81,7 +81,7 @@ def app(router: _Router, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
     )
     monkeypatch.setattr(health, "_calibration_block", lambda *_args: {})
     monkeypatch.setattr(health, "_ratelimit_block", lambda: {})
-    monkeypatch.setattr(health, "_deployment_config_block", lambda: {})
+    monkeypatch.setattr(health, "_deployment_config_block", lambda _admin: {})
     monkeypatch.setattr(
         health,
         "_capacity_observation",

@@ -1128,8 +1128,9 @@ export interface MemoryClearResult {
   locked_skipped: number;
 }
 
-/** POST /v1/memory.clear: tombstones every memory one agent holds in the namespace
- *  (restorable for 14 days). The agent is sent again as the server's `confirm_subject`. */
+/** POST /v1/memory.clear: tombstones every memory one agent holds in the namespace and
+ *  refuses their text from then on, so no restore brings one back. The agent is sent again
+ *  as the server's `confirm_subject`. */
 export async function clearAgentMemories(
   id: Pick<Identity, "org" | "namespace">,
   agent: string,

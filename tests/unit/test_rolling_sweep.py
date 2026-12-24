@@ -1019,3 +1019,49 @@ async def test_a_strict_sources_revisions_are_recorded_before_the_first_removal(
     world.calls.clear()
     await world.sweep()
     assert world.calls["write"] == ["drive"]
+
+
+async def test_a_hold_placed_after_the_sweep_read_its_holds_keeps_the_versions_below(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sweep reads the holds by address before each purge call of versions below live
+    copies: an address a hold covers at that read keeps its versions and counts deferred."""
+    src = _drive(world)
+    world.rolling_since(src)
+    uri = "https://example.com/plan"
+    world.copy(uri, timedelta(days=2), revision=3)
+    world.chunks[uri].append(NOW - PAST)  # the version it replaced
+
+    async def stale_then_held(org: str, ns: str, tag: str, **kw: Any) -> list[str]:
+        # The stale read follows the sweep's own read of the holds.
+        world.held = HeldSet({}, {uri: (3,)})
+        return await world._stale_addresses(org, ns, tag, **kw)
+
+    monkeypatch.setattr(rolling_store, "stale_addresses", stale_then_held)
+    tally = await world.sweep()
+    assert world.calls["purge"] == []
+    assert tally.versions_purged == 0 and tally.deferred == 1
+
+
+async def test_holds_unread_beside_a_purge_of_versions_end_the_sweep_and_purge_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Holds that cannot be read beside a purge call of versions purge nothing: the sweep
+    ends as a failed one, noted on the pass, and records no sweep time, so the next pass
+    takes the source again."""
+    world = World(monkeypatch, _src())
+    src = _drive(world)
+    world.rolling_since(src)
+    uri = "https://example.com/plan"
+    world.copy(uri, timedelta(days=2), revision=3)
+    world.chunks[uri].append(NOW - PAST)
+
+    async def stale_then_unread(org: str, ns: str, tag: str, **kw: Any) -> list[str]:
+        world.holds_unreadable = True
+        return await world._stale_addresses(org, ns, tag, **kw)
+
+    monkeypatch.setattr(rolling_store, "stale_addresses", stale_then_unread)
+    tally = await world.sweep()
+    assert world.calls["purge"] == [] and tally.versions_purged == 0
+    assert [f[0] for f in world.failures] == ["rolling sweep"]
+    assert rolling.EXPIRY_SWEPT_KEY not in world.state(src)

@@ -159,6 +159,24 @@ test("servedMemoryKeys reads a loom_search payload, a memory.get result, or a ba
   assert.deepEqual(servedMemoryKeys({ found: false }), []);
   assert.deepEqual(servedMemoryKeys({ results: [{ memory_key: "a" }, { memory_key: "b" }] }), ["a", "b"]);
   assert.deepEqual(servedMemoryKeys(null), []);
+  // The run never names a private note.
+  const own = { memory_key: "rent", private: true };
+  const beside = { memory: { results: [{ memory_key: "a" }], private_results: [own] } };
+  assert.deepEqual(servedMemoryKeys({ structuredContent: beside }), ["a"]);
+  assert.deepEqual(servedMemoryKeys({ ...own, found: true }), []);
+});
+
+test("the close carries the likely used keys only when there are some, and none while off", () => {
+  const end = { session_id: "s1", reason: "exit" };
+  const close = (view, extras) => completeBody(scope, end, "x", {}, [], view, null, extras);
+  assert.deepEqual(close(null, { memories_likely_used: ["ch-port"] }).memories_likely_used, ["ch-port"]);
+  assert.equal("memories_likely_used" in close(null, {}), false);
+  const off = close(offNow, { memories_likely_used: ["ch-port"] });
+  assert.equal("memories_likely_used" in off, false);
+  assert.ok(offAllows("run.complete", off));
+  for (const field of ["memories_likely_used", "memories_misled"]) {
+    assert.equal(offAllows("run.complete", { ...off, [field]: ["ch-port"] }), false, field);
+  }
 });
 
 test("the recalled stash accumulates per session and reads back deduped", () => {

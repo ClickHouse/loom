@@ -35,6 +35,15 @@ ONE = 'def limit(n):\n    """Far."""\n    return n > 1\n'
 TWO = ONE.replace("1", "2")
 THREE = ONE.replace("1", "3")
 CALLER = "from pkg.rules import limit\n\n\ndef apply(n):\n    return limit(n)\n"
+# `parse` calls `check`: two C files with these static functions share their ids, as do two
+# Go files of one package that build for two platforms by their names
+C_PARSE = (
+    "static int check(char *s) { return 1; }\nstatic int parse(char *s) { return check(s); }\n"
+)
+GO_PARSE = (
+    "package sys\n\nfunc check(s string) int { return 1 }\n\n"
+    "func parse(s string) int { return check(s) }\n"
+)
 
 
 async def _defined(commit: str, path: str, name: str) -> Definition:
@@ -451,7 +460,7 @@ async def test_the_calls_of_a_shared_id_are_read_from_the_linked_file_first(
     alone: with room for one site an id, `parse` of `a.c` fills it, and the change of `check`
     that `parse` of `z.c` calls is never marked on the link to `z.c`. The index has the id
     at the link's place when its row names `z.c` (the read of `_called`); the link's own
-    file gives it when the row names `a.c` (the read of `_own_callees`)."""
+    file gives it when the row names `a.c` (the read of `_callees_with_own_file`)."""
     monkeypatch.setattr(memory_links, "SITES_PER_SYMBOL", 1)
     a, z = "src/a.c", "src/z.c"
     mine = "static int check(char *s) { return 1; }\n"
@@ -470,10 +479,11 @@ async def test_the_calls_of_a_shared_id_are_read_from_the_linked_file_first(
 async def test_the_links_of_a_file_that_lack_the_same_ids_share_one_read_of_their_calls(
     world, monkeypatch
 ):
-    """Fails when each C++ link reads again the calls of the ids it takes from its own file,
-    when that read takes again the ids the index gave, or when a symbol with more call sites
-    than are read is counted for each read of it. Of `Visitor` in `a.cpp`, `leave` has a row
-    of its own, and `visit` and `enter` share theirs with `b.cpp`, which name `b.cpp`."""
+    """Fails when a C++ link reads again the calls of an id it takes from its own file that
+    a link of that file read before it, when that read takes again the ids the index gave,
+    or when a symbol with more call sites than are read is counted for each read of it. Of
+    `Visitor` in `a.cpp`, `leave` has a row of its own, and `visit` and `enter` share theirs
+    with `b.cpp`, which name `b.cpp`."""
     monkeypatch.setattr(memory_links, "SITES_PER_SYMBOL", 1)
     a, b = "src/a.cpp", "src/b.cpp"
     mine = "struct Node { int n; };\n\nnamespace {\nint weigh(Node &n) { return 1; }\n\n"
@@ -491,9 +501,199 @@ async def test_the_links_of_a_file_that_lack_the_same_ids_share_one_read_of_thei
         await world.link(base, a, "Visitor", computed=False, mid=mid)
     await world.link(base, a, "visit", computed=False, mid="method")
     result = await world.follow(world.repo.commit({"vendor/x.cpp": "int x;\n"}))
-    assert world.index.asked == [[leave], sorted([enter, visit]), [visit]]
+    assert world.index.asked == [[leave], sorted([enter, visit])]
     assert result.deps_cut == 1
     assert [world.marks(i) for i in range(3)] == [[("weigh", changed)]] * 3
+
+
+@pytest.mark.parametrize("first", ["class", "methods"])
+async def test_a_class_and_its_methods_read_the_calls_of_each_id_of_their_file_once(world, first):
+    """Fails when only the links of a file that lack the same set of ids share the read of
+    their calls: `Visitor` of `a.cpp` and each of its three methods, whose rows all name
+    `b.cpp`, are linked, and the calls of every method are read again for the class or for
+    the method, one read of up to four statements each. With the class first, its read
+    serves the three methods; with the methods first, each reads its own id and the class
+    reads none."""
+    a, b = "src/a.cpp", "src/b.cpp"
+    methods = ["visit", "enter", "leave"]
+    body = "  void enter() {}\n  void leave(int k) {}\n};\n}\n"
+    mine = "struct Node { int n; };\n\nnamespace {\nint weigh(Node &n) { return 1; }\n\n"
+    mine += f"class Visitor {{\n  void visit(Node &n) {{ weigh(n); }}\n{body}"
+    theirs = "struct Node { int n; };\n\nnamespace {\n"
+    theirs += f"class Visitor {{\n  void visit(Node &n) {{ n.n = 0; }}\n{body}"
+    base = world.repo.commit({a: mine, b: theirs})
+    await world.calls(base, (a, "visit"), (a, "weigh"))
+    ids = [world.index.holds(await _defined(base, b, name)) for name in methods]
+    changed = world.repo.commit({a: mine.replace("return 1", "return 2")})
+    await world.follow(changed)
+    linked = ["Visitor", *methods] if first == "class" else [*methods, "Visitor"]
+    for name in linked:
+        await world.link(base, a, name, computed=False, mid=name)
+    await world.follow(world.repo.commit({"vendor/x.cpp": "int x;\n"}))
+    reads = [sorted(ids)] if first == "class" else [[i] for i in ids]
+    assert world.index.asked == reads
+    # a read of calls is an edges, a definitions and an ids statement, and a use count when
+    # it finds a callee; the batch, with no id at the links' places, reads no edges
+    statements = Counter(world.index.reads)
+    assert (statements["edges"], statements["definitions"]) == (len(reads), 1 + len(reads))
+    marked = [[("weigh", changed)] if name in ("Visitor", "visit") else [] for name in linked]
+    assert [world.marks(i) for i in range(4)] == marked
+
+
+@pytest.mark.parametrize(
+    ("other", "changed", "mine"),
+    [
+        ("src/a.c", "src/z.c", C_PARSE),
+        ("pkg/sys/parse_darwin.go", "pkg/sys/parse_linux.go", GO_PARSE),
+    ],
+    ids=["c", "go"],
+)
+async def test_the_callers_of_a_changed_function_in_its_own_file_are_read_first(
+    world, monkeypatch, other, changed, mine
+):
+    """Fails when the read of the callers of what a range changed cuts the sites of an id
+    two files share in path order alone: with room for one site an id, `parse` of the file
+    that sorts first fills it with its call of its own `check`, and the change of `check` in
+    the other never marks the link to that file's `parse`. Two C files with static functions
+    share the ids, as do two Go files built for two platforms by their names."""
+    monkeypatch.setattr(memory_links, "SITES_PER_SYMBOL", 1)
+    base = world.repo.commit({other: mine, changed: mine})
+    for path in (other, changed):
+        await world.calls(base, (path, "parse"), (path, "check"))
+    await world.follow(base)
+    await world.link(base, changed, "parse")
+    head = world.repo.commit({changed: mine.replace("return 1", "return 2")})
+    await world.follow(head)
+    assert world.marks() == [("check", head)]
+
+
+@pytest.mark.parametrize("computed", [True, False])
+@pytest.mark.parametrize("shape", ["build", "init"])
+async def test_a_go_function_whose_row_names_its_namesake_has_its_callees_followed(
+    world, computed, shape
+):
+    """Fails when a Go link computed whole reads the ids of its own definition from the
+    index alone: `open` of `open_linux.go` and of `open_windows.go`, which have no
+    `//go:build` line, share an id, as do two `init` functions on the same line of two
+    files, and the row names the other file, so the change of what the linked one calls is
+    never marked. A computed link, which the range finds from the changed callee, is a
+    control."""
+    if shape == "build":
+        a, b, name, callee = "pkg/sys/open_linux.go", "pkg/sys/open_windows.go", "open", "check"
+        mine = GO_PARSE.replace("parse", "open")
+        theirs = "package sys\n\nfunc open(s string) int { return 0 }\n"
+    else:
+        a, b, name, callee = "pkg/sys/a.go", "pkg/sys/b.go", "init", "register"
+        mine = "package sys\n\nfunc init() { register() }\n\nfunc register() int { return 1 }\n"
+        theirs = "package sys\n\nfunc init() { setup() }\n\nfunc setup() {}\n"
+    base = world.repo.commit({a: mine, b: theirs})
+    await world.calls(base, (a, name), (a, callee))
+    shared = world.index.holds(await _defined(base, b, name))
+    assert shared == (await _defined(base, a, name)).symbol_id
+    await world.follow(base)
+    await world.link(base, a, name, computed=computed)
+    head = world.repo.commit({a: mine.replace("return 1", "return 2")})
+    await world.follow(head)
+    assert (world.marks(), world.links[0]["deps_checked_commit"]) == ([(callee, head)], head)
+
+
+@pytest.mark.parametrize("computed", [True, False])
+async def test_a_go_function_calls_the_namesake_in_its_own_file(world, computed):
+    """Fails when the callee a Go caller calls is taken from the index alone: `check` of
+    `open_linux.go` and of `open_windows.go` share an id, whose row names
+    `open_windows.go`, so its change marks the link to `open` of `open_linux.go`, which
+    builds with its own `check` only."""
+    a, b = "pkg/sys/open_linux.go", "pkg/sys/open_windows.go"
+    mine = GO_PARSE.replace("parse", "open")
+    theirs = mine.replace("return 1", "return 3")
+    base = world.repo.commit({a: mine, b: theirs})
+    await world.calls(base, (a, "open"), (a, "check"))
+    world.index.holds(await _defined(base, b, "check"))
+    await world.follow(base)
+    await world.link(base, a, "open", computed=computed)
+    await world.follow(world.repo.commit({b: theirs.replace("return 3", "return 4")}))
+    assert world.marks() == []
+    head = world.repo.commit({a: mine.replace("return 1", "return 2")})
+    await world.link(base, a, "open", computed=False, mid="late")
+    await world.follow(head)
+    assert (world.marks(0), world.marks(1)) == ([("check", head)], [("check", head)])
+
+
+async def test_a_range_reads_no_go_callers_file_for_a_callee_in_another_package(world, monkeypatch):
+    """Fails when the range reads a Go caller's file to tell which definition it calls
+    although the callee's directory has another package scope (`go_dir_scope`): the names of
+    each file hold its scope, so no id of the two files is the same, and the read spends a
+    version of the pass for nothing."""
+    run, sys = "pkg/app/run.go", "pkg/sys/open.go"
+    caller = 'package app\n\nimport "example.com/m/pkg/sys"\n\n'
+    caller += "func Run(s string) int { return sys.Open(s) }\n"
+    callee = "package sys\n\nfunc Open(s string) int { return 1 }\n"
+    base = world.repo.commit({run: caller, sys: callee})
+    await world.calls(base, (run, "Run"), (sys, "Open"))
+    await world.follow(base)
+    await world.link(base, run, "Run")
+    read = _parses(monkeypatch)
+    head = world.repo.commit({sys: callee.replace("return 1", "return 2")})
+    await world.follow(head)
+    assert world.marks() == [("Open", head)]
+    assert sorted(read) == sorted([(base, sys), (head, sys)])
+
+
+@pytest.mark.parametrize("computed", [True, False])
+async def test_a_go_function_calls_its_own_namesake_of_an_id_another_language_shares(
+    world, computed
+):
+    """Fails when the package scope check takes a callee of another language for a Go file
+    of another package: `check` of package `service` in `web/app/` and of
+    `web/app.service.ts` have one qualified name and signature, so one id, whose row names
+    the TypeScript file, whose directory has another scope; its change then marks the link
+    to `run`, which calls the `check` of its own file."""
+    a, b = "web/app/run.go", "web/app.service.ts"
+    mine = "package service\n\nfunc check() { println(1) }\n\nfunc run() { check() }\n"
+    theirs = "export function check() { return 3; }\n"
+    base = world.repo.commit({a: mine, b: theirs})
+    await world.calls(base, (a, "run"), (a, "check"))
+    shared = world.index.holds(await _defined(base, b, "check"))
+    assert shared == (await _defined(base, a, "check")).symbol_id
+    await world.follow(base)
+    await world.link(base, a, "run", computed=computed)
+    await world.follow(world.repo.commit({b: theirs.replace("return 3", "return 4")}))
+    assert world.marks() == []
+    head = world.repo.commit({a: mine.replace("println(1)", "println(2)")})
+    await world.link(base, a, "run", computed=False, mid="late")
+    await world.follow(head)
+    assert (world.marks(0), world.marks(1)) == ([("check", head)], [("check", head)])
+
+
+@pytest.mark.parametrize("computed", [True, False])
+@pytest.mark.parametrize(
+    ("mine", "theirs", "package"),
+    [("main.go", "root/main.go", "main"), ("a/b/x.go", "a.b/y.go", "b")],
+    ids=["root", "dotted"],
+)
+async def test_two_go_directories_of_one_package_scope_call_their_own_namesakes(
+    world, computed, mine, theirs, package
+):
+    """Fails when a Go caller and its callee count as two packages by their directories
+    alone: the repository's root and a top-level `root/` have one package scope (`root`),
+    as do `a/b/` and `a.b/` (`a.b`), so `helper` of the two files shares an id, whose row
+    names the other file, and its change there marks the link to `run`, which calls the
+    `helper` of its own file."""
+    text = f"package {package}\n\nfunc helper() int {{ return 1 }}\n\n"
+    text += "func run() int { return helper() }\n"
+    other = f"package {package}\n\nfunc helper() int {{ return 3 }}\n"
+    base = world.repo.commit({mine: text, theirs: other})
+    await world.calls(base, (mine, "run"), (mine, "helper"))
+    shared = world.index.holds(await _defined(base, theirs, "helper"))
+    assert shared == (await _defined(base, mine, "helper")).symbol_id
+    await world.follow(base)
+    await world.link(base, mine, "run", computed=computed)
+    await world.follow(world.repo.commit({theirs: other.replace("return 3", "return 4")}))
+    assert world.marks() == []
+    head = world.repo.commit({mine: text.replace("return 1", "return 2")})
+    await world.link(base, mine, "run", computed=False, mid="late")
+    await world.follow(head)
+    assert (world.marks(0), world.marks(1)) == ([("helper", head)], [("helper", head)])
 
 
 async def test_a_short_budget_leaves_the_loop_room_and_each_c_link_reads_its_own_file(

@@ -275,10 +275,12 @@ version of a key whose newest one was the user's.
 
 Every top-level key of a document's YAML frontmatter other than the anchor keys, the link
 keys (`replaces`, `supersedes`) and the `loom-repo`, `loom-auto-anchors` and `loom-check`
-switches is a property: its scalar value as text, keyed as written, at most 32 keys of 64
-characters with values of up to 256 (`frontmatter.read_frontmatter`). A list, a mapping,
-a null and anything past a bound is left out and named in the write's
-`properties_skipped`; nothing about properties refuses a write or edits its text.
+switches is a property: its scalar value as text, keyed as written, keys of up to 64
+characters with values of up to 256, and at most `knowledge_frontmatter_properties_max`
+keys (32 by default; `frontmatter.read_frontmatter`). A list, a mapping, a null and
+anything past a bound is left out and named in the write's `properties_skipped`; nothing
+about properties refuses a write or edits its text. The key bound is read when the text
+is read, so a changed setting applies to the next write and the next `knowledge.get`.
 
 `knowledge.get` reads the properties from the text it returns. A `knowledge.list` row and
 the `property_equals` filter read them from the parse record, and only from a record
@@ -1958,6 +1960,10 @@ the stored text, every passage listed with its offsets. Hidden slides and sheets
   chunks out and count them; a chunk with a label is led by it. A citation is checked against the served text, and a
   list preview is cut at the first hidden passage. The file hook's section text leaves them out after its hash check
   and leads a hidden slide or sheet with its label ([one section, not the document](#the-file-hooks-documents)).
+- **Profile dry run.** A source profile's preview plans each item over the text a read serves
+  (`source_profile._as_served`): a passage a read leaves out gives no match, link, key or count. The write still derives
+  links over the stored text, so the preview may list fewer links than the write adds, and a match across the place a
+  passage was cut can show a link, key or facet value the write does not give.
 - **Download.** Anyone but a person downloads the text without the passages (`X-Loom-Hidden-Omitted`) and is refused
   the original file of a document that holds them (403 `include_hidden_person_only`); a hidden slide or sheet, served
   anyway, refuses no original (`hidden_text.holds_hidden_text`).
