@@ -1094,12 +1094,14 @@ nonempty directories without their own working tree are refused without replacin
 their contents. Use a separate empty path for the compiler checkout, or point
 `scip_checkout_dir` at an existing standalone checkout root. A tier other than the entry's
 primary one needs a directory of its own: a `<scip_checkout_dir>.<producer>` that is a
-link, one that `scip_checkout_dir` links to even while it is missing, one another entry
-names as its `scip_checkout_dir` is refused before any Git command. So is every tier's
-checkout, the entry's `scip_checkout_dir` included, that holds the checkout or the mirror of
-any entry, that is the filesystem root, or whose path goes up by `..` from something that is
-not a directory. The mirror may be the checkout's own `.git`. The Loom checkout this host runs
-from may hold what is under its `var/`, except as a JVM checkout, which is cleaned.
+link, one that `scip_checkout_dir` links to even while it is missing, or one another entry
+names as its `scip_checkout_dir` is refused before any Git command. So is such a tier when
+`scip_checkout_dir` ends in `.` or `..`, which would put its directory in the checkout. Any
+tier's checkout, the entry's `scip_checkout_dir` included, is refused when it holds the
+checkout or the mirror of any entry, when it is the filesystem root and when its path goes up
+by `..` from something that is not a directory. The mirror may be the checkout's own `.git`.
+The Loom checkout this host runs from may hold what is under its `var/`, except as a JVM
+checkout, which is cleaned.
 `scip_checkout_dir` itself may be a link, and so may a directory above both.
 A worker whose project prerequisites are absent records a skip in `workers.status`; the Tree-sitter tier
 remains available. The text a pass records there (a skip, a failed installer and its

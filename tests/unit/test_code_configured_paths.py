@@ -369,6 +369,19 @@ def test_no_tier_works_in_the_filesystem_root_or_in_an_unset_checkout(
     assert [p.name for p in tmp_path.iterdir()] == [".git"]
 
 
+@pytest.mark.parametrize("given", ["app/.", "app/sub/..", "app/sub/../"])
+def test_a_checkout_that_ends_in_a_dot_gets_no_tier_beside_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, given: str
+) -> None:
+    """`app/..jvm` lies in the checkout and not beside it: the primary tier's clean would
+    remove it."""
+    (tmp_path / "app" / "sub").mkdir(parents=True)
+    cfg = repo_config(scip_checkout_dir=f"{tmp_path}/{given}", scip_producer="clang")
+    _entries(monkeypatch, cfg)
+    assert not compiler_tier.shared_tree(cfg, "clang")
+    assert "ends in a dot" in compiler_tier.shared_tree(cfg, "jvm")
+
+
 def test_a_name_beside_the_filesystem_root_stays_absolute() -> None:
     assert default_checkout_dir("/", "code-x") == "/checkout-code-x"
     assert default_checkout_dir("/srv/checkout/", "code-x") == "/srv/checkout-code-x"
