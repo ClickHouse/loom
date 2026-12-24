@@ -1300,7 +1300,7 @@ def _kind_head(namespace: str, r: dict[str, Any]) -> record_kinds.KindHead:
         # A value cut mid-escape is no JSON: claim_text keeps its raw text.
         text=claim_text(str(r["head_value"]))[:KIND_HEAD_TEXT_CHARS],
         reach_removed=tuple(r.get("reach_removed") or ()),
-        source_class=str(r.get("source_class") or ""),
+        source_class=str(r["source_class"]),
     )
 
 

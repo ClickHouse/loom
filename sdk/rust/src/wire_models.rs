@@ -11356,6 +11356,8 @@ pub struct ReviewEntry {
     pub note: String,
     #[serde(default = "default_review_entry_withdraws")]
     pub withdraws: String,
+    #[serde(default = "default_review_entry_source_class")]
+    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -152062,6 +152064,9 @@ fn default_review_entry_note() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_review_entry_withdraws() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_review_entry_source_class() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_recall_by_agent_last_at() -> Option<String> {

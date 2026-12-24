@@ -392,9 +392,8 @@ def _excerpt(h: KindHead) -> str:
 
 
 def _node(key: str, rows: Mapping[str, list[KindHead]]) -> chain_text.NodeFacts:
-    """What a sentence names of a node: its newest row's type, state and excerpt, none for
-    a row copied from outside Loom, whose row serves it with its class, which the sentence
-    does not name."""
+    """What a sentence names of a node: its newest row's type, state and excerpt; no
+    excerpt for a high or copied row, whose row serves its text."""
     h = rows[key][0]
     said = "" if copied_class(h.source_class) else _excerpt(h)
     return chain_text.NodeFacts(

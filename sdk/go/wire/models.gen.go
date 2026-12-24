@@ -24945,6 +24945,7 @@ type ReviewEntry struct {
 	Reason      *string          `json:"reason,omitempty"`
 	Note        *string          `json:"note,omitempty"`
 	Withdraws   *string          `json:"withdraws,omitempty"`
+	SourceClass *string          `json:"source_class,omitempty"`
 }
 
 // RevisionView is a model used by Loom operations.

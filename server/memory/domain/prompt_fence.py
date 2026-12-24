@@ -149,8 +149,13 @@ UNTRUSTED_TEXT_FIELDS: Final = (
     "matched_files",
     "files",
     "kept_tags",
-    # a search hit's explanation, which names the source its writer gave
+    # a search hit's explanation, which names the source its writer gave; the source and
+    # the provenance pointer `memory.set` stores as sent, with no format; and the reason
+    # its request gave for the expiry it set
     "explanation",
+    "source_resource_id",
+    "source_trace",
+    "expire_reason",
     "metadata",
     "properties",
     "change_note",
@@ -219,11 +224,21 @@ UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
 # `authors`), which Loom names.
 UNTRUSTED_KEYED_FIELDS: Final = frozenset({"metadata", "properties", "value"})
 # The fields fenced exactly as written, their links kept: a repository path, a file a
-# memory matched or names, an uploaded file's name and a fresh read's permalink name the
-# file a writer changes or the page a reader opens, and with a link written as text they
-# would name another.
+# memory matched or names, an uploaded file's name, a fresh read's permalink and a
+# memory's source and provenance pointer name the file a writer changes or the page,
+# document or thread a reader opens, and with a link written as text they would name
+# another.
 UNTRUSTED_EXACT_FIELDS: Final = frozenset(
-    {"repo_path", "matched_files", "files", "local_path", "original_filename", "permalink"}
+    {
+        "repo_path",
+        "matched_files",
+        "files",
+        "local_path",
+        "original_filename",
+        "permalink",
+        "source_resource_id",
+        "source_trace",
+    }
 )
 # The text a decision's writer chose (`DecisionRow`, `QuestionPrecedent`), fenced under
 # the keys that hold such a row (`UNTRUSTED_FIELDS_UNDER`); not its key or category, which

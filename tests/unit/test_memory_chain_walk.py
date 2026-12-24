@@ -3,6 +3,8 @@ places a suggestion's ends."""
 
 from __future__ import annotations
 
+import json
+import re
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -10,13 +12,14 @@ from typing import Any
 
 import pytest
 
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_suggestions import Suggestion
 from server.memory.app import chain
 from server.memory.app.chain import UPSTREAM_AT_FROM, UPSTREAM_AT_TO, walk
 from server.memory.domain.edge_relations import CANONICAL_RELATIONS
 from server.memory.domain.record_kinds import KindHead
 from server.memory.domain.upstream import Edge, Version, event_times
-from server.memory.store import operator_edges
+from server.memory.store import operator_edges, reads
 from server.memory.store.operator_edges import CHAIN_LEG_ROWS, ChainEdgeRead, chain_edges
 
 _AT = datetime(2026, 12, 14, tzinfo=UTC)
@@ -358,7 +361,7 @@ def test_a_state_is_dated_by_its_stamp_after_an_older_version_is_redacted() -> N
     assert (row.state_by, row.state_at) == ("w10", _AT + timedelta(minutes=10))
 
 
-def _head(key: str, text: str, source_class: str = "", memory_type: str = "note") -> KindHead:
+def _head(key: str, text: str, source_class: str = "") -> KindHead:
     return KindHead(
         namespace="n",
         agent="a",
@@ -366,7 +369,7 @@ def _head(key: str, text: str, source_class: str = "", memory_type: str = "note"
         session_id="-",
         memory_key=key,
         memory_id=f"id-{key}",
-        memory_type=memory_type,
+        memory_type="note",
         tags=(),
         actor="w",
         created_at=_AT,
@@ -397,3 +400,57 @@ def test_a_copied_row_names_its_class_and_its_edge_does_not_quote_it(source_clas
     assert out.sentence == "note:a (note) supports note:b (note) (14 Dec)."
     (into,) = chain._edges([back], rows)
     assert into.sentence == 'note:b (note) supports note:a (note): "Keep 32 shards" (14 Dec).'
+
+
+class _SelectedColumns:
+    """ClickHouse holding one stored row, which a statement reads back with the columns it
+    selects alone, as the server would."""
+
+    def __init__(self, stored: dict[str, Any]) -> None:
+        self.stored = stored
+
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        selected = sql.split("FROM", 1)[0]
+        return [{c: v for c, v in self.stored.items() if re.search(rf"\b{c}\b", selected)}]
+
+
+def _stored(**cols: Any) -> dict[str, Any]:
+    return {
+        "namespace": "n",
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "memory_key": "note:a",
+        "memory_id": "id-a",
+        "memory_type": "note",
+        "tags": [],
+        "actor": "w",
+        "created_at": _AT.replace(tzinfo=None),
+        "version": 1,
+        "sensitivity": "",
+        "reach_removed": [],
+        "source_class": "imported",
+        **cols,
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_chain_s_heads_read_carry_a_stored_row_s_class(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the rows a chain shows are read without their class, through ClickHouse
+    or the Postgres twin (`reads.kind_heads`), so a copied row reads as written in Loom."""
+    ch = _SelectedColumns(_stored(head_value=json.dumps(_SAID)))
+    (head,) = await reads.kind_heads("o", "n", ["note:a"], scope=WHOLE_NAMESPACE, ch=ch)
+    assert (head.source_class, head.text) == ("imported", _SAID)
+
+    async def live_key_heads(org: str, namespace: str, keys: list[str], **_: Any) -> list[Any]:
+        return [
+            _stored(value=json.dumps(_SAID), status="active", expires_at=None, valid_to=None)
+            | {"on_expire": ""}
+        ]
+
+    monkeypatch.setattr(reads.pg, "enabled", lambda: True)
+    monkeypatch.setattr(reads.pg_memory, "live_key_heads", live_key_heads)
+    (head,) = await reads.kind_heads("o", "n", ["note:a"], scope=WHOLE_NAMESPACE)
+    assert (head.source_class, head.text) == ("imported", _SAID)

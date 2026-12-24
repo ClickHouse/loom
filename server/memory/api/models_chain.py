@@ -83,7 +83,8 @@ class ChainEdge(BaseModel):
     # When the edge was declared, else when it was written.
     at: datetime
     # The edge as one sentence, each end with its kind and status, and the start of the
-    # from end's text unless that row was copied from outside Loom (its row's excerpt).
+    # from end's text unless that row reads high or was copied from outside Loom (its
+    # row's excerpt).
     sentence: Annotated[str, CONTENT]
 
 
