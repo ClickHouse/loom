@@ -46,7 +46,8 @@ LIVE_HEADS_IDS_MAX = 1000
 
 class IdHead(NamedTuple):
     """The newest row of one key that carries a memory id (`live_heads`), with the label
-    columns a read tests it by (`label_scope.admits`)."""
+    columns a read tests it by (`label_scope.admits`) and its writer, which a write's
+    own-writer clause tests."""
 
     namespace: str
     memory_id: str
@@ -55,6 +56,8 @@ class IdHead(NamedTuple):
     redacted: bool
     reach_removed: tuple[str, ...] = ()
     label_set_id: int = 0
+    actor: str = ""
+    input_namespaces: tuple[str, ...] = ()
 
 
 def row_field(row: Any, name: str) -> Any:
@@ -208,8 +211,8 @@ class MemoryRow(BaseModel):
     # "<scoped idempotency key>.<body hash>" on the version a keyed update wrote; the
     # builder never carries it to the next version.
     client_op_id: str = ""
-    # The row's label (docs/architecture/labels.md, `label_scope.HEAD_COLUMNS`): carried
-    # from the version a write replaces; this build writes no other value.
+    # The row's label (docs/architecture/labels.md, `label_scope.HEAD_COLUMNS`): the one
+    # memory.set or memory.pin computed, else carried from the version a write replaces.
     input_namespaces: list[str] = Field(default_factory=list)
     label_set_id: int = 0
     reach_removed: list[str] = Field(default_factory=list)
@@ -1294,10 +1297,12 @@ def reemit_version(row: dict[str, Any]) -> int:
 # A version row carries any column of the live table these builders do not
 # write (server/core/rmt_carry.py). Keys are the tables' ORDER BY.
 _KEY_PREFIX = ("org", "namespace", "agent", "user_id")
+# Also the key the embedding stub read groups and binds by.
+EMBEDDING_KEY_COLUMNS = (*_KEY_PREFIX, "session_id", "scope", "embedding_model", "memory_key")
 register("loom.memory", key=IDENTITY_COLUMNS, columns=MEMORY_PERSISTED_COLS)
 register(
     "loom.memory_embeddings",
-    key=(*_KEY_PREFIX, "session_id", "scope", "embedding_model", "memory_key"),
+    key=EMBEDDING_KEY_COLUMNS,
     columns=EMBEDDING_PERSISTED_COLS,
 )
 register(

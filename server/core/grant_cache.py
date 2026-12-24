@@ -16,11 +16,14 @@ process polls. The watermark counts each kind of change apart (grants, groups,
 the collection tree), so a grant change does not reload an org's tree or
 groups. An entry read before its org's watermark moved is not served, and none
 is while the last poll is older than `acl_watermark_max_stale_seconds`; the TTL
-bounds a change whose watermark row was never written. A failed re-read serves
-the old entry while it is younger than `jwt_revocation_max_stale_seconds`, the
-bound a token check already lives with, and refuses (503) past it; an entry a
-watermark move has since superseded is never served so, whoever that write was
-for.
+bounds a change whose watermark row was never written. Under the ClickHouse
+authority a request served an entry in the second half of its TTL starts the
+entry's next read without waiting for it, so the subject's next request after
+the TTL finds that read's entry instead of waiting for one; no entry is served
+past the TTL. A failed re-read serves the old entry while it is younger than
+`jwt_revocation_max_stale_seconds`, the bound a token check already lives with,
+and refuses (503) past it; an entry a watermark move has since superseded is
+never served so, whoever that write was for.
 
 Under the Postgres authority the watermark is `loom.cache_generations`
 (`server/core/pg_generations.py`), which each web process hears on its listen
@@ -41,7 +44,7 @@ import time
 from collections import defaultdict
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Hashable, Iterable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
@@ -64,7 +67,12 @@ NAMESPACES = "namespaces"
 # The repositories' audience grants (`server/code/app/repo_audience.py`): an org value of
 # its own, so a maintainer's change reaches every process within the watermark poll.
 CODE_AUDIENCE = "code_audience"
-# The kinds whose change also moves the org's policy, as `changed` does on every call.
+# The org's field class declarations (`server.knowledge.app.field_masking.org_classes`): no
+# policy, but kept and dropped as an org value is. They govern reads only, so `changed`
+# leaves the policy where it is for them.
+FIELD_CLASSES = "field_classes"
+# The kinds whose change in a batch (`announced`) also moves the org's policy; `changed`
+# moves it for every kind but `FIELD_CLASSES`.
 _POLICY_KINDS = frozenset({GRANTS, GROUPS, COLLECTIONS})
 
 
@@ -76,7 +84,8 @@ class GrantMap:
     itself first, then the handle and email of each active account of it whose
     email is verified, then the verified aliases that tie those accounts' persons,
     less an address that spells another subject (`account_address_refusal`), which
-    still sets the rank.
+    still sets the rank; and the field classes the live grants of the held spellings
+    list, per namespace that lists any.
 
     An alias ties its person as `server.auth.alias_rows.admitted` reads it: a `verified`
     alias (never a `pending` or `removed` one) of the person of a held account, which is
@@ -92,9 +101,13 @@ class GrantMap:
     ranks: dict[str, int]
     spellings: frozenset[str] = frozenset()
     held: tuple[str, ...] = ()
+    classes: dict[str, frozenset[str]] = field(default_factory=dict)
 
     def rank(self, namespace: str) -> int | None:
         return self.ranks.get(namespace)
+
+    def classes_on(self, namespace: str) -> frozenset[str]:
+        return self.classes.get(namespace, frozenset())
 
 
 _Key = tuple[str, str]
@@ -143,6 +156,16 @@ _running: set[asyncio.Task[Any]] = set()
 # Bumped by every invalidation of (org, kind), so a read that began before it
 # is not stored.
 _generation: defaultdict[_Key, int] = defaultdict(int)
+# The share of the TTL after which a served entry is read again in the background.
+_READ_AHEAD_AT = 0.5  # not a setting: the TTL setting bounds what is served
+# The entries a read-ahead began for, keyed (cache name, key): when each was stored. An
+# entry is read ahead once, so after a failed read-ahead the next read is at its TTL. Sized
+# for the two caches read ahead, `_entries` and `_org_values`.
+_read_ahead_of: TtlCache[tuple[str, Hashable], float] = TtlCache(
+    lambda: settings.grant_cache_ttl_seconds, name="auth.read_ahead", maxsize=20_000
+)
+# The read-aheads running: each takes a pool slot of its own.
+_ahead: set[asyncio.Task[Any]] = set()
 
 
 async def grant_map(org: str, subject: str) -> GrantMap:
@@ -151,6 +174,7 @@ async def grant_map(org: str, subject: str) -> GrantMap:
     writes = _writes(org, GRANTS)
     hit = _entries.get(key)
     if hit is not None and _served(hit, writes):
+        _read_ahead(_entries, _loading, key, writes, hit, lambda: _load(key, hit, writes))
         served: GrantMap = hit[2]
         return served
     # Only an entry the TTL aged may stand in for a failed read, not one a
@@ -167,13 +191,13 @@ async def org_value[T](kind: str, org: str, load: Callable[[str], Awaitable[T]])
     passes."""
     key = (org, kind)
     writes = _writes(org, kind)
+    start = functools.partial(_load_org_value, key, load, writes)
     hit = _org_values.get(key)
     if hit is not None and _served(hit, writes):
+        _read_ahead(_org_values, _org_loading, key, writes, hit, start)
         served: T = hit[2]
         return served
-    loaded: T = await shared_load(
-        _org_loading, key, writes, lambda: _load_org_value(key, load, writes)
-    )
+    loaded: T = await shared_load(_org_loading, key, writes, start)
     return loaded
 
 
@@ -198,6 +222,46 @@ def _served(hit: _Entry, writes: int | None) -> bool:
     return hit[1] == writes and time.monotonic() - hit[0] < settings.grant_cache_ttl_seconds
 
 
+def _read_ahead(
+    entries: TtlCache[_Key, _Entry],
+    loading: _Loading,
+    key: _Key,
+    writes: int | None,
+    hit: _Entry,
+    start: Callable[[], Coroutine[Any, Any, Any]],
+) -> None:
+    """Under the ClickHouse authority, start the next read of `entries`' served entry `hit`
+    once it is `_READ_AHEAD_AT` of its TTL old: once per entry, while no read of `key` is in
+    flight and the pool has a slot for it beside the read-aheads running
+    (`ch.pool_has_room`), so a read-ahead never starts while the pool is full; a request's
+    next statement may still take the slot first, and the read-ahead then waits its turn.
+    The read replaces the entry before it ages out, as any read does, and the request that
+    starts it does not wait for it. Its statements carry the step `grant_cache.read_ahead`
+    after the request's tag, but a loader that sets a tag of its own (the label removals,
+    the field classes) sends that one, and no request's work bag counts them. Under the
+    Postgres authority nothing is read ahead: the grant and group reads are index lookups on
+    the requests' own pool, where an optional one would only compete with them, and a
+    request past an org value's TTL waits for its read."""
+    from server.core import pg, request_work
+    from server.core.ch import pool_has_room, query_step_tag
+
+    began = (entries.name, key)
+    if (
+        pg.enabled()
+        or time.monotonic() - hit[0] < _READ_AHEAD_AT * settings.grant_cache_ttl_seconds
+        or key in loading
+        or _read_ahead_of.get(began) == hit[0]
+        or not pool_has_room(len(_ahead) + 1)
+    ):
+        return
+    _read_ahead_of.put(began, hit[0])
+    with query_step_tag("grant_cache.read_ahead"), request_work.bind(None):
+        task = _start(loading, key, start)
+    loading[key] = (task, writes)
+    _ahead.add(task)
+    task.add_done_callback(_ahead.discard)
+
+
 async def shared_load[K: Hashable](
     loading: dict[K, tuple[asyncio.Task[Any], int | None]],
     key: K,
@@ -213,14 +277,25 @@ async def shared_load[K: Hashable](
     if pending is not None and (pending[1] == writes or (_unread(writes) and _unread(pending[1]))):
         task = pending[0]
     else:
-        from server.core.ch import shared_context
-
-        # shared: the read runs outside the starter's best-effort block
-        task = asyncio.get_running_loop().create_task(start(), context=shared_context())
+        task = _start(loading, key, start)
         loading[key] = (task, writes)
-        _running.add(task)
-        task.add_done_callback(functools.partial(_loaded, loading, key))
     return await asyncio.shield(task)
+
+
+def _start[K: Hashable](
+    loading: dict[K, tuple[asyncio.Task[Any], int | None]],
+    key: K,
+    start: Callable[[], Coroutine[Any, Any, Any]],
+) -> asyncio.Task[Any]:
+    """The read of `key`, started; it leaves `loading` when it ends, and the caller records
+    it there with its mark."""
+    from server.core.ch import shared_context
+
+    # shared: the read runs outside the starter's best-effort block
+    task = asyncio.get_running_loop().create_task(start(), context=shared_context())
+    _running.add(task)
+    task.add_done_callback(functools.partial(_loaded, loading, key))
+    return task
 
 
 def _loaded[K: Hashable](
@@ -344,7 +419,8 @@ async def changed(org: str, subjects: Iterable[str] | None = None, *, kind: str 
 
 async def _changed_in_postgres(org: str, subjects: Iterable[str] | None, kind: str) -> None:
     """Bump the org's generation of `kind` and the org's policy in one transaction, so a
-    memory write admitted under the old grants starts over. Drop the change here once the
+    memory write admitted under the old grants starts over; a declarations change, which no
+    write's verdict reads, bumps its generation only. Drop the change here once the
     transaction ends, even when it fails (the write it follows may have landed), and notify
     after a commit."""
     from server.core import pg, pg_generations
@@ -352,7 +428,8 @@ async def _changed_in_postgres(org: str, subjects: Iterable[str] | None, kind: s
     try:
         async with pg.transaction() as conn:
             notices = await pg_generations.bump(conn, org, [kind])
-            await pg.bump_policy_in(conn, org)
+            if kind != FIELD_CLASSES:
+                await pg.bump_policy_in(conn, org)
     finally:
         invalidate(org, subjects, kind=kind)
     await pg_generations.notify(notices)
@@ -458,6 +535,8 @@ def clear() -> None:
     _org_loading.clear()
     _member_values.clear()
     _member_loading.clear()
+    _read_ahead_of.clear()
+    _ahead.clear()
     _watching = False
     _polled_at = None
     _seen.clear()
@@ -693,10 +772,12 @@ async def _read(org: str, subject: str) -> GrantMap:
             },
         )
     row = row or {}
+    grants = row.get("grants") or []
     return GrantMap(
-        ranks={str(ns): int(rank) for ns, rank in row.get("grants") or []},
+        ranks={str(ns): int(rank) for ns, rank, _ in grants},
         spellings=frozenset(str(s) for s in row.get("spellings") or [subject]),
         held=_held([str(s) for s in row.get("held") or [subject]]),
+        classes={str(ns): frozenset(map(str, c)) for ns, _, c in grants if c},
     )
 
 
@@ -718,10 +799,16 @@ async def _read_in_postgres(org: str, subject: str, human: bool) -> GrantMap:
     if not rows:
         return GrantMap(ranks={}, spellings=frozenset([subject]), held=(subject,))
     row = rows[0]
+    namespaces = row["namespaces"] or []
     return GrantMap(
-        ranks=dict(zip(row["namespaces"] or [], row["ranks"] or [], strict=True)),
+        ranks=dict(zip(namespaces, row["ranks"] or [], strict=True)),
         spellings=frozenset([*row["held"], *row["capping"]]),
         held=_held(row["held"]),
+        classes={
+            ns: frozenset(c.split(","))
+            for ns, c in zip(namespaces, row["classes"] or [], strict=True)
+            if c
+        },
     )
 
 
@@ -733,10 +820,11 @@ def _pg_read_sql() -> str:
     them (`GrantMap`: at most `$5`, read on the aliases' primary key; the org's registry
     rows are read once for the accounts that hold one of their addresses, `holders`, and
     only when there is one), and the grants of those spellings, one
-    `namespace_grants_by_subject` descent each. `released_aliases <> '{}'`
-    is the predicate of the index that holds the released spellings' keys; `$4` is the
-    public principal, whose tied row ranks 0 for any other subject. The helpers are
-    imported here: their modules import this one."""
+    `namespace_grants_by_subject` descent each, with the field classes their live rows of
+    held spellings list, joined by commas. `released_aliases <> '{}'` is the predicate of
+    the index that holds the released spellings' keys; `$4` is the public principal, whose
+    tied row ranks 0 for any other subject. The helpers are imported here: their modules
+    import this one."""
     from server.core import pg_grants
     from server.core.pg_registry import equals, folded, index_key, index_keys
 
@@ -745,6 +833,7 @@ def _pg_read_sql() -> str:
     as_owner = folded("replace(n.owner_email, U&'\\212A', 'k')")
     as_contact = folded("replace(n.contact_email, U&'\\212A', 'k')")
 
+    held = f"{LIVE_GRANT} AND lower(subject) = ANY(t.held) AND (lower(subject) <> $4 OR $2 = $4)"
     return f"""WITH ties AS (
     SELECT {owner} AS owner, {contact} AS contact, n.released_aliases,
         n.contact_email <> '' AND $2 IN ({owner}, {contact}) AS own,
@@ -784,14 +873,15 @@ def _pg_read_sql() -> str:
                                  WHEN holds THEN '{{}}'
                                  ELSE ARRAY[owner, contact] END) FROM ties) AS capping
 )
-SELECT t.held, t.capping, g.namespaces, g.ranks
+SELECT t.held, t.capping, g.namespaces, g.ranks, g.classes
 FROM tied AS t, LATERAL (
-    SELECT array_agg(namespace) AS namespaces, array_agg(rank) AS ranks
+    SELECT array_agg(namespace) AS namespaces, array_agg(rank) AS ranks,
+        array_agg(classes) AS classes
     FROM (
         SELECT namespace,
-            max(CASE WHEN {LIVE_GRANT} AND lower(subject) = ANY(t.held)
-                    AND (lower(subject) <> $4 OR $2 = $4)
-                THEN {pg_grants.RANK} ELSE 0 END) AS rank
+            max(CASE WHEN {held} THEN {pg_grants.RANK} ELSE 0 END) AS rank,
+            coalesce(string_agg(array_to_string(field_classes, ','), ',')
+                FILTER (WHERE {held} AND cardinality(field_classes) > 0), '') AS classes
         FROM loom.namespace_grants
         WHERE org = $1 AND lower(subject) = ANY(t.held || t.capping)
         GROUP BY namespace
@@ -859,18 +949,22 @@ _TIES = """
 _TIES_AND_RANKS = (
     (
         _TIES
-        + """            SELECT groupArray((namespace, rank)) AS grants,
+        + """            SELECT groupArray((namespace, rank, classes)) AS grants,
                    arrayConcat(held, capping) AS spellings,
                    held
             FROM (
                 SELECT namespace,
-                       max(if({live} AND has(held, lower(subject))
-                                  AND (lower(subject) != {public:String}
-                                       OR {sub:String} = {public:String}),
-                              {rank}, 0)) AS rank
-                FROM loom.namespace_grants FINAL
-                WHERE org = {org:String}
-                  AND (has(held, lower(subject)) OR has(capping, lower(subject)))
+                       max(if(admits, {rank}, 0)) AS rank,
+                       arraySort(groupUniqArrayArrayIf(field_classes, admits)) AS classes
+                FROM (
+                    SELECT namespace, role, field_classes,
+                           {live} AND has(held, lower(subject))
+                               AND (lower(subject) != {public:String}
+                                    OR {sub:String} = {public:String}) AS admits
+                    FROM loom.namespace_grants FINAL
+                    WHERE org = {org:String}
+                      AND (has(held, lower(subject)) OR has(capping, lower(subject)))
+                )
                 GROUP BY namespace
             )
             """

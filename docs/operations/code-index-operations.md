@@ -176,7 +176,9 @@ add refuses any other, so the two spell a host alike.
 An entry's `git_remote` is a path on the server, a `file:///<path>` URL or a remote
 `code.repo.add` takes: an `https://` or `ssh://` URL or `login@host:path`, with no
 query, no fragment and no character that does not print (a tab among them;
-percent-encoded where a URL's path holds one). A token goes in `github_token` or
+percent-encoded where a URL's path holds one), with a port, where one is written, from
+1 to 65535, and for `login@host:path` with a login that does not start with `-` and a
+path that does not start with `//`. A token goes in `github_token` or
 `LOOM_CODE_GITHUB_TOKEN`, never in the URL: git receives it as a header, under the user
 name `x-access-token` for `github.com`, `x-token-auth` for `bitbucket.org` and `oauth2`
 for any other host. An entry
@@ -1131,7 +1133,9 @@ memory the workers process has. The full index of such a tree takes about an hou
 - **Checkout housekeeping.** The full C/C++ pass (under the entry lock) and the
   Python, TypeScript and Go passes repack their entry's checkout with
   `git gc --no-prune` every `LOOM_CODE_MIRROR_GC_INTERVAL_H`, under the same rules as
-  the mirrors (below). Every git command a tier runs in a checkout has auto-gc and
+  the mirrors (below), then each submodule store under the checkout's `.git/modules`
+  the same way, each with its own interval and room check: every fetch of a new pin
+  adds to its store. Every git command a tier runs in a checkout has auto-gc and
   background maintenance off, so no fetch starts a repack.
 - **C/C++ entry locks.** The `code_scip_full` and `code_scip_delta` workers never work
   on the same entry at once: each takes the entry's lock file in `LOOM_CODE_SCIP_LOCK_DIR`
@@ -2443,9 +2447,12 @@ of a local remote:
   entry's read runs there as a plain process, with the network and the disk of the
   account that runs the server, unless `LOOM_CODE_SANDBOX_REQUIRED` is set, which
   refuses it.
-- The server's git reads a mirror outside any job, as a plain process. A program that
-  ran inside a clone or a fetch could leave configuration or a hook in the mirror,
-  which would run there.
+- The server's git reads and maintains a mirror outside any job, as a plain process.
+  Loom disables hooks and the file system monitor for these commands and for jobs.
+  It selects the SSH command, disables signature programs and advertises no alternate
+  tips during fetch. A fetch can transfer more objects as a result. History and diff
+  reads ignore external diff drivers and text conversion. Keep the mirror writable
+  only by trusted accounts because Git still reads its local configuration.
 - What keeps the repository's config from starting a program inside the job is git's
   own behaviour: the host's git must be a release whose `upload-pack` fetches no
   object the repository lacks from a promisor remote. Each such job also sets

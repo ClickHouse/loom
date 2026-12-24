@@ -17,13 +17,14 @@ from server.auth import authz, sharing
 from server.auth import context as auth_context
 from server.auth.jwt import AuthInfo
 from server.code.app import person_rows
+from server.core import keyed_hash
 from server.core.errors import AuthInsufficientError, HoldsUnreadableError, ValidationError
 from server.core.principals import COLLECTION_PREFIX
 from server.erasure.api.models_speaker import ErasureSpeakerPreviewInput
 from server.erasure.app import speaker_preview as sp
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import person_hash
-from server.erasure.store import speaker_items
+from server.erasure.store import derived_rows, outside_rows, speaker_items
 from server.knowledge.app import legal_holds, person_directory, source_retirements
 from server.knowledge.app import mirrors as app_mirrors
 from server.knowledge.app import speaker_documents as docs
@@ -32,7 +33,7 @@ from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.domain.speaker_text import paragraph_turn_map
 from server.knowledge.store.documents import DocumentRow
-from server.memory.app import speaker_decisions
+from server.memory.app import entity_key, speaker_decisions
 from server.memory.app.speaker_decisions import FoundDecision
 from server.operations.base import Role
 from server.settings import settings
@@ -189,6 +190,13 @@ class World:
     # the change-history rows by login as stored: ns -> [(login, row)]
     stored: list[docs.StoredId] = field(default_factory=list)
     stored_cut: set[str] = field(default_factory=set)
+    # S10's rows: chat member ids by email, and other upstream ids; the namespaces past
+    # its bound, and the person keys -> email each read bound; an unloadable entity hash key
+    identified: list[docs.StoredId] = field(default_factory=list)
+    identified_upstream: list[docs.IdentifiedId] = field(default_factory=list)
+    identified_cut: set[str] = field(default_factory=set)
+    identified_keys: list[dict[str, str]] = field(default_factory=list)
+    key_unavailable: bool = False
     directory: dict[str, person_directory.MemberNames | Exception] = field(default_factory=dict)
     spaces: list[docs.SlackSpace] = field(default_factory=list)
     names_asked: list[tuple[str, list[str]]] = field(default_factory=list)
@@ -197,6 +205,10 @@ class World:
     elsewhere: dict[str, tuple[str, str]] = field(default_factory=dict)
     code_namespaces_asked: list[list[str]] = field(default_factory=list)
     code_rows: dict[str, list[tuple[str, dict[str, Any]]]] = field(default_factory=dict)
+    # The rows earlier erasures left outside their reach, by namespace, and the
+    # (namespaces, person hashes) each count was asked for
+    outside: dict[str, list[outside_rows.Listed]] = field(default_factory=dict)
+    outside_asked: list[tuple[list[str] | None, list[str]]] = field(default_factory=list)
 
     def live(self, ns: str) -> list[Doc]:
         return [d for d in self.docs if d.ns == ns and not d.deleted]
@@ -359,6 +371,21 @@ def install_world(monkeypatch: pytest.MonkeyPatch) -> World:
         rows = [r for r in w.stored if r.namespace in namespaces and r.email in emails]
         return rows, frozenset(w.stored_cut & set(namespaces))
 
+    async def identified_ids(org: str, namespaces: Any, keyed: Any) -> docs.IdentifiedIds:
+        w.reads.append(("S10", ""))
+        w.identified_keys.append(dict(keyed))
+        emails = set(keyed.values())
+        return docs.IdentifiedIds(
+            tuple(r for r in w.identified if r.namespace in namespaces and r.email in emails),
+            tuple(u for u in w.identified_upstream if u.namespace in namespaces),
+            frozenset(w.identified_cut & set(namespaces)),
+        )
+
+    async def ensure_entity_key() -> None:
+        if w.key_unavailable:
+            raise keyed_hash.EntityKeyUnavailable("the entity hash key is being drawn; retry")
+        keyed_hash.set_entity_key(b"k" * keyed_hash.ENTITY_KEY_BYTES)
+
     async def member_names(
         space: docs.SlackSpace, ids: Any, *, deadline: float
     ) -> person_directory.MemberNames:
@@ -425,8 +452,11 @@ def install_world(monkeypatch: pytest.MonkeyPatch) -> World:
         "top_labels": top_labels,
         "label_counts": label_counts,
         "stored_ids": stored_ids,
+        "identified_ids": identified_ids,
     }.items():
         monkeypatch.setattr(docs, name, fn)
+    monkeypatch.setattr(keyed_hash, "_label_keys", {})
+    monkeypatch.setattr(entity_key, "ensure", ensure_entity_key)
     monkeypatch.setattr(person_directory, "member_names", member_names)
     monkeypatch.setattr(person_rows, "authors_by_namespace", authors_by_namespace)
     monkeypatch.setattr(person_rows, "rows_of", rows_of)
@@ -437,6 +467,31 @@ def install_world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(legal_holds.store, "source_tags_of", source_tags_of)
     monkeypatch.setattr(speaker_decisions, "find_decisions", find_decisions)
     monkeypatch.setattr(speaker_decisions, "citing_counts", citing_counts)
+
+    async def no_derived(*_a: Any, **_kw: Any) -> list[Any]:
+        # No document or memory records a derived_from link here (test_derived_preview).
+        return []
+
+    for name in ("documents_from", "memory_edges", "memory_heads"):
+        monkeypatch.setattr(derived_rows, name, no_derived)
+
+    async def outside_counts(org: str, nss: Any, person: Any, **_: Any) -> dict[str, int]:
+        w.outside_asked.append((None if nss is None else list(nss), sorted(person)))
+        return {
+            ns: len(rows) for ns, rows in w.outside.items() if rows and (nss is None or ns in nss)
+        }
+
+    async def outside_listed(
+        org: str, nss: Any, person: Any, *, kinds: Any, limit: int, after: Any = None, **_: Any
+    ) -> list[outside_rows.Listed]:
+        rows = sorted(
+            (r for ns in nss for r in w.outside.get(ns, []) if r.kind in kinds),
+            key=lambda r: (r.namespace, r.row_key),
+        )
+        return [r for r in rows if after is None or (r.namespace, r.row_key) > after][:limit]
+
+    monkeypatch.setattr(outside_rows, "counts", outside_counts)
+    monkeypatch.setattr(outside_rows, "listed", outside_listed)
     return w
 
 
@@ -1156,6 +1211,31 @@ async def test_decisions_quoting_and_naming_are_listed_apart(world: World) -> No
         ("m1", True, "pinned")
     ]
     assert [d.memory_id for d in block.decisions_naming] == ["m2"]
+
+
+async def test_a_copied_decision_names_its_class_so_its_outcome_is_fenced(world: World) -> None:
+    """A decision copied from outside Loom names its class on the preview, quoting or
+    naming the person, so the MCP fence wraps its outcome; any other decision names none."""
+    from server.memory.domain.prompt_fence import fence_untrusted
+
+    world.docs = [_ana()]
+    world.decisions = [
+        replace(_decision("m1", "eng", quoting=True), source_class="external"),
+        replace(_decision("m2", "eng", quoting=False), source_class="imported"),
+        _decision("m3", "eng", quoting=True),
+    ]
+    block = (await _preview(world)).namespaces[0]
+    assert [(d.memory_id, d.source_class) for d in block.decisions_quoting] == [
+        ("m1", "external"),
+        ("m3", ""),
+    ]
+    assert [(d.memory_id, d.source_class) for d in block.decisions_naming] == [("m2", "imported")]
+    answer = block.model_dump(mode="json")
+    fenced, count = fence_untrusted(answer, "0123abcd")
+    copied, written = fenced["decisions_quoting"]
+    assert copied["outcome"].startswith("<<data outcome 0123abcd>>")
+    assert fenced["decisions_naming"][0]["outcome"].startswith("<<data outcome 0123abcd>>")
+    assert written == answer["decisions_quoting"][1] and count == 2
 
 
 async def test_a_decision_naming_on_one_page_and_quoting_on_a_later_one_is_quoting_only(

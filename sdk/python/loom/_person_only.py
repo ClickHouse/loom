@@ -23,11 +23,17 @@ PERSON_ONLY_OPS: Mapping[str, str] = {
         "it publishes a composite read to every reader of the namespace"
     ),
     "knowledge.draft_decide": "it publishes or rejects an agent's document draft",
+    "memory.change_request_decide": "it accepts or rejects an agent's change to a memory",
 }
 # The fields only a person sends, by op.
 PERSON_ONLY_FIELDS: Mapping[str, tuple[str, ...]] = {
     "knowledge.update_metadata": ("protected", "hidden_visible"),
-    "namespace.register": ("protected_prefixes", "document_review", "classification"),
+    "namespace.register": (
+        "protected_prefixes",
+        "document_review",
+        "classification",
+        "memory_protection",
+    ),
 }
 LIMIT_TEXT = (
     "Loom tells a person from an agent by token kind only: sign-in, loom login and "

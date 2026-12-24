@@ -99,19 +99,25 @@ PAIR_ROWS: Final = (
 _PAST: Final = "(left_address, right_address) > ({al:String}, {ar:String})"
 
 
+def _by_either_end(source: str, columns: str, where: str) -> str:
+    """The rows of `source` matching `where` that name one of `{ends}`, in two branches of
+    one `UNION ALL`: the left on the sort key, the right on `idx_right` leaving out what
+    the left one served. Its caller's outer `SELECT` carries any `LIMIT`, since one
+    written after `UNION ALL` binds its last branch alone."""
+    return (
+        f"SELECT {columns} FROM {source} WHERE {where} "
+        "AND left_address IN {ends:Array(String)} "
+        "UNION ALL "
+        f"SELECT {columns} FROM {source} WHERE {where} "
+        "AND right_address IN {ends:Array(String)} AND left_address NOT IN {ends:Array(String)}"
+    )
+
+
 def _naming(columns: str, where: str) -> str:
     """A page of the rows matching `where` naming one of `{ends}`, by ends, past the pair
-    `({al}, {ar})`: the left branch on the sort key, the right on `idx_right` leaving out
-    what the left one served."""
-    return (
-        f"SELECT * FROM (SELECT {columns} FROM {TABLE} FINAL WHERE {_SCOPE} AND {where} "
-        f"AND left_address IN {{ends:Array(String)}} AND {_PAST} "
-        "UNION ALL "
-        f"SELECT {columns} FROM {TABLE} FINAL WHERE {_SCOPE} AND {where} "
-        "AND right_address IN {ends:Array(String)} AND left_address NOT IN {ends:Array(String)} "
-        f"AND {_PAST}) "
-        "ORDER BY left_address, right_address LIMIT {n:UInt32}"
-    )
+    `({al}, {ar})` (`_by_either_end`)."""
+    branches = _by_either_end(f"{TABLE} FINAL", columns, f"{_SCOPE} AND {where} AND {_PAST}")
+    return f"SELECT * FROM ({branches}) ORDER BY left_address, right_address LIMIT {{n:UInt32}}"
 
 
 OPEN_NAMING: Final = _naming(_PAIR, _OPEN)
@@ -134,6 +140,15 @@ IN_FORCE_ON: Final = (
 )
 # The decisions in force on two records of the kind that name one of the ends.
 RECORD_DECISIONS_NAMING: Final = _naming(_PAIR, f"{_IN_FORCE} AND pair_kind = 'record_record'")
+# Every version of every row of the kinds in several namespaces that names one of the
+# ends (`_by_either_end`, with no FINAL): what a person erasure plans from, since a
+# version a merge has not replaced yet names the person too.
+_KINDS_IN: Final = (
+    "org = {org:String} AND namespace IN {nss:Array(String)} AND kind IN {kinds:Array(String)}"
+)
+PAIRS_NAMING: Final = (
+    f"SELECT * FROM ({_by_either_end(TABLE, _PAIR, _KINDS_IN)}) LIMIT {{limit:UInt32}}"
+)
 BY_DECISION_ID: Final = (
     f"SELECT {_DECISION} FROM {TABLE} FINAL "
     "WHERE org = {org:String} AND namespace = {ns:String} AND decision_id = {id:String} LIMIT 1"
@@ -235,17 +250,22 @@ OPEN_BY_KIND: Final = (
     f"SELECT kind, count() AS n, min(opened_at) AS oldest FROM {_open_rows('', '')} "
     f"GROUP BY kind ORDER BY oldest, kind LIMIT {KINDS_READ_MAX}"
 )
-# A page of the unrevoked decisions among `{ends}`, in sort key order past the decision
-# `({dn}, {dl}, {dr}, {dd})`.
-DECISIONS_AMONG: Final = (
-    f"SELECT {_PAIR} FROM {TABLE} FINAL "
-    "WHERE org = {org:String} AND namespace IN {nss:Array(String)} AND kind = {kind:String} "
-    "AND decision_id != '' AND revoked_at IS NULL "
-    "AND left_address IN {ends:Array(String)} AND right_address IN {ends:Array(String)} "
-    "AND (namespace, left_address, right_address, decision_id) "
-    "> ({dn:String}, {dl:String}, {dr:String}, {dd:String}) "
-    "ORDER BY namespace, left_address, right_address, decision_id LIMIT {n:UInt32}"
-)
+
+
+def _decisions_among_sql(left: str, right: str) -> str:
+    """A page of the unrevoked decisions of a kind in some namespaces whose two ends are
+    among the ends bound, in sort key order past the decision `({dn}, {dl}, {dr}, {dd})`:
+    `left` and `right` hold where `left_address` and `right_address` are."""
+    return (
+        f"SELECT {_PAIR} FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND namespace IN {nss:Array(String)} AND kind = {kind:String} "
+        f"AND decision_id != '' AND revoked_at IS NULL AND {left} AND {right} "
+        "AND (namespace, left_address, right_address, decision_id) "
+        "> ({dn:String}, {dl:String}, {dr:String}, {dd:String}) "
+        "ORDER BY namespace, left_address, right_address, decision_id LIMIT {n:UInt32}"
+    )
+
+
 _FORMS_WHERE: Final = (
     "org = {org:String} AND namespace IN {nss:Array(String)} AND kind IN {kinds:Array(String)} "
     f"AND {_OPEN}"
@@ -646,6 +666,36 @@ async def record_decisions_naming(
     return [_row(r) for rows in pages for r in rows]
 
 
+async def pairs_naming(
+    org: str,
+    namespaces: Sequence[str],
+    kinds: Sequence[str],
+    ends: Sequence[str],
+    *,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[PairRow]:
+    """Every version of every row, suggestion and decision, of `kinds` in `namespaces`
+    that names one of `ends`, each once; past `limit` rows, `limit + 1` of them, so the
+    caller can tell the bound was passed. One read per chunk of ends."""
+    if not namespaces or not kinds or not ends:
+        return []
+    client = ch or _default_client()
+    params = {
+        "org": org,
+        "nss": sorted(set(namespaces)),
+        "kinds": sorted(set(kinds)),
+        "limit": limit + 1,
+    }
+    out: dict[tuple[str, str, str, str, str, int], PairRow] = {}
+    for part in ch_params.chunks(sorted(set(ends))):
+        for r in map(_row, await client.query_all(PAIRS_NAMING, params={**params, "ends": part})):
+            out[(r.namespace, r.kind, r.left, r.right, r.decision_id, r.version)] = r
+        if len(out) > limit:
+            break
+    return list(out.values())[: limit + 1]
+
+
 async def by_decision_id(
     org: str, namespace: str, decision_id: str, *, ch: _CHClient | None = None
 ) -> PairRow | None:
@@ -736,13 +786,6 @@ async def shut_naming(
     return {(str(r["left_address"]), str(r["right_address"])) for r in rows}
 
 
-def _group_widths(group: tuple[str, Sequence[str]]) -> tuple[int, int]:
-    """What one group adds to the decisions read's `nss` and `ends`, counted whole though
-    another group may name the same namespace or address."""
-    namespace, ends = group
-    return ch_params.rendered_width(namespace), sum(map(ch_params.rendered_width, ends))
-
-
 async def decisions_among(
     org: str,
     kind: str,
@@ -752,31 +795,28 @@ async def decisions_among(
 ) -> list[PairRow]:
     """The unrevoked decisions of the kind between two ends of one of `groups`, each a
     namespace and the addresses whose decisions there are asked, each decision once: one
-    read per form field's worth of groups, in pages of DECISIONS_READ_MAX, each read on
-    from the last decision the one before served, so none is cut. A read may also serve
-    a decision between the ends of two groups it binds."""
+    read, the ends bound in as many parameters as they need (`ch_params.one_of`), which
+    both ends' terms share, in pages of DECISIONS_READ_MAX, each read on from the last
+    decision the one before served, so none is cut. The read may also serve a decision
+    between the ends of two groups."""
+    ends = sorted({e for _, group in groups for e in group})
+    if len(ends) < 2:
+        return []
+    left, bound = ch_params.one_of("left_address", ends, "ends")
+    right, _ = ch_params.one_of("right_address", ends, "ends")
+    sql = _decisions_among_sql(left, right)
+    nss = sorted({namespace for namespace, _ in groups})
+    scope = {"org": org, "nss": nss, "kind": kind, "n": DECISIONS_READ_MAX, **bound}
     client = ch or _default_client()
-    out: dict[tuple[str, str, str, str], PairRow] = {}
-    for part in ch_params.chunks_multi(groups, widths=_group_widths):
-        scope = {
-            "org": org,
-            "nss": sorted({namespace for namespace, _ in part}),
-            "kind": kind,
-            "ends": sorted({e for _, ends in part for e in ends}),
-            "n": DECISIONS_READ_MAX,
-        }
-        last = ("", "", "", "")
-        while True:
-            dn, dl, dr, dd = last
-            rows = await client.query_all(
-                DECISIONS_AMONG, params={**scope, "dn": dn, "dl": dl, "dr": dr, "dd": dd}
-            )
-            for d in map(_row, rows):
-                last = (d.namespace, d.left, d.right, d.decision_id)
-                out[last] = d
-            if len(rows) < DECISIONS_READ_MAX:
-                break
-    return list(out.values())
+    out: list[PairRow] = []
+    last = ("", "", "", "")
+    while True:
+        dn, dl, dr, dd = last
+        rows = await client.query_all(sql, params={**scope, "dn": dn, "dl": dl, "dr": dr, "dd": dd})
+        out += map(_row, rows)
+        if len(rows) < DECISIONS_READ_MAX:
+            return out
+        last = (out[-1].namespace, out[-1].left, out[-1].right, out[-1].decision_id)
 
 
 async def open_suggestion_forms(

@@ -65,7 +65,7 @@ STALE_LIST = (
 
 _CALLERS_DIAGRAM = "; code.diagram kind=calls draws them as a Mermaid diagram"
 _IMPACT_DIAGRAM = "; code.diagram kind=change draws a diff's or PR's blast radius in Mermaid"
-# shorter: the compact listing's cut keeps the coding text's `risk` sentence
+# shorter: the compact listing's cut keeps the coding text's `registrations` sentence
 _IMPACT_DIAGRAM_CODING = "; code.diagram kind=change draws diffs in Mermaid"
 # Where a `repo_group` value comes from, on the code.search, code.grep and code.symbol texts.
 _GROUP_SOURCE = " from code.repo_group.list"
@@ -221,7 +221,8 @@ CONTEXT_FIELD_DESCRIPTIONS: dict[tuple[str, str], str] = {
         "Only these answer fields; each answer keeps found, its address and the span it holds."
     ),
     ("loom_fetch", "links"): (
-        "Walk the document's links into graph: depth (1 by default), relations, direction, limit."
+        "Walk links into graph: depth (1 by default), relations, direction, limit; derived: "
+        "links the namespace's rules compute."
     ),
     ("loom_query", "calls"): "Operations to run at once, each as a catalogue hit names it.",
     ("loom_query", "handle"): (
@@ -337,8 +338,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "loom_search. On `found: false`, fall through to loom_search; "
         "the key might have a slightly different name.\n"
         "ARGS: memory_key. "
-        "`fields: [value, tags, status, …]` returns only those output "
-        "fields (plus `found`) when the whole row is not needed. "
+        "`fields: [value, tags, status, …]` returns those fields and the "
+        "always-kept ones when the whole row is not needed. "
         "`follow: true` serves the live canonical of a duplicate row "
         "(`resolved_from` = the key asked for, `canonical_key` = the key served)."
     ),
@@ -424,8 +425,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`memory_type` to constrain to one type; `sort_by` recency (default) | "
         "score, with `quotas` {memory_type: max rows} under score. `tags` "
         "keeps only rows carrying any of them (one call for a tagged subset, "
-        "no per-key gets); `fields: [memory_key, value, tags, …]` trims each "
-        "entry to those fields."
+        "no per-key gets); `fields: [value, tags, …]` trims each entry to "
+        "those fields and the always-kept ones."
     ),
     "memory.delete": (
         "WHAT: Tombstone a memory by key (no undo: its value stays refused). The row is "
@@ -978,7 +979,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "memory.bulk_get": (
         "Read many memories by memory_key in one call. Use after "
         "memory.list to fetch the values for a known set of keys. "
-        "`fields: [value, tags, …]` trims every entry to those fields."
+        "`fields: [value, tags, …]` trims every entry to those fields and the "
+        "always-kept ones."
     ),
     "memory.history": (
         "WHAT: Every recorded version of one memory_key, newest first, "
@@ -2292,16 +2294,15 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "answer; `by_hop_counts` holds the true per-hop totals and rows are "
         "paged per hop (per_hop_limit/offset) so a hub's hop 1 never hides "
         "hop 2; summary_only returns counts, tests and co-change without "
-        "the rows. A `risk` of 'unknown' (empty walk, lower bound) means "
-        "grep before deleting or renaming. An empty radius always carries "
-        "a `verdict`: 'no_indexed_paths' (the change touches no indexed "
+        "the rows. Before you delete or rename on an empty radius, read "
+        "`verdict` and `registrations` (of the first five functions): a table, an "
+        "event or a list can still call it, and grep for the name. An empty radius "
+        "always carries a `verdict`: 'no_indexed_paths' (the change touches no indexed "
         "function — `paths_seen` lists every touched path as test | doc | "
         "config | unindexed | src; all-test = a test-only change, exact), "
         "'no_seeds_in_hunks' (source files, every hunk outside every "
         "function), 'no_static_callers' (no static call reaches the touched "
-        "functions) are answers; 'not_covered' / 'no_match' abstain. Before calling a "
-        "function unused, read `registrations` on code.callers: a table, an event or a "
-        "list can still call it. An "
+        "functions) are answers; 'not_covered' / 'no_match' abstain. An "
         "impacted row with `via: 'registration'` is the registration function "
         "that hands the touched class to a factory — a factory-registered "
         "function's one static caller, not a call site."
@@ -2835,6 +2836,14 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Confirm that a possibly stale team vocabulary term still matches its code, at the "
         "commits you read (admin)."
     ),
+    "namespace.set_inherited_ontology": (
+        "Follow, hide or show a seed term in this namespace, or choose whether memory facts "
+        "use a seed relation; dry_run previews."
+    ),
+    "namespace.ontology_verbs": (
+        "Verbs stored in this namespace's facts that its vocabulary does not hold, with their "
+        "counts."
+    ),
     "ops.capabilities": (
         "The server's surface: build, schema version, the operations this "
         "token may call, compatibility notes."
@@ -3101,9 +3110,10 @@ CODING_TOOL_DESCRIPTIONS: dict[str, str] = {
     "code.impact": (
         "Change impact for a symbol or diff: callers up to two hops, linked tests, and "
         f"files that co-change{_IMPACT_DIAGRAM_CODING}. "
-        "`epistemic` distinguishes exact and lower-bound results. "
-        "Grep before deleting or renaming when `risk` is 'unknown'. Empty results carry a "
-        "`verdict` and `paths_seen` classifies touched paths. Pass `pr_number` for an open PR. "
+        "`epistemic` says exact or lower bound. "
+        "On an empty radius read `registrations` and grep before deleting or renaming. "
+        "Empty results carry a `verdict` and `paths_seen` classifies touched paths. "
+        "Pass `pr_number` for an open PR. "
         "`repo_group` adds `cross_repo`, the group's repositories that consume it. "
         "For a rename, call code.rename_plan."
     ),

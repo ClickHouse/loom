@@ -32,11 +32,11 @@ def _edge(revision: int, turn: int, *, uri: str = PLANNING, state: str = "live")
 
 def test_a_quote_is_the_persons_turn_only_in_the_map_of_the_revision_its_edge_cites() -> None:
     edge = _edge(2, 1)
-    assert speaker_decisions._quotes_turn([edge], {}, {(PLANNING, 2): frozenset({1})})
+    assert speaker_decisions._turn_quotes([edge], {}, {(PLANNING, 2): frozenset({1})})
     # Turn 1 of another revision is another turn, and the person's turn 2 is not quoted.
-    assert not speaker_decisions._quotes_turn([edge], {}, {(PLANNING, 3): frozenset({1})})
-    assert not speaker_decisions._quotes_turn([edge], {}, {(PLANNING, 2): frozenset({2})})
-    assert not speaker_decisions._quotes_turn([edge], {}, {(STANDUP, 2): frozenset({1})})
+    assert not speaker_decisions._turn_quotes([edge], {}, {(PLANNING, 3): frozenset({1})})
+    assert not speaker_decisions._turn_quotes([edge], {}, {(PLANNING, 2): frozenset({2})})
+    assert not speaker_decisions._turn_quotes([edge], {}, {(STANDUP, 2): frozenset({1})})
 
 
 # Fails when the judge of a decision needs a run of the person's words or a label at the
@@ -73,7 +73,13 @@ def test_a_document_reached_only_below_its_head_is_judged_by_the_cited_turns() -
     hers, his = _edge(2, 1), _edge(2, 3)
     [found] = speaker_decisions._judged(hers.key, row, record, [hers], None, *rest)
     assert found.quoting and not found.naming and found.source_uri == PLANNING
+    assert found.source_class == ""
     assert speaker_decisions._judged(his.key, row, record, [his], None, *rest) == []
+    # A decision copied from outside Loom names its class, so the preview's outcome of it
+    # is fenced.
+    copied = row.model_copy(update={"source_class": "imported"})
+    [found] = speaker_decisions._judged(hers.key, copied, record, [hers], None, *rest)
+    assert found.source_class == "imported"
 
 
 async def test_served_edges_drop_an_edge_that_no_longer_serves_its_decision(

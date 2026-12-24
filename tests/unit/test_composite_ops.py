@@ -7,14 +7,17 @@ approved versions alone, each text as the card serves it."""
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import copy
-from collections.abc import AsyncIterator, Sequence
+import json
+from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from pydantic import BaseModel, Field, RootModel, TypeAdapter
 
 from server.core.errors import (
     AuthInsufficientError,
@@ -22,18 +25,22 @@ from server.core.errors import (
     OverloadedError,
     ValidationError,
 )
+from server.core.input_bounds import ClosedModel
+from server.core.listed_names import KEY_NOT_SHOWN
 from server.knowledge.api.models_composite import (
     CompositeApproveInput,
     CompositeListInput,
     CompositeRemoveInput,
     CompositeSetInput,
 )
+from server.knowledge.api.models_knowledge import KnowledgeGetInput
 from server.knowledge.api.ops_composite import OPERATIONS
 from server.knowledge.app import catalog_section, document_rules, source_controls
 from server.knowledge.app import composites as h
 from server.knowledge.domain import composites as dom
 from server.knowledge.domain import mark_notes
 from server.knowledge.store import composites as store
+from server.operations.arguments import unread_paths
 from server.operations.base import Role
 from server.operations.toolsets import _MCP_HIDDEN_OPS
 from server.settings import settings
@@ -135,6 +142,58 @@ async def _stored(world: _World, **changes: Any) -> str:
     return out.digest
 
 
+def _http(name: str, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, str]:
+    """A client of the op `name`'s HTTP route, with auth off and no ledger or audit row,
+    and its path."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from server.observability import audit
+    from server.transport import http as http_mod
+
+    monkeypatch.setattr(http_mod, "_emit_event", lambda *a, **k: None)
+    monkeypatch.setattr(audit, "emit_unawaited", AsyncMock(return_value=None))
+    monkeypatch.setattr(settings, "auth_required", False)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
+    op = next(op for op in OPERATIONS if op.name == name)
+    app = FastAPI()
+    app.add_api_route(op.http_path, http_mod._make_endpoint(op), methods=["POST"])
+    return TestClient(app), op.http_path
+
+
+def _mcp(name: str, monkeypatch: pytest.MonkeyPatch) -> Callable[[dict[str, Any]], Any]:
+    """A call of the op `name`'s MCP tool with the given arguments, with auth off, no
+    caller defaults and no ledger or audit row, answering the call's `result`."""
+    from server.observability import audit
+    from server.transport import mcp_call, mcp_outcome
+
+    async def no_defaults(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(mcp_call, "_caller_defaults", no_defaults)
+    for mod in (mcp_call, mcp_outcome):
+        monkeypatch.setattr(mod, "_emit_mcp_event", lambda *a, **k: None)
+    monkeypatch.setattr(audit, "emit_unawaited", AsyncMock(return_value=None))
+    monkeypatch.setattr(settings, "auth_required", False)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
+    tool = next(op for op in OPERATIONS if op.name == name).mcp_tool_name
+
+    def call(arguments: dict[str, Any]) -> Any:
+        params = {"name": tool, "arguments": arguments}
+        return asyncio.run(mcp_call._call_tool(1, params))["result"]
+
+    return call
+
+
+def _audited(op_name: str, asked: Any, out: Any) -> dict[str, Any]:
+    """The audit subject `op_name` builds of `asked` and its answer `out`, which the
+    transport hands the builder dumped, never as the model."""
+    op = next(op for op in OPERATIONS if op.name == op_name)
+    assert op.audit_subject is not None
+    subject: dict[str, Any] = op.audit_subject(asked, out.model_dump(mode="json"))
+    return subject
+
+
 async def test_the_ops_are_declared_as_the_surface_needs() -> None:
     ops = {op.name: op for op in OPERATIONS}
     assert {n: op.required_role for n, op in ops.items()} == {
@@ -153,8 +212,16 @@ async def test_the_ops_are_declared_as_the_surface_needs() -> None:
 async def test_a_dry_run_answers_each_parts_errors_and_stores_nothing(world: _World) -> None:
     raw = composite_decl()
     raw["parts"][0]["request"]["top_k"] = 1000
-    out = await h.handle_set(_set(parts=raw["parts"], dry_run=True))
+    asked = _set(parts=raw["parts"], dry_run=True)
+    out = await h.handle_set(asked)
     assert (out.state, out.stored) == (None, False)
+    assert _audited("knowledge.composite.set", asked, out) == {
+        "name": "blocker_fixes",
+        "digest": out.digest,
+        "state": None,
+        "dry_run": True,
+        "parts": 4,
+    }
     assert [(p.id, p.op, p.valid) for p in out.parts] == [
         ("blockers", "search.query", False),
         ("branches", "knowledge.query", True),
@@ -173,7 +240,7 @@ async def test_a_dry_run_answers_each_parts_errors_and_stores_nothing(world: _Wo
         "request.top_k",
     )
     assert refused.value.message == mark_notes.refusal_text(
-        "composite_invalid_part", part="blockers", field="request.top_k"
+        "composite_invalid_part", part="blockers", field="'request.top_k'"
     )
     assert world.written == []
 
@@ -188,6 +255,367 @@ async def test_a_parts_errors_never_carry_the_value_sent(world: _World) -> None:
     assert error.loc == "request.match"
     assert error.model_dump().keys() == {"loc", "msg"}
     assert "zq-sent-value" not in error.msg
+
+
+async def test_a_request_key_its_op_has_no_field_for_is_refused(world: _World) -> None:
+    """Fails when a part's request keeps a key its op's input would drop at run: a
+    misspelled `top_k`, or a key a transport reads off a call, such as `consumer`, which
+    nothing reads in a part. `explain` passes where the op has the field."""
+    raw = composite_decl()
+    raw["parts"][0]["request"] |= {"top_kk": 5, "consumer": "dashboard", "explain": True}
+    raw["parts"][1]["request"] |= {"explain": True, "traffic_class": "batch"}
+    raw["parts"][2]["bindings"].append({"path": "linx.depth", "param": "topic"})
+    out = await h.handle_set(_set(parts=raw["parts"], dry_run=True))
+    assert [(p.id, p.valid, [e.loc for e in p.errors]) for p in out.parts] == [
+        ("blockers", False, ["request.top_kk", "request.consumer"]),
+        ("branches", False, ["request.explain", "request.traffic_class"]),
+        ("fixes", False, ["request.linx"]),
+        ("lines", True, []),
+    ]
+    assert out.parts[0].errors[0].msg == "search.query has no such field"
+
+    with pytest.raises(ValidationError) as refused:
+        await h.handle_set(_set(parts=raw["parts"]))
+    assert refused.value.extra["reason"] == "invalid_part"
+    assert (refused.value.extra["part"], refused.value.extra["field"]) == (
+        "blockers",
+        "request.top_kk",
+    )
+    assert world.written == []
+
+    # Keys are named together or not at all: a name no answer can show hides the others.
+    raw["parts"][0]["request"]["\ud83d"] = 5
+    out = await h.handle_set(_set(parts=raw["parts"], dry_run=True))
+    assert [(e.loc, e.msg) for e in out.parts[0].errors] == [
+        (
+            "request",
+            "The request holds keys search.query has no field for; their names are not shown",
+        )
+    ]
+
+
+async def test_a_refusal_writes_a_parts_key_escaped(world: _World) -> None:
+    """Fails when the sentence of a set's refusal holds a request key as sent, such as a
+    bidirectional override that reorders it; `field` keeps the key as sent."""
+    raw = composite_decl()
+    raw["parts"][0]["request"]["top\u202ek"] = 5
+    with pytest.raises(ValidationError) as refused:
+        await h.handle_set(_set(parts=raw["parts"]))
+    assert refused.value.extra["field"] == "request.top\u202ek"
+    assert refused.value.message == mark_notes.refusal_text(
+        "composite_invalid_part", part="blockers", field="'request.top\\u202ek'"
+    )
+    assert world.written == []
+
+
+# The refusal of an unknown key under a closed request field, and of a key that is not
+# valid UTF-8.
+_EXTRA = "Extra inputs are not permitted"
+_NOT_UTF8 = "Input should be a valid string, unable to parse raw data as a unicode string"
+
+
+# A key of a fetch part's closed `links` no answer can repeat, and the error the part's
+# check gives at `request.links`.
+_UNSHOWN_LINKS_KEYS = [
+    pytest.param("", f"{_EXTRA} (at a key whose name is not shown)", id="empty"),
+    pytest.param("k" * 3000, f"{_EXTRA} (at a key whose name is not shown)", id="past_the_bound"),
+    # A lone surrogate: the model refuses the field's keys before it reads any.
+    pytest.param("\ud800", _NOT_UTF8, id="lone_surrogate"),
+]
+
+
+@pytest.mark.parametrize(("key", "msg"), _UNSHOWN_LINKS_KEYS)
+async def test_a_nested_key_no_answer_can_show_is_not_named(
+    world: _World, key: str, msg: str
+) -> None:
+    """Fails when an error under a key the caller chose inside a request field, here a
+    fetch part's closed `links`, writes a key no answer can repeat (`shown_name`) into
+    the part's errors or the set's `field`: the place ends at the key's parent, as a
+    top-level key's ends at `request`."""
+    raw = composite_decl()
+    raw["parts"][2]["request"]["links"][key] = 1
+    out = await h.handle_set(_set(parts=raw["parts"], dry_run=True))
+    assert [(e.loc, e.msg) for e in out.parts[2].errors] == [("request.links", msg)]
+
+    with pytest.raises(ValidationError) as refused:
+        await h.handle_set(_set(parts=raw["parts"]))
+    assert (refused.value.extra["part"], refused.value.extra["field"]) == ("fixes", "request.links")
+    assert refused.value.message == mark_notes.refusal_text(
+        "composite_invalid_part", part="fixes", field="'request.links'"
+    )
+    [part] = refused.value.extra["parts"]
+    assert [(e["loc"], e["msg"]) for e in part["errors"]] == [("request.links", msg)]
+    assert world.written == []
+
+
+@pytest.mark.parametrize(("key", "msg"), _UNSHOWN_LINKS_KEYS)
+def test_a_nested_key_no_answer_can_show_is_not_named_over_http(
+    world: _World, monkeypatch: pytest.MonkeyPatch, key: str, msg: str
+) -> None:
+    """Fails when a set over HTTP, its body's JSON holding such a key in a fetch part's
+    `links` (a lone surrogate as a `\\ud800` escape), answers the key in a part's error,
+    the refusal's `field` or its `parts`, or answers bytes that are not UTF-8: a dry run
+    and a set place the error at `request.links`, as the handler does."""
+    http, path = _http("knowledge.composite.set", monkeypatch)
+    raw = composite_decl()
+    raw["parts"][2]["request"]["links"][key] = 1
+
+    def post(dry_run: bool) -> Any:
+        body = json.dumps({**raw, "org": ORG, "dry_run": dry_run}).encode()
+        return http.post(path, content=body, headers={"Content-Type": "application/json"})
+
+    checked = post(dry_run=True)
+    assert checked.status_code == 200
+    errors = [(p["id"], p["errors"]) for p in checked.json()["parts"] if p["errors"]]
+    assert errors == [("fixes", [{"loc": "request.links", "msg": msg}])]
+    refused = post(dry_run=False)
+    assert refused.status_code == 422
+    detail = refused.json()["detail"]
+    assert (detail["reason"], detail["part"], detail["field"]) == (
+        "invalid_part",
+        "fixes",
+        "request.links",
+    )
+    assert [p["errors"] for p in detail["parts"]] == [[{"loc": "request.links", "msg": msg}]]
+    for answer in (checked, refused):
+        text = answer.content.decode("utf-8")  # strict: an unpaired surrogate fails it
+        assert "\\ud800" not in text and (not key or key not in text)
+    assert world.written == []
+
+
+@pytest.mark.parametrize(("key", "msg"), _UNSHOWN_LINKS_KEYS)
+def test_a_nested_key_no_answer_can_show_is_not_named_over_mcp(
+    world: _World, monkeypatch: pytest.MonkeyPatch, key: str, msg: str
+) -> None:
+    """Fails when a set over MCP, its arguments holding such a key in a fetch part's
+    `links`, answers the key in a part's error, the refusal's `field` or its `parts`, in
+    the text or the structured content, or answers text that is not UTF-8: a dry run and
+    a set place the error at `request.links`, as over HTTP."""
+    call = _mcp("knowledge.composite.set", monkeypatch)
+    raw = composite_decl()
+    raw["parts"][2]["request"]["links"][key] = 1
+
+    checked = call({**raw, "org": ORG, "dry_run": True})
+    assert checked["isError"] is False
+    parts = checked["structuredContent"]["parts"]
+    errors = [(p["id"], p["errors"]) for p in parts if p.get("errors")]
+    assert errors == [("fixes", [{"loc": "request.links", "msg": msg}])]
+    refused = call({**raw, "org": ORG, "dry_run": False})
+    assert refused["isError"] is True
+    detail = refused["structuredContent"]
+    assert (detail["reason"], detail["part"], detail["field"]) == (
+        "invalid_part",
+        "fixes",
+        "request.links",
+    )
+    assert [p["errors"] for p in detail["parts"]] == [[{"loc": "request.links", "msg": msg}]]
+    for answer in (checked, refused):
+        json.dumps(answer, ensure_ascii=False).encode("utf-8")  # strict: a lone surrogate fails
+        text = json.dumps(answer)
+        assert "\\ud800" not in text and (not key or key not in text)
+    assert world.written == []
+
+
+async def test_a_nested_key_an_answer_can_show_is_named(world: _World) -> None:
+    """Fails when the gate on a nested key hides one an answer can repeat."""
+    raw = composite_decl()
+    raw["parts"][2]["request"]["links"]["dept"] = 1
+    out = await h.handle_set(_set(parts=raw["parts"], dry_run=True))
+    assert [(e.loc, e.msg) for e in out.parts[2].errors] == [("request.links.dept", _EXTRA)]
+
+
+async def test_a_key_inside_an_object_its_op_reads_without_a_field_is_refused(
+    world: _World,
+) -> None:
+    """Fails when a key the op's input has no field for passes because it sits inside an
+    object a field of the input reads, such as a query's group column or a fetch's line
+    range, whose model ignores such a key: the op would drop it at run, as a top-level one."""
+    raw = composite_decl(cross_namespace=True)
+    raw["parts"][1]["request"]["group_by"][0]["column"]["datset"] = "d"
+    raw["parts"][1]["request"]["aggregates"][0]["colum"] = {"column": "target_branch"}
+    # A line range on a fetch of one document: a fetch of `items` refuses `lines` at run.
+    [target] = (p for p in raw["parts"] if p["id"] == "ops_target")
+    target["request"]["lines"] = {"start": 1, "end": 4, "stop": 9}
+    # A fetch item refuses an unknown key itself; its line range does not.
+    item = {"source_uri": "doc://eng/a", "lines": {"start": 1, "end": 4, "stopp": 9}}
+    raw["parts"].append({"id": "pinned", "kind": "fetch", "request": {"items": [item]}})
+    out = await h.handle_set(_set(parts=raw["parts"], dry_run=True))
+    assert [(p.id, [(e.loc, e.msg) for e in p.errors]) for p in out.parts if not p.valid] == [
+        (
+            "branches",
+            [
+                ("request.group_by.0.column.datset", "knowledge.query has no such field"),
+                ("request.aggregates.0.colum", "knowledge.query has no such field"),
+            ],
+        ),
+        ("ops_target", [("request.lines.stop", "knowledge.get has no such field")]),
+        ("pinned", [("request.items.0.lines.stopp", "knowledge.get has no such field")]),
+    ]
+
+    with pytest.raises(ValidationError) as refused:
+        await h.handle_set(_set(parts=raw["parts"]))
+    assert refused.value.extra["reason"] == "invalid_part"
+    field = "request.group_by.0.column.datset"
+    assert (refused.value.extra["part"], refused.value.extra["field"]) == ("branches", field)
+    assert refused.value.message == mark_notes.refusal_text(
+        "composite_invalid_part", part="branches", field=f"'{field}'"
+    )
+    assert world.written == []
+
+    # Named together with the top-level ones or not at all: an empty name hides the others.
+    raw["parts"][1]["request"]["datasets"][0][""] = 1
+    out = await h.handle_set(_set(parts=raw["parts"], dry_run=True))
+    assert [(e.loc, e.msg) for e in out.parts[1].errors] == [
+        (
+            "request",
+            "The request holds keys knowledge.query has no field for; their names are not shown",
+        )
+    ]
+
+
+class _Open(BaseModel):
+    a: int = 0
+
+
+class _Other(BaseModel):
+    b: int = 0
+
+
+class _Root(RootModel[dict[str, int]]):
+    pass
+
+
+class _Shapes(ClosedModel):
+    """A field of each shape the part check walks into, or leaves to validation."""
+
+    one: _Open | None = None
+    many: list[_Open] = Field(default_factory=list)
+    beside_a_scalar: _Open | str | None = None
+    either: _Open | _Other | None = None
+    root: _Root | None = None
+    mapping: dict[str, Any] | _Open | None = None
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "unread"),
+    [
+        ("one", {"a": 1, "x": 1}, [("one", "x")]),
+        ("many", [{"a": 1}, {"x": 1}], [("many", 1, "x")]),
+        ("beside_a_scalar", {"x": 1}, [("beside_a_scalar", "x")]),
+        ("either", {"x": 1}, []),
+        ("root", {"x": 1}, []),
+        ("mapping", {"a": 1, "x": 1}, []),
+    ],
+    ids=["model", "list", "model_or_scalar", "two_models", "root_model", "model_or_mapping"],
+)
+def test_the_part_check_walks_a_field_only_one_model_can_hold(
+    field: str, value: Any, unread: list[tuple[str | int, ...]]
+) -> None:
+    """Fails when `unread_paths` names a key under a field whose value another member of
+    its union may hold (a second model, or a mapping that keeps every key), or under a root
+    model, whose keys are its value; or when it stops walking a model a field alone holds.
+    The closed model at the top drops no key itself, and its fields are walked."""
+    assert list(unread_paths(_Shapes, {field: value})) == unread
+
+
+def test_a_mapping_beside_a_model_keeps_the_keys_the_model_would_drop() -> None:
+    """Fails when validation stops keeping a key under the `mapping` field, which is why
+    the part check does not walk it."""
+    adapter = TypeAdapter(_Shapes.model_fields["mapping"].annotation)
+    assert adapter.validate_python({"a": 1, "x": 1}) == {"a": 1, "x": 1}
+
+
+def test_the_part_check_walks_a_closed_model_through_to_an_open_one() -> None:
+    """Fails when the walk stops at a fetch item, which refuses an unknown key itself,
+    before its line range, which drops one."""
+    item = {"source_uri": "doc://eng/a", "lines": {"start": 1, "end": 4, "stop": 9}}
+    args = {"org": ORG, "namespace": NS, "items": [item]}
+    assert list(unread_paths(KnowledgeGetInput, args)) == [("items", 0, "lines", "stop")]
+
+
+async def test_a_stored_request_with_a_key_its_op_drops_still_reads(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a declaration stored without the check on a key its op has no field for
+    stops listing or approving: only a set refuses such a key, never a read of a row."""
+    raw = composite_decl()
+    raw["parts"][1]["request"]["group_by"][0]["column"]["datset"] = "d"
+    asked = _set(parts=raw["parts"])
+    decl = dom.parse(asked.model_dump(), max_parts=settings.knowledge_composite_max_parts)
+    digest = dom.digest(decl)
+    await store.write([h._new_row(asked, decl, digest, 1)])
+    monkeypatch.setattr(source_controls, "is_admin", AsyncMock(return_value=True))
+    out = await h.handle_list(CompositeListInput(org=ORG, namespace=NS, include_pending=True))
+    [entry] = out.composites
+    branches = next(p.model_dump() for p in entry.parts if p.id == "branches")
+    assert branches["request"]["group_by"] == [
+        {"column": {"column": "target_branch", "datset": "d"}}
+    ]
+    approved = await h.handle_approve(
+        CompositeApproveInput(org=ORG, namespace=NS, name="blocker_fixes", digest=digest)
+    )
+    assert approved.changed and world.state() == {digest: "approved"}
+
+
+# The refusal of a live call's `params` key past its 64 characters.
+_TOO_LONG = "String should have at most 64 characters"
+
+
+@pytest.mark.parametrize(
+    ("key", "loc", "msg"),
+    [
+        ("p" * 65, f"request.params.{'p' * 65}.[key]", _TOO_LONG),
+        ("p" * 3000, "request.params", _TOO_LONG + KEY_NOT_SHOWN),
+        # A lone surrogate: the input's place writes it as replacement characters, a key
+        # the caller never sent, so the place ends at its parent.
+        ("\ud800", "request.params", _NOT_UTF8 + KEY_NOT_SHOWN),
+    ],
+    ids=["listed", "past_the_bound", "lone_surrogate"],
+)
+async def test_a_live_parts_params_key_is_named_whole_or_not_at_all(
+    world: _World, key: str, loc: str, msg: str
+) -> None:
+    """Fails when the error of a live part's `params` key, at `calls.0.params.<key>.[key]`
+    of `live.query`'s input, is not placed in the part's request (`request_loc`), cuts
+    the key, or names one no answer can repeat or the caller did not send."""
+    raw = composite_decl(live=True)
+    raw["parts"][-1]["request"]["params"] = {key: "x"}
+    out = await h.handle_set(_set(parts=raw["parts"], dry_run=True))
+    assert [(p.id, [(e.loc, e.msg) for e in p.errors]) for p in out.parts if p.errors] == [
+        ("status", [(loc, msg)])
+    ]
+
+
+def test_the_set_input_takes_a_clients_labels_and_refuses_a_parts_unknown_key() -> None:
+    """Fails when the top level of `knowledge.composite.set` refuses the identity every
+    SDK call carries, or when a part stops refusing a key it has no field for."""
+    import pydantic
+
+    body = {**composite_decl(), "org": ORG, "agent": "a", "user_id": "u", "session_id": "s"}
+    CompositeSetInput.model_validate(body)
+    body["parts"][0]["bindngs"] = body["parts"][0].pop("bindings")
+    with pytest.raises(pydantic.ValidationError) as refused:
+        CompositeSetInput.model_validate(body)
+    assert [(e["type"], e["loc"]) for e in refused.value.errors()] == [
+        ("extra_forbidden", ("parts", 0, "bindngs"))
+    ]
+
+
+def test_a_misspelled_digest_is_refused_before_a_remove_retires_the_name(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `knowledge.composite.remove` with `digets` runs as a remove without a
+    digest, which would retire the name and its approved version."""
+    import asyncio
+
+    digest = asyncio.run(_stored(world))
+    http, path = _http("knowledge.composite.remove", monkeypatch)
+    body = {"org": ORG, "namespace": NS, "name": "blocker_fixes", "digets": digest}
+    answer = http.post(path, json=body)
+    assert answer.status_code == 422
+    detail = answer.json()["detail"]
+    assert (detail["code"], detail["did_you_mean"]) == ("UNKNOWN_ARGUMENT", {"digets": "digest"})
+    assert world.state() == {digest: "pending"}
 
 
 async def test_a_set_writes_one_pending_row_under_the_namespaces_identity(world: _World) -> None:
@@ -211,6 +639,13 @@ async def test_a_set_writes_one_pending_row_under_the_namespaces_identity(world:
     again = await h.handle_set(_set())
     assert (again.digest, again.state, again.stored) == (digest, "pending", False)
     assert len(world.written) == 1
+    assert _audited("knowledge.composite.set", _set(), again) == {
+        "name": "blocker_fixes",
+        "digest": digest,
+        "state": "pending",
+        "dry_run": False,
+        "parts": 4,
+    }
 
 
 async def test_a_changed_set_supersedes_the_pending_version(world: _World) -> None:
@@ -399,10 +834,15 @@ async def test_an_approval_supersedes_the_serving_version_and_refreshes_the_inde
     world: _World,
 ) -> None:
     first = await _stored(world)
-    out = await h.handle_approve(
-        CompositeApproveInput(org=ORG, namespace=NS, name="blocker_fixes", digest=first)
-    )
+    asked = CompositeApproveInput(org=ORG, namespace=NS, name="blocker_fixes", digest=first)
+    out = await h.handle_approve(asked)
     assert (out.changed, out.superseded) == (True, None)
+    assert _audited("knowledge.composite.approve", asked, out) == {
+        "name": "blocker_fixes",
+        "digest": first,
+        "superseded": None,
+        "changed": True,
+    }
     assert world.refreshed == [(ORG, NS)]
     [approved] = [r for r in world.of(ORG, NS) if r.state == "approved"]
     assert approved.approved_at is not None
@@ -412,10 +852,15 @@ async def test_an_approval_supersedes_the_serving_version_and_refreshes_the_inde
     assert again.changed is False and world.refreshed == [(ORG, NS)]
 
     second = await _stored(world, description="Blocker issues and the changes that fix them.")
-    out = await h.handle_approve(
-        CompositeApproveInput(org=ORG, namespace=NS, name="blocker_fixes", digest=second)
-    )
+    asked = CompositeApproveInput(org=ORG, namespace=NS, name="blocker_fixes", digest=second)
+    out = await h.handle_approve(asked)
     assert (out.changed, out.superseded) == (True, first)
+    assert _audited("knowledge.composite.approve", asked, out) == {
+        "name": "blocker_fixes",
+        "digest": second,
+        "superseded": first,
+        "changed": True,
+    }
     assert world.state() == {first: "superseded", second: "approved"}
     # An older digest stays approvable.
     back = await h.handle_approve(
@@ -470,10 +915,10 @@ async def test_a_discard_writes_only_the_pending_version(world: _World) -> None:
     assert out.removed == [pending] and len(world.written) == written + 1
     assert world.state() == {serving: "approved", old: "superseded", pending: "removed"}
     assert world.refreshed == []
-    remove = next(op for op in OPERATIONS if op.name == "knowledge.composite.remove")
-    assert remove.audit_subject is not None
-    assert remove.audit_subject(
-        CompositeRemoveInput(org=ORG, namespace=NS, name="blocker_fixes", digest=pending), out
+    assert _audited(
+        "knowledge.composite.remove",
+        CompositeRemoveInput(org=ORG, namespace=NS, name="blocker_fixes", digest=pending),
+        out,
     ) == {"name": "blocker_fixes", "digest": pending, "removed": [pending]}
 
     with pytest.raises(NotFoundError):

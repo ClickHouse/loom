@@ -803,6 +803,47 @@ async def test_the_slack_follow_read_takes_each_active_slack_source_s_own_head(
     assert found == [f"{org}/live"]
 
 
+async def test_the_unshare_read_takes_each_active_notion_source_s_due_by_alone(
+    ch: Any,
+) -> None:
+    """Only the id pass's `due_by` is read, as the sync writer spells it, from each active
+    `notion` source's own head, beside an escape jsonb refuses: a removed source and
+    another kind's source are left out."""
+    org = unique_org("sources-pg")
+    registered = {"wiki": ("notion", True), "gone": ("notion", False), "chat": ("slack", True)}
+    for n, (name, (kind, active)) in enumerate(registered.items(), start=1):
+        src = _source(org, name=name, kind=kind, source_id=_id(n))
+        await pg_sources.upsert(sources._row(src, sources._raw_columns(src)))
+        if not active:
+            await pg.execute(
+                "UPDATE loom.knowledge_sources SET active = false "
+                "WHERE org = $1 AND namespace = $2 AND name = $3",
+                org,
+                NS,
+                name,
+            )
+    await _copied_sync_rows()
+    for n, name in enumerate(registered, start=1):
+        detail = {"queue": ["a\x00b"], "unshare": {"step": "done", "due_by": f"{org}/{name}"}}
+        await pg.execute(
+            "INSERT INTO loom.cursors (org, consumer, namespace, scope, source_id, detail) "
+            "VALUES ($1, $2, $3, $4, $5, $6)",
+            org,
+            SYNC_STATE_CONSUMER,
+            NS,
+            name,
+            _id(n),
+            sources.state_row(_id(n), "", detail).detail,
+        )
+
+    found = [
+        due
+        for due in await pg_sources.unshare_due_bys(SYNC_STATE_CONSUMER, limit=100_000)
+        if org in due
+    ]
+    assert found == [f"{org}/wiki"]
+
+
 async def test_the_gap_sweep_counts_the_live_assignments_above_the_bound(ch: Any) -> None:
     """A head counts when its gap is above the bound and its source id is the active
     assignment's; the rows come in org, namespace and name order, `limit` of them."""

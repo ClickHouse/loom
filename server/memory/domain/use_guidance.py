@@ -143,8 +143,9 @@ class OtherClaim(BaseModel):
     term: Annotated[str, CONTENT]  # as written
     applies_to: Annotated[dict[str, str], CONTENT]
     # The definition's `body`, cut at `OTHER_BODY_CHARS`; null when it is not a string,
-    # when the response already carries `RESPONSE_BODIES` bodies, or when the search
-    # keeps reviewed rows only and no person other than the writer attested the text.
+    # when the comparison that lists it already carries `RESPONSE_BODIES` bodies, when
+    # the search keeps reviewed rows only and no person other than the writer attested
+    # the text.
     body: str | None
     # How the head's content entered memory, as the row stores it: a reader fences the
     # body of an `imported` or `external` claim as data.
@@ -163,7 +164,9 @@ class DefinitionDisputeDetail(BaseModel):
     incomplete: bool
 
 
-# The bounds of one `DefinitionDisputeDetail`, and of the bodies one response carries.
+# The bounds of one `DefinitionDisputeDetail`, and of the bodies one comparison carries:
+# a search, a file read and a stack make one, a pack two, a code answer one for each
+# file whose lessons it reads.
 OTHER_CLAIMS = 3
 OTHER_BODY_CHARS = 600
 DISPUTE_NAMES = 8
@@ -352,9 +355,11 @@ def document_guidance(
 
 def at_code_state(guidance: UseGuidance, code_state: CodeState) -> UseGuidance:
     """`guidance` as its other facts decide it with the code at `code_state`: what a reader
-    serves for a revision whose links were checked against another branch than its answer's."""
+    serves for a revision whose links were checked against another branch than its answer's.
+    A definition's dispute and the other claims it carries are no fact of the code: both
+    are kept."""
     freshness = guidance.freshness.model_copy(update={"code": code_state})
-    return _decided(
+    decided = _decided(
         guidance.source_class,
         guidance.lifecycle,
         guidance.review,
@@ -366,6 +371,8 @@ def at_code_state(guidance: UseGuidance, code_state: CodeState) -> UseGuidance:
         pursuit=_pursuit_of(guidance.reasons),
         discussion=_discussion_in(guidance.reasons),
     )
+    decided.definition_dispute = guidance.definition_dispute
+    return decided
 
 
 def _discussion_in(reasons: list[Reason]) -> DiscussionFacts:

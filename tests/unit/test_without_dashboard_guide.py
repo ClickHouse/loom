@@ -15,7 +15,6 @@ import importlib
 import itertools
 import json
 import re
-import shlex
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -29,8 +28,7 @@ from server.memory.domain.worklist import KINDS
 from server.operations.dashboard import NOT_IN_DASHBOARD
 from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit._docs_tables import code_spans, ops_in, section, table
-from tests.unit.cli_commands import parsed
-from tests.unit.markdown_links import FENCE
+from tests.unit.cli_commands import command_words, console_faults, page_text
 
 ROOT = Path(__file__).resolve().parents[2]
 GUIDE = ROOT / "docs/guides/without-the-dashboard.md"
@@ -132,8 +130,6 @@ _LABEL = re.compile(r'\{\s*id:\s*"[^"]+",\s*label:\s*"([^"]+)"')
 # A printed command: a line of a code block, with or without its prompt, or a code span
 # that starts with `loom `.
 _PRINTED = re.compile(r"(?:^[ \t]*(?:\$ )?|`)loom ([^`\n]*)", re.MULTILINE)
-# The shell words that end a command.
-_END = {"|", ">", ">>", "<", ";", "&&", "\\"}
 _NAME = re.compile(r"[a-z][a-z0-9-]*")
 # A word that stands for several subcommands, such as `accept|reject`.
 _NAMES = re.compile(rf"{_NAME.pattern}(?:\|{_NAME.pattern})+")
@@ -166,30 +162,15 @@ _NO_VIEW_OPS = {
 }
 
 
-def _text(page: Path) -> str:
-    """The page, each command that continues on the next line joined into one line."""
-    return re.sub(r"\\\n[ \t]*", "", page.read_text(encoding="utf-8"))
-
-
 def _rows(page: Path) -> list[dict[str, str]]:
     """The rows of the page's table of views; none for a page without it."""
     held = f"\n{HEADING}\n" in page.read_text(encoding="utf-8")
     return table(page, HEADING, COLUMNS) if held else []
 
 
-def _words(command: str) -> list[str]:
-    """The words of a command after `loom`, up to a comment, a pipe or a redirect."""
-    try:
-        words = shlex.split(command, comments=True)
-    except ValueError:
-        words = command.split()
-    end = next((n for n, word in enumerate(words) if word in _END), len(words))
-    return words[:end]
-
-
 def _printed(page: Path) -> list[list[str]]:
     """The words of every command the page prints."""
-    return [_words(found) for found in _PRINTED.findall(_text(page))]
+    return [command_words(found) for found in _PRINTED.findall(page_text(page))]
 
 
 def _calls(page: Path) -> list[tuple[str, list[str]]]:
@@ -202,7 +183,7 @@ def _calls(page: Path) -> list[tuple[str, list[str]]]:
 def _calls_in_spans(page: Path) -> list[tuple[str, list[str]]]:
     """Each span of the table's second column that is an operation followed by its
     fields, such as `memory.get_by_id include_reviews:=true`, as `_calls` gives a line."""
-    spans = [_words(span) for row in _rows(page) for span in code_spans(row[COMMAND])]
+    spans = [command_words(span) for row in _rows(page) for span in code_spans(row[COMMAND])]
     return [(words[0], words[1:]) for words in spans if words[1:] and ops_in(f"`{words[0]}`")]
 
 
@@ -321,9 +302,9 @@ def flag_faults(page: Path) -> list[str]:
             last: list[Any] | None = None
             for span in code_spans(cell):
                 if span.startswith("loom "):
-                    last = _walk(_words(span.removeprefix("loom ")))[0]
+                    last = _walk(command_words(span.removeprefix("loom ")))[0]
                 elif span.startswith("--"):
-                    lacking = [span] if last is None else _unknown_flags(last, _words(span))
+                    lacking = [span] if last is None else _unknown_flags(last, command_words(span))
                     faults += [
                         f"{row[VIEW]}: {flag} is no flag of the command before it"
                         for flag in lacking
@@ -385,26 +366,6 @@ def sdk_faults(page: Path) -> list[str]:
                     getattr(holder, found.group(1))
             except (AttributeError, ImportError):
                 faults.append(f"{row[VIEW]}: {span} does not exist")
-    return faults
-
-
-def console_faults(page: Path) -> list[str]:
-    """The lines of a code block that run an SDK command other than `loom call` and
-    that its parser refuses."""
-    faults: list[str] = []
-    for block in FENCE.finditer(_text(page)):
-        for line in block.group(0).splitlines():
-            if not line.startswith(("loom ", "$ loom ")):
-                continue
-            words = _words(line.split("loom ", 1)[1])
-            if not runs_sdk_command(words) or words[0] == "call":
-                continue
-            try:
-                parsed(shlex.join(["loom", *words]))
-            except SystemExit as stop:
-                # `--help` exits 0 after it prints: the parser took the line.
-                if stop.code:
-                    faults.append(f"{line}: refused by the parser")
     return faults
 
 
@@ -572,16 +533,27 @@ def _all_families_but_one() -> str:
     return _table([("Memories", f"`loom {name}`", "") for name in families[1:]])
 
 
+# The count `loom worklist` prints beside the total of each kind that counts one: its
+# changed upstream keys, its replaced decisions or its open conflicts. Each is unlike the
+# total of 3 these kinds wait on, so a count read back as another number shows.
+_KIND_COUNTS = {
+    "upstream_changed": {"groups_total": 2},
+    "names_replaced": {"groups_total": 1},
+    "conflict": {"open_conflicts": 2},
+}
+
+
 def _worklist_sample_of(
     kinds: tuple[Any, ...], reasons: dict[str, str] | None = None, idle: str = ""
 ) -> str:
     """A page whose worklist sample is what the command prints for `kinds`, each with
-    one row waiting, but the kind `idle` names with none, and its own reason, or the one
-    `reasons` gives its name."""
+    one row waiting, or three and its count for a kind in `_KIND_COUNTS`, but the kind
+    `idle` names with none, and its own reason, or the one `reasons` gives its name."""
     answered = [
         {
             "kind": kind.kind,
-            "total": 0 if kind.kind == idle else 1,
+            "total": 0 if kind.kind == idle else 3 if kind.kind in _KIND_COUNTS else 1,
+            **({} if kind.kind == idle else _KIND_COUNTS.get(kind.kind, {})),
             "reason": (reasons or {}).get(kind.kind, kind.reason),
             "settle_op": kind.settle_op,
             "settle_role": kind.settle_role,
@@ -608,6 +580,18 @@ def test_a_kind_with_no_header_is_read_as_none_waiting(tmp_path: Path) -> None:
     assert "\nnothing waiting in the other kind (-v prints it)\n" in page.read_text(
         encoding="utf-8"
     )
+    assert not worklist_faults(page)
+
+
+def test_the_counts_beside_a_kinds_total_are_read_back(tmp_path: Path) -> None:
+    """Fails when the sample's changed upstreams, replaced decisions or open conflicts
+    are read back as no count or as another number."""
+    page = tmp_path / "page.md"
+    page.write_text(_worklist_sample_of(KINDS), encoding="utf-8")
+    printed = page.read_text(encoding="utf-8")
+    assert "\nupstream_changed: 3 waiting on 2 changed upstreams, settled by " in printed
+    assert "\nnames_replaced: 3 waiting on 1 decision, settled by " in printed
+    assert "\nconflict: 3 waiting in 2 conflicts, settled by " in printed
     assert not worklist_faults(page)
 
 

@@ -347,10 +347,11 @@ the call, names the item in `item`, and stores nothing: the correction stays `op
    `revise` writes under the row's identity, key and type with the row's own tags,
    entities, confidence, `char_limit`, pin and validity, on the condition that the row
    still holds the named content; an `add` writes only where the key holds no row. A
-   refusal of the write (the blacklist, a lock, a value over the row's `char_limit`)
-   refuses the plan with the write's own status and code. A text another key already
-   states is 409 `already_stated` with that key, and a pinned row that holds or is close
-   to the value is 409 `PINNED_CONFLICT`. The dry run writes nothing, and it is judged as
+   refusal of the write (the blacklist, a lock, a value over the row's `char_limit`, a
+   text an earlier deletion refuses) refuses the plan with the write's own status and
+   code. A text another key already states is 409 `already_stated` with that key, and a
+   pinned row that holds or is close to the value is 409 `PINNED_CONFLICT`. The dry run
+   writes nothing, and it is judged as
    the write of the person who will accept the plan: in a namespace whose
    [review rule](security.md#the-review-rule) is on, a service account's plan is not
    refused for revising a fact. A `procedure`
@@ -1039,9 +1040,10 @@ through the build that holds the target to its content.
 
 ## Without the dashboard
 
-The Review queue's Corrections tab lists corrections, opens one, cancels an open one and
-accepts or rejects a plan ([the Review queue](../features/dashboard.md#the-review-queue)); a
-host's own steps have no dashboard control. The generated SDKs carry the seven ops
+In the [Review queue](../features/dashboard.md#the-review-queue), **Reports** →
+**Corrections** lets a reviewer list corrections, open one, cancel an open one
+and accept or reject a plan. A host's own steps have no dashboard control.
+The generated SDKs carry the seven ops
 (`agent.client.knowledge.corrections_open(...)`, `.corrections_checkpoint(...)`,
 `.corrections_close(...)`, `.corrections_get(...)`, `.corrections_list(...)`,
 `.corrections_cancel(...)` and `.corrections_apply(...)` in Python). `loom corrections`

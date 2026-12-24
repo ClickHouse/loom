@@ -381,7 +381,9 @@ async def _merge_answer(monkeypatch: pytest.MonkeyPatch, inp: Any, into: MemoryR
     monkeypatch.setattr(memory_repo, "get_by_id", _get_by_id)
     monkeypatch.setattr(cf, "auto_reinforce_peer", _reinforce)
     monkeypatch.setattr(set_commit, "record_drop", lambda *_, **__: None)
-    w = SimpleNamespace(input=inp, retyped_from="", version=778, new_sha="n" * 64)
+    w = SimpleNamespace(
+        input=inp, retyped_from="", version=778, new_sha="n" * 64, stored_apart=False
+    )
     verdict = SimpleNamespace(existing_memory_id=str(into.memory_id), merge_scope="")
     return await set_commit._set_merge(w, None, None, verdict, [])
 
@@ -668,6 +670,19 @@ def test_dry_run_writes_nothing_and_previews_the_destination(
 
     out = _move(_inp(dry_run=True))
     assert out.value_preview == json.dumps(_OLD_VALUE)[:200]
+
+
+@pytest.mark.parametrize(
+    ("stored", "named"), [("imported", "imported"), ("asserted", "asserted"), ("", "imported")]
+)
+def test_a_dry_run_names_the_class_of_the_source_it_previews(
+    monkeypatch: pytest.MonkeyPatch, stored: str, named: str
+) -> None:
+    """A dry run names the source row's class, so the fence reaches a copied source's
+    preview, and `imported` for a row that names none, so a row written before rows stored
+    a class is fenced too. Fails when the preview names no class."""
+    _Harness(monkeypatch, source=_source(source_class=stored))
+    assert _move(_inp(dry_run=True)).source_class == named
 
 
 def test_a_dry_run_never_previews_a_high_value(monkeypatch: pytest.MonkeyPatch) -> None:

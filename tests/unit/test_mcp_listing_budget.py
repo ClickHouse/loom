@@ -804,8 +804,9 @@ CORE_CODE_CEILING = 9_168
 # `context` and 1,792 on `core+context` (76 of them its `linked_to` and `not_linked`
 # options, each listed as an object alone with a sentence that names its options, and 93
 # its `facets`, listed the same way, and `facet_counts`),
-# `loom_fetch` at 672 (33 of them its `links` option, listed the same way, and 4 the items
-# its LIMITS line admits with `links`), `loom_query` at 887 and `loom_op` at 232 and 230.
+# `loom_fetch` at 680 (41 of them its `links` option, listed the same way, its sentence
+# naming `derived` too, and 4 the items its LIMITS line admits with `links`), `loom_query`
+# at 887 and `loom_op` at 232 and 230.
 CONTEXT_CEILING_END = 3_550
 CONTEXT_SEARCH_END = 1_600
 CONTEXT_FETCH_END = 700
@@ -815,16 +816,13 @@ UNION_SEARCH_END = 1_800
 CORE_CONTEXT_END = CORE_CEILING - 1_242 - 223 + CONTEXT_CEILING_END + 200
 CORE_CODE_CONTEXT_END = CORE_CODE_CEILING - 1_242 - 223 + CONTEXT_CEILING_END + 200
 CODING_CONTEXT_END = CODING_CEILING_END - 877 - 216 + CONTEXT_CEILING_END + 200
-# What `loom_fetch` on `context` keeps free under CONTEXT_FETCH_END: room for the clause
-# the `links` description gains when `links.derived` is served.
-CONTEXT_FETCH_HEADROOM = 20
 CONTEXT_CEILING = 3_204
 CORE_CONTEXT_CEILING = 7_617
 CORE_CODE_CONTEXT_CEILING = 11_087
-CODING_CONTEXT_CEILING = 12_977
+CODING_CONTEXT_CEILING = 12_978
 # The `coding+context` listing of a plugin that loads on demand, with no repository
 # header: the `coding` plugin listing, `loom_fetch`, `loom_query` and the `context` texts
-# in the compact shapes, measured at 9,170 tokens.
+# in the compact shapes, measured at 9,176 tokens.
 CODING_CONTEXT_PLUGIN_CEILING = 9_186
 
 
@@ -1587,12 +1585,15 @@ def test_a_nested_models_marked_fields_are_unlisted_too():
     assert m.links is not None and m.links.authority == "all" and m.links.derived
 
 
-def test_loom_fetch_leaves_derived_headroom():
-    """`loom_fetch` on `context`, `links` listed, stays CONTEXT_FETCH_HEADROOM tokens
-    under its ceiling, so its `links` description can name `derived` without raising it."""
+def test_loom_fetch_on_context_names_the_derived_option_it_serves_unlisted():
+    """`links.derived` is served when sent though no schema lists it: the sentence of the
+    `links` object `context` lists names it, so an agent there learns it exists."""
     tool = {t["name"]: t for t in _listing("context", False)}["loom_fetch"]
-    assert "links" in tool["inputSchema"]["properties"]
-    assert _tok(tool) <= CONTEXT_FETCH_END - CONTEXT_FETCH_HEADROOM
+    links = tool["inputSchema"]["properties"]["links"]
+    assert (
+        "properties" not in links
+        and "derived: links the namespace's rules compute" in (links["description"])
+    )
 
 
 @pytest.mark.parametrize("toolset", ["core", "coding", "atomic"])

@@ -58,8 +58,10 @@ whose run it is, its client, branch and worktree, and on your own run who sees i
 status, agent, session, user, start and close, environment, model and consumer; its
 summary, checks, requirements, commits and pull requests, the files and symbols it
 changed, the decisions recorded under it and the questions it asked; then its grade, the
-memories it used and wrote, its turns, cost and budget, its metadata, and its
-request, expected outcome and response. A part the server does not answer is left out.
+memories it used, those that misled it and those it likely used when there are any, your
+own private notes among them marked `(private)`, the memories it wrote, its turns, cost
+and budget, its metadata, and its request, expected outcome and response. A part the
+server does not answer is left out.
 With `--served` it also prints what the run was served, by kind, as `run.reliance` lists
 it: each item's key and state. `loom history run` prints the revisions and the text a
 run was served and what one request served, and with `--fail-incomplete` exits 3 on an
@@ -147,6 +149,7 @@ from loom.cli_run_words import (
 )
 from loom.questions import OPEN_STATUSES
 from loom.run import _require_coverage
+from loom.session_words import OUTCOME_WORDS
 
 LIST_OP = "run.list"
 GET_OP = "run.get"
@@ -241,7 +244,12 @@ def _list_parser(actions: Any) -> None:
 
 
 def _show_parser(actions: Any) -> None:
-    p = _action(actions, "show", "one run: its state, code, checks, decisions, grade and figures")
+    p = _action(
+        actions,
+        "show",
+        "one run: its state, code, checks, decisions, grade, the memories it used and those "
+        "that misled it, and figures",
+    )
     _fleet_namespaces(p, on_action=True)
     p.add_argument(
         "run_id",
@@ -381,13 +389,17 @@ def _text_lines(label: str, text: object) -> list[str]:
     return [f"  {label}", *(f"    {_line(row)}" for row in str(text).splitlines())]
 
 
-def _keys(keys: object) -> str:
-    """How many keys, then the first `KEYS_SHOWN` of them and how many it leaves out."""
+def _keys(keys: object, private: Sequence[str] = ()) -> str:
+    """How many keys, then the first `KEYS_SHOWN` of them and how many it leaves out. The
+    `private` ones follow, marked, with a limit of their own: long `keys` do not hide them."""
     held = [str(key) for key in keys] if isinstance(keys, list) else []
-    if not held:
+    marked = [f"{key} (private)" for key in private]
+    shown = [*held[:KEYS_SHOWN], *marked[:KEYS_SHOWN]]
+    if not shown:
         return "0"
-    more = f" and {len(held) - KEYS_SHOWN} more" if len(held) > KEYS_SHOWN else ""
-    return f"{len(held)}: {', '.join(held[:KEYS_SHOWN])}{more}"
+    total = len(held) + len(marked)
+    more = f" and {total - len(shown)} more" if total > len(shown) else ""
+    return f"{total}: {', '.join(shown)}{more}"
 
 
 def _names_one(value: object) -> bool:
@@ -589,13 +601,31 @@ def _grade_lines(run: Mapping[str, Any]) -> list[str]:
     return [_fact("grade", f"{run['grade']}{by}{at}"), *_facts(run, stated)]
 
 
+# The field of a run that lists the keys of each signal, in the order `show` prints them.
+_SIGNAL_FIELDS = (("used", "memories_used"), ("misled", "misled"), ("likely_used", "likely_used"))
+
+
+def _signal_lines(run: Mapping[str, Any]) -> list[str]:
+    """The memories the run used, then those that misled it and those it likely used when
+    there are any. The caller's own private notes, which those lists leave out, end the line
+    of their signal, each marked."""
+    lines = []
+    private = _rows(run, "private_signals")
+    for signal, field in _SIGNAL_FIELDS:
+        notes = [str(n.get("memory_key")) for n in private if n.get("signal") == signal]
+        if run.get(field) or notes or signal == "used":
+            lines.append(_fact(OUTCOME_WORDS[signal], _keys(run.get(field), notes)))
+    return lines
+
+
 def _figure_lines(answer: Mapping[str, Any], run: Mapping[str, Any]) -> list[str]:
-    """What the run used and wrote, how many keys its recorded searches returned or its close
-    listed as served, what it observed, then its turns, cost, time and budget. Turns and cost
-    are a session's: a run that names none has neither."""
+    """The memories the run used, was misled by or likely used (`_signal_lines`) and those it
+    wrote, how many keys its recorded searches returned or its close listed as served, what
+    it observed, then its turns, cost, time and budget. Turns and cost are a session's: a run
+    that names none has neither."""
     keys = int(_number(answer.get("recalled", -1)))
     lines = [
-        _fact("used", _keys(run.get("memories_used"))),
+        *_signal_lines(run),
         _fact("wrote", _keys(run.get("memories_written"))),
         _fact("recall history", "not recorded" if keys < 0 else _plural(keys, "key")),
         _fact("observations", _number(answer.get("observations"))),

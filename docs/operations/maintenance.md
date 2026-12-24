@@ -214,12 +214,19 @@ WHERE status != 'completed' ORDER BY requested_at DESC LIMIT 20;
 ```
 
 `loom erasure-re-verify --org ORG` prints each failed saga's last reason and a fresh
-census of its scope, read-only (`--id` for one saga). `--resume` re-runs failed sagas
-from their checkpoint, past the recovery worker's attempts budget; a step that owns a
-table the last census found rows in runs again even if the checkpoint lists it as done,
-and so do a user erasure's rewrite of the user's name on other writers' documents
-(`document_people.scrub`) and the record of the documents the steps skipped under a
-legal hold (`erasure_hold_waits.record`).
+census of its scope, read-only (`--id` for one saga). A user saga's census needs the
+user's directory and, when the user has a verified email, the entity hash key; a user
+saga whose directory or key cannot be read is reported and skipped, and the run exits 1.
+A speaker saga's census plans the person's entity rows, with the key when its scope
+holds an email. A speaker saga whose census fails is reported as `census failed (...)`
+and skipped, and the run exits 1: the entity hash key or its lease is unavailable, or the
+person's entity rows pass a bound of the plan, as in `the person's entity records exceed
+10000; nothing was erased` ([the bounds](../architecture/entity-identity.md#erasure)).
+`--resume` re-runs failed sagas from their checkpoint, past the recovery worker's
+attempts budget; a step that owns a table the last census found rows in runs again even
+if the checkpoint lists it as done, and so do a user erasure's rewrite of the user's name
+on other writers' documents (`document_people.scrub`) and the record of the documents the
+steps skipped under a legal hold (`erasure_hold_waits.record`).
 Under the Postgres authority a run again of an abandoned saga also runs each Postgres
 step the erasure's Postgres ledger row does not record, and `idempotency.delete` and a
 user erasure's `namespaces.forget_optout_adder`, which mark nothing.
@@ -579,23 +586,27 @@ line's `next` carries the step.
 | After a rollback, a change only the new-layout copy holds, or a mutation on it since its creation                                                                                    | keep both tables and inspect the difference by hand                                                                                                         |
 | The checks could not run: a failed drain or sync, a read past the timeout, or a replica that has not caught up                                                                       | fix the grant, connect directly to one replica, or raise `--statement-timeout-s`, and rerun the action that refused (`--drop-pre-rebuild`, or `--rollback`) |
 
-`--rollback` copies back only the rows the old table lacks: on a table with a version
-column, the versions above the old table's highest, and on `chunks`, which has none, the
-keys the old table lacks. A lightweight `UPDATE` or `DELETE` or an erasure tombstone on
-the live table keeps its key and version, and a version written below the old table's
-highest is never copied back, so `--rollback` would lose such a change. It runs the
-checks above before its exchange and refuses (exit 3), exchanging nothing, on every
-finding whose next step is not `--rollback`. It starts the
-old table's merges again, so an unfinished mutation on the rollback copy applies after
-it, and the `--drop-pre-rebuild` that follows shows the keys it touched as differing at
-one version. An unfinished `ALTER UPDATE` on the new-layout copy after a rollback does
-not show under `FINAL`, which is why a mutation on it counts. A rollback that succeeds
-names the next step in its summary: keep writers and erasure stopped and run
-`--drop-pre-rebuild --yes`, which checks the two tables before it drops the new-layout
-copy. A second `--rollback` refuses (exit 3) and names that step: the live table is no
-longer the new layout.
-A delete in the live table leaves its keys only in the rollback copy, so the first row
-names `--rollback` only while the live table has no mutation since the copy started.
+`--rollback` copies back only the rows the old table may lack: on a table with a version
+column, the versions above the old table's highest, read before its exchange, in each of
+its two passes, and on `chunks`, which has none, the keys the old table lacks. The rows at
+the old table's highest version stay out: the checks before its exchange found no row the
+new table holds that the old one lacks, and a copy of one would land past a mutation
+pending on the old table, which would then leave the copy in place of the row it deletes
+or changes. A lightweight `DELETE` on the live table leaves no row to copy back, a
+lightweight `UPDATE` or an erasure tombstone there at or below that version keeps its key
+and version, and a version written at or below the old table's highest is never copied
+back, so `--rollback` would lose such a change. It runs the checks above before its
+exchange and refuses (exit 3), exchanging nothing, on every finding whose next step is not
+`--rollback`. It starts the old table's merges again, so an unfinished mutation on the
+rollback copy applies after it, and the `--drop-pre-rebuild` that follows shows the keys
+it touched as differing at one version. An unfinished `ALTER UPDATE` on the new-layout
+copy after a rollback does not show under `FINAL`, which is why a mutation on it counts. A
+rollback that succeeds names the next step in its summary: keep writers and erasure
+stopped and run `--drop-pre-rebuild --yes`, which checks the two tables before it drops
+the new-layout copy. A second `--rollback` refuses (exit 3) and names that step: the live
+table is no longer the new layout. A delete in the live table leaves its keys only in the
+rollback copy, so the first row names `--rollback` only while the live table has no
+mutation since the copy started.
 
 To inspect a difference by hand, keep writers and erasure stopped and list each key the
 two tables hold differently, with both sides' version column. `<version>` is the

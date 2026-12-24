@@ -31,6 +31,22 @@ def _version() -> str:
 PASS, WARN, FAIL = "PASS", "WARN", "FAIL"
 
 
+def _bounded_int(low: int, high: int) -> Callable[[str], int]:
+    """An argparse type: an integer from `low` to `high`; outside them argparse exits 2
+    with the range."""
+
+    def parse(text: str) -> int:
+        try:
+            value = int(text)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"not an integer: {text!r}") from None
+        if not low <= value <= high:
+            raise argparse.ArgumentTypeError(f"must be between {low} and {high}")
+        return value
+
+    return parse
+
+
 def _grade(ok: bool) -> str:
     return PASS if ok else FAIL
 
@@ -131,9 +147,11 @@ def _doctor_ch_endpoint(settings: Any) -> tuple[str, tuple[str, str] | None]:
     return base, auth
 
 
-def _doctor_ch_query(settings: Any, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-    """One read-only statement over the HTTP interface, JSONEachRow rows; the
-    doctor runs before boot and holds no client. It carries the same
+def _doctor_ch_query(
+    settings: Any, sql: str, params: dict[str, Any], *, timeout_s: float = 10.0
+) -> list[dict[str, Any]]:
+    """One read-only statement over the HTTP interface, JSONEachRow rows, waited for
+    `timeout_s`; the doctor runs before boot and holds no client. It carries the same
     `log_comment` a CHClient query would (`cli.doctor`), as a URL setting."""
     import json as _json
 
@@ -144,7 +162,7 @@ def _doctor_ch_query(settings: Any, sql: str, params: dict[str, Any]) -> list[di
     base, auth = _doctor_ch_endpoint(settings)
     query = {k: str(v) for k, v in query_settings().items()}
     query.update({f"param_{k}": _ch_http_param(v) for k, v in params.items()})
-    with httpx.Client(timeout=10.0) as c:
+    with httpx.Client(timeout=timeout_s) as c:
         r = c.post(
             f"{base}/", params=query, content=qualify(sql), auth=auth or httpx.USE_CLIENT_DEFAULT
         )
@@ -638,13 +656,69 @@ def _doctor_keeper_check(settings: Any) -> tuple[str, str, str]:
     return ("keeper", PASS, "Keeper present; leases and claims are KeeperMap keys")
 
 
+# not a setting: the memory docs/operations/deployment.md says a ClickHouse server needs
+_CH_MEMORY_MIN_GIB = 4
+# not a setting: ClickHouse's default `max_server_memory_usage_to_ram_ratio`, the share
+# of the memory it sees that a server limits itself to by default
+_CH_MEMORY_SHARE = 0.9
+# `system.server_settings` answers the limit in force, not the configuration's 0, and no
+# row from a server that holds no such setting. The value is read as the server sends it,
+# so one that is no number fails the read and is never taken for a limit of 0.
+_CH_MEMORY_SQL = (
+    "SELECT value AS bytes FROM system.server_settings WHERE name = 'max_server_memory_usage'"
+)
+
+
+def _doctor_clickhouse_memory_check(settings: Any) -> tuple[str, str, str]:
+    """The `clickhouse_memory` doctor line: WARN while the memory limit of the ClickHouse
+    server that answers is below the one a server that sees the documented minimum sets
+    itself. A lower limit refuses statements for memory sooner, whether the server sees
+    less memory, its configuration sets the limit or other processes hold the memory.
+    Skipped on Loom Lite: its engine runs in the Loom process, so this read would reach
+    another server or none."""
+    name = "clickhouse_memory"
+    if settings.storage == "chdb":
+        return (name, PASS, "skipped (Loom Lite's engine runs in the Loom process)")
+    unread = "could not read system.server_settings"
+    try:
+        rows = _doctor_ch_query(settings, f"{_CH_MEMORY_SQL} FORMAT JSONEachRow", {})
+        limit = int(rows[0]["bytes"]) if rows else None
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return (
+            name,
+            WARN,
+            f"{unread} (if the server refused the read, an admin can run GRANT SELECT ON "
+            f"system.server_settings TO `{settings.ch_user}`): {' '.join(str(e).split())}",
+        )
+    if limit is None:
+        return (name, WARN, f"{unread}: it holds no max_server_memory_usage")
+    if not limit:
+        return (name, PASS, "the server sets no memory limit (max_server_memory_usage is 0)")
+    # Whole MiB, the unit both values print in, so a warning never prints two equal ones.
+    floor = int(_CH_MEMORY_MIN_GIB * 1024 * _CH_MEMORY_SHARE)
+    read = f"max_server_memory_usage is {limit >> 20} MiB"
+    least = (
+        f"the {floor} MiB a server that sees the minimum of {_CH_MEMORY_MIN_GIB} GiB of "
+        "memory sets itself"
+    )
+    if limit >> 20 >= floor:
+        return (name, PASS, f"{read}, not below {least}")
+    return (
+        name,
+        WARN,
+        f"{read}, below {least}. Give the server at least {_CH_MEMORY_MIN_GIB} GiB of "
+        "memory of its own, or raise the limit its configuration sets: see "
+        "docs/operations/deployment.md#clickhouse-requirements",
+    )
+
+
 # Tables whose guarantees rest on a sequentially consistent read seeing every acknowledged
 # insert: the sign-in/sign-up limits and the single signing-key retire (under
 # ClickHouse-only; the Postgres authority holds both tables in Postgres), task.create's
 # idempotency key (ClickHouse-only: under the Postgres authority a task is a Postgres row),
 # the single coverage ready event, the bucket walk and user erasure of document originals,
 # and a knowledge delete's read after a restore (under the Postgres authority also the read
-# that drops a head ClickHouse no longer holds, an erasure's read of the document ids it
+# that confirms a head ClickHouse does not hold, an erasure's read of the document ids it
 # refuses afterwards and the originals sweep's ClickHouse read after its read of the
 # unpublished commits), a skill save's compare-and-set and per-namespace bounds, the archive
 # gate of a skill fetch (an archive another replica acknowledged stops the fetch serving),
@@ -661,6 +735,7 @@ _SEQUENTIAL_TABLES = (
     "blob_uploads",
     "documents",
     "skills",
+    "skill_reviews",
     "chunk_vector_state",
     "audit_log",
 )
@@ -1199,6 +1274,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
                     "signing_keyring",
                     "trusted_proxies",
                     "keeper",
+                    "clickhouse_memory",
                     "replica_consistency",
                     "run_reads_durability",
                     "block_number_columns",
@@ -1223,6 +1299,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
         _doctor_keyring_check(settings),
         _doctor_trusted_proxies_check(settings),
         _doctor_keeper_check(settings),
+        _doctor_clickhouse_memory_check(settings),
         _doctor_replica_consistency_check(settings),
         _doctor_run_reads_durability_check(settings),
         _doctor_block_columns_check(settings),
@@ -2023,6 +2100,18 @@ def _cmd_doctor(_args: argparse.Namespace) -> int:
         checks.append(("capacity_scope", FAIL, "scope selection requires --capacity"))
     if getattr(_args, "stray_orgs", False):
         checks += _stray_org_checks(_args.stray_orgs_budget)
+    if getattr(_args, "rollback_to", None) is not None:
+        from server.cli.doctor_rollback import QUIET_S, WINDOW_S, rollback_checks
+
+        checks += rollback_checks(
+            _args.rollback_to,
+            quiet_s=_args.quiet_s or QUIET_S,
+            window_s=_args.writers_window_s or WINDOW_S,
+        )
+    elif any(getattr(_args, f, None) is not None for f in ("quiet_s", "writers_window_s")):
+        checks.append(
+            ("rollback_flags", FAIL, "--quiet-s and --writers-window-s require --rollback-to")
+        )
     # The client's side of the same picture, when asked.
     client = _client_checks(_args) if getattr(_args, "client", False) else []
     client = _without_repeated_problems(checks, client)
@@ -2030,11 +2119,15 @@ def _cmd_doctor(_args: argparse.Namespace) -> int:
     failed = [name for name, grade, _ in checks if grade == FAIL]
     warned = [name for name, grade, _ in checks if grade == WARN]
     if getattr(_args, "json", False):
+        from server.core import instances
+
         # The same problem list `/v1/health` carries, for scripts.
         print(
             json.dumps(
                 {
                     "ok": not failed,
+                    # This build's last migration: the number `--rollback-to` takes.
+                    "schema_version": instances.schema_version(),
                     "checks": [{"name": n, "grade": g, "detail": d} for n, g, d in checks],
                     "problems": [p.as_dict() for p in _doctor_problems()],
                     "client_checks": [{"name": n, "grade": g, "detail": d} for n, g, d in client],
@@ -2172,6 +2265,28 @@ def _add_doctor_flags(p_doc: argparse.ArgumentParser) -> None:
         "--capacity",
         action="store_true",
         help="Read bounded capacity observations from the configured deployment.",
+    )
+    p_doc.add_argument(
+        "--rollback-to",
+        type=int,
+        default=None,
+        metavar="SCHEMA_VERSION",
+        help="Check a rollback to the build at this schema version (its `loom doctor "
+        "--json` prints schema_version): refused while labelled state or bot writers exist.",
+    )
+    p_doc.add_argument(
+        "--quiet-s",
+        type=_bounded_int(60, 86_400),
+        default=None,
+        help="Only with --rollback-to: seconds no bot may have written for (60-86400, "
+        "default 600); at least the longest write a bot runs.",
+    )
+    p_doc.add_argument(
+        "--writers-window-s",
+        type=_bounded_int(600, 2_592_000),
+        default=None,
+        help="Only with --rollback-to: seconds of bot writers to list (600-2592000, default "
+        "86400).",
     )
     p_doc.add_argument("--capacity-org", default=None, help="The single org to observe.")
     p_doc.add_argument(

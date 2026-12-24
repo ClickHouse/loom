@@ -195,6 +195,22 @@ def test_a_changed_issue_is_written_again_and_an_unchanged_one_is_not_fetched(
     assert hub.graphql_numbers() == [2]
 
 
+def test_a_quiet_turn_sends_the_stated_number_of_requests(world: _World, hub: FakeGitHub) -> None:
+    """Fails when a quiet turn of a source of two repositories, one issue each, sends more
+    or fewer requests than tests/unit/source_quiet_turns.py and the page state."""
+    from tests.unit.source_quiet_turns import by_name
+
+    hub.issue(API, 1, updated=10)
+    hub.issue(WEB, 2, updated=11)
+    first = _sync()
+    assert (first.changed, _detail(world)["status"]) == (2, "ok")
+    hub.requests.clear()
+    world.upserts.clear()
+    quiet = _sync()
+    assert (quiet.changed, quiet.removed, world.upserts) == (0, 0, [])
+    assert len(hub.requests) == by_name("github").requests, hub.paths()
+
+
 def test_an_issue_without_comments_sends_no_comment_query(
     world: _World, hub: FakeGitHub, upstream_budgets: FakeBudgets
 ) -> None:

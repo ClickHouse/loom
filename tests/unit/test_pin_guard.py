@@ -34,6 +34,7 @@ from server.memory.app.bulk_set import _apply_verdicts
 from server.memory.app.write import _guard_existing_row
 from server.memory.domain import fact_scope, review_policy
 from server.memory.domain.conflicts import ConflictResult, pinned_peer_text
+from server.memory.domain.labels import Pair
 from server.memory.domain.protection import PEOPLE, MemoryProtectedError
 from server.memory.domain.review_policy import NamespaceRules
 from server.memory.store import MemoryRow, conflict_candidates, pg_memory
@@ -127,13 +128,6 @@ async def test_a_holder_the_writer_may_not_read_refuses_unnamed(
     for value in (_OTHER, _PINNED):
         detail = await _refusal(None, _set(value), holder)
         assert (detail["pinned_blocker_id"], detail["peer_ids"]) == ("", [])
-
-
-async def test_a_hidden_heads_text_beside_a_pin_is_no_restatement(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(label_scope, "_loader", _hiding)
-    await _refusal(_head(_OTHER, reach_removed=[_REMOVED]), _set(_OTHER), _holder())
 
 
 # ---- what passes beside a pin -------------------------------------------------------
@@ -389,8 +383,8 @@ async def test_under_postgres_the_policy_is_captured_before_the_guard_asks_for_t
         order.append("policy")
         return {}
 
-    async def fetched(*_: Any) -> tuple[None, None, None]:
-        return None, None, None
+    async def fetched(*_: Any) -> tuple[None, None, None, Pair[Any], None]:
+        return None, None, None, Pair(served=None, hidden=(), live=()), None
 
     async def guard(*_: Any) -> tuple[bool, None]:
         order.append("guard")

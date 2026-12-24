@@ -180,21 +180,25 @@ async def test_memory_set_over_a_labelled_key_keeps_the_label_on_its_dependents(
     async def served(*_a: Any, **_k: Any) -> bool:
         return True
 
-    async def stored_head(*_a: Any, **_k: Any) -> Any:
-        return head
+    async def stored_heads(*_a: Any, **_k: Any) -> list[Any]:
+        return [head]
 
     ch = harness._CH()
     harness._wire_set(monkeypatch, ch, harness._BatchEmbedder())
     monkeypatch.setattr(settings, "memory_set_chunk_max_chunks", 48, raising=False)
     monkeypatch.setattr(set_chunks, "_head_still_embedded", served)
-    monkeypatch.setattr("server.memory.store.get_by_key_for_write", stored_head)
+    monkeypatch.setattr("server.memory.store.live_heads_of_key", stored_heads)
     await write_app.handle_memory_set(harness._input(harness._NOTE_5KB))
+    # The row stores the served version's label (`labels.stored_label`), under the id of
+    # the label set it makes, and its dependents carry that label.
     (row,) = ch.rows_for("loom.memory")
-    assert _labels(row) == LABEL
+    kept = {k: LABEL[k] for k in ("input_namespaces", "reach_removed")}
+    assert {k: row[k] for k in kept} == kept and row["label_set_id"]
+    dependent = {"label_set_id": row["label_set_id"], "reach_removed": LABEL["reach_removed"]}
     (document,) = ch.rows_for("loom.memory_embeddings")
-    assert _dependent(document) == DEPENDENT
+    assert _dependent(document) == dependent
     chunks = ch.rows_for("loom.memory_chunks")
-    assert chunks and all(_dependent(c) == DEPENDENT for c in chunks)
+    assert chunks and all(_dependent(c) == dependent for c in chunks)
 
 
 async def test_set_chunks_of_a_new_key_take_the_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -609,8 +613,8 @@ async def test_a_record_restamp_writes_its_field_rows_with_the_records_label(
     }
     inserted: dict[str, list[dict[str, Any]]] = {}
 
-    async def schema(*_a: Any) -> tuple[str, list[dict[str, Any]], dict[str, Any]]:
-        return "sid", fields, {str(f["field_name"]): f for f in fields}
+    async def schema(*_a: Any) -> tuple[str, list[dict[str, Any]], dict[str, Any], str]:
+        return "sid", fields, {str(f["field_name"]): f for f in fields}, ""
 
     async def stored(*_a: Any, **_k: Any) -> Any:
         held = record_rewrites.StoredRecord("active", 2, stored_row)

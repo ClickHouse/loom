@@ -1,7 +1,8 @@
 """The coverage SQL of legal holds on `clickhouse local`, against the production tables:
 what a hold covers is read from each document's head, so every case runs on unmerged
 versions and again after `OPTIMIZE TABLE loom.documents FINAL` folds them. The unit
-fakes compute coverage in Python; here the statements run."""
+fakes compute coverage in Python; here the statements run, and with no hold the byte
+step of a user's erasure runs to its end."""
 
 from __future__ import annotations
 
@@ -441,10 +442,13 @@ def test_a_users_erasure_reads_their_originals_no_held_version_names(tmp_path: P
     from server.erasure.store.predicates import ORG_UID
 
     tables = [t.removeprefix("loom.") for t in steps_held.ADDRESS_TABLES]
+    # A user's release runner reads the user's uploads and ingestion jobs too.
+    kept_tables = ("legal_holds", "knowledge_mirrors", "blob_uploads")
+    unstored_tables = ("knowledge_uploads", "knowledge_ingestions")
     ch = clickhouse_local.KeptCH(
         tmp_path,
         "SET enable_quantized_codec = 1",
-        *map(clickhouse_local.ddl, (*tables, "legal_holds", "knowledge_mirrors", "blob_uploads")),
+        *map(clickhouse_local.ddl, (*tables, *kept_tables, *unstored_tables)),
     )
     for rows in (_USERS_DOCUMENTS, _USERS_UPLOADS, _USERS_HOLD.format(state="active", version=1)):
         asyncio.run(ch.execute(rows))
@@ -1205,7 +1209,9 @@ def test_a_census_counts_a_users_rows_at_the_address_of_an_unpublished_held_head
 
     def counted() -> list[str]:
         sent = _CensusCounts(ch)
-        asyncio.run(census.table_residue(ORG, "user_id", "ana", spellings=["ana"], ch=sent))  # type: ignore[arg-type]
+        asyncio.run(
+            census.table_residue(ORG, "user_id", "ana", contact_keys=[], spellings=["ana"], ch=sent)
+        )  # type: ignore[arg-type]
         [(count, bound)] = [c for c in sent.counts if c[0].startswith(counts_documents)]
         rows = count.replace("SELECT count() AS n", "SELECT source_uri", 1)
         listed = asyncio.run(ch.query_all(rows + " ORDER BY source_uri", bound))
@@ -1698,3 +1704,242 @@ def test_a_users_release_keeps_what_a_version_stored_at_an_unpublished_held_head
     assert [uri for _, uri in keys.filter.docs] == ["docs://mine"]
     assert keys.originals == {}
     assert _records_taken(ch, keys.filter) == []
+
+
+def _upload_of_k(user: str, *, org: str = ORG, ns: str = "team", expires: str = "+") -> str:
+    """An upload of the original k, which expires a day ahead (`+`) or a day ago (`-`)."""
+    return (
+        "INSERT INTO loom.knowledge_uploads "
+        "(org, namespace, upload_id, sha256, size, user_id, expires_at) VALUES "
+        f"('{org}', '{ns}', generateUUIDv4(), '{_o('k')}', 1, '{user}', "
+        f"now64(3) {expires} toIntervalDay(1))"
+    )
+
+
+def _job_of_k(
+    state: str,
+    version: int,
+    *,
+    user: str = "ana",
+    org: str = ORG,
+    ns: str = "team",
+    names: str = "sha256",
+) -> str:
+    """One version of an ingestion job that names the original k: as the file it was
+    uploaded with (`sha256`), or, uploaded with the file q, as the transcript it reads
+    (`transcript_sha256`) or the artifact it stored (`artifact_sha256`)."""
+    hashes = {"sha256": _o("q"), "transcript_sha256": "", "artifact_sha256": "", names: _o("k")}
+    return (
+        "INSERT INTO loom.knowledge_ingestions "
+        "(org, namespace, ingestion_id, source_uri, upload_id, sha256, transcript_sha256, "
+        "artifact_sha256, state, user_id, version) "
+        "SETTINGS optimize_on_insert = 0 VALUES "
+        f"('{org}', '{ns}', toUUID('00000000-0000-0000-0000-000000000001'), 'docs://later', "
+        f"generateUUIDv4(), '{hashes['sha256']}', '{hashes['transcript_sha256']}', "
+        f"'{hashes['artifact_sha256']}', '{state}', '{user}', {version})"
+    )
+
+
+def _ended_job_of_k(names: str = "sha256", *, user: str = "ana") -> tuple[str, str]:
+    """A job of the user's in team that names k, stored open and then, in a newer
+    version, ended."""
+    return (
+        _job_of_k("pending", 1, user=user, names=names),
+        _job_of_k("ready", 2, user=user, names=names),
+    )
+
+
+# A write that names the original k and is no stored document version: its rows, the
+# originals the read of ana's writes not yet stored answers in team (a release of ana's
+# keeps k where k is one of them), and whether the read of ana's own originals answers k
+# where the release does not keep it.
+_UNSTORED_WRITES: dict[str, tuple[tuple[str, ...], str, bool]] = {
+    "ana's unexpired upload": ((_upload_of_k("ana"),), "k", False),
+    "ana's open job": ((_job_of_k("pending", 1),), "k", False),
+    # An open job names the file it was uploaded with, the transcript it reads and the
+    # artifact it stored.
+    "ana's open job that reads k as its transcript": (
+        (_job_of_k("pending", 1, names="transcript_sha256"),),
+        "kq",
+        False,
+    ),
+    "ana's open job that stored k as its artifact": (
+        (_job_of_k("processing", 1, names="artifact_sha256"),),
+        "kq",
+        False,
+    ),
+    "ana's expired upload": ((_upload_of_k("ana", expires="-"),), "", True),
+    "ana's ended job": (_ended_job_of_k(), "", True),
+    "ana's ended job that read k as its transcript": (
+        _ended_job_of_k("transcript_sha256"),
+        "",
+        True,
+    ),
+    "ana's upload in another namespace": ((_upload_of_k("ana", ns="other"),), "", True),
+    "ana's upload in another org": ((_upload_of_k("ana", org="org-b"),), "", True),
+    "ana's open job in another namespace": ((_job_of_k("pending", 1, ns="other"),), "", True),
+    "ana's open job in another org": ((_job_of_k("pending", 1, org="org-b"),), "", True),
+    # Another writer's unexpired upload or open job keeps the bytes, and not the user's
+    # record: the job names its file, its transcript and its artifact, an ended one none.
+    "another writer's upload": ((_upload_of_k("bo"),), "", False),
+    "another writer's open job": ((_job_of_k("pending", 1, user="bo"),), "", False),
+    "another writer's open job that reads k as its transcript": (
+        (_job_of_k("pending", 1, user="bo", names="transcript_sha256"),),
+        "",
+        False,
+    ),
+    "another writer's open job that stored k as its artifact": (
+        (_job_of_k("processing", 1, user="bo", names="artifact_sha256"),),
+        "",
+        False,
+    ),
+    "another writer's ended job that read k as its transcript": (
+        _ended_job_of_k("transcript_sha256", user="bo"),
+        "",
+        True,
+    ),
+    "another writer's ended job that stored k as its artifact": (
+        _ended_job_of_k("artifact_sha256", user="bo"),
+        "",
+        True,
+    ),
+}
+
+
+@pytest.mark.legal_holds  # the erasure's own hold reads, not the suite's stand-ins
+@pytest.mark.parametrize("write", list(_UNSTORED_WRITES))
+def test_a_users_release_keeps_the_original_a_write_of_the_users_not_yet_stored_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, write: str
+) -> None:
+    """A user's release runner keeps out of its filter an original that an unexpired
+    upload or an open ingestion job of the user's in the runner's namespace names, the
+    job as the file it was uploaded with, the transcript it reads or the artifact it
+    stored: under the filter the delete of the user's upload records takes no record of
+    it and the read of the user's own originals answers no row. An expired upload, a job
+    whose latest version is ended, an upload or an open job of the user's in another
+    namespace or org and another writer's upload or open job keep nothing out: the read
+    of the user's writes not yet stored answers no row, the original is in the filter
+    and the record is taken, and the bytes go but where another writer's unexpired
+    upload names them or another writer's open job does, as the file it was uploaded
+    with, the transcript it reads or the artifact it stored. Another writer's ended job
+    names none."""
+    from server.core import pg
+    from server.erasure.store import mutations, steps_held, steps_memory
+
+    rows, answered, own_bytes = _UNSTORED_WRITES[write]
+    kept = "k" in answered
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    ch = _shared_world(tmp_path)
+    for statement in (_SAME_REPLACED, *rows):
+        asyncio.run(ch.execute(statement))
+    unstored = asyncio.run(steps_held._users_unstored(ORG, "team", "ana", ch=ch))  # type: ignore[arg-type]
+    assert unstored == {("team", _o(letter)) for letter in answered}
+    keys = asyncio.run(
+        steps_held.release_keys(ORG, "team", _SHARED_RELEASED, user_id="ana", ch=ch)  # type: ignore[arg-type]
+    )
+    with mutations.doc_filter_scope(keys.filter):
+        sql, bound = steps_memory._users_own_originals()
+    own = asyncio.run(ch.query_all(sql, {"org": ORG, "uid": "ana", **bound}))
+    assert [uri for _, uri in keys.filter.docs] == _SHARED_RELEASED
+    if kept:
+        assert keys.originals == {}
+        assert _records_taken(ch, keys.filter) == []
+        assert own == []
+    else:
+        assert keys.originals == {("team", _o("k")): ("docs://held",)}
+        assert _records_taken(ch, keys.filter) == [_o("k")]
+        assert own == ([{"namespace": "team", "sha": _o("k")}] if own_bytes else [])
+
+
+# In team, nine originals, each with one bytes row and an upload record of ana's and of
+# bo's, and eight ingestion jobs at an address of their own, each uploaded with the file
+# q but the first: (the original the job names, the hash that names it, the job's
+# writer, org, namespace and state). No job names u.
+_JOBS_OF_ORIGINALS: tuple[tuple[str, str, str, str, str, str], ...] = (
+    ("f", "sha256", "bo", ORG, "team", "pending"),
+    ("t", "transcript_sha256", "bo", ORG, "team", "pending"),
+    ("a", "artifact_sha256", "bo", ORG, "team", "processing"),
+    ("r", "transcript_sha256", "bo", ORG, "team", "ready"),
+    ("d", "artifact_sha256", "bo", ORG, "team", "failed"),
+    ("m", "transcript_sha256", "ana", ORG, "team", "pending"),
+    ("x", "transcript_sha256", "bo", "org-b", "team", "pending"),
+    ("n", "transcript_sha256", "bo", ORG, "other", "pending"),
+)
+_ORIGINALS = "ftardmxnu"
+# The originals an open job of bo's in team names: as its file, transcript and artifact.
+_OPEN_JOB_OF_ANOTHER_NAMES = "aft"
+
+
+def _jobs_of_originals() -> str:
+    """The eight jobs, in one statement."""
+    values = []
+    for n, (letter, names, user, org, ns, state) in enumerate(_JOBS_OF_ORIGINALS, start=1):
+        hashes = {
+            "sha256": _o("q"),
+            "transcript_sha256": "",
+            "artifact_sha256": "",
+            names: _o(letter),
+        }
+        values.append(
+            f"('{org}', '{ns}', toUUID('00000000-0000-0000-0000-{n:012d}'), "
+            f"'doc://made-up/{n}', generateUUIDv4(), '{hashes['sha256']}', "
+            f"'{hashes['transcript_sha256']}', '{hashes['artifact_sha256']}', '{state}', "
+            f"'{user}', 1)"
+        )
+    return (
+        "INSERT INTO loom.knowledge_ingestions "
+        "(org, namespace, ingestion_id, source_uri, upload_id, sha256, transcript_sha256, "
+        "artifact_sha256, state, user_id, version) VALUES " + ", ".join(values)
+    )
+
+
+def test_a_users_erasure_keeps_the_bytes_another_writers_open_job_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A user's erasure with no hold, run to its end on the production tables: of the
+    originals the user and another writer both uploaded, the bytes rows left are those
+    an open ingestion job of the other writer's in the same org and namespace names, as
+    the file it was uploaded with, the transcript it reads or the artifact it stored.
+    An ended job, the erased user's own open job, an open job in another org or
+    namespace and no job at all keep none. Every upload record of the user's goes,
+    every one of the other writer's stays, and no job row changes."""
+    from server.core import pg
+    from server.erasure.store import steps_memory
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    bytes_rows = "INSERT INTO loom.document_blobs (org, namespace, sha256, data, size) VALUES " + (
+        ", ".join(f"('acme', 'team', '{_o(letter)}', 'x', 1)" for letter in _ORIGINALS)
+    )
+    ch = _held_and_uploads(
+        tmp_path,
+        bytes_rows,
+        _upload_records(("ana", _ORIGINALS), ("bo", _ORIGINALS)),
+        _jobs_of_originals(),
+        more=("knowledge_uploads", "knowledge_ingestions", "document_blobs"),
+    )
+
+    def column(sql: str, bound: dict[str, Any] | None = None) -> list[Any]:
+        rows = asyncio.run(ch.query_all(sql, bound))
+        return [next(iter(r.values())) for r in rows]
+
+    jobs = (
+        "SELECT (org, namespace, toString(ingestion_id), toString(sha256), transcript_sha256, "
+        "artifact_sha256, state, user_id, version) FROM loom.knowledge_ingestions "
+        "ORDER BY ingestion_id"
+    )
+    records = (
+        "SELECT substring(toString(sha256), 1, 1) FROM loom.blob_uploads "
+        "WHERE user_id = {uid:String} ORDER BY sha256"
+    )
+    before = column(jobs)
+    assert len(before) == len(_JOBS_OF_ORIGINALS)
+
+    asyncio.run(steps_memory.erase_blobs_by_user(ORG, "ana", ch=ch))
+
+    left = column(
+        "SELECT DISTINCT substring(toString(sha256), 1, 1) FROM loom.document_blobs ORDER BY sha256"
+    )
+    assert "".join(left) == _OPEN_JOB_OF_ANOTHER_NAMES
+    assert column(records, {"uid": "ana"}) == []
+    assert "".join(column(records, {"uid": "bo"})) == "".join(sorted(_ORIGINALS))
+    assert column(jobs) == before

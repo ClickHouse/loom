@@ -142,6 +142,9 @@ _DATA_TABLES = frozenset(
         "loom.graph_projections",
         "loom.idempotency",
         "loom.knowledge_catalog_index",
+        # A version is written by a composite op, after the gate admitted its caller on the
+        # row's org and namespace.
+        "loom.knowledge_composites",
         "loom.knowledge_gaps",
         "loom.knowledge_group_members",
         "loom.knowledge_held_items",
@@ -235,6 +238,8 @@ _DATA_TABLES = frozenset(
         "loom.org_admins",
         "loom.org_deletions",
         "loom.org_directory",
+        "loom.org_identity_groups",
+        "loom.org_identity_people",
         "loom.org_model_calls",
         "loom.org_retention",
         "loom.person_aliases",
@@ -255,6 +260,11 @@ _DATA_TABLES = frozenset(
         "loom.retention_restamps",
         "loom.run_checks",
         "loom.run_intents",
+        # Written only for an authenticated caller, in an org the gate admitted or its
+        # token's own: a reply's reads (`run_reads.record_reply`, and `record_replay` for an
+        # idempotent replay), a run's begin and parent rows (`run.begin`, and an MCP
+        # session's run, as for loom.agent_runs) and incomplete markers.
+        "loom.run_reads",
         "loom.run_state",
         "loom.search_misses",
         "loom.search_trace_log",
@@ -270,8 +280,10 @@ _DATA_TABLES = frozenset(
         "loom.shared",
         "loom.shared_versions",
         "loom.skills",
+        "loom.skill_reviews",
         "loom.speaker_erasure_items",
         "loom.speaker_suppressions",
+        "loom.speaker_outside_rows",
         "loom.sql_access",
         "loom.sso_links",
         "loom.stewardship_events",

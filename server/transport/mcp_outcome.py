@@ -11,6 +11,8 @@ import logging
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, Final
 
+from fastapi import HTTPException
+
 from server.code.domain.units import reply_chars
 from server.core import llm_free, request_work
 from server.core.invisible_chars import json_literal
@@ -19,8 +21,8 @@ from server.core.read_envelope import lists_at, value_at, with_values
 from server.memory.app import read_receipts
 from server.memory.domain import prompt_fence
 from server.observability import degradations, genai
-from server.transport import mcp_tools, reply_budget
-from server.transport._common import ledger_identity
+from server.transport import mcp_tools, reply_budget, result_labels
+from server.transport._common import http_exception_note, ledger_identity
 from server.transport.arg_check import _note, attach, search_ignored_block, served
 from server.transport.code_answers import with_source
 from server.transport.lean_results import (
@@ -295,6 +297,8 @@ async def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
         "isError": False,
         "structuredContent": structured,
     }
+    if meta := result_labels.search_meta(full, fitted.payload):
+        answer["_meta"] = meta
     return request_work.flag_response(answer)
 
 
@@ -516,6 +520,10 @@ async def _success_response(
     kept = _answer_kept(fitted.kept, shortened)
     await read_receipts.flush_deferred(fitted.payload, dropped=fitted.dropped, kept=kept)
     text, lean_dict = sent.blocks(fitted.payload)
+    # A handler that answered from what an earlier send of the key committed says so. The
+    # label lists the items kept, read whole as the receipts read them.
+    meta = {"idempotentReplay": True} if request_work.replayed() else {}
+    meta |= result_labels.op_meta(op.name, result_dict, fitted.payload) or {}
     return request_work.flag_response(
         _ok(
             req_id,
@@ -524,8 +532,7 @@ async def _success_response(
                     "content": [{"type": "text", "text": text}],
                     "isError": False,
                     "structuredContent": lean_dict,
-                    # A handler that answered from what an earlier send of the key committed.
-                    **({"_meta": {"idempotentReplay": True}} if request_work.replayed() else {}),
+                    **({"_meta": meta} if meta else {}),
                 }
             ),
         )
@@ -583,7 +590,10 @@ def _handler_failed(
         success=False,
         error_code=error_code,
         request_id=request_id,
-        error=e,
+        # A handler's HTTPException is recorded by its status and code, as over HTTP;
+        # the request metrics read the code of the exception itself.
+        error=http_exception_note(e) if isinstance(e, HTTPException) else e,
+        answered=e,
     )
     try:
         from server.observability import otel as _otel

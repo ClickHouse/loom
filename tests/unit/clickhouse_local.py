@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, cast
 from clickhouse_connect.driver.binding import bind_query, format_bind_value
 
 from server.core.ch_params import FIELD_BYTES
+from server.core.label_scope import _PLACE as _LABEL_PLACE
 
 if TYPE_CHECKING:
     from clickhouse_connect.driver.client import Client
@@ -71,6 +72,39 @@ def run(
     return _output(setup, sql, params, path=path, fmt="JSONEachRow")
 
 
+class KeptClient:
+    """The `query` and `command` of a clickhouse-connect client, over clickhouse-local kept
+    under `path`, in the database `loom`, which the tools' client connects to."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def query(self, sql: str, parameters: Any = None, settings: Any = None) -> SimpleNamespace:
+        """The rows `sql` returns, as JSON values (a UUID, a datetime or a FixedString as a
+        string), or none for an INSERT, which the driver also sends through `query`."""
+        if sql.lstrip().startswith("INSERT"):
+            self.command(sql, parameters)
+            return SimpleNamespace(result_rows=[])
+        found = run(["USE loom"], sql, parameters, path=self.path)
+        return SimpleNamespace(result_rows=[tuple(r.values()) for r in found])
+
+    def command(self, stmt: str, parameters: Any = None, settings: Any = None) -> None:
+        run(["USE loom", stmt], "SELECT 1", parameters, path=self.path)
+
+
+def _filled(sql: str) -> str:
+    """`sql`, refused while it holds a `/*label*/` or `/*key*/` place: the server sends a
+    statement through `label_scope.fill`, and the bare place leaves a condition with no
+    term, which ClickHouse reports only as a syntax error further on."""
+    for place in _LABEL_PLACE.finditer(sql):
+        if place[1] in ("label", "key"):
+            raise AssertionError(
+                f"{place[0]} is not filled: pass the statement through label_scope.fill, "
+                "as the server does"
+            )
+    return sql
+
+
 def _args(bound: dict[str, str]) -> list[str]:
     """The bound parameters as command-line flags. No argument can carry a NUL, and
     ClickHouse reads `\\0` in a parameter's value as one."""
@@ -79,7 +113,7 @@ def _args(bound: dict[str, str]) -> list[str]:
 
 def _raw(sql: str, params: dict[str, Any] | None, *, path: Path) -> bytes:
     """What `sql` prints in the FORMAT it names, in the database kept under `path`."""
-    _, bound = bind_query(sql, params or {}, UTC)
+    _, bound = bind_query(_filled(sql), params or {}, UTC)
     out = subprocess.run(
         [
             CLICKHOUSE or "clickhouse",
@@ -108,7 +142,7 @@ def _output(
 ) -> list[Any]:
     """The parsed lines `sql` prints in `fmt` after the `setup` statements (see `run`),
     under `settings`."""
-    script = ";\n".join(["CREATE DATABASE IF NOT EXISTS loom", *setup, sql])
+    script = ";\n".join(["CREATE DATABASE IF NOT EXISTS loom", *setup, _filled(sql)])
     # The server's own binder, which also keeps a DateTime64 value's fraction; the
     # session is in UTC, as the server's is, since a zone-less one is read in it.
     _, bound = bind_query(script, params or {}, UTC)

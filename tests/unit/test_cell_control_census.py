@@ -388,6 +388,9 @@ GENERIC_SQL_EXCLUSIONS = {
         ("_purge_slice", "DELETE FROM", "{AUDIT_TABLE}"): 1,
         # The link, alias and facet tables of `RETRACTED_BELOW` and their view targets.
         ("_purge_retracted", "DELETE FROM", "{table}"): 1,
+        # A kept page's named revisions, over the tables of `_NAMED` and the audit samples.
+        ("purge_revisions", "DELETE FROM", "{table}"): 1,
+        ("purge_revisions", "DELETE FROM", "{AUDIT_TABLE}"): 1,
     },
     "server/knowledge/store/document_removals.py": {
         ("delete_finished", "DELETE FROM", "{TABLE}"): 1
@@ -411,6 +414,11 @@ GENERIC_SQL_EXCLUSIONS = {
         ("", "INSERT INTO", "{LINK_TABLE}"): 1,
         ("", "INSERT INTO", "{ALIAS_TABLE}"): 1,
         ("", "INSERT INTO", "{FACET_TABLE}"): 1,
+        # A decision's lineage erase (`assert_lineage_links`): every version of each lineage
+        # key the decision holds that its write does not keep (`Plan.dropped_keys`), end rows
+        # and link rows (`ENDS_TABLE`, loom.item_link_ends; `LINK_TABLE`, loom.item_links).
+        ("delete_owned_keys", "DELETE FROM", "{ENDS_TABLE}"): 1,
+        ("delete_owned_keys", "DELETE FROM", "{LINK_TABLE}"): 1,
     },
     # The audit chain's markers of the read receipts a delete removes (`MARKERS`,
     # loom.audit_removal_markers), written before each receipt delete.

@@ -54,7 +54,7 @@ from server.code.app.index.compiler_tier import (
     run_harness,
     run_tier,
 )
-from server.code.app.index.gitrepo import auth_env, communicate_or_kill, git_config_env
+from server.code.app.index.gitrepo import auth_env, communicate_or_kill, git_args, git_config_env
 from server.code.app.index.sandbox import tool_mounts
 from server.code.app.index.typescript_dependencies import (
     LOCKFILES,
@@ -215,6 +215,9 @@ def _harness_env(
     env = {
         **passthrough_env(cfg),
         **git_config_env(),
+        # Keep the shipped pnpm from fetching a repository's pinned packageManager
+        # version during install or the harness's offline `pnpm ls` call.
+        "pnpm_config_pm_on_fail": "ignore",
         # the binary's directory first: an npm-installed scip-typescript sits
         # beside the pnpm / node shims the harness needs
         "PATH": f"{binary.parent}:{os.environ.get('PATH', os.defpath)}",
@@ -240,7 +243,7 @@ async def _lockfile_changed(checkout: Path, base: str, head: str) -> bool:
         "git",
         "-C",
         str(checkout),
-        "diff",
+        *git_args("diff"),
         "--name-only",
         "--no-renames",
         base,

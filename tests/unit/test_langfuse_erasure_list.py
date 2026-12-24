@@ -72,6 +72,34 @@ def _page(ids: list[str], total_pages: int) -> _Resp:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "total",
+    ["many", [2], float("inf"), True, 1.5],
+    ids=["text", "list", "infinite", "true", "fraction"],
+)
+async def test_a_page_count_that_is_no_number_refuses_a_truncated_set(backend, total) -> None:
+    """Fails when a `meta.totalPages` that is no number raises an error that is not the
+    backend's, or is read as a number: `int` reads `true` and `1.5` as 1, which ends the
+    lookup after page 1. The lookup cannot tell whether more pages exist, which it refuses
+    with its own error, as for a page with no count."""
+    c = _Client([_page(["a", "b"], total)])
+    with pytest.raises(eb.ErasureBackendError, match="totalPages"):
+        await backend._find_trace_ids_v3(c, tags=["org:o"], user_id="", first=0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("pages", "total"), [(1, 0), (1, -1), (2, 1)])
+async def test_a_page_count_below_a_page_that_held_rows_refuses_a_truncated_set(
+    backend, pages: int, total: int
+) -> None:
+    """Fails when a `meta.totalPages` below the page just read ends the lookup there: the
+    page held rows, so the count is wrong and more may exist."""
+    c = _Client([_page([f"t{n}"], 2 if n < pages else total) for n in range(1, pages + 1)])
+    with pytest.raises(eb.ErasureBackendError, match=f"below page {pages}"):
+        await backend._find_trace_ids_v3(c, tags=["org:o"], user_id="", first=0)
+
+
+@pytest.mark.asyncio
 async def test_lookup_asks_for_core_fields_and_follows_pages(backend) -> None:
     c = _Client([_page(["a", "b"], 2), _page(["c"], 2)])
     ids = await backend._find_trace_ids_v3(c, tags=["namespace:x", "org:o"], user_id="", first=0)
@@ -219,6 +247,22 @@ async def test_an_unreadable_server_version_fails_closed(backend, resp) -> None:
     with pytest.raises(eb.ErasureBackendError, match="server version"):
         await backend.find_trace_ids(c, tags=["org:o"])
     assert len(c.calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "version", ["\u00b2.1.0", pytest.param("9" * 5000 + ".0.0", id="5000 digits")]
+)
+async def test_a_major_version_that_is_no_short_ascii_number_fails_closed(backend, version) -> None:
+    """Fails when the major version is read with `str.isdigit` alone, which passes digits
+    `int` refuses and sets no length: the lookup would raise an error that is not the
+    backend's, where a version it cannot read fails the step closed. The error holds the
+    version cut as the backend cuts every upstream text it logs."""
+    c = _Client([_health(version)])
+    with pytest.raises(eb.ErasureBackendError, match="server version") as refused:
+        await backend.find_trace_ids(c, tags=["org:o"])
+    assert len(c.calls) == 1
+    assert "9" * (eb.LOG_ERROR_TEXT_LIMIT + 1) not in str(refused.value)
 
 
 @pytest.mark.asyncio

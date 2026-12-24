@@ -311,6 +311,9 @@ export interface NamespaceInfo {
   /** Whether every server keeps the rule, which a turn-on waits for. Absent from a server a
    *  release behind. */
   memory_protection_ready?: boolean;
+  /** What reads make of a memory whose linked code changed or is gone: `retire_removed`, which
+   *  a missing value means too, `flag` or `revise`. */
+  code_change_policy?: string | null;
   /** How many memories `memory_protection` covers; null when they were not counted. */
   protected_counts?: ProtectedCounts | null;
   daily_cost_cap_usd?: number;
@@ -345,6 +348,9 @@ export interface NamespaceInfo {
   archived_down_rank_factor?: number | null;
   /** The attribution opt-out list, oldest first; null unless the caller administers it. */
   attribution_opt_out?: OptOutEntry[] | null;
+  /** "deny" when facet counts and group-by on person facets are refused here; absent from a
+   *  server that does not keep the setting. */
+  facet_person_grouping?: PersonGrouping | null;
   created_at: string;
   updated_at: string;
 }
@@ -375,6 +381,9 @@ export interface AttributionPreview {
   preview_sha256: string;
 }
 
+/** Whether reads may count or group by a namespace's person facets. */
+export type PersonGrouping = "allow" | "deny";
+
 /** The settings a namespace (`namespace.register`) and a collection
  *  (`collection.settings_set`) both take, each sent only when set, and the dry run and
  *  confirmation of a change the server previews. */
@@ -385,6 +394,7 @@ export interface SharedSettingsFields {
   preferred_namespaces?: string[];
   attribution_opt_out_add?: string[];
   attribution_opt_out_remove?: string[];
+  facet_person_grouping?: PersonGrouping;
   dry_run?: boolean;
   preview_sha256?: string;
 }
@@ -395,6 +405,7 @@ const SHARED_SETTINGS = Object.keys({
   preferred_namespaces: 1,
   attribution_opt_out_add: 1,
   attribution_opt_out_remove: 1,
+  facet_person_grouping: 1,
   dry_run: 1,
   preview_sha256: 1,
 } satisfies Record<keyof SharedSettingsFields, 1>) as (keyof SharedSettingsFields)[];
@@ -933,6 +944,11 @@ export interface ErasureListRow extends ErasureHoldFields {
   documents_rewritten?: number | null;
   turns_removed?: number | null;
   decisions_purged?: number | null;
+  /** Its derived rows by kind (`document`, `memory`, `shadow`), as `ErasureStatus` answers
+   *  them; absent from a server a release behind. */
+  derived_erased?: Record<string, number> | null;
+  derived_scrubbed?: Record<string, number> | null;
+  derived_outside_scope?: number | null;
 }
 
 /** Mirrors `server/erasure/api/erasure.py::WaitingOnHold`: documents of an erasure a
@@ -1101,6 +1117,27 @@ export interface ErasureStatus extends ErasureHoldFields, MemoriesWrittenLeftFie
   unattributed?: string | null;
   /** The fixed words for what the erasure covered, for the kind of view its requester had. */
   scope_sentence?: string | null;
+  /** A speaker erasure's derived rows by kind (`document`, `memory`, `shadow`): erased with
+   *  every version, and kept with their earlier versions that quote the person scrubbed. A
+   *  held document counts erased once its hold is released, where you administer. */
+  derived_erased?: Record<string, number> | null;
+  derived_scrubbed?: Record<string, number> | null;
+  derived_outside_scope?: number | null;
+  /** Held derived documents still waiting for their hold's release, where you administer. */
+  held_derived?: { namespace: string; source_uri: string }[] | null;
+  /** The same words on every person receipt. */
+  held_sentence?: string | null;
+  derived_line?: string | null;
+  /** The namespaces its scope names, and each other one in your view where it erased or
+   *  scrubbed a decision or derived row. */
+  reached_namespaces?: string[] | null;
+  /** The decisions and derived rows it left outside its reach and recorded so a later
+   *  preview lists them (a decision found there by its key alone is counted only): 0 when
+   *  it recorded none, null for a person erasure whose steps ran on a build that records
+   *  no copies. And who erases them: the same words on every person receipt that answers
+   *  `outside_left`. */
+  outside_left?: number | null;
+  outside_line?: string | null;
 }
 
 /** Mirrors `server/erasure/api/erasure.py::CopyReachedOut`: one store an erasure reached. */

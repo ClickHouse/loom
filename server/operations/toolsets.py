@@ -78,6 +78,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # An admin's inventory of stored credentials, read on the dashboard or the CLI:
         # nothing a chat needs, and no credential an agent should be shown.
         "credentials.list",
+        # A namespace admin confirms an agent's finding: a confirmation says a person
+        # decided it.
+        "knowledge.links.confirm",
         # A person removes a live source and its stored credential.
         "live.source.remove",
         # A person approves a live source's spec by its digest: what agents may run.
@@ -107,6 +110,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # A person proves their own email alias by signing in with it, from a form their
         # browser posts: a ticket in a chat proves nothing.
         "person.alias_confirm",
+        # An org admin designates the source whose directory every source declaring org
+        # group evidence trusts: a person decides it, never a session on their token.
+        "org.set_identity_source",
         # Only the person approves a bot reading as them, signed in on the page the bot's
         # link opens: an agent holding the link must not approve it.
         "delegation.grant",
@@ -192,6 +198,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "org.issuers.get",
         "org.issuers.set",
         "org.issuers.delete",
+        # The read of its identity source, whose directory every source declaring org group
+        # evidence trusts; designating one, org.set_identity_source, is hidden above.
+        "org.identity_source",
         # The mail domains whose people join it at their first sign-in.
         "org.domain.add",
         "org.domain.verify",
@@ -306,6 +315,7 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # A session that read a draft must not publish it: a decision on a skill is an
         # administrator's, made outside the chat.
         "skill.decide",
+        "skill.review",
         # A person decides which names are one entity, from where a wrong join shows; an
         # agent reads the decisions with entity.history and tells the user.
         "entity.decide",

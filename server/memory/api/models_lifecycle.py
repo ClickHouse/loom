@@ -128,6 +128,11 @@ class DefinitionEntry(BaseModel):
     lapse_reason: LapseReason | None = None
     # The names a governed definition loses to another that holds them.
     lost: list[LostName] = Field(default_factory=list)
+    # The class the fence reads the definition's names by, not stored provenance: the
+    # class of the namespace-wide memory it was promoted from while that memory holds its
+    # text, and `imported` when the source changed, is gone, lapsed alone or names no
+    # class. "" for a capped entry, which serves no names.
+    source_class: str = ""
 
 
 class MemoryDefinitionsListOutput(AudienceEcho):
@@ -470,6 +475,9 @@ class MemoryEvidenceItem(BaseModel):
     # True when `thread_id` names a conversation the caller can open; null when the turn's
     # capture named no session, the item is a memory, or its evidence row is not readable.
     recorded: bool | None = None
+    # The class the fence reads a `derived` item by: its source memory's stored class,
+    # `imported` for a row that names none; "" for a turn, which is read as the memory's.
+    source_class: str = ""
 
 
 class MemoryEvidenceOutput(DecisionTrustOptional, AudienceEcho):
@@ -481,6 +489,9 @@ class MemoryEvidenceOutput(DecisionTrustOptional, AudienceEcho):
     memory_id: str = ""
     # The memory's value as text, clipped to 2000 characters.
     value: str = ""
+    # How the memory's content entered memory, as the row stores it, `imported` for a row
+    # that names none (`provenance.fenced_class`); "" when not found.
+    source_class: str = ""
     # One item per live evidence link on this page, ordered by `observed_at`.
     items: list[MemoryEvidenceItem] = Field(default_factory=list)
     # True when the memory has more live links than `limit`.
@@ -521,7 +532,7 @@ class MemoryProvenanceOutput(AudienceEcho):
     # False when no live row has the key under the caller's identity; the rest is then empty.
     found: bool
     # The row's raw `source_trace` as written; empty for a memory added manually.
-    source_trace: str = ""
+    source_trace: Annotated[str, CONTENT] = ""
     # conversation | learning | run | contrast | document | memory | extracted | observed |
     # consolidated | app | manual | other (derived at read time from the source_trace
     # convention, as the `source.kind` of `memory.proposals`)
@@ -531,7 +542,9 @@ class MemoryProvenanceOutput(AudienceEcho):
     actor: str = ""
     # The row's stamped provenance class (`asserted`, `extracted`, …); see `actor` above.
     source_class: str = ""
-    source_label: str = ""  # human-readable origin
+    # The origin in words: Loom's for a trace convention it knows, else the trace as
+    # its writer wrote it (`_source_label`).
+    source_label: Annotated[str, CONTENT] = ""
     # The conversation thread id, set only when `source_trace` is `conversation:<id>`.
     thread_id: str = ""
     # Whether the source conversation is live for the caller: one of its turns is still
@@ -627,6 +640,11 @@ class _StackEntry(DecisionTrustOptional, KindStateOptional):
     # The PR or issue whose merge or close makes a pinned or recent entry out of date; off
     # the wire when none does.
     event: EventFlag | None = None
+    # How the entry's text entered Loom: the memory's class for a pinned, recent or
+    # procedure entry, the document's for a knowledge one, `imported` for a row that names
+    # none (`provenance.fenced_class`); "" for the profile, which is rendered from many
+    # memories.
+    source_class: str = ""
 
     @model_serializer(mode="wrap")
     def _omit_no_event(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:

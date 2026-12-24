@@ -266,7 +266,9 @@ class QueryReceipt(BaseModel):
 class KnowledgeQueryOutput(AudienceEcho):
     # The result's columns, in order.
     columns: list[QueryResultColumn]
-    # The result's rows; a decimal or an integer JSON cannot hold exactly is its text.
+    # The result's rows; a decimal or an integer JSON cannot hold exactly is its text, and
+    # a facets dataset groups a field whose class your access does not include as
+    # `masked`, with null for every aggregate of it but `count`.
     rows: list[list[Any]]
     # With no aggregates, each returned row's row id in each dataset, in the plan's dataset order.
     row_ids: list[list[int]] = Field(default_factory=list)

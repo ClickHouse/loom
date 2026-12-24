@@ -122,8 +122,10 @@ read reaches a mirror.
    else's names none.
 2. **The funnel refuses every tombstone.** `server/knowledge/store/documents.py`
    `insert_many`, which every document write goes through, reads the holds of each
-   namespace it tombstones in and refuses a held address with the same 423. Under the
-   Postgres memory authority this runs before the head commits.
+   namespace it tombstones in and refuses a held address with the same 423. A derived
+   shadow has no holds of its own: a tombstone stored there is checked under its
+   target's holds, and the refusal names the target. Under the Postgres memory authority
+   this runs before the head commits.
 3. **Internal callers keep the document.** The sync's retirement of an absent document,
    a removed source's retirement, a repository's document retirement and the undo of an
    interrupted restore catch the refusal, log it and leave the document as it is. The
@@ -382,8 +384,10 @@ A source's own retention is not a table TTL, and is the setting to use beside ho
 Every hold op needs the admin role on the hold's namespace. `knowledge.get`,
 `knowledge.list`, `knowledge.source.list` and `knowledge.source.inspect` add `on_hold`,
 `hold_ids` and, for a source, `documents_on_hold` to a namespace admin's answer, and leave
-them out of anyone else's. A writer whose delete is refused learns that a namespace admin
-preserves the document, and nothing about the matter.
+them out of anyone else's. In that admin's answer, a held document's `knowledge.list` row
+carries `on_hold` and `hold_ids` whatever `fields` the call names; a `knowledge.get` that
+names `fields` answers them only when it names them. A writer whose delete is refused
+learns that a namespace admin preserves the document, and nothing about the matter.
 
 `knowledge.legal_hold.list` with `namespaces: ["*"]` lists the holds of every namespace of
 the org that the caller may read. It needs an org admin signed in itself, reads the
@@ -703,9 +707,17 @@ each original a stored version of it names, unless a stored version of another d
 under an active hold names the original, a held head not yet published names it, a
 version stored or not yet settled at such a head's address names it, or a stored version
 of another document the user wrote names it. Another document the user wrote is read
-from the document versions ClickHouse stores. The bytes and the catalog row go with the
+from the document versions ClickHouse stores and, before them, from the user's writes of
+the namespace that are not a stored version yet: an unexpired upload, an open ingestion
+job and, under the Postgres authority, a delivery not yet settled. An original one of
+them names stays, with the user's upload record of it, its catalog row and its bytes.
+For an open ingestion job these are the file it was uploaded with, the transcript it
+reads and the artifact it stored.
+The bytes and the catalog row go with the
 record only where a user's erasure with no hold deletes them: where no other writer's
 live document, unexpired upload or open job names them.
+An open ingestion job of another writer names what the user's own does: the file it was
+uploaded with, the transcript it reads and the artifact it stored.
 The release leg
 reads the held heads of the namespace not yet published before the stored versions: an
 original one of them names stays, and a released document with such a head at its
@@ -719,11 +731,12 @@ entry of the erasure's `waiting_on_holds`, with a null `hold_id` where no active
 keeps the document, and `postgres.parked_knowledge_deliveries` of
 `GET /v1/health?include=postgres` counts the delivery.
 A record the release keeps, since a document that came under a hold after the erasure
-names its original or no stored version of the released documents names it (the version
-merged away while the hold was active, or the released document was removed before the
-leg ran), stays until the originals sweep deletes the original with its upload records
-or the user's erasure is requested again, which waits at a document still held and
-deletes the record with none. The census counts a user's upload records in
+names its original, a write of the user's not yet stored names it, or no stored version
+of the released documents names it (the version merged away while the hold was active,
+or the released document was removed before the leg ran), stays until the originals
+sweep deletes the original with its upload records or the user's erasure is requested
+again, which waits at a document still held and deletes the record with none.
+The census counts a user's upload records in
 a held namespace but those of
 the kept originals, so a record the step left fails the erasure. Its counts of the
 document tables leave out the documents ClickHouse lists as held: while a document is
@@ -836,6 +849,12 @@ scrubs it. Two edges go although a hold keeps one end of them:
   the edge names an address of the erased namespace. Keeping the edge would take a wait
   row in the other namespace and a census that counts across namespaces.
 
+**Entity mention links.** A person's erasure (`entity.erase_person` in a user saga,
+`speaker.entities` in a speaker saga) does not run beside the holds: it deletes the mention links
+that name the person's entity records, a held document's included. Its plan is read from those
+records, which the step deletes last, so a release leg would have nothing left to find the held
+links by ([entity identity](entity-identity.md#erasure)). The held document and its text stay.
+
 **The index.** No statement deletes a `loom.chunk_vectors` row: the table is partitioned
 by namespace and carries an HNSW index. A held namespace's index partitions are dropped
 and the build refills them from the chunks the hold kept (`rebuild_document_index`), with
@@ -849,7 +868,10 @@ name an original of the user's upload records, and both are counted below.
 `erasure.request`, `erasure.status` and
 `erasure.list` answer an admin of the namespaces `held_skipped`, the documents the erasure
 skipped, and
-`waiting_on_holds`, per hold the documents not erased yet. A document counts under the
+`waiting_on_holds`, per hold the documents not erased yet. A person erasure's derived
+documents (scope types `speaker_derived` and `speaker_derived_scrub`) wait apart and count
+in neither ([speaker erasure](speaker-erasure.md#legal-holds-and-release)). A document
+counts under the
 lowest active hold that keeps it now: through the source it recorded, its address, or
 another `source:` tag of its head. Rows are counted in groups, and only a row that a hold
 keeps by address or by another tag is read on its own. An entry's `hold_id` is null when
@@ -872,7 +894,12 @@ namespace's removal from a `loom authority migrate` pre-copy under the ClickHous
 version of its documents names, but one a stored version of another document under an
 active hold names, one a held head not yet published names or a version stored or not yet
 settled at such a head's address names, and one a stored version of another document the
-user wrote names. Under the filter it deletes the user's upload records of those
+user wrote names, and one a write of the user's in the namespace names that is not a
+stored version yet (an unexpired upload, an open ingestion job, under the Postgres
+authority a delivery not yet settled). An open ingestion job, the user's or another
+writer's, names the file it was uploaded with, the transcript it reads and the artifact
+it stored.
+Under the filter it deletes the user's upload records of those
 originals, and their bytes and catalog rows where no other writer's live document,
 unexpired upload or open job names them.
 A namespace's runner erases the originals the heads of its documents name and no other
@@ -967,8 +994,9 @@ store's own copies) before an org is deleted.
 - Only a namespace admin learns a hold's id or matter.
 - A reconcile writes only rows a hold write wrote, at their own versions, and never moves
   a hold back to an older version: it places no hold and releases none.
-- An erasure skips every document a hold covers and finishes for it once no hold does; a
-  namespace with an active hold is never removed. No document moves from an address an
+- An erasure skips every document a hold covers and finishes for it once no hold does, but
+  for the mention links a person's erasure deletes with their entity records; a namespace with
+  an active hold is never removed. No document moves from an address an
   erasure waits on, or to one, until the release leg has run for it.
 
 ## Related

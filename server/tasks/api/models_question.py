@@ -92,14 +92,17 @@ class QuestionPrecedent(DecisionTrustOptional):
     memory_key: str
     # The namespace the decision was found in.
     namespace: str
+    # `imported` or `external` for a decision copied from outside Loom, whose text MCP
+    # fences as data; '' otherwise.
+    source_class: str = ""
     # The question the decision answered.
     scenario: Annotated[str, CONTENT] = ""
     # What was decided.
     outcome: Annotated[str, CONTENT] = ""
     # How like this question it is, 0 to 1.
     similarity: float = 0.0
-    # Who decided.
-    decision_maker: str = ""
+    # Who decided, as the decision's writer named them.
+    decision_maker: Annotated[str, CONTENT] = ""
     # How the answer reached Loom.
     answered_via: str = ""
     # Whom the question was for; '' for anyone.
@@ -120,8 +123,9 @@ class QuestionAnswer(BaseModel):
     text: str = ""
     # The answerer's note.
     note: Annotated[str, CONTENT] = ""
-    # Who answered; for a settled question, who made the decision that settled it.
-    answered_by: str = ""
+    # Who answered; for a settled question, who made the decision that settled it, as its
+    # writer named them.
+    answered_by: Annotated[str, CONTENT] = ""
     # How the answer reached Loom: dashboard, cli, in_session, mcp, agent_http or http.
     answered_via: str = ""
     # When the answer was recorded.
@@ -132,6 +136,9 @@ class QuestionAnswer(BaseModel):
     decision_namespace: str = ""
     # The decision record version this answer reads (memory.record_history takes it).
     decision_record_id: str = ""
+    # `imported` or `external` when that decision was copied from outside Loom, whose label,
+    # text, note and decision maker MCP fences as data; '' otherwise.
+    source_class: str = ""
 
 
 class QuestionAskOutput(AudienceEcho):

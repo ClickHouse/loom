@@ -42,6 +42,7 @@ _ALLOWED_KEYS = {
     "stage",
     "state",
     "relation",
+    "rule",
 }
 
 _FORBIDDEN_SUBSTRINGS = (
@@ -852,6 +853,37 @@ def test_governance_removals_count_by_kind_cause_and_reason_only(monkeypatch) ->
     assert deferred.calls == [(3, unasked), (1, asked)]
 
 
+def test_archive_imports_count_by_outcome_reason_and_state_only(monkeypatch) -> None:
+    messages, documents, jobs, seconds = _Recorder(), _Recorder(), _Recorder(), _Recorder()
+    monkeypatch.setattr(m, "_archive_messages", messages)
+    monkeypatch.setattr(m, "_archive_documents", documents)
+    monkeypatch.setattr(m, "_archive_jobs", jobs)
+    monkeypatch.setattr(m, "_archive_job_seconds", seconds)
+    m.record_archive_import(outcome="written", reason="", messages=12, documents=3)
+    m.record_archive_import(outcome="skipped", reason="secret_refused", messages=2)
+    m.record_archive_import(outcome="written", reason="", messages=0)
+    m.record_archive_job(state="done", seconds=42.5)
+    m.record_archive_job(state="failed", seconds=-1.0)  # a clock that stepped back
+    assert messages.calls == [
+        (12, {"outcome": "written", "reason": ""}),
+        (2, {"outcome": "skipped", "reason": "secret_refused"}),
+    ]
+    assert documents.calls == [(3, {})]
+    assert jobs.calls == [(1, {"state": "done"}), (1, {"state": "failed"})]
+    assert seconds.calls == [(42.5, {"state": "done"}), (0.0, {"state": "failed"})]
+
+
+def test_archive_import_recording_never_raises(monkeypatch) -> None:
+    class Broken:
+        def add(self, *_: object, **__: object) -> None:
+            raise RuntimeError("the exporter broke")
+
+    monkeypatch.setattr(m, "_archive_messages", Broken())
+    monkeypatch.setattr(m, "_archive_jobs", Broken())
+    m.record_archive_import(outcome="written", reason="", messages=1, documents=1)
+    m.record_archive_job(state="done", seconds=1.0)
+
+
 def test_store_check_counts_by_mode_and_verdict_only(monkeypatch) -> None:
     checked = _Recorder()
     monkeypatch.setattr(m, "_store_check_checked", checked)
@@ -1109,3 +1141,25 @@ def test_link_target_check_metrics_never_raise(monkeypatch) -> None:
     monkeypatch.setattr(m, "_links_unresolved", Broken())
     m.record_link_target_checks({"resolved": 1})
     m.set_links_unresolved_ratio({"references": [1, 1]})
+
+
+def test_a_derived_rule_walk_records_its_rule_and_counts_by_outcome(monkeypatch) -> None:
+    seconds, cuts, evaluations = _Recorder(), _Recorder(), _Recorder()
+    monkeypatch.setattr(m, "_link_read_seconds", seconds)
+    monkeypatch.setattr(m, "_link_read_cuts", cuts)
+    monkeypatch.setattr(m, "_links_derived_evaluations", evaluations)
+    m.record_link_read(0.25, depth=1, cuts=["nodes"])
+    m.record_link_read(0.5, depth=2, rule="owned_by")
+    assert seconds.calls == [
+        (0.25, {"depth": "1", "rule": ""}),
+        (0.5, {"depth": "2", "rule": "owned_by"}),
+    ]
+    assert cuts.calls == [(1, {"reason": "nodes"})]
+    for outcome in ("ok", "cut", "relation_retired", "unheard_of"):
+        m.record_derived_evaluation(outcome)
+    # an outcome outside the closed set is dropped
+    assert evaluations.calls == [
+        (1, {"outcome": "ok"}),
+        (1, {"outcome": "cut"}),
+        (1, {"outcome": "relation_retired"}),
+    ]

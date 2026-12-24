@@ -1298,6 +1298,15 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import redaction as R
 
     f = c["filters"]
+    await A.list_page(
+        ORG,
+        scope_where=" AND namespace = {ns:String}",
+        scope_params={"ns": NS},
+        event_type="memory.conflict_resolver",
+        resolver_memory_ids=[_UUID],
+        limit=501,
+        ch=ch,
+    )
     await A.earliest_audit_ts(ch=ch)
     await A.latest_checkpoints(10, ch=ch)
     await A.list_by_request_id("r1", ch=ch)
@@ -2180,6 +2189,7 @@ async def _skill_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, [NS, "n2"], ("save", "reject", "delete"), every=("delete",), ch=ch
     )
     await skills_repo.skill_acts(ORG, NS, "deploy-notes", ch=ch)
+    await skills_repo.approvals(ORG, NS, "deploy-notes", 1, "0" * 64, ch=ch)
     # the acts and the texts of the skills a run was served, one statement each
     await skills_repo.acts_of(ORG, NS, ["deploy-notes", "runbook"], ch=ch)
     await skills_repo.contents(
@@ -2401,6 +2411,20 @@ async def _tune_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.written_by_extraction(ORG, NS, [("a", "-", "-", "k1")], scope=scope, ch=ch)
     await store.tagged_rows(ORG, NS, "billing", scope=scope, limit=5, ch=ch)
     await store.tagged_in_other_categories(ORG, NS, "billing", scope=scope, ch=ch)
+    # The verbs facts store outside the vocabulary, the vocabulary's forms left out, and
+    # the counts of the forms a seed relation's memory-facts use reads.
+    await store.relation_verbs(
+        ORG,
+        NS,
+        scope=scope,
+        min_rows=2,
+        name_pattern="^[a-z_]+$",
+        per=1,
+        limit=6,
+        exclude=["depend_on"],
+        ch=ch,
+    )
+    await store.relation_form_counts(ORG, NS, scope=scope, forms=["caus"], ch=ch)
 
 
 async def _facts_source_status(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3162,8 +3186,9 @@ async def _attribution_optout(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The attribution opt-out reads: one namespace's stored list, a page of the namespaces
     that hold one (its cursor is bound, so one page renders the statement), the governance
     leg's state of namespaces across orgs, the org's lists a user erasure blanks the adder
-    in, and `collection.list`'s read-back of a page's lists. The case pins the ClickHouse
-    authority: under Postgres the registry reads go to its head and send no statement."""
+    in, `collection.list`'s read-back of a page's lists, and the person-grouping policies
+    whose answer decides a refused count. The case pins the ClickHouse authority: under
+    Postgres the registry reads go to its head and send no statement."""
     from server.erasure.store import steps_principals
     from server.identity.store import namespaces as namespaces_repo
     from server.knowledge.store import attribution_optout as store
@@ -3173,6 +3198,7 @@ async def _attribution_optout(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.read_leg_states([(ORG, NS), ("o2", "n2")], ch=ch)
     await steps_principals.opt_out_lists(ORG, ch=ch)
     await namespaces_repo.opt_out_lists(ORG, [NS, "n2"], ch=ch)
+    await namespaces_repo.person_grouping(ORG, [NS, "n2"], ch=ch)
 
 
 async def _waiting_corrections(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3511,6 +3537,24 @@ async def _memory_evidence_turns(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     inp = MemoryEvidenceInput(org=ORG, namespace=NS, agent=AGENT, memory_key="k1")
     await evidence_turns.evidence_rows(ch, inp, [_UUID], scope)
+
+
+async def _memory_evidence_memories(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The memory rows `memory.evidence` reads with their class: the key's head under a
+    `*` user or session, and the source memories a derived row's links cite."""
+    from server.memory.api.models_lifecycle import MemoryEvidenceInput
+    from server.memory.app import evidence_reads
+
+    scope = (
+        WHOLE_NAMESPACE
+        if c["scope"] == "namespace"
+        else ReadFilters(scope="own_session", user_id="u1", session_id="s1")
+    )
+    inp = MemoryEvidenceInput(
+        org=ORG, namespace=NS, agent=AGENT, user_id="*", session_id="*", memory_key="k1"
+    )
+    await evidence_reads._key_head(ch, inp, scope)
+    await evidence_reads._source_memories(ch, inp, [_UUID], scope)
 
 
 _EVIDENCE_TURN_ROWS = rows_by_substring(
@@ -4004,6 +4048,14 @@ def cases() -> list[Case]:
             _memory_evidence_turns,
             {"scope": ("namespace", "own_session")},
             rows=_EVIDENCE_TURN_ROWS,
+        )
+    )
+    out.append(
+        Case(
+            "memory_evidence_memories",
+            "server.memory.app.evidence_reads",
+            _memory_evidence_memories,
+            {"scope": ("namespace", "own_session")},
         )
     )
     out.append(

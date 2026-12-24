@@ -16,13 +16,15 @@ import dataclasses
 import json
 import re
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from server.core import governance_journal
+from server.core.governance_journal import GovernanceBypass
 from server.knowledge.app import entity_link_reads
 from server.knowledge.domain.addresses import key
 from server.memory.app import entity_suggest_pass as sp
@@ -589,6 +591,21 @@ async def test_a_dropped_pair_ages_out_whole_then_may_open_again(world: World) -
     assert world.suggestions()[row.ends].state == "open"
 
 
+async def test_the_age_out_deletes_inside_its_housekeeping_path(
+    census_guard: Callable[[Any], None],
+) -> None:
+    """Fails when the delete of the suggestions dropped past the keep window runs outside
+    `entity.suggestion_expiry`: the strict guard over the census raises on it."""
+    row = {"kind": "service", "left_address": "a", "right_address": "b", "version": 1}
+    ch = RecordingCH().on(pairs_store.EXPIRED_DROPPED, [row])
+    census_guard(ch)
+    assert await sp._age_out(ch, ORG, "eng") == 1  # type: ignore[arg-type]
+    [delete] = ch.statements("DELETE FROM", kind="execute")
+    assert delete.sql == pairs_store.DELETE_SUGGESTIONS
+    with pytest.raises(GovernanceBypass):
+        governance_journal.observe_statement(delete.sql)
+
+
 async def test_the_cap_drops_the_oldest_open_suggestions(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -895,7 +912,6 @@ def test_every_read_by_ends_takes_two_index_branches_and_no_or_across_the_ends()
         pairs_store.OPEN_NAMING,
         pairs_store.SHUT_NAMING,
         pairs_store.OPEN_SUGGESTION_FORMS,
-        pairs_store.DECISIONS_AMONG,
     ):
         assert not re.search(r"left_address IN [^)]* OR right_address", sql)
 
@@ -969,6 +985,23 @@ async def test_reads_and_deletes_bind_their_lists_a_form_field_at_a_time() -> No
                 assert sum(map(rendered_width, value)) <= FIELD_BYTES, name
     assert sum(len(s.params["pairs"]) for s in reads) == len(pairs)
     assert sum(len(s.params["cuts"]) for s in deletes) == len(cuts)
+
+
+async def test_the_decisions_between_wide_ends_or_each_end_inside_its_own_terms() -> None:
+    # ends wider than one parameter: each end's terms are ORed inside its own
+    # parentheses, and the two ends are ANDed, never ORed across
+    ch = RecordingCH().on(pairs_store.TABLE, [])
+    wide = [f"entity:person/{n:060}" for n in range(2_000)]
+    await pairs_store.decisions_among("acme", "person", [("people", wide)], ch=ch)  # type: ignore[arg-type]
+    (read,) = ch.calls
+    names = [name for name in read.params if name.startswith("ends")]
+    assert len(names) > 1 and sorted(e for n in names for e in read.params[n]) == wide
+
+    def end(column: str) -> str:
+        return "(" + " OR ".join(f"{column} IN {{{n}:Array(String)}}" for n in names) + ")"
+
+    both = f"revoked_at IS NULL AND {end('left_address')} AND {end('right_address')} AND ("
+    assert both in " ".join(read.sql.split())
 
 
 def test_aged_out_rows_are_deleted_up_to_their_own_cut_and_decisions_never() -> None:

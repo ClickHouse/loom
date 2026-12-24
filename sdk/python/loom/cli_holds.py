@@ -584,15 +584,17 @@ def _removes(args: argparse.Namespace) -> bool:
 
 
 def preview_lines(
-    args: argparse.Namespace, hold: Mapping[str, Any], would_run: Mapping[str, Any]
+    args: argparse.Namespace, hold: Mapping[str, Any] | None, would_run: Mapping[str, Any]
 ) -> list[str]:
     """A release's or a removal's preview: what it stops preserving, then what it lets
-    run."""
+    run. A release names the hold's matter, '-' for a hold without one, and no matter
+    for a hold that was not read (`hold` None)."""
     label, namespace = hold_label(args), _line(args.namespace)
     let_go = int(would_run.get("documents_let_go") or 0)
     if args.holds_cmd == "release":
+        matter = "" if hold is None else f", {_line(hold.get('reason') or '-')}"
         first = (
-            f"Releasing {label} ({namespace}, {_line(hold.get('reason') or '-')}) stops "
+            f"Releasing {label} ({namespace}{matter}) stops "
             f"preserving its {_plural(let_go, 'document')}"
         )
     else:
@@ -870,6 +872,31 @@ async def _call(args: argparse.Namespace, base_url: str | None, body: dict[str, 
         return await agent.call(OPS[args.holds_cmd], body)
 
 
+# The longest a refused release's preview waits for the requests that read the hold it
+# names, the first of their session included: the refusal already carries everything
+# else the preview prints.
+_HOLD_READ_S = 10.0
+
+
+async def _shown(args: argparse.Namespace, base_url: str | None) -> Mapping[str, Any] | None:
+    # The refused release already said which org the command acts in.
+    async with _session(args, base_url, quiet=True) as agent:
+        shown = await agent.call(OPS["show"], {"hold_id": args.hold_id})
+    hold: Mapping[str, Any] | None = shown.get("hold")
+    return hold
+
+
+def _read_hold(args: argparse.Namespace, base_url: str | None) -> Mapping[str, Any] | None:
+    """The hold as `show` reads it, without its documents. None when the read fails in
+    any way a request can, answers no hold or has its requests take longer than
+    `_HOLD_READ_S`: the preview that reads it is printed without the hold's matter, and
+    the read's own failure is not."""
+    try:
+        return asyncio.run(asyncio.wait_for(_shown(args, base_url), _HOLD_READ_S))
+    except cli_output.FAILURES:  # the bound's TimeoutError is an OSError
+        return None
+
+
 def _confirm_at_terminal(
     args: argparse.Namespace, base_url: str | None, body: dict[str, Any]
 ) -> int:
@@ -898,7 +925,10 @@ def _needs_confirm(args: argparse.Namespace, base_url: str | None, e: LoomError)
     if sys.stdin.isatty():
         return _confirm_at_terminal(args, base_url, _body(args))
     would_run = e.detail.get("would_run") or {}
-    _print(args, [*preview_lines(args, {}, would_run), _OFF_TERMINAL])
+    # The refusal carries what the change lets run and no hold. A release's preview names
+    # the hold's matter, as its dry run does, so it reads the hold; a removal's names none.
+    hold = _read_hold(args, base_url) if args.holds_cmd == "release" else None
+    _print(args, [*preview_lines(args, hold, would_run), _OFF_TERMINAL])
     return 1
 
 

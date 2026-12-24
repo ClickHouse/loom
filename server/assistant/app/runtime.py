@@ -78,6 +78,7 @@ from server.core.read_envelope import Coverage
 from server.identity.domain.read_scope import request_read_narrowed
 from server.knowledge.app import source_access
 from server.llm.customer import ModelCallsDisabled, switched_off
+from server.memory.app import run_reads
 from server.observability import metrics
 from server.observability.budget import operation_over_share
 from server.observability.consumer import ASSISTANT_CONSUMER
@@ -466,9 +467,12 @@ async def answer_token(auth: AuthInfo, org: str, namespace: str, *, mirrored: bo
     its tool calls run in the class the answer was classed in. An answer reads mirrored
     lists as its caller does: as the person the caller's token reads as
     (`reads_as_creator`), or, for a bot's own token, through the labels the bot's row
-    declares (`reads_as_bot`)."""
+    declares (`reads_as_bot`). It reads its creator's live accounts (`live_accounts`) only
+    where the caller's token does and the answer reads as that token's person."""
     jti = f"{ANSWER_JTI_PREFIX}{new_jti()}"
     claimed = current_traffic_class() or None
+    # The asking credential's kind: an answer's writes follow its asker's label rules.
+    kind = run_reads.credential_kind(auth)
     if single_user(auth):
         claims = _answer_claims(auth, org, namespace)
         return mint_token(
@@ -483,6 +487,7 @@ async def answer_token(auth: AuthInfo, org: str, namespace: str, *, mirrored: bo
             jti=jti,
             session_protection=protected_for(auth),
             traffic_class=claimed,
+            credential_kind=kind,
         )
     delegated = await delegate(
         auth,
@@ -491,16 +496,19 @@ async def answer_token(auth: AuthInfo, org: str, namespace: str, *, mirrored: bo
         scoped=True,
         ttl_seconds=int(settings.assistant_answer_ttl_s),
         is_service_account=auth.is_service_account,
+        credential_kind=kind,
         ends_with_session=True,
     )
     from server.auth.reader_identity import bot_name, reader_subject
 
     reader = reader_subject(auth)
+    reads_as_creator = bool(reader and reader == delegated.creator)
     return delegated.mint(
         auth.subject,
         consumer=ASSISTANT_CONSUMER,
         jti=jti,
-        reads_as_creator=bool(reader and reader == delegated.creator),
+        reads_as_creator=reads_as_creator,
+        live_accounts=reads_as_creator and auth.live_accounts,
         reads_as_bot=bool(bot_name(auth)),
         session_protection=protected_for(auth),
         answer_mirrors=mirrored and protected_for(auth),

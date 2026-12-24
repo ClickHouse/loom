@@ -750,7 +750,7 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.find_history_target(ORG, "00000000-0000-0000-0000-000000000001", 7, ch=ch)
     copy_key = (ORG, NS, AGENT, "-", "-", "k1")
     await M.copy_traces(copy_key, "00000000-0000-0000-0000-000000000001", 8, 9, ch=ch)
-    await M.get_canonical_row(ORG, NS, "00000000-0000-0000-0000-000000000001", ch=ch)
+    await M.canonical_refs(ORG, NS, ["00000000-0000-0000-0000-000000000001"], ch=ch)
     await M.consolidated_dependents_of(ORG, NS, "k1", ch=ch)
     await M.live_source_keys(ORG, NS, ["k1"], ch=ch)
     # The user_id axis drives a rollback's two history reads with and without a retention
@@ -806,10 +806,8 @@ _STUB_KEY = {
     "embedding_model": MODEL,
     "memory_key": "k1",
 }
-# A candidate stub and its confirmation, so the selection reaches its FINAL read.
-_STUB_ROWS = rows_by_substring(
-    {"HAVING argMax(embedding_dim": [_STUB_KEY], "PREWHERE embedding_dim": [_STUB_KEY]}
-)
+# A stub key from the first statement, so the selection reaches its FINAL read.
+_STUB_ROWS = rows_by_substring({"HAVING argMax(embedding_dim": [_STUB_KEY]})
 
 
 async def _embedding_stubs(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -890,6 +888,28 @@ async def _keys_and_fence(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import categories
 
     await categories.link_states(ORG, NS, ["k1", "k2"], ch=ch)
+
+
+async def _kind_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The read of the rows at keys behind a chain and a worklist (`kind_heads`): the
+    served rows in the caller's scope, or with `held` every row that holds its value, the
+    identity `first` names leading its key; then a write's read over the whole namespace."""
+    from server.memory.store import reads
+
+    held = c["held"]
+    pinned = ReadFilters(scope="own_user", user_id="u1", session_id=None)
+    first = (AGENT, "-", "-") if held else None
+    await reads._kind_heads(
+        ORG,
+        NS,
+        ["k1", "k2"],
+        label=label_for([NS]),
+        scope=pinned if held else WHOLE_NAMESPACE,
+        held=held,
+        first=first,
+        ch=ch,
+    )
+    await reads.kind_heads_for_write(ORG, NS, ["k1"], first=first, ch=ch)
 
 
 # The citation read's answer: one row, so the keyed value read runs.
@@ -1072,12 +1092,21 @@ async def _entity_write(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _deep_evidence(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The two reads behind hits that name their row, behind records that cite a memory or
+    name no agent, and behind both."""
+    from server.memory.api.models_search import MemorySearchInput
     from server.memory.app.deep_evidence import fetch_raw_evidence
 
+    cited = "00000000-0000-0000-0000-000000000002"
+    named = SimpleNamespace(memory_key="k1", _row_identity=("a", "u", "-"))
+    records = [
+        SimpleNamespace(memory_key="k2", _record_parent=(cited, "a", "u", "-")),
+        SimpleNamespace(memory_key="k3", _record_parent=("", "", "u", "-")),
+    ]
+    asked = {"agent": "a", "user_id": "u", "session_id": "s"} if c["asked"] else {}
     await fetch_raw_evidence(
-        org=ORG,
-        namespace=NS,
-        memory_keys=["k1", "k2"],
+        search_input=MemorySearchInput(org=ORG, namespace=NS, query="q", **asked),
+        hits={"named": [named], "record": records, "both": [named, *records]}[c["hits"]],
         max_chars_per_memory=800,
         max_chars_total=4000,
         ch=ch,
@@ -1526,6 +1555,7 @@ def cases() -> list[Case]:
             rows=_QUEUE_ROWS,
         ),
         Case("memory_repo.keys_and_fence", MR, _keys_and_fence, {}),
+        Case("memory_repo.kind_heads", MR, _kind_heads, {"held": (False, True)}),
         Case(
             "memory_repo.live_revisions",
             MR,
@@ -1534,7 +1564,12 @@ def cases() -> list[Case]:
             rows=_CITED_ROWS,
         ),
         Case("memory_repo.proposal_decision_reads", MR, _proposal_decision_reads, {}),
-        Case("deep_evidence", DE, _deep_evidence, {}),
+        Case(
+            "deep_evidence",
+            DE,
+            _deep_evidence,
+            {"hits": ("named", "record", "both"), "asked": (False, True)},
+        ),
         Case(
             "summary_sources.stored_session_digest",
             "server.memory.store.summary_sources",

@@ -40,7 +40,7 @@ from server.memory.domain.fact_scope import FactScope, RankReason, ServeLine
 from server.memory.domain.memory_stage import MemoryStage, SaidBy
 from server.memory.domain.past_time import StartBasis
 from server.memory.domain.rerank_names import RerankName
-from server.memory.domain.search_types import ChunkRef, Looked, PageFilters
+from server.memory.domain.search_types import ChunkRef, Looked, PageFilters, RecordParent
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
@@ -764,6 +764,9 @@ class _MemorySearchHit(
     _scope_tags: tuple[str, ...] | None = None
     # Private, what `pg_validation` checks. The set chunk whose passage the hit shows.
     _row_chunk: ChunkRef | None = None
+    # A record hit's memory as the record names it, private: the deep pass of memory.ask
+    # opens that memory's turns. None on every other plane.
+    _record_parent: RecordParent | None = None
     # Private: the version of the stored row the hit's text came from, where that is not
     # the row `version` names: a tier row (whose wire version is 0), a governed
     # definition's shared copy, a whole body read after the search. A read receipt records
@@ -912,8 +915,10 @@ class _MemorySearchHit(
     superseded_at: str | None = None
     # The fields below ride only on a hit of a search at another time, where
     # `version`, `status` and `source_class` describe the version served.
-    # How the version was found: by its stored `vector` (text unchanged since) or by
-    # the `words` of its text.
+    # How the hit's similarity was measured: `vector`, by the stored vector of its text
+    # (unchanged since), whichever leg returned it; `words`, not at all (the text has no
+    # stored vector, a shared copy has none at its version, or the search ranked no
+    # vector), the hit found by its words.
     matched_on: Literal["vector", "words"] | None = None
     # When the version served was committed.
     recorded_at: datetime | None = None
@@ -1019,7 +1024,8 @@ class _MemorySearchHit(
     # Where the row applies (`fact_scope`): `session`, `branch` or `person` for a row kept
     # for one session, branch or person, else `everywhere`. Only on a scoped hit.
     fact_scope: FactScope = "everywhere"
-    # The branch a branch row is kept for; only on a branch hit.
+    # The branch a branch row is kept for, as on memory.get; only on a branch hit whose
+    # tag is a branch name in a line's form.
     fact_branch: str = ""
     # The scope label a printed line carries, such as `(this session only)`; only on a
     # scoped hit.

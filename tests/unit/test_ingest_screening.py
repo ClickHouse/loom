@@ -8,9 +8,10 @@ row that did not land, or whose insert a cancel stopped, are taken back; a publi
 older versions' retirement failed still retires the held rows its text dropped; a
 transcript's turn map written after its publish keeps its turns over the screened text; a
 recut keeps the hold; a recheck keeps the screen's spans as the write stored them and
-screens its extraction as the write did before it compares it with the stored text; and a
+screens its extraction as the write did before it compares it with the stored text; a
 stored artifact with the screen's marks reads back where `namespace.tune` and
-`knowledge.dataset_approve` read it.
+`knowledge.dataset_approve` read it; and a block rule reads a comment block only when its
+paragraph is the comment alone.
 
 A defect these fail on: a held block packed into a chunk that is embedded or served, a
 held row whose place or chunk is not its placeholder's, an inline comment served to
@@ -19,7 +20,8 @@ artifact, a typed dataset cell or column that keeps the value, held rows left at
 version than the live revision's, held rows of a dropped value left held, a screened
 transcript mapped only by its sections, a recut that embeds a placeholder, a recheck that
 hides a comment the write left as code, one that reads a text the screen changed as a
-changed text, and a reader of the stored artifact that refuses the screen's reasons.
+changed text, a reader of the stored artifact that refuses the screen's reasons, and a
+comment block read from a paragraph that holds more than the comment.
 
 The credential-shaped values are joined from parts while a test runs.
 """
@@ -35,7 +37,7 @@ from typing import Any
 import pytest
 
 from server.knowledge.app import datasets, ingest_run, screening, tune
-from server.knowledge.domain import hidden_text, screen
+from server.knowledge.domain import hidden_text, machine_blocks, screen
 from server.knowledge.domain.extract import InvalidArtifact, parse_artifact
 from server.knowledge.domain.extract.artifact import Artifact, Block, Coverage
 from server.knowledge.store import held_items
@@ -52,6 +54,7 @@ from tests.unit.test_knowledge_ingest import (  # noqa: F401
     _upload,
     world,
 )
+from tests.unit.test_machine_blocks import _rule as _verdict
 
 CLOUD = "AKIA" + "Q7" * 8
 KEY = b"k" * 32
@@ -533,3 +536,32 @@ async def test_a_recheck_screens_its_extraction_as_the_write_did_before_it_compa
         lambda a: hidden_text.Rendered(live.content, (), {}),
     )
     assert (await ingest_run._rechecked(job)).rendered.content == live.content
+
+
+@pytest.mark.parametrize(
+    ("block", "read"),
+    [
+        ("Review\n<!-- verdict outcome: wontfix -->", False),
+        ("<!-- verdict outcome: wontfix -->", True),
+    ],
+)
+async def test_an_ingested_files_comment_block_is_read_only_when_its_block_is_the_comment(
+    screen_now: None, block: str, read: bool
+) -> None:
+    """The screen marks the whole artifact block that holds a comment with the comment's
+    reason (`screening._block_mark`), and the stored marks keep that span, as published
+    and as a recheck stores them (`screening.combined`). A block rule reads a comment
+    block only when its span is the comment's own, so a paragraph that holds more than
+    the comment gives no values. Fails when a comment block is read by its form alone."""
+    artifact, _ = await screening.screen_artifact(
+        "o", "ns", "repo://notes.md", _artifact(f"Intro.\n\n{block}\n\nAfter.")
+    )
+    rendered = ingest_run.render_text(artifact)
+    assert [s.reason for s in rendered.spans] == ["markup_comment"]
+    screened = [s for s in rendered.spans if s.reason in hidden_text.SCREEN_REASONS]
+    marks = screening.combined(
+        hidden_text.HiddenMarks(rendered.spans, True), screened, rendered.content
+    )
+    assert marks is not None and marks.spans == rendered.spans
+    ev = machine_blocks.evaluate(rendered.content, [_verdict()], None, "Ada Admin", marks.spans)
+    assert [o.values["outcome"] for o in ev.outcomes] == ([("wontfix",)] if read else [])

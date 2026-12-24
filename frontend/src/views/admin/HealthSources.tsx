@@ -741,7 +741,7 @@ function SyncedTable({
       aria-busy={rows === null || undefined}
       noDataMessage={rows === null ? <TableSkeleton label="Loading the sources" /> : undefined}
       size="sm"
-      headers={SYNCED_COLUMNS.map((label) => ({ label }))}
+      headers={SYNCED_COLUMNS.map((label) => ({ label, width: label === "State" ? "160px" : undefined }))}
       rows={(rows ?? []).map((r) => ({
         id: `${r.namespace}/${r.name}`,
         items: [

@@ -541,7 +541,9 @@ async def _low_priority_git(git_dir: str, *args: str) -> int:
     job, OOM score 1000, bounded by `code_mirror_gc_timeout_s`; its exit code, -1 when
     it timed out."""
     argv = [*sandbox.oom_argv(), "nice", "-n", "19", "git", "--git-dir", git_dir, *args]
-    proc = await asyncio.create_subprocess_exec(*argv, stdout=asyncio.subprocess.DEVNULL)
+    proc = await asyncio.create_subprocess_exec(
+        *argv, stdout=asyncio.subprocess.DEVNULL, env=gitrepo.auth_env()
+    )
     rc = -1
     try:
         rc = await asyncio.wait_for(proc.wait(), settings.code_mirror_gc_timeout_s)
@@ -555,9 +557,12 @@ async def _low_priority_git(git_dir: str, *args: str) -> int:
 
 
 def _tree_bytes(path: str) -> int:
-    """What a gc of `path` may write again: every file but a kept pack's."""
+    """What a gc of `path` may write again: every file but a kept pack's. Its
+    `modules` holds the submodule stores, each gc'd on its own, so it is left out."""
     total = 0
-    for root, _dirs, files in os.walk(path):
+    for root, dirs, files in os.walk(path):
+        if root == path and "modules" in dirs:
+            dirs.remove("modules")
         kept = {f.removesuffix(".keep") for f in files if f.endswith(".keep")}
         for f in files:
             if f.split(".", 1)[0] not in kept:

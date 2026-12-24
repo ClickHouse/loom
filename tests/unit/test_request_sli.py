@@ -154,16 +154,21 @@ def test_verify_token_tags_each_refusal_with_its_reason(monkeypatch: pytest.Monk
     assert auth_refusal_reason(header.value) == "malformed"
 
 
-def test_health_problem_series_splits_the_provider_out_of_the_code() -> None:
+def test_health_problem_series_splits_the_provider_and_the_job_out_of_the_code() -> None:
+    job = "code_search_concept_expand_model"  # whole: the longest of the setting names
     series = health_problem_series(
         [
             {"code": "fake_llm", "severity": "warn"},
+            {"code": "conflict_resolver_off", "severity": "warn"},
             {"code": "provider_failing:embedder", "severity": "error"},
+            {"code": f"job_model_key_missing:{job}", "severity": "warn"},
         ]
     )
     assert series == [
         (1, {"code": "fake_llm", "severity": "warn"}),
+        (1, {"code": "conflict_resolver_off", "severity": "warn"}),
         (1, {"code": "provider_failing", "severity": "error", "provider": "embedder"}),
+        (1, {"code": "job_model_key_missing", "severity": "warn", "job": job}),
     ]
 
 
@@ -1320,14 +1325,21 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # (`identity: <gate>_unverified`, no namespace).
         ("server/code/app/search_fanout.py", "readable_subset", never),
         ("server/memory/app/code_link_reads.py", "readable_namespaces", never),
-        ("server/memory/app/entity_read.py", "_readable", never),
+        ("server/memory/app/entity_read.py", "readable_namespaces", never),
         # (a namespace and its holders, which judge whether a source's links resolve:
         # `identity: unresolved_reach_unverified`)
         ("server/knowledge/app/link_checks.py", "_readable", never),
+        # (the namespaces of the composite read cards a catalogue answer or hit serves, each
+        # admitted by the call's own namespace check first: a card whose grant cannot be read
+        # is left out, `identity: composite_reach_unverified`)
+        ("server/knowledge/app/composites.py", "cards", never),
         # (the namespaces a coding session's rows lie in, or that a listing names or else
         # the caller's runs': `identity: session_reach_unverified`; a receipt or listing an
         # unverified check leaves empty is marked by its handler, which reads which check
-        # of `SessionReach` could not be verified)
+        # of `SessionReach` could not be verified. The namespaces a repository's runs ran
+        # in, for `code.agent_sessions`, and those a listed session read memories in, for
+        # `memories_served`, are ones Loom finds itself: an unverified check there is named
+        # in `degraded` and leaves the answer whole without them, unmarked)
         ("server/code/app/coding_session_reach.py", "session_reach", never),
         # (the merge times of a run's pull requests, from its repository's code namespace:
         # `run_links: merges_unread`)
@@ -1349,6 +1361,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A label removal whose namespace's grant cannot be read hides the rows that carry
         # it, and marks the request the server's.
         ("server/auth/namespace_labels.py", "_scope", cond),
+        # A label set that names a namespace whose grant cannot be read hides the derived
+        # shadow rows that carry the set, and marks the request the server's.
+        ("server/auth/namespace_labels.py", "_admission", cond),
         ("server/code/app/repo_scope.py", "readable_repo_namespace", never),
         ("server/code/app/answers.py", "_inject_memory_context", never),
         ("server/memory/app/code_grounding.py", "_authorized_code_target", never),
@@ -1387,8 +1402,7 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/tracker/app/test_signal.py", "_code_namespace_authorized", cond),
         # An id's holder, an in-use name or a soft-deleted namespace a caller registers
         # again: an unverified verdict marks.
-        ("server/memory/app/id_namespace.py", "namespace_for_id", cond),
-        ("server/memory/app/handlers.py", "_history_namespace_of_id", cond),
+        ("server/memory/app/id_namespace.py", "_one_reached", cond),
         # (a polled question's settled answer, whose label is the decision's alone; the
         # verdict is also named in `degraded`: `identity: question_reads_unverified`)
         ("server/tasks/app/questions.py", "_reads_decisions", cond),
@@ -1426,6 +1440,11 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A meeting or chat document is served either way; this picks whether its
         # participants' emails are shown.
         ("server/knowledge/app/discussion_hits.py", "document_discussion", never),
+        # A read's items are served either way; this picks whether the caller reads every
+        # field class unmasked as the namespace's admin. An admin check that cannot be
+        # verified reads the classes the caller's grants list, which masks more and never
+        # less; a grant that cannot be read refuses 503 `field_classes_unavailable`.
+        ("server/auth/field_access.py", "held", never),
         # Each namespace a legal hold listing names: an unverified verdict marks.
         ("server/knowledge/app/legal_holds.py", "_named_scope", cond),
         # Each extra namespace a catalogue call names: an unverified verdict marks.
@@ -1480,6 +1499,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/memory/app/user_corrections_ops.py", "handle_user_corrections_dismiss", never),
         # One namespace of a tracker source: marked when the source is refused.
         ("server/tracker/app/sources.py", "_admits", never),
+        # A read namespace of a tracker binding on Loom's store: the add's admin check
+        # and the caller's view check of each read refuse an unverified verdict and mark.
+        ("server/tracker/app/sources.py", "_check_store_spec", cond),
+        ("server/tracker/app/loom_gate.py", "read_scope", cond),
         # An unread grant refuses with a 503 (BACKEND_UNAVAILABLE), which the request's
         # row already counts as the server's.
         ("server/tasks/app/run.py", "_retract_run", never),
@@ -1845,14 +1868,14 @@ def test_an_org_rollup_is_marked_only_when_emptied_whole_for_want_of_a_read(
     assert asyncio.run(_member_scope(["n"], read_fails=True)) == (True, False)
 
 
-def test_http_s_ledger_note_of_a_handler_error_keeps_its_cause() -> None:
-    from server.transport import http
+def test_the_ledger_note_of_a_handler_error_keeps_its_cause() -> None:
+    from server.transport import _common
 
     marked = PermissionError("no grant could be read")
     marked.unverified = True  # type: ignore[attr-defined]
     raised = HTTPException(status_code=403, detail={"code": "AUTH_INSUFFICIENT"})
     raised.__cause__ = marked
-    note = http._http_exception_note(raised)
+    note = _common.http_exception_note(raised)
     assert sli.status_class(False, "HANDLER_HTTP_ERROR", note) == "server"
 
 

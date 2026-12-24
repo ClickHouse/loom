@@ -17,7 +17,7 @@ from typing import Any, Literal, NamedTuple, NotRequired, TypedDict, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from server.core import ch_params, governance_journal, label_scope
+from server.core import ch_params, label_scope
 from server.core.ch import (
     decision_reads,
     decision_settings,
@@ -35,7 +35,7 @@ from server.core.errors import (
 from server.core.final_reads import keyed_by_index
 from server.core.hashing import hash_text, sha256_document_text
 from server.core.key_range import after_key_params, after_key_sql
-from server.core.naming import is_mirror_name
+from server.core.naming import is_mirror_name, target_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.rmt_carry import register
 from server.core.tag_sql import TagFilter, tag_where
@@ -124,7 +124,7 @@ class DocumentRow(BaseModel):
     change_note: str = ""
     published_by: str = ""
     # The row's label (docs/architecture/labels.md, `label_scope.HEAD_COLUMNS`), sticky:
-    # every write takes it from the row it replaces; this build writes no other value.
+    # the one knowledge.upsert computed, else taken from the row a write replaces.
     input_namespaces: list[str] = Field(default_factory=list)
     label_set_id: int = 0
     reach_removed: list[str] = Field(default_factory=list)
@@ -347,7 +347,9 @@ async def get_many_by_uris(
     commit adopts (`pg_documents.commit`). At one version ClickHouse's copy answers,
     with ERASED for a person's name the head holds so (`_erased_names`). A head that owes
     nothing while ClickHouse holds no row at its version, read with sequential
-    consistency, was erased by such a build: it is dropped, not served.
+    consistency, is not served and stays: the reconcile after a ClickHouse restore
+    publishes it unless its privacy removal is purged, a user or namespace erasure
+    deletes it, and a speaker erasure waits for it.
 
     With `own_write` the read sees the caller's own acknowledged write on any replica
     (`_first_read`), and under the Postgres authority reads again, with sequential
@@ -411,8 +413,7 @@ async def known_uris(
     """The sources among `source_uris` that have a document, deleted ones included, as
     `get_many_by_uris` finds them but without reading any text: the version of each row
     and head is all it reads, and the label columns too while the label condition leaves
-    rows of the namespace out, so a head it leaves out is unknown. A head it finds erased
-    is left in place, as in `revision_heads`: the text read drops it."""
+    rows of the namespace out, so a head it leaves out is unknown."""
     if not source_uris:
         return set()
     scope = await label_scope.scope(org, [namespace])
@@ -658,8 +659,8 @@ async def _newest(
     own_write: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """Each source's newest row as `get_many_by_uris` finds it. With `columns` a row holds
-    those columns alone (`source_uri` and `version` among them), and a head is never
-    dropped: the text read drops it."""
+    those columns alone (`source_uri` and `version` among them). No read deletes a
+    head."""
     from server.core import pg
 
     if not source_uris:
@@ -675,8 +676,11 @@ async def _newest(
         rows = await _read(org, namespace, source_uris, True, ch, columns)
     newest = {r["source_uri"]: r for r in rows}
     # A head that owes nothing is published: a replica showing nothing at its version is
-    # behind, or a build that keeps no heads erased it (an erasure leaves older writers'
-    # rows). Confirmed with sequential consistency, then dropped.
+    # behind, or ClickHouse holds no row of that version (one restored to an earlier
+    # point, or erased by a build that keeps no heads, which leaves older writers' rows).
+    # Confirmed with sequential consistency, then left out of the answer: the head stays
+    # for the reconcile after a ClickHouse restore to publish, unless its privacy removal
+    # is purged, or a user or namespace erasure to delete; a speaker erasure waits for it.
     unbacked = [
         u
         for u, h in heads.items()
@@ -695,11 +699,6 @@ async def _newest(
             if got is not None and int(got["version"]) >= int(heads[uri].row["version"]):
                 newest[uri] = got
                 continue
-            if not columns:
-                with governance_journal.not_journalled("erasure.fence"):
-                    await pg_documents.drop_unbacked(
-                        org, namespace, uri, int(heads[uri].row["version"])
-                    )
             heads.pop(uri)
             if got is not None:
                 newest[uri] = got
@@ -1260,8 +1259,9 @@ async def revision_heads(
     Under the Postgres authority the newer of the source's head and its latest
     ClickHouse row answers, as in `get_many_by_uris`, so a commit ClickHouse does not
     have yet counts. A head whose text Postgres keeps in base64 is measured larger than
-    it is. A head that ClickHouse no longer backs is not dropped here: the text read
-    drops it. `own_write` is as in `get_many_by_uris`."""
+    it is. A head is not confirmed against ClickHouse here: one that owes nothing
+    answers though ClickHouse holds no row at its version. `own_write` is as in
+    `get_many_by_uris`."""
     from server.core import pg
 
     if not source_uris:
@@ -1348,9 +1348,9 @@ async def document_heads(
 
     Under the Postgres authority the newer of the source's head and its latest
     ClickHouse row answers, as in `revision_heads`, so a commit ClickHouse does not
-    have yet counts, and Postgres reads the row of such a head alone. A head that
-    ClickHouse no longer backs is not dropped here: the text read drops it. `own_write`
-    is as in `get_many_by_uris`."""
+    have yet counts, and Postgres reads the row of such a head alone. A head is not
+    confirmed against ClickHouse here: one that owes nothing answers though ClickHouse
+    holds no row at its version. `own_write` is as in `get_many_by_uris`."""
     from server.core import pg
 
     if not source_uris:
@@ -2195,8 +2195,9 @@ STICKY_COLUMNS: tuple[str, ...] = (
     "protected_by",
     "protected_at",
     "protected_channel",
-    # The row's label: a write in a shadow is a derived row's, whose label this build
-    # cannot compute, so it keeps the one it replaces.
+    # The row's label: `knowledge.upsert` sets the one it computed, and every other write
+    # (a sync, a mirror pass, a metadata edit, a delete) computes none, so it keeps the
+    # one of the row it replaces.
     *label_scope.HEAD_COLUMNS,
 )
 # Columns of one revision's text write: a rewrite of the same text (a metadata edit, a
@@ -2506,15 +2507,18 @@ async def _refuse_held(rows: Sequence[DocumentInsertRow]) -> None:
 
 
 async def _refuse_held_in(org: str, ns: str, rows: Sequence[DocumentInsertRow]) -> None:
-    """`_refuse_held` over the tombstones of one namespace. A row is covered by the
-    source names of its own tags or of the address's head in ClickHouse (under the
+    """`_refuse_held` over the tombstones of one namespace, under the holds of its target:
+    a derived shadow has none of its own, and its target's cover it. A row is covered by
+    the source names of its own tags or of the address's head in ClickHouse (under the
     Postgres authority the row's head may not be there yet), by its address, or by the
     repository its address names; in a mirror, by the source targets of its namespace's
-    holds alone. It runs below authorization, so the refusal names no hold."""
+    holds alone. It runs below authorization, so the refusal names no hold; it names the
+    target, the namespace a caller addresses."""
+    target = target_of(ns)
     uris = list(dict.fromkeys(str(r["source_uri"]) for r in rows))
     try:
         with sequential_reads():
-            held = await holds_store.active_held_set(org, ns)
+            held = await holds_store.active_held_set(org, target)
             stored = await holds_store.source_tags_of(org, ns, uris) if held.has_sources() else {}
     except Exception as e:  # an unread hold state means every document is held
         raise HoldsUnreadableError(unreadable_message("delete")) from e
@@ -2526,7 +2530,7 @@ async def _refuse_held_in(org: str, ns: str, rows: Sequence[DocumentInsertRow]) 
     if hit:
         raise LegalHoldError(
             "A namespace admin has preserved this document, so it can't be deleted or moved now.",
-            namespace=ns,
+            namespace=target,
             source_uri=hit[0],
             held=hit,
             held_count=len(hit),

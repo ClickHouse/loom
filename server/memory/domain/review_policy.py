@@ -53,6 +53,13 @@ REVIEW_REQUIRED = (
     "change shared memory here. Prepare a correction for an admin to accept, or have a "
     "person make the change."
 )
+# The refusal of a write derived from other namespaces that would be held for review: it
+# is stored apart from the namespace, where none of its reviewers may read it.
+HELD_APART = (
+    "This write is derived from namespaces the reviewers of this namespace may not read, so "
+    "it cannot be held as a proposal for them: send it without proposed, into a namespace "
+    "whose review rule does not hold it."
+)
 # The refusal of a guide save by a writer who is not a person.
 GUIDE_REVIEW_REQUIRED = "This namespace requires independent review: a person saves the guide."
 
@@ -201,7 +208,7 @@ def decides(writer: str, user_id: str, session_id: str, *, dry_run: bool) -> boo
     return applies(writer, user_id, session_id)
 
 
-def _held(row: Any) -> bool:
+def holds_fact(row: Any) -> bool:
     """A live row its key holds as an accepted fact (`reads.keys_holding_facts`): one it
     serves, or one marked a duplicate of another row, which serves nothing."""
     return _served(row) or (
@@ -216,7 +223,7 @@ def proposes(rule: Any, existing: Any, restated: bool) -> bool:
     every write but a restatement of the fact its key holds under this identity, which
     adds no content and which a proposal could not land on. A restatement of a pending
     proposal stays a proposal."""
-    return rule_on(rule) and not (restated and _held(existing))
+    return rule_on(rule) and not (restated and holds_fact(existing))
 
 
 def enforce_policy(
@@ -443,8 +450,9 @@ ROUTES: tuple[Route, ...] = (
 )
 
 OTHER_RECORD = (
-    "writes a record this rule does not cover: a document, a run, a report, a correction, "
-    "a task, code, identity or configuration"
+    "writes a record this rule does not cover, such as a document, a link or a link "
+    "audit's samples and labels, a run, a report, a correction, a task, code, identity or "
+    "configuration"
 )
 OWN_REVIEW = "a record with its own review path"
 NOT_SERVED = "stores a candidate or a draft that no recall serves"
@@ -506,6 +514,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "org.domain.add",
             "org.domain.list",
             "org.get",
+            "org.identity_source",
             "org.issuers.get",
             "org.list",
             "org.model_calls",
@@ -522,10 +531,14 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "memory_schema.approve",
             "memory_schema.propose",
             "memory_schema.register",
+            "knowledge.composite.approve",
+            "knowledge.composite.remove",
+            "knowledge.composite.set",
             "knowledge.draft_decide",
             "skill.decide",
             "skill.delete",
             "skill.fork",
+            "skill.review",
             "skill.save",
         ),
     ),
@@ -627,6 +640,8 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "knowledge.legal_hold.place",
             "knowledge.legal_hold.release",
             "knowledge.legal_hold.update",
+            "knowledge.links.audit",
+            "knowledge.links.confirm",
             "knowledge.move",
             "knowledge.query_history.add",
             "knowledge.query_history.remove",
@@ -653,6 +668,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "knowledge.source.worker.claim",
             "knowledge.source.worker.commit",
             "knowledge.source.worker.put",
+            "knowledge.source.worker.put_identities",
             "knowledge.source.worker.renew",
             "knowledge.source.worker.stored",
             "knowledge.source.worker_approve",
@@ -691,6 +707,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "namespace.register",
             "namespace.register_category",
             "namespace.register_ontology",
+            "namespace.set_inherited_ontology",
             "namespace.snapshot",
             "ops.projection_failures.resolve",
             "ops.projection_failures.retry",
@@ -704,6 +721,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "org.issuers.set",
             "org.scim.issue",
             "org.scim.revoke",
+            "org.set_identity_source",
             "org.set_model_calls",
             "org.set_retention",
             "org.sso.delete",

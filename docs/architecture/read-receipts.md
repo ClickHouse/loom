@@ -90,12 +90,16 @@ showed the caller beside the write, not the row it wrote: the close rows its con
 check served, or, for `decision.record`, which runs no conflict check, the documents
 resting on the decision it changed.
 
-A search hit that is a disputed definition carries the other definitions of its name
+A served definition that is disputed carries the other definitions of its name in its
+guidance
 ([using retrieved guidance](../features/memory/history-and-provenance.md#using-retrieved-guidance)).
-Each one is an item of the answer too, at the version the hit names for it, noted where
-the search reads the dispute. `memory.brief` serves an evidence entry for each hit and no
-other definition, so its items are the hits alone. `context.pack` lists the guidance of
-each hit it printed beside its text, so its items include the other definitions that
+Each one is an item of the answer too, at the version the guidance names for it, noted
+where the read compares the definitions: on a search hit, on an entry of `memory.stack`,
+on a lesson of a code answer, and on a hit of `memory.for_file`, which carries the
+guidance of its row whether the block prints the row or not. `memory.brief` serves an
+evidence entry for each hit and no other definition, so its items are the hits alone.
+`context.pack` lists the guidance of each
+row it printed beside its text, so its items include the other definitions that
 guidance carries, in the namespace of the row they were listed with.
 
 A document hit that copies of its passage folded into lists them in its `alternates`
@@ -239,6 +243,11 @@ session, and one op can read a row through more than one table.
   - Anything else, such as two writers' rows under one key: not recorded (version 0, no
     hash).
   - No note under the key: no receipt.
+  - A note of a revision the answer carries as an item with its version, another
+    definition a served one's guidance lists, is not counted among them unless a read of
+    the row itself noted the same version. A listed row that another row's guidance
+    also carries, at a later version of its key, keeps the revision its listing read,
+    and the receipts name both.
 - **A chunk hit** is filed under its parent row's key. The read held a
   passage, not the row, so its receipt has version 0 and no hash, and it is left out when
   the answer also carries the row itself.
@@ -429,7 +438,8 @@ namespaces ([the op that lists receipts](#the-op-that-lists-receipts)).
   serve items a receipt can name and do not receipt them yet (`code.read`, `code.grep`,
   `knowledge.synthesize`, `memory.recall`, `memory.instructions_plan`,
   `decision.outcome`, `session.brief_get` and `knowledge.source.live` among them) are
-  named there as not receipted yet.
+  named there as not receipted yet: the file lessons such a code read lists get no
+  receipt, nor do the other definitions a disputed lesson's guidance carries.
 - **The parts of a code read beside its units**: the cross-file source
   `code.edit_context` serves (`read_sources`), which carries no unit's id; every block
   of a `code.symbol` or `code.edit_context` answer beside its definitions: the call
@@ -2195,9 +2205,9 @@ receipt removed, altered or moved across windows after its window closed is a br
   every marker again and the recount's distinct set absorbs the duplicates. After each
   insert a read counts the slice's receipts in the scope whose hash no `erased` or
   `revoked` marker of the slice's hours holds. It reads the tables, not the insert's rows
-  written, which Loom Lite's engine does not report, and only the markers of the scope's
-  receipts, keyed by each hash's first 128 bits, so the sets it holds grow with the
-  slice, not with what other removals marked in its hours. A receipt stamped after the
+  written, which cannot show a receipt the insert missed, and only the markers of the
+  scope's receipts, keyed by each hash's first 128 bits, so the sets it holds grow with
+  the slice, not with what other removals marked in its hours. A receipt stamped after the
   last slice lies in a window no seal holds yet (a window is sealed
   `audit_checkpoint_grace_seconds` after it closes), and the delete may take it unmarked,
   so a reader still active cannot keep the step from finishing. The read is sequentially

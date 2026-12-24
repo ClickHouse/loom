@@ -548,6 +548,13 @@ def _embedder_problems(settings: Any, state: HealthState) -> list[Problem]:
     return out
 
 
+def _has_llm_key(provider: str, state: HealthState) -> bool:
+    """Whether calls to `provider` can be made: it needs no key, one is saved or in the
+    environment, or a workload token stands in. A key saved empty is no key."""
+    env = _llm_key_env(provider)
+    return not env or state.saved_keys.get(provider, bool(state.env.get(env))) or _keyless()
+
+
 def _llm_problems(settings: Any, state: HealthState) -> list[Problem]:
     provider = str(settings.llm_provider)
     if provider == "none":
@@ -563,8 +570,8 @@ def _llm_problems(settings: Any, state: HealthState) -> list[Problem]:
                 "with OPENAI_API_KEY (or anthropic with ANTHROPIC_API_KEY) and LOOM_LLM_MODEL.",
             )
         ]
-    key_env = _llm_key_env(provider)
-    if key_env and not (state.saved_keys.get(provider, bool(state.env.get(key_env))) or _keyless()):
+    if not _has_llm_key(provider, state):
+        key_env = _llm_key_env(provider)
         # Say how the provider was chosen — an inferred openai
         # with no key is the case worth naming.
         how = (
@@ -583,6 +590,18 @@ def _llm_problems(settings: Any, state: HealthState) -> list[Problem]:
             )
         ]
     return []
+
+
+def _job_problems(settings: Any, state: HealthState) -> list[Problem]:
+    """The jobs that do not run for want of a model key, and a conflict resolver left off.
+    None while the graded settings may not be the ones served: a saved configuration sets
+    some of these models itself."""
+    if state.models_served is not True:
+        return []
+    from server.llm.job_models import job_problems
+
+    found = job_problems(settings, lambda provider: _has_llm_key(provider, state))
+    return [Problem(j.code, j.severity, j.message, j.fix) for j in found]
 
 
 # The `sealing_root` problem's fixes, while the key manager has not unwrapped the root and
@@ -1386,11 +1405,13 @@ def _clickhouse_problems(state: HealthState) -> list[Problem]:
             "Check that ClickHouse at LOOM_CH_HOST and LOOM_CH_PORT is running and accepts "
             "LOOM_CH_USER. OVERLOADED or BACKEND_TIMEOUT usually means it is up and busy: "
             "every pooled connection of this process is taken (LOOM_CH_POOL_MAXSIZE), or "
-            "ClickHouse is slow or short of memory; a DatabaseError whose log line has "
-            "code 202 means ClickHouse is at one of its concurrent-query limits, and "
-            "ClickHouse's line names which ('Requests fail with BACKEND_TIMEOUT or "
-            "OVERLOADED' in docs/operations/troubleshooting.md). This server's log names "
-            "the error.",
+            "ClickHouse is slow or short of memory; BACKEND_TIMEOUT is also what a "
+            "ClickHouse that accepts no connection within LOOM_READINESS_CHECK_TIMEOUT_S "
+            "shows (a paused service, a network that drops packets); a DatabaseError whose "
+            "log line has code 202 means ClickHouse is at one of its concurrent-query "
+            "limits, and ClickHouse's line names which ('Requests fail with "
+            "BACKEND_TIMEOUT or OVERLOADED' in docs/operations/troubleshooting.md). This "
+            "server's log names the error.",
             source="runtime",
         )
     ]
@@ -2103,6 +2124,7 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
     problems = (
         _embedder_problems(settings, st)
         + _llm_problems(settings, st)
+        + _job_problems(settings, st)
         + _runtime_problems(st)
         + _auth_problems(settings)
         + _sealing_problems(st)

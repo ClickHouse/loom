@@ -112,7 +112,6 @@ UNBOUNDED: dict[str, str] = {
     "server/code/app/index/pr_overlay.py::_BINDING": _IN_FLIGHT,
     "server/code/app/index/pr_overlay.py::_RUNNING": _IN_FLIGHT,
     "server/code/app/index_status.py::_ledger_passes_inflight": _IN_FLIGHT,
-    "server/code/app/index_status.py::_status_refreshing": _IN_FLIGHT,
     "server/code/app/search/vector.py::_DEFAULT_VECTOR_MODEL_WARNED": _CODE_KEYED,
     "server/code/domain/index/repos.py::_config_errors_logged": _CODE_KEYED,
     "server/code/domain/index/repos.py::_skipped_logged": _CODE_KEYED,
@@ -191,6 +190,8 @@ UNBOUNDED: dict[str, str] = {
     "server/identity/app/namespace_classification.py::_cache": _PER_ORG,
     "server/identity/app/namespace_classification.py::_closed": _PER_ORG,
     "server/identity/app/namespace_classification.py::_code_join": _PER_ORG,
+    "server/identity/app/namespace_classification.py::_noted": _IN_FLIGHT,
+    "server/identity/app/namespace_classification.py::_read_began": _PER_ORG,
     "server/identity/app/namespace_kinds.py::_cache": _PER_ORG,
     "server/identity/app/restricted_access.py::_TASKS": _IN_FLIGHT,
     "server/identity/app/retention_stamp.py::_INFLIGHT": _IN_FLIGHT,
@@ -211,6 +212,7 @@ UNBOUNDED: dict[str, str] = {
     "server/knowledge/app/dependency_holds.py::_SERVICES": "code-keyed: one hold per extractor service the deployment routes to",
     "server/knowledge/app/extractors.py::_declared": _CODE_KEYED,
     "server/knowledge/app/extractors.py::_unreadable": _CODE_KEYED,
+    "server/knowledge/app/field_masking.py::_warned": "per-org: one per org and class a declaration names that the deployment's configuration no longer defines",
     "server/knowledge/app/grep.py::_ORG_SLOTS": _IN_FLIGHT,
     "server/knowledge/app/hold_release.py::_EVALUATORS": "code-keyed: a (kind, cause) each module of EVALUATOR_MODULES registers at import",
     "server/knowledge/app/hold_release.py::_loaded": "code-keyed: the names of EVALUATOR_MODULES",
@@ -323,6 +325,10 @@ HAND_WRITTEN_LRU: dict[str, str] = {
     ),
     "server/knowledge/app/archive_parts.py::self._cache": (
         "one archive read's window of at most PARTS_CACHED upload parts"
+    ),
+    "server/knowledge/app/archive_leg.py::self._held": (
+        "one archive walk's parsed day files, charged up to REPLY_CACHE_BYTES in all, gone"
+        " when the walk ends: a dropped one is read and parsed again"
     ),
     "server/knowledge/app/source_sync_notion_workspace.py::t.objects": (
         "one sync turn's window of at most _OBJECTS_KEPT objects read by id, gone when the"

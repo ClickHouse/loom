@@ -5,6 +5,7 @@ and the governance row a writer's delta leaves."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from datetime import UTC, datetime, timedelta, timezone
@@ -229,6 +230,22 @@ class TestPreview:
         assert a != sc.preview_sha256({**values, "retention_days": 31}, NOW, ["a", "b"])
         assert a != sc.preview_sha256(values, NOW + sc.PREVIEW_BUCKET, ["a", "b"])
 
+    @pytest.mark.parametrize("n", [0, 1, 2, 2001])
+    def test_the_hash_is_its_head_then_the_sorted_addresses_line_ended(self, n: int) -> None:
+        """Fails when a statement that hashes the head and the addresses itself no longer
+        gives the hash a preview stored."""
+        values = {"op": "archive_undo", "job_id": "ai_" + "a" * 24}
+        uris = [f"chat://acme/C1/{i:05d}" for i in range(n)]
+        whole = sc.digest_head(values, NOW) + b"".join(u.encode() + b"\n" for u in uris)
+        assert (
+            sc.preview_sha256(values, NOW, uris)
+            == hashlib.sha256(whole if uris else whole + b"\n").hexdigest()
+        )
+        assert sc.digest_head(values, NOW) == (
+            b'loom-source-preview:v1\n{"job_id":"ai_aaaaaaaaaaaaaaaaaaaaaaaa","op":"archive_undo"}\n'
+            + b"2026-12-13T13:02:00.000Z\n"
+        )
+
     def test_a_change_deletes_only_what_it_newly_passes(self) -> None:
         none, thirty, sixty = Controls(SID), Controls(SID, 30, "discussions"), Controls(SID, 60)
         old = Item("a", NOW - timedelta(days=40), "meeting_transcript")
@@ -277,8 +294,21 @@ class TestStateDelta:
             "retention_pending": 3,
             "retention_pending_held": 0,
             "retention_unknown_time": 0,
+            "store_deleted_held": 0,
         }
         assert sc.counts_of({"counts": {"retention_pending": True}})["retention_pending"] == 0
+
+    def test_a_delta_replaces_the_counts_it_gives_and_keeps_the_others(self) -> None:
+        """A recount of retention after a controls change leaves the store deletions a
+        pass held as they were."""
+        row = sc.apply_state_delta(
+            None, "", SID, StateDelta(counts={"retention_pending": 3, "store_deleted_held": 4})
+        )
+        row = sc.apply_state_delta(row, SID, SID, StateDelta(counts={"retention_pending": 1}))
+        assert sc.counts_of(row)["retention_pending"] == 1
+        assert sc.counts_of(row)["store_deleted_held"] == 4
+        row = sc.apply_state_delta(row, SID, SID, StateDelta(counts={"store_deleted_held": 0}))
+        assert sc.counts_of(row)["store_deleted_held"] == 0
 
     def test_where_the_retention_leg_stopped_holds_for_its_controls_version(self) -> None:
         after = (NOW, "https://a/1")

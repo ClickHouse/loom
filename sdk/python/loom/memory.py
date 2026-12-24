@@ -646,7 +646,8 @@ class MemorySearchHit:
     acted_count: int | None = None
     pinned: bool | None = None
     # A hit of a search at another time (`known_as_of` / `as_of`); empty otherwise.
-    # `matched_on`: `vector` (the stored vector of a text unchanged since) or `words`.
+    # `matched_on`: how its similarity was measured, `vector` by the stored vector of a
+    # text unchanged since, or `words` not at all (its `similarity` of 0 is no score).
     # `recorded_at`: when the version served was recorded. `since`: `current` when the
     # key still holds that text, `changed` when it does not. `withheld`: `refused` on a
     # hit whose text a later deletion withholds; its `content_excerpt` is empty.
@@ -988,7 +989,12 @@ class MemoryClient:
         self.schema: MemorySchemaClient = MemorySchemaClient(agent)
 
     def _set_coalescer(self) -> _SetCoalescer | None:
-        if not bool(getattr(self._agent, "coalesce_sets", False)):
+        # A client that requires labelled writes sends each set as `memory.set`, the op
+        # that labels it: `memory.bulk_set` stores its rows unlabelled.
+        transport = getattr(self._agent, "transport", None)
+        if not bool(getattr(self._agent, "coalesce_sets", False)) or getattr(
+            transport, "require_write_labels", False
+        ):
             return None
         if self._coalescer is None or self._coalescer._transport is not self._agent.transport:
             self._coalescer = _SetCoalescer(self._agent.transport)
@@ -1100,7 +1106,10 @@ class MemoryClient:
 
         `fields` whitelists the output fields — e.g.
         `["value", "tags", "status"]` — so the response carries only
-        those plus `found`. None = every field.
+        those plus `found`, `unchanged` and `source_class`; `resolved_from`,
+        `next`, `searched`, `audience`, `private`, `private_to` and `namespace`
+        when set; and with a time field `verdict`, `coverage`, `withheld` and
+        `since`. None = every field.
         """
         payload: dict[str, Any] = self._identity(
             user_id, session_id, run_id=run_id, agent_id=agent_id
@@ -1152,6 +1161,8 @@ class MemoryClient:
         private: bool = False,
         labels: list[str] | None = None,
         derived_from_run: str = "",
+        stage: str | None = None,
+        only_for: str | None = None,
     ) -> MemorySetResult:
         """Write a memory entry.
 
@@ -1233,9 +1244,10 @@ class MemoryClient:
         written, with the closest registered verb in `suggest`). A note never
         means the write failed; nothing needs retrying.
 
-        `dry_run=True` runs the check and returns the verdict, peers and
-        `next` without writing anything — no row, no embedding, no audit
-        hash; `version` is 0 and `noop` is true.
+        `dry_run=True` runs the write's checks and returns the verdict, peers
+        and `next` without writing anything — no row, no embedding, no audit
+        hash; `version` is 0 and `noop` is true. A text the blacklist or an
+        earlier deletion refuses raises the `LoomError` (422) the write raises.
 
         `proposed=True` stores the fact as a proposal (`status: "proposed"`):
         not served by default, served to a read that passes `include_proposed`,
@@ -1261,6 +1273,17 @@ class MemoryClient:
         sends neither is stored with `label_checked: false`. A set with either
         is sent alone, never coalesced; a server a release behind ignores them
         and the SDK raises `NotAppliedError`.
+
+        `stage="undecided"` stores an idea nobody has settled ("maybe"): a search
+        serves it with that label and automatic recall leaves it out. None stores
+        it decided. `only_for` keeps a one-off ("for now") to the `"session"` the
+        call names or to its `"branch"` (tag it `branch:<name>`), under a key no
+        rule has; None applies a new memory everywhere, and the text of a scoped
+        memory said again keeps its scope (`memory.apply_everywhere` lifts it).
+        It never limits who can read the memory. A call that names no branch and
+        repository keeps it for the session, and one that names no session either
+        is refused (422, `SCOPE_UNKNOWN`). A set with `stage` or `only_for` is
+        sent and checked as one with `labels` is.
         """
         payload = self._set_payload(
             memory_key,
@@ -1290,6 +1313,8 @@ class MemoryClient:
             private=private,
             labels=labels,
             derived_from_run=derived_from_run,
+            stage=stage,
+            only_for=only_for,
         )
         if files is not None:
             payload["files"] = list(files)  # [] explicitly clears prior references
@@ -1423,10 +1448,12 @@ class MemoryClient:
         private: bool = False,
         labels: list[str] | None = None,
         derived_from_run: str = "",
+        stage: str | None = None,
+        only_for: str | None = None,
     ) -> MemorySetOutput:
         """Reinforce: `set` with `pinned=True`, taking the same arguments. A
         later write close to a pinned row is refused (409 PINNED_CONFLICT)
-        instead of conflicting.
+        instead of conflicting. A pin decides, so `stage="undecided"` is refused.
 
         Returns the server response, as `set` does: a merged or no-op pin
         says so in `conflict_verdict` / `noop` (its `version` is 0). Unlike
@@ -1463,6 +1490,8 @@ class MemoryClient:
             private=private,
             labels=labels,
             derived_from_run=derived_from_run,
+            stage=stage,
+            only_for=only_for,
         )
         return cast("MemorySetOutput", await self._agent.transport.post("/v1/memory.pin", payload))
 
@@ -1950,8 +1979,12 @@ class MemoryClient:
 
         `tags` keeps only rows carrying any one of them, in any case (search
         matches exactly); `tags_every=True` needs every one. `fields`
-        whitelists the entry fields (`memory_key` always rides), e.g.
-        `["memory_key", "value", "tags"]`.
+        whitelists the entry fields, e.g. `["value", "tags"]`; each entry also
+        keeps `memory_key`, `sensitivity`, `said_by`, `stage`, `kind_state`,
+        `protected`, `expired`, `instruction_refs`, `private`, `private_to`, the
+        scope and code state fields and a copied row's `source_class`. An entry
+        of a list at another time also keeps `verdict`, `withheld`, `since` and
+        `source_class`.
 
         The first page also carries `private_entries`, at most 50 of your own private
         notes about the namespace, with `private_total` and `private_namespace`, when
@@ -2384,8 +2417,10 @@ class MemoryClient:
         key is listed when its newest version differs between the two: `kind` is
         `added`, `revised`, `retired`, `deleted` or `restored`, with
         `version_before` and `version_after`, `changed_at`, and the `actor`,
-        `source_class` and `source_trace` of the after version. No entry carries
-        a value: read the two texts with `get(key, version=...)`.
+        `source_class` and `source_trace` of the after version. The `actor` of a
+        `deleted` change is the writer of the removed version: the audit log
+        (`audit.list`) names who removed it. No entry carries a value: read the
+        two texts with `get(key, version=...)`.
 
         `agent`, `user_id` and `session_id` keep the list to one agent, user or
         session; left out, the list holds every one the token may read. `kinds`
@@ -2766,8 +2801,8 @@ class MemoryClient:
         The map key is `results` (not `found`) so it doesn't read as
         `found.found` against each entry's own `found: bool`.
 
-        `fields` whitelists the fields of every entry
-        (each keeps `found`); None = every field.
+        `fields` whitelists the fields of every entry, each of which also keeps
+        what `get` keeps under `fields`; None = every field.
 
         `known_as_of`, `as_of` and `stated_dates_only` read each key's version
         history, as on `get`: `results` then holds an entry for every key asked,

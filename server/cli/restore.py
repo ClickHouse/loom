@@ -80,7 +80,8 @@ def _add_reconcile_parser(sub: Any) -> None:
         "the governance journal holds past each table group's point, listing those it "
         "cannot, and the erasures and redactions the other store records, and (after a "
         "ClickHouse restore under the Postgres authority) republish in bulk every memory "
-        "revision ClickHouse may lack. "
+        "revision ClickHouse may lack, or (after a Postgres restore) delete the head of "
+        "each document whose privacy removal is purged. "
         "Every document vector index is then built again, and searches scan until each is "
         "ready. Each widening change the restored store lacks is listed, and an applied run "
         "writes a governance.restore_not_reapplied audit event for each and records its "
@@ -830,6 +831,53 @@ async def _source_requests(after: datetime, *, apply: bool, ch: Any, steps: list
     print(f"  sources changed since {after.isoformat()}, {verb}: {step.rows}")
 
 
+async def _purged_heads(ch: Any, *, apply: bool, steps: list[StepTime]) -> bool:
+    """After a Postgres restore, the head of each document whose privacy removal record
+    reads `purged` deleted with its deliveries and its source's content key, and taken
+    from its org's document count (`restore_reconcile.delete_purged_heads`): the record is
+    in ClickHouse, which the restore left as it was. The dry run counts the heads. Either
+    names, after the count, the first twenty heads its commit time alone matched and
+    counts the rest (`_time_matched_lines`). False, with the failure printed, when the
+    heads were not all deleted or counted; then nothing else runs."""
+    from server.core import governance_journal
+    from server.knowledge.app import restore_reconcile as knowledge_reconcile
+
+    with (
+        timed(steps, "purged_heads") as step,
+        governance_journal.not_journalled("knowledge.document_purge"),
+    ):
+        found = await _run_entry(knowledge_reconcile.delete_purged_heads(ch, apply=apply))
+        if found == "failed":
+            left = "all deleted" if apply else "counted"
+            print(
+                f"loom reconcile: the heads of purged documents were not {left}; run again",
+                file=sys.stderr,
+            )
+            return False
+        step.rows = found.heads
+    verb = "deleted" if apply else "to delete"
+    print(f"  heads of documents whose privacy removal is purged, {verb}: {found.heads}")
+    for line in _time_matched_lines(found.by_time, found.more_by_time):
+        print(line)
+    return True
+
+
+def _time_matched_lines(heads: Sequence[tuple[str, str, str]], more: int) -> list[str]:
+    """One line for each of `heads` (org, namespace, source address), the heads of the
+    count above them that no purged record names by the document id they carry: each was
+    committed before the record at its address entered `purged`, and ClickHouse holds no
+    row of the address at or above its version. A document written at such an address
+    between the removal and the purge, whose delivery ClickHouse has not taken, is among
+    them. Then how many `more` there are."""
+    lines = [
+        f"    matched by its commit time alone: org {org}, namespace {ns}, source_uri {uri}"
+        for org, ns, uri in heads
+    ]
+    if more:
+        lines.append(f"    and {more} more matched by their commit time alone")
+    return lines
+
+
 async def _records(after: datetime, *, apply: bool, ch: Any, steps: list[StepTime]) -> None:
     """After the erasures, the record projection's active keyed records made the heads
     over the keys written since `after`; the dry run counts them."""
@@ -920,7 +968,7 @@ async def _reconcile(
         # No rows: a head held both from `after` and as a head behind counts twice.
         with timed(steps, "hold"):
             # Held first: nothing republished lands before the erasures it predates run.
-            knowledge = await knowledge_reconcile.hold(after)
+            knowledge = await knowledge_reconcile.hold(after, ch)
             behind = await knowledge_reconcile.hold_documents_behind(ch)
             print(
                 f"  knowledge heads held for publication: {knowledge} committed since, "
@@ -938,8 +986,11 @@ async def _reconcile(
             return 1
     if store == "postgres":
         await _source_requests(after, apply=True, ch=ch, steps=steps)
-    if store == "postgres" and not await _copy_refusals_back(
-        [*erasures, *still_open], point, steps
+    # Each fails the run: the heads of purged documents deleted, then the refusal rows
+    # copied back.
+    if store == "postgres" and not (
+        await _purged_heads(ch, apply=True, steps=steps)
+        and await _copy_refusals_back([*erasures, *still_open], point, steps)
     ):
         return 1
     # Before the erasures: a replay runs beside the legal holds the restored store holds.
@@ -1173,16 +1224,18 @@ async def _dry_run(
     redactions: Sequence[Mapping[str, Any]] = (),
 ) -> int:
     """What a dry run lists past the erasures and redactions: the source cleanup, after a
-    Postgres restore the sources to list in full again, the legal holds the restored
-    store is behind on, the record heads and projection records to send again or close,
-    the journal's records to make again with the listed `erasures` a missing legal hold
-    holds back, and after a Postgres restore the instance transfers to end. Its exit
-    code."""
+    Postgres restore the sources to list in full again and the heads of purged documents
+    to delete, the legal holds the restored store is behind on, the record heads and
+    projection records to send again or close, the journal's records to make again with
+    the listed `erasures` a missing legal hold holds back, and after a Postgres restore
+    the instance transfers to end. Its exit code."""
     with timed(steps, "source_cleanup"):
         # A dry run asks no provider anything.
         failed = await _private_sources(ch, apply=False, restored=store, revoke=False)
     if store == "postgres" and not failed:
         await _source_requests(after, apply=False, ch=ch, steps=steps)
+        if not await _purged_heads(ch, apply=False, steps=steps):
+            return 1
     holds = await _legal_holds(ch, store, apply=False, steps=steps)
     if holds is None:
         return 1

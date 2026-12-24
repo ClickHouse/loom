@@ -5,7 +5,8 @@
 alone, as FINAL reads, a retracted one with the time it was retracted), the aliases, the
 document heads, the reader's reach, the mirrored sources it is admitted to, the source
 kinds and the extractor versions the reader's scope serves strong (none unless a test sets
-`downgraded`), every other `extractor:` row served as a lead. `install` patches them in.
+`downgraded`), every other `extractor:` row served as a lead. `install` patches them in,
+and `install_cause_read` the bisect's cause read too.
 `end_rows` keeps each key's order, its position and its `as_of` terms as the statement
 does (with `last_first`, it sends each page's rows last first, an order a `UNION ALL` may
 send them in), and records every page it answers; `head_columns` records the addresses of
@@ -45,6 +46,11 @@ from server.knowledge.store.documents import DocumentRow
 ORG = "acme"
 AT = datetime(2026, 12, 1, 12, 0)
 FOLLOW_MAX = 200  # the pages `LinkWorld.follow` reads before it fails as never ending
+
+
+async def _every_replica(_migration: int) -> bool:
+    """The fleet gate with every replica past the migration."""
+    return True
 
 
 @dataclass
@@ -236,12 +242,13 @@ class LinkWorld:
         per_end: int,
         at: datetime | None = None,
         valid_at: datetime | None = None,
+        skip: Sequence[str] = (),
         ch: Any = None,
     ) -> list[EndRow]:
         # The read binds its scope's rule, by which the rows below are served.
         scope: Any = SimpleNamespace(downgraded=self.downgraded)
-        rule = item_links_read.authority_terms(scope, "strong" if terms.where else "all")
-        assert org == ORG and terms == rule
+        strong = item_links_read.authority_terms(scope, "strong")
+        assert org == ORG and terms in (strong, item_links_read.authority_terms(scope, "all"))
         out: list[EndRow] = []
         for k in keys:
             rows = sorted(
@@ -252,6 +259,7 @@ class LinkWorld:
                     and r.namespace in owners
                     and self._live(rk, r, at)
                     and _holds(r, valid_at)
+                    and r.relation not in skip
                 ),
                 key=_row_key,
             )
@@ -259,7 +267,10 @@ class LinkWorld:
                 rows = [r for r in rows if (r.relation, r.direction) in set(pairs)]
             elif direction != "both":
                 rows = [r for r in rows if r.direction == direction]
-            if terms.where:  # the strong rule
+            # a decision relation's row only as decision lineage asserted it
+            reserved, lineage = terms.params["reserved_relations"], terms.params["lineage_asserter"]
+            rows = [r for r in rows if r.relation not in reserved or r.asserter == lineage]
+            if terms == strong:
                 rows = [r for r in rows if r.authority == "strong"]
             past = after.get(k)
             if isinstance(past, LinkPosition):
@@ -344,9 +355,6 @@ class LinkWorld:
         """Patch the stores and the caller of a links read with this world's."""
         read = item_links_read
 
-        async def every_replica(_migration: int) -> bool:
-            return True
-
         async def scope(org: str, targets: Iterable[str] | None) -> LabelScope:
             return LabelScope(targets=tuple(sorted(targets or ())))
 
@@ -358,7 +366,7 @@ class LinkWorld:
             self.entity_calls.append(list(links))
             return [self.entities.get(m.address, read.entity_read.UNRESOLVED) for m in links]
 
-        monkeypatch.setattr(read, "fleet_at_cached", every_replica)
+        monkeypatch.setattr(read, "fleet_at_cached", _every_replica)
         monkeypatch.setattr(read.entity_read, "resolve_links", resolve_links)
         monkeypatch.setattr(read, "load_relations", self.load_relations)
         monkeypatch.setattr(link_audits, "downgrade_for", downgrade_for)
@@ -373,6 +381,16 @@ class LinkWorld:
         monkeypatch.setattr(read.store, "end_rows", self.end_rows)
         monkeypatch.setattr(read.store, "alias_rows", self.alias_rows)
         monkeypatch.setattr(read.store, "owned_alias_addresses", self.owned_alias_addresses)
+
+    def install_cause_read(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """`install`, and the bisect's cause read (`bisect_causes`) on this world: the
+        relation registry whose derived rule names it skips, and every replica reading the
+        link tables."""
+        from server.code.app import bisect_causes
+
+        self.install(monkeypatch)
+        monkeypatch.setattr(bisect_causes, "load_relations", self.load_relations)
+        monkeypatch.setattr(bisect_causes, "fleet_at_cached", _every_replica)
 
     # --- a read -------------------------------------------------------------------------
 

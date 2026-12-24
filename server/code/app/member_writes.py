@@ -146,20 +146,18 @@ def _author(actor: str) -> str:
     return actor
 
 
-def refusal_hint(existing: Any, *, op: str, hidden: bool = False) -> dict[str, Any]:
+def refusal_hint(existing: Any, *, op: str) -> dict[str, Any]:
     """The structured `hint` a refused member write carries (the refusal says how to
     make it right), so any client can show who wrote the row and what a member can do
     instead. `kind` follows the pre-edit block (a row typed or tagged `decision` is a
     decision); only a typed decision changes the steps, since a newer rule supersedes a
-    tagged one. `hidden`: the caller's label scope leaves the row out, and a read answers
-    it as missing, so the hint reads it as a row with no recorded author, type or tags."""
+    tagged one."""
     key = str(getattr(existing, "memory_key", "") or "")
     ns = str(getattr(existing, "namespace", "") or "")
-    shown = None if hidden else existing
-    author = _author(str(getattr(shown, "actor", "") or "")) or "another member"
-    memory_type = str(getattr(shown, "memory_type", "") or "")
+    author = _author(str(getattr(existing, "actor", "") or "")) or "another member"
+    memory_type = str(getattr(existing, "memory_type", "") or "")
     typed_decision = memory_type == SCHEMA_NAME
-    decision = is_decision(memory_type, getattr(shown, "tags", None) or [])
+    decision = is_decision(memory_type, getattr(existing, "tags", None) or [])
     if typed_decision:
         # A member cannot call decision.record, and no rule is shown above a typed decision.
         # memory.update would not change the decision's record; decision.record does.
@@ -183,22 +181,24 @@ def refusal_hint(existing: Any, *, op: str, hidden: bool = False) -> dict[str, A
     }
 
 
-def assert_own_row(existing: Any, *, op: str, hidden: bool = False) -> None:
-    """The second check: under the member rule, a row written by another principal (its
-    server-stamped `actor`) is refused 403 — a member revises and deletes only their own
-    rows — with a `hint` naming the author, the key and what the member can do instead
-    (`hidden` as for `refusal_hint`). A no-op for a call the ordinary gate admitted (a
-    maintainer), or when there is no row."""
-    if existing is None or not _member_write.get():
-        return
-    from fastapi import HTTPException
-
+def _written_by_caller(row: Any) -> bool:
+    """Whether the server-stamped `actor` of `row` is the caller's."""
     from server.memory.app.provenance import writer_actor
 
     mine = writer_actor()
-    if mine and str(getattr(existing, "actor", "") or "") == mine:
+    return bool(mine) and str(getattr(row, "actor", "") or "") == mine
+
+
+def assert_own_row(existing: Any, *, op: str) -> None:
+    """The second check: under the member rule, a row written by another principal (its
+    server-stamped `actor`) is refused 403 — a member revises and deletes only their own
+    rows — with a `hint` naming the author, the key and what the member can do instead.
+    A no-op for a call the ordinary gate admitted (a maintainer), or when there is no row."""
+    if existing is None or not _member_write.get() or _written_by_caller(existing):
         return
-    hint = refusal_hint(existing, op=op, hidden=hidden)
+    from fastapi import HTTPException
+
+    hint = refusal_hint(existing, op=op)
     raise HTTPException(
         status_code=403,
         detail={

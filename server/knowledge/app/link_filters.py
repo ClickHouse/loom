@@ -7,9 +7,11 @@ relations. Both read links as a links read serves them (`item_links_read.node_li
 under the one authority rule: a link counts only when the reader reads the item that
 asserts it and both its ends, so a link an unreadable item asserts neither keeps nor
 leaves out a document, and no refusal counts one. A search compiles them once, before
-any leg reads, and either filters exactly or refuses: past
+any leg reads, and refuses past a bound rather than filter part of what it names: past
 `knowledge_links_traverse_max_nodes` links of the item or candidates holding one, or
-past the candidates one `not_linked` reads, it answers 422 with the narrowing to send. A
+past the candidates one `not_linked` reads, it answers 422 with the narrowing to send.
+When the finding records cannot be read, a link with a finding at an end or owned by one
+counts for neither filter, and `degraded` names `knowledge: finding_records_unread`. A
 copy of a source past the withhold bound (`copy_freshness`) is no candidate, as no leg
 reads it; one whose stamps could not be read is, as a leg that reads them later may serve
 it. A later page of the search reads the links of the documents it serves again alone.
@@ -30,7 +32,6 @@ from server.identity.domain.relations import RelationIndex
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.api.models_links import LinkedTo, NotLinked
 from server.knowledge.app import copy_freshness, item_links_read
-from server.knowledge.app.copy_freshness import Withheld
 from server.knowledge.app.item_links_read import Address, LinkScope, SeedRef
 from server.knowledge.app.readable import readable_named
 from server.knowledge.app.source_filter import SourceSelection
@@ -76,9 +77,11 @@ async def compile_link_filters(
     the sources `selection` keeps. A relation the addressed namespace's registry does not
     know, or an address no link can name, is refused before any link read. An item the
     caller cannot read, or none at `linked_to`'s address, reaches nothing, as one with no
-    links does. With `among`, the documents a later page of the search serves again,
-    `not_linked` reads their links alone, under no bound: the page's first answer kept
-    them under the bounds."""
+    links does. A row stored under a derived rule's name of the addressed namespace is no
+    link: a rule's links are computed at read, so a filter naming one matches none. With
+    `among`, the documents a later page of the search serves again, `not_linked` reads
+    their links alone, under no bound: the page's first answer kept them under the
+    bounds."""
     lt, nl = input.linked_to, input.not_linked
     if lt is None and nl is None:
         return LinkFilterTerms()
@@ -89,6 +92,7 @@ async def compile_link_filters(
             _check_address(lt.address)
         lt_pairs = _pairs(ix, lt, "linked_to")
         nl_pairs = _pairs(ix, nl, "not_linked")
+        skip = ix.derived_names
         if among is not None:
             # A later page reads the links of the documents it serves again, in their
             # namespaces whatever its source filter selects now.
@@ -100,13 +104,15 @@ async def compile_link_filters(
             return LinkFilterTerms(None if lt is None else ())
         scope = await item_links_read.scope_for(input.org, input.namespace, also=namespaces)
         limit = settings.knowledge_links_traverse_max_nodes
-        linked = None if lt is None else await _linked_to(input, scope, lt, lt_pairs, limit)
+        linked = None
+        if lt is not None:
+            linked = await _linked_to(input, scope, lt, lt_pairs, skip, limit)
         unlinked: tuple[Address, ...] = ()
         if nl is not None and among is not None:
-            unlinked = await _holding_among(scope, nl, nl_pairs, among)
+            unlinked = await _holding_among(scope, nl, nl_pairs, skip, among)
         elif nl is not None:
             candidates = _candidates(input, scope, namespaces, selection)
-            unlinked = await _not_linked(scope, nl, nl_pairs, candidates, limit)
+            unlinked = await _not_linked(scope, nl, nl_pairs, skip, candidates, limit)
     return LinkFilterTerms(linked, unlinked)
 
 
@@ -160,12 +166,13 @@ async def _linked_to(
     scope: LinkScope,
     lt: LinkedTo,
     pairs: Sequence[tuple[str, str]],
+    skip: Sequence[str],
     limit: int,
 ) -> tuple[Address, ...]:
-    """The live documents the visible links of the item at `lt.address` reach, each the
-    copy the read resolved its end to. The item's namespace widens `scope` for this read
-    alone, so the links `not_linked` counts do not depend on it. More than `limit` links
-    refuse; an entity end is no document."""
+    """The live documents the visible links of the item at `lt.address` reach, none
+    stored under a relation `skip` names, each the copy the read resolved its end to. The
+    item's namespace widens `scope` for this read alone, so the links `not_linked` counts
+    do not depend on it. More than `limit` links refuse; an entity end is no document."""
     at = await _item_namespace(input, lt)
     if at is None:
         return ()
@@ -186,6 +193,7 @@ async def _linked_to(
             terms,
             limit,
             hub_degree=settings.knowledge_links_hub_degree,
+            skip=skip,
             direction=lt.direction,
         )
     )[seed]
@@ -227,23 +235,22 @@ async def _not_linked(
     scope: LinkScope,
     nl: NotLinked,
     pairs: Sequence[tuple[str, str]],
+    skip: Sequence[str],
     candidates: store.CandidateFilter,
     limit: int,
 ) -> tuple[Address, ...]:
-    """The candidates the reader may read that hold a visible link of `pairs`. Every
-    candidate is read before any link, so a search past the candidates one filter reads
-    refuses at the cost of those reads alone; their links are read a page of whole
-    candidates at a time, and more than `limit` candidates holding one refuse: the filter
-    never leaves out part of what it should."""
+    """The candidates the reader may read that hold a visible link of `pairs`, none
+    stored under a relation `skip` names. Every candidate is read before any link, so a
+    search past the candidates one filter reads refuses at the cost of those reads alone;
+    their links are read a page of whole candidates at a time, and more than `limit`
+    candidates holding one refuse rather than leave out part of them. When the finding
+    records cannot be read, a link with a finding at an end or owned by one counts for
+    neither filter (`findings.resolve_records`)."""
     terms = item_links_read.authority_terms(scope, nl.authority)
     held = await copy_freshness.withheld(scope.org, candidates.namespaces)
-    # Only the copies of sources past the bound are left out. Stamps or withhold cards
-    # unread now may be read by a leg later, which then serves those documents: they stay
-    # candidates, as a native withhold's documents do, which only cost a link read more.
-    past_bound = Withheld(pairs=held.pairs)
     holding: set[Address] = set()
-    for rows in await _candidate_pages(scope.org, candidates, past_bound.sql):
-        holding |= await _holding(scope, rows, pairs, terms, nl.direction)
+    for rows in await _candidate_pages(scope.org, candidates, held.past_bound_only().sql):
+        holding |= await _holding(scope, rows, pairs, skip, terms, nl.direction)
         if len(holding) > limit:
             raise _past_nodes(
                 "not_linked",
@@ -255,12 +262,18 @@ async def _not_linked(
 
 
 async def _holding_among(
-    scope: LinkScope, nl: NotLinked, pairs: Sequence[tuple[str, str]], among: Collection[Address]
+    scope: LinkScope,
+    nl: NotLinked,
+    pairs: Sequence[tuple[str, str]],
+    skip: Sequence[str],
+    among: Collection[Address],
 ) -> tuple[Address, ...]:
-    """Those of `among` the reader may read that hold a visible link of `pairs` now."""
+    """Those of `among` the reader may read that hold a visible link of `pairs` now, none
+    stored under a relation `skip` names."""
     heads = await item_links_read.head_rows(scope.org, among)
     terms = item_links_read.authority_terms(scope, nl.authority)
-    return tuple(sorted(await _holding(scope, list(heads.values()), pairs, terms, nl.direction)))
+    held = await _holding(scope, list(heads.values()), pairs, skip, terms, nl.direction)
+    return tuple(sorted(held))
 
 
 async def _candidate_pages(
@@ -296,11 +309,13 @@ async def _holding(
     scope: LinkScope,
     rows: Sequence[Mapping[str, Any]],
     pairs: Sequence[tuple[str, str]],
+    skip: Sequence[str],
     terms: AuthorityTerms,
     direction: Direction,
 ) -> set[Address]:
-    """The candidates of `rows` the reader may read that hold a visible link of `pairs`:
-    each a seed of `node_links`, which stops it at its first."""
+    """The candidates of `rows` the reader may read that hold a visible link of `pairs`,
+    none stored under a relation `skip` names: each a seed of `node_links`, which stops
+    it at its first."""
     readable = await item_links_read.visible(scope.org, scope, rows)
     refs: list[SeedRef] = []
     for row in rows:
@@ -316,7 +331,7 @@ async def _holding(
     # gives a key's rows to one seed, and copies of one address share its key.
     for part in item_links_read.disjoint(seeds):
         got = await item_links_read.node_links(
-            scope, part, pairs, terms, 0, hub_degree=hub_degree, direction=direction
+            scope, part, pairs, terms, 0, hub_degree=hub_degree, skip=skip, direction=direction
         )
         found |= {(s.namespace, s.source_uri) for s in part if got[s].links}
     return found

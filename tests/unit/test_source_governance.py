@@ -32,6 +32,7 @@ from server.knowledge.domain.source_controls import (
 from server.knowledge.domain.sources import KnowledgeSource, turn_lease_name
 from server.knowledge.store import source_governance as gov_store
 from server.memory.domain import lineage
+from server.settings import settings
 from server.workers import pass_context
 from tests.unit.source_governance_fake import NOW, ORG, GovWorld, rewritten, sid
 
@@ -164,6 +165,29 @@ def test_only_documents_their_heads_still_say_are_due_are_removed(w: GovWorld) -
     _pass(w)
     assert w.removed() == ["zoom://d-due"]
     assert [call["uris"] for call in w.removals] == [["zoom://d-due"]]
+
+
+IMPORTED = {"source_import_job": "ai_" + "a" * 24}  # a copy an archive import wrote
+
+
+def _chat_copies(w: GovWorld, days_old: float) -> tuple[KnowledgeSource, str, str]:
+    """A chat source's imported thread and live channel-day, both `days_old`."""
+    src = w.source("eng-slack", kind="slack")
+    imported = w.doc(src, "slack://T1/C1/1700000000.000100", days_old, item_type="slack_thread")
+    imported.metadata = dict(IMPORTED)
+    w.doc(src, "slack://T1/C1/day/2023-11-14", days_old, item_type="slack_channel_day")
+    return src, imported.uri, "slack://T1/C1/day/2023-11-14"
+
+
+def test_the_retention_sweep_removes_imported_documents(w: GovWorld) -> None:
+    """Fails when the sweep passes over a copy an archive import wrote
+    (docs/architecture/document-sources.md, "Archive import"): it is removed past
+    retention as a live copy is, with cause `retention`."""
+    src, imported, live = _chat_copies(w, 40)
+    w.retention(src, 30)
+    _pass(w)
+    assert sorted(w.removed()) == sorted([imported, live])
+    assert {c["cause"] for c in w.removals} == {"retention"}
 
 
 def test_a_drive_head_now_out_of_scope_is_not_removed(w: GovWorld) -> None:
@@ -628,6 +652,22 @@ def test_an_applied_rule_change_sweeps_the_rules_matches(w: GovWorld) -> None:
     assert detail["swept_rules"] == [rule_id] and detail["rule_removed"] == {rule_id: 2}
 
 
+def test_a_later_rule_removes_imported_copies(w: GovWorld, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a rule's sweep passes over a copy an archive import wrote: it goes
+    with cause `rule`, as a live copy does."""
+
+    async def no_maps(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
+        return {}  # a chat copy is judged on its map: none here, the address decides
+
+    monkeypatch.setattr(source_rules.discussion_turns, "turn_maps_many", no_maps)
+    src, imported, live = _chat_copies(w, 3)
+    rule_id = w.rule(src, "document", {"address": imported})
+    _rule_change(w, src, "pc_1", rule_id)
+    _pass(w)
+    assert w.live(src) == [live]
+    assert {(c["cause"], c["rule_id"]) for c in w.removals} == {("rule", rule_id)}
+
+
 @pytest.mark.parametrize(
     ("kind", "value", "stored", "counted"),
     [
@@ -1075,6 +1115,43 @@ def test_a_held_store_deletion_is_deferred(w: GovWorld) -> None:
     tally, _ = _pass(w)
     assert w.removed() == [] and tally.deferred == 1
     assert w.store_states(f"follow_store:{src.source_id}") == {"zoom://a": "deferred"}
+
+
+# Fails when a listing that lost a large share of a following source's transcripts at
+# once has them removed, or the hold is not counted on the source's row.
+def test_follow_candidates_over_the_absent_share_are_held_and_counted(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_source_absent_share_max", 0.10)
+    src = w.source("board-calls")
+    w.retention(src, 0, follow_store=True)
+    w.docs_of(src, 30, 90)
+    follow = f"follow_store:{src.source_id}"
+    for i in range(4):  # more than a tenth of 30
+        w.store_candidate(src, f"zoom://board-calls/{i:05}", follow)
+    _pass(w)
+    assert w.removed() == [] and set(w.store_states(follow).values()) == {"candidate"}
+    assert w.detail(src)["counts"]["store_deleted_held"] == 4
+    # Three of 30 is within the share: removed, and the count goes back to 0.
+    w.store = [r for r in w.store if r.source_uri != "zoom://board-calls/00003"]
+    w.now += timedelta(minutes=15)  # a recheck
+    _pass(w)
+    assert sorted(w.removed()) == [f"zoom://board-calls/{i:05}" for i in range(3)]
+    assert w.detail(src)["counts"]["store_deleted_held"] == 0
+
+
+def test_a_source_under_the_guards_floor_removes_every_follow_candidate(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_source_absent_share_max", 0.10)
+    src = w.source("board-calls")
+    w.retention(src, 0, follow_store=True)
+    w.docs_of(src, 10, 90)
+    for i in range(5):
+        w.store_candidate(src, f"zoom://board-calls/{i:05}", f"follow_store:{src.source_id}")
+    _pass(w)
+    assert len(w.removed()) == 5
+    assert w.detail(src)["counts"]["store_deleted_held"] == 0
 
 
 def test_a_copy_written_again_or_no_longer_the_sources_is_cancelled(w: GovWorld) -> None:

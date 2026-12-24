@@ -1,9 +1,11 @@
-"""`loom knowledge source list|inspect|check|add|update|rotate|sync-now|assign|exclude|push|remove`
-and its `worker-*` commands: a namespace's document sources over a running server's
-`knowledge.source.*` ops, as the token's principal. `inspect` prints one stored source
-and `check` probes one; both are in `server.cli.knowledge_source_inspect`. `push` reads,
-starts, confirms and ends the change notifications a source's provider sends; its
-commands are in `server.cli.knowledge_source_push`. Items are given as pasted links
+"""`loom knowledge source list|inspect|check|add|update|rotate|sync-now|assign|exclude|push|remove`,
+`import-archive` and its `worker-*` commands: a namespace's document sources over a running
+server's `knowledge.source.*` ops, as the token's principal. `inspect` prints one stored
+source and `check` probes one; both are in `server.cli.knowledge_source_inspect`. `push`
+reads, starts, confirms and ends the change notifications a source's provider sends; its
+commands are in `server.cli.knowledge_source_push`. `import-archive` uploads a chat
+source's workspace export, previews its import and confirms it, and cancels or undoes an
+import; it is in `server.cli.knowledge_source_archive`. Items are given as pasted links
 (`--link`), as `TYPE[:VALUE]` (`--item`) or as JSON objects (`--item-json`), a recording
 source's meetings as `--meeting-id` or its whole config as a JSON file (`--config`), and
 one that reads named people needs `--participants-notified`, worded as Slack's notice;
@@ -18,12 +20,13 @@ An add of follow and propose items alone needs none, since nothing of a followed
 offered channel is read before its notice is confirmed, and an offered one is read once
 a person adds the app; Loom never joins a channel. `add --private-channels
 members|namespace` reads private channels on a restricted namespace, and `namespace`
-access needs `--audience-attested`; both are set when the source is added. A field an
-older server did not apply ends the command with 1. `add --retention-days` and
-`--retention-scope` set the retention a source starts with, `add --rule-json` the
-exclusion rules, and `--follow-store` makes a recording source delete what Zoom deleted,
-read back with `knowledge.source.inspect` after the add; the SDK CLI's `loom sources
-retention` and `loom sources rules` change them later.
+access needs `--audience-attested`; both are set when the source is added, as is a
+`linear` source's `--private-teams-attested`, which its `private_teams` access `namespace`
+(`--kind-option`) needs. A field an older server did not apply ends the command with 1.
+`add --retention-days` and `--retention-scope` set the retention a source starts with,
+`add --rule-json` the exclusion rules, and `--follow-store` makes a recording source
+delete what Zoom deleted, read back with `knowledge.source.inspect` after the add; the SDK
+CLI's `loom sources retention` and `loom sources rules` change them later.
 `update --pause` and `--resume` pause and resume a source, and `update
 --description`, `--tag`, `--item-description`, `--item-tag`, `--authority`,
 `--example-json`, `--archived-on` and `--preferred` set a source's card, alone in their
@@ -38,7 +41,9 @@ copies withheld for a stale access list and documents not stored without one. `a
 names the worker subject that syncs a source and takes no credential; with `--dry-run` it
 previews the assignment in words and writes nothing. A switch of its `--access` to
 `namespace` widens who reads the copies, so it needs `--preview-sha256`: sent without it,
-the command prints the preview and the command that confirms it, and exits 2. `exclude`
+the command prints the preview and the command that confirms it, and exits 2.
+`--identity-stream` turns on the identity turns that read the source's users and groups,
+and `--identity-kind` names the entity kind its users are recorded as. `exclude`
 keeps documents out of a source by their addresses, and with `--remove` lets them back
 in. `remove` retires a source of any kind and sends nothing unless the name is typed
 again. A pause, a resume, a refresh and a removal of a worker source, and the pause of a
@@ -65,7 +70,7 @@ import shlex
 import sys
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, tzinfo
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Literal, get_args, get_origin
@@ -201,6 +206,22 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         "read it; left out, the deployment's default",
     )
     p_assign.add_argument(
+        "--identity-stream",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Whether the worker also reads the source's users and groups, in identity turns "
+        "of their own: users become entity records of --identity-kind, and with --access "
+        "mirrored a group entry admits the group's members. Left out: off for a new source, "
+        "and an assigned source keeps its own",
+    )
+    p_assign.add_argument(
+        "--identity-kind",
+        default=None,
+        metavar="KIND",
+        help="The entity kind the source's users are recorded as, one the namespace defines. "
+        "Left out: person for a new source, and an assigned source keeps its own",
+    )
+    p_assign.add_argument(
         "--preview-sha256",
         default="",
         metavar="HASH",
@@ -234,6 +255,7 @@ def register_knowledge_source_cli(ksub: Any) -> None:
     p_remove.set_defaults(func=_cmd_remove)
     _register_exclude(ssub)
     _register_push(ssub)
+    _register_archive(ssub)
     _register_worker_setup(ssub)
     _register_worker_resources(ssub)
     _register_worker_capabilities(ssub)
@@ -298,6 +320,13 @@ def _register_push(ssub: Any) -> None:
     from server.cli.knowledge_source_push import register_knowledge_source_push_cli
 
     register_knowledge_source_push_cli(ssub)
+
+
+def _register_archive(ssub: Any) -> None:
+    # Imported here: the module takes its helpers from this one.
+    from server.cli.knowledge_source_archive import register_knowledge_source_archive_cli
+
+    register_knowledge_source_archive_cli(ssub)
 
 
 def _register_add(ssub: Any) -> None:
@@ -392,6 +421,7 @@ def _register_add(ssub: Any) -> None:
     )
     _attesting(p_add)
     _private_channels(p_add)
+    _private_teams(p_add)
     _kind_option(p_add)
     _rating(p_add)
     p_add.set_defaults(func=_cmd_add)
@@ -417,25 +447,42 @@ def _private_channels(p: argparse.ArgumentParser) -> None:
     )
 
 
+def _private_teams(p: argparse.ArgumentParser) -> None:
+    # On add only: a source's access is set when it is added.
+    p.add_argument(
+        "--private-teams-attested",
+        action="store_true",
+        default=False,
+        help="linear: attest that every reader of the namespace may read the issues of the "
+        'private teams the source reads, which --kind-option private_teams:=\'{"access": '
+        '"namespace"}\' needs; only a person gives it',
+    )
+
+
 def _private_options(args: argparse.Namespace) -> dict[str, Any]:
-    """The `kind_options` the private-channel and private-repository flags give."""
+    """The `kind_options` the private-channel, private-team and private-repository flags
+    give."""
     out: dict[str, Any] = {}
     if access := getattr(args, "private_channels", None):
         out["private_channels"] = {"access": access}
     if getattr(args, "audience_attested", False):
         out["audience_attested"] = True
+    if getattr(args, "private_teams_attested", False):
+        out["private_teams_attested"] = True
     if getattr(args, "private_repositories_attested", None):
         out["private_repositories_attested"] = True
     return out
 
 
 def _private_flags(args: argparse.Namespace) -> list[str]:
-    """The run's private-channel and private-repository flags, for a command that runs it
-    again."""
+    """The run's private-channel, private-team and private-repository flags, for a command
+    that runs it again."""
     access = getattr(args, "private_channels", None)
     flags = option("--private-channels", access) if access else []
     if getattr(args, "audience_attested", False):
         flags.append("--audience-attested")
+    if getattr(args, "private_teams_attested", False):
+        flags.append("--private-teams-attested")
     if getattr(args, "private_repositories_attested", None):
         flags.append("--private-repositories-attested")
     return flags
@@ -1973,14 +2020,16 @@ def _tags_pending_lines(out: dict[str, Any]) -> list[str]:
     return _source_lines(out, lines_of)
 
 
-def _utc_minute(raw: Any) -> str:
-    """An ISO time of an answer as `2026-12-13 15:05 UTC`; as sent when it does not read."""
+def _minute(raw: Any, zone: tzinfo | None = UTC) -> str:
+    """An ISO time of an answer to the minute in `zone`, the local zone for None, as
+    `2026-12-13 15:05 UTC`: UTC when it names no offset, and as sent when it does not
+    read."""
     try:
         at = datetime.fromisoformat(str(raw))
     except ValueError:
         return _one_line(str(raw))
-    at = at.replace(tzinfo=UTC) if at.tzinfo is None else at.astimezone(UTC)
-    return at.strftime("%Y-%m-%d %H:%M UTC")
+    at = at if at.tzinfo is not None else at.replace(tzinfo=UTC)
+    return at.astimezone(zone).strftime("%Y-%m-%d %H:%M %Z")
 
 
 def _cancel_command(args: argparse.Namespace, name: str, change: dict[str, Any]) -> str:
@@ -2022,7 +2071,7 @@ def _governance_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str
                 continue
             line = (
                 f"{name}: {change.get('documents', 0)} documents will be deleted at "
-                f"{_utc_minute(change.get('deletes_at'))} ({_one_line(str(change.get('id')))})."
+                f"{_minute(change.get('deletes_at'))} ({_one_line(str(change.get('id')))})."
             )
             stop = _cancel_command(args, stored_name, change)
             if change.get("confirmed_by") is not None and stop:
@@ -2801,9 +2850,12 @@ def _assign_command(args: argparse.Namespace, preview_sha256: str) -> str:
         ("--max-documents", args.max_documents),
         ("--access", args.access),
         ("--permission-lag-bound-s", args.permission_lag_bound_s),
+        ("--identity-kind", args.identity_kind),
     ):
         if given is not None:
             words += option(flag, str(given))
+    if args.identity_stream is not None:
+        words.append("--identity-stream" if args.identity_stream else "--no-identity-stream")
     words += option("--preview-sha256", preview_sha256)
     return printed_command(words, session_words(args))
 
@@ -2876,11 +2928,11 @@ def _cmd_assign(args: argparse.Namespace) -> int:
     }
     if args.max_documents is not None:
         body["max_documents"] = args.max_documents
-    # Sent only when given: a re-sent assignment keeps the source's access and bound.
-    if args.access is not None:
-        body["access"] = args.access
-    if args.permission_lag_bound_s is not None:
-        body["permission_lag_bound_s"] = args.permission_lag_bound_s
+    # Sent only when given: a re-sent assignment keeps the source's access, bound and
+    # identity options.
+    for field in ("access", "permission_lag_bound_s", "identity_stream", "identity_kind"):
+        if (value := getattr(args, field)) is not None:
+            body[field] = value
     if args.preview_sha256:
         body["preview_sha256"] = args.preview_sha256
     # A server that does not read `access` names it in `ignored_args`: the run exits 1, and

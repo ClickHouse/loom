@@ -15,8 +15,10 @@ import {
   speakerRequestFromPreview,
   type MatchStep,
   type PerDocument,
+  type SpeakerDerivedRow,
   type SpeakerMatchedId,
   type SpeakerMirrorLine,
+  type SpeakerOutsideRow,
   type SpeakerPreview,
   type SpeakerPreviewBody,
   type SpeakerPreviewDocument,
@@ -43,7 +45,7 @@ const ITEM_NOUNS: Record<string, [string, string]> = {
   issue_thread: ["issue", "issues"],
 };
 const STEPS: Record<MatchStep, string> = {
-  email: "stored beside the email",
+  email: "found from the email (stored beside it, or in the participant's stored identity)",
   slack_id: "found from the email by the Slack workspace",
   supplied: "given",
 };
@@ -60,7 +62,7 @@ const LEFT_OUT_HELP =
 // Why a namespace goes unchecked, the causes `unchecked_namespaces` covers, and what to do
 // about those that previewing it again at once does not change.
 const UNCHECKED_WHY =
-  "A namespace goes unchecked when the preview ran out of time, past the first 500 namespaces, past the first 200 mirrors whose copies it counts, when its chats store more than 100 Slack member IDs beside the emails, when more than 1,000 of its documents wait for delivery to ClickHouse, or when the Slack member IDs found for the emails there, with those of the namespaces checked before it, would pass the 20 one erasure takes. Documents waiting for delivery land in a moment: preview again then. One still unchecked when previewed alone holds more member IDs for the emails than one erasure takes: preview it by the person's member IDs or names without the email, which leaves out what matches only by the email.";
+  "A namespace goes unchecked when the preview ran out of time, past the first 500 namespaces, past the first 200 mirrors whose copies it counts, when its chats store more than 100 Slack member IDs beside the emails, when more than 100 of its accounts hold one of the emails (a shared address), when more than 1,000 of its documents wait for delivery to ClickHouse, or when the Slack member IDs or other accounts found for the emails there, with those of the namespaces checked before it, would pass the 20 of each one erasure takes. Documents waiting for delivery land in a moment: preview again then. One still unchecked when previewed alone holds more IDs for the emails than one erasure takes, or shares an email among more than 100 accounts: preview it by the person's member IDs, accounts or names without the email, which leaves out what matches only by the email.";
 const NOTHING_TO_ERASE =
   "This preview matched no account and was given no email, Slack member ID or name, so an erasure would name no one. Preview again with one of them.";
 const BASIS: Record<SpeakerPreviewDocument["match_basis"], string> = {
@@ -209,6 +211,41 @@ interface Choices {
   leaveMirrors: string[];
 }
 
+/** What a confirmation of the preview does with the decisions and derived rows counted
+ *  outside the caller's reach: an org-wide admin's reaches them (`org`); a namespace
+ *  admin's leaves those outside its namespaces and records each it would erase
+ *  (`recorded`); an answer from a server a release behind says neither and records none
+ *  (`older`). */
+type OutsideFate = "org" | "recorded" | "older";
+
+function outsideFate(answer: SpeakerPreview): OutsideFate {
+  if (answer.decisions_reach === "org") return "org";
+  return answer.decisions_reach === "scope" && answer.outside_line ? "recorded" : "older";
+}
+
+/** The line on `n` decisions in namespaces the caller doesn't administer. */
+function decisionsOutsideLine(n: number, fate: OutsideFate): string {
+  const them = n === 1 ? "it" : "them";
+  const head = `${plural(n, "decision that quotes or names", "decisions that quote or name")} this person ${n === 1 ? "is" : "are"} in namespaces you don't administer`;
+  if (fate === "org") return `${head}: as an org-wide admin, this erasure reaches ${them} too.`;
+  if (fate === "recorded")
+    return `${head}: this erasure leaves ${them} and records each it would erase for a later preview.`;
+  return `${head}: only an org admin's erasure can change ${them}.`;
+}
+
+/** The line on `n` derived records the caller can't list: in namespaces it doesn't
+ *  administer, or shadow rows whose label holds a namespace it can't read. */
+function derivedOutsideLine(n: number, fate: OutsideFate): string {
+  const them = n === 1 ? "it" : "them";
+  const head = `${plural(n, "derived record that quotes or names", "derived records that quote or name")} this person ${n === 1 ? "is" : "are"}`;
+  if (fate === "org")
+    return `${head} where you can't list ${them}: as an org-wide admin, this erasure reaches ${them} too.`;
+  if (fate === "recorded") {
+    return `${head} where you can't list ${them}: this erasure reaches any in its own namespaces and leaves the rest, recording each it would erase for a later preview.`;
+  }
+  return `${head} in namespaces this erasure does not reach: only an org admin's erasure can change ${them}.`;
+}
+
 /** The confirm step's summary, from the answer on screen and the choices made against it. */
 export function confirmSummary(answer: SpeakerPreview, choices: Choices): string[] {
   const docs = answer.namespaces.flatMap((b) => b.documents);
@@ -262,13 +299,56 @@ export function confirmSummary(answer: SpeakerPreview, choices: Choices): string
       );
     }
   }
+  const fate = outsideFate(answer);
   const outside = answer.namespaces.reduce((n, b) => n + b.decisions_outside_scope, 0);
-  if (outside > 0) {
+  if (outside > 0) lines.push(decisionsOutsideLine(outside, fate));
+  // The rows not listed are judged the same way, so they count as rows that may go.
+  const derivedMore = answer.namespaces.reduce((n, b) => n + (b.derived_more ?? 0), 0);
+  const derived =
+    derivedOf(answer).filter((r) => r.basis === "quotes" || choices.includeNamingDecisions).length + derivedMore;
+  if (derived > 0) {
     lines.push(
-      `${plural(outside, "decision that quotes", "decisions that quote")} this person ${outside === 1 ? "is" : "are"} in namespaces you don't administer and ${outside === 1 ? "stays" : "stay"}; an org admin's erasure deletes ${outside === 1 ? "it" : "them"}.`,
+      `${derivedMore > 0 ? "Up to " : ""}${plural(derived, "derived record", "derived records")} built from this person's items ${derived === 1 ? "is" : "are"} erased with every version.`,
     );
   }
+  const derivedOutside = answer.namespaces.reduce((n, b) => n + (b.derived_outside_scope ?? 0), 0);
+  if (derivedOutside > 0) lines.push(derivedOutsideLine(derivedOutside, fate));
+  if (answer.derived_line) lines.push(answer.derived_line);
+  const earlier = answer.outside_rows?.length ?? 0;
+  const earlierMore = answer.outside_rows_more ?? 0;
+  if (earlier > 0) {
+    const verb = choices.includeNamingDecisions
+      ? earlier === 1
+        ? "it quotes or names"
+        : "they quote or name"
+      : earlier === 1
+        ? "it quotes"
+        : "they quote";
+    lines.push(
+      `${plural(earlier, "record an earlier erasure left", "records earlier erasures left")} outside ${earlier === 1 ? "its" : "their"} reach ${earlier === 1 ? "is" : "are"} judged again, and erased while ${verb} this person.`,
+    );
+  }
+  if ((outside > 0 || derivedOutside > 0 || earlier > 0 || earlierMore > 0) && answer.outside_line) {
+    lines.push(answer.outside_line);
+  }
   return lines;
+}
+
+/** The derived rows a preview lists, every namespace's. */
+export function derivedOf(answer: SpeakerPreview): SpeakerDerivedRow[] {
+  return answer.namespaces.flatMap((b) => b.derived_rows ?? []);
+}
+
+/** The label of the option that also erases what only names the person: decisions and
+ *  derived records alike. */
+export function namingLabel(decisions: number, derived: number): string {
+  const what = [
+    decisions > 0 ? plural(decisions, "decision", "decisions") : "",
+    derived > 0 ? plural(derived, "derived record", "derived records") : "",
+  ]
+    .filter(Boolean)
+    .join(" and ");
+  return `Also delete the ${what} that ${decisions + derived === 1 ? "names" : "name"} this person without quoting them`;
 }
 
 /** What a mirror line says: the per-item copies a person erasure erases the person's words
@@ -336,8 +416,9 @@ export function matchedAccounts(answer: SpeakerPreview): MatchedAccount[] {
 }
 
 /** The member IDs each workspace's lookup found for an email, each line once. A line with
- *  no workspace holds IDs only a stored chat holds beside the email: `matched_ids` shows
- *  those, with how they were found. */
+ *  no workspace holds IDs only a stored chat holds beside the email or on a participant
+ *  whose stored identity holds its person key: `matched_ids` shows those, with how they
+ *  were found. */
 export function resolvedLines(answer: SpeakerPreview): SpeakerResolved[] {
   const out = new Map<string, SpeakerResolved>();
   for (const b of answer.namespaces) {
@@ -674,7 +755,7 @@ export function SpeakerErasure({
           />
           <Field
             label="Accounts in other sources"
-            helper="KIND:ID as the source writes it, one per line, such as the code-host login github:octo."
+            helper="KIND:ID as the source writes it, one per line: a code-host login (github:octo) or a user id (github:id:<number>, linear:<user id>, notion:<user id>)."
             value={accounts}
             onChange={setAccounts}
             disabled={busy !== null}
@@ -921,7 +1002,9 @@ function PreviewStep({
         )),
       )}
       <Titles blocks={blocks} />
-      <Decisions blocks={blocks} />
+      <Decisions blocks={blocks} fate={outsideFate(answer)} />
+      <Derived blocks={blocks} line={answer.derived_line ?? ""} fate={outsideFate(answer)} />
+      <LeftOutside answer={answer} />
       {blocks.flatMap((b) => b.changes).length > 0 && (
         <ul className="list-disc pl-5 text-sm">
           {blocks.flatMap((b) =>
@@ -992,6 +1075,7 @@ function ConfirmStep({
   const mirrors = answer.namespaces.flatMap((b) =>
     (b.mirrors ?? []).filter((m) => m.sources.some((src) => !(m.retiring ?? []).includes(src))),
   );
+  const namingDerived = derivedOf(answer).filter((r) => r.basis === "names").length;
   return (
     <div className="space-y-4">
       {confirmSummary(answer, choices).map((line) => (
@@ -1037,9 +1121,9 @@ function ConfirmStep({
           ))}
         </fieldset>
       )}
-      {naming > 0 && (
+      {naming + namingDerived > 0 && (
         <Checkbox
-          label={`Also delete the ${plural(naming, "decision", "decisions")} that name this person without quoting them`}
+          label={namingLabel(naming, namingDerived)}
           checked={choices.includeNamingDecisions}
           disabled={busy}
           onCheckedChange={(on) => change({ includeNamingDecisions: on === true })}
@@ -1293,6 +1377,119 @@ function CodeRows({ block }: { block: SpeakerPreviewNamespace }) {
   );
 }
 
+const OUTSIDE_NOUNS: Record<SpeakerOutsideRow["kind"], string> = {
+  decision: "decision",
+  document: "derived document",
+  memory: "derived memory",
+  shadow: "shadow row",
+};
+
+/** A listed row's agent, user and session, each that is set: what tells two memories of
+ *  one key in a namespace apart. */
+function outsideIdentity(r: SpeakerOutsideRow): string[] {
+  const parts: [string, string][] = [
+    ["agent", r.agent],
+    ["user", r.user_id],
+    ["session", r.session_id],
+  ];
+  return parts.filter(([, v]) => v && v !== "-").map(([label, v]) => `${label} ${v}`);
+}
+
+/** The rows earlier erasures of the person left outside their reach: listed where the
+ *  caller administers, counted elsewhere, with the line on who erases such a copy, which
+ *  also shows when this preview's confirmation would leave one. */
+function LeftOutside({ answer }: { answer: SpeakerPreview }) {
+  const rows = answer.outside_rows ?? [];
+  const more = answer.outside_rows_more ?? 0;
+  const leaves = answer.namespaces.some((b) => b.decisions_outside_scope > 0 || (b.derived_outside_scope ?? 0) > 0);
+  if (!rows.length && !more && !leaves) return null;
+  return (
+    <section className="space-y-1 text-sm">
+      {rows.length > 0 && (
+        <>
+          <p>
+            {plural(rows.length, "record an earlier erasure left", "records earlier erasures left")} outside{" "}
+            {rows.length === 1 ? "its" : "their"} reach; this erasure judges {rows.length === 1 ? "it" : "them"} again:
+          </p>
+          <ul className="list-disc pl-5">
+            {rows.map((r) => (
+              <li key={JSON.stringify([r.kind, r.namespace, r.agent, r.user_id, r.session_id, r.key])}>
+                {[
+                  OUTSIDE_NOUNS[r.kind],
+                  `${r.namespace}/${r.key}`,
+                  ...outsideIdentity(r),
+                  r.basis === "quotes" ? "quoted them" : "named them",
+                ].join(" · ")}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {more > 0 && (
+        <p>
+          {plural(more, "more record", "more records")} left outside the reach of earlier erasures, where you can't list{" "}
+          {more === 1 ? "it" : "them"} or past the 500 listed.
+        </p>
+      )}
+      {answer.outside_line && <p className="text-xs text-text-muted">{answer.outside_line}</p>}
+    </section>
+  );
+}
+
+const DERIVED_KINDS: { kind: SpeakerDerivedRow["kind"]; one: string; many: string }[] = [
+  { kind: "document", one: "derived document", many: "derived documents" },
+  { kind: "memory", one: "derived memory", many: "derived memories" },
+  { kind: "shadow", one: "shadow row", many: "shadow rows" },
+];
+
+/** The rows built from the person's items that quote or name them, per kind, each with its
+ *  basis and the link it records; the counts of those in the erasure's reach it does not
+ *  list and of those outside its reach; and the fixed line on how an erasure judges them. */
+function Derived({ blocks, line, fate }: { blocks: SpeakerPreviewNamespace[]; line: string; fate: OutsideFate }) {
+  const rows = blocks.flatMap((b) => b.derived_rows ?? []);
+  const more = blocks.reduce((n, b) => n + (b.derived_more ?? 0), 0);
+  const outside = blocks.reduce((n, b) => n + (b.derived_outside_scope ?? 0), 0);
+  if (!rows.length && !more && !outside && !line) return null;
+  return (
+    <section className="space-y-2 text-sm">
+      {DERIVED_KINDS.map(({ kind, one, many }) => (
+        <DerivedKind key={kind} rows={rows.filter((r) => r.kind === kind)} one={one} many={many} />
+      ))}
+      {more > 0 && (
+        <p>
+          {plural(more, "other derived record quotes or names", "other derived records quote or name")} this person and{" "}
+          {more === 1 ? "is" : "are"} not listed: past the 500 of each kind, or where you cannot read{" "}
+          {more === 1 ? "it" : "them"}; an erasure judges {more === 1 ? "it" : "them"} too.
+        </p>
+      )}
+      {outside > 0 && <p>{derivedOutsideLine(outside, fate)}</p>}
+      {line && <p className="text-xs text-text-muted">{line}</p>}
+    </section>
+  );
+}
+
+function DerivedKind({ rows, one, many }: { rows: SpeakerDerivedRow[]; one: string; many: string }) {
+  const [shown, setShown] = useState(GROUP_PAGE);
+  if (rows.length === 0) return null;
+  return (
+    <div className="space-y-1">
+      <p className="font-medium">{plural(rows.length, one, many)} built from this person's items</p>
+      <ul className="list-disc pl-5">
+        {rows.slice(0, shown).map((r) => (
+          <li key={`${r.namespace}/${r.key}/${r.memory_id}`}>
+            {r.summary || r.key} · {r.namespace}/{r.key} · {r.basis === "quotes" ? "Quotes" : "Names"} · {r.path}
+          </li>
+        ))}
+      </ul>
+      {rows.length > shown && (
+        <Button type="secondary" htmlType="button" onClick={() => setShown((n) => n + GROUP_PAGE)}>
+          Show {Math.min(GROUP_PAGE, rows.length - shown)} more
+        </Button>
+      )}
+    </div>
+  );
+}
+
 // No badge for a speaker or a participant: the turn count or "Participant only" says it.
 const ROLES: Record<NonNullable<SpeakerPreviewDocument["role"]>, string> = {
   authored: "Author",
@@ -1341,7 +1538,7 @@ function Titles({ blocks }: { blocks: SpeakerPreviewNamespace[] }) {
   );
 }
 
-function Decisions({ blocks }: { blocks: SpeakerPreviewNamespace[] }) {
+function Decisions({ blocks, fate }: { blocks: SpeakerPreviewNamespace[]; fate: OutsideFate }) {
   const quoting = blocks.flatMap((b) => b.decisions_quoting);
   const naming = blocks.flatMap((b) => b.decisions_naming);
   const outside = blocks.reduce((n, b) => n + b.decisions_outside_scope, 0);
@@ -1357,13 +1554,7 @@ function Decisions({ blocks }: { blocks: SpeakerPreviewNamespace[] }) {
           {kept > 0 ? `, ${kept.toLocaleString()} of them kept by a person` : ""}.
         </p>
       )}
-      {outside > 0 && (
-        <p>
-          {plural(outside, "decision that quotes or names", "decisions that quote or name")} this person{" "}
-          {outside === 1 ? "is" : "are"} in namespaces you don't administer: only an org admin's erasure can change{" "}
-          {outside === 1 ? "it" : "them"}.
-        </p>
-      )}
+      {outside > 0 && <p>{decisionsOutsideLine(outside, fate)}</p>}
       {naming.length > 0 && (
         <p>
           {plural(naming.length, "decision names", "decisions name")} this person without quoting them; an erasure keeps

@@ -1,10 +1,12 @@
 import { expect, test, type Page } from "@playwright/test";
 import { violations } from "./axe";
 import {
+  ARCHIVE_SOURCE,
   boxOf,
   catalogPages,
   codeReposFixture,
   COMPOSITE_FILE,
+  DERIVED_LINKS,
   HEALTH_WARNING,
   installApi,
   installComposites,
@@ -15,8 +17,10 @@ import {
   queuePage,
   queueRow,
   repoGroupsFixture,
+  routeArchiveImports,
   routeDocumentLinks,
   ROUTES,
+  settled,
 } from "./fixtures";
 
 // axe-core on the rendered dashboard (e2e/axe.ts): every route at desktop and phone width,
@@ -118,6 +122,7 @@ for (const width of [1400, 375]) {
             clusters: [
               {
                 canonical_id: "mem-canonical",
+                bulk_revision: "before",
                 canonical_key: "profile/home_city",
                 canonical_agent: "claude-code",
                 dup_count: 1,
@@ -164,6 +169,16 @@ for (const width of [1400, 375]) {
           );
         }),
       ).toBeLessThanOrEqual(0);
+      await page.getByRole("button", { name: "Review all duplicate memories" }).click();
+      const dialog = page.getByRole("dialog", { name: "Review duplicate memories" });
+      await expect(dialog.getByText("Keep profile/home_city")).toBeVisible();
+      await expect(dialog.getByRole("button", { name: "Delete 1 copy" })).toBeVisible();
+      // Measure the dialog's text contrast once it has faded in.
+      await dialog.evaluate(async (el) => {
+        await Promise.all(el.getAnimations().map((animation) => animation.finished));
+      });
+      expect(await violations(page)).toEqual([]);
+      await dialog.getByRole("button", { name: "Cancel" }).click();
     });
   });
 }
@@ -807,7 +822,7 @@ test.describe("open overlays", () => {
     test(`the document view's Links section at two steps with leads at ${width} px`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 });
       await installApi(page, { knowledgeRows: 4 });
-      const sent = await routeDocumentLinks(page);
+      const { links: sent } = await routeDocumentLinks(page);
       await page.goto("/documents");
       await page.getByRole("button", { name: "Preview Runbook 0: lane 0 recovery", exact: true }).click();
       const dialog = page.getByRole("dialog");
@@ -818,6 +833,40 @@ test.describe("open overlays", () => {
       await dialog.getByRole("checkbox", { name: "Show leads" }).click();
       await expect(dialog.getByText("Lead", { exact: true })).toBeVisible();
       expect(sent.at(-1)).toEqual({ depth: 2, authority: "all" });
+      expect(await violations(page)).toEqual([]);
+    });
+
+    test(`the document view's Links section with derived links at ${width} px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await installApi(page, { knowledgeRows: 4 });
+      const { links: sent } = await routeDocumentLinks(page, { derivedLinks: DERIVED_LINKS });
+      await page.goto("/documents");
+      await page.getByRole("button", { name: "Preview Runbook 0: lane 0 recovery", exact: true }).click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByRole("button", { name: /^Links/ }).click();
+      await expect(dialog.getByRole("region", { name: "Directly linked" })).toBeVisible();
+      await dialog.getByRole("checkbox", { name: "Include derived" }).click();
+      await expect(dialog.getByRole("region", { name: "Derived", exact: true }).getByRole("listitem")).toHaveCount(2);
+      expect(sent.at(-1)).toEqual({ derived: true });
+      expect(await violations(page)).toEqual([]);
+    });
+  }
+
+  for (const width of [1400, 375]) {
+    test(`the document view's Links section with an agent finding and its Confirm at ${width} px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await installApi(page, { knowledgeRows: 4 });
+      await routeDocumentLinks(page, { linksConfirm: "ok" });
+      await page.goto("/documents");
+      await page.getByRole("button", { name: "Preview Runbook 0: lane 0 recovery", exact: true }).click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByRole("button", { name: /^Links/ }).click();
+      await dialog.getByRole("checkbox", { name: "Show leads" }).click();
+      const row = dialog.getByRole("listitem").filter({ hasText: "Agent finding" });
+      await expect(row).toBeVisible();
+      expect(await violations(page)).toEqual([]);
+      await row.getByRole("button", { name: "Confirm", exact: true }).click();
+      await expect(page.getByRole("dialog", { name: "Confirm this finding?" })).toBeVisible();
       expect(await violations(page)).toEqual([]);
     });
   }
@@ -1199,7 +1248,47 @@ for (const width of [1400, 375]) {
       await page.getByRole("button", { name: "design-docs", exact: true }).click();
       await page.getByRole("dialog", { name: "design-docs" }).getByRole("button", { name: "Edit card…" }).click();
       const card = page.getByRole("dialog", { name: "Edit card: design-docs" });
-      await expect(card.getByLabel("Description")).toHaveValue("Design notes.");
+      await expect(card.getByLabel("Description", { exact: true })).toHaveValue("Design notes.");
+      expect(await violations(page)).toEqual([]);
+    });
+
+    // A chat source's history import in its details' Jobs section, named for the source.
+    async function historyImport(page: Page, cases: string[]) {
+      await installApi(page, { knowledgeRows: 4 });
+      await routeArchiveImports(page, cases);
+      await page.goto("/library?sources=open");
+      await page.getByRole("button", { name: ARCHIVE_SOURCE, exact: true }).click();
+      const job = page
+        .getByRole("dialog", { name: ARCHIVE_SOURCE })
+        .getByRole("group", { name: `History import of ${ARCHIVE_SOURCE}` });
+      await expect(job).toBeVisible();
+      return job;
+    }
+
+    test("a source's running history import and its stop step", async ({ page }) => {
+      const job = await historyImport(page, ["running", "undone"]);
+      await expect(job.getByText("40 of 120 documents written", { exact: false })).toBeVisible();
+      expect(await violations(page)).toEqual([]);
+      await job.getByRole("button", { name: "Stop import", exact: true }).click();
+      await settled(page.getByRole("dialog", { name: "Stop the import?" }));
+      expect(await violations(page)).toEqual([]);
+    });
+
+    test("a source's previewed history import and its confirm command", async ({ page }) => {
+      const job = await historyImport(page, ["previewed"]);
+      await expect(job.getByRole("button", { name: "Copy the confirm command" })).toBeVisible();
+      // The command wraps inside its block: neither the page nor the job's group is wider.
+      for (const el of [page.locator("html"), job])
+        expect(await el.evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(0);
+      expect(await violations(page)).toEqual([]);
+    });
+
+    test("a source's ended history import and its undo step", async ({ page }) => {
+      const job = await historyImport(page, ["done_undo_previewed"]);
+      await job.getByRole("button", { name: "Undo import", exact: true }).click();
+      const step = page.getByRole("dialog", { name: `Undo the import into ${ARCHIVE_SOURCE}?` });
+      await settled(step);
+      await expect(step.getByLabel(/to confirm$/)).toBeFocused();
       expect(await violations(page)).toEqual([]);
     });
 
@@ -1282,6 +1371,28 @@ for (const width of [1400, 375]) {
       .getByLabel("Choose a file to upload")
       .setInputFiles({ name: "standup.m4a", mimeType: "audio/mp4", buffer: Buffer.from("audio") });
     await expect(dialog.getByRole("group", { name: "Transcription" })).toBeVisible();
+    expect(await violations(page)).toEqual([]);
+  });
+}
+
+// Settings → Structure's Add derived rule dialog, open, at desktop and phone width.
+for (const width of [1400, 375]) {
+  test(`the Add derived rule dialog at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await installApi(page);
+    await page.route("**/v1/memory_schema.list", (route) => route.fulfill({ json: { schemas: [] } }));
+    await page.route("**/v1/profile_schema.get", (route) =>
+      route.fulfill({ json: { found: false, json_schema: {}, updated_by: "", updated_at: null } }),
+    );
+    await page.route("**/v1/namespace.list_ontology", (route) =>
+      route.fulfill({ json: { entries: [], derived_max_path: 3 } }),
+    );
+    await page.route("**/v1/namespace.list_categories", (route) => route.fulfill({ json: { categories: [] } }));
+    await page.goto("/settings?tab=structure");
+    await page.getByRole("button", { name: "Add rule" }).click();
+    const dialog = page.getByRole("dialog", { name: "Add derived rule" });
+    await expect(dialog.getByRole("button", { name: "Add step" })).toBeVisible();
+    await page.waitForLoadState("networkidle");
     expect(await violations(page)).toEqual([]);
   });
 }

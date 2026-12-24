@@ -19,8 +19,9 @@ not stored, a serving index read per source or with no source to list, a due ind
 on a links read's path or answering past its life, an index read begun before a label
 answering the read after it, an index that cannot be read serving extractor rows strong
 or saying nothing of it, a downgrade bound past what one parameter holds as it is
-rendered, a floor count a deadline leaves short of some org at every pass, and a source
-list or worklist that names a version's audit wrongly."""
+rendered, a floor count a deadline leaves short of some org at every pass, a source list
+or worklist that names a version's audit wrongly, and a mirrored sample call run again
+that draws or stores a sample a second time."""
 
 from __future__ import annotations
 
@@ -64,7 +65,7 @@ from server.knowledge.app import (
 from server.knowledge.app import worklist as knowledge_worklist
 from server.knowledge.app.item_links_read import EVERY_EXTRACTOR, LinkScope, Resolved, StrongOnly
 from server.knowledge.app.source_access import Admitted
-from server.knowledge.domain import reference_rules
+from server.knowledge.domain import hidden_text, reference_rules
 from server.knowledge.domain.addresses import key
 from server.knowledge.domain.link_audits import Verdict
 from server.knowledge.domain.source_profile import SourceProfile, StoredProfile, extractor_specs
@@ -673,6 +674,40 @@ async def test_a_link_whose_match_is_gone_is_not_drawn(world: World) -> None:
     assert answer.samples == [] and world.inserted == []
 
 
+def _hiding(doc: DocumentRow, passage: str) -> DocumentRow:
+    """`doc` with `passage` of its text marked as one its file hid (`vanish`), which no
+    person showed to agents."""
+    at = doc.content.index(passage)
+    span = hidden_text.HiddenSpan(
+        hidden_text.passage_sha256(passage), "vanish", "", at, at + len(passage)
+    )
+    return doc.model_copy(
+        update={"hidden_json": hidden_text.spans_json([span], checked=True), "hidden_checked": 1}
+    )
+
+
+async def test_the_match_is_found_in_the_text_a_read_serves(world: World) -> None:
+    """The extractor runs over the text the derive reads, without the passages a read
+    leaves out: a link only such a passage states, which the derive does not give, is
+    not drawn, and a match past one is cut from the stored text at its stored place, not
+    at the first match in the stored text, inside the passage."""
+    passage = "Waits on OPS-7."
+    only = _hiding(_doc(A, "Login fails", f"Slow.\n\n{passage}\n\nStill slow."), passage)
+    after = _hiding(_doc(B, "Login fails", f"{passage}\n\nBlocked by OPS-7."), passage)
+    world.docs = {A: only, B: after, TARGET: _doc(TARGET, "Root", "x")}
+    world.candidates = [
+        _link(A, sample_id="00000000000000a1"),
+        _link(B, sample_id="00000000000000b1"),
+    ]
+
+    answer = await link_audits.handle_knowledge_links_audit(_input(action="sample", count=2))
+
+    [shown] = answer.samples
+    assert shown.from_.address == B and shown.span is not None
+    at = len("Login fails\n\n") + after.content.index("Blocked by OPS-7") + len("Blocked by ")
+    assert (shown.span.start, shown.span.end, shown.span.text) == (at, at + 5, "OPS-7")
+
+
 async def test_a_revised_owner_is_cut_again_or_its_sample_retired(world: World) -> None:
     world.docs = {
         A: _doc(A, "Login fails", "Blocked by OPS-7."),
@@ -875,6 +910,37 @@ async def test_a_mirrored_source_is_drawn_from_its_mirror(world: World) -> None:
     world.mirror, world.rows, world.starts_reads = "", {}, []
     empty = await link_audits.handle_knowledge_links_audit(_input(action="sample", count=1))
     assert empty.samples == [] and world.starts_reads == []
+
+
+async def test_a_mirrored_sample_call_run_again_answers_the_samples_drawn_and_draws_none(
+    world: World,
+) -> None:
+    """A sample call that showed a mirrored copy keeps no stored answer, so the same call
+    sent again runs the handler. The second run answers the samples the first drew, reads
+    no link to draw from and stores no sample row, and each run retains the proof of the
+    copies its answer rests on."""
+    world.source, world.owner_ns, world.mirror = MIRRORED, MIRROR, MIRROR
+    tags = (source_id_tag(MIRRORED.source_id),)
+    copies = [mirror_uri(owner, MIRRORED.source_id) for owner in (A, B)]
+    world.docs = {c: _doc(c, "Login fails", "Blocked by OPS-7.", tags=tags) for c in copies}
+    world.docs[TARGET] = _doc(TARGET, "Root", "x")
+    world.starts = copies
+    world.candidates = [
+        {**_link(A, sample_id="00000000000000a1"), "owner_uri": copies[0]},
+        {**_link(B, sample_id="00000000000000a2"), "owner_uri": copies[1]},
+    ]
+    request = _input(action="sample", count=2)
+
+    first = await link_audits.handle_knowledge_links_audit(request)
+    drawn, reads = list(world.inserted), len(world.candidate_calls)
+    again = await link_audits.handle_knowledge_links_audit(request)
+
+    assert [s.sample_id for s in first.samples] == ["00000000000000a1", "00000000000000a2"]
+    assert again.samples == first.samples
+    assert len(drawn) == 2 and world.inserted == drawn
+    assert len(world.candidate_calls) == reads
+    proved = [sorted(a.candidate["source_uri"] for a in held) for _, held in world.retained]
+    assert proved == [sorted(copies), sorted(copies)]
 
 
 _NO_ITEMS = per_item_scope.PerItemScope(per_item_scope.Items.NONE, per_item_scope.Rows.OWN)

@@ -943,7 +943,7 @@ describe("the token form", () => {
     render(<Setup />);
     expect(
       await screen.findByText(
-        "Every namespace and repository you are a member of, including ones you join later, at your role in each.",
+        "Every namespace and repository you are a member of, including ones you join later. It reads and writes where you do, and administers nothing unless you are an org or platform admin; to let it administer a namespace, pick that namespace with Admin under Only what you choose.",
         undefined,
         WAIT,
       ),
@@ -1288,9 +1288,57 @@ describe("the token form", () => {
     expect(screen.getByText(docsText("ui.review.tokens_hint"))).toBeInTheDocument();
     await userEvent.click(screen.getByRole("radio", { name: "My coding agent (acts as you)" }));
     expect(screen.queryByText("Pick what this token is for.")).toBeNull();
-    // A "My coding agent" token keeps both reach choices and sends no capture origin.
+    // A "My coding agent" token keeps both reach choices and sends no capture origin; it
+    // searches your connected accounts live unless you turn that off.
     expect(screen.getByRole("radio", { name: "Everything you belong to" })).toBeChecked();
-    expect(await create()).toEqual({ name: undefined, namespaces: ["ns-a", "*"], ttl_days: 90, personal: true });
+    expect(screen.getByRole("checkbox", { name: "Search my connected accounts live" })).toBeChecked();
+    expect(await create()).toEqual({
+      name: undefined,
+      namespaces: ["ns-a", "*"],
+      ttl_days: 90,
+      personal: true,
+      live_accounts: true,
+    });
+  });
+
+  it("a My coding agent token's live search of your accounts can be turned off", async () => {
+    render(<Setup />);
+    await waitFor(() => expect(savesTo()).toHaveTextContent(/^ns-a/), WAIT);
+    // Only a token that acts as you offers it.
+    await userEvent.click(screen.getByRole("radio", { name: "Standard token" }));
+    expect(screen.queryByRole("checkbox", { name: "Search my connected accounts live" })).toBeNull();
+    await userEvent.click(screen.getByRole("radio", { name: "My coding agent (acts as you)" }));
+    const live = screen.getByRole("checkbox", { name: "Search my connected accounts live" });
+    expect(live).toHaveAccessibleDescription(
+      "It searches the accounts you connected and the live sources that read as a person, as you. Off, it reads neither.",
+    );
+    await userEvent.click(live);
+    expect(live).not.toBeChecked();
+    expect(await create()).toMatchObject({ personal: true, live_accounts: false });
+  });
+
+  it("a My coding agent token made by a server still being upgraded says it does not search your accounts live", async () => {
+    // The previous build's answer has no `live_accounts`: its token carries no claim.
+    vi.mocked(createToken).mockResolvedValueOnce(created({ personal: true }));
+    render(<Setup />);
+    await waitFor(() => expect(savesTo()).toHaveTextContent(/^ns-a/), WAIT);
+    await userEvent.click(screen.getByRole("radio", { name: "My coding agent (acts as you)" }));
+    await create();
+    const dialog = await screen.findByRole("dialog", { name: "Token created" }, WAIT);
+    expect(
+      within(dialog).getByText(
+        "This token does not search your connected accounts live: the server that made it is still being upgraded. Make another one later to turn it on.",
+      ),
+    ).toBeInTheDocument();
+    cleanup();
+    vi.mocked(createToken).mockClear();
+    vi.mocked(createToken).mockResolvedValueOnce(created({ personal: true, live_accounts: true }));
+    render(<Setup />);
+    await waitFor(() => expect(savesTo()).toHaveTextContent(/^ns-a/), WAIT);
+    await userEvent.click(screen.getByRole("radio", { name: "My coding agent (acts as you)" }));
+    await create();
+    const echoed = await screen.findByRole("dialog", { name: "Token created" }, WAIT);
+    expect(within(echoed).queryByText(/does not search your connected accounts live/)).toBeNull();
   });
 
   it("connect form preselects my coding agent for a signed-in person", async () => {

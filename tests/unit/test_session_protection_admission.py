@@ -162,6 +162,13 @@ def _behind_a_pool(world, monkeypatch, slots):
     monkeypatch.setattr(world, "execute", partial(pooled, world.execute))
 
 
+async def _first_writes(op):
+    """What the gate answers each of twenty undeclared calls of `op` sent together."""
+    with request_declaration({"headers": []}):
+        calls = [gates.session_content(op, None, {}) for _ in range(20)]
+        return await asyncio.gather(*calls, return_exceptions=True)
+
+
 async def test_a_saturated_pool_refuses_retryably_and_admits_after(monkeypatch, mirror_latch_world):
     """Fails when a first write that met a full pool is answered 409 or admitted, or when
     the same write is still refused once the pool has a slot."""
@@ -174,14 +181,9 @@ async def test_a_saturated_pool_refuses_retryably_and_admits_after(monkeypatch, 
     _behind_a_pool(world, monkeypatch, slots)
     op = OPERATIONS_BY_NAME["memory.set_from_messages"]
 
-    async def first_writes():
-        with request_declaration({"headers": []}):
-            calls = [gates.session_content(op, None, {}) for _ in range(20)]
-            return await asyncio.gather(*calls, return_exceptions=True)
-
     for _ in range(held):
         await slots.acquire()
-    refused = await first_writes()
+    refused = await _first_writes(op)
     assert [type(answer) for answer in refused] == [BackendUnavailableError] * 20
     assert all(classified(answer.to_detail(), 503) == UNREADABLE for answer in refused)
     # No statement reached the store, so nothing was read, written or left behind.
@@ -189,7 +191,7 @@ async def test_a_saturated_pool_refuses_retryably_and_admits_after(monkeypatch, 
 
     for _ in range(held):
         slots.release()
-    assert await first_writes() == [None] * 20
+    assert await _first_writes(op) == [None] * 20
     # The twenty waited together: one proof answered them all.
     assert world.counts["barrier"] == 1 and not world.leases
 
@@ -232,28 +234,66 @@ async def test_a_store_short_of_shared_memory_refuses_retryably_and_admits_nothi
     assert world.counts["barrier"] == 1 and not world.leases
 
 
-async def test_a_connection_lost_mid_proof_keeps_the_constant_refusal(
+async def test_a_connection_lost_mid_proof_refuses_retryably_and_admits_after(
     monkeypatch, mirror_latch_world
 ):
-    """Fails when a connection failure turns retryable: the store may have answered, so the
-    proof refuses as a set latch does."""
+    """Fails when a proof whose connection was refused or dropped is answered the 409 a
+    client does not resend, or admitted; or when the same call is still refused once the
+    store answers. Inside the proof's coordination session the failure is the driver's
+    `OperationalError`: the client reconnects for no statement there."""
     world = mirror_latch_world
     execute = world.execute
+    down = True
 
     async def dropped(sql, params=None):
-        if sql.startswith("INSERT INTO loom._migration_lock"):
+        if down and sql.startswith("INSERT INTO loom._migration_lock"):
             world.route("barrier")
             raise OperationalError("Network Error: private peer detail")
         return await execute(sql, params)
 
     monkeypatch.setattr(world, "execute", dropped)
     op = OPERATIONS_BY_NAME["memory.set_from_messages"]
-    with request_declaration({"headers": []}):
-        calls = [gates.session_content(op, None, {}) for _ in range(20)]
-        refused = await asyncio.gather(*calls, return_exceptions=True)
-    assert [type(answer) for answer in refused] == [SessionProtectionRequiredError] * 20
+    refused = await _first_writes(op)
+    assert [type(answer) for answer in refused] == [BackendUnavailableError] * 20
+    assert all(classified(answer.to_detail(), 503) == UNREADABLE for answer in refused)
+    assert all(answer.headers() == {"Retry-After": "5"} for answer in refused)
+    assert all(answer.__cause__ is None and answer.__suppress_context__ for answer in refused)
     # One proof for the twenty, and the one more each was due, which they shared too.
-    assert world.counts["barrier"] == 2 and not world.leases
+    # Neither decided, so nothing is kept, and each released the key it may have written.
+    assert world.counts["barrier"] == 2 and world.counts["release"] == 2
+    assert not world.enabled and not world.leases
+
+    down = False
+    assert await _first_writes(op) == [None] * 20
+    assert world.counts["barrier"] == 3 and not world.leases
+
+
+async def test_a_stored_mirror_read_answers_an_undeclared_client_flagged_while_latched(
+    monkeypatch,
+):
+    """Fails when, while mirrored sources are on, the transport gate refuses an undeclared
+    client's `knowledge.get`, which is no session-content op, or admits its
+    `knowledge.search`, which is one; or when the marked `knowledge.get` answer goes out
+    without `mirrored: true` first."""
+    from server.core import request_work
+    from server.settings import settings
+    from server.transport import arg_check
+
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
+    monkeypatch.setattr(mirror_latch, "enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(mirror_latch, "ensure", AsyncMock())
+    get = OPERATIONS_BY_NAME["knowledge.get"]
+    with request_declaration({"headers": []}):
+        with pytest.raises(SessionProtectionRequiredError):
+            await gates.session_content(OPERATIONS_BY_NAME["knowledge.search"], None, {})
+        await gates.session_content(get, None, {})
+        answer = get.output_model(found=True, source_uri="gdrive:doc", content="private")
+        with request_work.bind(request_work.RequestWork()):
+            # The mirror leg marks the request it reads a mirror for.
+            assert request_work.mark_mirrored()
+            body = arg_check.response_body(get, {}, answer)
+    assert next(iter(body)) == "mirrored" and body["mirrored"] is True
+    assert body["content"] == "private"
 
 
 async def test_an_ordinary_op_never_reads_or_repairs_privacy_state(monkeypatch):

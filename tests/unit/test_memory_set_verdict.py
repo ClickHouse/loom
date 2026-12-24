@@ -17,7 +17,12 @@ import pytest
 
 import server.memory.app.handlers as mem_handlers
 from server.core import usage_counters
-from server.memory.api.models_common import MemorySetPeer, set_next_hint, set_peer_excerpt
+from server.memory.api.models_common import (
+    UNLINKED_NOT_YOURS,
+    MemorySetPeer,
+    set_next_hint,
+    set_peer_excerpt,
+)
 from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
 from server.memory.app import conflicts as cf
 from server.memory.app import restore as _restore_mod
@@ -30,6 +35,7 @@ from server.memory.store import MemoryRow
 from server.memory.store import reads as memory_reads
 from server.memory.store.rows import identity_key
 from server.observability.event_args import project_result
+from tests.unit.memory_store import pair_read_from
 
 _NOW = datetime(2026, 9, 14, 12, 0, 0)
 _PEER_ID = "33333333-3333-3333-3333-333333333333"
@@ -153,6 +159,7 @@ def _wire(
 
     monkeypatch.setattr("server.memory.store.get_by_key", _none)
     monkeypatch.setattr("server.memory.store.get_by_key_for_write", _none)
+    pair_read_from(monkeypatch, _none)
     monkeypatch.setattr("server.memory.store.get_by_id", _by_id)
 
     async def _check(**kw: Any) -> ConflictResult:
@@ -569,12 +576,14 @@ def test_next_hint_is_empty_on_the_common_cases() -> None:
     assert "memory.set(memory_key='k', value=..., pinned=true)" in set_next_hint(
         "merge", [peer], repeated_merge=True
     )
-    unlinked = set_next_hint("merge", [peer], relations_unlinked=True)
+    unlinked = set_next_hint("merge", [peer], relations_unlinked=UNLINKED_NOT_YOURS)
     # Restating them would merge again: no call is suggested.
     assert (
         unlinked == "verdict=merge: relations not linked: this merged into a row that is not yours."
     )
-    both = set_next_hint("merge", [peer], repeated_merge=True, relations_unlinked=True)
+    both = set_next_hint(
+        "merge", [peer], repeated_merge=True, relations_unlinked=UNLINKED_NOT_YOURS
+    )
     assert both.startswith(unlinked) and "pinned=true" in both
     assert both.count("verdict=merge") == 1
     elsewhere = set_next_hint("merge", [peer], merged_into_key="k")
@@ -680,6 +689,7 @@ def _revise(monkeypatch: pytest.MonkeyPatch, **cfg: Any) -> tuple[_CountingEmbed
 
     monkeypatch.setattr("server.memory.store.get_by_key", by_key)
     monkeypatch.setattr("server.memory.store.get_by_key_for_write", by_key)
+    pair_read_from(monkeypatch, by_key)
     embedder = _CountingEmbedder()
     monkeypatch.setattr(mem_handlers, "get_embedder", lambda: embedder)
     monkeypatch.setattr(set_commit, "get_embedder", lambda: embedder)
@@ -729,6 +739,18 @@ async def test_a_new_key_dry_run_or_proposal_embeds_no_replaced_value(
 
         monkeypatch.setattr("server.memory.store.get_by_key", no_head)
         monkeypatch.setattr("server.memory.store.get_by_key_for_write", no_head)
+        pair_read_from(monkeypatch, no_head)
+    if case == "proposal":
+        # A proposal lands only over a key that holds no fact: a pending proposal here.
+        pending = _existing_row().model_copy(
+            update={"memory_id": _OWN_ID, "memory_key": "release_day", "status": "proposed"}
+        )
+
+        async def proposal_head(*_: Any, **__: Any) -> MemoryRow:
+            return pending
+
+        monkeypatch.setattr("server.memory.store.get_by_key", proposal_head)
+        pair_read_from(monkeypatch, proposal_head)
     await write_mod.handle_memory_set(
         _input(dry_run=case == "dry_run", proposed=case == "proposal")
     )

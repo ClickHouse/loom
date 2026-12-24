@@ -30,7 +30,7 @@ from server.memory.store import (
     list_by_namespace,
     overlay_usage_totals_many,
 )
-from tests.unit.memory_rows import projection_row
+from tests.unit.memory_rows import bulk_located, projection_row
 
 # ----------------------------------------------------------------------
 # Test double: a stub CH client recording each call
@@ -353,18 +353,23 @@ async def test_get_many_by_keys_empty_input_skips_ch() -> None:
 
 @pytest.mark.asyncio
 async def test_get_many_by_keys_emits_array_filter() -> None:
-    """Bulk get uses `memory_key IN {keys:Array(String)}` — one round-trip
-    instead of N point lookups."""
+    """Bulk get locates with `memory_key IN {keys:Array(String)}` — one round-trip
+    instead of N point lookups — then fetches the rows it located."""
     from server.memory.store import get_many_by_keys
 
     ch = StubCH()
-    ch.query_all_returns.append([_sample_row(), _sample_row()])
+    rows = [
+        {**_sample_row(), "memory_key": key, "memory_id": f"11111111-2222-3333-4444-55555555555{i}"}
+        for i, key in enumerate(("k1", "k2", "k3"))
+    ]
+    ch.query_all_returns += [[bulk_located(r) for r in rows], rows]
     identity = Identity(org="clickhouse", namespace="ns", agent="bot")
     out = await get_many_by_keys(identity, ["k1", "k2", "k3"], ch=ch, scope=WHOLE_NAMESPACE)
     sql, params = ch.query_all_calls[0]
     assert "memory_key IN {keys:Array(String)}" in sql
     assert params["keys"] == ["k1", "k2", "k3"]
-    assert len(out) == 2
+    assert ch.query_all_calls[1][1]["pairs"] == [(r["memory_id"], r["version"]) for r in rows]
+    assert [r.memory_key for r in out] == ["k1", "k2", "k3"]
     assert all(isinstance(r, MemoryRow) for r in out)
 
 

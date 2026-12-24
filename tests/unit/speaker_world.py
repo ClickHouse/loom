@@ -1,6 +1,7 @@
 """A speaker erasure's world in memory, for the unit tests of its saga and its release
 runner: live and deleted discussion documents, legal holds, the decisions that quote the
-person, the write-ahead items and preview records, and every write a step makes.
+person, the write-ahead items and preview records, the copies earlier erasures left
+outside their reach, and every write a step makes.
 `World.install` puts it in place of the stores `speaker_saga` reads and writes; a rewrite
 stores the renderer's output as the next head, so a later read sees what the saga left.
 """
@@ -9,6 +10,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import time
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -18,17 +20,21 @@ import pytest
 
 from server.auth import aliases, machines
 from server.code.app import person_rows
+from server.core import keyed_hash
 from server.core.datetimes import naive_utc_now
 from server.erasure.app import hold_waits, saga_steps, speaker_entries, speaker_saga
 from server.erasure.domain import scopes
 from server.erasure.domain import speaker_match as sm
+from server.erasure.domain.person_hash import person_hash
 from server.erasure.store import (
+    outside_rows,
     speaker_code_rows,
     speaker_items,
     speaker_suppressions,
     steps_ledgers,
     steps_memory,
 )
+from server.erasure.store.outside_rows import Left, OutsideRow
 from server.erasure.store.speaker_items import After, Item
 from server.insights.domain.audit_chain import RECEIPT_TABLES
 from server.knowledge.app import (
@@ -46,7 +52,7 @@ from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.speaker_text import remove_turns
 from server.knowledge.store.document_purge import PurgeResult
 from server.knowledge.store.documents import DocumentRow
-from server.memory.app import speaker_decisions
+from server.memory.app import entity_key, speaker_decisions
 from server.memory.app.speaker_decisions import FoundDecision
 from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge, MemoryKey, Quote
 from server.memory.store import decision_sources
@@ -362,6 +368,16 @@ class World:
     code_counted: list[tuple[str, ...]] = field(default_factory=list)
     # The highest migration every live replica runs (`machines.fleet_at`).
     fleet_runs: int = 10**6
+    # The person's entity rows per table, and the (person keys, reach) each entity erase
+    # and count ran with.
+    entity_rows: dict[str, int] = field(default_factory=dict)
+    entity_scopes: list[tuple[list[str], list[str] | None]] = field(default_factory=list)
+    # loom.speaker_outside_rows: (namespace, row key, erasure that left it) -> the row
+    outside: dict[tuple[str, str, str], OutsideRow] = field(default_factory=dict)
+    # the version each of those rows was last written at
+    outside_versions: dict[tuple[str, str, str], int] = field(default_factory=dict)
+    # key -> the texts of a served decision, as `texts_of` answers them
+    decision_texts: dict[MemoryKey, list[str]] = field(default_factory=dict)
 
     def add(self, *docs: LoadedDoc, deleted: bool = False) -> None:
         for d in docs:
@@ -404,13 +420,25 @@ class World:
         names: Sequence[str] = (),
         selected: Mapping[str, Sequence[str]] | None = None,
         age: timedelta = timedelta(),
+        identified: Sequence[str] = (),
+        identified_uids: Sequence[str] = (),
     ) -> None:
         """The record a preview of `ns` by EMAIL and `names` wrote under PREVIEW_ID `age`
         ago: each of `docs` with every name matched selected, or the labels `selected`
-        names for it (a preview again with the admin's choices)."""
+        names for it (a preview again with the admin's choices), and the hash of each chat
+        member id `identified` and each other upstream id `identified_uids` (`<kind>:<id>`)
+        found by the person's stored identity, which keyed it."""
         marker = speaker_items.dumps({"at": (naive_utc_now() - age).isoformat()})
         rows: list[Item] = [(speaker_items.PREVIEW_NAMESPACE, ns, "", marker)]
-        person = sm.ClearPerson.of([EMAIL], [], names)
+        rows += [
+            speaker_items.identified_item(ns, "slack_id", person_hash(ORG, "slack_id", m))
+            for m in identified
+        ]
+        rows += [
+            speaker_items.identified_item(ns, "uid", person_hash(ORG, "uid", u))
+            for u in identified_uids
+        ]
+        person = sm.ClearPerson.of([EMAIL], identified, names).with_uids(identified_uids)
         for d in docs:
             m_all = sm.match_turn_map(person, d.turn_map, d.text, selected=None)
             m = m_all
@@ -425,7 +453,12 @@ class World:
                 "held": False,
                 "matched": sorted(sm.label_hash(ORG, x) for x in m_all.labels),
                 "turns": [
-                    {"hash": h, "id": sm.passage_identity(d.turn_map, t)} for h, t in bodies.items()
+                    {
+                        "hash": h,
+                        "id": sm.passage_identity(d.turn_map, t),
+                        "label": sm.selection_hash(ORG, t.speaker),
+                    }
+                    for h, t in bodies.items()
                 ],
             }
             rows.append((speaker_items.PREVIEW_DOC, ns, d.source_uri, speaker_items.dumps(value)))
@@ -513,6 +546,24 @@ class World:
             org: str, preview_id: str, kind: str, namespace: str, keys: Sequence[str], **kw: Any
         ) -> dict[str, str]:
             return await values(org, preview_id, kind, namespace, keys)
+
+        async def read_identified(
+            org: str, preview_id: str, namespaces: Sequence[str], *, limit: int, **kw: Any
+        ) -> scopes.IdentifiedHashes:
+            # Every row of a record carries its markers' stamp: one too old to confirm
+            # holds none.
+            age = speaker_items.PREVIEW_CONFIRMABLE
+            confirmable = {
+                n
+                for n in namespaces
+                if await speaker_items.preview_marker(org, preview_id, n, younger_than=age)
+            }
+            by_kind: dict[str, set[str]] = {"slack_id": set(), "uid": set()}
+            for (e, kd, n, k), kind in w.item_store.items():
+                if e == preview_id and kd == speaker_items.PREVIEW_IDENTIFIED and n in confirmable:
+                    by_kind[kind].add(k)
+            slack_ids, uids = (frozenset(sorted(by_kind[k])[:limit]) for k in ("slack_id", "uid"))
+            return scopes.IdentifiedHashes(slack_ids, uids)
 
         async def entry(org: str, ns: str, entry_id: str) -> Any:
             return w.entries.get((ns, entry_id))
@@ -815,6 +866,57 @@ class World:
             w.stored_keys -= set(keys) - w.unconfirmed
             return sorted(set(keys) & w.unconfirmed)
 
+        async def texts_of(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey, list[str]]:
+            return {k: list(w.decision_texts[k]) for k in keys if k in w.decision_texts}
+
+        async def record_outside(
+            org: str, erasure_id: str, rows: Sequence[Left], person: Sequence[str], **kw: Any
+        ) -> None:
+            w.calls.append("record_outside")
+            version = kw.get("version") or time.time_ns()
+            for r in rows:
+                k = (r.namespace, r.row_key, erasure_id)
+                if (w.outside_versions.get(k) or 0) > version:
+                    continue  # the table keeps a row's highest version
+                w.outside_versions[k] = version
+                w.outside[k] = OutsideRow(
+                    r.namespace,
+                    r.row_key,
+                    erasure_id,
+                    r.kind,
+                    r.basis,
+                    tuple(sorted(person)),
+                    tuple(sorted(r.runs_sha256)),
+                    r.label_set_id,
+                )
+
+        async def for_person(
+            org: str, namespaces: Any, person: Any, *, kinds: Any, limit: int, **kw: Any
+        ) -> list[OutsideRow]:
+            after = kw.get("after")
+            found = [
+                r
+                for r in w.outside.values()
+                if not r.removed_by
+                and r.kind in kinds
+                and set(r.person_sha256) & set(person)
+                and (namespaces is None or r.namespace in namespaces)
+                and (after is None or r.key > after)
+            ]
+            return sorted(found, key=lambda r: r.key)[:limit]
+
+        async def mark_removed(org: str, keys: Any, erasure_id: str, **kw: Any) -> int:
+            marked = 0
+            for k in set(keys):
+                r = w.outside.get(k)
+                if r is not None and not r.removed_by:
+                    w.outside[k] = dataclasses.replace(
+                        r, removed_by=erasure_id, person_sha256=(), runs_sha256=()
+                    )
+                    w.outside_versions[k] = time.time_ns()
+                    marked += 1
+            return marked
+
         async def late_edges(
             org: str, ns: str, revisions: Mapping[str, int], since: Any
         ) -> list[MemoryKey]:
@@ -899,7 +1001,27 @@ class World:
         ) -> dict[str, int]:
             return {t: n for t, n in w.receipt_rows.items() if n and spellings}
 
+        async def erase_entity_person(org: str, contact_keys: Sequence[str], **kw: Any) -> int:
+            w.calls.append("entities")
+            reach = kw["namespaces"]
+            w.entity_scopes.append((list(contact_keys), None if reach is None else list(reach)))
+            return sum(w.entity_rows.pop(t) for t in list(w.entity_rows))
+
+        async def entity_person_residue(
+            org: str, contact_keys: Sequence[str], reach: Sequence[str] | None
+        ) -> dict[str, int]:
+            w.entity_scopes.append((list(contact_keys), None if reach is None else list(reach)))
+            return dict(w.entity_rows)
+
+        async def entity_key_loaded() -> None:
+            keyed_hash.set_entity_key(b"k" * keyed_hash.ENTITY_KEY_BYTES)
+
+        monkeypatch.setattr(keyed_hash, "_label_keys", {})
+
         monkeypatch.setattr(saga_steps, "mirrors_of", mirrors_of)
+        monkeypatch.setattr(saga_steps, "erase_entity_person", erase_entity_person)
+        monkeypatch.setattr(saga_steps, "entity_person_residue", entity_person_residue)
+        monkeypatch.setattr(entity_key, "ensure", entity_key_loaded)
         monkeypatch.setattr(steps_ledgers, "speaker_values", speaker_values)
         monkeypatch.setattr(steps_ledgers, "delete_speaker_receipts", delete_speaker_receipts)
         monkeypatch.setattr(steps_ledgers, "count_speaker_rows", count_speaker_rows)
@@ -910,6 +1032,7 @@ class World:
         monkeypatch.setattr(speaker_items, "values", values)
         monkeypatch.setattr(speaker_items, "preview_page", preview_page)
         monkeypatch.setattr(speaker_items, "preview_values", preview_values)
+        monkeypatch.setattr(speaker_items, "read_identified", read_identified)
         monkeypatch.setattr(speaker_documents, "purge_headless", purge_headless)
         monkeypatch.setattr(speaker_documents, "retained_copies", retained_copies)
         monkeypatch.setattr(speaker_documents, "source_kinds", source_kinds)
@@ -955,11 +1078,15 @@ class World:
         monkeypatch.setattr(speaker_decisions, "late_edges", late_edges)
         monkeypatch.setattr(speaker_decisions, "edge_clock", edge_clock)
         monkeypatch.setattr(speaker_decisions, "residue", residue)
+        monkeypatch.setattr(speaker_decisions, "texts_of", texts_of)
+        monkeypatch.setattr(outside_rows, "record", record_outside)
+        monkeypatch.setattr(outside_rows, "for_person", for_person)
+        monkeypatch.setattr(outside_rows, "mark_removed", mark_removed)
         monkeypatch.setattr(hold_waits, "record_waits", record_waits)
         monkeypatch.setattr(hold_waits.store, "write", write_waits)
         monkeypatch.setattr(hold_waits.store, "stored_rows", stored_rows)
         monkeypatch.setattr(source_rules, "retitle_document_notes", retitle_document_notes)
-        monkeypatch.setattr(speaker_saga, "_drop_answer_caches", drop_caches)
+        monkeypatch.setattr(speaker_saga, "drop_answer_caches", drop_caches)
         return w
 
 

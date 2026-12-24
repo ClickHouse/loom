@@ -156,9 +156,17 @@ first, at most five) and a `next` hint such as `memory.update(memory_key=<peer>,
 | `rejected`  | Close to a pinned peer (a `decision`, a `definition`, a `requirement`, `hypothesis` or `experiment`, and a restatement of another user's or a shared pinned value under a namespace-wide token excepted), or a changed value for a pinned key. | No. 409 `PINNED_CONFLICT` (a dry run returns the verdict instead). |
 
 - Every verdict is deterministic and settled in the response.
-- `dry_run=true` runs the whole check and writes nothing.
+- `dry_run=true` runs the whole check and writes nothing. A text the
+  [blacklist or an earlier deletion](#refusal-the-blacklist) refuses answers the write's
+  422 in place of a verdict.
 - The verdict is empty when no check ran: a non-searchable type or a `high` sensitivity
   row.
+- A write an [OKF import](../integrations/okf.md#import) makes (its `source_trace` starts
+  with `okf:`) reinforces the row it merges into once: the `evidence` usage event is
+  recorded only while the write's agent has none on that row, since the import sends a
+  merged concept again on every run. In `memory.bulk_set` this holds for a batch whose
+  every entry carries such a trace, and also for the rows that its identity duplicates and
+  restatements reinforce.
 
 ### Namespace conflict policy
 
@@ -271,9 +279,10 @@ it. To protect it, a person opens it in the dashboard and presses Verify."
 A person who administers the namespace turns it on and off under **Protected memories** in
 the namespace's [settings](../dashboard.md), or on their own call, with
 `loom namespace set <namespace> memory_protection=people --apply` or
-`namespace.register`; MCP refuses the field. `people` needs a server that requires sign-in
-(422, `reason: "signed_out"`), and every replica on a build that keeps it (503,
-`reason: "rollout_incomplete"`, until then; `namespace.get` answers
+`namespace.register`; MCP refuses the field. The `loom` command asks at the terminal before
+it sends the change, and without a terminal sends nothing and exits 2. `people` needs a
+server that requires sign-in (422, `reason: "signed_out"`), and every replica on a build
+that keeps it (503, `reason: "rollout_incomplete"`, until then; `namespace.get` answers
 `memory_protection_ready`). `off` waits for neither. The change leaves an audit row
 `namespace.memory_protection` with the two values. `namespace.get` with
 `protected_counts: true` tells an administrator how many memories `people` covers: those a
@@ -285,14 +294,23 @@ again once sign-in is required. After a rollback to a build that does not keep t
 check it and set it again
 ([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)).
 
-An agent with a shell and a person's login acts as that person.
+An agent with a shell and a person's login acts as that person. The question the `loom`
+command asks before a person's act stops a call sent without a terminal; it authorizes
+nothing.
 
 ### Asking for a change
 
 An agent refused on a pinned (409 `PINNED_CONFLICT`) or protected (423 `LOCKED`) memory
 gets a `next` with the refusal: a `memory.suggest_change` call that is complete as it
 stands. Sending it unchanged, over HTTP or MCP, files the request. The memory keeps its
-text, its pin and its protection until a person decides.
+text, its pin and its protection until a person decides. `loom call` prints it under the
+refusal as a command to run:
+
+```text
+loom call: [LOCKED] `deploy/freeze` is protected and was not changed: ...
+  reason: memory_protected
+  to suggest the change instead: loom call memory.suggest_change --data '{"org": "acme", "namespace": "support", "memory_id": "...", "action": "text", "if_version": "...", "value": "No deploys on Fridays."}'
+```
 
 - **What it asks.** `next` names the memory, the refused `action` (`text`, `delete`,
   `retire`, `move`, `unpin`, `unverify`, `lower`, `reject` or `expire`), the new text for
@@ -330,8 +348,9 @@ for**, where a person accepts or rejects each
 ([the Review queue](../dashboard.md#the-review-queue)).
 
 `memory.change_request_decide` is a person's own HTTP call with the writer role; an agent's
-answers 403, and MCP does not serve it. It takes the change's `fingerprint` and the
-memory's `current.version_text`:
+answers 403, and MCP does not serve it. `loom call memory.change_request_decide` asks at
+the terminal before it sends the decision, and without a terminal sends nothing and exits 2.
+The op takes the change's `fingerprint` and the memory's `current.version_text`:
 
 - `accept` writes the suggested text as that person's revision and keeps the pin and the
   protection. It takes `text` alone, and not one that is withheld: any other change is made
@@ -642,7 +661,9 @@ async with Agent(org="acme", namespace="support", agent="curator") as agent:
 With `LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED` on (the default wherever neither
 `LOOM_LLM_PROVIDER` nor the provider of `LOOM_CONFLICT_RESOLVER_MODEL` is `fake` or
 `none`, and over `none` by the same rule once an LLM saved in Models & keys is in force,
-which does not set `LOOM_CONFLICT_RESOLVER_MODEL`), a leader-only worker judges each write
+which does not set `LOOM_CONFLICT_RESOLVER_MODEL`; over any other environment that names
+no real LLM a saved one leaves it off, and health lists `conflict_resolver_off` unless
+the saved one is local), a leader-only worker judges each write
 but a `definition` that has a live peer of its type at cosine 0.60 or more, or was flagged
 `conflicted`, against up to eight such peers in one call to `LOOM_CONFLICT_RESOLVER_MODEL`
 (`gpt-6.1-sol`). Per pair:
@@ -728,10 +749,16 @@ change unseen, so it is decided with a token that reads the whole namespace. The
 reads the namespace's `memory.restates_flagged` audit rows once per visit; without them,
 every row shows the usual view.
 
-**Show resolver suggestions** on the Conflicts tab reads the resolver's recent judgements and
-lists the flagged pairs it judged an update of one entity and attribute whose rows still hold
-the judged values. An admin accepts a page of them with `conflicts.bulk_accept` (up to 100
-pairs). Each pair is settled on its own, as `conflicts.resolve decision=revise` settles it,
+Open either memory key on a conflict to inspect the memory under its writer, user and session.
+**Show resolver suggestions** loads up to 500 more memories to bring peers together. It reads
+the judgements of both sides of each loaded pair with `audit.list` and `resolver_memory_ids`.
+For the next page of `conflicts.list`, pass its decimal `next_version_cursor` as
+`before_version` to preserve every digit even when the reader rounds large numbers.
+Only a flagged update of the same entity and attribute with both judged values still current
+is a candidate. A contradiction needs a person's decision. When the selected memory has no
+update suggestion, the queue also checks the pins and keys of its peers for a rule-based
+suggestion. This check changes nothing. An admin accepts up to 100 resolver updates
+at a time with `conflicts.bulk_accept`. Each pair is settled on its own, as `conflicts.resolve decision=revise` settles it,
 and only while both rows hold the revisions the person reviewed and are still flagged against
 each other. A pair the resolver would not retire itself (the peer's statement is the newer,
 both are dated to one day, the peer's [standing](#standing) is higher, or a person undid a
@@ -920,6 +947,22 @@ duplicate's slot, `memory.list` skips duplicates, and `memory.get` names the can
 | `memory.consolidate`               | writer | LLM-merge clusters of near-duplicates into one canonical each; `dry_run` previews at the same LLM cost.                                                                                                   |
 | `memory.consolidate_apply`         | writer | Write the clusters chosen from a `memory.consolidate` `dry_run`, each as previewed and named by its `cluster_hash`; no LLM call.                                                                          |
 
+On the Review queue's Duplicates tab, **Review all duplicate memories** previews the
+loaded groups. Keep the canonical memory or choose the newest by first write time
+(`canonical_created_at` and each copy's `created_at`). The latter leaves ties and missing
+times for individual review. Only groups with a `bulk_revision` can be selected.
+These have an active canonical with a key the resolver accepts, every copy listed and
+no pinned, locked or sensitive member. A group containing text verified by a person
+needs individual review. The same applies to copies that other memories redirect to
+and groups with any expiry or validity end date, since that date could pass during cleanup.
+Under Postgres, bulk review waits until the namespace's memory changes have reached
+ClickHouse and delivery is confirmed.
+Under that authority, `memory.dedup_list` returns 503 if Postgres is unavailable.
+The preview names each memory to keep and delete. After confirmation, the dashboard
+checks each member’s version and eligibility again and skips changed groups. It settles each pair
+with `memory.dedup_resolve`, replacing the canonical last. A failure
+stops that group. Earlier decisions stand. Documents and model-assisted merges are separate.
+
 `keep_both` only clears the duplicate's tag, so a later write can flag the pair again.
 `memory.restore` brings back the side that `keep_canonical` or `keep_duplicate` deleted,
 within 14 days. A restored duplicate is a duplicate of its canonical again, back in
@@ -949,15 +992,15 @@ previewed summary and retires the members as a merging call does, with one embed
 for each summary, and records a consolidation run with no model and no tokens. A request
 holds at most 50 clusters, and each is answered with a `status`:
 
-| `status`          | `reason`                                                                   | Meaning                                                                                                                                                                                                                                      |
-| ----------------- | -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `applied`         | none, or `members_left_live`                                               | The summary is stored at `canonical_key` and the keys in `retired_keys` are retired. With `members_left_live`, a member changed while the summary was written and stays beside it.                                                           |
-| `already_applied` | none                                                                       | An earlier call stored this summary and the members are gone. Nothing is written, so a resend after a lost answer is safe.                                                                                                                   |
-| `skipped`         | `changed`                                                                  | The hash does not verify (an edited text, key or member, or a preview made for another namespace, agent or user), or a member was edited, deleted, pinned, locked, put under review, labelled `high` or became one only a person may change. |
-| `skipped`         | `unsafe_merge`                                                             | The previewed text drops a date, quantity, identifier or name a member states now, or holds fewer of a negation than a member (every negation word counts as "not", a stop or quit form as that word).                                       |
-| `skipped`         | `checks_required`                                                          | A required regression suite covers one of the cluster's keys.                                                                                                                                                                                |
-| `skipped`         | `not_reached`                                                              | The call starts no cluster after 30 seconds. Send these clusters again.                                                                                                                                                                      |
-| `failed`          | `blacklisted`, `key_taken`, `embed_failed`, `forgotten`, `checks_required` | The summary could not be written. The members stay as they were and a `failed` run records the reason.                                                                                                                                       |
+| `status`          | `reason`                                                                                                      | Meaning                                                                                                                                                                                                                                      |
+| ----------------- | ------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `applied`         | none, or `members_left_live`                                                                                  | The summary is stored at `canonical_key` and the keys in `retired_keys` are retired. With `members_left_live`, a member changed while the summary was written and stays beside it.                                                           |
+| `already_applied` | none                                                                                                          | An earlier call stored this summary and the members are gone. Nothing is written, so a resend after a lost answer is safe.                                                                                                                   |
+| `skipped`         | `changed`                                                                                                     | The hash does not verify (an edited text, key or member, or a preview made for another namespace, agent or user), or a member was edited, deleted, pinned, locked, put under review, labelled `high` or became one only a person may change. |
+| `skipped`         | `unsafe_merge`                                                                                                | The previewed text drops a date, quantity, identifier or name a member states now, or holds fewer of a negation than a member (every negation word counts as "not", a stop or quit form as that word).                                       |
+| `skipped`         | `checks_required`                                                                                             | A required regression suite covers one of the cluster's keys.                                                                                                                                                                                |
+| `skipped`         | `not_reached`                                                                                                 | The call starts no cluster after 30 seconds. Send these clusters again.                                                                                                                                                                      |
+| `failed`          | `blacklisted`, `key_taken`, `embed_failed`, `label_pending`, `label_too_wide`, `forgotten`, `checks_required` | The summary could not be written. The members stay as they were and a `failed` run records the reason.                                                                                                                                       |
 
 A skipped cluster writes nothing and records no run: preview again to merge what the
 memories hold now. An edited merged text is never applied, since the hash binds the text
@@ -983,7 +1026,8 @@ bulk and extraction paths skip the entry and count it.
 A value its writer deleted is refused without a pattern
 ([delete is not erase](./retention-and-erasure.md#delete-is-not-erase)). `memory.set` and
 `memory.bulk_set` answer 422 `VALIDATION_FAILED` with `reason: "forgotten"` for a value
-that is, or contains, the deleted one. An extraction skips such a fact:
+that is, or contains, the deleted one, and a `memory.set` with `dry_run=true` and a
+`memory.import` dry run answer the same. An extraction skips such a fact:
 `memory.set_from_messages` lists it in `refused` with the verdict `forgotten` and writes
 the other facts.
 
@@ -1125,19 +1169,19 @@ deletes the stored memories that match it; both are dry runs until `--apply`.
 
 ## Settings
 
-| Setting                                           | Default                                                              | Effect                                                                                               |
-| ------------------------------------------------- | -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `LOOM_CONFLICT_THRESHOLD`                         | 0.85                                                                 | Fallback conflict cosine; 1.0 disables flagging.                                                     |
-| `LOOM_DUPLICATE_THRESHOLD`                        | 0.97                                                                 | Fallback duplicate cosine.                                                                           |
-| `LOOM_ADAPTIVE_THRESHOLDS`                        | true                                                                 | Calibrate both thresholds from the live embedder.                                                    |
-| `LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED`           | true unless the LLM or resolver model's provider is `fake` or `none` | The background conflict resolver; an explicit value wins. Without its model's key, writes wait owed. |
-| `LOOM_CONFLICT_RESOLVER_MODEL`                    | gpt-6.1-sol                                                          | The resolver's judge.                                                                                |
-| `LOOM_MEMORY_CONFLICT_RESOLVER_MIN_SIMILARITY`    | 0.60                                                                 | Lowest cosine that marks a write and joins its cluster.                                              |
-| `LOOM_MEMORY_CONFLICT_RESOLVER_RETIRE_CONFIDENCE` | 0.98                                                                 | An update retires its predecessor (`auto_reinforce`, `newest_wins`) at this confidence.              |
-| `LOOM_MEMORY_CONFLICT_RESOLVER_FLAG_CONFIDENCE`   | 0.95                                                                 | An update or a contradiction flags the pair (or retires, as above) only at this confidence.          |
-| `LOOM_MEMORY_CONFLICT_RESOLVER_CLEAR_CONFIDENCE`  | 0.90                                                                 | Below it nothing changes; at it a compatible pair clears.                                            |
-| `LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES`            | 200                                                                  | Entries per `memory.bulk_set` checked; 0 = none.                                                     |
-| `LOOM_BLACKLIST_VERSION_CHECK_INTERVAL_SECONDS`   | 2.0                                                                  | Cross-replica pattern refresh bound.                                                                 |
+| Setting                                           | Default                                                              | Effect                                                                                                                                                    |
+| ------------------------------------------------- | -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_CONFLICT_THRESHOLD`                         | 0.85                                                                 | Fallback conflict cosine; 1.0 disables flagging.                                                                                                          |
+| `LOOM_DUPLICATE_THRESHOLD`                        | 0.97                                                                 | Fallback duplicate cosine.                                                                                                                                |
+| `LOOM_ADAPTIVE_THRESHOLDS`                        | true                                                                 | Calibrate both thresholds from the live embedder.                                                                                                         |
+| `LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED`           | true unless the LLM or resolver model's provider is `fake` or `none` | The background conflict resolver; an explicit value wins. Without its model's key it does not run, writes wait owed, and health and the dashboard say so. |
+| `LOOM_CONFLICT_RESOLVER_MODEL`                    | gpt-6.1-sol                                                          | The resolver's judge.                                                                                                                                     |
+| `LOOM_MEMORY_CONFLICT_RESOLVER_MIN_SIMILARITY`    | 0.60                                                                 | Lowest cosine that marks a write and joins its cluster.                                                                                                   |
+| `LOOM_MEMORY_CONFLICT_RESOLVER_RETIRE_CONFIDENCE` | 0.98                                                                 | An update retires its predecessor (`auto_reinforce`, `newest_wins`) at this confidence.                                                                   |
+| `LOOM_MEMORY_CONFLICT_RESOLVER_FLAG_CONFIDENCE`   | 0.95                                                                 | An update or a contradiction flags the pair (or retires, as above) only at this confidence.                                                               |
+| `LOOM_MEMORY_CONFLICT_RESOLVER_CLEAR_CONFIDENCE`  | 0.90                                                                 | Below it nothing changes; at it a compatible pair clears.                                                                                                 |
+| `LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES`            | 200                                                                  | Entries per `memory.bulk_set` checked; 0 = none.                                                                                                          |
+| `LOOM_BLACKLIST_VERSION_CHECK_INTERVAL_SECONDS`   | 2.0                                                                  | Cross-replica pattern refresh bound.                                                                                                                      |
 
 See the [configuration reference](../../reference/configuration.md#conflict-detection).
 

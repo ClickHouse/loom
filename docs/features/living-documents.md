@@ -530,6 +530,11 @@ refused with one 422, reason `derived_from_unknown`, whose text names only the e
 (`derived_from[1]`, `entries[2].derived_from[0]`), so it never says which. A revision
 older than the live one is accepted, and the page is marked at once.
 
+A recording source with `summaries` on writes the meeting store's summary of a meeting
+the same way: machine-authored, `derived`, and `derived_from` the meeting's transcript at
+the revision it was written after, sent again built from each later revision of the
+transcript ([a recording source](knowledge.md#a-recording-source)).
+
 The recipe for a page Loom keeps fresh:
 
 1. `knowledge.synthesize` over the sources. Each of its `cited_chunks` carries the
@@ -1554,8 +1559,10 @@ drafts stops it. Give agents their own tokens.
 person in a namespace with a protected prefix or document, or with Agent drafts on.
 `loom call` sends a protection change, a change of Agent drafts, a draft decision, a
 choice of the hidden passages agents read (`hidden_visible`), or a confirm of a protected
-document or one under Agent drafts, and `loom namespace set` a prefix change, only after
-asking at a terminal: from a shell with no terminal they send nothing and exit 2.
+document or one under Agent drafts, and `loom namespace set` a change of the protected
+prefixes or of Agent drafts, only after asking at a terminal: from a shell with no
+terminal they send nothing and exit 2
+([every act the command asks about](../reference/cli.md#calling-an-operation)).
 
 A document's frontmatter `replaces` and `supersedes` are judged as its `replaces` field
 is: an agent's write whose frontmatter names a protected document answers 423 with

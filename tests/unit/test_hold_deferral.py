@@ -149,7 +149,7 @@ def test_a_prior_address_held_through_another_source_tag_is_deferred(
 ) -> None:
     sync["held"] = HeldSet({"board": (4,)}, {})
 
-    async def source_tags_of(org: str, ns: str, uris: list[str]) -> dict[str, Any]:
+    async def source_tags_of(org: str, ns: str, uris: list[str], **_: Any) -> dict[str, Any]:
         return {u: (frozenset({"weekly", "board"}), "") for u in uris}
 
     monkeypatch.setattr(legal_holds.store, "source_tags_of", source_tags_of)

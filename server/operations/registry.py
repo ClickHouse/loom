@@ -35,6 +35,7 @@ from server.identity.api import ops_ontology as ontology
 from server.identity.api import ops_org as org_admin
 from server.identity.api import ops_org_admins as org_admins
 from server.identity.api import ops_org_domains as org_domains
+from server.identity.api import ops_org_identity as org_identity
 from server.identity.api import ops_org_issuers as org_issuers
 from server.identity.api import ops_org_retention as org_retention
 from server.identity.api import ops_org_scim as org_scim
@@ -62,6 +63,7 @@ from server.knowledge.api import ops_conversations as conversations
 from server.knowledge.api import ops_corrections as knowledge_corrections
 from server.knowledge.api import ops_covering as knowledge_covering
 from server.knowledge.api import ops_drafts as knowledge_drafts
+from server.knowledge.api import ops_findings as knowledge_findings
 from server.knowledge.api import ops_gaps as knowledge_gaps
 from server.knowledge.api import ops_grep as knowledge_grep
 from server.knowledge.api import ops_held as knowledge_held
@@ -130,6 +132,7 @@ _OPERATION_MODULES = (
     knowledge_legal_holds,
     knowledge_link_audits,
     knowledge_held,
+    knowledge_findings,
     knowledge_source_live,
     knowledge_worker_setup,
     connections,
@@ -177,6 +180,7 @@ _OPERATION_MODULES = (
     org_admins,
     model_calls,
     org_retention,
+    org_identity,
     org_scim,
     org_sso,
     org_issuers,
@@ -224,7 +228,9 @@ def index_by_name(ops: list[Operation]) -> dict[str, Operation]:
     """The registry keyed by op name. Raises ValueError when two ops share a
     name or an MCP tool name (`a.b_c` and `a_b.c` both derive `loom_a_b_c`):
     a dict built over duplicates keeps the last one silently, so one op
-    would shadow the other on HTTP, MCP and the SDK tables alike."""
+    would shadow the other on HTTP, MCP and the SDK tables alike. Raises it too
+    for `dry_run_replays=False` on an op whose input takes no boolean `dry_run`,
+    the field the gate reads the switch by."""
     by_name: dict[str, Operation] = {}
     by_tool: dict[str, str] = {}
     for op in ops:
@@ -234,6 +240,12 @@ def index_by_name(ops: list[Operation]) -> dict[str, Operation]:
             raise ValueError(
                 f"operations {by_tool[op.mcp_tool_name]!r} and {op.name!r} "
                 f"share the MCP tool name {op.mcp_tool_name!r}"
+            )
+        field = op.input_model.model_fields.get("dry_run")
+        if not op.dry_run_replays and (field is None or field.annotation is not bool):
+            raise ValueError(
+                f"operation {op.name!r} declares dry_run_replays=False and its input "
+                "takes no boolean dry_run"
             )
         by_name[op.name] = op
         by_tool[op.mcp_tool_name] = op.name

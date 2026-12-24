@@ -12,7 +12,7 @@ export interface ProfileRulePreset {
 }
 
 export interface ProfileRuleKind {
-  key: "links" | "trust" | "extractors" | "container" | "facets" | "blocks" | "boilerplate";
+  key: "links" | "trust" | "extractors" | "container" | "facets" | "blocks" | "boilerplate" | "backports";
   /** The list's heading. */
   label: string;
   /** What the list is for, under its heading. */
@@ -32,6 +32,10 @@ export interface ProfileRuleKind {
   /** Whole rules "Add rule" offers in a menu, each opening the dialog prefilled with it, in
    *  place of `template`'s one. */
   templates?: readonly ProfileRulePreset[];
+  /** The source kinds whose profile holds the key; every kind when absent. */
+  kinds?: readonly string[];
+  /** What the dialog says of a rule `name` gives no name; "A rule needs an id" when absent. */
+  unnamed?: string;
 }
 
 const text = (v: unknown): string => (typeof v === "string" ? v : "");
@@ -79,10 +83,25 @@ function extractorPresets(
     .map((d) => ({ label: `Default ${d.id} v${d.version}`, rule: { default: d.id } }));
 }
 
-/** `component (keyword) from label_map`: the field, its type and the rule kind that reads it. */
+/** `component (keyword) from label_map`: the field, its type and the rule kind that reads it,
+ *  with `, class contact` for a field whose values a field class masks. */
 function facetSummary(rule: ProfileRule): string {
   const inner = (rule.rule ?? {}) as Record<string, unknown>;
-  return `${text(rule.field)} (${text(rule.type)}) from ${text(inner.kind)}`;
+  const line = `${text(rule.field)} (${text(rule.type)}) from ${text(inner.kind)}`;
+  return text(rule.field_class) ? `${line}, class ${text(rule.field_class)}` : line;
+}
+
+const BACKPORT_PATTERNS = [
+  ["head_branch", "head branch"],
+  ["title", "title"],
+] as const;
+
+/** `head branch backport/(?P<n>[0-9]+), labels backport; number from head_branch`. */
+function backportSummary(rule: ProfileRule): string {
+  const parts = BACKPORT_PATTERNS.filter(([key]) => text(rule[key])).map(([key, word]) => `${word} ${text(rule[key])}`);
+  const labels = Array.isArray(rule.labels) ? rule.labels.map(text).filter(Boolean) : [];
+  if (labels.length > 0) parts.push(`labels ${labels.join(", ")}`);
+  return `${parts.join(", ")}; number from ${text(rule.reference)}`;
 }
 
 /** One whole rule per facet rule kind, in the order the server lists the kinds. */
@@ -299,5 +318,21 @@ export const PROFILE_RULE_KINDS: readonly ProfileRuleKind[] = [
     name: byId,
     summary: boilerplateSummary,
     templates: BOILERPLATE_TEMPLATES,
+  },
+  {
+    key: "backports",
+    label: "Backport rules",
+    caption:
+      "Pull requests that carry another to an older line: the first rule whose head branch and title patterns match, with every label it names, links the pull request to the original numbered by the group n of its reference pattern.",
+    template: {
+      name: "release-backport",
+      head_branch: "backport/[^/]+/(?P<n>[0-9]+)",
+      labels: [],
+      reference: "head_branch",
+    },
+    name: (rule) => text(rule.name),
+    summary: backportSummary,
+    kinds: ["github"],
+    unnamed: "A rule needs a name",
   },
 ];

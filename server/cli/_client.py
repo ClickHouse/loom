@@ -36,6 +36,7 @@ from types import ModuleType
 from typing import IO, Any, Final, NoReturn, TextIO
 
 from server.core.http_redirects import REDIRECTS
+from server.core.listed_names import LINE_PLACE_CHARS, line_place
 
 DEFAULT_BASE_URL = "http://localhost:7777"
 # Where the local token lives, as help text prints it.
@@ -600,14 +601,21 @@ def shed_wait_s(status: int, raw: bytes) -> float | None:
 MORE_ERRORS = "and {n} more not listed"
 
 
+def _place_fits(place: list[Any]) -> bool:
+    return len(_shown(".".join(str(p) for p in place))) <= LINE_PLACE_CHARS
+
+
 def detail_line(status: int, reason: str, detail: Any) -> str:
     """`error_line` from an envelope's parsed `detail`: Loom's error object, a request
     validation list, or a plain message. A validation refusal that lists its errors (an
     op's `VALIDATION_FAILED` object, or the list a route that is not an op answers)
     reads `<first field>: <why>`, escaped, then `; and <n> more not listed` for the
     list's other entries and the errors the server counted without listing
-    (`errors_more`); the count follows the cut. A first entry that says nothing leaves
-    the detail's own message."""
+    (`errors_more`); the count follows the cut. The field names each segment whole or
+    not at all: a key, field name or label that would take it past `LINE_PLACE_CHARS`
+    escaped ends it at its parent, and an index never ends it. A note after the field
+    says so, as does the note a listed message ends with (`line_place`), so the cut falls
+    in `why`. A first entry that says nothing leaves the detail's own message."""
     code, message, more = "", "", ""
     listed: Any = None
     left_out: Any = None
@@ -621,8 +629,11 @@ def detail_line(status: int, reason: str, detail: Any) -> str:
         message = detail
     if isinstance(listed, list) and listed and isinstance(listed[0], dict):
         code = code or "validation_error"
-        where = ".".join(str(p) for p in listed[0].get("loc") or [])
-        why = str(listed[0].get("msg") or "")
+        said = str(listed[0].get("msg") or "")
+        at, note, why = line_place(listed[0].get("loc") or [], said, fits=_place_fits)
+        # The place is the caller's text: white space in a key is shown, never stripped.
+        place = ".".join(str(p) for p in at)
+        where = place + note if place else note.lstrip()
         counted = isinstance(left_out, int) and not isinstance(left_out, bool) and left_out >= 1
         others = len(listed) - 1 + (left_out if counted else 0)
         if where or why:

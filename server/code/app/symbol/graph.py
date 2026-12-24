@@ -27,7 +27,12 @@ from server.code.app.common import (
 )
 from server.code.app.index.pr_overlay import NO_GIT_MIRROR, has_working, reads_post_image
 from server.code.app.index.symbol_forms import resolved_by_of
-from server.code.app.registrations import LINKED, SeedRegistrations, seed_registrations
+from server.code.app.registrations import (
+    LINKED,
+    REGISTERED_NOTE,
+    SeedRegistrations,
+    spanned_registrations,
+)
 from server.code.app.spans import (
     code_span,
     current_stage_ms,
@@ -66,12 +71,6 @@ from server.code.store.index import CodeRepo
 from server.code.store.index.symbols import STALE_SHOWN
 from server.core.background import gather_or_cancel
 from server.settings import settings
-
-# of an answer without an edge
-_REGISTERED_NOTE = (
-    "No direct call is indexed. The function is registered, so it can be called indirectly: "
-    "see `registrations`."
-)
 
 
 @reads_post_image
@@ -174,14 +173,15 @@ async def _hop(
     # `gather_or_cancel` takes awaitables of one type: the results are typed here instead.
     reads: tuple[Coroutine[Any, Any, Any], ...] = (
         graph_walk(repo, org, ns, input, direction=direction, seeds=seeds, overlay=overlay),
-        _spanned_registrations(
+        spanned_registrations(
             repo,
             org,
             ns,
             seeds if registered else [],
-            direction=direction,
+            span=f"{direction}.registrations",
+            up=direction == "callers",
             overlay=overlay,
-            linked=LINKED if widen else frozenset(),
+            linked=LINKED if widen else (),
         ),
     )
     walk: GraphWalk
@@ -210,7 +210,7 @@ async def _hop(
     )
     note = _joined_note(walk.note, found.note)
     if found.sure and not (edges_out or input.edge_kinds or input.min_confidence):
-        note = _joined_note(note, _REGISTERED_NOTE)
+        note = _joined_note(note, REGISTERED_NOTE)
     trace_run_id = _trace(
         ids=_far_ends(edges_out, direction),
         paths=list(dict.fromkeys(e.path for e in edges_out)),
@@ -492,31 +492,6 @@ async def _base_dispatch(
         "(virtual dispatch binds call sites to the base)"
     )
     return dispatch, dispatch_rows, list(dict.fromkeys([*seed_ids, *extra])), note
-
-
-async def _spanned_registrations(
-    repo: CodeRepo,
-    org: str,
-    ns: str,
-    seeds: list[dict[str, Any]],
-    *,
-    direction: str,
-    overlay: Any,
-    linked: frozenset[tuple[str, str]],
-) -> SeedRegistrations:
-    """Where the seeds are registered and the calls through that, under their own span."""
-    with code_span(f"{direction}.registrations", seeds=len(seeds)):
-        return await seed_registrations(
-            repo,
-            org,
-            ns,
-            seeds,
-            up=direction == "callers",
-            sent=overlay.registrations if overlay is not None else {},
-            unread=overlay.registrations_unread if overlay is not None else (),
-            defined=overlay.symbols if overlay is not None else (),
-            linked=linked,
-        )
 
 
 async def _spanned_candidates(

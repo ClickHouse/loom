@@ -854,6 +854,9 @@ function SpeakerCounts({ status, onSpeaker }: { status: ErasureStatus; onSpeaker
     `${n(status.decisions_purged).toLocaleString()} decisions deleted`,
   ].join(" · ");
   const outside = n(status.decisions_outside_scope);
+  // The copies it recorded for a later preview: null from a receipt that records none, and
+  // fewer than it counted outside when it found a decision there by its key alone.
+  const recorded = status.outside_left;
   return (
     <>
       <MetaRow label="Erased">{counts}</MetaRow>
@@ -883,11 +886,19 @@ function SpeakerCounts({ status, onSpeaker }: { status: ErasureStatus; onSpeaker
       {outside > 0 && (
         <MetaRow label="Out of reach">
           {outside.toLocaleString()} {outside === 1 ? "decision that quotes" : "decisions that quote"} this person{" "}
-          {outside === 1 ? "is" : "are"} in namespaces this erasure could not reach; an org admin's erasure deletes{" "}
-          {outside === 1 ? "it" : "them"}
+          {outside === 1 ? "is" : "are"} in namespaces this erasure could not reach
+          {recorded == null && `; an org admin's erasure deletes ${outside === 1 ? "it" : "them"}`}
         </MetaRow>
       )}
       <SpeakerReceipt status={status} />
+      <DerivedCounts status={status} />
+      {(status.reached_namespaces ?? []).length > 0 && (
+        <MetaRow label="Namespaces reached">{(status.reached_namespaces ?? []).join(", ")}</MetaRow>
+      )}
+      {recorded != null && (recorded > 0 || outside > 0 || n(status.derived_outside_scope) > 0) && (
+        <MetaRow label="Recorded for a later preview">{recorded.toLocaleString()}</MetaRow>
+      )}
+      {n(recorded) > 0 && status.outside_line && <MetaRow label="Left outside">{status.outside_line}</MetaRow>}
     </>
   );
 }
@@ -946,6 +957,53 @@ function SpeakerReceipt({ status }: { status: ErasureStatus }) {
       )}
       {status.unattributed && <MetaRow label="Left in others' units">{status.unattributed}</MetaRow>}
       {status.scope_sentence && <MetaRow label="Covers">{status.scope_sentence}</MetaRow>}
+    </>
+  );
+}
+
+const DERIVED_NOUNS: [string, string, string][] = [
+  ["document", "document", "documents"],
+  ["memory", "memory", "memories"],
+  ["shadow", "shadow row", "shadow rows"],
+];
+
+/** "2 documents · 1 memory" of a derived count by kind; "" when every kind is 0. */
+function derivedText(byKind: Record<string, number> | null | undefined): string {
+  return DERIVED_NOUNS.filter(([kind]) => (byKind?.[kind] ?? 0) > 0)
+    .map(([kind, one, many]) => {
+      const n = byKind?.[kind] ?? 0;
+      return `${n.toLocaleString()} ${n === 1 ? one : many}`;
+    })
+    .join(" · ");
+}
+
+/** A speaker erasure's derived rows: erased and scrubbed by kind, those out of its reach,
+ *  the held documents still waiting where you administer, and the receipt's fixed lines.
+ *  Nothing from a server a release behind. */
+function DerivedCounts({ status }: { status: ErasureStatus }) {
+  if (status.derived_erased == null && !status.derived_line) return null;
+  const erased = derivedText(status.derived_erased);
+  const scrubbed = derivedText(status.derived_scrubbed);
+  const outside = status.derived_outside_scope ?? 0;
+  const held = status.held_derived ?? [];
+  return (
+    <>
+      <MetaRow label="Derived records erased">{erased || "None"}</MetaRow>
+      {scrubbed && <MetaRow label="Earlier versions scrubbed">{scrubbed}</MetaRow>}
+      {outside > 0 && (
+        <MetaRow label="Derived out of reach">
+          {outside.toLocaleString()}{" "}
+          {outside === 1 ? "derived record that quotes or names" : "derived records that quote or name"} this person{" "}
+          {outside === 1 ? "is" : "are"} in namespaces this erasure could not reach
+        </MetaRow>
+      )}
+      {held.length > 0 && (
+        <MetaRow label="Derived, waiting on holds">
+          {held.map((h) => `${h.namespace}/${h.source_uri}`).join(", ")}
+        </MetaRow>
+      )}
+      {status.held_sentence && <MetaRow label="Legal holds">{status.held_sentence}</MetaRow>}
+      {status.derived_line && <MetaRow label="Derived records">{status.derived_line}</MetaRow>}
     </>
   );
 }

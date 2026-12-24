@@ -90,7 +90,7 @@ class UnindexedFiles:
         return []
 
     async def ids_defined_outside(
-        self, org: str, ns: str, keys: list[tuple[str, str]], paths: Collection[str]
+        self, org: str, ns: str, keys: list[tuple[str, str]], excluded: Collection[str]
     ) -> set[str]:
         return set()
 

@@ -155,6 +155,35 @@ def test_an_item_without_a_version_takes_what_the_notes_of_its_key_agree_on() ->
     assert revision_of(Item(MEMORY, "n", "other"), one) is None
 
 
+def test_a_row_named_alone_takes_no_revision_the_answer_carries_by_its_version() -> None:
+    """A listed definition whose key another listed definition's guidance carries at a
+    later version. Fails when the receipts name the later revision alone (the listing
+    printed the earlier one), or when the note of a carried revision settles a row named
+    alone that no read of its own noted."""
+    notes = _notes(
+        (MEMORY, "n", "k", Noted(3, SHA)),
+        (MEMORY, "n", "k", Noted(8, OTHER_SHA, by_version=True)),
+    )
+    listed, claim = Item(MEMORY, "n", "k"), Item(MEMORY, "n", "k", 8)
+    assert revision_of(listed, notes) == Noted(3, SHA)
+    assert receipts([listed, claim], notes) == [
+        (listed, Noted(3, SHA)),
+        (claim, Noted(8, OTHER_SHA)),
+    ]
+    # the listing read the revision the guidance carries: one receipt, whichever note
+    # was made first
+    for first, second in itertools.permutations([Noted(8, OTHER_SHA), Noted(8, by_version=True)]):
+        same = _notes((MEMORY, "n", "k", first), (MEMORY, "n", "k", second))
+        assert revision_of(listed, same) == Noted(8, OTHER_SHA)
+        assert receipts([listed, claim], same) == [(listed, Noted(8, OTHER_SHA))]
+    # no read noted the row named alone: its revision is not recorded, and the carried
+    # one is the answer's receipt of the key
+    only = _notes((MEMORY, "n", "k", Noted(8, OTHER_SHA, by_version=True)))
+    assert revision_of(listed, only) == NOT_RECORDED
+    assert receipts([listed, claim], only) == [(claim, Noted(8, OTHER_SHA))]
+    assert every_noted(only) == [(claim, Noted(8, OTHER_SHA))]
+
+
 def test_a_second_note_of_a_version_adds_what_the_first_lacked() -> None:
     notes: Notes = {}
     add_note(notes, MEMORY, "n", "k", Noted(3))
@@ -2359,6 +2388,7 @@ def test_a_stack_records_the_stored_revision_of_the_rows_it_selects(
     stored = {"memory_key": "k", "value": "v", "version": 6, "content_sha256": SHA}
     stored["memory_id"] = "00000000-0000-0000-0000-00000000000a"
     stored["redacted_at"] = _REDACTED_AT if redacted else None
+    stored["source_class"] = "asserted"
 
     async def handler(input: MemoryStackInput) -> Any:
         fill = stack._StackFill(budget=100)
@@ -2378,7 +2408,6 @@ def test_a_file_lookup_records_the_stored_revision_of_the_rows_it_selects(
     notes the revision it read, and no hash of a redacted row."""
     from server.memory.api.models_for_file import MemoryForFileInput
     from server.memory.app import for_file
-    from server.memory.app.served_reads import printed_rows
 
     stored = {
         "memory_id": "id-k",
@@ -2399,7 +2428,7 @@ def test_a_file_lookup_records_the_stored_revision_of_the_rows_it_selects(
     }
     monkeypatch.setattr(for_file, "get_client", lambda: _Selected(stored))
     input = MemoryForFileInput(org="o", namespace="n", path="src/a.py")
-    handler = rr.records_receipts(rr.memory_rows(printed_rows))(for_file.handle_memory_for_file)
+    handler = rr.records_receipts(rr.for_file_items)(for_file.handle_memory_for_file)
     _run(handler, input)
     assert _receipts(written) == [_receipt(MEMORY, "n", "k", 6, "" if redacted else SHA)]
 
@@ -2412,7 +2441,6 @@ def test_a_file_row_behind_its_head_leaves_no_receipt(
     names the revision its guidance was built on."""
     from server.memory.api.models_for_file import MemoryForFileInput
     from server.memory.app import for_file
-    from server.memory.app.served_reads import printed_rows
 
     def stored(key: str) -> dict[str, Any]:
         return {
@@ -2453,7 +2481,7 @@ def test_a_file_row_behind_its_head_leaves_no_receipt(
         for_file, "get_client", lambda: _Selected(stored("served"), stored("behind"))
     )
     input = MemoryForFileInput(org="o", namespace="n", path="src/a.py")
-    handler = rr.records_receipts(rr.memory_rows(printed_rows))(for_file.handle_memory_for_file)
+    handler = rr.records_receipts(rr.for_file_items)(for_file.handle_memory_for_file)
     out = _run(handler, input)
     assert [(h.memory_key, h.use_guidance.lifecycle.status) for h in out.hits] == [
         ("served", "conflicted")

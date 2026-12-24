@@ -30,7 +30,7 @@ from server.core.errors import (
 )
 from server.core.hashing import served_content_sha256
 from server.core.hashing import sha256_value as _content_sha256
-from server.core.naming import named
+from server.core.naming import named, target_of
 from server.core.ttl_cache import MISS, TtlCache
 from server.core.vectors import codes_state
 from server.embedding import get_embedder
@@ -126,7 +126,8 @@ async def _embed_value_and_key(
 
 
 def _cf_start_write_config(org: str, existing: Any, checked: bool) -> Any:
-    """The write-config prefetch for a revision; a resolved empty config when the row takes no
+    """The write-config prefetch for a revision, read on the row's target: a derived shadow
+    holds no configuration of its own. A resolved empty config when the row takes no
     conflict check (every field None: the readers fall back to their own reads)."""
     from server.memory.app import conflicts as _cf
     from server.memory.domain import conflicts as conflict_rules
@@ -136,7 +137,7 @@ def _cf_start_write_config(org: str, existing: Any, checked: bool) -> Any:
         fut.set_result(conflict_rules.WriteConfig())
         return fut
     return _cf.start_write_config(
-        org, existing.namespace, existing.memory_type, existing.memory_key
+        org, target_of(existing.namespace), existing.memory_type, existing.memory_key
     )
 
 
@@ -216,23 +217,37 @@ async def _supersede_and_probe(
     await after_write.await_followups(jobs)
 
 
-async def handle_memory_update_by_id(input: MemoryUpdateByIdInput) -> MemoryUpdateByIdOutput:
+async def handle_memory_update_by_id(
+    input: MemoryUpdateByIdInput, *, in_namespace: str | None = None
+) -> MemoryUpdateByIdOutput:
     """Update a memory's `value` by memory_id. Re-uses the existing
     memory_key + identity tuple; writes a new ReplacingMergeTree row
     with a bumped version so FINAL collapses to the updated content.
 
     Embedding row is also rewritten when the memory_type is searchable,
-    so memory.search picks up the new content. Returns updated=False
-    when memory_id doesn't resolve to a live row.
+    so memory.search picks up the new content. `in_namespace`: the namespace an
+    in-process caller read the row in, written there and in no other holder of the id.
+    Returns updated=False when memory_id doesn't resolve to a live row.
     """
     import server.memory.store as memory_repo
-    from server.memory.app.id_namespace import namespace_for_id, refuse_wildcard_row
+    from server.memory.app.id_namespace import (
+        namespace_for_id,
+        namespace_named,
+        refuse_wildcard_row,
+    )
     from server.operations.base import Role
 
     ch = get_client()
-    # A write by org-wide id: WRITER on the row's namespace, which the transport had no
-    # namespace to bind; a namespace the caller cannot write reads as not found.
-    namespace = await namespace_for_id(input.org, input.memory_id, Role.WRITER, strong=True)
+    # A write by org-wide id: WRITER on the row's namespace (a derived shadow's target),
+    # which the transport had no namespace to bind; a namespace the caller cannot write
+    # reads as not found. The writer of a row its label hides from it may still revise it.
+    own = app_provenance.writer_actor() or ""
+    if in_namespace is None:
+        namespace = await namespace_for_id(
+            input.org, input.memory_id, Role.WRITER, strong=True, own_actor=own
+        )
+    else:
+        namespace = await namespace_named(input.org, target_of(in_namespace), Role.WRITER)
     if namespace is None:
         return MemoryUpdateByIdOutput(updated=False)
     refuse_wildcard_row(namespace)
@@ -244,6 +259,7 @@ async def handle_memory_update_by_id(input: MemoryUpdateByIdInput) -> MemoryUpda
         # With a hash precondition the read must be of the latest version.
         strong=True,  # always — the head feeds a write
         scope=WHOLE_NAMESPACE,
+        own_actor=own,
     )
     if existing is None:
         return _no_live_row()
@@ -766,7 +782,9 @@ async def row_verdict(
     from server.observability.otel import traced
 
     cfg = await cfg_task
-    org, namespace = str(row_field(row, "org")), str(row_field(row, "namespace"))
+    # The peers are the target's and the derived shadow rows the request reads, as
+    # memory.set judges a write: never a shadow row it may not read.
+    org, namespace = str(row_field(row, "org")), target_of(str(row_field(row, "namespace")))
     memory_type = str(row_field(row, "memory_type"))
     # A row with no vector, of a type judged alone or in an append_only namespace reads no
     # peer.

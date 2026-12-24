@@ -46,6 +46,7 @@ from loom import cli_erasure_saga, cli_erasure_suppressions, cli_output
 from loom._address import server_shown
 from loom.cli_curator import _line, _session, _session_options
 from loom.cli_docs import _escaped
+from loom.cli_erasure_saga import DERIVED_NOUNS
 from loom.erasure import CHAT_KIND
 from loom.errors import LoomError
 
@@ -68,7 +69,7 @@ _ITEM_NOUNS: Final[Mapping[str, tuple[str, str]]] = {
 }
 # How a matched account was found.
 _STEPS: Final[Mapping[str, str]] = {
-    "email": "stored beside the email",
+    "email": "found from the email (stored beside it, or in the participant's stored identity)",
     "slack_id": "found from the email by the workspace",
     "supplied": "given",
 }
@@ -151,7 +152,8 @@ def add_parser(sub: Any) -> None:
         default=[],
         metavar="KIND:ID",
         help="the person's account in a source that names authors by account, as the source "
-        "writes it, such as the code-host login github:octo (repeatable)",
+        "writes it: a code-host login (github:octo) or a user id (github:id:<number>, "
+        "linear:<user id>, notion:<user id>) (repeatable)",
     )
     preview.add_argument(
         "--leave-out-slack-user-id",
@@ -350,7 +352,7 @@ def _noun(docs: Sequence[Mapping[str, Any]], n: int) -> str:
     return one if n == 1 else many
 
 
-def _summary(block: Mapping[str, Any]) -> list[str]:
+def _summary(block: Mapping[str, Any], fate: str) -> list[str]:
     ns = _line(block.get("namespace"))
     docs = block.get("documents") or []
     by: dict[str, int] = {}
@@ -393,13 +395,62 @@ def _summary(block: Mapping[str, Any]) -> list[str]:
             "documents past the list that match by email or Slack ID, never from name-only ones."
         )
     if outside := int(block.get("decisions_outside_scope") or 0):
-        lines.append(
-            f"{_plural(outside, 'decision that quotes', 'decisions that quote')} or "
-            f"{'names' if outside == 1 else 'name'} this person {'is' if outside == 1 else 'are'} "
-            "in namespaces you don't administer: only an org admin's erasure can change "
-            f"{'it' if outside == 1 else 'them'}."
-        )
+        lines.append(_decisions_outside(outside, fate))
     return lines
+
+
+def _outside_fate(answer: Mapping[str, Any]) -> str:
+    """What a confirmation of the preview does with the decisions and derived rows
+    counted outside the caller's reach: `org`, an org-wide admin's reaches them;
+    `recorded`, a namespace admin's leaves those outside its namespaces and records each
+    it would erase; `older`, an answer from a server a release behind, which records
+    none."""
+    reach = answer.get("decisions_reach")
+    if reach == "org":
+        return "org"
+    return "recorded" if reach == "scope" and answer.get("outside_line") else "older"
+
+
+def _decisions_outside(n: int, fate: str) -> str:
+    """The line on `n` decisions in namespaces the caller doesn't administer."""
+    them = "it" if n == 1 else "them"
+    head = (
+        f"{_plural(n, 'decision that quotes', 'decisions that quote')} or "
+        f"{'names' if n == 1 else 'name'} this person {'is' if n == 1 else 'are'} "
+        "in namespaces you don't administer"
+    )
+    if fate == "org":
+        return f"{head}: as an org-wide admin, this erasure reaches {them} too."
+    if fate == "recorded":
+        return (
+            f"{head}: this erasure leaves {them} and records each it would erase for a later "
+            "preview."
+        )
+    return f"{head}: only an org admin's erasure can change {them}."
+
+
+def _derived_outside(n: int, fate: str) -> str:
+    """The line on `n` derived records the caller can't list: in namespaces it doesn't
+    administer, or shadow rows whose label holds a namespace it can't read."""
+    them = "it" if n == 1 else "them"
+    head = (
+        f"{_plural(n, 'derived record that quotes', 'derived records that quote')} or "
+        f"{'names' if n == 1 else 'name'} this person {'is' if n == 1 else 'are'}"
+    )
+    if fate == "org":
+        return (
+            f"{head} where you can't list {them}: as an org-wide admin, this erasure reaches "
+            f"{them} too."
+        )
+    if fate == "recorded":
+        return (
+            f"{head} where you can't list {them}: this erasure reaches any in its own "
+            "namespaces and leaves the rest, recording each it would erase for a later preview."
+        )
+    return (
+        f"{head} in namespaces this erasure does not reach: only an org admin's erasure can "
+        f"change {them}."
+    )
 
 
 def _suggestion_text(s: Mapping[str, Any]) -> str:
@@ -435,13 +486,15 @@ def _capped(lines: list[str], limit: int, noun: str) -> list[str]:
 _UNCHECKED_WHY = (
     "A namespace goes unchecked when the preview ran out of time, past the first 500 "
     "namespaces, past the first 200 mirrors whose copies it counts, when its chats store "
-    "more than 100 Slack member ids beside the emails, when more than 1,000 of its documents "
-    "wait for delivery to ClickHouse, or when the Slack member ids found for the emails "
-    "there, with those of the namespaces checked before it, would pass the 20 one erasure "
-    "takes. Documents waiting for delivery land in a moment: preview again then. One still "
-    "unchecked when previewed alone holds more member ids for the emails than one erasure "
-    "takes: preview it by --slack-user-id or --speaker-name without --email, which leaves "
-    "out what matches only by the email."
+    "more than 100 Slack member ids beside the emails, when more than 100 of its accounts "
+    "hold one of the emails (a shared address), when more than 1,000 of its documents wait "
+    "for delivery to ClickHouse, or when the Slack member ids or other accounts found for the "
+    "emails there, with those of the namespaces checked before it, would pass the 20 of each "
+    "one erasure takes. Documents waiting for delivery land in a moment: preview again then. "
+    "One still unchecked when previewed alone holds more ids for the emails than one erasure "
+    "takes, or shares an email among more than 100 accounts: preview it by --slack-user-id, "
+    "--upstream-id or --speaker-name without --email, which leaves out what matches only by "
+    "the email."
 )
 
 
@@ -485,9 +538,10 @@ def render(answer: Mapping[str, Any], *, limit: int) -> list[str]:
     docs = ordered_documents(answer)
     if not docs and not any(b.get("code_rows") for b in blocks):
         lines.append(_no_match(blocks))
+    fate = _outside_fate(answer)
     for b in blocks:
         if b.get("documents"):
-            lines += _summary(b)
+            lines += _summary(b, fate)
     if docs:
         lines.append(
             "Documents (name-only matches first: they can be other people with the same name; "
@@ -508,16 +562,125 @@ def render(answer: Mapping[str, Any], *, limit: int) -> list[str]:
     for b in blocks:
         lines += _code_lines(b, limit)
         lines += [_mirror_line(b, m) for m in b.get("mirrors") or []]
+    for b in blocks:
+        lines += _derived_lines(b, limit, fate)
+    if derived_line := answer.get("derived_line"):
+        lines.append(_line(derived_line))
+    lines += _outside_lines(answer, limit)
     changes = [c for b in blocks for c in b.get("changes") or []]
     if changes:
         lines.append(f"Changes since the earlier preview: {'; '.join(_line(c) for c in changes)}")
     return lines
 
 
+def _derived_lines(block: Mapping[str, Any], limit: int, fate: str) -> list[str]:
+    """The block's rows built from the person's items that quote or name them, each with
+    its kind, address, basis and link, then those in the erasure's reach it does not list
+    and those outside its reach, counted."""
+    ns = _line(block.get("namespace"))
+    rows = block.get("derived_rows") or []
+    lines: list[str] = []
+    if rows:
+        kinds = [str(r.get("kind")) for r in rows]
+        by_kind = ", ".join(
+            _plural(kinds.count(k), *nouns) for k, nouns in DERIVED_NOUNS.items() if k in kinds
+        )
+        lines.append(f"{ns}: derived records built from this person's items ({by_kind}):")
+        listed = [
+            "  "
+            + " · ".join(
+                [
+                    DERIVED_NOUNS.get(str(r.get("kind")), (str(r.get("kind")), ""))[0],
+                    f"{_line(r.get('namespace'))}/{_escaped(r.get('key'))}",
+                    "quotes them" if r.get("basis") == "quotes" else "names them",
+                    _escaped(r.get("path")),
+                    _escaped(r.get("summary")),
+                ]
+            )
+            for r in rows
+        ]
+        lines += _capped(listed, limit, "derived records")
+    if more := int(block.get("derived_more") or 0):
+        what = _plural(
+            more, "more derived record quotes or names", "more derived records quote or name"
+        )
+        them = "it" if more == 1 else "them"
+        lines.append(
+            f"{ns}: {what} this person than Loom lists (past the 500 of each kind, or where "
+            f"you cannot read {them}); an erasure judges {them} too."
+        )
+    if outside := int(block.get("derived_outside_scope") or 0):
+        lines.append(_derived_outside(outside, fate))
+    return lines
+
+
+# A row left outside, named as the dashboard names it: derived rows marked derived, as no
+# heading tells them from a source document beside the decisions.
+_OUTSIDE_NOUNS: Final = {
+    "decision": "decision",
+    "document": "derived document",
+    "memory": "derived memory",
+    "shadow": "shadow row",
+}
+
+
+def _outside_identity(row: Mapping[str, Any]) -> list[str]:
+    """A listed row's agent, user and session, each that is set: what tells two memories
+    of one key in a namespace apart."""
+    return [
+        f"{label} {_escaped(row.get(field))}"
+        for label, field in (("agent", "agent"), ("user", "user_id"), ("session", "session_id"))
+        if row.get(field) not in (None, "", "-")
+    ]
+
+
+def _outside_lines(answer: Mapping[str, Any], limit: int) -> list[str]:
+    """The rows earlier erasures of the person left outside their reach, listed where the
+    caller administers and counted elsewhere, then who erases such a copy: the answer's
+    line, shown whenever a row is left outside."""
+    rows = answer.get("outside_rows") or []
+    more = int(answer.get("outside_rows_more") or 0)
+    lines: list[str] = []
+    if rows:
+        lines.append("Left outside the reach of earlier erasures (this erasure judges them):")
+        listed = [
+            "  "
+            + " · ".join(
+                [
+                    _OUTSIDE_NOUNS.get(str(r.get("kind")), str(r.get("kind"))),
+                    f"{_line(r.get('namespace'))}/{_escaped(r.get('key'))}",
+                    *_outside_identity(r),
+                    "quoted them" if r.get("basis") == "quotes" else "named them",
+                ]
+            )
+            for r in rows
+        ]
+        lines += _capped(listed, limit, "records left outside")
+    if more:
+        lines.append(
+            f"{_plural(more, 'more record', 'more records')} left outside the reach of earlier "
+            f"erasures, where you can't list {'it' if more == 1 else 'them'} or past the 500 "
+            "listed."
+        )
+    blocks = answer.get("namespaces") or []
+    outside = (
+        rows
+        or more
+        or any(
+            int(b.get("decisions_outside_scope") or 0) or int(b.get("derived_outside_scope") or 0)
+            for b in blocks
+        )
+    )
+    if outside and (line := answer.get("outside_line")):
+        lines.append(_line(line))
+    return lines
+
+
 def _resolved_lines(blocks: Sequence[Mapping[str, Any]]) -> list[str]:
     """Each workspace's lookup of an email once: every block the chat member ids key
     repeats it. A line with no workspace holds ids only a stored chat holds beside the
-    email, which the account lines show with how they were found."""
+    email or on a participant whose stored identity holds its person key, which the
+    account lines show with how they were found."""
     out: list[str] = []
     for b in blocks:
         for r in b.get("resolved") or []:

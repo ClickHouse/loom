@@ -37,9 +37,12 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "principal_groups": ("builder", "test_sharing.py"),
     "sso_links": ("builder", "test_sso_links.py"),
     "person_aliases": ("builder", "test_alias_rows.py"),
+    "org_identity_groups": ("builder", "test_org_identity_reads.py"),
+    "org_identity_people": ("builder", "test_org_identity_reads.py"),
     "scim_users": ("builder", "test_scim.py"),
     "delete_version_checks": ("builder", "test_delete_version_sql.py"),
     "memory_webhooks": ("builder", "test_memory_webhooks.py"),
+    "knowledge_composites": ("builder", "test_repository_column_sets_match_schema.py"),
     "knowledge_sources": ("builder", "test_knowledge_sources.py"),
     "knowledge_source_push": ("builder", "test_repository_column_sets_match_schema.py"),
     "knowledge_reports": ("builder", "test_repository_column_sets_match_schema.py"),
@@ -224,20 +227,10 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
         "replaces an item whole",
     ),
     "speaker_suppressions": ("builder", "test_erasure_suppressions.py"),
+    "speaker_outside_rows": ("builder", "test_outside_rows.py"),
     "idempotency": ("gap", "platform"),
-    "label_sets": (
-        "insert_once",
-        "no build writes a label yet (namespace_labels.capability answers pending), so no "
-        "writer inserts a set; an erasure only deletes. The verified clear will re-insert a "
-        "set's key to set `removed`: the change that writes labels reclassifies the table",
-    ),
-    "label_removals": (
-        "insert_once",
-        "no build writes a label yet (namespace_labels.capability answers pending), so no "
-        "writer inserts a removal; an erasure only deletes. The verified clear will re-insert "
-        "a removal's key with its count (`est_rows`) and `cleared`: the change that writes "
-        "labels reclassifies the table",
-    ),
+    "label_sets": ("builder", "test_record_write.py"),
+    "label_removals": ("builder", "test_record_write.py"),
     "learnings_queue": ("gap", "memory"),
     "llm_response_cache": ("gap", "platform"),
     "memory": ("builder", "test_rmt_write_is_typed.py"),
