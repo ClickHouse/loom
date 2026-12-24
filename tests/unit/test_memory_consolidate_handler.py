@@ -630,7 +630,7 @@ async def test_consolidate_results_follow_cluster_order_not_completion_order(
 
     class _Gated(_LLM):
         async def complete(self, system, user, max_tokens=256):
-            topic = next(t for t in "abc" if f"{t}1" in user)
+            topic = next(t for t in "abc" if f"key='{t}1'" in user)
             started.append(topic)
             if len(started) == 3:  # all three are in flight: release them newest first
                 gates[topic].set()
@@ -1866,7 +1866,7 @@ async def test_a_cluster_that_cannot_be_embedded_leaves_its_key_to_the_other(
 
     class _SameKey(_LLM):
         async def complete(self, system, user, max_tokens=256):
-            topic = next(t for t in "ab" if f"{t}1" in user)
+            topic = next(t for t in "ab" if f"key='{t}1'" in user)
             self.text = json.dumps({"canonical_key": "pets", "canonical_value": f"{topic} merged"})
             return await super().complete(system, user, max_tokens)
 
@@ -1897,7 +1897,7 @@ async def test_a_label_that_cannot_be_stored_fails_its_cluster_alone(
 
     class _ByTopic(_LLM):
         async def complete(self, system, user, max_tokens=256):
-            topic = next(t for t in "ab" if f"{t}1" in user)
+            topic = next(t for t in "ab" if f"key='{t}1'" in user)
             self.text = json.dumps({"canonical_key": f"{topic}_pets", "canonical_value": "v"})
             return await super().complete(system, user, max_tokens)
 

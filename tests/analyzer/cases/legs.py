@@ -1418,7 +1418,8 @@ async def _instruction_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _consolidation_candidates(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The rows `memory.consolidate` reads to merge, and `memory.consolidate_apply` reads
-    again by the ids a preview answered: the whole identity, or the members sent."""
+    again by the ids a preview answered; the ids and keys are bound values, so the whole
+    identity's read is the same statement."""
     from server.memory.api.models_common import _Identity
     from server.memory.app import consolidate
 
@@ -1429,8 +1430,8 @@ async def _consolidation_candidates(ch: RecordingCH, c: dict[str, Any]) -> None:
         age_cutoff=datetime(2026, 1, 1),
         limit=100,
         model=MODEL,
-        ids=[one] if c["members"] else (),
-        keys=["k1"] if c["members"] else (),
+        ids=[one],
+        keys=["k1"],
     )
 
 
@@ -1578,7 +1579,7 @@ def cases() -> list[Case]:
             "consolidation_candidates",
             "server.memory.app.consolidate",
             _consolidation_candidates,
-            {"members": (False, True)},
+            {},
         ),
         Case("memory_repo.kind_heads", MR, _kind_heads, {"held": (False, True)}),
         Case(
