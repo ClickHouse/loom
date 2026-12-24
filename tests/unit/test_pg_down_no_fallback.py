@@ -763,6 +763,24 @@ def test_a_poll_of_no_worker_is_answered_none_and_writes_no_row(
     assert _writes(down["ch"].calls) == []
 
 
+def test_a_poll_whose_fleet_is_unread_is_answered_and_adds_no_feature(
+    down: dict[str, Any],
+) -> None:
+    # Fails when the poll's question whether the fleet is at a migration, a read of the
+    # heartbeats, Postgres's under its authority, fails the poll while Postgres is
+    # unreachable, or adds a feature for a fleet it could not read.
+    r = down["client"].post("/v1/knowledge.source.worker.claim", json=_POLL)
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "none", r.text
+    assert down["attempts"], "the fleet's question was answered without trying Postgres"
+    added = {
+        source_worker_turns.ACCESS_LISTS_FEATURE,
+        source_worker_turns.DISCOVERABILITY_FEATURE,
+        source_worker_turns.UPSTREAM_DISABLED_FEATURE,
+    }
+    assert not added & set(r.json()["server_features"]), r.text
+
+
 def test_a_poll_of_a_worker_answers_503_and_writes_no_clickhouse_row(
     down: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
