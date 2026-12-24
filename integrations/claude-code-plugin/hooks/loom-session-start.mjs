@@ -209,10 +209,11 @@ const attentionProviders = [instructionsOfferProvider, captureReviewItems];
 async function main() {
   const payload = await readStdinJson();
   // First, for the headers helper waiting on it (for its code scope or its
-  // repository header), and for a `/clear`'s next start, which reads the
-  // session it cleared from it before it is rewritten: every client's.
+  // repository header), and for the next start in the same client process (a
+  // `/clear`, a `/resume` typed in the session), which reads from it the
+  // session that ran before, then rewrites it: every client's.
   const proc = clientProcess();
-  const priorHost = payload.source === "clear" ? hostContext(proc)?.session || "" : "";
+  const priorHost = hostContext(proc)?.session || "";
   const published = proc ? publishProject(payload, { client: proc }) : null;
   // An invalid endpoint has no plane.
   const project = projectContextOn() ? published : null;
@@ -519,9 +520,9 @@ async function main() {
     client === "codex" && planeEnabled("ledger") && runLedgerEnabled() && payload.session_id
       ? codexRunLine(sessionRunId(payload.session_id), { unattended: !interactive() })
       : "";
-  // Claude Code's names another one after a `/clear` and in a fork: a save for this session
-  // would be kept for that one.
-  const sessionLine = memory ? onlyForLine(view, { client, source: payload.source }) : "";
+  // Claude Code's MCP connection names another session after a `/clear`, after a `/resume`
+  // typed in a running one and in a fork: a save for this session would be kept for that one.
+  const sessionLine = memory ? onlyForLine(view, { client, source: payload.source, priorHost }) : "";
   const primer = renderPrimer({
     notices: [ownsMcpEntry() ? "" : holdout, firstSessionNotice, versionLine, dup, optionNotice, modeNotice, setup],
     project: scope.project,

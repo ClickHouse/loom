@@ -2951,6 +2951,10 @@ test("the agent is told the session only_for takes where its MCP connection name
   fs.writeFileSync(transcript, `${JSON.stringify({ type: "user", sessionId: "s1" })}\n`);
   const fork = { env: PLUGIN, source: "resume", payload: { session_id: "s3", transcript_path: transcript } };
   for (let i = 0; i < 2; i++) assert.deepEqual(await told(fork), line("s1"));
+  // A `/resume` typed in a running session: this process published another one, which its
+  // open connection still names. A start of the session it published last adds nothing.
+  assert.deepEqual(await told({ env: PLUGIN, source: "resume" }), line("s1"));
+  assert.deepEqual(await told({ env: PLUGIN, source: "resume" }), []);
   assert.deepEqual(await told({ client: "codex", env: { LOOM_MODE: "code" } }), []);
 });
 

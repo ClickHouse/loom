@@ -558,19 +558,25 @@ $ loom call memory.set org=dev namespace=local agent=coder memory_key=skip-slow-
 - **A save for a branch nobody named is kept for its session**, and says so in
   `advisories` (`branch_unknown`; in `memory.bulk_set`, those of the entry's result): the
   call has no `X-Loom-Branch` header and no `branch:<name>` tag, the tag names `main` or
-  `master`, on which the coding plugins send no branch, or the call has no `X-Loom-Repo`
-  header. To keep the memory for a branch, save it again with the tag `branch:<name>` in a
-  call that sends `X-Loom-Repo`. A text already kept for a branch stays kept for it.
+  `master`, or the call has no `X-Loom-Repo` header. To keep the memory for a branch, save
+  it again with the tag `branch:<name>` in a call that sends `X-Loom-Repo`. A text already
+  kept for a branch stays kept for it.
+- **A default branch has no memories of its own.** The coding plugins send no branch on it,
+  so the tags `branch:main` and `branch:master` count as none, in every repository. The
+  server does not know a default branch of another name (`develop`): a memory kept for it is
+  stored with no advisory, and no session's recall serves it. Use `only_for: "session"`
+  there.
 - **A call that names no session either is refused** with 422 `SCOPE_UNKNOWN`, and nothing
   is written. Send `session_id`. Do not send the same save without `only_for`: the one-off
   would apply everywhere.
 - **From a coding agent.** The Claude Code plugin's MCP connection sends the repository and
   the conversation it opened with, and no branch, which a `git checkout` would leave out of
-  date: the agent adds the tag `branch:<name>`. After a `/clear` and in a fork the
-  conversation is not the session that recall serves, and the Codex plugin's connection
-  names none, so there the session's start gives the agent the `session_id` to pass. An
-  agent that does not pass it keeps the memory for the session its connection opened with,
-  or, in Codex, is refused.
+  date: the agent adds the tag `branch:<name>`. After a `/clear`, after a `/resume` typed in
+  a running session and in a fork, the conversation is not the session that recall serves,
+  and the Codex plugin's connection names none, so there the session's start gives the agent
+  the `session_id` to pass. An agent that does not pass it keeps the memory for the session
+  its connection opened with, or is refused where the connection names no conversation: in
+  Codex, and in Claude Code with `LOOM_SHUNT_REPORT=off`.
 - **Keep a one-off under its own key.** Saved under a rule's key, it replaces the rule.
 - **Two statements that disagree are refused** with 422 `VALIDATION_FAILED`:
   `stage: "undecided"` with a pin, since a pin decides, and `only_for` with a `scope:`,

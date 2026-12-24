@@ -97,18 +97,20 @@ BRANCH_UNKNOWN_ADVISORY: Final = (
     "branch_unknown: this call names no branch, so the memory is kept for this session only. "
     "To keep it for a branch, save it again with the tag branch:<name>."
 )
-# The same for a save that has a `branch:` tag, which sent again would change nothing.
+# The same for a save that the tag would not help: the call names no repository, or the save
+# has a `branch:` tag already.
 BRANCH_UNUSABLE_ADVISORY: Final = (
-    "branch_unknown: this save's `branch:` tag names main, master or no valid branch, or the "
-    "call names no repository, so the memory is kept for this session only."
+    "branch_unknown: the call names no repository, or this save's `branch:` tag names main, "
+    "master or no valid branch, so the memory is kept for this session only."
 )
 # The `loom.memory.drops` stage of a memory left off a request's line: a drop stage, not
 # an LLM stage.
 DROP_STAGE: Final = "fact_scope"
 
 _BRANCH: Final = re.compile(r"^[a-z0-9._/+-]{1,200}$")
-# The coding plugins send no branch on these (`lib/line-of-work.mjs`), so a memory kept for
-# one would reach no request.
+# The coding plugins send no branch on a checkout's default branch (`lib/line-of-work.mjs`),
+# so a memory kept for it would reach no request. It is one of these unless the remote's HEAD
+# names another, which the server cannot tell.
 _DEFAULT_BRANCHES: Final = frozenset({"main", "master"})
 
 
@@ -442,10 +444,11 @@ def without_fallback(tags: Sequence[str], stored: Iterable[str]) -> list[str]:
     return kept_tags(tags) if fact_scope_of(stored) == "branch" else list(tags)
 
 
-def branch_advisory(tags: Iterable[str]) -> str:
-    """What a save for a branch advises when it was stored with `tags` for its session."""
-    tagged = tag_value(tags, BRANCH_PREFIX)
-    return BRANCH_UNUSABLE_ADVISORY if tagged else BRANCH_UNKNOWN_ADVISORY
+def branch_advisory(tags: Iterable[str], repo: str) -> str:
+    """What a save for a branch advises when it was stored with `tags` for its session, in a
+    call from `repo` ("" = the call named none)."""
+    taggable = repo and not tag_value(tags, BRANCH_PREFIX)
+    return BRANCH_UNKNOWN_ADVISORY if taggable else BRANCH_UNUSABLE_ADVISORY
 
 
 def kept_advisory(tags: Iterable[str], kept: Iterable[str]) -> str:

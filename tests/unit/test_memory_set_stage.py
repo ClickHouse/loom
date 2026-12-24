@@ -1,6 +1,7 @@
 """A direct save says whether anyone decided it (`stage`) and where it applies
 (`only_for`): memory.set, memory.pin and each memory.bulk_set entry store it as the tags
-every reader reads, and refuse a session or branch the call does not name."""
+every reader reads; a branch the call does not name is kept for its session, and a call that
+names no session either is refused."""
 
 from __future__ import annotations
 

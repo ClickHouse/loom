@@ -381,6 +381,21 @@ def test_said_tags_of_a_branch_save_whose_request_names_no_branch(
 
 
 @pytest.mark.parametrize(
+    ("tags", "repo", "advisory"),
+    [
+        (["a"], "0123456789", fact_scope.BRANCH_UNKNOWN_ADVISORY),
+        # The tag it would advise is there, or would change nothing without a repository.
+        (["branch:main"], "0123456789", fact_scope.BRANCH_UNUSABLE_ADVISORY),
+        (["a"], "", fact_scope.BRANCH_UNUSABLE_ADVISORY),
+    ],
+)
+def test_a_branch_advisory_names_the_tag_only_where_it_would_help(
+    tags: list[str], repo: str, advisory: str
+) -> None:
+    assert fact_scope.branch_advisory(tags, repo) == advisory
+
+
+@pytest.mark.parametrize(
     ("only_for", "tags", "line", "message"),
     [
         ("session", [], NO_LINE, "names no session: pass session_id"),

@@ -427,15 +427,18 @@ export function codexRunLine(runId, { unattended = false } = {}) {
  *  "" where its MCP connection already names the one the session's hooks
  *  recall by (`view.lineage`). Codex's connection names none. Claude Code's
  *  names the session it opened with, which is not the one a `/clear` starts,
+ *  nor the one a `/resume` typed in a running session goes to (`priorHost`,
+ *  the session the client process ran before this start, is then another),
  *  nor the parent a fork's hooks recall by. A compaction drops the line from
- *  the context and does not say that a `/clear` came before it, so the line
+ *  the context and does not say that one of these came before it, so the line
  *  is printed after each. None for an id the hooks send no lineage for. */
-export function onlyForLine(view, { client, source }) {
+export function onlyForLine(view, { client, source, priorHost = "" }) {
   const named =
     client === "claude-code" &&
     source !== "clear" &&
     source !== "compact" &&
-    view.lineage === view.session.toLowerCase();
+    view.lineage === view.session.toLowerCase() &&
+    (!priorHost || priorHost.toLowerCase() === view.lineage);
   if (!["claude-code", "codex"].includes(client) || named || !LINEAGE_RE.test(view.lineage)) return "";
   return `# Loom: to keep a memory for this session or branch only, pass session_id "${view.lineage}" with only_for.`;
 }
