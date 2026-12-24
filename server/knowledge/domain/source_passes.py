@@ -163,8 +163,9 @@ class ListingProgress:
     """A source's current listing, as the sync state keeps it: when its first turn started
     and when it ended ('' while it runs), ISO UTC; the pages and documents of the turns
     that ended, its pages None once one of them counted none (a native turn, or one of a
-    worker that counts none); the listing's estimate of its documents; and the worker turn
-    whose counts the base holds ('' for a native source)."""
+    worker that counts none); the listing's estimate of its documents; the worker turn
+    whose counts the base holds ('' for a native source); and the most documents one
+    native turn listed of those each turn lists again, which the base holds once."""
 
     started_at: str
     ended_at: str = ""
@@ -172,6 +173,7 @@ class ListingProgress:
     base_done: int = 0
     total_estimate: int | None = None
     turn: str = ""
+    relisted: int = 0
 
     @classmethod
     def of(cls, detail: Mapping[str, Any]) -> ListingProgress | None:
@@ -187,6 +189,7 @@ class ListingProgress:
             base_done=_number(raw.get("base_done")),
             total_estimate=_known(raw.get("total_estimate")),
             turn=_text(raw.get("turn")),
+            relisted=_number(raw.get("relisted")),
         )
 
     def stored(self) -> dict[str, Any]:
@@ -197,6 +200,7 @@ class ListingProgress:
             "base_done": self.base_done,
             "total_estimate": self.total_estimate,
             "turn": self.turn,
+            "relisted": self.relisted,
         }
 
 
@@ -225,6 +229,7 @@ def advance(
         base_done=base.base_done + done,
         total_estimate=base.total_estimate if total_estimate is None else total_estimate,
         turn=turn,
+        relisted=base.relisted,
     )
 
 
@@ -234,25 +239,25 @@ def advance_native(
     started: str,
     now: str,
     seen: int,
+    carried: int,
     complete: bool,
-    carries_on: bool,
 ) -> ListingProgress:
-    """`advance` for a native turn that saw `seen` documents. A kind whose turns go on
-    from where the last one stopped (`carries_on`) lists other documents each turn, so
-    its listing adds them; any other lists from the source's own stamp each time, so its
-    listing has reached the most documents one of its turns saw. No native kind counts
-    its listing's pages or estimates its documents."""
-    if not carries_on and prev is not None and not prev.ended_at:
-        seen = max(0, seen - prev.base_done)  # what the listing had not reached yet
-    return advance(
+    """`advance` for a native turn that saw `seen` documents, `carried` of them read where
+    the last turn stopped (`documents_carried`), which the listing adds. The rest each
+    turn lists again from the same start, so the listing holds the most of them one of
+    its turns saw. No native kind counts its listing's pages or estimates its documents."""
+    most = prev.relisted if prev is not None and not prev.ended_at else 0
+    again = max(0, seen - carried)
+    listing = advance(
         prev,
         started=started,
         now=now,
         pages=None,
-        done=seen,
+        done=carried + max(0, again - most),
         complete=complete,
         total_estimate=None,
     )
+    return replace(listing, relisted=max(most, again))
 
 
 @dataclass(frozen=True, slots=True)
@@ -368,21 +373,19 @@ PROGRESS_SIGNALS: Mapping[str, Callable[[Mapping[str, Any], KnowledgeSource], Ki
 }
 
 
-# The native kinds whose turns go on from where the last one stopped: a chat turn walks
-# each channel's history a bounded stretch further, and ends complete with walks open.
-CARRYING_KINDS = frozenset({"slack"})
-
-
 def kind_progress(src: KnowledgeSource, detail: Mapping[str, Any]) -> KindProgress:
     signal = PROGRESS_SIGNALS.get(src.kind)
     return signal(detail, src) if signal is not None else KindProgress()
 
 
-def carries_on(src: KnowledgeSource) -> bool:
-    """Whether `src`'s native turns go on from where the last one stopped, so each lists
-    documents the others did not: a kind of `CARRYING_KINDS`, or a worker source whose
-    owner's copy the sync keeps, whose next turn reads the resources the last one left."""
-    return src.kind in CARRYING_KINDS or worker_copied(src)
+def documents_carried(src: KnowledgeSource, *, seen: int, walked: int) -> int:
+    """Of a native turn's `seen` documents, those it read where the last turn stopped, so
+    no earlier turn of its listing read them: every one of a worker source whose owner's
+    copy the sync keeps, whose next turn reads the resources the last one left; of any
+    other, those its walks read (`walked`), as a chat channel's history below where the
+    last turn's walk stopped. A chat turn lists its channels' recent days again each
+    time, and any other kind lists from the source's own stamp."""
+    return seen if worker_copied(src) else min(walked, seen)
 
 
 def listing_ended(complete: bool, kind: KindProgress) -> bool:

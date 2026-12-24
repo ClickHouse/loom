@@ -705,7 +705,7 @@ async def _namespace_cards(
             held,
             platform_admin=viewer.platform_admin,
             op=OP,
-            sync_shown=(),  # a card carries no last good pass
+            sync_block_shown=(),  # a card carries no last good pass
             admitted={card.name: card.documents for card in out.cards},
         )
         for card in out.cards:

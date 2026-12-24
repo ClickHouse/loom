@@ -644,12 +644,17 @@ async def _take(src: KnowledgeSource) -> str:
     return claim if lease is not None else ""
 
 
+def _resumed_at(state: schedule.TurnState, version: int) -> str:
+    """The checkpoint a turn on row version `version` claimed from `state` resumes at: a
+    cursor is the registration's it was stored for, so another row version starts over
+    ('', from the start)."""
+    return state.checkpoint if state.turn.startswith(f"{version}.") else ""
+
+
 def _claimed(claim: str, now: datetime, started: _Started) -> KnowledgeSourceWorkerClaimOutput:
     src, config, items, state = started.found
     copies = started.copies
     mirrored = src.access == MIRRORED_ACCESS
-    # A cursor is the registration's it was stored for: another row version starts over.
-    same = state.turn.startswith(f"{src.version}.")
     reason = conformance.qualify_due(started.detail, config.profile_digest, now=now)
     return KnowledgeSourceWorkerClaimOutput(
         status="claimed",
@@ -673,7 +678,7 @@ def _claimed(claim: str, now: datetime, started: _Started) -> KnowledgeSourceWor
                 now=now,
                 periodic=source_push_turns.periodic(config),
             ),
-            checkpoint=state.checkpoint if same else "",
+            checkpoint=_resumed_at(state, src.version),
             remaining_documents=max(0, config.max_documents - copies),
             excluded=started.excluded,
             access="mirrored" if mirrored else "namespace",
@@ -995,10 +1000,14 @@ def _turn_progress(
     """What the commit `input` of `turn` adds at `now` to the progress the sync state
     `after` keeps: when the turn was claimed, the estimate its listing sent (kept within
     the turn), and with `done` the turn's counts folded into the source's listing
-    (`source_passes.fold`). The records of the pass a last commit ended (`_ended_pass`),
-    from the state `state` the commit read, `held` while the share guard holds copies;
-    [] before the last commit."""
+    (`source_passes.fold`). A turn whose claim handed out no checkpoint lists from the
+    start, so its first commit drops the listing the last turn left: the turn's counts
+    start a new one. The records of the pass a last commit ended (`_ended_pass`), from
+    the state `state` the commit read, `held` while the share guard holds copies; []
+    before the last commit."""
     after[passes.TURN_STARTED] = _second(turn.claimed_at or now)
+    if not same_turn and not _resumed_at(state, turn.src.version):
+        after.pop(passes.LISTING, None)
     if input.total_estimate is not None:
         after[passes.TURN_ESTIMATE] = input.total_estimate
     elif not same_turn:

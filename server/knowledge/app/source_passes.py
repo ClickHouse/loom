@@ -101,8 +101,8 @@ async def _mirror_side(
     org: str, namespace: str, srcs: Sequence[KnowledgeSource]
 ) -> tuple[str, dict[str, dict[str, Any]]]:
     """The namespace's live mirror and, by source id, the sync state each of `srcs` keeps
-    there (`source_sync.mirror_state`); ('', {}) with no mirror, or when the request may
-    read none, which is noted."""
+    there (`source_sync.mirror_state`); ('', {}) with no mirror, for an unbound direct
+    call, and when the read fails, which is noted as `mirror_unread`."""
     from server.knowledge.app import mirrors  # it reaches the sync modules
 
     try:
@@ -134,11 +134,11 @@ async def coverage(
     *,
     platform_admin: bool,
     op: str,
-    sync_shown: Container[str],
+    sync_block_shown: Container[str],
     admitted: Mapping[str, int | None] | None = None,
 ) -> dict[str, Coverage]:
     """{name: Coverage} of `srcs`, the namespace's, from their sync states `details` (by
-    name), for a caller who is a platform admin or not. Only the sources `sync_shown`
+    name), for a caller who is a platform admin or not. Only the sources `sync_block_shown`
     names, whose sync block the caller is shown, answer their last good passes (of the
     last `GOOD_WINDOW`). `admitted` gives the documents the caller may read of each source
     whose counts it is not shown, by name: the catalogue's cards count them; a source it
@@ -167,7 +167,7 @@ async def coverage(
         with query_tag("knowledge.source_passes.read"), private_work() if mirror else nullcontext():
             if await machines.fleet_at_cached(store.PASSES_MIGRATION):
                 nss = sorted({namespace, mirror} - {""})
-                synced = [s.source_id for s in srcs if s.name in sync_shown]
+                synced = [s.source_id for s in srcs if s.name in sync_block_shown]
                 # Only a source whose counts the caller is shown answers its rate.
                 rated = [s.source_id for s in srcs if shown[s.name]]
                 rows, rates = await asyncio.gather(

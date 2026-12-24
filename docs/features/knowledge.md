@@ -2966,7 +2966,7 @@ a native kind's turn, a worker subject's turn at its last commit, and a worker t
 ran past its bound without one, which the source's next claim records as `failed`. A
 record holds the pass's `engine` (`native`, `worker`, `mapped`, `table`, `push` or
 `crawl`), what started it (`schedule`, `request`, `full`, `hint` for a change notice a
-turn read early, `qualify` for a qualification turn), whether it listed every document,
+turn read early, `qualify` for a qualification turn), whether it ended its listing,
 its `status` (`ok`, `partial` for a listing that goes on in the next pass, `failed`, or
 `held` while governed state or the share guard holds it back), its start and end, and
 its documents listed, written, unchanged, retired, failed and withheld. A source whose
@@ -2978,12 +2978,14 @@ A source's sync state keeps its current listing beside them: when its first pass
 started, the pages and documents its passes read, the upstream's estimate of its
 documents when the reader gives one (a table reader counts the scope's rows as a
 listing from the table's start begins), and when it ended. A listing that takes many
-passes, as a backfill does, adds each pass's documents; the first pass after it ended
-starts the next. A native kind that lists from its own stamp each pass counts the most
-documents one of its passes listed instead. A Slack source's passes each walk its
-channels' history a stretch further, so its listing ends only once no channel's walk is
-open. A native pass that listed nothing and did not end `ok` leaves the listing as it
-was.
+passes, as a backfill does, adds what each pass read past where the last one stopped: a
+worker's pages after its checkpoint, a Slack source's channel history its walks read a
+stretch further down. What every pass lists again, a native kind's documents from its
+own stamp and a Slack source's recent days, counts once, as the most one pass listed.
+The first pass after a listing ended starts the next, and so does a worker pass that
+starts from no checkpoint, as one after the assignment changed. A Slack source's listing
+ends only once no channel's walk is open. A native pass that listed nothing and did not
+end `ok` leaves the listing as it was.
 `knowledge.source.list` and `knowledge.source.inspect` answer it as `progress`:
 
 | Field                                        | What it holds                                                                                                                                                                                                            |

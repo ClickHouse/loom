@@ -3766,7 +3766,7 @@ def test_a_turns_last_commit_folds_its_counts_into_the_listing_and_records_its_p
     assert _commit(claim, counts=counts, total_estimate=7).status == "ok"
     assert "listing" not in world.detail() and recorded == []
     counts |= {"listed": 5, "uploaded": 4, "pages": 2, "passed": 5}
-    assert _done(claim, 2, counts=counts, listing="partial").status == "ok"
+    assert _done(claim, 2, counts=counts, listing="partial", checkpoint="row-5").status == "ok"
     detail = world.detail()
     listing = detail["listing"]
     assert (listing["base_pages"], listing["base_done"], listing["total_estimate"]) == (2, 5, 7)
@@ -3803,3 +3803,34 @@ def test_a_turns_last_commit_folds_its_counts_into_the_listing_and_records_its_p
         None,
     )
     assert listing["ended_at"] == "" and recorded[2].total_estimate is None
+
+
+def test_a_turn_claimed_with_no_checkpoint_starts_a_new_listing(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a turn that lists from the start, as one after the assignment changed,
+    adds its documents to the listing the last turn left going on, so the listing it
+    completes holds more documents than its estimate."""
+
+    async def record(records: list[Any]) -> None:
+        pass
+
+    monkeypatch.setattr(turns.source_passes, "record", record)
+    world.assign()
+    claim = _claim().claim
+    counts = {"listed": 6, "uploaded": 6, "pages": 2, "passed": 6}
+    done = _done(claim, counts=counts, listing="partial", checkpoint="row-6", total_estimate=10)
+    assert done.status == "ok" and world.detail()["listing"]["base_done"] == 6
+    world.assign()  # an edit: a new row version, whose turn lists from the start
+    again = _claim()
+    assert again.status == "claimed" and again.source.checkpoint == ""
+    counts = {"listed": 4, "uploaded": 4, "pages": 1, "passed": 4}
+    assert _commit(again.claim, counts=counts, checkpoint="row-4").status == "ok"
+    # From its first commit the turn runs on a listing of its own.
+    assert "listing" not in world.detail()
+    counts = {"listed": 10, "uploaded": 10, "pages": 3, "passed": 10}
+    assert _done(again.claim, 2, counts=counts, total_estimate=10).status == "ok"
+    detail = world.detail()
+    listing = detail["listing"]
+    assert (listing["base_pages"], listing["base_done"], listing["total_estimate"]) == (3, 10, 10)
+    assert listing["ended_at"] != "" and listing["started_at"] == detail["turn_started_at"]

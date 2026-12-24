@@ -4536,3 +4536,23 @@ def test_a_links_change_the_update_refuses_under_the_lease_is_not_written(
     with pytest.raises(ErasureRunningError):
         asyncio.run(app.handle_knowledge_source_update(body))
     assert links["writes"] == [] and _stored(fake, "weekly").mine_decisions is True
+
+
+def test_inspect_reads_the_sources_state_sequentially(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when inspect reads the sync state of a source whose details the caller is
+    shown from a replica behind the pass records it reads sequentially, so it may show a
+    turn's pass beside the listing as it was before that turn."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    fake.states["design-decks"] = {"state_value": "", "detail": json.dumps({"status": "ok"})}
+    read, seen = fake.read_states, []
+
+    async def read_states(*args: Any, **kw: Any) -> dict[str, Any]:
+        seen.append(sequential_reads_active())
+        return await read(*args, **kw)
+
+    monkeypatch.setattr(fake, "read_states", read_states)
+    body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
+    assert asyncio.run(app.handle_knowledge_source_inspect(body)).sync.status == "ok"
+    assert seen == [True]

@@ -1152,7 +1152,7 @@ async def _owner_shown(src: KnowledgeSource, details: bool, viewer: _WorkerViewe
     return src.owner_subject if await _admin_reads(src, viewer) else ""
 
 
-def _sync_shown(src: KnowledgeSource, details: bool) -> bool:
+def _sync_block_shown(src: KnowledgeSource, details: bool) -> bool:
     """Whether the caller is shown `src`'s sync block (`_shown_sync`), and with it the
     source's last good passes: a source whose details it is shown, or one assigned to a
     worker subject, whose block every reader of its namespace is shown."""
@@ -1214,13 +1214,14 @@ async def handle_knowledge_source_list(
     )
     rated: list[KnowledgeSource] = []  # the sources whose budget the caller may be shown
     synced: set[str] = set()  # the sources whose sync block the caller is shown
+    parsed: dict[str, dict[str, Any]] = {}  # each source's sync-state detail, by name
     for s in found:
         owned, details = await _source_access(s, caller)
         if _rate_shown(s, details):
             rated.append(s)
-        if _sync_shown(s, details):
+        if _sync_block_shown(s, details):
             synced.add(s.name)
-        detail = _state_detail(states.get(s.name))
+        detail = parsed[s.name] = _state_detail(states.get(s.name))
         assigned, assignment = _assignment(s, detail)
         registration = await _worker_registration(s, viewer, states.get(s.name))
         excluded = _exclusions(s, lists.get(s.name))
@@ -1279,10 +1280,10 @@ async def handle_knowledge_source_list(
         input.namespace,
         found,
         entries,
-        {s.name: _state_detail(states.get(s.name)) for s in found},
+        parsed,
         op="knowledge.source.list",
         platform_admin=authz.is_platform_admin(current_auth()),
-        sync_shown=synced,
+        sync_block_shown=synced,
     )
     return KnowledgeSourceListOutput(
         accepts_sources=await place_refusal(input.org, input.namespace) is None,
@@ -1302,11 +1303,12 @@ async def _fill_coverage(
     *,
     op: str,
     platform_admin: bool,
-    sync_shown: Container[str],
+    sync_block_shown: Container[str],
 ) -> None:
     """Each entry's `progress` and `last_good_pass` (`source_passes.coverage`), from the
     sources' sync states `details` by name, for a caller who is a platform admin or not;
-    the last good passes only of the sources `sync_shown` names (`_sync_shown`)."""
+    the last good passes only of the sources `sync_block_shown` names
+    (`_sync_block_shown`)."""
     covered = await source_passes.coverage(
         org,
         namespace,
@@ -1314,7 +1316,7 @@ async def _fill_coverage(
         details,
         platform_admin=platform_admin,
         op=op,
-        sync_shown=sync_shown,
+        sync_block_shown=sync_block_shown,
     )
     for src, entry in zip(found, entries, strict=True):
         shown = covered[src.name]
@@ -1469,12 +1471,14 @@ async def handle_knowledge_source_inspect(
         viewer = _WorkerViewer(caller)
         owned, details = await _source_access(src, caller)
         # A worker source's state is read for its `sync` or its `worker` block, and an
-        # assigned source's for its reader's options.
-        states = (
-            await store.read_states(src.org, src.namespace, {src.name: src.source_id})
-            if details or domain.is_worker_source(src)
-            else {}
-        )
+        # assigned source's for its reader's options. Sequentially, as the pass records
+        # are (`_fill_inspected_coverage`): one source's state is one row.
+        with sequential_reads():
+            states = (
+                await store.read_states(src.org, src.namespace, {src.name: src.source_id})
+                if details or domain.is_worker_source(src)
+                else {}
+            )
         detail = _state_detail(states.get(src.name))
         assigned, assignment = _assignment(src, detail)
         registration = await _worker_registration(src, viewer, states.get(src.name), resources=True)
@@ -1599,24 +1603,37 @@ async def handle_knowledge_source_inspect(
         await _fill_rate(src, output, viewer, detail, details=details)
         _fill_governance([src], [output], views)
         output.archive_imports = await _archive_imports(src, viewer)
-        platform_admin = authz.is_platform_admin(current_auth())
-        # Inspect right after a turn shows the pass it recorded and the listing it wrote.
-        with sequential_reads():
-            if not read and (platform_admin or counts_shown(src)):
-                # The state the progress is read from, read only for a caller shown it.
-                unread = await store.read_states(src.org, src.namespace, {src.name: src.source_id})
-                detail = _state_detail(unread.get(src.name))
-            await _fill_coverage(
-                src.org,
-                src.namespace,
-                [src],
-                [output],
-                {src.name: detail},
-                op="knowledge.source.inspect",
-                platform_admin=platform_admin,
-                sync_shown={src.name} if _sync_shown(src, details) else (),
-            )
+        await _fill_inspected_coverage(src, output, detail, read=read, details=details)
         return output
+
+
+async def _fill_inspected_coverage(
+    src: KnowledgeSource,
+    output: KnowledgeSourceInspectOutput,
+    detail: dict[str, Any],
+    *,
+    read: bool,
+    details: bool,
+) -> None:
+    """Inspect's `progress` and `last_good_pass` of `src`, from the sync-state `detail`
+    the handler read (`read`), with sequential consistency as that read: inspect right
+    after a turn shows the pass it recorded and the listing it wrote. A state the handler
+    did not read is read here, only for a caller shown the source's counts."""
+    platform_admin = authz.is_platform_admin(current_auth())
+    with sequential_reads():
+        if not read and (platform_admin or counts_shown(src)):
+            unread = await store.read_states(src.org, src.namespace, {src.name: src.source_id})
+            detail = _state_detail(unread.get(src.name))
+        await _fill_coverage(
+            src.org,
+            src.namespace,
+            [src],
+            [output],
+            {src.name: detail},
+            op="knowledge.source.inspect",
+            platform_admin=platform_admin,
+            sync_block_shown={src.name} if _sync_block_shown(src, details) else (),
+        )
 
 
 async def _list_rates(

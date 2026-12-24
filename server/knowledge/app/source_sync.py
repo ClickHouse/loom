@@ -397,6 +397,10 @@ class TurnResult:
 
     status: str = "ok"
     documents_seen: int = 0
+    # Of `documents_seen`, those a chat channel's walk read in the history it moved
+    # below, which no other turn of the walk reads; the rest a later turn may list again
+    # (`source_passes.advance_native`).
+    documents_walked: int = 0
     changed: int = 0
     removed: int = 0
     # Retirements a legal hold keeps back: each a `deferred` removal record, run once
@@ -2947,7 +2951,7 @@ async def _write_state(
         detail = json_object(current.get("detail", ""))
         now = _now_iso()
         _record_turn(detail, turn, now)
-        _advance_listing(src, detail, turn, now)
+        ended = _advance_listing(src, detail, turn, now)
         if follow_item(fresh.items) is None:
             slack_follow.clear_follow_state(detail)
         # With the turn's own stamp, on every turn: a reader is shown the reason of the
@@ -2975,37 +2979,42 @@ async def _write_state(
             state_value=stamp,
             detail=detail,
         )
-    return [_pass_record(src, read, turn, now)]
+    return [_pass_record(src, read, turn, now, ended=ended)]
 
 
 def _advance_listing(
     src: KnowledgeSource, detail: dict[str, Any], turn: TurnResult, now: str
-) -> None:
+) -> bool:
     """`src`'s current listing in the sync state `detail`, which holds what `turn` wrote,
-    once the turn ended at `now` (`source_passes.advance_native`): it ends with a turn
-    that reached its end and read every item of its kind whole. A turn that listed
-    nothing and did not end ok, as one whose credential or upstream failed, leaves it as
-    it was: it neither starts a listing nor takes an ended one's place."""
+    once the turn ended at `now` (`source_passes.advance_native`), and whether the turn
+    ended it: it reached its end and read every item of its kind whole. A turn that
+    listed nothing and did not end ok, as one whose credential or upstream failed, leaves
+    it as it was: it neither starts a listing nor takes an ended one's place."""
     if turn.status != "ok" and not turn.documents_seen:
-        return
+        return False
+    ended = passes.listing_ended(turn.complete, passes.kind_progress(src, detail))
     listing = passes.advance_native(
         passes.ListingProgress.of(detail),
         started=turn.started_at or now,
         now=now,
         seen=turn.documents_seen,
-        complete=passes.listing_ended(turn.complete, passes.kind_progress(src, detail)),
-        carries_on=passes.carries_on(src),
+        carried=passes.documents_carried(
+            src, seen=turn.documents_seen, walked=turn.documents_walked
+        ),
+        complete=ended,
     )
     detail[passes.LISTING] = listing.stored()
+    return ended
 
 
 def _pass_record(
-    src: KnowledgeSource, read: dict[str, str], turn: TurnResult, now: str
+    src: KnowledgeSource, read: dict[str, str], turn: TurnResult, now: str, *, ended: bool
 ) -> passes.PassRecord:
     """The record of the pass `turn` made, ended at `now`, in the source's namespace
-    (`source_passes.copy_records` places a mirrored one's): started by the request the
-    state `read` held, the full one when it asked for that, else by a change notice the
-    turn read early, else by the schedule."""
+    (`source_passes.copy_records` places a mirrored one's), complete when it `ended` its
+    listing (`_advance_listing`): started by the request the state `read` held, the full
+    one when it asked for that, else by a change notice the turn read early, else by the
+    schedule."""
     asked = json_object(read.get("detail", ""))
     trigger: passes.Trigger = "schedule"
     if asked.get("requested_at"):
@@ -3023,8 +3032,8 @@ def _pass_record(
         engine=passes.engine_of(src),
         trigger=trigger,
         full=turn.full,
-        complete=turn.complete,
-        status=passes.status_of_native(turn.status, turn.complete),
+        complete=ended,
+        status=passes.status_of_native(turn.status, ended),
         started_at=datetime.fromisoformat(turn.started_at or now),
         ended_at=datetime.fromisoformat(now),
         **passes.native_counts(
@@ -3129,8 +3138,10 @@ async def _write_mirrored_state(
     read a resource early on a change notice (`HINTED_AT`), a time and nothing else,
     until a turn records a later one, and when a full listing last and first completed,
     times the mirror row holds. So do the pass's records: its namespace's holds the
-    codes and times, its mirror's the counts too."""
+    codes and times, its mirror's the counts too; a turn that wrote no mirror row ended
+    no listing."""
     now = _now_iso()
+    ended = False
     stored = json_object(current.get("detail", ""))
     kept = ("requested_at", "full", HINTED_AT, "last_full_at", FIRST_FULL_KEY)
     shown: dict[str, Any] = {k: stored[k] for k in kept if k in stored}
@@ -3144,7 +3155,7 @@ async def _write_mirrored_state(
     if turn.mirror:
         detail = json_object(mirror_row.get("detail", ""))
         _record_turn(detail, turn, now)
-        _advance_listing(src, detail, turn, now)
+        ended = _advance_listing(src, detail, turn, now)
         if turn.complete and turn.full:
             detail["full_listed_at"] = now
         if isinstance(listed := detail.get("full_listed_at"), str) and listed:
@@ -3168,7 +3179,7 @@ async def _write_mirrored_state(
         detail=shown,
     )
     return passes.copy_records(
-        _pass_record(src, read, turn, now), mirrored=True, mirror=turn.mirror
+        _pass_record(src, read, turn, now, ended=ended), mirrored=True, mirror=turn.mirror
     )
 
 

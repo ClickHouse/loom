@@ -37,6 +37,7 @@ from server.knowledge.app import sources as app
 from server.knowledge.app.discussion_writes import write_item as real_write_item
 from server.knowledge.app.document_removals import RemoveResult
 from server.knowledge.domain import slack as slack_domain
+from server.knowledge.domain import source_passes as passes
 from server.knowledge.domain.discussion import DiscussionItem, TurnMap
 from server.knowledge.domain.legal_holds import HeldSet, held_set_of
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
@@ -1711,6 +1712,35 @@ def test_a_walk_resumes_at_day_boundaries_and_writes_each_day_once(
     assert befores == [_ts(slack_domain.day_start(days[i].date())) for i in (2, 5, 8)] + [""]
     assert _entry(result)["walked_at"] == started
     assert result.kind_state["slack_changes_reflected_at"] == started
+
+
+def test_a_listing_adds_what_the_walks_read_and_counts_the_recent_days_once(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the recent days leg 1 lists again every turn join the source's listing
+    at each turn, a day the walk read over the turns is left out of it or counted walked
+    twice, or the listing does not end with the walk."""
+    src = _added(world)
+    recent = [(world.now[0] - timedelta(days=k)).replace(hour=12) for k in (1, 2)]
+    old = [(world.now[0] - timedelta(days=k)).replace(hour=12) for k in range(4, 10)]
+    world.slack.messages[DESIGN] = [_msg(d, f"day {i}") for i, d in enumerate(recent + old)]
+    turns, listings = [], []
+    for _ in range(4):
+        turns.append(_turn(world, src, monkeypatch, left=3))
+        listings.append(passes.ListingProgress.of(_detail(world)))
+        world.advance(900)
+    assert len(docs.written()) == len(recent + old) and not _entry(turns[2])["before"]
+    # The bound cuts the first two walks inside a day, which the next walk lists whole:
+    # it counts walked once, there.
+    assert [t.documents_walked for t in turns] == [1, 3, 2, 0]
+    assert [t.documents_seen - t.documents_walked for t in turns] == [3, 3, 2, 2]
+    # The listing ends with the walk: every day it walked, and the most one turn listed
+    # again, the recent days and a day its walk was cut inside.
+    ended, after = listings[2], listings[3]
+    assert ended is not None and after is not None and ended.ended_at
+    assert (ended.base_done, ended.relisted) == (len(old) + 3, 3)
+    # The next turn's listing holds only what it listed again, and ends with it.
+    assert (after.base_done, after.relisted, bool(after.ended_at)) == (2, 2, True)
 
 
 def test_a_finished_walk_starts_again_once_the_full_interval_has_passed(
