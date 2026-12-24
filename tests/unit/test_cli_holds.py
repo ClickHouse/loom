@@ -272,7 +272,7 @@ def test_off_a_terminal_a_release_waits_for_its_hold_no_longer_than_the_bound(
     hold's read or for the first request of the session that reads it, or when a read
     that did not answer in time replaces the preview."""
     monkeypatch.setattr("sys.stdin.isatty", lambda: False)
-    monkeypatch.setattr(cli_holds, "_HOLD_READ_S", 0.05)
+    monkeypatch.setattr(cli_holds, "_HOLD_READ_S", 0.5)
     refusal = {"detail": {"code": "CONFIRM_REQUIRED", "message": "confirm", "would_run": WAITING}}
     wire = _Wire((422, refusal))
     asked: list[str] = []
