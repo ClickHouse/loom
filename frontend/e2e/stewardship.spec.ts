@@ -451,12 +451,26 @@ test("a page without eligible items still leads to the next shared item", async 
     if (limit !== 12) return route.fallback();
     if (!offset && !contains) firstPages++;
     const row = { agent: "support", user_id: "-", session_id: "-", memory_key: "refunds", value: "Policy" };
+    if (contains === "chunk:policy") {
+      return route.fulfill({ json: { entries: [{ ...row, memory_key: contains }] } });
+    }
+    if (contains === "star") {
+      return route.fulfill({ json: { entries: [{ ...row, agent: "*", memory_key: contains }] } });
+    }
     const result =
       contains && !offset
         ? { entries: [{ ...row, memory_key: "narrowed" }] }
         : offset === 12
           ? { entries: [row] }
-          : { entries: [{ ...row, sensitivity: "high" }], truncated: true, rows_read: 12 };
+          : {
+              entries: [
+                { ...row, sensitivity: "high" },
+                { ...row, memory_key: "chunk:policy" },
+                { ...row, agent: "*" },
+              ],
+              truncated: true,
+              rows_read: 12,
+            };
     return route.fulfill({ json: result });
   });
   await page.route("**/v1/knowledge.list", (route) => {
@@ -485,6 +499,12 @@ test("a page without eligible items still leads to the next shared item", async 
   await expect(next).toHaveCount(0);
   const search = picker.getByPlaceholder("Search shared memories by key or text");
   await expect(search).toHaveAccessibleDescription(/Only shared memories qualify/);
+  await search.fill("chunk:policy");
+  await expect(picker.getByText(/opens a passage/)).toBeVisible();
+  await expect(picker.getByRole("listitem")).toHaveCount(0);
+  await search.fill("star");
+  await expect(picker.getByText(/can match any writer/)).toBeVisible();
+  await expect(picker.getByRole("listitem")).toHaveCount(0);
   const full = "x".repeat(199) + "🔍";
   await search.fill(full + "x");
   await expect(picker.getByText(/Use up to 200 characters/)).toBeVisible();

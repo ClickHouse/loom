@@ -63,6 +63,7 @@ import {
 } from "../api";
 import { LockMemoryDialog, RedactVersionDialog, RejectMemoryDialog } from "../flows/MemoryReasonDialogs";
 import { navigationHref, reviewDecided, useStore } from "../lib/state";
+import { memoryReviewIssue } from "../lib/stewardship";
 import { actorName } from "../lib/grantSubject";
 import { keyedTarget, openerUsable } from "../lib/place";
 import { graphSeedHref, isModifiedClick, openGraphAt } from "../lib/graphLink";
@@ -1000,7 +1001,7 @@ export function MemoryInspector({
     ? "Only a memory the whole namespace shares takes a steward. This one belongs to one user or session."
     : detail?.sensitivity === "high"
       ? "A sensitive memory takes no steward."
-      : why("stewardship.get");
+      : (why("stewardship.get") ?? memoryReviewIssue(memoryKey, detail?.agent));
   const tagsWhyId = useId();
   const menuId = useId();
   // Both lock modes refuse a delete; read_only also refuses a value or expiry change. No

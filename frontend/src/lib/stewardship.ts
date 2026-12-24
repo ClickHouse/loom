@@ -7,6 +7,13 @@ import { isOpAbsent } from "./opAbsent";
 
 // The words of stewardship, one place for the Review queue's tab and the item dialog.
 
+/** A schedule reopens a memory by key and writer. These addresses have special meanings in memory.get. */
+export function memoryReviewIssue(key: string, agent: string | undefined): string | null {
+  if (key.startsWith("chunk:")) return "This key opens a passage. Choose the original memory for review.";
+  if (agent === "*") return "The name “*” can match any writer. Choose a memory with a specific writer.";
+  return null;
+}
+
 /** One label per state the server sends (`views/admin/Stewardship.test.tsx` checks them
  *  against the generated SDK's values). */
 export const STATE_LABEL: Record<string, string> = {

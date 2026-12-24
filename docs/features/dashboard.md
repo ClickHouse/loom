@@ -3749,7 +3749,10 @@ that hold more than what waits, while nothing waits in them.
   did not read, and for a correction request it asks what is wrong and files it as a
   report on the content read before it records the review. An admin chooses
   **Add for review**, finds a shared memory or document, then picks an owner and a
-  review interval. For matching memory keys, check the writing agent. The first review
+  review interval. For matching memory keys, check the writing agent. The picker
+  skips keys starting with `chunk:`, which open passages, and the writer `*`, which
+  matches any writer. A memory by an unnamed writer and one by the default
+  writer can have the same key. The first review
   is due immediately. An admin can also start from the memory's More menu or the
   document's row menu on the Documents page. The row in the queue lets an admin
   change or remove an owner or stop scheduling reviews. A backup owner covers items

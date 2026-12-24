@@ -769,6 +769,20 @@ describe("the stewardship item dialog", () => {
     expect(getStewardship).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ["chunk:policy", "support", /passage/],
+    ["refund-window", "*", /any writer/],
+  ] as const)("the drawer explains an ambiguous memory address %s by %s", async (key, agent, reason) => {
+    seed("admin");
+    vi.mocked(getMemory).mockResolvedValue({ ...SHARED, agent });
+    render(inspector(key));
+    const action = await entry();
+    expect(action).toHaveAttribute("aria-disabled", "true");
+    expect(action).toHaveAccessibleDescription(reason);
+    await userEvent.click(action);
+    expect(getStewardship).not.toHaveBeenCalled();
+  });
+
   // Fails when the entry opens for a row the server answers as not found, or refuses.
   it("the drawer's entry says why one user's row and a sensitive row take no steward", async () => {
     seed("admin");
@@ -1330,6 +1344,28 @@ describe("the review", () => {
     expect(within(table).getByText("Up to date")).toBeVisible();
     expect(container.querySelector('[data-state="danger"], [data-state="success"]')).toBeNull();
     expect(container.innerHTML).not.toMatch(/danger|success/);
+  });
+
+  it.each([
+    ["chunk:policy", "support", /passage/],
+    ["refund-window", "*", /any writer/],
+  ] as const)("a schedule stays manageable when a lookup of %s by %s is ambiguous", async (key, agent, reason) => {
+    seed("admin");
+    vi.mocked(listStewardship).mockResolvedValue({
+      items: [item(key, { agent })],
+      counts: { total: 1 },
+    });
+    render(<StewardshipPanel />);
+    const review = await screen.findByRole("button", { name: /^Review memory / });
+    expect(review).toHaveAttribute("aria-disabled", "true");
+    expect(review).toHaveAccessibleDescription(reason);
+    await userEvent.click(review);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: `Actions for ${key}` }));
+    const action = await screen.findByRole("menuitem", { name: "Review…" });
+    expect(action).toHaveAttribute("aria-disabled", "true");
+    expect(action).toHaveAccessibleDescription(reason);
+    expect(screen.getByRole("menuitem", { name: "Change owner…" })).not.toHaveAttribute("aria-disabled", "true");
   });
 
   // Fails when a token that is no person is offered a review the server answers 403.

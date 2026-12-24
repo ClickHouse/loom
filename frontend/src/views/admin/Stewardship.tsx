@@ -34,6 +34,7 @@ import {
   ABSENT,
   DOCUMENT_UNAVAILABLE_WHY,
   FILTER_STATES,
+  memoryReviewIssue,
   NEEDS_PERSON,
   problemLabel,
   resultLabel,
@@ -148,7 +149,8 @@ export function StewardshipPanel() {
   const noPerson = useStore(
     (s) => (s.whoami?.authenticated === false && !isSingleUser()) || s.whoami?.is_service_account === true,
   );
-  const reviewReason = reviewRole ?? (noPerson ? NEEDS_PERSON : null);
+  const reviewReason = (item: StewardshipItem) =>
+    reviewRole ?? (noPerson ? NEEDS_PERSON : isDocument(item) ? null : memoryReviewIssue(item.target_key, item.agent));
   const [mine, setMine] = useState(false);
   const [problemsOnly, setProblemsOnly] = useState(false);
   // The states listed; none lists every state.
@@ -473,7 +475,7 @@ export function StewardshipPanel() {
                             NONE_YET
                           )}
                           {item.state !== "missing" && (
-                            <Unavailable reason={reviewReason}>
+                            <Unavailable reason={reviewReason(item)}>
                               <Button
                                 type="secondary"
                                 htmlType="button"
@@ -506,7 +508,7 @@ export function StewardshipPanel() {
                               : [
                                   {
                                     label: "Review…",
-                                    reason: reviewReason,
+                                    reason: reviewReason(item),
                                     onSelect: () => setReviewing(targetOf(item)),
                                   },
                                 ]),

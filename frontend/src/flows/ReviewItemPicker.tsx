@@ -15,7 +15,7 @@ import { Modal, ModalFooter } from "../components/ui/Modal";
 import { parseChTime } from "../lib/chTime";
 import { errorLine } from "../lib/errorWords";
 import { previewValue } from "../lib/format";
-import { targetName } from "../lib/stewardship";
+import { memoryReviewIssue, targetName } from "../lib/stewardship";
 import { useLastPageFocus } from "../lib/useLastPageFocus";
 import { openButtonRows, useRowNav } from "../lib/useRowNav";
 import { queueReadSignal } from "../views/admin/queueReadSignal";
@@ -55,6 +55,7 @@ async function memories(id: Identity, query: string, signal: AbortSignal, { offs
     signal,
   });
   const now = Date.now();
+  let issue: string | undefined;
   const matches = page.entries.flatMap((row) => {
     // The list marks a pending deletion. Other expiry actions also stop reads.
     const expires = parseChTime(row.expires_at);
@@ -69,6 +70,11 @@ async function memories(id: Identity, query: string, signal: AbortSignal, { offs
       return [];
     // An empty agent and "-" can hold different memories of the same key.
     if (typeof row.agent !== "string" || row.user_id !== "-" || row.session_id !== "-") return [];
+    const problem = memoryReviewIssue(row.memory_key, row.agent);
+    if (problem) {
+      issue ??= problem;
+      return [];
+    }
     return [
       {
         target: { kind: "memory" as const, key: row.memory_key, agent: row.agent },
@@ -79,7 +85,11 @@ async function memories(id: Identity, query: string, signal: AbortSignal, { offs
   // The server and client can both omit ineligible rows, even an entire page.
   const read = page.rows_read ?? page.entries.length;
   if (page.truncated && !read) return { matches, hint: "Loom could not read the next page. Narrow your search." };
-  return { matches, next: page.truncated ? { offset: offset + read } : undefined };
+  return {
+    matches,
+    next: page.truncated ? { offset: offset + read } : undefined,
+    hint: query && !matches.length && !offset && !page.truncated ? issue : undefined,
+  };
 }
 
 async function documents(id: Identity, query: string, signal: AbortSignal, { cursor }: Position): Promise<Page> {
