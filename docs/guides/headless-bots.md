@@ -786,8 +786,11 @@ bot's writes from them. For a bot:
   that person's: the row is stored with the person as its `user_id` and served to the
   person, and to the bot reading for that person alone. A companion writer that cites
   such a run in `derived_from_run` carries the person's plain entry, `user:<person>`: its
-  row is served to the person alone. Do not mix two people's reads in one run: such a
-  write is refused 422 `label_too_wide` with `cause: persons`.
+  row is served to the person alone. A working-memory write names the person's login
+  handle, lower-cased as the label holds it, as its `user_id` itself, since a block is
+  read by its exact identity; any other `user_id` is refused 422 `person_entry_user`. Do
+  not mix two people's reads in one run: such a write is refused 422 `label_too_wide` with
+  `cause: persons`.
 - A namespace whose `working_for` names the bot and that has a default label is read as the
   namespaces its default label names, so a bot's scratch namespace adds nothing of its own
   to a label.
@@ -802,8 +805,9 @@ A bot's write carries what its run read. When the run read nothing, or the conte
 from elsewhere, the write says so:
 
 - `labels: []` for content from outside Loom: a web page, a ticket, a build log. A bot's
-  `memory.pin` or `knowledge.upsert` that declares nothing after reading nothing is
-  refused 422 `derivation_required`; a `memory.set` is stored with `label_checked: false`.
+  `memory.pin`, `knowledge.upsert`, `working_memory.append` or `working_memory.replace`
+  that declares nothing after reading nothing is refused 422 `derivation_required`; a
+  `memory.set` or `working_memory.set` is stored with `label_checked: false`.
 - `labels: ["<namespace>", ...]` for content from namespaces the run did not record.
 - `derived_from_run: "<run id>"` for a write built from another run's reads, such as a
   read-only companion bot's.
@@ -824,12 +828,14 @@ names the label fields in `ignored_args`. A bot whose derived writes must never 
 unlabelled builds its client with `require_write_labels` (`requireWriteLabels` in
 TypeScript, `RequireWriteLabels` in Go): until `ops.capabilities` reads `write_labels:
 enforced`, which it does once every live replica runs migration 394 and so stores labelled
-writes, the client refuses `memory.set`, `memory.pin` and `knowledge.upsert` with its
-not-applied error, naming `write_labels` with nothing stored, and sends nothing. It keeps
-`enforced` for its life and reads `pending` again after 30 s. The option guards only those
-three ops, the writes that compute a label: every other write of content, such as
-`knowledge.add`, `memory.bulk_set`, `memory.update` and `memory.update_by_id`, is stored
-unlabelled whatever the option, so a bot writes derived content through the three.
+writes, the client refuses `memory.set`, `memory.pin`, `knowledge.upsert` and the
+working-memory writes with its not-applied error, naming `write_labels` with nothing
+stored, and sends nothing. A replica below migration 405 still stores a working-memory
+block unlabelled. The client keeps `enforced` for its life and reads `pending` again after
+30 s. The option guards only those ops, the writes that compute a label: every other write
+of content, such as `knowledge.add`, `memory.bulk_set`, `memory.update` and
+`memory.update_by_id`, is stored unlabelled whatever the option, so a bot writes derived
+content through them.
 [Run reads](../features/runs.md#labelling-a-write-from-its-run) has the full rules, and
 [labels](../architecture/labels.md#storing-a-labelled-write) how the row is stored.
 

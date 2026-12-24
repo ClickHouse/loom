@@ -1338,8 +1338,9 @@ holds an incomplete record that is not marked as such.
 
 ### Labelling a write from its run
 
-`memory.set`, `memory.pin` and `knowledge.upsert` compute each write's label from the
-writer's run and what the write declares ([labels](../architecture/labels.md#computing-a-writes-label)):
+`memory.set`, `memory.pin`, `knowledge.upsert`, `working_memory.set`, `working_memory.append`
+and `working_memory.replace` compute each write's label from the writer's run and what the
+write declares ([labels](../architecture/labels.md#computing-a-writes-label)):
 
 - **The run.** A bot's write (its own token, a delegation it holds, a caller acting for a
   person) reads its run's record and the runs it continues; when that holds no read, its
@@ -1353,9 +1354,12 @@ writer's run and what the write declares ([labels](../architecture/labels.md#com
   is refused 422 `derivation_required` with `setting: label_person_writes`.
 - **One person.** A bot's write for the audience `user:<person>`, or from reads made for
   it, is that person's: its label carries the person's entry, it stores the person as its
-  `user_id` (another named user is refused 422 `person_entry_user`), and it is served to
-  the person and to that bot reading for the person alone. A label names one person at
-  most (422 `label_too_wide`, `cause: persons`): write for one person per run.
+  `user_id` (another named user is refused 422 `person_entry_user`, as is a working-memory
+  write that does not name the person's login handle, lower-cased as the label holds it,
+  since a block is read by its exact identity), and it is served to the person and to that
+  bot reading for the person alone.
+  A label names one person at most (422 `label_too_wide`, `cause: persons`): write for one
+  person per run.
 - **`derived_from_complete`**, from a bot registered with `--declares-derivation`, builds
   the label from `derived_from` and `labels` alone; what the runs read beyond them is named
   in the audit row (`excluded_reads`). From any other writer it is refused 422
@@ -1376,14 +1380,14 @@ empty is stored and answers `label_checked: true`. A write whose label names a n
 is stored in the target's derived shadow, served only to a reader of every namespace it
 names, under the target's name; its answer lists them in `input_namespaces`
 ([labels](../architecture/labels.md#storing-a-labelled-write)). A bot's write that
-declares nothing after a run that read nothing is stored unchecked on `memory.set`
-(`label_checked: false`) and refused 422 `derivation_required` on `memory.pin` and
-`knowledge.upsert`. A bot's write that declares `labels: []` after its run read another
-namespace is refused 422 `derivation_required` on every op. Until every live replica
-records runs' reads, and while an older release serves again, a bot's write that declares
-nothing after a run that read nothing is stored unchecked on every op. A record, grant or
-item that cannot be read refuses the write 503 `derivation_pending`; retry after
-`Retry-After`.
+declares nothing after a run that read nothing is stored unchecked on `memory.set` and
+`working_memory.set` (`label_checked: false`) and refused 422 `derivation_required` on
+`memory.pin`, `knowledge.upsert`, `working_memory.append` and `working_memory.replace`. A
+bot's write that declares `labels: []` after its run read another namespace is refused 422
+`derivation_required` on every op. Until every live replica records runs' reads, and while
+an older release serves again, a bot's write that declares nothing after a run that read
+nothing is stored unchecked on every op. A record, grant or item that cannot be read
+refuses the write 503 `derivation_pending`; retry after `Retry-After`.
 
 ## What a run read
 

@@ -9080,6 +9080,21 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "task.counts": {"question_namespaces": "", "reply_offset": ""},
     "task.history": {"since_seq": "", "reply_offset": "", "audience": "audience"},
     "task.list": {"for_me": "", "reply_offset": "", "audience": "audience"},
+    "working_memory.append": {
+        "derived_from_complete": "label_checked",
+        "derived_from_run": "label_checked",
+        "labels": "label_checked",
+    },
+    "working_memory.replace": {
+        "derived_from_complete": "label_checked",
+        "derived_from_run": "label_checked",
+        "labels": "label_checked",
+    },
+    "working_memory.set": {
+        "derived_from_complete": "label_checked",
+        "derived_from_run": "label_checked",
+        "labels": "label_checked",
+    },
     "agents.connected": {"reply_offset": ""},
     "assistant.ask": {"audience": "audience"},
     "blacklist.list": {"reply_offset": "", "audience": "audience"},
@@ -9964,6 +9979,9 @@ STORES_CONTENT: frozenset[str] = frozenset(
         "knowledge.upsert",
         "memory.pin",
         "memory.set",
+        "working_memory.append",
+        "working_memory.replace",
+        "working_memory.set",
     }
 )
 
@@ -48432,6 +48450,9 @@ class WebhookRemoveOutput(TypedDict, total=False):
 class WorkingMemoryAppendInput(TypedDict, total=False):
     "Append text to a working-memory block, creating it when missing."
 
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -48446,6 +48467,9 @@ class WorkingMemoryAppendInput(TypedDict, total=False):
 class WorkingMemoryAppendBody(TypedDict, total=False):
     "Append text to a working-memory block, creating it when missing."
 
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -48458,6 +48482,9 @@ class WorkingMemoryAppendBody(TypedDict, total=False):
 
 
 class WorkingMemoryMutationOutput(TypedDict, total=False):
+    label_checked: NotRequired[Optional[bool]]
+    label_unchecked_reason: NotRequired[str]
+    input_namespaces: NotRequired[list[str]]
     block_key: Required[str]
     version: Required[int]
     char_limit: Required[int]
@@ -48586,6 +48613,9 @@ class WorkingMemoryBlock(TypedDict, total=False):
 
 
 class WorkingMemoryReplaceInput(TypedDict, total=False):
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -48598,6 +48628,9 @@ class WorkingMemoryReplaceInput(TypedDict, total=False):
 
 
 class WorkingMemoryReplaceBody(TypedDict, total=False):
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -48612,6 +48645,9 @@ class WorkingMemoryReplaceBody(TypedDict, total=False):
 class WorkingMemorySetInput(TypedDict, total=False):
     "Overwrite one working-memory block."
 
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -48626,6 +48662,9 @@ class WorkingMemorySetInput(TypedDict, total=False):
 class WorkingMemorySetBody(TypedDict, total=False):
     "Overwrite one working-memory block."
 
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]

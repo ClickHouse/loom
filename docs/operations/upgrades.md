@@ -1172,8 +1172,8 @@ third replica.
 
 ## Labelled writes
 
-`memory.set`, `memory.pin` and `knowledge.upsert` store a write whose label names a
-namespace in the target's derived shadow
+`memory.set`, `memory.pin`, `knowledge.upsert` and the working-memory writes store a write
+whose label names a namespace in the target's derived shadow
 ([storing a labelled write](../architecture/labels.md#storing-a-labelled-write)), only
 once every live replica runs migration 373. Until then such a write answers 503
 `OVERLOADED`, reason `rollout_incomplete`, `retry_after_s` 30, and stores nothing; a write
@@ -1184,15 +1184,21 @@ hidden from it, but it computes no label: it stores the same write unlabelled in
 target, where every reader of the target reads it, and names the label fields in
 `ignored_args`. `ops.capabilities` and `GET /v1/whoami` report `write_labels: pending`
 until every live replica runs migration 394, which the previous build does not carry,
-and `enforced` after. A bot whose labelled writes must wait builds its client with
-`require_write_labels`, which holds those three ops until it reads `enforced`; every other
-write of content, such as `knowledge.add` or `memory.bulk_set`, is stored unlabelled
-whatever the option ([headless bots](../guides/headless-bots.md#reads-that-label-writes)).
-A previous build's instance export reads no shadow: it leaves a labelled row
+and `enforced` after. A working-memory write whose label names a namespace also waits, the
+same way, for every live replica to run migration 405, the first that reads a block under
+both names; a replica at migration 394 and below 405 stores a working-memory block
+unlabelled. A bot whose labelled writes must wait builds its client with
+`require_write_labels`, which holds `memory.set`, `memory.pin`, `knowledge.upsert` and the
+working-memory writes until it reads `enforced`; every other write of content, such as
+`knowledge.add` or `memory.bulk_set`, is stored unlabelled whatever the option
+([headless bots](../guides/headless-bots.md#reads-that-label-writes)). Do not roll back
+below migration 405 once a working-memory block is stored in a shadow: a build below it
+keeps only its own text when it appends to that block, so the block's earlier text is
+lost ([labels](../architecture/labels.md#rolling-upgrades)). A previous build's instance export reads no shadow: it leaves a labelled row
 behind without refusing, so run `loom instance export` or `instance.export` once every
-replica runs this build ([consolidation](./consolidation.md#procedure), step 3). Do not
-roll back below migration 350 once a labelled row is stored: a build before it reads a
-shadow as an ordinary namespace.
+replica runs this build ([consolidation](./consolidation.md#procedure), step 3). Do not roll back below
+migration 350 once a labelled row is stored: a build before it reads a shadow as an
+ordinary namespace.
 
 ## Person entries and people's writes
 

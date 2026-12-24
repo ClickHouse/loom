@@ -13,6 +13,7 @@ import copy
 import json
 import logging
 import math
+import os
 import string
 import sys
 from collections.abc import Awaitable, Callable
@@ -75,6 +76,7 @@ from server.memory.app.instruction_hide import drop_stated
 from server.memory.app.provenance import writer_actor
 from server.memory.app.read_receipts import document_item, hit_item, note_row, other_claims
 from server.memory.app.scope_ended import scoped_ended
+from server.memory.app.scratchpad import carried, note_served_blocks
 from server.memory.app.search import taken_up
 from server.memory.app.search.guidance import hit_trust_row
 from server.memory.app.search.payload import _get_call
@@ -714,14 +716,21 @@ async def _pack_working_memory(st: _PackState) -> None:
     input = st.input
     if not st.wanted("working_memory"):
         return
-    blocks, rendered = await _working_memory_layers(input)
-    if rendered:
-        st.put(
-            "working_memory",
-            rendered,
-            citations=[f"working_memory:{b.block_key}" for b in blocks],
-            source_count=len(blocks),
-        )
+    blocks, lines = await _working_memory_layers(input)
+    if not blocks:
+        return
+    rendered = "\n".join(lines)
+    st.put(
+        "working_memory",
+        rendered,
+        citations=[f"working_memory:{b.block_key}" for b in blocks],
+        source_count=len(blocks),
+    )
+    # The run's record takes the blocks the section carries after its trim, in part or
+    # whole. The trim keeps a prefix of `rendered`: a block is carried when its line starts
+    # before the first character where the two texts differ.
+    kept = len(os.path.commonprefix([rendered, st.sections["working_memory"]]))
+    note_served_blocks(b._row for b in carried(blocks, lines, kept, sep="\n"))
 
 
 async def _pack_memory_stack(st: _PackState, plan: ReadPlan) -> CheckedStack | None:
@@ -3374,8 +3383,10 @@ async def handle_context_pack(input: ContextPackInput) -> ContextPackOutput:
     return output
 
 
-async def _working_memory_layers(input: Any) -> tuple[list[Any], str]:
-    """The pack's working memory, narrowest scope first, one block per key.
+async def _working_memory_layers(input: Any) -> tuple[list[Any], list[str]]:
+    """The pack's working-memory blocks, narrowest scope first, one per key, and the line
+    each renders as. None is noted for the run's record here: the section notes the blocks
+    its text carries (`_pack_working_memory`).
 
     A pack for a RUN also carries the session's blocks (run `-`). A pack for a SESSION also
     carries the agent's blocks (session `-`, run `-`), where the plugin's "where was I" note
@@ -3413,9 +3424,9 @@ async def _working_memory_layers(input: Any) -> tuple[list[Any], str]:
         blocks.extend(b for b in out.blocks if b.block_key not in seen and _own_bookmark(b, mine))
     # Each block is rendered whole, so a multi-line note (the plugin's session state) keeps
     # its body.
-    rendered = "\n".join(
+    lines = [
         f'<working-memory block="{_esc(b.block_key, quote=True)}">'
         f"{escape_data(b.content)}</working-memory>"
         for b in blocks
-    )
-    return blocks, rendered
+    ]
+    return blocks, lines
