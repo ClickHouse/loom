@@ -2021,6 +2021,29 @@ def _clickhouse_floor_check(ch: Any) -> Callable[[], Awaitable[Any]]:
     return check
 
 
+# The key the `keeper` readiness check reads. No lease takes this name: a point read of a
+# key that does not exist still asks the Keeper.
+KEEPER_PROBE_KEY = "readiness_probe"
+
+
+def _keeper_check(ch: Any) -> Callable[[], Awaitable[Any]]:
+    """The `keeper` readiness check: whether ClickHouse reaches its Keeper, by one
+    KeeperMap point read. `SELECT 1` needs no Keeper, while every KeeperMap table does
+    and, on replicated tables, so does every read sent with sequential consistency, the
+    reads that admit a token among them. Any failure of the read fails the check, so it
+    fails while ClickHouse itself does not answer too. The read's statement deadline is
+    a readiness check's bound, the time the probe waits for it."""
+    from server.core import leases, readiness
+    from server.core.ch import statement_timeout
+
+    async def check() -> readiness.CheckResult:
+        with statement_timeout(settings.readiness_check_timeout_s):
+            await ch.query_one(leases.LOCK_HOLDER, {"name": KEEPER_PROBE_KEY})
+        return readiness.CheckResult(True)
+
+    return check
+
+
 def register_readiness_checks(ch: Any) -> None:
     """The checks `/v1/health/ready` runs (server/core/readiness.py). Each
     module that keeps a piece of warm-up state owns its check; ClickHouse and
@@ -2035,6 +2058,7 @@ def register_readiness_checks(ch: Any) -> None:
         model_work_gate,
         pg_profile,
         readiness,
+        restore_state,
     )
     from server.memory.app import embedder_calibration
     from server.tracker.app import registry_sources
@@ -2100,9 +2124,10 @@ def register_readiness_checks(ch: Any) -> None:
     )
     # Reported, not required: a restore that missed its recovery target leaves the
     # operator a checklist, and every replica serves meanwhile.
-    from server.core import restore_state
-
     readiness.register(restore_state.CHECK, restore_state.check, required=False, ttl_s=60.0)
+    # Reported, not required: every replica shares the Keeper, so a required check would
+    # take them all out of rotation at once, where each request can answer its own 503.
+    readiness.register("keeper", _keeper_check(ch), required=False, ttl_s=5.0)
     # Only where an assistant is configured: a missing check means none is.
     if settings.assistant_enabled:
         readiness.register("assistant", assistant_service.readiness_check, required=False)

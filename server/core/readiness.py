@@ -6,7 +6,8 @@ lifespan registers them (`server.boot.register_readiness_checks`), so the
 health route imports no subsystem. A check returns a `CheckResult`, sync or async; it should
 read in-memory state, and one that does I/O sets `ttl_s` so its answer is
 cached and a probe every second costs nothing. A check that raises or takes
-longer than `readiness_check_timeout_s` fails.
+longer than `readiness_check_timeout_s` fails. A probe that finds a cached answer
+lapsed waits for that check, so a prober's own timeout must exceed that bound.
 
 `required=False` checks are reported but never make the process unready.
 
@@ -16,7 +17,10 @@ again. Only the ClickHouse ping, the migrations check and the sealing root's
 configuration check are startup gates. ClickHouse is one store every replica
 shares, so a check that read it on every probe would take every replica out of
 rotation at once during an outage, when each request can instead answer its own
-retryable 503. The sealing settings readiness refuses do not change without a
+retryable 503. ClickHouse's Keeper is shared the same way and `SELECT 1` does not
+need it, so the `keeper` check reads a KeeperMap key on probes, under its TTL, and
+is reported, not required: it names a lost Keeper and itself takes no replica out
+of rotation. The sealing settings readiness refuses do not change without a
 restart, so the gate never needs to run again once it passed; a root the key
 manager unwraps later and that clashes with a signing root is Health's
 `sealing_root` problem. Gate state is per process, and the lifespan runs the

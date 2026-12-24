@@ -364,6 +364,65 @@ async def test_a_started_replica_stays_ready_while_its_requests_answer_503(monke
     assert op.json()["detail"]["code"] == "BACKEND_UNAVAILABLE"
 
 
+class _PointReads:
+    """A ClickHouse client that records each point read with the statement bound it ran
+    under, then answers `answer` or raises it."""
+
+    def __init__(self, answer: Any) -> None:
+        self.answer = answer
+        self.reads: list[tuple[str, dict[str, Any] | None, float]] = []
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+        from server.core.ch import statement_timeout_var
+
+        self.reads.append((sql, params, statement_timeout_var.get()))
+        if isinstance(self.answer, BaseException):
+            raise self.answer
+        return self.answer
+
+
+def _registered_keeper_check(monkeypatch, ch: Any) -> Any:
+    """The boot's `keeper` check reading `ch`, the only check registered."""
+    monkeypatch.setattr(settings, "ready_requires_mirrors", False)
+    boot.register_readiness_checks(ch)
+    entry = readiness._CHECKS["keeper"]
+    monkeypatch.setattr(readiness, "_CHECKS", {"keeper": entry})
+    return entry
+
+
+def test_a_lost_keeper_is_reported_and_keeps_the_replica_in_rotation(monkeypatch) -> None:
+    """Every replica shares the Keeper: a required check would take them all out of
+    rotation at once, so its loss is named and never listed in `failing`."""
+    from server.core import leases
+
+    monkeypatch.setattr(settings, "readiness_check_timeout_s", 1.5)
+    ch = _PointReads(RuntimeError("Code: 999. Coordination error: Connection loss (keeper-0:9181)"))
+    entry = _registered_keeper_check(monkeypatch, ch)
+    assert (entry.required, entry.startup, entry.ttl_s) == (False, False, 5.0)
+
+    answer = _client().get("/v1/health/ready")
+
+    assert answer.status_code == 200
+    assert answer.json() == {
+        "ready": True,
+        "failing": [],
+        "checks": {
+            "draining": {"ok": True},
+            # Answered without a token: the error's kind, never the driver's text.
+            "keeper": {"ok": False, "reason": "RuntimeError", "required": False},
+        },
+    }
+    # One KeeperMap point read of a fixed key, under a readiness check's bound.
+    assert ch.reads == [(leases.LOCK_HOLDER, {"name": boot.KEEPER_PROBE_KEY}, 1.5)]
+
+
+@pytest.mark.parametrize("row", [None, {"holder": "replica-1", "stale": 0}])
+async def test_a_keeper_that_answers_passes_with_or_without_the_key(monkeypatch, row: Any) -> None:
+    """The check asks whether the Keeper answers, not who holds the key it reads."""
+    entry = _registered_keeper_check(monkeypatch, _PointReads(row))
+    assert await readiness._run(entry) == CheckResult(True)
+
+
 def test_the_app_serves_the_probes_ahead_of_the_dashboard() -> None:
     """The dashboard catch-all attaches last; the probes are API routes."""
     from server.main import app
@@ -405,6 +464,7 @@ def test_boot_registers_every_check(monkeypatch) -> None:
         "model_work_gate",
         "governance_journal",
         "restore_recovery_target",
+        "keeper",
     }
     # The two ClickHouse reads and the sealing configuration gate startup; no Postgres
     # check is registered.
