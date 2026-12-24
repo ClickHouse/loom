@@ -417,6 +417,7 @@ def box(chains: Chains, chain: Chain | Record, name: str, network: str = "") -> 
             long_task.container(name, network)
             long_task.sh(name, "mkdir testbed")
             lay_out(sandbox, chain)
+            long_task.close_code_hosts(name)
         else:
             long_task.prepare(name, as_task(chain), network)
         yield sandbox

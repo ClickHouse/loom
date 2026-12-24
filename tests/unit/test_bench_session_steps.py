@@ -178,6 +178,25 @@ def test_a_patch_keeps_its_carriage_returns(tmp_path: Path) -> None:
     assert edited == b"book,price\r\natlas,550\r\nnovel,700\r\n"
 
 
+@pytest.mark.parametrize("chain", [CHAINS[0], RECORD], ids=["chain", "record"])
+def test_a_container_closes_the_code_hosts_after_its_checkout(
+    monkeypatch: pytest.MonkeyPatch, chain: Any
+) -> None:
+    calls: list[tuple[str, ...]] = []
+
+    def docker(*args: str) -> subprocess.CompletedProcess[str]:
+        calls.append(args)
+        return subprocess.CompletedProcess(args, int(args[0] == "inspect"), "", "")
+
+    monkeypatch.setattr(run.long_task, "docker", docker)
+    monkeypatch.setattr(run, "lay_out", lambda *_: calls.append(("lay_out",)))
+    with run.box(run.Chains(), chain, "session"):
+        closed = calls[-1]
+    assert closed[:3] == ("exec", "--user", "root")
+    assert closed[-1].endswith(">> /etc/hosts")
+    assert all(f"0.0.0.0 {host}\\n" in closed[-1] for host in run.long_task.CODE_HOSTS.split())
+
+
 def test_the_commits_of_a_task_are_fetched_once(tmp_path: Path) -> None:
     chains = run.Chains(tmp_path)
     task = chains.pair(chains.listed[0])[0]
