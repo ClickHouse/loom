@@ -120,6 +120,11 @@ async function openDetails(row: ErasureListRow, status: ErasureStatus) {
 
 // What `erasure.list` answers a user erasure erases; the dialog shows it as served.
 const USER_ERASURE = "A user erasure erases everything Loom files under the user's id.";
+// The dialog's own words for what a user erasure erases while none is served, and what stays.
+const USER_ERASES =
+  "Removes every memory, document and agent conversation filed under this user id, in every namespace, table and external backend.";
+const USER_STAYS =
+  "The user id is the end user an agent or app named when it wrote the rows. What a person wrote with their own account is filed under another user id and stays: only an erasure of its namespace removes it. Their words and items in meetings, chats and other sources stay too: 'A person's words and items across sources' removes those.";
 
 function signIn(roles: string[], grant: "admin" | "writer" = "writer") {
   const whoami: WhoAmI = { authenticated: true, subject: "alice", org: "dev", roles };
@@ -341,11 +346,7 @@ describe("ErasuresPanel", () => {
     // said, the server's sentence first.
     expect(within(dialog).getByRole("radio", { name: "One user id, across the org" })).toBeChecked();
     expect(within(dialog).queryByRole("radio", { name: "This namespace" })).toBeNull();
-    expect(
-      within(dialog).getByText(
-        `${USER_ERASURE} What a person wrote with their own account is filed under another user id and stays: only an erasure of its namespace removes it. Their words and items in meetings, chats and other sources stay too: 'A person's words and items across sources' removes those.`,
-      ),
-    ).toBeInTheDocument();
+    expect(within(dialog).getByText(`${USER_ERASURE} ${USER_STAYS}`)).toBeInTheDocument();
     await userEvent.type(within(dialog).getByLabelText("User id"), "bob");
     await userEvent.click(within(dialog).getByRole("button", { name: "Erase" }));
     expect(confirmAction).toHaveBeenCalledWith(
@@ -361,6 +362,26 @@ describe("ErasuresPanel", () => {
         "alice",
         expect.anything(),
       ),
+    );
+  });
+
+  // Fails when a user erasure's dialog or confirmation reads only what stays while no
+  // sentence is served: before the list answers, after it fails, or from a server a
+  // release behind.
+  it("says what a user erasure erases in its own words while the list serves no sentence", async () => {
+    signIn(["org_admin"]);
+    useStore.setState({ identity: { org: "dev", namespace: "", agent: "loom-ui" } });
+    vi.mocked(api.listErasures).mockReturnValueOnce(new Promise(() => undefined));
+    render(<ErasuresPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Erase data" }));
+    const dialog = await screen.findByRole("dialog", { name: "Erase data" });
+    expect(within(dialog).getByText(`${USER_ERASES} ${USER_STAYS}`)).toBeInTheDocument();
+    await userEvent.type(within(dialog).getByLabelText("User id"), "bob");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Erase" }));
+    expect(confirmAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: `${USER_ERASES} What people wrote under their own accounts stays. Nothing can be restored.`,
+      }),
     );
   });
 

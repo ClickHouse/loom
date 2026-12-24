@@ -25,6 +25,8 @@ ResolutionActionKindWire = Literal[
 ]
 ReportStateWire = Literal["open", "taken", "needs_evidence", "resolved", "dismissed"]
 TargetKindWire = Literal["", "memory", "document"]
+# What a removal request's document is as a discussion (`discussion.discussion_kind`).
+TargetDiscussionWire = Literal["", "meeting", "chat"]
 ReportActionWire = Literal["take", "release", "request_evidence", "resolve", "dismiss", "reopen"]
 # What `knowledge.reports.list` folds its answer by: the revision a report is about.
 GroupByWire = Literal["target"]
@@ -225,6 +227,13 @@ class KnowledgeReport(BaseModel):
         default=None,
         description="For a removal request: what was done, or why it was declined; none"
         " while nothing was.",
+    )
+    target_discussion: TargetDiscussionWire = Field(
+        default="",
+        description="For a removal request: what its document is, meeting for a transcript or"
+        " chat for a chat, issue or email thread, as its newest stored version says; for a"
+        " decision, the document it cites, in knowledge.reports.get to the namespace's admins"
+        " only. '' where the address is not served or Loom no longer stores the document.",
     )
 
     @model_validator(mode="after")
@@ -507,14 +516,14 @@ class KnowledgeReportsUpdateOutput(BaseModel):
 
 
 class RemovalTarget(ClosedModel):
-    """The meeting transcript, chat thread, issue or discussion decision a removal request
-    is about: exactly one of the two fields."""
+    """The meeting transcript, chat, issue or email thread, or discussion decision a removal
+    request is about: exactly one of the two fields."""
 
     source_uri: str = Field(
         default="",
         max_length=512,
-        description="A transcript's, chat thread's or issue's address, or a Slack or Drive "
-        "link to it.",
+        description="A transcript's or a chat, issue or email thread's address, or a Slack or "
+        "Drive link to it.",
     )
     memory_id: str = Field(
         default="", max_length=64, description="A discussion decision's memory id."
@@ -528,17 +537,17 @@ class RemovalTarget(ClosedModel):
 
 
 class KnowledgeReportsRequestRemovalInput(BaseModel):
-    """Ask this namespace's admins to remove a meeting, a chat thread or an issue, or your
-    words in it. Your request reaches them with your name and email; you see what they did
-    under Reports you filed. Asking again returns the same request; a declined one opens
-    again."""
+    """Ask this namespace's admins to remove a meeting or a thread (a chat, issue or email
+    thread), or your words in it. Your request reaches them with your name and email; you
+    see what they did under Reports you filed. Asking again returns the same request; a
+    declined one opens again."""
 
     org: str
     namespace: str
     target: RemovalTarget
     remove_what: RemoveWhatWire = Field(
-        description="item keeps the meeting, thread or issue out of Loom; my_words removes"
-        " your words from it."
+        description="item keeps the meeting or thread out of Loom; my_words removes your"
+        " words from it."
     )
     note: str = Field(default="", max_length=2000, description="An optional note for the admins.")
 

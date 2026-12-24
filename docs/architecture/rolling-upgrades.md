@@ -7947,8 +7947,9 @@ in ClickHouse as before.
      `knowledge.reports.update` with 422 `UNKNOWN_ARGUMENT` and writes nothing, so the
      same call succeeds once it reaches an N replica. It ignores `report_id` on
      `erasure.request` and names it in `ignored_args`: the erasure runs, the request
-     stays as it was, and an admin records the erasure on it with **Done by a speaker
-     erasure…** or `loom reports resolve --removal speaker_erasure --removal-ref <id>`.
+     stays as it was, and an admin records the erasure on it with **Done by an erasure
+     of their words and items in NAMESPACE…** or
+     `loom reports resolve --removal speaker_erasure --removal-ref <id>`.
      N-1 serves no `remove_what`, `resolution_action`, `requester_email` or
      `cited_document`, and the Ask to remove… control is N's. After a rollback N-1 answers
      500 on a list or a read that holds a removal request, and its next write of one

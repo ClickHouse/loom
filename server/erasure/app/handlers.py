@@ -1860,9 +1860,12 @@ def _shown_scope_of_row(auth: AuthInfo | None, r: Mapping[str, Any]) -> str:
 async def handle_erasure_list(input: ErasureListInput) -> ErasureListOutput:
     """Audit-shaped roll-up of the org's erasures the caller may see: the
     org-wide view for an org admin, the namespace sagas of the caller's own
-    namespaces otherwise."""
+    namespaces otherwise. Every answer, an empty one included, says what a user
+    erasure erases."""
     with repositories_read_once():  # its scope, views and hold waits read the registry once
-        return await _erasure_list(input)
+        out = await _erasure_list(input)
+    out.user_erasure_sentence = USER_ERASURE_SENTENCE
+    return out
 
 
 async def _erasure_list(input: ErasureListInput) -> ErasureListOutput:

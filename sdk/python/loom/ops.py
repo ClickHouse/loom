@@ -19878,7 +19878,7 @@ class ErasureListOutput(TypedDict, total=False):
     rows: Required[list["ErasureListRow"]]
     next_cursor: NotRequired[Optional[str]]
     truncated: NotRequired[bool]
-    user_erasure_sentence: NotRequired[str]
+    user_erasure_sentence: NotRequired[Optional[str]]
 
 
 class ErasureListRow(TypedDict, total=False):
@@ -26368,6 +26368,7 @@ class KnowledgeReportDetail(TypedDict, total=False):
     updated_at: Required[str]  # date-time as ISO-8601 text
     remove_what: NotRequired[str]
     resolution_action: NotRequired[Optional["ResolutionActionWire"]]
+    target_discussion: NotRequired[Literal["", "meeting", "chat"]]
     target_changed: NotRequired[bool]
     problem: Required[str]
     suggested_correction: NotRequired[str]
@@ -26490,6 +26491,7 @@ class KnowledgeReport(TypedDict, total=False):
     updated_at: Required[str]  # date-time as ISO-8601 text
     remove_what: NotRequired[str]
     resolution_action: NotRequired[Optional["ResolutionActionWire"]]
+    target_discussion: NotRequired[Literal["", "meeting", "chat"]]
 
 
 class KnowledgeReportTarget(TypedDict, total=False):
@@ -26509,7 +26511,7 @@ class KnowledgeReportTarget(TypedDict, total=False):
 
 
 class KnowledgeReportsRequestRemovalInput(TypedDict, total=False):
-    "Ask this namespace's admins to remove a meeting, a chat thread or an issue, or your"
+    "Ask this namespace's admins to remove a meeting or a thread (a chat, issue or email"
 
     org: Required[str]
     namespace: Required[str]
@@ -26519,14 +26521,14 @@ class KnowledgeReportsRequestRemovalInput(TypedDict, total=False):
 
 
 class RemovalTarget(TypedDict, total=False):
-    "The meeting transcript, chat thread, issue or discussion decision a removal request"
+    "The meeting transcript, chat, issue or email thread, or discussion decision a removal"
 
     source_uri: NotRequired[str]
     memory_id: NotRequired[str]
 
 
 class KnowledgeReportsRequestRemovalBody(TypedDict, total=False):
-    "Ask this namespace's admins to remove a meeting, a chat thread or an issue, or your"
+    "Ask this namespace's admins to remove a meeting or a thread (a chat, issue or email"
 
     org: NotRequired[str]
     namespace: NotRequired[str]

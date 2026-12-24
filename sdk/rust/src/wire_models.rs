@@ -48740,7 +48740,7 @@ pub struct ErasureListOutput {
     #[serde(default = "default_erasure_list_output_truncated")]
     pub truncated: bool,
     #[serde(default = "default_erasure_list_output_user_erasure_sentence")]
-    pub user_erasure_sentence: String,
+    pub user_erasure_sentence: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -67382,6 +67382,17 @@ pub struct ResolutionActionWire {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum KnowledgeReportDetailTargetDiscussion {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "meeting")]
+    Meeting,
+    #[serde(rename = "chat")]
+    Chat,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum KnowledgeReportDetailResolutionKind {
     #[serde(rename = "")]
     Empty,
@@ -67449,6 +67460,8 @@ pub struct KnowledgeReportDetail {
     pub remove_what: String,
     #[serde(default = "default_knowledge_report_detail_resolution_action")]
     pub resolution_action: Option<ResolutionActionWire>,
+    #[serde(default = "default_knowledge_report_detail_target_discussion")]
+    pub target_discussion: KnowledgeReportDetailTargetDiscussion,
     #[serde(default = "default_knowledge_report_detail_target_changed")]
     pub target_changed: bool,
     pub problem: String,
@@ -67669,6 +67682,17 @@ pub enum KnowledgeReportTargetKind {
     Document,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeReportTargetDiscussion {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "meeting")]
+    Meeting,
+    #[serde(rename = "chat")]
+    Chat,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeReport {
@@ -67693,6 +67717,8 @@ pub struct KnowledgeReport {
     pub remove_what: String,
     #[serde(default = "default_knowledge_report_resolution_action")]
     pub resolution_action: Option<ResolutionActionWire>,
+    #[serde(default = "default_knowledge_report_target_discussion")]
+    pub target_discussion: KnowledgeReportTargetDiscussion,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -161590,8 +161616,8 @@ fn default_erasure_list_output_next_cursor() -> Option<String> {
 fn default_erasure_list_output_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_erasure_list_output_user_erasure_sentence() -> String {
-    serde_json::from_str("\"A user erasure (an org-wide admin's `erasure.request` with the `user_id` scope) erases everything Loom files under the user's id, the memories, documents and agent conversations they wrote in every namespace, their personal collection, the requests they filed and the read receipts and ledger rows naming them included, and revokes their grants and group memberships, removing the access those gave (a person the identity provider still provisions, or a grant to everyone, is admitted again).\"").expect("schema default")
+fn default_erasure_list_output_user_erasure_sentence() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_erasure_step_result_notes() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -164448,6 +164474,9 @@ fn default_resolution_action_wire_reason() -> String {
 fn default_knowledge_report_detail_resolution_action() -> Option<ResolutionActionWire> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_report_detail_target_discussion() -> KnowledgeReportDetailTargetDiscussion {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_report_detail_target_changed() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -164555,6 +164584,9 @@ fn default_knowledge_report_remove_what() -> String {
 }
 fn default_knowledge_report_resolution_action() -> Option<ResolutionActionWire> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_report_target_discussion() -> KnowledgeReportTargetDiscussion {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_reports_list_output_reports() -> Vec<KnowledgeReport> {
     serde_json::from_str("[]").expect("schema default")

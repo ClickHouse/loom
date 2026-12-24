@@ -112,12 +112,19 @@ def requester_view(decisions_reach: str, recorded: object) -> View:
 # On every person receipt and export, in the same bytes whatever the person holds and
 # whether or not the person is a Loom user: what only a user erasure erases.
 USER_ERASURE_SENTENCE: Final = (
-    "A user erasure (an org-wide admin's `erasure.request` with the `user_id` scope) erases"
-    " everything Loom files under the user's id, the memories, documents and agent"
-    " conversations they wrote in every namespace, their personal collection, the requests"
-    " they filed and the read receipts and ledger rows naming them included, and revokes"
-    " their grants and group memberships, removing the access those gave (a person the"
-    " identity provider still provisions, or a grant to everyone, is admitted again)."
+    "A user erasure (an org-wide admin's erasure of one user id) erases everything Loom"
+    " files under the user's id, the memories, documents and agent conversations they wrote"
+    " in every namespace, their personal collection, the requests they filed and the read"
+    " receipts and ledger rows naming them included, and revokes their grants and group"
+    " memberships, removing the access those gave (a person the identity provider still"
+    " provisions, or a grant to everyone, is admitted again)."
+)
+# Ends the requester's line for a removal request a person erasure resolved, on the
+# dashboard and in `loom reports`, whether or not a legal hold kept anything: the one line
+# a requester reads that names a hold.
+HOLD_COPIES_CLAUSE: Final = (
+    "Copies a legal hold keeps in the namespaces this erasure covered are removed when the"
+    " hold is released."
 )
 # On every person export, after its view's words, whether or not such copies exist: the
 # copies of the person's words the requester's view leaves out.
@@ -133,6 +140,7 @@ __all__ = [
     "DERIVED_LINE",
     "EXPORT_OUTSIDE_SENTENCE",
     "HELD_SENTENCE",
+    "HOLD_COPIES_CLAUSE",
     "OUTSIDE_LINE",
     "SCOPE_SENTENCES",
     "SCOPE_TAIL",

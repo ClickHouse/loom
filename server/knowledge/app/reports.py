@@ -24,7 +24,7 @@ import hashlib
 import json
 import logging
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn
 
@@ -56,9 +56,11 @@ from server.knowledge.api.models_reports import (
     KnowledgeReportsUpdateOutput,
     KnowledgeReportTarget,
     ResolutionActionWire,
+    TargetDiscussionWire,
 )
-from server.knowledge.app import record_writes, report_refs
+from server.knowledge.app import document_state, record_writes, report_refs
 from server.knowledge.domain import reports as rules
+from server.knowledge.domain.discussion import Kind, discussion_kind
 from server.knowledge.store import pg_reports
 from server.knowledge.store import reports as reports_store
 from server.memory.domain.temporal_sql import SERVED_STATUSES
@@ -271,9 +273,31 @@ def _is_reporter(row: dict[str, Any], person: str) -> bool:
     return not person or row["reporter"] == person
 
 
-def _summary(row: dict[str, Any], *, known: bool = True) -> KnowledgeReport:
+def _removal_document(row: dict[str, Any], known: bool) -> str:
+    """The namespace's own document a removal request is about, when the response serves
+    its address (`known`); '' for a decision, a mirrored copy or another report."""
+    own = row["kind"] == "remove" and row["target_kind"] == "document" and not row["target_copy"]
+    return row["target_key"] if known and own else ""
+
+
+async def _discussions(org: str, namespace: str, addresses: Iterable[str]) -> dict[str, Kind]:
+    """What the namespace's document at each of `addresses` ('' skipped) is as a
+    discussion, `meeting` or `chat`, as its newest row says, deleted or not
+    (`discussion_kind`): what names a removal request's item. A purged one is in no
+    answer."""
+    wanted = {address for address in addresses if address}
+    if not wanted:
+        return {}
+    heads = await document_state.head_facts(org, namespace, wanted)
+    return {uri: kind for uri, head in heads.items() if (kind := discussion_kind(head.metadata))}
+
+
+def _summary(
+    row: dict[str, Any], *, known: bool = True, discussion: TargetDiscussionWire = ""
+) -> KnowledgeReport:
     """A report's row; `known` False leaves out its document's address and revision, which
-    a caller who may not know of the document does not read (`known_documents`)."""
+    a caller who may not know of the document does not read (`known_documents`).
+    `discussion`: what a removal request's document is (`_discussions`)."""
     return KnowledgeReport(
         report_id=row["report_id"],
         version=int(row["version"]),
@@ -288,6 +312,7 @@ def _summary(row: dict[str, Any], *, known: bool = True) -> KnowledgeReport:
         updated_at=row["updated_at"],
         remove_what=row["remove_what"],
         resolution_action=served_action(row["resolution_action"]),
+        target_discussion=discussion,
     )
 
 
@@ -937,10 +962,13 @@ async def handle_knowledge_reports_get(
             admin = await record_writes.maintainer(input.org, input.namespace)
         if admin:
             requester_email, cited_document = await removal_requests.admin_fields(row)
+    # A decision's item is the document it cites, which only the namespace's admins read.
+    document = _removal_document(row, known) or cited_document
+    discussions = await _discussions(input.org, input.namespace, [document])
     # Words about the target may quote it: the reporter reads their own, and anyone reads
     # the rest only while they read what was reported.
     detail = KnowledgeReportDetail(
-        **_summary(row, known=known).model_dump(),
+        **_summary(row, known=known, discussion=discussions.get(document, "")).model_dump(),
         target_changed=changed,
         problem=row["problem"] if mine or quotable else "",
         suggested_correction=row["suggested_correction"] if mine or quotable else "",
@@ -1040,8 +1068,14 @@ async def handle_knowledge_reports_list(
         return KnowledgeReportsListOutput(
             targets=[_folded(r, known=_addressed(r, known)) for r in rows], truncated=truncated
         )
+    documents = [_removal_document(r, _addressed(r, known)) for r in rows]
+    discussions = await _discussions(input.org, input.namespace, documents)
     return KnowledgeReportsListOutput(
-        reports=[_summary(r, known=_addressed(r, known)) for r in rows], truncated=truncated
+        reports=[
+            _summary(r, known=_addressed(r, known), discussion=discussions.get(document, ""))
+            for r, document in zip(rows, documents, strict=True)
+        ],
+        truncated=truncated,
     )
 
 

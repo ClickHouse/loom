@@ -1,10 +1,14 @@
 """What a user erasure erases is one sentence: a person receipt and every `erasure.list`
 answer carry it in the same bytes as a person export, the list's being the words Erase
-data shows for a user erasure, and it shares no words with the receipt's other lines."""
+data shows for a user erasure, and no other line of the receipt is in it or holds it.
+What a requester reads of the copies a legal hold keeps is one clause, the same on the
+dashboard and in `loom reports`."""
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -16,12 +20,15 @@ from server.erasure.domain.scope_sentences import (
     DERIVED_LINE,
     EXPORT_OUTSIDE_SENTENCE,
     HELD_SENTENCE,
+    HOLD_COPIES_CLAUSE,
     OUTSIDE_LINE,
     SCOPE_SENTENCES,
     SCOPE_TAIL,
     USER_ERASURE_SENTENCE,
 )
 from tests.unit import speaker_world as sw
+
+_ROOT = Path(__file__).resolve().parents[2]
 
 _AT = datetime(2026, 12, 1, tzinfo=UTC)
 
@@ -81,7 +88,8 @@ async def test_every_list_answer_carries_the_same_sentence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A caller who reads no erasure still reads what a user erasure erases: the words
-    Erase data shows before an org admin asks for one."""
+    Erase data shows before an org admin asks for one. The model holds no copy of it, so
+    an answer of a build that serves none reads as none."""
 
     async def no_scope(org: str) -> None:
         return None
@@ -89,12 +97,16 @@ async def test_every_list_answer_carries_the_same_sentence(
     monkeypatch.setattr(handlers, "_list_scope", no_scope)
     out = await handlers.handle_erasure_list(ErasureListInput(org=sw.ORG))
     assert (out.rows, out.user_erasure_sentence) == ([], USER_ERASURE_SENTENCE)
-    assert ErasureListOutput(rows=[]).model_dump()["user_erasure_sentence"] == (
-        USER_ERASURE_SENTENCE
-    )
+    assert ErasureListOutput(rows=[]).user_erasure_sentence is None
 
 
-def test_the_sentence_shares_no_words_with_the_receipts_other_lines() -> None:
+def test_the_sentence_names_no_operation_or_field() -> None:
+    """The dashboard shows the sentence in a paragraph, a confirmation and a receipt row,
+    where a sentence names no operation, API path or query field."""
+    assert not re.search(r"`|\berasure\.\w|\bscope_type\b|\buser_id\b", USER_ERASURE_SENTENCE)
+
+
+def test_no_receipt_line_contains_the_sentence_or_is_contained_in_it() -> None:
     """The receipt's 'not by this erasure' and its words for where no user erasure runs
     stay on person receipts and exports: none of them is in the sentence, nor it in them."""
     others = (
@@ -109,3 +121,14 @@ def test_the_sentence_shares_no_words_with_the_receipts_other_lines() -> None:
     for line in others:
         assert line.strip() not in USER_ERASURE_SENTENCE
         assert USER_ERASURE_SENTENCE not in line
+
+
+def test_the_hold_copies_clause_reads_the_same_on_the_dashboard_and_in_loom_reports() -> None:
+    """Fails when the requester's line of a request a person erasure resolved says what
+    happens to held copies in other words on the dashboard or in `loom reports` than the
+    server's clause."""
+    from loom import cli_reports
+
+    words = (_ROOT / "frontend/src/lib/reportWords.ts").read_text(encoding="utf-8")
+    assert cli_reports.HOLD_COPIES_CLAUSE == HOLD_COPIES_CLAUSE
+    assert f'export const HOLD_COPIES_CLAUSE =\n  "{HOLD_COPIES_CLAUSE}";' in words

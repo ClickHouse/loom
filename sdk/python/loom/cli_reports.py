@@ -489,17 +489,26 @@ def _search(search: Mapping[str, Any]) -> str:
     return ", ".join(cells)
 
 
+# Ends the requester's line once a person erasure resolved the request: the server's
+# `scope_sentences.HOLD_COPIES_CLAUSE`, which the dashboard shows too, in the same bytes.
+HOLD_COPIES_CLAUSE = (
+    "Copies a legal hold keeps in the namespaces this erasure covered are removed when the"
+    " hold is released."
+)
+
+
 def _discussion(report: Mapping[str, Any]) -> str:
-    """What a removal request's item is: a Slack address names a thread, any other
-    address a meeting; a decision whose document is not named to the caller says both."""
+    """What a removal request's item is: as the server says of its document, a chat, issue
+    or email thread being a thread; else a Slack address, or the Slack document a decision
+    cites, names a thread, and any other item may be either."""
+    if kind := report.get("target_discussion"):
+        return "the thread" if kind == "chat" else "the meeting"
     address = (
         report.get("target_key")
         if report.get("target_kind") == "document"
         else report.get("cited_document")
     )
-    if not address:
-        return "the meeting or thread"
-    return "the thread" if str(address).startswith("slack://") else "the meeting"
+    return "the thread" if str(address or "").startswith("slack://") else "the meeting or thread"
 
 
 def _removal_action(report: Mapping[str, Any]) -> str:
@@ -515,7 +524,9 @@ def _removal_action(report: Mapping[str, Any]) -> str:
     if kind == "excluded":
         return "Done: out of search and agents (excluded, restorable)" if done else ""
     if kind == "speaker_erasure":
-        return f"Done: removed by erasure {ref}" if done else f"Being removed by erasure {ref}"
+        if done:
+            return f"Done: removed by erasure {ref}. {HOLD_COPIES_CLAUSE}"
+        return f"Being removed by erasure {ref}"
     if kind == "rule_added":
         return f"Done: rule added {ref}" if done else f"Being removed (rule {ref})"
     return "Done: deleted for good" if done else "Being removed (deleted for good)"

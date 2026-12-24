@@ -1847,7 +1847,7 @@ again.
 
 **Started from a removal request.** A participant who asked to remove their words with
 `knowledge.reports.request_removal`
-([asking to remove](../knowledge.md#asking-to-remove-a-meeting-a-thread-an-issue-or-your-words))
+([asking to remove](../knowledge.md#asking-to-remove-a-meeting-a-thread-or-your-words))
 is answered by a speaker erasure that names the request: `report_id` on
 `erasure.request`, `report_id=` on `request_speaker_from_preview`, `--report ID` on
 `loom erasure speaker erase`. The request reads taken until the erasure completes with

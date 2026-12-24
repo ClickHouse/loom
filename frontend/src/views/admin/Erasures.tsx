@@ -422,24 +422,29 @@ const SCOPE_LABEL: Record<Choice, string> = {
   speaker: "A person's words and items across sources",
 };
 
-// What each scope of the Erase dialog does. A user erasure's words follow the sentence the
-// server serves for it (`userWords`).
+// What each scope of the Erase dialog does. A user erasure's words follow what it erases
+// (`userWords`).
 const ERASE_WORDS: Record<Choice, string> = {
   namespace:
     "Removes every memory, document, conversation and event Loom holds for the scope, then checks that none is left.",
   user_id:
-    "What a person wrote with their own account is filed under another user id and stays: only an erasure of its namespace removes it. Their words and items in meetings, chats and other sources stay too: 'A person's words and items across sources' removes those.",
+    "The user id is the end user an agent or app named when it wrote the rows. What a person wrote with their own account is filed under another user id and stays: only an erasure of its namespace removes it. Their words and items in meetings, chats and other sources stay too: 'A person's words and items across sources' removes those.",
   speaker:
     "Removes one person's words and items across sources, as its preview lists them, and the decisions and other derived records that quote them. It leaves what is filed under their user id: for a request that covers all of a Loom user's personal data, use 'One user id, across the org' too, once every erasure of the person's words has completed and the person has been answered.",
 };
 
-// The user erasure's confirmation, after the sentence the server serves for it.
+// The user erasure's confirmation, after what it erases.
 const USER_CONFIRM = "What people wrote under their own accounts stays. Nothing can be restored.";
 
-/** A user erasure's words: the sentence `erasure.list` serves, the same bytes as a person
- *  receipt's, then `words`; `words` alone before the list is read. */
+// What a user erasure erases where no sentence is served: before the list answers, after it
+// fails, and from a server a release behind.
+const USER_ERASES =
+  "Removes every memory, document and agent conversation filed under this user id, in every namespace, table and external backend.";
+
+/** A user erasure's words: what it erases, as the sentence `erasure.list` serves in the
+ *  same bytes as a person receipt's or else `USER_ERASES`, then `words`. */
 function userWords(sentence: string, words: string): string {
-  return sentence ? `${sentence} ${words}` : words;
+  return `${sentence || USER_ERASES} ${words}`;
 }
 
 const UNCOUNTED = "Couldn't count the memories this person wrote under their own account";
@@ -471,7 +476,7 @@ function ScopeDialog({
 }: {
   mode: "request" | "export";
   scopes: Choice[];
-  /** What a user erasure erases, as `erasure.list` serves it; "" before it is read. */
+  /** What a user erasure erases, as `erasure.list` serves it; "" while none is served. */
   userErasureSentence: string;
   /** The speaker preview was chosen: the panel opens its page. */
   onSpeaker: () => void;

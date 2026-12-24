@@ -43,6 +43,10 @@ export interface ReportRow {
   remove_what?: RemoveWhat | "";
   /** For a removal request: what was done, or why it was declined; none while nothing was. */
   resolution_action?: ResolutionAction | null;
+  /** For a removal request: what its document is, or (in the detail, to admins) the
+   *  document a decision cites; "" where the address is not served or Loom no longer
+   *  stores it. A server one release behind sends none. */
+  target_discussion?: "" | "meeting" | "chat";
 }
 
 /** One hit of the search a report names. */

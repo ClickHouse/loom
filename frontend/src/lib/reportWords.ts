@@ -110,7 +110,9 @@ export function noItemWords(report: Pick<ReportRow, "target_kind" | "target_key"
 
 /** The item a report is about, as its row in the Reports list names it. */
 export function reportItem(
-  report: Pick<ReportRow, "kind" | "target_kind" | "target_key" | "remove_what"> & { cited_document?: string },
+  report: Pick<ReportRow, "kind" | "target_kind" | "target_key" | "remove_what" | "target_discussion"> & {
+    cited_document?: string;
+  },
 ): string {
   if (report.kind === "remove") return [removalAsk(report), report.target_key].filter(Boolean).join(" · ");
   if (!report.target_kind) return "Read report";
@@ -119,32 +121,37 @@ export function reportItem(
 
 /** A report where another surface names it: its kind and its item ("Incorrect:
  *  policy/refund-window"), or its kind alone for a report with no target. */
-export function reportName(report: Pick<ReportRow, "kind" | "target_kind" | "target_key" | "remove_what">): string {
+export function reportName(
+  report: Pick<ReportRow, "kind" | "target_kind" | "target_key" | "remove_what" | "target_discussion">,
+): string {
   const kind = kindLabel(report.kind);
   return report.target_kind || report.kind === "remove" ? `${kind}: ${reportItem(report)}` : kind;
 }
 
 // A removal request: a participant asks the namespace's admins to remove a meeting or a
-// thread, or their words in it.
+// thread (a chat, issue or email thread), or their words in it.
 
-/** Whether a removal request's item is a Slack thread or a meeting: by its address, or by
- *  the document a decision cites, which only its admins are served. A decision whose
- *  document the caller is not served names neither. */
-export function removalNoun(report: Pick<ReportDetail, "target_kind" | "target_key" | "cited_document">): string {
+type RemovalItem = Pick<ReportDetail, "target_kind" | "target_key" | "cited_document" | "target_discussion">;
+
+/** Whether a removal request's item is a meeting or a thread: as the server says of its
+ *  document, which names a chat, issue or email thread a thread as Ask to remove does; else
+ *  a Slack address, or the Slack document a decision cites (served to its admins only),
+ *  names a thread. Any other item may be either, so both are named. */
+export function removalNoun(report: RemovalItem): string {
+  if (report.target_discussion) return report.target_discussion === "chat" ? "thread" : "meeting";
   const address = report.target_kind === "document" ? report.target_key : report.cited_document;
-  if (!address) return "meeting or thread";
-  return address.startsWith("slack://") ? "thread" : "meeting";
+  return address?.startsWith("slack://") ? "thread" : "meeting or thread";
 }
 
 /** What a removal request asks, as its row says it: "remove my words", "remove this meeting". */
-export function removalAsk(
-  report: Pick<ReportDetail, "remove_what" | "target_kind" | "target_key" | "cited_document">,
-) {
+export function removalAsk(report: Pick<ReportDetail, "remove_what"> & RemovalItem) {
   return report.remove_what === "my_words" ? "remove my words" : `remove this ${removalNoun(report)}`;
 }
 
 /** Ends the requester's line once an erasure of their words resolved the request, whether
- *  or not a legal hold kept anything: the one line that names a hold. */
+ *  or not a legal hold kept anything: the one line that names a hold. The server's
+ *  `scope_sentences.HOLD_COPIES_CLAUSE`, which `loom reports` prints too, in the same
+ *  bytes (tests/unit/test_scope_sentences.py). */
 export const HOLD_COPIES_CLAUSE =
   "Copies a legal hold keeps in the namespaces this erasure covered are removed when the hold is released.";
 
@@ -154,10 +161,7 @@ export const HOLD_COPIES_CLAUSE =
  *  resolved it. "Removed" is said only once Loom removed the item, which is when the
  *  server resolves the request; an exclusion is out of search and agents, not removed. */
 export function requesterOutcome(
-  report: Pick<
-    ReportDetail,
-    "kind" | "state" | "resolution_action" | "updated_at" | "target_kind" | "target_key" | "cited_document"
-  >,
+  report: Pick<ReportDetail, "kind" | "state" | "resolution_action" | "updated_at"> & RemovalItem,
 ): string | null {
   const action = report.resolution_action;
   if (report.kind !== "remove" || !action) return null;

@@ -31,7 +31,6 @@ from server.core.hashing import valid_unicode
 from server.core.naming import RESERVED_REFUSED, is_reserved_name
 from server.core.read_envelope import AudienceEcho, AudienceInput, NextCall
 from server.erasure.domain.receipts import store_label
-from server.erasure.domain.scope_sentences import USER_ERASURE_SENTENCE
 from server.erasure.domain.scopes import (
     IdentifiedHashes,
     parse_namespace_list,
@@ -823,4 +822,5 @@ class ErasureListOutput(BaseModel):
     truncated: bool = False
     # What a user erasure (`scope_type` `user_id`) erases, which no person erasure does:
     # the words a person reads before asking for one, the same bytes as a person receipt's.
-    user_erasure_sentence: str = USER_ERASURE_SENTENCE
+    # Set on every answer of this build; None from a build that serves none.
+    user_erasure_sentence: str | None = None

@@ -7200,7 +7200,7 @@ export interface ErasureListOutput {
   rows: ErasureListRow[];
   next_cursor?: string | null;
   truncated?: boolean;
-  user_erasure_sentence?: string;
+  user_erasure_sentence?: string | null;
 }
 
 export interface ErasureRequestInput {
@@ -12076,6 +12076,8 @@ export interface KnowledgeReportDetail {
   remove_what?: string;
   /** For a removal request: what was done, or why it was declined; none while nothing was. */
   resolution_action?: ResolutionActionWire | null;
+  /** For a removal request: what its document is, meeting for a transcript or chat for a chat, issue or email thread, as its newest stored version says; for a decisi */
+  target_discussion?: "" | "meeting" | "chat";
   target_changed?: boolean;
   problem: string;
   suggested_correction?: string;
@@ -12189,6 +12191,8 @@ export interface KnowledgeReport {
   remove_what?: string;
   /** For a removal request: what was done, or why it was declined; none while nothing was. */
   resolution_action?: ResolutionActionWire | null;
+  /** For a removal request: what its document is, meeting for a transcript or chat for a chat, issue or email thread, as its newest stored version says; for a decisi */
+  target_discussion?: "" | "meeting" | "chat";
 }
 
 export interface KnowledgeReportTarget {
@@ -12220,7 +12224,7 @@ export interface KnowledgeReportsListOutput {
 }
 
 export interface RemovalTarget {
-  /** A transcript's, chat thread's or issue's address, or a Slack or Drive link to it. */
+  /** A transcript's or a chat, issue or email thread's address, or a Slack or Drive link to it. */
   source_uri?: string;
   /** A discussion decision's memory id. */
   memory_id?: string;
@@ -12230,7 +12234,7 @@ export interface KnowledgeReportsRequestRemovalInput {
   org: string;
   namespace: string;
   target: RemovalTarget;
-  /** item keeps the meeting, thread or issue out of Loom; my_words removes your words from it. */
+  /** item keeps the meeting or thread out of Loom; my_words removes your words from it. */
   remove_what: "item" | "my_words";
   /** An optional note for the admins. */
   note?: string;

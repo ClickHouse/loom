@@ -10,7 +10,7 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 ## `erasure.export`
 
-Export the rows about a user, a namespace or a list of namespaces, at most `section_limit` rows a section a page; a section's `next` reads its next page.
+Export the rows about a user, a namespace, a list of namespaces or a person from a preview (not over MCP), at most `section_limit` rows a section a page; a section's `next` reads its next page.
 
 `POST /v1/erasure.export` · MCP `loom_erasure_export` · role `admin` · idempotent, no replay · audited · stable
 
@@ -77,7 +77,7 @@ Audit-shaped roll-up of the org's erasures the caller may see: the org-wide view
 | `rows` | `list[ErasureListRow]` | Recent sagas, newest first: org-wide for an org admin, otherwise only `namespace` sagas on namespaces the caller belongs to and the caller's own `session` sagas there, and the `speaker` sagas of namespaces it administers. |
 | `next_cursor` | `str \| None` | Pass as `cursor` for the next page; None when this page is the last. |
 | `truncated` | `bool` | True when more sagas follow this page (`next_cursor` is set). |
-| `user_erasure_sentence` | `str` | What a user erasure (`scope_type` `user_id`) erases, which no person erasure does: the words a person reads before asking for one, the same bytes as a person receipt's. |
+| `user_erasure_sentence` | `str \| None` | What a user erasure (`scope_type` `user_id`) erases, which no person erasure does: the words a person reads before asking for one, the same bytes as a person receipt's. |
 
 ## `erasure.request`
 

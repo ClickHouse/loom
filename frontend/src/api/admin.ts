@@ -986,18 +986,18 @@ export interface ErasureHoldFields {
  *  see, which are not all that person's. */
 export const BY_EMAIL_NOT_READY = "Not every Loom replica can find erasures by email yet; retry in a minute.";
 
-/** Audit roll-up of every erasure ever issued in this org. Scoped
- *  by caller: platform/org admin sees all; others see only
- *  namespace-scoped erasures on their accessible namespaces. */
 /** One page of `erasure.list`. */
 export interface ErasureListPage {
   rows: ErasureListRow[];
   next_cursor?: string | null;
   /** What a user erasure erases, the same bytes as a person receipt's; absent from a
    *  server a release behind. */
-  user_erasure_sentence?: string;
+  user_erasure_sentence?: string | null;
 }
 
+/** Audit roll-up of every erasure ever issued in this org. Scoped
+ *  by caller: platform/org admin sees all; others see only
+ *  namespace-scoped erasures on their accessible namespaces. */
 export async function listErasures(
   id: Pick<Identity, "org">,
   opts: { limit?: number; status?: ErasureListRow["status"]; personEmail?: string; cursor?: string } & RequestOpts = {},

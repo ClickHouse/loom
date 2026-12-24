@@ -83,6 +83,7 @@ const request = (over: Partial<ReportDetail> = {}): ReportDetail => ({
   state: "open",
   target_kind: "document",
   target_key: ADDRESS,
+  target_discussion: "meeting",
   target_version_text: "0",
   reporter: "ana@example.com",
   assignee: "",

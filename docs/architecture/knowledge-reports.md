@@ -549,25 +549,26 @@ evidence goes back to `taken` when a maintainer holds it, else to `open`.
 
 ## Removal requests
 
-A person who reads a meeting transcript, a chat thread, an issue or a decision mined from
-one asks the namespace's admins to take it out of Loom with `knowledge.reports.request_removal`
-(viewer, audited, experimental). The request is a report of kind `remove`;
+A person who reads a meeting transcript, a chat, issue or email thread, or a decision
+mined from one asks the namespace's admins to take it out of Loom with
+`knowledge.reports.request_removal` (viewer, audited, experimental). The request is a
+report of kind `remove`;
 `knowledge.reports.submit` never files one. It names its target in one of two ways:
 
-| `target`     | What the server reads                                                                                                                                                                                                              |
-| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `source_uri` | A transcript's, chat thread's or issue's address, or a Slack or Drive link to it, resolved to the stored address. The namespace's own copy is read as `knowledge.get` reads it, and the report stores the address, never the link. |
-| `memory_id`  | A decision's memory id, read as `memory.get_by_id` reads it, in the namespace the request names. Its origin is `meeting` or `chat`. The report stores the row's identity tuple and key, as a report about a memory does.           |
+| `target`     | What the server reads                                                                                                                                                                                                                       |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `source_uri` | A transcript's or a chat, issue or email thread's address, or a Slack or Drive link to it, resolved to the stored address. The namespace's own copy is read as `knowledge.get` reads it, and the report stores the address, never the link. |
+| `memory_id`  | A decision's memory id, read as `memory.get_by_id` reads it, in the namespace the request names. Its origin is `meeting` or `chat`. The report stores the row's identity tuple and key, as a report about a memory does.                    |
 
 An item the caller cannot read, or that is gone, answers 404 with one message, whatever
 the reason, so a request never says whether a link names something the caller cannot
 read. A mirrored copy answers so too: it is removed where its source is held, and no
 admin of the namespace removes it, so the dashboard offers no request on one. A document
-that is no meeting, chat or issue, and a memory that is not a decision from one, are
-refused 422 with `reason` `not_discussion`. `remove_what` is `item` (keep the meeting,
-thread or issue out of Loom) or `my_words` (remove the requester's words from it), and `note` holds up
-to 2,000 characters for the admins. A token that names no person cannot file one while
-auth is required.
+that is no meeting transcript or chat, issue or email thread, and a memory that is not a
+decision from one, are refused 422 with `reason` `not_discussion`. `remove_what` is
+`item` (keep the meeting or thread out of Loom) or `my_words` (remove the requester's
+words from it), and `note` holds up to 2,000 characters for the admins. A token that
+names no person cannot file one while auth is required.
 
 The report's id hashes the org, the namespace, the requester, the target and
 `remove_what`, and not the note: the same person asking the same thing about the same
@@ -581,6 +582,14 @@ An admin reads a removal request in the queue with the reporter's verified email
 in its own namespace (`cited_document`). Neither is served to anyone else, and neither
 names a legal hold. A directory that cannot be read leaves the email empty and notes
 `knowledge: requester_email_unread` as degraded.
+
+Every reader of a removal request whose address is served also reads what its document
+is (`target_discussion`): `meeting` for a transcript, `chat` for a chat, issue or email
+thread, from the newest stored row of the namespace's own document, deleted or not, in
+one read of the page's addresses; for a decision, the document it cites, in the detail
+an admin reads. It is `''` for a mirrored copy and once the document is purged, and a
+replica one release behind serves none: the dashboard and `loom reports` then name a
+Slack address a thread and any other item a meeting or thread.
 
 ### Resolving a removal request
 
@@ -1279,7 +1288,8 @@ filed**, the Reports tab with Filed by me on (`filed=me` in the address, dropped
 read). A 404 says that the item cannot be read any more and that nothing was sent.
 
 A removal request reads **Removal request** as its kind, and its row names what it asks
-and the address (`remove my words · <address>`). The requester's rows and dialog show
+and the address (`remove my words · <address>`, or `remove this thread · <address>` for a
+chat, issue or email thread). The requester's rows and dialog show
 what was done, dated by the version that wrote it: being removed while the request is
 taken by a document action or an erasure, then done; for an exclusion, out of Loom's
 search and agents, never removed; or the decliner's reason. A request whose change was

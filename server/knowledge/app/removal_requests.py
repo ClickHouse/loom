@@ -1,7 +1,7 @@
 """Removal requests: a participant with read access asks a namespace's admins to take a
-meeting transcript, a chat thread, an issue or a discussion decision out of Loom, or their
-own words in it, and reads what was done (docs/architecture/knowledge-reports.md, "Removal
-requests").
+meeting transcript, a chat, issue or email thread, or a discussion decision out of Loom,
+or their own words in it, and reads what was done (docs/architecture/knowledge-reports.md,
+"Removal requests").
 
 A removal request is a knowledge report of kind `remove`. It is filed by
 `knowledge.reports.request_removal` (viewer), never by `knowledge.reports.submit`, and it
@@ -77,8 +77,8 @@ def _not_recorded() -> rules.ReportRefused:
 
 def _not_discussion() -> ValidationError:
     return ValidationError(
-        "only a meeting transcript, a chat thread, an issue or a decision from one can be asked"
-        " to be removed",
+        "only a meeting transcript, a chat, issue or email thread, or a decision from one can"
+        " be asked to be removed",
         reason="not_discussion",
     )
 

@@ -763,6 +763,7 @@ def _removal(report_id: str = RID, **more: Any) -> dict[str, Any]:
         "target_kind": "document",
         "target_key": "zoom://acme/abc",
         "target_version": 0,
+        "target_discussion": "meeting",
         "problem": "",
         "remove_what": "item",
         **more,
@@ -964,10 +965,33 @@ def test_list_lists_removal_requests_and_file_files_none(
             {
                 "state": "resolved",
                 "target_key": "slack://T1/C1/1700000000.000100",
+                "target_discussion": "",
                 "resolution_action": {"kind": "excluded"},
             },
             [
                 "  asks to remove  the thread",
+                "  action          Done: out of search and agents (excluded, restorable)",
+            ],
+        ),
+        # An issue is a thread, as the server says of its document.
+        (
+            {
+                "state": "taken",
+                "target_key": "https://tracker.example.com/acme/billing/issues/12",
+                "target_discussion": "chat",
+                "resolution_action": {"kind": "deleted_for_good"},
+            },
+            ["  asks to remove  the thread", "  action          Being removed (deleted for good)"],
+        ),
+        # A document the server no longer stores, outside Slack, may be either.
+        (
+            {
+                "state": "resolved",
+                "target_discussion": "",
+                "resolution_action": {"kind": "excluded"},
+            },
+            [
+                "  asks to remove  the meeting or thread",
                 "  action          Done: out of search and agents (excluded, restorable)",
             ],
         ),
@@ -978,6 +1002,18 @@ def test_list_lists_removal_requests_and_file_files_none(
                 "resolution_action": {"kind": "speaker_erasure", "ref": "3f1c"},
             },
             ["  asks to remove  my words", "  action          Being removed by erasure 3f1c"],
+        ),
+        (
+            {
+                "state": "resolved",
+                "remove_what": "my_words",
+                "resolution_action": {"kind": "speaker_erasure", "ref": "3f1c"},
+            },
+            [
+                "  asks to remove  my words",
+                "  action          Done: removed by erasure 3f1c. Copies a legal hold keeps in"
+                " the namespaces this erasure covered are removed when the hold is released.",
+            ],
         ),
         (
             {
@@ -1016,6 +1052,7 @@ def test_show_gives_an_admin_the_requesters_email_and_the_cited_document(
         problem="Please.",
         requester_email="ana@acme.com",
         cited_document="slack://T1/C1/1700000000.000100",
+        target_discussion="chat",
     )
     _wired(monkeypatch, tmp_path, _Server([asked]))
     code, out, _ = _run(capsys, "show", RID)
