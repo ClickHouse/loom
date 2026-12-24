@@ -6,6 +6,7 @@ either authority."""
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 from typing import Any
 
@@ -16,7 +17,7 @@ from server.auth import authz
 from server.core import pg
 from server.memory.api.models_bulk import MemoryBulkGetInput
 from server.memory.api.models_crud import MemoryGetByIdInput, MemoryGetInput
-from server.memory.app import handlers, query
+from server.memory.app import handlers, query, served_superseded
 from server.memory.store import pg_memory
 from server.observability import audit
 
@@ -149,6 +150,122 @@ async def test_a_clickhouse_get_raises_the_row_to_the_usage_totals(
 ) -> None:
     monkeypatch.setattr(pg, "enabled", lambda: False)
     out = await _get()
+    assert _recall(out) == (9, TOTALS["last_recalled_at"])
+    assert len(ch.totals_reads()) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_clickhouse_get_reads_the_usage_totals_beside_its_other_reads(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The totals read and the successors read each wait until the other has started, so a
+    get that read one after the other would time out."""
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    successors_started, totals_started = asyncio.Event(), asyncio.Event()
+
+    async def successors(*_: Any, **__: Any) -> dict[str, str]:
+        successors_started.set()
+        await asyncio.wait_for(totals_started.wait(), 10)
+        return {}
+
+    read = ch.query_all
+
+    async def query_all(sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
+        if "memory_usage_totals" in sql:
+            totals_started.set()
+            await asyncio.wait_for(successors_started.wait(), 10)
+        return await read(sql, params, **kw)
+
+    monkeypatch.setattr(served_superseded, "shown_successors", successors)
+    monkeypatch.setattr(ch, "query_all", query_all)
+    out = await _get()
+    assert _recall(out) == (9, TOTALS["last_recalled_at"])
+
+
+@pytest.mark.asyncio
+async def test_a_clickhouse_get_the_caller_holds_reads_no_usage_totals(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    out = await handlers.handle_memory_get(_get_input(if_version=7))
+    assert out.unchanged
+    assert not ch.totals_reads()
+
+
+@pytest.mark.asyncio
+async def test_a_clickhouse_recall_breakdown_counts_from_the_usage_totals(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    out = await handlers.handle_memory_get(_get_input(include_recall_breakdown=True))
+    assert _recall(out) == (9, TOTALS["last_recalled_at"])
+    assert out.served_count == 9
+    assert len(ch.totals_reads()) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_clickhouse_recall_breakdown_reads_its_agents_beside_the_usage_totals(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The per-agent read and the totals read each wait until the other has started."""
+    from server.memory.store import served
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    agents_started, totals_started = asyncio.Event(), asyncio.Event()
+
+    async def served_by_agent(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        agents_started.set()
+        await asyncio.wait_for(totals_started.wait(), 10)
+        return [{"agent": "mcp", "n": 2, "n_30d": 2, "last_at": RECALLED}]
+
+    read = ch.query_all
+
+    async def query_all(sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
+        if "memory_usage_totals" in sql:
+            totals_started.set()
+            await asyncio.wait_for(agents_started.wait(), 10)
+        return await read(sql, params, **kw)
+
+    monkeypatch.setattr(served, "served_by_agent", served_by_agent)
+    monkeypatch.setattr(ch, "query_all", query_all)
+    out = await handlers.handle_memory_get(_get_input(include_recall_breakdown=True))
+    assert _recall(out) == (9, TOTALS["last_recalled_at"])
+    assert [r.agent for r in out.recall_by_agent] == ["mcp"]
+
+
+@pytest.mark.asyncio
+async def test_a_clickhouse_followed_duplicate_reads_only_the_canonicals_totals(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The canonical's read by id raises it to its totals; the duplicate's are not read."""
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    duplicate = {**HEAD, "status": "duplicate", "duplicate_of": CANONICAL_ID}
+    canonical = {**HEAD, "memory_id": CANONICAL_ID, "memory_key": "c"}
+
+    async def by_id(*_: Any, include_usage_totals: bool = False, **__: Any) -> Any:
+        row = memory_repo.MemoryRow.model_validate({**canonical, "expires_at": None})
+        if include_usage_totals:
+            [row] = await memory_repo.overlay_usage_totals_many([row])
+        return row
+
+    one, read = ch.query_one, ch.query_all
+
+    async def query_one(sql: str, params: Any = None, **kw: Any) -> dict[str, Any] | None:
+        if "value AS value_text" in sql:
+            return dict(duplicate)
+        return await one(sql, params, **kw)
+
+    async def query_all(sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
+        rows = await read(sql, params, **kw)
+        if "memory_usage_totals" in sql:  # the fake's totals, keyed by the canonical's id
+            return [{**r, "memory_id": CANONICAL_ID} for r in rows]
+        return rows
+
+    monkeypatch.setattr(memory_repo, "get_by_id", by_id)
+    monkeypatch.setattr(ch, "query_one", query_one)
+    monkeypatch.setattr(ch, "query_all", query_all)
+    out = await handlers.handle_memory_get(_get_input(follow=True))
+    assert (out.memory_id, out.resolved_from) == (CANONICAL_ID, "k")
     assert _recall(out) == (9, TOTALS["last_recalled_at"])
     assert len(ch.totals_reads()) == 1
 

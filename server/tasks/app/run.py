@@ -1596,7 +1596,9 @@ async def _retain_run_rows(
         mode = "keep"
     if mode == applied:
         return mode, run_retention.Counts()
-    return mode, await _retain(ch, input.org, input.namespace, input.run_id, mode, now)
+    return mode, await _retain(
+        ch, input.org, input.namespace, input.run_id, mode, now, source_operation="run.complete"
+    )
 
 
 async def _retain(
@@ -1608,9 +1610,11 @@ async def _retain(
     now: datetime,
     *,
     memory_ids: list[str] | None = None,
+    source_operation: str,
 ) -> run_retention.Counts:
     """`run_retention.apply` with the deployment's demote factor, floor and expiry
-    grace, on the run's rows or on those of `memory_ids` alone."""
+    grace, on the run's rows or on those of `memory_ids` alone, for the write
+    `source_operation` names."""
     from server.settings import settings
 
     return await run_retention.apply(
@@ -1624,6 +1628,7 @@ async def _retain(
         demote_floor=float(settings.memory_expiry_demote_floor),
         expire_days=int(settings.memory_run_complete_expire_days),
         memory_ids=memory_ids,
+        source_operation=source_operation,
     )
 
 
@@ -1644,15 +1649,30 @@ async def closed_retain(org: str, namespace: str, run_id: str) -> str:
 
 
 async def retain_late_rows(
-    org: str, namespace: str, run_id: str, mode: str, memory_ids: list[str]
+    org: str,
+    namespace: str,
+    run_id: str,
+    mode: str,
+    memory_ids: list[str],
+    *,
+    source_operation: str,
 ) -> None:
     """Apply `mode`, the one `closed_retain` answered before the rows were written, to
     the rows `memory_ids` written under the closed run since, and to no other row of the
     run: a row the close revised is not revised again. Fail-open, as the close's own
-    retention is."""
+    retention is. `source_operation` is the writer of those rows."""
     # Sequential: the rows and their embeddings rows were written a moment ago.
     with sequential_reads():
-        await _retain(get_client(), org, namespace, run_id, mode, _now(), memory_ids=memory_ids)
+        await _retain(
+            get_client(),
+            org,
+            namespace,
+            run_id,
+            mode,
+            _now(),
+            memory_ids=memory_ids,
+            source_operation=source_operation,
+        )
 
 
 async def _record_procedure_runs(

@@ -4,7 +4,9 @@ the erasures ran, then released for publication. After a Postgres restore, each 
 person changed past the point is asked for a full listing, and the head of each document
 whose privacy removal record reads `purged` is deleted; the holds after a ClickHouse
 restore leave such a head out, and its publication parks a delivery of such a document
-unsent (`pg_delivery.publish_due`). After a restore of either store, every document
+unsent (`pg_delivery.publish_due`). A delivery that carries
+`pg_documents.PURGED_NOT_PUBLISHED` is left as it is by the holds, and a publication
+that claims it parks it again. After a restore of either store, every document
 vector index is built again."""
 
 from __future__ import annotations
@@ -34,7 +36,8 @@ Key = tuple[str, str, str]  # (org, namespace, source_uri)
 async def hold(after: datetime, ch: Any, *, page: int = 2000) -> int:
     """Owe again every knowledge head committed after `after`, held parked; returns how
     many. The head of a document whose privacy removal record reads `purged` is left as
-    it is (`purged_heads`), read a page of those heads at a time."""
+    it is (`purged_heads`), read a page of those heads at a time. A delivery parked with
+    `pg_documents.PURGED_NOT_PUBLISHED` is left as it is, and its head is not counted."""
     purged: list[Key] = []
     at: Key | None = None
     while heads := await pg_documents.head_page(at, page, committed_after=after):
@@ -47,7 +50,9 @@ async def hold(after: datetime, ch: Any, *, page: int = 2000) -> int:
 async def hold_documents_behind(ch: Any, *, page: int = 2000) -> int:
     """Every Postgres document head ClickHouse holds at an older version, or not at all,
     owed again and held, a page at a time; returns how many. The head of a document
-    whose privacy removal record reads `purged` is left as it is (`purged_heads`)."""
+    whose privacy removal record reads `purged` is left as it is (`purged_heads`). A
+    delivery parked with `pg_documents.PURGED_NOT_PUBLISHED` is left as it is, and its
+    head is not counted."""
     held = 0
     after: tuple[str, str, str] | None = None
     while True:
@@ -225,7 +230,8 @@ async def publish_held(*, batch: int = 200, passes: int = 1000) -> int:
     """Release what the holds held and publish every knowledge delivery due, as the
     delivery worker would; returns the documents published (see the memory plane's). A
     delivery of a document whose privacy removal record reads `purged` is parked unsent,
-    and records that cannot be read raise (`pg_delivery.publish_due`)."""
+    one that carries `pg_documents.PURGED_NOT_PUBLISHED` is parked again, and records
+    that cannot be read raise (`pg_delivery.publish_due`)."""
     from server.knowledge.app.pg_delivery import publish_due
 
     await pg_documents.release_held()

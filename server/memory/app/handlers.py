@@ -20,7 +20,16 @@ from server.auth import machines
 from server.auth.context import current_auth
 from server.code.app.member_writes import assert_own_row
 from server.core import governance_journal, label_scope, naming, pg, request_work, tenant_slots
-from server.core.ch import get_client
+from server.core.background import register_deferred_task, retrieve_task
+from server.core.ch import (
+    BestEffortClaim,
+    BestEffortSlots,
+    BusyError,
+    best_effort,
+    best_effort_limit,
+    get_client,
+    query_step_tag,
+)
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
 from server.core.errors import (
@@ -54,6 +63,7 @@ from server.memory.api.models_crud import (
     MemoryTouchResult,
     MemoryUnpinInput,
     MemoryUnpinOutput,
+    _RecallByAgent,
 )
 from server.memory.api.models_instructions import InstructionRef
 from server.memory.api.models_kinds import kind_state
@@ -76,6 +86,7 @@ from server.memory.app.code_state import (
     wants_states,
 )
 from server.memory.app.decision_trust import apply_row_trust, row_trust
+from server.memory.app.expiry import FailedMirrors
 from server.memory.app.extract.line_isolation import in_line_rows
 from server.memory.app.get_output import (
     duplicate_of_shown,
@@ -511,37 +522,40 @@ def _nothing_deleted(
 
 
 async def _point_lookup(
-    identity: Any, input: MemoryGetInput, *, usage: bool, wide: bool = True
-) -> Any:
+    identity: Any, input: MemoryGetInput, *, wide: bool = True, fallback_at_once: bool = False
+) -> MemoryRow | None:
     """The row at `input.memory_key` for this identity, else, when `wide`, the same
-    user's row under any agent and session. `usage`: the caller serves the row's usage
-    counters.
+    user's row under any agent and session, with its usage counters as stored: memory.get
+    raises them to the totals (`counted_row`).
 
     A get names a key, not the agent that wrote it: a Claude Code session (agent
     `claude-code`) asking for a key loom_search just served must find the row even when the
-    MCP default agent wrote it. The exact identity is tried first so a caller's own row wins
-    over a namesake; the `*` form is the fallback, filtered to the caller's user, and it
-    answers a live row before another agent's retired one (`reads.WILDCARD_KEY_ORDER`)."""
+    MCP default agent wrote it. The caller's own row wins over a namesake; the `*` form is
+    the fallback, filtered to the caller's user, and it answers a live row before another
+    agent's retired one (`reads.WILDCARD_KEY_ORDER`). With `fallback_at_once` (the memory.get
+    op), on ClickHouse, the fallback is read at once with the own row when its lane
+    (`_fallback_slots`) and the pool each have a slot free, and the lookup stops waiting for
+    it once the own row answers; otherwise it is read after a miss."""
     import server.memory.store as memory_repo
     from server.observability.otel import traced
 
     strong = bool(getattr(input, "_strong_read", False))  # procedure RMW: latest version
-    with_totals = usage and reads_usage_totals()
-    with traced("ch.query.memory", op="point_lookup", memory_key=input.memory_key):
-        row = await memory_repo.get_by_key(
-            identity,
-            input.memory_key,
-            include_usage_totals=with_totals,
-            fresh=True,  # moot here: the caller's own_write_reads makes it one sequential read
-            strong=strong,
-            include_expired=False,  # an expired fact reads as gone, like search
-            scope=request_scope(),
-        )
-    if row is not None or identity.agent == "*" or not wide:
-        return row
-    scope = user_scope(identity.user_id)
+
+    async def read(who: Any, filters: ReadFilters, op: str) -> MemoryRow | None:
+        with traced("ch.query.memory", op=op, memory_key=input.memory_key):
+            return await memory_repo.get_by_key(
+                who,
+                input.memory_key,
+                # moot here: the caller's own_write_reads makes it one sequential read
+                fresh=True,
+                strong=strong,
+                include_expired=False,  # an expired fact reads as gone, like search
+                scope=filters,
+            )
+
+    scope = user_scope(identity.user_id) if wide and identity.agent != "*" else None
     if scope is None:
-        return None
+        return await read(identity, request_scope(), "point_lookup")
     namespace_wide = memory_repo.Identity(
         org=identity.org,
         namespace=identity.namespace,
@@ -549,17 +563,44 @@ async def _point_lookup(
         user_id=identity.user_id,
         session_id="*",
     )
-    with traced("ch.query.memory", op="point_lookup_wide", memory_key=input.memory_key):
-        row = await memory_repo.get_by_key(
-            namespace_wide,
-            input.memory_key,
-            include_usage_totals=with_totals,
-            fresh=True,
-            strong=strong,
-            include_expired=False,
-            scope=scope,
-        )
-    return row if row is not None and same_user(row, identity) else None
+    read_any_agent = functools.partial(read, namespace_wide, scope, "point_lookup_wide")
+    any_agent_task = None
+    if fallback_at_once and not pg.enabled():
+        # Built outside the lane and kept for the request (`namespace_labels.scope_memo`),
+        # so the lookup reuses it and is the lane's only statement.
+        await label_scope.scope(identity.org, [identity.namespace])
+        claim = BestEffortClaim(_fallback_slots(), width=asyncio.Semaphore(1))
+        # Not `create_deferred_task`: on a miss this is the get's own read, so it keeps the
+        # request's ClickHouse blocks. Not cancelled after a hit: that closes its pooled
+        # connection.
+        with best_effort(claim), query_step_tag("any_agent_at_once"):
+            any_agent_task = asyncio.create_task(
+                read_any_agent(), name="memory.get any-agent lookup"
+            )
+        register_deferred_task(any_agent_task)
+        any_agent_task.add_done_callback(retrieve_task)
+    try:
+        own = await read(identity, request_scope(), "point_lookup")
+    except asyncio.CancelledError:
+        if any_agent_task is not None:
+            any_agent_task.cancel()  # the get was cut
+        raise
+    if own is not None:
+        return own
+    if any_agent_task is None:
+        found = await read_any_agent()
+    else:
+        try:
+            found = await any_agent_task
+        except BusyError:  # no slot was free at once: read it in turn
+            found = await read_any_agent()
+    return found if found is not None and same_user(found, identity) else None
+
+
+@functools.cache
+def _fallback_slots() -> BestEffortSlots:
+    """The lane of memory.get's at-once any-agent lookups (`ch.best_effort_limit`)."""
+    return BestEffortSlots(limit=best_effort_limit())
 
 
 def _within_read_scope(input: MemoryGetInput) -> MemoryGetInput:
@@ -616,7 +657,7 @@ async def readable_version(input: MemoryGetInput, *, exact: bool = False) -> Rea
         session_id=input.session_id,
     )
     with own_write_reads():
-        row = await _point_lookup(identity, input, usage=False, wide=not exact)
+        row = await _point_lookup(identity, input, wide=not exact)
     if row is None:
         return None
     return ReadableRow(
@@ -734,7 +775,12 @@ async def namespace_head_versions(
     }
 
 
-async def handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
+async def handle_memory_get(
+    input: MemoryGetInput, *, fallback_at_once: bool = False
+) -> MemoryGetOutput:
+    """memory.get. `fallback_at_once` is the op's: on ClickHouse it reads the any-agent row
+    beside the own row and leaves that read running after an own-row hit, which a caller in
+    process that bounds and awaits its reads must not have (`_point_lookup`)."""
     from server.operations import read_projection
 
     input = _within_read_scope(input)
@@ -768,7 +814,7 @@ async def handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
     from server.core.ch import own_write_reads
 
     with own_write_reads():  # the value a set/update just wrote
-        out = await _handle_memory_get(input)
+        out = await _handle_memory_get(input, fallback_at_once=fallback_at_once)
     out._projection = keep
     if out.found and not out.unchanged:  # an unchanged poll exposes no body
         from server.memory.app.query import _record_read_exposure
@@ -781,7 +827,7 @@ async def handle_memory_get_op(input: MemoryGetInput) -> MemoryGetOutput:
     """The memory.get op: `handle_memory_get`, and for a key the namespace holds no row of,
     the caller's own private note under it, else where it looked (`searched`). Only the op
     answers a note: a handler that reads a team's row in process never gets one."""
-    out = await handle_memory_get(input)
+    out = await handle_memory_get(input, fallback_at_once=True)
     if out.found:
         return out
     another_time = any(v is not None for v in (input.as_of, input.known_as_of, input.version))
@@ -895,7 +941,41 @@ async def _names_replaced(input: MemoryGetInput, row: MemoryRow) -> names_replac
     return await names_replaced.row_marks(input.org, row, op="memory.get")
 
 
-async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
+async def _counted_row(row: MemoryRow, *, followed: bool) -> MemoryRow:
+    """`row` with the usage totals `memory.get` serves; nothing else in its gather reads a
+    counter."""
+    import server.memory.store as memory_repo
+
+    if followed:
+        return row  # a followed canonical carries its totals
+    if not reads_usage_totals():
+        return row  # a Postgres head carries its folded counters
+    [counted] = await memory_repo.overlay_usage_totals_many([row])
+    return counted
+
+
+async def _recall_breakdown_rows(
+    input: MemoryGetInput, row: MemoryRow
+) -> list[dict[str, Any]] | None:
+    """The recall breakdown's rows, keyed on the key's live rows inside the reader's
+    scope: an agent read puts its event on the newest copy of the key in its own scope,
+    which need not be the row this read resolved. A reader narrowed to one user never
+    counts another's copy. None without the breakdown, or when the read failed."""
+    if not input.include_recall_breakdown:
+        return None
+    from server.memory.store.served import served_by_agent
+
+    try:
+        return await served_by_agent(row.org, row.namespace, row.memory_key, scope=request_scope())
+    except Exception as e:  # noqa: BLE001 — the served figures are optional detail on memory.get
+        degradations.partial("memory.get", "served_unread", e)
+        log.warning("served lookup failed (non-fatal): %s", e)
+        return None
+
+
+async def _handle_memory_get(
+    input: MemoryGetInput, *, fallback_at_once: bool = False
+) -> MemoryGetOutput:
     import server.memory.store as memory_repo
 
     # Chunk-prefixed keys come from memory.search chunk hits; route to
@@ -911,7 +991,7 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         session_id=input.session_id,
     )
     _prepare_names(input)
-    row = await _point_lookup(identity, input, usage=True)
+    row = await _point_lookup(identity, input, fallback_at_once=fallback_at_once)
     if row is None:
         return await _get_miss(identity, input.memory_key)
 
@@ -943,29 +1023,6 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
     from server.memory.app.read_receipts import note_row
 
     note_row(row)  # past the unchanged poll: this answer carries the row
-    recall_by_agent: list[_RecallByAgent] = []
-    served: dict[str, Any] = {}
-    if input.include_recall_breakdown:
-        # Keyed on the key's live rows inside the reader's scope: an agent read puts its
-        # event on the newest copy of the key in its own scope, which need not be the row
-        # this read resolved. A reader narrowed to one user never counts another's copy.
-        try:
-            from server.memory.api.models_crud import _RecallByAgent
-            from server.memory.store.served import served_by_agent
-
-            agent_rows = await served_by_agent(
-                row.org, row.namespace, row.memory_key, scope=request_scope()
-            )
-            served = served_totals(agent_rows, row.recall_count, row.last_recalled_at)
-            recall_by_agent = [
-                _RecallByAgent(agent=str(r["agent"]), count=int(r["n_30d"]), last_at=r["last_at"])
-                for r in sorted(agent_rows, key=lambda r: -int(r["n_30d"]))
-                if int(r["n_30d"]) > 0
-            ]
-        except Exception as e:  # noqa: BLE001 — the served figures are optional detail on memory.get
-            degradations.partial("memory.get", "served_unread", e)
-            log.warning("served lookup failed (non-fatal): %s", e)
-
     from server.memory.app.query import _canonical_keys_for_rows
 
     canonical = await _canonical_keys_for_rows(input.org, input.namespace, [row])
@@ -1009,7 +1066,7 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         states,
         served_events,
         refs,
-        (upstream_read, replaced),
+        (upstream_read, replaced, counted, agent_rows),
         trust,
     ) = await asyncio.gather(
         shown_successors(input.org, input.namespace, [row]),
@@ -1017,7 +1074,12 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         events(),
         instruction_refs(),
         # Nested: `gather` is typed for six awaitables at most.
-        asyncio.gather(upstream(), _names_replaced(input, row)),
+        asyncio.gather(
+            upstream(),
+            _names_replaced(input, row),
+            _counted_row(row, followed=resolved_from is not None),
+            _recall_breakdown_rows(input, row),
+        ),
         row_trust(
             input.org,
             row,
@@ -1026,8 +1088,17 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
             guidance_op="memory.get",
         ),
     )
+    recall_by_agent: list[_RecallByAgent] = []
+    served: dict[str, Any] = {}
+    if agent_rows is not None:
+        served = served_totals(agent_rows, counted.recall_count, counted.last_recalled_at)
+        recall_by_agent = [
+            _RecallByAgent(agent=str(r["agent"]), count=int(r["n_30d"]), last_at=r["last_at"])
+            for r in sorted(agent_rows, key=lambda r: -int(r["n_30d"]))
+            if int(r["n_30d"]) > 0
+        ]
     out = row_output(
-        row,
+        counted,
         sha=sha,
         canonical_key=(
             str(row.memory_key) if resolved_from is not None else canonical.get(input.memory_key)
@@ -2410,7 +2481,10 @@ def _touch_rows(
 
 
 async def handle_memory_touch(
-    input: MemoryTouchInput, *, expected_version: int | None = None
+    input: MemoryTouchInput,
+    *,
+    expected_version: int | None = None,
+    failed: FailedMirrors | None = None,
 ) -> MemoryTouchOutput:
     """Change only the expiry: write a new RMT(version) row with the same
     value and every other column, and the new (or cleared)
@@ -2423,20 +2497,29 @@ async def handle_memory_touch(
     `expected_version`, for a call with one `memory_key`, is the head its caller
     resolved: the touch is written only over that version (409 when the key's live
     head is another or gone, and the insert is exact), so an expiry built from a head
-    never lands above a write its caller did not see."""
+    never lands above a write its caller did not see.
+
+    `failed` collects a failed search mirror for a caller that records its rows' failures
+    once (`memory.apply`); without it the touch records its own."""
     if expected_version is not None and input.memory_keys:
         raise ValueError("`expected_version` names the head of one `memory_key`")
     if input.memory_keys:
-        return await protection_gate.rejudged(functools.partial(_touch, input))
-    return await _touch(input, expected_version=expected_version)
+        return await protection_gate.rejudged(functools.partial(_touch, input, failed=failed))
+    return await _touch(input, expected_version=expected_version, failed=failed)
 
 
 async def _touch(
-    input: MemoryTouchInput, *, expected_version: int | None = None
+    input: MemoryTouchInput,
+    *,
+    expected_version: int | None = None,
+    failed: FailedMirrors | None = None,
 ) -> MemoryTouchOutput:
     """One pass of `handle_memory_touch`."""
     import server.memory.store as memory_repo
 
+    own = failed is None
+    if failed is None:
+        failed = FailedMirrors("memory.touch")
     ch = get_client()
     ident = memory_repo.Identity(
         org=input.org,
@@ -2511,7 +2594,8 @@ async def _touch(
         # expiry there or a touched row vanishes from search at its old expiry. A versioned
         # re-emit of the keys' live embedding rows, not an in-place UPDATE (which would leave
         # a patch part on the vector table); many keys go as one batch. Non-fatal: the
-        # loom.memory write above already committed.
+        # loom.memory write above already committed, and a failure is recorded for
+        # `projection_repair`, which copies each head's expiry onto its vectors.
         mirror = [
             (
                 (r.org, r.namespace, r.agent, r.user_id, r.session_id, r.memory_key),
@@ -2537,6 +2621,10 @@ async def _touch(
                 await memory_repo.reemit_embedding_rows_for_keys(mirror, ch=ch, of_content=hashes)
             except Exception as e:  # noqa: BLE001 — expiry mirror is best-effort; memory rows already updated
                 log.warning("memory_embeddings expiry mirror failed (non-fatal): %s", e)
+                # A replayed demote copies the head's expiry, confidence and tags.
+                failed.add([(key, versions[key[-1]], "demote") for key, _ in mirror], e)
+            if own:
+                await failed.record()
 
     results = [
         MemoryTouchResult(

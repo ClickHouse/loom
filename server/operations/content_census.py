@@ -1848,7 +1848,6 @@ NOT_CONTENT: dict[str, str] = {
     "server.memory.api.models_suggestions:Suggestion.workstream": "own_name",
     "server.memory.api.models_suggestions:SuggestionDecided.code": "enum",
     "server.memory.api.models_suggestions:SuggestionEdge.relation": "enum",
-    "server.memory.api.models_temporal:MemoryChange.source_trace": "not_content:free text the version's writer sent as where it came from, not the memory's text",
     "server.memory.api.models_temporal:MemoryChange.version_after_text": "version",
     "server.memory.api.models_temporal:MemoryChange.version_before_text": "version",
     "server.memory.api.models_temporal:MemoryChangesOutput.counts": "count",

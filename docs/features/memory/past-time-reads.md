@@ -239,7 +239,10 @@ A key that never existed, a key of another namespace or user, and a key dropped 
 of the first two reasons, or as a `high` key past its expiry under no window, answer
 alike, coverage included. `memory.history` applies the same rules: it lists a revision,
 a delete aside, only where a read of that version would serve it or answer with its
-marker.
+marker. A key can hold a row today in the namespace and one in its derived shadow
+([reading a shadow](../../architecture/labels.md#reading-a-shadow)): the rules judge the
+row a read with no time field serves, a served row before a newer one, under either
+memory authority.
 
 `memory.get_by_id` finds the id's namespace as a read with no time field does, so it
 leaves a soft-deleted namespace out: an id only such a namespace holds answers as one
@@ -650,8 +653,10 @@ LOOM_PAST_TIME_KEYS=5000 pytest tests/integration/test_past_time_search_scale.py
 
 `memory.changes` lists the keys whose newest version differs between two record times,
 with the kind of each change (`added`, `revised`, `retired`, `deleted` or `restored`),
-the two versions and no text. Its `coverage` block has the shape described above, and
-`counts` holds the changed keys of each kind over the whole window on every page
+the two versions, the writer's `source_trace` and no memory text. Its `coverage` block
+has the shape described above, and `counts` holds the changed keys of each kind over the
+whole window on every page. A page never holds a key that a read by key would not serve,
+and the counts hold one only when its head changes while the read runs
 ([what changed between two times](./history-and-provenance.md#what-changed-between-two-times-memorychanges)).
 `memory.history` takes `since`, `until` and `cursor` to page one key's revisions in a
 period.
@@ -996,8 +1001,8 @@ time field leaves as the record of a read: an exposure-ledger row of the keys se
 item a read by key or a search served with its text, marked with the record time the
 answer was read at; and a `memory.sensitive_read` audit row for each served value of a
 `high` key.
-`memory.changes` serves no text and leaves the exposure-ledger row of the keys a page
-named; `namespace.history_coverage` leaves nothing.
+`memory.changes` serves no memory text and leaves the exposure-ledger row of the keys a
+page lists; `namespace.history_coverage` leaves nothing.
 
 ## Consistency
 
