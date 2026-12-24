@@ -5905,8 +5905,8 @@ export interface ErasureExportInput {
   /** Include tombstoned memory and conversation rows. Default True: subject has the right to know what was held about them, even if pending deletion. */
   include_tombstoned?: boolean;
   section_limit?: number;
-  /** A section's `next.arguments.cursor`: the call then answers that section's next page alone, as of the first page. Unset: the first page of every section. */
   cursor?: string;
+  last_cursor?: string;
 }
 
 export interface ErasureExportSection {

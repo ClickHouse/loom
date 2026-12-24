@@ -778,10 +778,10 @@ def test_a_turn_written_between_the_size_pass_and_the_text_read_is_not_served() 
 
     class _Racing:
         async def query_all(self, sql, params=None, **_k):
-            if "bytes_before_previous" in sql:
+            if "rows_read" in sql:
                 return [
-                    {**key("t1", 1, "m1"), "bytes_before": 0},
-                    {**key("t9", 1, "m9"), "bytes_before": 6},
+                    {**key("t1", 1, "m1"), "rows_read": 2},
+                    {**key("t9", 1, "m9"), "rows_read": 2},
                 ]
             # A turn appended to t1 meanwhile sorts before t9's and takes its place.
             assert params["kept"] == 2
@@ -818,8 +818,8 @@ def test_two_measured_copies_of_one_turn_are_both_served() -> None:
 
     class _Twice:
         async def query_all(self, sql, params=None, **_k):
-            if "bytes_before_previous" in sql:
-                return [{**turn, "bytes_before": 0}, {**turn, "bytes_before": 6}]
+            if "rows_read" in sql:
+                return [{**turn, "rows_read": 2}, {**turn, "rows_read": 2}]
             assert params["kept"] == 2
             return [{**turn, "is_saved": True}, {**turn, "is_saved": False}]
 
@@ -854,9 +854,9 @@ def test_the_turns_stop_at_the_row_limit_without_reading_the_next_ones_text() ->
 
     class _Full:
         async def query_all(self, sql, params=None, **_k):
-            if "bytes_before_previous" in sql:
-                assert params["lim"] == 3
-                return [{**turn(m), "bytes_before": 0} for m in ("m1", "m2", "m3")]
+            if "rows_read" in sql:
+                assert params["lim"] == 3 and "WITH TIES" in sql
+                return [{**turn(m), "rows_read": 3} for m in ("m1", "m2", "m3")]
             assert params["kept"] == 2 and params["last_mid"] == "m2"
             return [turn("m1"), turn("m2")]
 
@@ -876,17 +876,15 @@ def test_the_turns_stop_at_the_row_limit_without_reading_the_next_ones_text() ->
 
 
 def test_an_uncounted_copy_that_ties_on_the_last_key_is_not_served() -> None:
-    """Two copies of one turn share its sort key; when the text read returns the copy the
-    size pass left out, it is dropped by its size and the section says rows are missing."""
+    """Two copies of one turn share its sort key; when the text read returns a copy the
+    size pass never measured (written meanwhile), it is dropped by its size and the
+    section says rows are missing."""
     key = {"namespace": STD, "thread_id": "t1", "ts": datetime(2026, 1, 1), "msg_id": "m1"}
 
     class _Tie:
         async def query_all(self, sql, params=None, **_k):
-            if "bytes_before_previous" in sql:
-                return [
-                    {**key, "row_bytes": 6, "bytes_before": 0},
-                    {**key, "row_bytes": 999, "bytes_before": 6},
-                ]
+            if "rows_read" in sql:
+                return [{**key, "row_bytes": 6, "rows_read": 1}]
             return [{**key, "row_bytes": 999, "content": "huge"}]
 
     got, left_out = asyncio.run(
@@ -902,6 +900,97 @@ def test_an_uncounted_copy_that_ties_on_the_last_key_is_not_served() -> None:
         )
     )
     assert got == [] and left_out
+
+
+def test_a_page_keeps_a_turns_copies_together() -> None:
+    """The copies of one turn tie on the key the next page reads past: a page that cannot
+    hold them all ends before them, and one turn with more copies than a page is served
+    whole."""
+
+    def copy(msg: str, n: int) -> dict:
+        ts = datetime(2026, 1, 1)
+        row = {"namespace": STD, "thread_id": "t1", "ts": ts, "msg_id": msg, "row_bytes": n}
+        return {**row, "rows_read": 3}
+
+    class _Copies:
+        def __init__(self, sizes: list[dict]) -> None:
+            self.sizes = sizes
+            self.kept = 0
+
+        async def query_all(self, sql, params=None, **_k):
+            if "rows_read" in sql:
+                return self.sizes
+            self.kept = params["kept"]
+            return [{k: v for k, v in r.items() if k != "rows_read"} for r in self.sizes]
+
+    def read(sizes: list[dict], limit: int) -> tuple[list[str], bool, int]:
+        ch = _Copies(sizes)
+        got, more = asyncio.run(
+            store_exports.export_conversations(
+                ORG,
+                "namespace",
+                STD,
+                include_tombstoned=True,
+                limit=limit,
+                max_bytes=100,
+                as_of=_AS_OF,
+                ch=ch,
+            )
+        )
+        return [r["msg_id"] for r in got], more, ch.kept
+
+    # m1's two copies do not fit beside m0: the page ends before them.
+    assert read([copy("m0", 6), copy("m1", 6), copy("m1", 7)], 2) == (["m0"], True, 1)
+    # Three copies of m1 on a page of two: all three, and another page may follow.
+    assert read([copy("m1", 6), copy("m1", 7), copy("m1", 8)], 2) == (["m1"] * 3, True, 3)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize(("limit", "max_bytes"), [(1, 1000), (2, 1000), (10, 1)])
+def test_a_walk_serves_each_copy_of_a_turn_once(limit: int, max_bytes: int) -> None:
+    """Run on clickhouse-local: a turn written twice (a tombstone beside the row) is read
+    with both copies on one page, whatever the page's rows or bytes, and the walk past
+    each page's last key serves every row once."""
+    copies = [
+        _TURNS,
+        "INSERT INTO loom.conversations (org, namespace, agent, thread_id, msg_id, role,"
+        " content, user_id, ts, is_saved, saved_at, tombstoned_at) VALUES"
+        f" ('{ORG}', '{STD}', 'bot', 't1', 'm-turn', 'user', 'bbbb', 'u1',"
+        " '2026-01-01 00:00:02.500', false, NULL, '2026-01-04 00:00:00')",
+    ]
+
+    class _Local:
+        async def query_all(self, sql, params=None, **_k):
+            rows = run([ddl("conversations"), *copies], sql, params)
+            return [{**r, "ts": datetime.fromisoformat(r["ts"])} if "ts" in r else r for r in rows]
+
+    served: list[tuple[str, bool]] = []
+    after = None
+    for _ in range(10):
+        got, more = asyncio.run(
+            store_exports.export_conversations(
+                ORG,
+                "user_id",
+                "u1",
+                include_tombstoned=True,
+                limit=limit,
+                max_bytes=max_bytes,
+                as_of=_AS_OF,
+                shown=_NO_COLLECTIONS,
+                after=after,
+                ch=_Local(),
+            )
+        )
+        served += [(r["msg_id"], r["tombstoned_at"] is not None) for r in got]
+        if not more:
+            break
+        after = store_exports.CONVERSATION_KEY.of(got[-1])
+    assert sorted(served) == [
+        ("m-gone", True),
+        ("m-saved", False),
+        ("m-turn", False),
+        ("m-turn", True),
+    ]
 
 
 def test_under_postgres_the_memory_section_reads_the_authoritys_heads(monkeypatch) -> None:

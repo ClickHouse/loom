@@ -3557,15 +3557,15 @@
           "requester",
           "include_tombstoned",
           "section_limit",
-          "cursor"
+          "cursor",
+          "last_cursor"
         ],
         "export_namespace": [
           "namespace",
           "requester"
         ],
-        "export_section_pages": [
-          "first",
-          "section"
+        "export_pages": [
+          "first"
         ],
         "export_user_id": [
           "user_id",

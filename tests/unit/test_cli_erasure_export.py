@@ -95,6 +95,8 @@ def test_the_export_follows_every_page_into_one_private_file(
     code, printed, err = _export(capsys, *argv, "--out", str(out))
     assert (code, err) == (0, "")
     assert [c.get("cursor") for c in server.calls] == [None, "m2", "m3", "a2"]
+    # Each continuation names the cursor of the call before, across sections.
+    assert [c.get("last_cursor") for c in server.calls] == [None, None, "m2", "m3"]
     assert server.calls[0]["section_limit"] == 2 and server.calls[1]["org"] == "dev"
     assert partial_seen == [False, True, True, True] and not Path(f"{out}.partial").exists()
     assert stat.S_IMODE(os.stat(out).st_mode) == 0o600
@@ -133,8 +135,64 @@ def test_a_refused_page_leaves_no_file_and_names_the_page(
         capsys, "export", "--user-id", "u-42", "--requester", "r", "--out", str(out)
     )
     assert code == 1
-    assert err == "loom erasure: page 3 (memory): AUTH_INSUFFICIENT: not an admin\n"
+    assert err == (
+        "loom erasure: page 3 (memory): AUTH_INSUFFICIENT: not an admin; nothing was written\n"
+    )
     assert not out.exists() and not Path(f"{out}.partial").exists()
+
+
+def test_an_expired_page_discards_the_file_and_says_so(
+    server: _Server, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    out = tmp_path / "u-42.json"
+    detail = {"code": "VALIDATION", "message": "expired", "reason": "page_expired"}
+    server.seen = lambda body: (422, {"detail": detail}) if body.get("cursor") == "m2" else None
+    code, _, err = _export(
+        capsys, "export", "--user-id", "u-42", "--requester", "r", "--out", str(out)
+    )
+    assert code == 1
+    assert err == (
+        "loom erasure: page 2 (memory): This export's pages expired before it finished, so "
+        "the file was incomplete and has been discarded.\n"
+    )
+    assert not out.exists() and not Path(f"{out}.partial").exists()
+
+
+def test_a_first_page_cut_with_no_next_page_leaves_no_file(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """A server a release behind cuts a section at the limit and names no next page:
+    following it would leave rows out, so nothing is written."""
+    cut = {**FIRST, "memory": {"rows": [{"k": 1}], "count": 1, "truncated": True}}
+    server = _wired(monkeypatch, tmp_path, _Server(cut, PAGES))
+    out = tmp_path / "u-42.json"
+    code, _, err = _export(
+        capsys, "export", "--user-id", "u-42", "--requester", "r", "--out", str(out)
+    )
+    assert code == 1
+    assert err.splitlines() == [
+        "loom erasure export: not applied by this server: cursor; try again after the upgrade",
+        "loom erasure: page 2 (memory): nothing was written",
+    ]
+    assert len(server.calls) == 1
+    assert not out.exists() and not Path(f"{out}.partial").exists()
+
+
+def test_a_file_made_at_the_name_meanwhile_is_kept(
+    server: _Server, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    out = tmp_path / "u-42.json"
+
+    def seen(body: dict[str, Any]) -> None:
+        if body.get("cursor") == "a2":
+            out.write_text("mine")
+
+    server.seen = seen  # type: ignore[assignment]
+    code, _, err = _export(
+        capsys, "export", "--user-id", "u-42", "--requester", "r", "--out", str(out)
+    )
+    assert (code, err) == (1, f"loom erasure: {out} exists: nothing was written\n")
+    assert out.read_text() == "mine" and not Path(f"{out}.partial").exists()
 
 
 def test_a_page_answered_without_the_cursor_leaves_no_file(

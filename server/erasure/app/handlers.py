@@ -13,7 +13,7 @@ import logging
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, cast
 
@@ -474,7 +474,7 @@ _KeyPage = tuple[list[dict[str, object]], tuple[Any, ...] | None]
 class _Export:
     """What every section of one export call reads by."""
 
-    input: ErasureExportInput
+    request: ErasureExportInput
     shown: erasure_exports.Shown
     as_of: datetime  # naive UTC: the instant the first page answered as of
     # The scopes the per-user sections read, in turn: the export's own, or the Loom user
@@ -484,11 +484,11 @@ class _Export:
 
     @property
     def org(self) -> str:
-        return self.input.org
+        return self.request.org
 
     @property
     def limit(self) -> int:
-        return self.input.section_limit
+        return self.request.section_limit
 
 
 def _page(rows: Sequence[Any], limit: int, key: erasure_exports.Key) -> _KeyPage:
@@ -572,20 +572,20 @@ def _label_high(rows: list[dict[str, object]], fields: tuple[str, ...]) -> None:
 
 
 async def _export_conversations(
-    x: _Export, scope_type: str, scope_value: str, after: Sequence[Any] | None
+    export: _Export, scope_type: str, scope_value: str, after: Sequence[Any] | None
 ) -> _KeyPage:
     """A page of turns: `section_limit` rows and the byte budget, whichever ends it
     first. A page that served nothing though rows were measured (written or deleted
     meanwhile) reads again from its own position."""
     turns, more = await erasure_exports.export_conversations(
-        x.org,
+        export.org,
         scope_type,
         scope_value,
-        include_tombstoned=x.input.include_tombstoned,
-        limit=x.limit,
+        include_tombstoned=export.request.include_tombstoned,
+        limit=export.limit,
         max_bytes=settings.erasure_export_conversation_max_bytes,
-        as_of=x.as_of,
-        shown=x.shown,
+        as_of=export.as_of,
+        shown=export.shown,
         after=after,
     )
     rows = [_serialize_row(r) for r in turns]
@@ -598,7 +598,7 @@ async def _export_conversations(
 
 
 async def _export_threads(
-    x: _Export, scope_type: str, scope_value: str, after: Sequence[Any] | None
+    export: _Export, scope_type: str, scope_value: str, after: Sequence[Any] | None
 ) -> _KeyPage:
     # Under Postgres the thread heads: ClickHouse holds their projection.
     read = (
@@ -607,15 +607,15 @@ async def _export_threads(
         else erasure_exports.export_conversation_threads
     )
     threads = await read(
-        x.org,
+        export.org,
         scope_type,
         scope_value,
-        include_tombstoned=x.input.include_tombstoned,
-        limit=x.limit + 1,
-        shown=x.shown,
+        include_tombstoned=export.request.include_tombstoned,
+        limit=export.limit + 1,
+        shown=export.shown,
         after=after,
     )
-    rows, last = _page(threads, x.limit, erasure_exports.THREAD_KEY)
+    rows, last = _page(threads, export.limit, erasure_exports.THREAD_KEY)
     await asyncio.to_thread(_label_high, rows, _THREAD_TEXT)
     return rows, last
 
@@ -709,16 +709,16 @@ async def _as_the_caller_reads(
 
 
 async def _user_rows(
-    x: _Export, section: str, scope_type: str, scope_value: str, after: Sequence[Any] | None
+    export: _Export, section: str, scope_type: str, scope_value: str, after: Sequence[Any] | None
 ) -> _KeyPage:
     """One page of a per-user section within one subject."""
-    org, limit, shown = x.org, x.limit, x.shown
+    org, limit, shown = export.org, export.limit, export.shown
     if section == "memory":
         return await _export_memory(
             org,
             scope_type,
             scope_value,
-            include_tombstoned=x.input.include_tombstoned,
+            include_tombstoned=export.request.include_tombstoned,
             limit=limit,
             shown=shown,
             after=after,
@@ -728,17 +728,17 @@ async def _user_rows(
             org, scope_type, scope_value, limit=limit, shown=shown, after=after
         )
     if section == "conversations":
-        return await _export_conversations(x, scope_type, scope_value, after)
+        return await _export_conversations(export, scope_type, scope_value, after)
     if section == "conversation_threads":
-        return await _export_threads(x, scope_type, scope_value, after)
+        return await _export_threads(export, scope_type, scope_value, after)
     if section == "agent_events":
         rows, last = await _export_agent_events(
-            org, scope_type, scope_value, limit=limit, shown=shown, after=after, as_of=x.as_of
+            org, scope_type, scope_value, limit=limit, shown=shown, after=after, as_of=export.as_of
         )
         ledger, _ = await _as_the_caller_reads(org, rows, [])
         return ledger, last
     rows, last = await _export_audit_log(
-        org, scope_type, scope_value, limit=limit, shown=shown, after=after, as_of=x.as_of
+        org, scope_type, scope_value, limit=limit, shown=shown, after=after, as_of=export.as_of
     )
     _, audited = await _as_the_caller_reads(org, [], rows)
     return audited, last
@@ -754,66 +754,77 @@ _SECTION_KEYS: dict[str, erasure_exports.Key] = {
 }
 
 
-async def _user_page(x: _Export, section: str, after: Mapping[str, Any] | None) -> _Page:
-    """A per-user section's page: each subject's rows in turn, the position naming the
-    subject (`u`) and the key of the last row served (`k`). A subject with no rows left
-    passes to the next in the same call."""
-    i = int(after["u"]) if after else 0
-    raw: list[Any] = list(after["k"]) if after else []
+async def _user_page(export: _Export, section: str, after: Mapping[str, Any] | None) -> _Page:
+    """A per-user section's page: each subject's rows in turn, the position holding the
+    key of the last row served (`k`) and, in a person's export, the user id whose rows
+    it reads (`u`). A subject with no rows left passes to the next in the same call."""
+    values = [value for _type, value in export.subjects]
+    i, raw = 0, []
+    if after is not None:
+        raw = list(after["k"])
+        if "u" in after:
+            if after["u"] not in values:
+                raise not_issued()
+            i = values.index(after["u"])
     key = _SECTION_KEYS[section]
-    while i < len(x.subjects):
-        scope_type, scope_value = x.subjects[i]
+
+    def position(i: int, last: list[Any]) -> dict[str, Any]:
+        return {"k": last} if export.person is None else {"u": values[i], "k": last}
+
+    while i < len(values):
+        scope_type, scope_value = export.subjects[i]
         rows, last = await _user_rows(
-            x, section, scope_type, scope_value, key.load(raw) if raw else None
+            export, section, scope_type, scope_value, key.load(raw) if raw else None
         )
         if last is not None:
-            return rows, {"u": i, "k": erasure_exports.as_json(last)}
+            return rows, position(i, erasure_exports.as_json(last))
         i, raw = i + 1, []
         if rows:
-            return rows, ({"u": i, "k": []} if i < len(x.subjects) else None)
+            return rows, (position(i, []) if i < len(values) else None)
     return [], None
 
 
-async def _receipts_page(x: _Export, after: Mapping[str, Any] | None) -> _Page:
+async def _receipts_page(export: _Export, after: Mapping[str, Any] | None) -> _Page:
     """The read receipts of the scope the caller reads, as `audit.reads` decides who reads
     which: a namespace's, a list's names', a user's under every spelling the directory ties
     to it, or a person's identifiers in the namespaces the preview searched."""
-    input = x.input
-    namespace = input.scope_value if input.scope_type == "namespace" else None
+    request = export.request
+    org, scope_type, scope_value = request.org, request.scope_type, request.scope_value
+    namespace = scope_value if scope_type == "namespace" else None
     names: list[str] | None = None
     people: list[str] | None = None
-    if input.scope_type == "user_id":
-        people = sorted({s.lower() for s in await aliases.spellings(input.org, input.scope_value)})
-    elif x.person is not None:
-        names = list(x.person.namespaces)
-        people = await person_export.receipt_people(x.person)
-    elif input.scope_type == "namespace_list":
-        names = scope_namespaces(input.scope_type, input.scope_value)
+    if scope_type == "user_id":
+        people = sorted({s.lower() for s in await aliases.spellings(org, scope_value)})
+    elif export.person is not None:
+        names = list(export.person.namespaces)
+        people = await person_export.receipt_people(export.person)
+    elif scope_type == "namespace_list":
+        names = scope_namespaces(scope_type, scope_value)
     return await export_receipts.export_page(
-        input.org,
+        org,
         namespace=namespace,
         namespaces=names,
         people=people,
-        as_of=x.as_of.replace(tzinfo=UTC),
+        as_of=export.as_of.replace(tzinfo=UTC),
         after=after,
-        limit=x.limit,
+        limit=export.limit,
     )
 
 
-async def _section_page(x: _Export, section: str, after: Mapping[str, Any] | None) -> _Page:
+async def _section_page(export: _Export, section: str, after: Mapping[str, Any] | None) -> _Page:
     """One page of `section` from `after` (None: its first), each high row it serves
     audited as a read by key is."""
     if section == export_pages.RECEIPTS:
-        return await _receipts_page(x, after)
+        return await _receipts_page(export, after)
     if section in export_pages.PERSON_SECTIONS:
-        assert x.person is not None  # a person section is a `speaker` export's alone
-        rows, nxt = await person_export.page(x.person, section, after, x.limit)
+        assert export.person is not None  # a person section is a `speaker` export's alone
+        rows, nxt = await person_export.page(export.person, section, after, export.limit)
         page: _Page = (cast(list[dict[str, object]], rows), nxt)
     else:
-        page = await _user_page(x, section, after)
+        page = await _user_page(export, section, after)
     subject = {"conversations": _CONVERSATION_SUBJECT, "conversation_threads": _THREAD_SUBJECT}
     if section in ("memory", "added_rows", *subject):
-        await _audit_high_rows(x.org, page[0], subject.get(section, _MEMORY_SUBJECT))
+        await _audit_high_rows(export.org, page[0], subject.get(section, _MEMORY_SUBJECT))
     return page
 
 
@@ -878,9 +889,9 @@ def _next_call(
     input: ErasureExportInput, scope: Sequence[str], cursor: export_pages.Cursor
 ) -> NextCall:
     """The call for a section's next page: the same arguments and its cursor."""
-    arguments = input.model_dump(mode="json", exclude_none=True, exclude={"cursor"})
+    sent = input.model_dump(mode="json", exclude_none=True, exclude={"cursor", "last_cursor"})
     return NextCall(
-        op=export_pages.OP, arguments={**arguments, "cursor": export_pages.encode(scope, cursor)}
+        op=export_pages.OP, arguments={**sent, "cursor": export_pages.encode(scope, cursor)}
     )
 
 
@@ -892,21 +903,12 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
     # role is refused before anything of the walk is.
     auth = auth_context.current_auth()
     person = None
+    shown = erasure_exports.Shown()
     if input.scope_type == "speaker":
         person = await person_export.person(input.org, input.scope_value, auth)
-        subjects = tuple(("user_id", u) for u in person.user_ids)
-        # The per-user sections are an org-wide requester's alone, read with its view.
-        shown = (
-            await _export_shown(input, auth, users=person.user_ids)
-            if person.org_wide
-            else erasure_exports.Shown()
-        )
     else:
-        subjects = ((input.scope_type, input.scope_value),)
         users = (input.scope_value,) if input.scope_type == "user_id" else ()
         shown = await _export_shown(input, auth, users=users)
-    per_user = person is None or person.org_wide
-    sections = export_pages.sections_of(input.scope_type, per_user=per_user)
     scope = export_pages.cursor_scope(
         auth.subject if auth is not None else "",
         input.org,
@@ -919,20 +921,42 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
     cursor = None
     if input.cursor:
         cursor = export_pages.decode(
-            input.cursor, scope, now=time.time(), ttl_s=settings.search_page_ttl_s
+            input.cursor,
+            scope,
+            now=time.time(),
+            ttl_s=settings.search_page_ttl_s,
+            last=input.last_cursor,
         )
+    subjects: tuple[tuple[str, str], ...] = ((input.scope_type, input.scope_value),)
+    if person is not None:
+        # Resolving who is a Loom user can read the org's whole ledger: the first page
+        # does, and its cursors carry the answer.
+        if cursor is not None:
+            loom_users = cursor.user_ids
+        else:
+            loom_users = await person_export.loom_users(input.org, person.scope)
+        person = replace(person, loom_users=loom_users)
+        # The per-user sections are an org-wide requester's alone, read with its view,
+        # and only for a person who is a Loom user.
+        subjects = tuple(("user_id", u) for u in person.user_ids)
+        if subjects:
+            shown = await _export_shown(input, auth, users=person.user_ids)
+    sections = export_pages.sections_of(input.scope_type, per_user=bool(subjects))
+    if cursor is not None:
         if cursor.section not in sections:
             raise not_issued()
         sections = (cursor.section,)
     as_of = to_naive_utc(cursor.as_of) if cursor is not None else now
-    x = _Export(input, shown, as_of, subjects, person)
+    export = _Export(input, shown, as_of, subjects, person)
     issued = int(time.time())
+    carried = person.loom_users if person is not None else ()
     pages: dict[str, ErasureExportSection] = {}
     for section in sections:
-        rows, nxt = await _section_page(x, section, cursor.after if cursor else None)
+        rows, nxt = await _section_page(export, section, cursor.after if cursor else None)
         follow = None
         if nxt is not None:
-            follow = _next_call(input, scope, export_pages.Cursor(section, nxt, as_of, issued))
+            at = export_pages.Cursor(section, nxt, as_of, issued, carried)
+            follow = _next_call(input, scope, at)
         pages[section] = ErasureExportSection(
             rows=rows, count=len(rows), truncated=follow is not None, next=follow
         )

@@ -1,7 +1,9 @@
 // A paged export written into one file as its pages arrive, so the tab never holds the
 // whole export: one JSON object with the first page's fields, then each section's rows in
 // one array (its first page's rows, held from the first answer, then each page its `next`
-// reads), then `counts`, the rows written per section.
+// reads), then `counts`, the rows written per section. Each continuation names the cursor
+// of the walk's call before as `last_cursor`, which keeps a later section's cursor from the
+// first page alive while the sections before it are walked.
 import type { NextCall } from "../api/knowledge";
 import { ApiError } from "./errors";
 import { ROLLOUT_LINE } from "./errorWords";
@@ -40,6 +42,7 @@ export interface PagedDownload {
 
 interface Section {
   rows?: unknown[];
+  truncated?: boolean;
   next?: NextCall | null;
 }
 
@@ -71,6 +74,8 @@ export function pagedDownload(
   let at = 0;
   let opened = false;
   let pending: NextCall | null = null;
+  // The cursor of the walk's call before, sent with the next one.
+  let lastCursor = "";
   // Text written with the next page: a section's close and the next one's held rows.
   let carry = "";
   let done = false;
@@ -95,6 +100,9 @@ export function pagedDownload(
   const open = () => {
     const name = sections[at];
     const held = (head?.[name] as Section | null) ?? {};
+    // A section cut with no next page: an older server, whose rows past the cut no call
+    // reads.
+    if (held.truncated && !held.next) throw new StartAgain(ROLLOUT_LINE);
     totals[name] = 0;
     const sep = at > 0 || carry.length > 1 ? "," : "";
     carry += `${sep}${JSON.stringify(name)}:[${rowsText(name, held.rows ?? [])}`;
@@ -131,8 +139,10 @@ export function pagedDownload(
       if (!opened) open();
       while (pending) {
         const call = pending;
-        const page = await ask(() => follow(call, opts.signal));
+        const sent = lastCursor ? { ...call, arguments: { ...call.arguments, last_cursor: lastCursor } } : call;
+        const page = await ask(() => follow(sent, opts.signal));
         if (notApplied(page, ["cursor"]).length) throw new StartAgain(ROLLOUT_LINE);
+        lastCursor = String(call.arguments.cursor);
         const section = (page[name] as Section | undefined) ?? {};
         await write(rowsText(name, section.rows ?? []));
         pending = section.next ?? null;

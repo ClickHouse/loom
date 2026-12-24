@@ -20,6 +20,7 @@ from typing import Any
 
 from server.core import pg
 from server.core.ch import sequential_reads
+from server.core.ch_params import one_of
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain.lineage import MemoryKey
@@ -408,6 +409,28 @@ async def preview_marker(
     return rows[0] if rows and _younger(rows[0][3], younger_than) else None
 
 
+async def preview_markers(
+    org: str,
+    preview_id: str,
+    namespaces: Sequence[str],
+    *,
+    younger_than: timedelta,
+    ch: _CHClient | None = None,
+) -> set[str]:
+    """Of `namespaces`, those whose marker row a preview record holds, written less than
+    `younger_than` ago: `preview_marker` of every one in one statement."""
+    if not namespaces:
+        return set()
+    term, params = one_of("namespace", sorted(set(namespaces)), "markers")
+    with sequential_reads():
+        found = await (ch or _default_client()).query_all(
+            f"SELECT namespace, value FROM {TABLE} FINAL WHERE org = {{org:String}}"
+            f" AND erasure_id = {{id:UUID}} AND kind = {{kind:String}} AND {term}",
+            {"org": org, "id": preview_id, "kind": PREVIEW_NAMESPACE, **params},
+        )
+    return {str(r["namespace"]) for r in found if _younger(str(r["value"]), younger_than)}
+
+
 async def preview_person(
     org: str, preview_id: str, *, younger_than: timedelta, ch: _CHClient | None = None
 ) -> dict[str, Any] | None:
@@ -516,9 +539,10 @@ __all__ = [
     "key_of",
     "key_text",
     "page",
+    "preview_holders",
     "preview_keys",
     "preview_marker",
-    "preview_holders",
+    "preview_markers",
     "preview_page",
     "preview_person",
     "read_preview",

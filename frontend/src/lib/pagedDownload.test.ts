@@ -137,6 +137,27 @@ describe("pagedDownload", () => {
     expect(JSON.parse(fresh.text()).counts).toEqual({ memory: 3, audit_log: 3 });
   });
 
+  it("names the cursor of the walk's call before with each continuation", async () => {
+    const { sink } = memorySink();
+    const { follow, first } = served();
+    await pagedDownload(first, follow, sink).run();
+    const sent = follow.mock.calls.map(([call]) => call.arguments.last_cursor ?? null);
+    expect(sent).toEqual([null, "m2", "m3", "a2"]);
+  });
+
+  it("discards the file when an older server's first page cut a section with no next page", async () => {
+    const { sink, writes, state } = memorySink();
+    const cut = { ...structuredClone(FIRST), audit_log: { rows: [{ a: 1 }], count: 1, truncated: true } };
+    const { asked, follow } = served();
+    const download = pagedDownload(async () => cut, follow, sink);
+    await expect(download.run()).rejects.toThrow(ROLLOUT_LINE);
+    // The walk is over: nothing more is asked or written.
+    await expect(download.run()).resolves.toBeUndefined();
+    expect(asked).toEqual(["m2", "m3"]);
+    expect(writes.join("")).not.toContain('"audit_log"');
+    expect(state).toEqual({ closed: false, aborted: true });
+  });
+
   it("writes nothing of a page an older server answered without the cursor", async () => {
     const { sink, writes, state } = memorySink();
     const again = { ...structuredClone(FIRST), ignored_args: ["cursor"] };

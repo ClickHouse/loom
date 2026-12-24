@@ -3223,9 +3223,9 @@ settings:
   # timeout leaves the saga retryable. Must be positive and finite. [restart]
   # erasure_event_drain_timeout_s: 5.0
 
-  # Bytes of conversation text after which `erasure.export` stops its `conversations`
-  # section, marked `truncated`; a page holds up to this plus the turn that crosses it.
-  # [live]
+  # Bytes of text after which an `erasure.export` page ends its `conversations`,
+  # `items`, `derived_rows`, `decisions` or `added_rows` section: up to this plus the
+  # row that crosses it. [live]
   # erasure_export_conversation_max_bytes: 67108864
 
   # Days `loom.erasure_ledger` keeps each completed erasure under the Postgres

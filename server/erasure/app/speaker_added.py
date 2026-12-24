@@ -48,7 +48,7 @@ from collections.abc import (
     Sequence,
 )
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Final, Literal, cast
 
 from server.auth import authz, machines
@@ -192,12 +192,12 @@ class PersonRecord:
         )
 
 
-async def person_record(org: str, preview_id: str) -> PersonRecord | None:
-    """The record's person row while it may still be confirmed; None for a record an
-    earlier build wrote, or one past its 89 days."""
-    value = await speaker_items.preview_person(
-        org, preview_id, younger_than=speaker_items.PREVIEW_CONFIRMABLE
-    )
+async def person_record(
+    org: str, preview_id: str, *, younger_than: timedelta = speaker_items.PREVIEW_CONFIRMABLE
+) -> PersonRecord | None:
+    """The record's person row written less than `younger_than` ago, by default while it
+    may still be confirmed; None for a record an earlier build wrote, or one older."""
+    value = await speaker_items.preview_person(org, preview_id, younger_than=younger_than)
     return None if value is None else PersonRecord.of_value(org, value)
 
 

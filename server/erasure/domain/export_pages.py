@@ -4,10 +4,16 @@ one section's next page. Pure.
 A first page answers every section of its scope; each section with more rows names the
 call for its next page in its `next`, whose cursor carries the section, its position (the
 key of the last row it served, opaque here), the instant the first page answered as of,
-and when the page that issued it was served. The cursor is bound under the root secret's
-MAC to the op, the caller, the org and every argument that decides the rows, so a cursor
-of another caller, another scope or another argument, or an edited one, reads as not
-issued.
+when the page that issued it was served and, for a person's export, the Loom user ids
+its first page resolved. The cursor is bound under the root secret's MAC to the op, the
+caller, the org and every argument that decides the rows, so a cursor of another caller,
+another scope or another argument, or an edited one, reads as not issued.
+
+A client walks the sections one after another, so a later section's first cursor, issued
+with the first page, waits while the sections before it are walked. A call sends the
+cursor of its walk's call before as `last_cursor`, and a continuation expires
+`search_page_ttl_s` after the newer of the two pages that issued them: an idle walk
+expires, a walk that keeps reading does not.
 """
 
 from __future__ import annotations
@@ -56,6 +62,8 @@ class Cursor:
     after: dict[str, Any]  # the section's position, as its reader wrote it
     as_of: datetime  # the instant the first page answered as of (aware UTC)
     issued_at: int  # Unix seconds the page that issued it was served
+    # A person's export: the person's Loom user ids, as its first page resolved them.
+    user_ids: tuple[str, ...] = ()
 
 
 def cursor_scope(
@@ -82,19 +90,22 @@ def cursor_scope(
 
 
 def encode(scope: Sequence[str], cursor: Cursor) -> str:
+    """`cursor` bound to `scope`. Its position holds the last row's whole key, written as
+    UTF-8: an escaped character would take six bytes."""
     payload = {
         "section": cursor.section,
         "after": cursor.after,
         "as_of": as_aware_utc(cursor.as_of).isoformat(),
         "issued_at": cursor.issued_at,
+        "user_ids": list(cursor.user_ids),
     }
-    return encode_bound_key(scope, json.dumps(payload, sort_keys=True, separators=(",", ":")))
+    text = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return encode_bound_key(scope, text)
 
 
-def decode(text: str, scope: Sequence[str], *, now: float, ttl_s: int) -> Cursor:
-    """The cursor `text` carries under `scope`. One issued for another scope, edited, or
-    naming no section an export holds is refused as not issued; one sent more than
-    `ttl_s` seconds after its page was served as expired."""
+def _read(text: str, scope: Sequence[str]) -> Cursor:
+    """The cursor `text` carries under `scope`; not issued for one of another scope, an
+    edited one, or one naming no section an export holds."""
     key = decode_bound_key(text, scope)
     try:
         raw = json.loads(key)
@@ -103,15 +114,32 @@ def decode(text: str, scope: Sequence[str], *, now: float, ttl_s: int) -> Cursor
             after=dict(raw["after"]),
             as_of=as_aware_utc(datetime.fromisoformat(str(raw["as_of"]))),
             issued_at=int(raw["issued_at"]),
+            user_ids=tuple(str(u) for u in raw["user_ids"]),
         )
     except (KeyError, TypeError, ValueError):
         raise not_issued() from None
     if cursor.section not in EXPORT_SECTIONS:
         raise not_issued()
-    if now - cursor.issued_at > ttl_s:
+    return cursor
+
+
+def decode(text: str, scope: Sequence[str], *, now: float, ttl_s: int, last: str = "") -> Cursor:
+    """The cursor `text` carries under `scope`, refused as not issued as `_read` refuses
+    it. `last` is the cursor of the walk's call before (`last_cursor`), read the same way
+    and refused unless it answers as of the same instant: the walk's newest page. A
+    cursor sent more than `ttl_s` seconds after the newer of the pages that issued them
+    is expired."""
+    cursor = _read(text, scope)
+    issued = cursor.issued_at
+    if last:
+        before = _read(last, scope)
+        if before.as_of != cursor.as_of:
+            raise not_issued()
+        issued = max(issued, before.issued_at)
+    if now - issued > ttl_s:
         raise ValidationError(
-            f"This continuation expired {ttl_s} seconds after its page was served"
-            " (search_page_ttl_s); start the export again from its first page.",
+            f"This continuation expired {ttl_s} seconds after the export's last page was"
+            " served (search_page_ttl_s); start the export again from its first page.",
             reason="page_expired",
         )
     return cursor

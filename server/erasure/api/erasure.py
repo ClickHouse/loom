@@ -478,16 +478,20 @@ class ErasureExportInput(AudienceInput):
     # Rows per section on one page; a section with more names the call that reads its next
     # page in its `next`.
     section_limit: int = Field(default=10_000, ge=1, le=100_000)
-    cursor: str = Field(
-        default="",
-        max_length=4096,
-        description="A section's `next.arguments.cursor`: the call then answers that "
-        "section's next page alone, as of the first page. Unset: the first page of every "
-        "section.",
-    )
+    # A section's `next.arguments.cursor`: the call then answers that section's next page
+    # alone, as of the first page. Unset: the first page of every section. It carries the
+    # key of the section's last row served, so only the request size bounds it.
+    cursor: str = ""
+    # With `cursor`: the `cursor` this export's call before sent. A continuation expires
+    # `search_page_ttl_s` after the newer of the pages that issued the two, so a later
+    # section's cursor from the first page stays alive while the sections before it are
+    # walked.
+    last_cursor: str = ""
 
     @model_validator(mode="after")
     def _scope_is_valid(self) -> ErasureExportInput:
+        if self.last_cursor and not self.cursor:
+            raise ValueError("last_cursor is sent with a cursor")
         _check_encodable_scope(self.scope_value)
         _check_user_scope(self.scope_type, self.scope_value)
         if self.scope_type == "namespace_list":
@@ -530,15 +534,27 @@ class ExportMatchedId(BaseModel):
 class ExportPersonScope(BaseModel):
     # The namespaces the preview searched that this export read.
     namespaces: list[str]
-    # The Loom user ids among the person's emails, whose own rows the per-user sections
-    # hold in an export by an org-wide admin; [] for a person who is no Loom user.
+    # The Loom user ids of the person's emails (an account's login handle where a
+    # verified email ties one), whose own rows the per-user sections hold in an export by
+    # an org-wide admin; [] for a person who is no Loom user, or for another requester.
     user_ids: list[str] = Field(default_factory=list)
 
 
 class ErasureExportOutput(AudienceEcho):
+    """One page of an export. A first page holds every section of its scope; a
+    continuation holds only the section its cursor names, every other section null.
+
+    The per-user sections (`memory` to `audit_log`) are in a `user_id`, `namespace` or
+    `namespace_list` export, and in an org-wide admin's `speaker` export of a person who
+    is a Loom user. A `speaker` export's own sections are `items`, `derived_rows`,
+    `decisions` and `added_rows`, with `matched_ids`, `unchecked`, `scope` and the two
+    sentences beside them on its first page. Every export holds `read_receipts`."""
+
     # When this page was read (UTC).
     exported_at: datetime
-    # The instant every page of the export answers as of: the first page's read.
+    # The first page's read, the same on every page: no row of `conversations`,
+    # `agent_events`, `audit_log` or `read_receipts` stamped after it is in any page. The
+    # other sections read the rows held when each page is read.
     as_of: datetime
     org: str
     # Echo of the requested scope kind.
@@ -550,9 +566,6 @@ class ErasureExportOutput(AudienceEcho):
     # Rows this page returns per section it holds: at most `section_limit` each, more only
     # where rows tie on the section's key at the page's end.
     counts: dict[str, int]
-    # The per-user sections: in a `user_id`, `namespace` or `namespace_list` export, and in
-    # an org-wide admin's `speaker` export of a person who is a Loom user. A continuation
-    # holds only the section its cursor names; every other section is null.
     # `loom.memory` rows in scope (under the Postgres authority, its heads); tombstoned rows
     # too when `include_tombstoned`.
     memory: ErasureExportSection | None = None
@@ -573,8 +586,8 @@ class ErasureExportOutput(AudienceEcho):
     # namespaces, or naming the user or the person, kept within the receipt retention
     # before `as_of`; a private receipt only for a platform admin, as codes and ids.
     read_receipts: ErasureExportSection | None = None
-    # A `speaker` export's sections. `items`: each document the preview listed with only
-    # the person's passages, read from its current text.
+    # Each document the preview listed with only the person's passages, read from its
+    # current text.
     items: ErasureExportSection | None = None
     # The documents, memories and shadow rows built from the person's items that quote or
     # name them, which the requester administers, with their current text.
@@ -584,12 +597,12 @@ class ErasureExportOutput(AudienceEcho):
     # The rows the requester added from the identifier search and kept, each marked
     # `added` with the lines that matched, as the requester reads them now.
     added_rows: ErasureExportSection | None = None
-    # A `speaker` export's fields, on its first page: the person's upstream ids the preview
-    # matched, as hashes with the step that found each.
+    # The person's upstream ids the preview matched, as hashes with the step that found each.
     matched_ids: list[ExportMatchedId] | None = None
     # The namespaces of the request the preview record no longer holds: nothing of them is
     # in this export.
     unchecked: list[str] | None = None
+    # The namespaces a `speaker` export read and the person's Loom user ids.
     scope: ExportPersonScope | None = None
     # What the export covers, for the requester's kind of view, and what it leaves out.
     scope_sentence: str | None = None

@@ -7550,6 +7550,7 @@ type ErasureExportInput struct {
 	IncludeTombstoned *bool            `json:"include_tombstoned,omitempty"`
 	SectionLimit      *int64           `json:"section_limit,omitempty"`
 	Cursor            *string          `json:"cursor,omitempty"`
+	LastCursor        *string          `json:"last_cursor,omitempty"`
 }
 
 // ErasureExportOutput is the response from erasure.export.
