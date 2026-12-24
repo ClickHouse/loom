@@ -397,9 +397,10 @@ holds, where in force means the status is `active` or `conflicted`:
 | `retired`  | In force at `since` and not at `until`.                                        |
 | `revised`  | Any other change.                                                              |
 
-A key stored again with the text and status it had (an entity pass, a touch, a pin, a
-lock or a verification writes such a version) has a newer version, so it is listed as
-`revised` with `text_changed: false`.
+A key stored again with the text and status it had has a newer version, so it is listed
+as `revised` with `text_changed: false`. `memory.touch`, `memory.lock`, `memory.unlock`,
+`memory.unpin`, an attestation (`memory.verify`) and the `entity_extractor` worker tagging
+the row each write such a version.
 
 `counts` holds the number of changed keys of each of the five kinds over the whole
 window. It is the same on every page, and neither `kinds` nor `limit` narrows it.

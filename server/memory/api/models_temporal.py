@@ -348,8 +348,8 @@ class MemoryChange(BaseModel):
     source_class: str = ""
     source_trace: str = ""
     # The texts of the two versions differ. False for a change of state alone, and for a
-    # row stored again with the text and status it had (an entity pass, a touch, a pin,
-    # a lock, a verification), which is listed as `revised`.
+    # row stored again with the text and status it had (by `memory.touch`, `memory.lock`
+    # or `memory.verify`, for example), which is listed as `revised`.
     text_changed: bool
     # How many versions of the key were recorded inside the window.
     versions_in_window: int = Field(ge=0)

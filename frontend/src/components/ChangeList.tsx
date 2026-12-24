@@ -244,7 +244,7 @@ export function ChangeList({ since, identity }: { since: string; identity: Ident
           <ListRow key={`${c.agent}/${c.user_id}/${c.session_id}/${c.memory_key}`}>
             <div className="flex flex-wrap items-center gap-2">
               <Badge size="sm" state={KINDS.find((k) => k.kind === c.kind)?.state ?? "neutral"} text={c.kind} />
-              {c.kind === "revised" && !c.text_changed && (
+              {c.kind === "revised" && c.text_changed === false && (
                 <span className="text-xs text-text-muted">{TEXT_UNCHANGED}</span>
               )}
               <Button
