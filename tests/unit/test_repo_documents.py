@@ -33,6 +33,7 @@ from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.code.app.index import gitrepo
 from server.code.app.index import repo_documents as leg
+from server.code.app.index.denylist import load_denylist
 from server.code.app.index.pass_budget import CodeIngestResult
 from server.code.domain.index import repo_documents as docs
 from server.code.domain.index import repos
@@ -794,6 +795,28 @@ async def test_a_path_the_entrys_deny_rules_refuse_is_not_a_document(world: Worl
     world.commit({"vendor/lib/CHANGES.md": "# Changes\n\nText.\n", "drafts/b.md": "# B\n"})
     await world.run()
     assert not world.written and not world.retired and world.brought.left_out == 0
+
+
+async def test_an_ignore_file_named_through_the_root_is_applied_at_the_same_commit(
+    world: World,
+) -> None:
+    """Fails when the head row takes `./.loomignore` as written: the row of a pass that read
+    no such file then stands, and the draft the file excludes stays a document."""
+    world.cfg = world.members[0] = dataclasses.replace(world.cfg, ignore_file="./.loomignore")
+    world.commit({**_TREE, "drafts/idea.md": "# Idea\n", ".loomignore": "drafts/\n"})
+    world.option()
+    rules = json.loads(leg._entry_rules(world.cfg))
+    named = dataclasses.replace(world.cfg, ignore_file="")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(leg, "_entry_rules", lambda _cfg: json.dumps([*rules[:-1], "./.loomignore"]))
+        patch.setattr(leg, "load_denylist", lambda _cfg, *a: load_denylist(named, *a))
+        await world.run()
+    assert _uri("drafts/idea.md") in world.docs
+
+    await world.run()
+    assert world.retired == [_uri("drafts/idea.md")] and not world.written
+    await world.run()
+    assert not world.calls
 
 
 async def test_the_link_comes_from_the_template_with_encoded_segments_and_is_dropped_when_not_https(
