@@ -655,8 +655,9 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   again.
   The run records that it owes the pass before its first batch and clears the record
   once the pass has run to its end with every write landed, so a resumed run, or a rerun
-  after an interrupted pass, still runs it. A `--limit` sample never clears it: its pass
-  resolved the sample's files only, so the next full run runs the whole pass. A file
+  after an interrupted pass, still runs it. A `--limit` sample never clears it, also
+  with `--no-edges-second-pass`: its pass resolved the sample's files only, or none, so
+  the next full run runs the whole pass. A file
   whose parse ran and failed in the pass, including one that ran past its limit, is
   skipped and keeps its edges, as the index phase kept it. Any other file that fails in
   the pass, or in that second resolution, is named on stderr and counted in `errors`,

@@ -966,12 +966,14 @@ def test_a_full_run_after_a_completed_sample_moves_the_worker_s_stage_on(
     assert store.state["bootstrap_stage"] == "ready"
 
 
+@pytest.mark.parametrize("declined", [False, True], ids=["own-pass", "declined"])
 def test_a_sample_keeps_the_whole_tree_s_edge_pass_owed(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, declined: bool
 ) -> None:
-    """A sample resolves its own files' edges only. Stopped before it clears its cursor,
-    it leaves the worker's cursor at the end of the tree: the full run after it indexes
-    nothing, so the owed pass is what still resolves the other files."""
+    """A sample resolves its own files' edges only, or none when it declines its pass.
+    Stopped before it clears its cursor, it leaves the worker's cursor at the end of the
+    tree: the full run after it indexes nothing, so the owed pass is what still resolves
+    the other files."""
     store, plan = _harness(monkeypatch, tmp_path, ["a.py", "b.py"])
     store.state |= {
         "backfill_cursor:index": "2",
@@ -988,7 +990,7 @@ def test_a_sample_keeps_the_whole_tree_s_edge_pass_owed(
 
     store.set_state = stops_at_the_cursor  # type: ignore[method-assign]
     with pytest.raises(_Interrupted):
-        _backfill(limit=1)
+        _backfill(limit=1, no_edges_second_pass=declined)
     assert store.state["backfill_edges_owed:index"] == "first-index"
     store.set_state = set_state  # type: ignore[method-assign]
     passes = plan["edges"]

@@ -559,7 +559,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     batches = _cursor_batches(paths, start_idx, size=size)
     side_by_side = args.workers > 1 and code_backfill_workers.side_by_side(batches)
     owed = _edge_pass(args, done_upto, recorded, side_by_side=side_by_side)
-    if not repair and owed != on_record:
+    if not repair and _records_owed(args, owed, on_record):
         # Before the first batch: files indexed next can define what a resolved one uses.
         await repo.set_state(org, ns, owed_key, owed)
     started = time.monotonic()
@@ -911,6 +911,14 @@ def _edge_pass(
         recorded=recorded,
         side_by_side=side_by_side,
     )
+
+
+def _records_owed(args: argparse.Namespace, owed: str, on_record: str) -> bool:
+    """Whether the run writes why it owes the edge pass over the reason `on_record`. A
+    sample (`--limit`) that declines its own pass leaves the whole tree's pass owed: the
+    worker's cursor can stand at the end of the tree, so a full run after it indexes
+    nothing and only the owed pass resolves the files the sample left out."""
+    return owed != on_record and bool(owed or not args.limit)
 
 
 def edge_pass_owed(
