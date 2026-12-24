@@ -3248,7 +3248,7 @@ deadlock with a concurrent erasure runs the transaction again, three times in al
 source's key, for the restore horizon (`effective_horizon_minutes`: twice
 `LOOM_CH_BACKUP_INTERVAL_MINUTES` plus 60 minutes by default, the memory journal's), so a
 reconcile after a ClickHouse restore can publish again what the restored backup lacks
-(`schemas/pg_migrations/161_knowledge_published.sql`). The statement that settles a
+(`schemas/pg_migrations/162_knowledge_published.sql`). The statement that settles a
 publication, the writer's own (`complete_own`) or the delivery worker's (`complete`),
 inserts the copy of each version whose head is still at it, in the same statement. The
 table is partitioned by the hour of `published_at`: a boot and `loom migrate` add the

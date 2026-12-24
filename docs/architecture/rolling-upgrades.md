@@ -19647,7 +19647,7 @@ in ClickHouse as before.
      (`tracker_store_switch_across`).
 
 813. **A document head holds no text, and a published document's text is kept for the
-     restore horizon** (Postgres migration `161_knowledge_published.sql`; the one-time step
+     restore horizon** (Postgres migration `162_knowledge_published.sql`; the one-time step
      `texts_copied:knowledge_published`; no wire change; Postgres authority only): N's
      commit stores a head without its text, N's reads take a document's text from its
      version's delivery or ClickHouse row (`document_text.text_at`), and N's settle of a
