@@ -374,6 +374,11 @@ Then it writes from each build and reads from the other, and checks:
 - a client turn posted to N-1 with a prompt id is recorded and reads on N under the
   undeclared prompt `''`; N groups the turns by `prompt_id` and N-1 refuses the value
   with a 422 (where N-1 groups by it, the turn keeps its id);
+- a source profile that declares unresolvable schemes is refused by N with a 503 and a
+  30-second retry while N-1 serves, where N applies one that declares none, and by N-1
+  with a 422 naming `profile.unresolvable_schemes`; once N-1 stops N stores it, and N-1,
+  started again, reads the source (skipped where N-1 has the link target checks or
+  applies no profile);
 - a build that boots on a ledger with migrations it does not carry logs the
   WARNING naming them;
 - every asset a build's dashboard page names loads from a replica of the other
@@ -1113,6 +1118,7 @@ class Scenario:
         self.repo_audience_across()
         self.profile_extractors_across()
         self.lifecycle_across()
+        self.link_target_checks_across()
         self.check_evidence_across()
         self.review_without_revision_across()
         for a, b in (("N", "N-1"), ("N-1", "N")):
@@ -4330,6 +4336,73 @@ class Scenario:
             self.call("N", "namespace.get", scope).get("archived_on") is None,
             "N stores no archive date while N-1 serves",
         )
+
+    def link_target_checks_across(self) -> None:
+        """A source profile that declares unresolvable schemes on a mixed fleet. N-1's
+        erasure has no step for the link target checks, so while it serves N refuses such
+        a profile with a 503, a 30-second retry and reason `rollout_incomplete` before it
+        writes, after an empty list shows N's profile gate open, and N-1, which does not
+        know the field, refuses it at the wire naming it. Once N-1 stops, N stores the
+        schemes; N-1, started again, still reads the source and its stored profile. The
+        source has no upstream, so no sync of it runs here: N-1's sync skips the profile
+        rows (rule 719). Skipped where N-1 carries the checks' migration, since the fleet
+        is then at it, and where N-1 applies no profile."""
+        from server.knowledge.domain.sources import KnowledgeSource
+        from server.knowledge.store import sources as sources_store
+
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_link_target_checks.sql")):
+            print("  skip  unresolvable schemes: N-1 has the link target checks table")
+            return
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        source = KnowledgeSource(
+            **scope,
+            name="gate-tracker",
+            kind="gdrive",
+            source_id=str(uuid.uuid4()),
+            items=[{"type": "folder", "id": "gate-tracker-folder"}],
+            credential_enc="not-a-sealed-value",
+            created_at=datetime.now(UTC).replace(microsecond=0),
+            active=True,
+        )
+        asyncio.run(sources_store.insert_source(source, ch=StoreRows(self.ch_port)))
+        op, named = "knowledge.source.update", {**scope, "name": source.name}
+        status, _ = self.answer("N-1", op, {**named, "profile": {}})
+        if status != 200:
+            print(f"  skip  unresolvable schemes: N-1 applies no profile ({status})")
+            return
+        status, _ = self.answer("N", op, {**named, "profile": {"unresolvable_schemes": []}})
+        self.check(status == 200, f"N applies a profile that declares no schemes ({status})")
+        update = {**named, "profile": {"unresolvable_schemes": ["legacy"]}}
+        status, detail = self.answer("N", op, update)
+        self.check(
+            (status, detail.get("retry_after_s"), detail.get("reason"))
+            == (503, 30, "rollout_incomplete"),
+            "N refuses unresolvable schemes with a 503 and a 30-second retry while N-1 serves",
+        )
+        status, detail = self.answer("N-1", op, update)
+        where = [list(e.get("loc") or [])[-2:] for e in detail.get("errors") or []]
+        self.check(
+            status == 422 and ["profile", "unresolvable_schemes"] in where,
+            f"N-1 refuses profile.unresolvable_schemes, which it does not know ({status})",
+        )
+        base = self.builds["N-1"]
+        base.stop()
+        try:
+            deadline = time.monotonic() + REOPEN_WAIT_S
+            status, detail = self.answer("N", op, update)
+            while status == 503 and time.monotonic() < deadline:
+                time.sleep(2)  # until N-1's stop row lands and N reads the fleet again
+                status, detail = self.answer("N", op, update)
+            stored = self.call("N", "knowledge.source.inspect", named).get("profile") or {}
+            self.check(
+                status == 200 and stored.get("unresolvable_schemes") == ["legacy"],
+                f"N stores unresolvable schemes once N-1 has stopped ({status})",
+            )
+        finally:
+            base.start()
+        status, _ = self.answer("N-1", "knowledge.source.inspect", named)
+        self.check(status == 200, f"N-1 reads the source whose profile N stored ({status})")
 
     def check_evidence_across(self) -> None:
         """A report that cites a schema check's result as evidence, filed through N

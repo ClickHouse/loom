@@ -178,6 +178,14 @@ READ_COMMANDS: Mapping[str, tuple[str, str]] = {
         "; it prints what changed and the `loom ontology confirm` command with the commit to"
         " pass as --seen; `loom ontology stale` with the same --namespace lists them all",
     ),
+    # The settling op's read: a version's counts, interval and the labels it still needs.
+    # A person labels its samples in the dashboard, which shows each one's text.
+    "extractor_audit_due": (
+        "call knowledge.links.audit action=status source=SOURCE extractor=ID version=V"
+        " --namespace {ns}",
+        "SOURCE/ID@V: a row's first cell, listed with `--kind extractor_audit_due`; label its"
+        " samples on Review queue → Link audits in the dashboard",
+    ),
     NAMES_REPLACED: (
         "call memory.get_by_id memory_id=REF",
         "; its names_replaced says what was replaced",

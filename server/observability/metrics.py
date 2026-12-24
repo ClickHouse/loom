@@ -35,12 +35,13 @@ Two design rules, both load-bearing:
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from itertools import product
 from typing import Any, Literal, get_args
 
 from server.core.diagnostics import public_only
 from server.core.read_envelope import RERANK_CALL_SKIPS, Coverage, NoteReason, selected_legs
+from server.observability import label_cap
 from server.observability.token_estimate import estimate_value
 from server.settings import rerank_endpoint_map
 from server.settings import settings as _settings
@@ -82,6 +83,7 @@ _links_deferred: Any = None
 _link_read_seconds: Any = None
 _link_read_cuts: Any = None
 _links_unresolved: Any = None
+_link_target_checks: Any = None
 _extractor_matches: Any = None
 _entity_resolutions: Any = None
 _entity_suggestions: Any = None
@@ -271,6 +273,7 @@ def init_domain_metrics(meter: Any) -> None:
     try:
         _init_search_instruments(meter)
         _init_memory_instruments(meter)
+        _init_link_check_instruments(meter)
         _init_document_instruments(meter)
         _init_entity_instruments(meter)
         _init_ontology_instruments(meter)
@@ -421,7 +424,7 @@ def _init_memory_instruments(meter: Any) -> None:
     global _enumeration_shaped, _attribute_tagged, _graph_support_rereads, _instruction_plans
     global _names_replaced_cut, _oriented_reads
     global _suggestion_events, _links_refused, _vocabulary_reads, _links_written
-    global _links_deferred, _link_read_seconds, _links_unresolved, _link_read_cuts
+    global _links_deferred, _link_read_seconds, _link_read_cuts
     global _extractor_matches, _memory_protected
     # --- Memory lifecycle --------------------------------------------
     # Belief revision outcomes. `outcome` is a closed enum, so this stays
@@ -483,9 +486,7 @@ def _init_memory_instruments(meter: Any) -> None:
         description="Links refused at write, by reason",
         unit="1",
     )
-    # A links read of `knowledge.get`, by depth, and per read the share of its served
-    # links of each relation whose other end is an entity address that resolves to no
-    # record strongly.
+    # A links read of `knowledge.get`, by depth.
     _link_read_seconds = meter.create_histogram(
         name="loom.links.read",
         description="Seconds one links read took, by depth",
@@ -498,11 +499,6 @@ def _init_memory_instruments(meter: Any) -> None:
     _link_read_cuts = meter.create_counter(
         name="loom.links.read_cuts",
         description="Links reads cut short, by reason",
-        unit="1",
-    )
-    _links_unresolved = meter.create_histogram(
-        name="loom.links.unresolved_ratio",
-        description="Served links of one relation whose other end is unresolved, per read",
         unit="1",
     )
 
@@ -612,6 +608,26 @@ def _init_memory_instruments(meter: Any) -> None:
         )
         for event in ("made", "accepted", "rejected", "expired", "dropped")
     }
+
+
+def _init_link_check_instruments(meter: Any) -> None:
+    """The link target check worker's instruments."""
+    global _link_target_checks, _links_unresolved
+    # The link target check worker's rows by outcome, a closed set: a first check
+    # `resolved` or `unresolved`, `unresolvable_skipped` (a scheme its source declares,
+    # never looked up), `rechecked` and `retracted`. Set by its pass: per relation (capped,
+    # `label_cap`), the share of the pass's first checks whose target did not resolve.
+    _link_target_checks = meter.create_counter(
+        name="loom.link_target_checks",
+        description="Link target check rows written, by outcome",
+        unit="1",
+    )
+    _links_unresolved = meter.create_gauge(
+        name="loom.links.unresolved_ratio",
+        description="Share of a check pass's first link checks of one relation whose target "
+        "did not resolve",
+        unit="1",
+    )
 
 
 def _init_document_instruments(meter: Any) -> None:
@@ -2972,14 +2988,37 @@ def record_links_deferred(n: int) -> None:
 
 
 @public_only
-def record_links_unresolved(relation: str, ratio: float) -> None:
-    """Record the unresolved share of one read's served links of `relation`: a relation
-    every namespace starts with, or `other` for one a namespace registered, so the label
-    stays bounded. Never raises."""
+def record_link_target_checks(counts: Mapping[str, int]) -> None:
+    """Count one pass's link target check rows by outcome, the pass's closed set
+    (`link_checks.LINK_CHECK_OUTCOMES`); an outcome with no rows is not counted. Never
+    raises."""
+    if _link_target_checks is None:
+        return
+    try:
+        for outcome, n in counts.items():
+            if n:
+                _link_target_checks.add(int(n), attributes={"outcome": str(outcome)[:32]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def set_links_unresolved_ratio(by_relation: Mapping[str, Sequence[int]]) -> None:
+    """Set, per relation, the share of a pass's first checks whose target did not resolve
+    from its (unresolved, checked) counts; the relations past the label cap share `other`
+    (`label_cap.capped`). A relation the pass checked nothing of keeps its last value.
+    Never raises."""
     if _links_unresolved is None:
         return
     try:
-        _links_unresolved.record(float(ratio), attributes={"relation": str(relation)[:64]})
+        shares: dict[str, list[int]] = {}
+        for relation, (unresolved, checked) in by_relation.items():
+            seen = shares.setdefault(label_cap.capped("relation", str(relation)), [0, 0])
+            seen[0] += int(unresolved)
+            seen[1] += int(checked)
+        for label, (unresolved, checked) in shares.items():
+            if checked:
+                _links_unresolved.set(unresolved / checked, attributes={"relation": label})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

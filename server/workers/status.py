@@ -196,9 +196,21 @@ PUBLIC_COUNTS: dict[str, frozenset[str]] = {
             "derived",
             "rewritten",
             "key_texts_read",
+            "strip_texts_read",
             "unprocessed",
             "busy",
             "aliases_written",
+        }
+    ),
+    "link_target_check": frozenset(
+        {
+            "resolved",
+            "unresolved",
+            "unresolvable_skipped",
+            "rechecked",
+            "retracted",
+            "failed",
+            "namespaces",
         }
     ),
     "knowledge_store_check": frozenset({"checked", "missing", "failed"}),

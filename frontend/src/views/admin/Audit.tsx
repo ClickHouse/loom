@@ -153,7 +153,7 @@ export function summarize(event_type: string, subject: Record<string, unknown>, 
     case "memory.promote":
       return `Promoted "${s("memory_key")}" to ${s("target_status") || "active"}`;
     case "memory.demote":
-      return `Demoted "${s("memory_key")}" back to private`;
+      return `Demoted "${s("memory_key")}" back to the namespace's own rows`;
     case "memory.cross_promote":
       return `Cross-promoted "${s("memory_key")}" to ${s("target_namespace") || s("namespace")}`;
     case "memory.copy_rule.run": {

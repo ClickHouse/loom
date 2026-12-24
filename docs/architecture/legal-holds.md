@@ -630,6 +630,14 @@ Under `include` a table that holds no document of its own (rules, decision linea
 configuration) is left alone: a page erases its documents, never the namespace's other
 rows, which the `outside` run already erased.
 
+Each `include` page lists its documents from every table that can name one
+(`ADDRESS_TABLES` in `server/erasure/store/steps_held.py`), and reads each table's rows
+of the held namespaces whole: its cursor is a `(namespace, address)` tuple comparison,
+which ClickHouse's key analysis does not use. A run over N erasable documents therefore
+reads those rows about N / 10,000 times. `loom.link_target_checks` is among the tables,
+keyed as the source-asserted links are, so it adds about as many rows to each page as
+the namespaces' `loom.item_links` rows.
+
 The Postgres statements of a user's name rewrite, in the replay after a Postgres restore
 and in `loom erasure-re-verify --completed-since`, and of that replay's two document
 steps leave held documents out by address (`HeldScope.by_address`), however many they

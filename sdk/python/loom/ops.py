@@ -284,6 +284,7 @@ OpName = Literal[
     "knowledge.legal_hold.place",
     "knowledge.legal_hold.release",
     "knowledge.legal_hold.update",
+    "knowledge.links.audit",
     "knowledge.list",
     "knowledge.move",
     "knowledge.outline",
@@ -881,6 +882,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.legal_hold.place",
     "knowledge.legal_hold.release",
     "knowledge.legal_hold.update",
+    "knowledge.links.audit",
     "knowledge.list",
     "knowledge.move",
     "knowledge.outline",
@@ -3977,6 +3979,18 @@ OPS: dict[str, OpSpec] = {
         "admin",
         "experimental",
         3000,
+        True,
+        False,
+    ),
+    "knowledge.links.audit": OpSpec(
+        "knowledge.links.audit",
+        "KnowledgeLinksAuditInput",
+        "KnowledgeLinksAuditBody",
+        "KnowledgeLinksAuditOutput",
+        False,
+        "admin",
+        "experimental",
+        500,
         True,
         False,
     ),
@@ -9004,6 +9018,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.legal_hold.place": {"audience": "audience"},
     "knowledge.legal_hold.release": {"audience": "audience"},
     "knowledge.legal_hold.update": {"audience": "audience"},
+    "knowledge.links.audit": {"audience": "audience"},
     "knowledge.query": {"reply_offset": "", "audience": "audience"},
     "knowledge.reads": {"reply_offset": ""},
     "knowledge.reports.get": {"reply_offset": "", "audience": "audience"},
@@ -23550,6 +23565,10 @@ class KnowledgeFacetExplain(TypedDict, total=False):
     entry: NotRequired[Optional[int]]
     generation: NotRequired[Optional[str]]
     inputs: NotRequired[Optional[list[str]]]
+    block: NotRequired[Optional[str]]
+    author: NotRequired[Optional[str]]
+    dataset: NotRequired[Optional[str]]
+    snapshot: NotRequired[Optional[str]]
 
 
 class FetchItemOut(TypedDict, total=False):
@@ -24780,6 +24799,95 @@ class KnowledgeLegalHoldUpdateOutput(TypedDict, total=False):
     would_run: Required["WouldRun"]
     changed: Required[bool]
     warnings: NotRequired[list[str]]
+
+
+class KnowledgeLinksAuditInput(TypedDict, total=False):
+    "Audit one extractor version of a source: read its label counts and Wilson interval"
+
+    org: Required[str]
+    namespace: Required[str]
+    action: NotRequired[Literal["status", "sample", "label"]]
+    source: Required[str]
+    extractor: Required[str]
+    version: NotRequired[Optional[int]]
+    count: NotRequired[int]
+    sample_id: NotRequired[Optional[str]]
+    label: NotRequired[Optional[Literal["correct", "incorrect"]]]
+    context_chars: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class KnowledgeLinksAuditBody(TypedDict, total=False):
+    "Audit one extractor version of a source: read its label counts and Wilson interval"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    action: NotRequired[Literal["status", "sample", "label"]]
+    source: Required[str]
+    extractor: Required[str]
+    version: NotRequired[Optional[int]]
+    count: NotRequired[int]
+    sample_id: NotRequired[Optional[str]]
+    label: NotRequired[Optional[Literal["correct", "incorrect"]]]
+    context_chars: NotRequired[int]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class KnowledgeLinksAuditOutput(TypedDict, total=False):
+    "The extractor version's labels, their Wilson 95% interval, the verdict against the"
+
+    source: Required[str]
+    extractor: Required[str]
+    version: Required[int]
+    origin: NotRequired[Optional[Literal["default", "deployment"]]]
+    serving: Required[Literal["strong", "lead"]]
+    verdict: Required[Literal["passing", "undecided", "below_floor"]]
+    labels: Required[int]
+    correct: Required[int]
+    incorrect: Required[int]
+    unlabelled: Required[int]
+    lower_bound: NotRequired[Optional[float]]
+    upper_bound: NotRequired[Optional[float]]
+    floor: Required[float]
+    min_labels: Required[int]
+    labels_to_pass: NotRequired[Optional[int]]
+    samples: NotRequired[list["LinkAuditSample"]]
+
+
+LinkAuditSample = TypedDict(
+    "LinkAuditSample",
+    {
+        "sample_id": Required[str],
+        "owner": Required["LinkAuditEnd"],
+        "owner_revision": Required[int],
+        "relation": Required[str],
+        "from": Required["LinkAuditEnd"],
+        "to": Required["LinkAuditEnd"],
+        "span": NotRequired[Optional["LinkAuditSpan"]],
+        "stale": NotRequired[bool],
+        "label": Required[Literal["unlabelled", "correct", "incorrect"]],
+    },
+    total=False,
+)
+
+
+class LinkAuditEnd(TypedDict, total=False):
+    "An item a sample names: its owner, or one end of its link."
+
+    address: Required[str]
+    title: NotRequired[Optional[str]]
+    namespace: NotRequired[Optional[str]]
+    state: Required[Literal["live", "revised", "gone", "unresolved"]]
+
+
+class LinkAuditSpan(TypedDict, total=False):
+    "The match that asserted a sample's link, in the owner's text at the revision the"
+
+    start: Required[int]
+    end: Required[int]
+    text: Required[str]
+    before: Required[str]
+    after: Required[str]
 
 
 class KnowledgeListInput(TypedDict, total=False):
@@ -26450,6 +26558,9 @@ class SourceProfile(TypedDict, total=False):
     extractors: NotRequired[list[Union["DefaultExtractor", "ReferenceRule"]]]
     container: NotRequired[Optional["ContainerRule"]]
     facets: NotRequired[list["FacetRule"]]
+    blocks: NotRequired[list["BlockRule"]]
+    boilerplate: NotRequired[list["BoilerplateRule"]]
+    unresolvable_schemes: NotRequired[list[str]]
 
 
 class LinkFieldRule(TypedDict, total=False):
@@ -26594,6 +26705,9 @@ class FacetRule(TypedDict, total=False):
             "SectionRule",
             "DerivedRule",
             "CaptureRule",
+            "BlockFacet",
+            "StackSignatureFacet",
+            "DictionaryFacet",
         ]
     ]
 
@@ -26691,6 +26805,83 @@ class CaptureRule(TypedDict, total=False):
     pattern: Required[str]
     input: NotRequired[Literal["text", "title"]]
     first: NotRequired[bool]
+
+
+class BlockFacet(TypedDict, total=False):
+    "The values of one key of the item's last valid machine block of a block rule by a"
+
+    kind: Required[Literal["block"]]
+    block: Required[str]
+    key: Required[str]
+
+
+class StackSignatureFacet(TypedDict, total=False):
+    "A fingerprint of the stack trace in a heading's section or a fenced block: its top"
+
+    kind: Required[Literal["stack_signature"]]
+    heading: NotRequired[Optional[str]]
+    fence: NotRequired[Optional[str]]
+    frames: NotRequired[int]
+    frame_pattern: NotRequired[Optional[str]]
+
+
+class DictionaryFacet(TypedDict, total=False):
+    "The name a dataset's column gives each code of another facet field: a dataset"
+
+    kind: Required[Literal["dictionary"]]
+    input: Required[str]
+    source_uri: Required[str]
+    dataset_id: Required[str]
+    key_column: Required[str]
+    value_column: Required[str]
+
+
+class BlockRule(TypedDict, total=False):
+    "A machine block: a fenced block whose info string's first word is `marker`, or an"
+
+    id: Required[str]
+    version: Required[int]
+    marker: Required[str]
+    format: Required[Literal["kv", "yaml", "json"]]
+    fields: Required[dict[str, "BlockFieldDef"]]
+    enums: NotRequired[dict[str, list[str]]]
+    required: NotRequired[list[str]]
+    authors: NotRequired[list[str]]
+
+
+class BlockFieldDef(TypedDict, total=False):
+    "One key a block declares: the type its values parse to, and the links they state."
+
+    type: Required[
+        Literal[
+            "keyword",
+            "enum",
+            "number",
+            "version",
+            "datetime",
+            "duration",
+            "boolean",
+            "person",
+            "address",
+        ]
+    ]
+    multi: NotRequired[bool]
+    link: NotRequired[Optional["BlockLink"]]
+
+
+class BlockLink(TypedDict, total=False):
+    "The links a block field's value states: the identifiers a profile extractor"
+
+    relation: Required[str]
+    extractor: Required[str]
+
+
+class BoilerplateRule(TypedDict, total=False):
+    "Template text stripped from each item before it is stored: a heading's whole"
+
+    id: Required[str]
+    heading: NotRequired[Optional[str]]
+    pattern: NotRequired[Optional[str]]
 
 
 class KnowledgeSourceAddBody(TypedDict, total=False):
@@ -27214,6 +27405,7 @@ class KnowledgeSourceSync(TypedDict, total=False):
     facets_written: NotRequired[int]
     facets_dropped: NotRequired[int]
     facet_rules: NotRequired[dict[str, dict[str, int]]]
+    block_issues: NotRequired[list["KnowledgeSourceBlockIssue"]]
     skipped: NotRequired[int]
     error: NotRequired[str]
     checks_held: NotRequired[list["DocumentChecksHeld"]]
@@ -27256,6 +27448,14 @@ class KnowledgeSourceRevocation(TypedDict, total=False):
     purged: NotRequired[int]
     deferred: NotRequired[int]
     hold_ids: NotRequired[Optional[list[str]]]
+
+
+class KnowledgeSourceBlockIssue(TypedDict, total=False):
+    "A machine block a sync pass's derive ignored."
+
+    address: Required[str]
+    block: Required[str]
+    reason: Required[str]
 
 
 class KnowledgeSourceRepositoryState(TypedDict, total=False):
@@ -27634,6 +27834,10 @@ class SourceExtractor(TypedDict, total=False):
     linked: NotRequired[int]
     dropped: NotRequired[dict[str, int]]
     read_in_part: NotRequired[int]
+    serving: NotRequired[Optional[Literal["strong", "lead"]]]
+    labels: NotRequired[Optional[int]]
+    lower_bound: NotRequired[Optional[float]]
+    labels_to_pass: NotRequired[Optional[int]]
 
 
 class KnowledgeSourceCopyCounts(TypedDict, total=False):
@@ -28354,6 +28558,9 @@ class PreviewItem(TypedDict, total=False):
     keys: NotRequired[Optional[list["PreviewKey"]]]
     keys_total: NotRequired[Optional[int]]
     facets: NotRequired[Optional[list["PreviewFacet"]]]
+    stripped: NotRequired[Optional[list["PreviewStrip"]]]
+    blocks: NotRequired[Optional[list["PreviewBlock"]]]
+    refetch: NotRequired[Optional[bool]]
 
 
 PreviewLink = TypedDict(
@@ -28400,6 +28607,26 @@ class PreviewFacet(TypedDict, total=False):
     type: Required[str]
     rule_id: Required[str]
     change: Required[Literal["added", "removed", "unchanged"]]
+
+
+class PreviewStrip(TypedDict, total=False):
+    "One passage a profile change's strip rules would remove from a stored item."
+
+    rule: Required[str]
+    start: Required[int]
+    end: Required[int]
+    chars: Required[int]
+    excerpt: NotRequired[str]
+
+
+class PreviewBlock(TypedDict, total=False):
+    "One machine block a profile change's block rules would read in a stored item."
+
+    block: Required[str]
+    author: NotRequired[str]
+    state: Required[Literal["valid", "invalid", "malformed"]]
+    trusted: NotRequired[bool]
+    reason: NotRequired[Optional[str]]
 
 
 class RuleChanges(TypedDict, total=False):
@@ -31039,6 +31266,7 @@ class BulkSetResult(TypedDict, total=False):
     peers: NotRequired[list["MemorySetPeer"]]
     next: NotRequired[str]
     pinned_blocker_id: NotRequired[str]
+    advisories: NotRequired[list[str]]
     ontology_notes: NotRequired[list["OntologyNote"]]
 
 

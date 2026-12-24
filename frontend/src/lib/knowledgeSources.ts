@@ -217,6 +217,9 @@ export interface KnowledgeSourceSync {
   lag_bound_s?: number | null;
   /** A github source's repositories as its sync turns left them; absent for another kind. */
   repositories?: KnowledgeSourceRepositoryState[];
+  /** The machine blocks the last turn's derives ignored, the last 20. Absent from an older
+   *  server and empty for a source whose copies are in a mirror: read as none. */
+  block_issues?: BlockIssue[];
 }
 
 /** How a source's last probe ended. A later server may send another. */
@@ -241,6 +244,14 @@ export interface UpstreamDisabled {
   reason: string;
   action: string;
   at: string;
+}
+
+/** A machine block a derive ignored: the item that holds it, its block rule and why. */
+export interface BlockIssue {
+  address: string;
+  block: string;
+  /** block_malformed, block_missing_required, block_invalid_enum or block_untrusted. */
+  reason: string;
 }
 
 /** The link counts of a source's last turn as Coverage lists them, the registry's
@@ -845,6 +856,14 @@ export interface SourceExtractor {
   /** The items its scan stopped short in, so the rest of each went unread; absent from an
    *  older server. */
   read_in_part?: number;
+  /** Its audit, to a namespace admin: how its links are read (strong or lead), its
+   *  correct and incorrect labels, the lower bound of their interval (null with no label)
+   *  and the further correct labels that would promote it (null when it passes or none
+   *  would). Absent for anyone else, from an older server, or while the audit is unread. */
+  serving?: string | null;
+  labels?: number | null;
+  lower_bound?: number | null;
+  labels_to_pass?: number | null;
 }
 
 /** A reference extractor Loom ships, which a profile names as `{default: id}`. */

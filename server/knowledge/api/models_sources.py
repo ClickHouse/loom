@@ -399,10 +399,11 @@ class KnowledgeSourceSetRetentionOutput(BaseModel):
 _PROFILE_IN = (
     "Changes to the source's link profile: metadata fields that declare links, URL links "
     "from text, person edges (off by default), reference extractors and the container "
-    "rule bare references resolve in, trusted origins, and facet rules that read typed "
-    "field values of each item. Each key sent replaces that part, a key left out keeps "
-    "it, [] clears a list and container null clears the container rule. Changing it "
-    "needs a namespace admin."
+    "rule bare references resolve in, trusted origins, facet rules that read typed "
+    "field values of each item, machine blocks that set facets and state links, and strip "
+    "rules that remove template text before an item is stored. Each key sent replaces "
+    "that part, a key left out keeps it, [] clears a list and container null clears the "
+    "container rule. Changing it needs a namespace admin."
 )
 
 
@@ -485,6 +486,35 @@ class PreviewFacet(BaseModel):
     change: Literal["added", "removed", "unchanged"]
 
 
+class PreviewStrip(BaseModel):
+    """One passage a profile change's strip rules would remove from a stored item."""
+
+    # The strip rule's id.
+    rule: str
+    # Its characters in the item's stored text: start, end, and how many.
+    start: int
+    end: int
+    chars: int
+    # The first 80 characters of the passage.
+    excerpt: Annotated[str, CONTENT] = ""
+
+
+class PreviewBlock(BaseModel):
+    """One machine block a profile change's block rules would read in a stored item."""
+
+    # The block rule's id.
+    block: str
+    # Who wrote it, case-folded; '' when no author is known.
+    author: Annotated[str, CONTENT] = ""
+    # valid, invalid (a required key missing or a value not allowed) or malformed (it does
+    # not parse).
+    state: Literal["valid", "invalid", "malformed"]
+    # Whether its author is listed in the rule: only such a block sets facets.
+    trusted: bool = False
+    # Why it is ignored: block_missing_required, block_invalid_enum or block_malformed.
+    reason: str | None = None
+
+
 class PreviewItem(BaseModel):
     """One stored item a profile change would change."""
 
@@ -524,6 +554,16 @@ class PreviewItem(BaseModel):
     # The item's facet values under the change, added and removed ones first, at most
     # 50; null when neither the stored profile nor the change has a facet rule.
     facets: list[PreviewFacet] | None = None
+    # What the change's strip rules would remove from the item's stored text, at most 20;
+    # null when the change has no strip rule.
+    stripped: list[PreviewStrip] | None = None
+    # The machine blocks the change's block rules read in the item, in text order, at
+    # most 20; null when the change has no block rule.
+    blocks: list[PreviewBlock] | None = None
+    # True when a strip rule the change removes or alters removed text from the item:
+    # only a fetch from the upstream restores it, which the next sync does. Null when no
+    # rule ever stripped the item.
+    refetch: bool | None = None
 
 
 class PreviewBackfill(BaseModel):
@@ -533,8 +573,8 @@ class PreviewBackfill(BaseModel):
     # class it applies changes, and where the source's other sync counts are not shown,
     # as for a mirrored source.
     items: int = 0
-    # The profile classes whose rules the change alters, sorted: links, extractors, keys,
-    # facets.
+    # The profile classes whose rules the change alters, sorted: blocks, extractors,
+    # facets, keys, links.
     classes: list[str] = Field(default_factory=list)
 
 
@@ -555,13 +595,15 @@ class ProfilePreview(BaseModel):
     # characters, past the item's match limit), key_hidden for the candidates in a
     # hidden passage, counted before the exclusions, validators and repeats are checked,
     # and key_read_in_part for the extractors whose scan stopped short; with a facet rule,
-    # facets_added, facets_removed, facets_unchanged and facets_dropped.
+    # facets_added, facets_removed, facets_unchanged and facets_dropped; with a strip
+    # rule, stripped (the passages it removes) and refetch (the items only a fetch makes
+    # whole); with a block rule, block_untrusted, block_invalid and block_malformed.
     totals: dict[str, int] = Field(default_factory=dict)
     # The rule ids an apply would add, remove and change, by profile key; `settings`
     # names the changed switches.
     rules: dict[str, RuleChanges] = Field(default_factory=dict)
-    # True when an item, a link list, an item's keys or its facet values were cut at
-    # their bound.
+    # True when an item, a link list, an item's keys, facet values, strips or blocks were
+    # cut at their bound.
     truncated: bool = False
     # The items an apply would re-derive and the classes that change; null when the source
     # holds no copy.
@@ -1316,6 +1358,18 @@ class KnowledgeSourceRevoked(BaseModel):
     revocation: KnowledgeSourceRevocation
 
 
+class KnowledgeSourceBlockIssue(BaseModel):
+    """A machine block a sync pass's derive ignored."""
+
+    address: str = Field(description="The address of the item that holds the block.")
+    block: str = Field(description="The id of the profile's block rule.")
+    reason: str = Field(
+        description="Why it was ignored: block_malformed (the body did not parse, repeated "
+        "a key, held a nested value or was past 8 KiB), block_missing_required, "
+        "block_invalid_enum, or block_untrusted (its author is not in the rule's list)."
+    )
+
+
 class KnowledgeSourceSync(BaseModel):
     """A source's sync state: the request waiting for the worker, and what its last
     pass over the source did."""
@@ -1672,6 +1726,11 @@ class KnowledgeSourceSync(BaseModel):
         description="Each facet rule's counts over the last sync pass, by rule id: "
         "`written` (the values it produced), `dropped`, and `unmatched` (the items no "
         "generation of a template rule matched). Empty when no rule ran.",
+    )
+    block_issues: list[KnowledgeSourceBlockIssue] = Field(
+        default_factory=list,
+        description="The last 20 machine blocks the last sync pass's derives ignored, "
+        "oldest first. Empty when none was, and for a source whose copies are in a mirror.",
     )
     # Files not written because a live document at their address is another writer's
     # or another source's.
@@ -2078,6 +2137,16 @@ class SourceExtractor(BaseModel):
     # The items its scan stopped short in since then, at the item's scan budget or reads,
     # so the rest of each went unread.
     read_in_part: int = 0
+    # Its audit, to a namespace admin; null to any other caller and while it cannot be
+    # read. What its links are read as: strong, or lead wherever links are read.
+    serving: Literal["strong", "lead"] | None = None
+    # Its labelled samples.
+    labels: int | None = None
+    # The Wilson lower bound of its precision; null also with no label yet.
+    lower_bound: float | None = None
+    # More correct labels after which its links serve strong (as the audit op answers
+    # it); null when they serve strong already or no number does.
+    labels_to_pass: int | None = None
 
 
 class ExtractorDefault(BaseModel):

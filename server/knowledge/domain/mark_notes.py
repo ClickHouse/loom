@@ -856,6 +856,11 @@ REFUSALS: dict[str, str] = {
     "policy_person_only": "Only a person can change document review. Tell the user.",
     # The same, changing a collection's document rules.
     "rules_person_only": "Only a person can change a collection's document rules. Tell the user.",
+    # The same, drawing or labelling extractor link samples, which show stored item text.
+    "link_audit_person_only": (
+        "Only a person can draw or label extractor link samples. Tell the user; a namespace "
+        "admin does it on Review queue → Link audits."
+    ),
     # The same, publishing or rejecting a document draft.
     "draft_person_only": (
         "Document drafts are published or rejected by a person. Tell the user; a person can "
