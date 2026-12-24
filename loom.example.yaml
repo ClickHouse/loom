@@ -1554,7 +1554,8 @@ settings:
   # namespace without a git_head watermark or pending work.
 
   # The scalar repository entry's loom org; empty is never a default for a code.*
-  # request, which then must name its own. [restart]
+  # request, which then must name its own, but for a read of one repository over MCP
+  # with no token on a single-user server (`auth_required`). [restart]
   # code_org: ""
 
   # The scalar entry's code namespace, used by a code.* request or `loom code` command

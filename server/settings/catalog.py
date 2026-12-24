@@ -1457,7 +1457,8 @@ class CodeSettings(BaseModel):
     # and no-op on a namespace without a git_head watermark or pending work.
     # --- repositories ---
     # The scalar repository entry's loom org; empty is never a default for a code.*
-    # request, which then must name its own.
+    # request, which then must name its own, but for a read of one repository over MCP
+    # with no token on a single-user server (`auth_required`).
     code_org: str = ""
     # The scalar entry's code namespace, used by a code.* request or `loom code` command
     # that names none; empty = the request must name one.

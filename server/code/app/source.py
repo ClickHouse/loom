@@ -141,7 +141,9 @@ async def resolve_code_source(
                     return CodeSource(
                         only.namespace, "only_readable", only.repo, branch=only.branch
                     )
-                default = ""  # the gate refuses the deployment's
+                # A check that failed says no too, so the list decides.
+                if default not in readable.namespaces:
+                    default = ""  # the gate refuses the deployment's
         if default:
             return CodeSource(
                 default,

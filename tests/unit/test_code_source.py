@@ -228,6 +228,16 @@ def test_a_lookup_that_does_not_know_leaves_the_default_to_the_gate(
     assert _resolve(auth=_reads(APP)) == CodeSource(MAIN, "deployment_default", "acme/main")
 
 
+def test_a_default_whose_own_check_failed_stands_where_the_list_has_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Else the gate, which reads the grant again, answers from it with basis `none`."""
+    monkeypatch.setattr(settings, "code_namespace", MAIN)
+    monkeypatch.setattr(source, "reads_for_wording", AsyncMock(return_value=False))
+    default = CodeSource(MAIN, "deployment_default", "acme/main")
+    assert _resolve(auth=_reads(APP, MAIN)) == default
+
+
 def test_a_call_with_no_token_acts_in_the_one_org_that_holds_every_repository(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -50,8 +50,10 @@ detail, an `isError` tool result); the decisions in between are made here, once:
   first-contact provisioning, the role + namespace gate (`authorize_op`, raising
   PermissionError / IdentityIncompleteError; a scoped token in its own org gets a
   refused default's own refusal instead, and where the deployment sets no default, its
-  code call that names no namespace is told which code namespaces it reads; a refusal
-  of a caller that reads the namespace ends with the op's `refused_instead`).
+  code call that names no namespace is told which code namespaces it reads; over MCP, so
+  is an unnamed code read of a client that names no checkout, where its caller cannot read
+  the default (`_default_not_read`); a refusal of a caller that reads the namespace ends
+  with the op's `refused_instead`).
 - `wildcard_refusal`: right after `authorize`, VALIDATION_FAILED for a write-shaped op
   whose namespace is `*` (`Operation.refuses_wildcard_namespace`), so a caller the gate
   refuses gets its 403 first.
@@ -685,16 +687,16 @@ async def _default_not_read(
     op: Operation, refusal: PermissionError, auth: AuthInfo, target: Target, transport: str
 ) -> IdentityIncompleteError | None:
     """What answers a code read over MCP in place of the gate's `refusal` of the
-    deployment's default, where neither the call nor its client named a repository: those
-    the caller reads. None for any other call, for one whose check could not run or whose
-    audience decides, and for a caller that reads none, whom the refusal tells how to get
-    in."""
+    deployment's default, where the call names no `namespace` and its client no repository:
+    the namespaces the caller reads. None for any other call, for one whose check could not
+    run or whose audience decides, and for a caller that reads none, whom the refusal tells
+    how to get in."""
     from server.code.app.source import unbound_connection
 
     if (
         transport != "mcp"
         or not (op.name.startswith("code.") and op.read_only)
-        or not target.org
+        or not (target.org and target.namespace)
         or target.named_namespace
         or getattr(refusal, "unverified", False)
         or reach.narrowed()
@@ -705,7 +707,7 @@ async def _default_not_read(
     if not readable:
         return None
     return IdentityIncompleteError(
-        f"no code namespace given and you cannot read this deployment's default; {remedy}",
+        f"the call names no `namespace` and you cannot read this deployment's default; {remedy}",
         **namespaces_field(readable),
     )
 

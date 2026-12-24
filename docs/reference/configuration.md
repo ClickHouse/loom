@@ -366,7 +366,7 @@ One code namespace indexes one repository. No repository is configured by defaul
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_CODE_ORG` | `str` | `''` |  | The scalar repository entry's loom org; empty is never a default for a code.* request, which then must name its own. |
+| `LOOM_CODE_ORG` | `str` | `''` |  | The scalar repository entry's loom org; empty is never a default for a code.* request, which then must name its own, but for a read of one repository over MCP with no token on a single-user server (`auth_required`). |
 | `LOOM_CODE_NAMESPACE` | `str` | `''` |  | The scalar entry's code namespace, used by a code.* request or `loom code` command that names none; empty = the request must name one. |
 | `LOOM_CODE_REPO` | `str` | `''` |  | The scalar entry's GitHub `owner/name`; empty = no scalar entry, so nothing is indexed until a repository is configured. |
 

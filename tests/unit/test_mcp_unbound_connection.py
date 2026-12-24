@@ -492,12 +492,40 @@ def test_a_default_the_caller_cannot_read_is_refused_naming_what_it_reads(
     assert refused["isError"] is True and MAIN not in str(refused)
     assert refused["structuredContent"]["namespaces"] == ["code-api", APP]
     assert refused["structuredContent"]["message"] == (
-        "no code namespace given and you cannot read this deployment's default; name one of "
-        f"the code namespaces you can read: code-api, code-app. {BIND.replace(APP, 'code-api')}"
+        "the call names no `namespace` and you cannot read this deployment's default; name one "
+        "of the code namespaces you can read: code-api, code-app. "
+        f"{BIND.replace(APP, 'code-api')}"
     )
     for sent in ({"reads": ("personal",)}, {"reads": reads, "client": "codex"}):
         body = answers._mcp("code.search", SEARCH, **sent)["structuredContent"]
         assert body["reason"] == "NO_REPO_ACCESS" and body["namespace"] == MAIN
+
+
+def test_a_refusal_of_the_default_whose_check_failed_is_left_as_it_was(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """What the caller reads is kept, and whether it reads the default is not known."""
+    configure_repositories(monkeypatch, *answers.ENTRIES, answers._entry("code-api"))
+    monkeypatch.setattr(settings, "code_namespace", MAIN)
+    _one_token(monkeypatch, APP, "code-api")
+    known = answers._mcp("code.search", SEARCH)["structuredContent"]
+    assert known["code"] == "IDENTITY_INCOMPLETE"
+    monkeypatch.setattr(authz, "read_grant_role", AsyncMock(side_effect=OSError("down")))
+    unread = answers._mcp("code.search", SEARCH)["structuredContent"]
+    assert unread["code"] == "AUTH_INSUFFICIENT" and unread["namespace"] == MAIN
+
+
+def test_a_refusal_for_the_role_of_a_call_with_no_namespace_to_name_is_left_as_it_was(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`code.repos` reads no default, so naming a namespace would not lift it."""
+    monkeypatch.setattr(settings, "code_namespace", MAIN)
+    token = mint_token("reader", ORG, ["personal"], [], ttl_seconds=300)
+    monkeypatch.setattr(answers, "_token", lambda *_: token)
+    monkeypatch.setattr(source, "known_readable_namespaces", AsyncMock(return_value=[APP]))
+    refused = answers._mcp("code.repos", {})
+    assert refused["isError"] is True and APP not in str(refused)
+    assert "role VIEWER required; principal has []" in refused["content"][0]["text"]
 
 
 def _one_token(monkeypatch: pytest.MonkeyPatch, *reads: str, **claims: Any) -> None:

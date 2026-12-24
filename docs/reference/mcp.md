@@ -421,15 +421,16 @@ What a client gets with and without a plugin is in
   HTTP, except a `code.*` call, which takes neither the install's namespace nor,
   where its `org` is optional, its org, and resolves to the code plane instead, and a
   `tracker.*` call, which takes the install's org but never its namespace. Where
-  `LOOM_CODE_ORG` is empty, a call with no token to a tool that reads one repository acts
-  in the org that holds every configured repository, and is refused when several orgs
-  hold them. A `tracker.*` call that names no org acts in the caller's org, as other ops
-  do, since a tracker namespace belongs to one org. A tracker tool lists its `namespace` as
-  required and takes no default one, as over HTTP: it names a tracker index. On
-  the `assistant` toolset a read that names no `namespace` or no `agent`
-  follows that toolset's rules (see [The assistant toolset](#the-assistant-toolset)). An `org`
-  argument the token may not act in is refused (`ORG_MISMATCH`): a token acts in its
-  own org, an org-wide (`*`) token or a token that wields `platform_admin`
+  `LOOM_CODE_ORG` is empty, a call with no token on a single-user server to a tool that
+  reads one repository acts in the org that holds every configured repository, and is
+  refused when several orgs hold them. A `tracker.*` call that names no org acts in the
+  caller's org, as other ops do, since a tracker namespace belongs to one org. A tracker
+  tool lists its `namespace` as required and takes no default one, as over HTTP: it names
+  a tracker index. On the `assistant` toolset a read that names no `namespace` or no
+  `agent` follows that toolset's rules (see
+  [The assistant toolset](#the-assistant-toolset)). An `org` argument the token may
+  not act in is refused (`ORG_MISMATCH`): a token acts in its own org, an org-wide (`*`)
+  token or a token that wields `platform_admin`
   ([who wields platform_admin](../architecture/security.md#who-wields-platform_admin))
   in any org, the same rule as over HTTP (`authz.may_act_in_org`). The refusal names the
   org the call sent as an error names any name ([Errors](#errors)): whole when it can be
@@ -499,9 +500,9 @@ What a client gets with and without a plugin is in
   names one, or whose token is bound to one, is refused rather than answered from the only
   readable repository, in the names both can read. The startup instructions name no
   repository to a token bound to an audience, nor to a bot that must name one.
-  `loom_search` and `memory.set` take nothing from either default. A plugin's connection that names no
-  checkout is refused in the words of [any other
-  call](../features/code-index/operations.md#calling-a-code-op).
+  `loom_search` and `memory.set` take nothing from either default. A plugin's connection
+  that names no checkout is refused in the words of
+  [any other call](../features/code-index/operations.md#calling-a-code-op).
 - **Namespace names.** A code or tracker tool's `namespace` that is no namespace runs
   on the one it names, and the result says so in `namespace_resolved` (`from`, `to`). A
   repository (`owner/name`), its name, or a code namespace without its `code-` prefix
