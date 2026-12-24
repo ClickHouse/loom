@@ -222,6 +222,20 @@ async def test_an_unreadable_server_version_fails_closed(backend, resp) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "version", ["\u00b2.1.0", pytest.param("9" * 5000 + ".0.0", id="5000 digits")]
+)
+async def test_a_major_version_that_is_no_short_ascii_number_fails_closed(backend, version) -> None:
+    """Fails when the major version is read with `str.isdigit` alone, which passes digits
+    `int` refuses and sets no length: the lookup would raise an error that is not the
+    backend's, where a version it cannot read fails the step closed."""
+    c = _Client([_health(version)])
+    with pytest.raises(eb.ErasureBackendError, match="server version"):
+        await backend.find_trace_ids(c, tags=["org:o"])
+    assert len(c.calls) == 1
+
+
+@pytest.mark.asyncio
 async def test_the_server_version_is_probed_once_per_backend(backend) -> None:
     c = _Client([_health("4.76.0"), _obs_page(["t1"], None), _obs_page(["t2"], None)])
     await backend.find_trace_ids(c, tags=["namespace:a", "org:o"])

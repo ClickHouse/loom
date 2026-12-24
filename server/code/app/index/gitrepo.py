@@ -1700,7 +1700,9 @@ def _commit_ref(line: str) -> CommitRef | None:
     parents, _, rest = rest.partition("\x1f")
     author, _, when = rest.partition("\x1f")
     when = when.strip()
-    if not sha or not when.isdigit():
+    # A Unix time has at most twelve digits. `str.isdigit` passes digits `int` refuses and
+    # sets no length, and a line that is the rest of a file name holds any text.
+    if not sha or not (when.isascii() and when.isdigit() and len(when) <= 12):
         return None
     return CommitRef(sha, author, int(when), parent=parents.partition(" ")[0])
 

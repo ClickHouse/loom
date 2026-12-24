@@ -104,16 +104,19 @@ def _parse_fact_list(
         raw_linked = raw.get("linked_keys", [])
         # The prompt instructs the LLM to link by integer index; the caller
         # resolves "__idx:N" against existing_memories post-parse. A digit may
-        # arrive JSON-serialized as a string ("3"), so accept that too.
+        # arrive JSON-serialized as a string ("3"), so accept that too: ASCII digits,
+        # at most the nine that name any place in the list (`str.isdigit` passes
+        # digits `int` refuses and sets no length).
         linked_keys: list[str] = []
         if isinstance(raw_linked, list):
             for lk in raw_linked[:3]:
                 if isinstance(lk, bool):
                     continue
+                digits = lk.strip() if isinstance(lk, str) else ""
                 if isinstance(lk, int):
                     linked_keys.append(f"__idx:{lk}")
-                elif isinstance(lk, str) and lk.strip().isdigit():
-                    linked_keys.append(f"__idx:{int(lk.strip())}")
+                elif digits.isascii() and digits.isdigit() and len(digits) <= 9:
+                    linked_keys.append(f"__idx:{int(digits)}")
         raw_sources = raw.get("source_message_indices", [])
         source_message_indices: list[int] = []
         if isinstance(raw_sources, list):

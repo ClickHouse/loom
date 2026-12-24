@@ -223,6 +223,14 @@ def test_parse_dt_handles_iso_epoch_and_garbage() -> None:
     assert _recall_parse_dt("") is None
 
 
+@pytest.mark.parametrize("stamp", ["\u00b2", "1735786800.\u00b2"])
+def test_parse_dt_reads_an_epoch_from_ascii_digits(stamp: str) -> None:
+    """Fails when a numeric string is recognised with `str.isdigit` alone, which passes
+    digits `float` refuses: the import would raise on that row, where a stamp that is
+    neither an epoch nor ISO-8601 has no time."""
+    assert _recall_parse_dt(stamp) is None
+
+
 def test_normalize_role_maps_to_loom_vocabulary() -> None:
     assert _recall_normalize_role("human") == "user"
     assert _recall_normalize_role("AI") == "assistant"

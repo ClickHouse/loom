@@ -120,6 +120,82 @@ def test_graph_chain_and_merge_mapping() -> None:
     assert br.pr_number_of("Fix parts loading (#300)") == 300 and br.pr_number_of("plain") == 0
 
 
+def test_git_output_reads_the_same_whatever_ends_its_last_line() -> None:
+    """Fails when the lines of git's output are split another way than git ends them: its
+    last newline read as one more line (an empty subject for a commit that has none), or
+    the CR of a CRLF source line or commit message kept in what is read."""
+    graph = br.parse_graph(REV_LIST, TO)
+    assert graph.parents == {TO: [M1, C2], C2: [M1], M1: [BASE, C1], C1: [BASE]}
+    assert graph.times == {TO: 1771000000, C2: 1770900000, M1: 1770000000, C1: 1769900000}
+    assert graph.subjects == {
+        TO: "Merge pull request #200 from ClickHouse/fix-parts",
+        C2: "Fix parts loading",
+        M1: "Merge pull request #100 from ClickHouse/refactor",
+        C1: "Refactor loading",
+    }
+    assert br.parse_graph(REV_LIST + "\n", TO) == graph
+    cut = br.parse_graph(f"commit {TO} {M1}\n", TO)
+    assert (cut.parents, cut.subjects, cut.times) == ({TO: [M1]}, {}, {})
+    assert br.parse_graph("", TO) == br.WindowGraph()
+
+    unix = [(C1, 10, "int x = 1;"), (C2, 12, "}")]
+    lines = br.parse_porcelain(_porcelain(unix))
+    assert [(b.sha, b.line, b.content, b.summary, b.author_time) for b in lines] == [
+        (C1, 10, "int x = 1;", f"subject of {C1[:4]}", 1700000010),
+        (C2, 12, "}", f"subject of {C2[:4]}", 1700000012),
+    ]
+    assert br.parse_porcelain(_porcelain(unix).removesuffix("\n")) == lines
+    # A CRLF file's lines, and the summary of a commit whose message has CRLF line ends.
+    crlf = _porcelain([(C1, 10, "int x = 1;\r"), (C2, 12, "}\r")])
+    crlf = crlf.replace(f"summary subject of {C1[:4]}\n", f"summary subject of {C1[:4]}\r\n")
+    assert br.parse_porcelain(crlf) == lines
+
+
+def test_a_subject_holding_a_line_separator_is_one_subject() -> None:
+    """Fails when the rev-list output is split with `str.splitlines`, which also breaks on
+    separators a subject can hold (U+2028, a form feed, a lone CR): the rest of the subject
+    would be read as lines git never wrote, a commit or its time among them."""
+    subject = f"Fix x\u2028commit {OLD} {BASE}\u2028\u00b2\tloading\x0cagain\rhere"
+    g = br.parse_graph(f"commit {TO} {M1}\n1771000000\t{subject}\n", TO)
+    assert (g.parents, g.times, g.subjects) == ({TO: [M1]}, {TO: 1771000000}, {TO: subject})
+
+
+@pytest.mark.parametrize("when", ["\u00b2", "9" * 13])
+def test_a_commit_time_is_read_from_the_ascii_digits_of_a_unix_time(when: str) -> None:
+    """Fails when a commit time is read with `str.isdigit` alone, which passes digits `int`
+    refuses and sets no length: the graph would raise, or date a commit past any Unix
+    time, where a line with no time is a bare subject."""
+    g = br.parse_graph(f"commit {TO} {M1}\n{when}\tFix x\n", TO)
+    assert g.times == {} and g.subjects == {TO: f"{when}\tFix x"}
+
+
+def test_a_blamed_line_holding_a_line_separator_is_one_line() -> None:
+    """Fails when the blame output is split with `str.splitlines`: a source line or a
+    summary that holds a separator git does not end lines with would be cut there, and
+    what follows read as header lines git never wrote, an author time among them."""
+    summary = "Fix x\u2028author-time \u00b2"
+    text = (
+        f"{C1} 10 10 1\nauthor X\nauthor-time 1700000010\nsummary {summary}\n"
+        "\tint x = 1;\x0c// next page\u2028\tint y;\n"
+    )
+    [line] = br.parse_porcelain(text)
+    assert (line.content, line.summary, line.author_time) == (
+        "int x = 1;\x0c// next page\u2028\tint y;",
+        summary,
+        1700000010,
+    )
+
+
+@pytest.mark.parametrize("when", ["\u00b2", "9" * 13, "soon"])
+def test_an_author_time_that_is_no_unix_time_reads_as_none(when: str) -> None:
+    """Fails when the author time is converted unchecked: digits `int` refuses or a word
+    would raise out of the blame, and a run past any Unix time would date the line, where
+    a commit with no author time reads 0."""
+    text = f"{C1} 10 10 1\nauthor X\nauthor-time {when}\nsummary Fix x\n\tint x = 1;\n"
+    [line] = br.parse_porcelain(text)
+    assert (line.author_time, line.summary, line.content) == (0, "Fix x", "int x = 1;")
+
+
 def test_attribution_applies_the_deleted_line_rules() -> None:
     g = br.parse_graph(REV_LIST, TO)
     blame = br.parse_porcelain(

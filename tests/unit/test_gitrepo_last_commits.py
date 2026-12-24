@@ -142,3 +142,16 @@ def test_last_commit_names_the_newest_commit_at_a_commit(wt: Path) -> None:
     ref = asyncio.run(gitrepo.last_commit(str(wt / ".git"), head, "a.py"))
     assert ref is not None and (ref.sha, ref.author) == (first, "ada")
     assert asyncio.run(gitrepo.last_commit(str(wt / ".git"), head, "none.py")) is None
+
+
+@pytest.mark.parametrize("when", ["\u00b2", "9" * 13, pytest.param("9" * 5000, id="5000 digits")])
+def test_a_block_whose_time_is_no_unix_time_is_no_commit(when: str) -> None:
+    """Fails when a commit line's time is read with `str.isdigit` alone, which passes
+    digits `int` refuses and sets no length. A file name may hold the record separator and
+    so start a block of its own: that block would raise out of the log read, or be read as
+    a commit, where any other block that is no commit line is skipped."""
+    sha, parent = "a" * 40, "b" * 40
+    log = f"\x1e{sha}\x1f{parent}\x1fada\x1f1700000000\x00\nsrc/odd\x1ename\x1f\x1f\x1f{when}\x00"
+    assert list(gitrepo._named_commits(log)) == [
+        (gitrepo.CommitRef(sha, "ada", 1700000000, parent=parent), ["src/odd"])
+    ]

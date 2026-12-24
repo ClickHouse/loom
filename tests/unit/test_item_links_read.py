@@ -418,6 +418,20 @@ async def test_an_entity_end_is_unresolved_and_a_deleted_one_gone(world: LinkWor
     assert nodes["docs/new.md"]["state"] == "revised"
 
 
+async def test_a_revision_attribute_that_is_not_ascii_digits_names_no_revision(
+    world: LinkWorld,
+) -> None:
+    """Fails when a link's `revision` attribute is read with `str.isdigit` alone, which
+    passes digits `int` refuses: the read would raise, where a link whose attribute is no
+    number names no revision and its item reads live."""
+    world.doc("docs/new.md", revision=3)
+    world.link(SEED, SEED, "docs/new.md", attributes={"revision": "\u00b2"})
+
+    nodes = {n["address"]: n for n in (await world.get(SEED))["nodes"][1:]}
+
+    assert nodes["docs/new.md"]["state"] == "live"
+
+
 async def test_a_retired_owners_links_vanish_and_a_link_toward_it_reads_gone(
     world: LinkWorld,
 ) -> None:

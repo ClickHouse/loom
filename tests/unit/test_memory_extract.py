@@ -33,6 +33,18 @@ def test_parse_fact_list_preserves_source_message_indices() -> None:
     assert facts[0].source_message_indices == [1, 2]
 
 
+def test_parse_fact_list_reads_a_linked_index_sent_as_text_from_ascii_digits() -> None:
+    """Fails when a linked index sent as text is read with `str.isdigit` alone, which
+    passes digits `int` refuses and sets no length: the reply would raise an error its
+    callers do not handle, where any other text that is no index is dropped."""
+    linked = ["\u00b2", " 3 ", "9" * 5000]
+    raw = json.dumps({"facts": [{"key": "k1", "value": "v1", "linked_keys": linked}]})
+
+    facts = _parse_fact_list(raw)
+
+    assert facts[0].linked_keys == ["__idx:3"]
+
+
 def test_sanitize_key_clamps_to_snake_case() -> None:
     assert _sanitize_key("User Dog Name!") == "user_dog_name"
     assert _sanitize_key("UPPER_lower 123") == "upper_lower_123"

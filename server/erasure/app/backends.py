@@ -188,7 +188,8 @@ class LangfuseBackend:
             if isinstance(body, dict):
                 version = str(body.get("version") or "")
         major = version.split(".", 1)[0]
-        if not major.isdigit():
+        # `str.isdigit` passes digits `int` refuses and sets no length.
+        if not (major.isascii() and major.isdigit() and len(major) <= 4):
             raise ErasureBackendError(
                 f"langfuse health → HTTP {r.status_code} with no server version "
                 f"({version!r}); cannot tell which trace lookup to use"

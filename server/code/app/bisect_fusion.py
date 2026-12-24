@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime, timedelta
 from typing import Any
@@ -380,9 +381,14 @@ async def rerank_stage(
         logger.info("bisect rerank failed: %s", e)
         return _fused_order(pool, extras, weak, e)
     picked = [
-        (head[int(x["i"]) - 1].pr_number, float(x.get("p") or 0.0))
+        (head[int(place) - 1].pr_number, _confidence(x.get("p")))
         for x in ranking
-        if str(x.get("i", "")).isdigit() and 0 < int(x["i"]) <= len(head)
+        # `str.isdigit` passes digits `int` refuses and sets no length; nine digits name
+        # any place in `head`.
+        if (place := str(x.get("i", ""))).isascii()
+        and place.isdigit()
+        and len(place) <= 9
+        and 0 < int(place) <= len(head)
     ]
     evidence = {
         c.pr_number for c in head if c.matched_paths or any(i in texts[c.pr_number] for i in idents)
@@ -406,6 +412,16 @@ async def rerank_stage(
         "top_p": round(top_p, 2),
         "wider_window": len(outside),
     }
+
+
+def _confidence(p: Any) -> float:
+    """A ranking entry's `p`; 0.0, as for an entry that has none, when the model wrote
+    something that is not a finite number."""
+    try:
+        value = float(p or 0.0)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    return value if math.isfinite(value) else 0.0
 
 
 def _fused_order(
