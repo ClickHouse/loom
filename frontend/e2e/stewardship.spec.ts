@@ -301,8 +301,9 @@ for (const [kind, width, writer] of [
       route.fulfill({ json: { rows: [{ subject, role: "writer", status: "active" }] } }),
     );
     await page.route("**/v1/memory.list", (route) => {
-      const { contains, limit } = route.request().postDataJSON();
+      const { contains, limit, fields } = route.request().postDataJSON();
       if (limit !== 12) return route.fallback();
+      expect(fields).toContain("expires_at");
       const row = {
         agent: "support",
         user_id: "-",
@@ -324,6 +325,8 @@ for (const [kind, width, writer] of [
                   { ...row, agent: "-", value: "The default writer" },
                   { ...row, agent: "", value: "The unnamed writer" },
                   { ...row, agent: "former", expired: true, value: "An expired memory" },
+                  { ...row, agent: "old", expires_at: new Date(Date.now() - 60000).toISOString(), value: "Awaiting demotion" },
+                  { ...row, agent: "current", expires_at: new Date(Date.now() + 86400000).toISOString(), value: "Valid until tomorrow" },
                   { ...row, agent: undefined, value: "No agent field" },
                   { ...row, user_id: "", value: "No user field" },
                   { ...row, session_id: "", value: "No session field" },
@@ -372,7 +375,7 @@ for (const [kind, width, writer] of [
       name: doc ? key : writer ? /policy\/refund-window.*support/ : /policy\/refund-window.*Unnamed writer/,
     });
     await expect(match).toBeVisible();
-    await expect(choose.getByRole("listitem")).toHaveCount(doc ? 3 : 5);
+    await expect(choose.getByRole("listitem")).toHaveCount(doc ? 3 : 6);
     if (doc) expect(textLimit).toBe(10);
     const rows = choose.locator("[data-row-open]");
     await rows.first().focus();
@@ -395,6 +398,8 @@ for (const [kind, width, writer] of [
       await expect(choose.getByText("The default writer")).toBeVisible();
       await expect(choose.getByText("The unnamed writer")).toBeVisible();
       await expect(choose.getByText("An expired memory")).toHaveCount(0);
+      await expect(choose.getByText("Awaiting demotion")).toHaveCount(0);
+      await expect(choose.getByText("Valid until tomorrow")).toBeVisible();
       await expect(choose.getByText("No agent field")).toHaveCount(0);
       await expect(choose.getByText(/No (user|session) field/)).toHaveCount(0);
     }

@@ -11,6 +11,7 @@ import { Alert, Chip, Loading } from "../components/ui";
 import { BusyButton } from "../components/ui/BusyButton";
 import { ListRow } from "../components/ui/ListRow";
 import { Modal, ModalFooter } from "../components/ui/Modal";
+import { parseChTime } from "../lib/chTime";
 import { errorLine } from "../lib/errorWords";
 import { previewValue } from "../lib/format";
 import { targetName } from "../lib/stewardship";
@@ -42,16 +43,20 @@ async function memories(id: Identity, query: string, signal: AbortSignal, { offs
   const page = await listMemories({ ...id, user_id: "-", session_id: "-" }, LIMIT, {
     // A team profile section can be a shared memory. Apply the same scope checks to it.
     include_profile: true,
-    fields: ["memory_key", "agent", "user_id", "session_id", "memory_type", "value"],
+    fields: ["memory_key", "agent", "user_id", "session_id", "memory_type", "value", "expires_at"],
     previewChars: 160,
     contains: query,
     offset,
     signal,
   });
+  const now = Date.now();
   const matches = page.entries.flatMap((row) => {
+    // The list marks a pending deletion. Other expiry actions also stop reads.
+    const expires = parseChTime(row.expires_at);
     if (
       row.sensitivity === "high" ||
       row.expired ||
+      (expires && expires.getTime() <= now) ||
       row.private ||
       row.private_to ||
       (row.namespace && row.namespace !== id.namespace)
