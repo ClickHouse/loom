@@ -124,7 +124,9 @@ class AliasClaim:
 
 def alias_id(org: str, person: str, address: str) -> str:
     """The id of the alias row of (org, person, address): a hash of its key, so no row
-    stores it and an id names no other org's or person's row."""
+    stores it and an id names no other org's or person's row. Unkeyed, so a reader who
+    knows the org and the person computes it from a guessed address: no audit row holds
+    it, and the ledger row of `person.alias_confirm` leaves it out (`LEDGER_HIDDEN`)."""
     key = json.dumps([org, person.lower(), address.lower()])
     return hashlib.sha256(key.encode()).hexdigest()[:32]
 

@@ -156,6 +156,7 @@ def instruments(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, tuple[str
             agent_trusts_probe=dict,
             index_cache_probe=dict,
             slack_follow_probe=dict,
+            unshare_probe=dict,
             requalify_probe=dict,
             recording_stall_probe=dict,
             permission_recheck_probe=dict,

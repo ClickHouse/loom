@@ -16477,20 +16477,22 @@ in ClickHouse as before.
      them, so its digest of a call that sends such a field, or an argument such an op does
      not declare, is another value; for every other call both builds store the same digest.
      A `grants.resolve` call that sends no other argument, and a `person.alias_add` or
-     `person.alias_remove` call, has no `_sha256` on N. Each build writes its own rows and
-     no build rewrites one, so a row N-1 wrote keeps its digest, which a reader can test a
-     guessed value against, for as long as the ledger keeps the row: the days of its
-     namespace's `retention_days`, else of its org's default (`org.set_retention`), else of
-     `LOOM_RETENTION_AGENT_EVENTS_DAYS`, and forever with none of the three. One reader
-     compares these digests: a history rule whose leaf names `_sha256` in `args_equal`, on
-     the gate and in `policy.check`. On N two calls that differ only in such a field are
-     one call to such a leaf, and for a call left with no `_sha256` the leaf does not hold
-     (`skipped: args reference unresolved`), as for any call whose map keeps no argument.
-     For a call that sends such a field, such a leaf matches only the rows of the build
-     that judges the call, until every replica runs N and the leaf's window has passed.
-     Rolled back, N-1 reads the rows N wrote for such a call as rows of another call, and
-     digests the field again in the rows it writes. `tests/unit/test_ledger_keyed_args.py`
-     checks N's side; the mixed-version gate does not check this rule.
+     `person.alias_remove` call, has no `_sha256` on N unless it sends a key the transports
+     read, such as the dashboard's `consumer`, or is addressed at a restricted namespace.
+     Each build writes its own rows and no build rewrites one, so a row N-1 wrote keeps its
+     digest, which a reader can test a guessed value against, for as long as the ledger
+     keeps the row: the days of its namespace's `retention_days`, else of its org's default
+     (`org.set_retention`), else of `LOOM_RETENTION_AGENT_EVENTS_DAYS`, and forever with
+     none of the three. One reader compares these digests: a history rule whose leaf names
+     `_sha256` in `args_equal`, on the gate and in `policy.check`. On N two calls that
+     differ only in such a field are one call to such a leaf, and for a call left with no
+     `_sha256` the leaf does not hold (`skipped: args reference unresolved`), as for any
+     call whose map keeps no argument. For a call that sends such a field, such a leaf
+     matches only the rows of the build that judges the call, until every replica runs N
+     and the leaf's window has passed. Rolled back, N-1 reads the rows N wrote for such a
+     call as rows of another call, and digests the field again in the rows it writes.
+     `tests/unit/test_ledger_keyed_args.py` checks N's side; the mixed-version gate does
+     not check this rule.
 
 713. **`task.history` reads on from `since_seq`** (no migration): N reads a task's events
      after `since_seq` and answers `truncated` when the task has more. N-1 does not know
@@ -17765,6 +17767,77 @@ in ClickHouse as before.
      servers reach no GitHub. `tests/unit/test_github_pulls_turn.py` checks N's side of
      an N-1 turn's listing and ignore lists.
 
+756. **An empty-query search lists by facet and link filters** (no migration; wire
+     change). N's `search.query` with a query that holds no word and no `contains` lists
+     newest first the documents that `facets`, `linked_to` or `not_linked` keep, and so
+     does N's `knowledge.search` under `order: "recent"`. N-1 refuses the same request
+     with 422 `ORDER_RECENT_NEEDS_A_WORD`, or names a field it does not read in
+     `ignored_args` and then refuses it for want of a filter, so neither build lists an
+     unfiltered corpus. A hit of N's listing says `matched_by: ["filter"]`, a value N-1
+     never sends. An N-1 replica that serves a page an N listing parked answers its hits
+     with an empty `matched_by`. When `sources` or `kinds` select no source, N reads no
+     declared field and counts each asked field empty, where N-1, left no source that
+     declares a field, refuses each with `unknown_facet`. A later page of a `search.query`
+     listing answers its facet counts at the top level on N, as the first page does, and
+     on N-1 inside its knowledge section, or not at all when the page reads no document
+     past its cursor. Nothing is stored, so a rollback needs no step and brings the
+     refusal back. The mixed-version gate checks the listing by a link filter
+     (`listing_filters_across`), and `tests/unit/test_search_order_recent.py` checks N's
+     side of the rest.
+
+757. **A schema declares a pattern within 1 MiB on N** (no migration; no stored form
+     differs). N compiles the `pattern` of a field at `memory_schema.register` and
+     `memory_schema.propose`, and of a property at `profile_schema.set`, within 1 MiB of
+     RE2 memory, and refuses one whose program passes it: `BAD_CONSTRAINT` for a record
+     schema, `VALIDATION_FAILED` for a profile schema, each naming the bound. N-1
+     compiles a declared pattern under RE2's own bound of 8 MiB, so for the length of a
+     rollout the same declaration is stored by N-1 and refused by N. N reads what N-1
+     stored: a record write compiles the pattern of the schema in force under RE2's own
+     bound, and a stored profile schema parses under it, so a schema N-1 accepted holds
+     on N as on N-1, and after a rollback N-1 holds every schema N accepted.
+     `tests/unit/test_record_constraints.py` and `tests/unit/test_profile_schema.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+758. **A page store source holds an unshare bound** (`384_notion_unshare_gate.sql`, no
+     statement; `sources.NOTION_UNSHARE_MIGRATION`). N runs an id pass in each turn of a
+     `notion` source that holds its own token and keeps it in the sync state's `unshare`
+     key and `unshare_seen` map; N-1 runs none, so a source N-1 turns holds no bound. An
+     add or update that sends `kind_options.unshare_bound_s` answers 503 `OVERLOADED`
+     (`retry_after_s` 30) until `machines.fleet_at` says every live process runs the gate
+     migration, so no N-1 process is live when a set bound is stored. A source that keeps
+     the default needs no row: every N process runs the pass at 21,600 seconds. N-1 keeps
+     the `unshare` key and the `unshare_seen` map as it keeps any sync state key it does
+     not read (under the Postgres authority it writes the map's entries into the head's
+     `detail`, and N's next write moves them back to `loom.cursor_entries`), and keeps a
+     stored `unshare_bound_s` as a key it does not know. The `sync.unshare` field of
+     `knowledge.source.list` and `.inspect` and the `unshare_bound_s` of `kind_options` are
+     additive: N-1 serves none, and an older SDK ignores them. A retirement the pass
+     decides is recorded as `lookup`, which N-1 reads. Rolled back to N-1, no page is
+     retired for being unshared until a full listing finds it gone.
+     `tests/unit/test_notion_unshare.py` checks the gate; the mixed-version gate does not
+     check this rule.
+
+759. **A proved alias leaves no hash of its address in its audit row or its ledger row** (no
+     migration, no statement; the stored forms are the `subject` of an
+     `auth.alias_verified` row of `loom.audit_log` and the `args` map of a
+     `person.alias_confirm` row of `loom.agent_events`, its `_sha256`): N's
+     `auth.alias_verified` row holds the alias's `origin` alone; N-1's also holds
+     `alias_id`, the alias's id, an unkeyed SHA-256 of the org, the person and the address.
+     N builds the map of a `person.alias_confirm` call and its digest without `alias_id`,
+     which the input marks `LEDGER_HIDDEN` as it does rule 712's fields, so the row keeps
+     its identity and a key the transports read, such as the dashboard's `consumer`; N-1
+     digests the id. No server, dashboard, CLI or SDK reader reads either value. To a
+     history rule whose leaf names `_sha256` in `args_equal`, N's confirms of two aliases
+     with the same transport keys are one call, and one with none has no `_sha256`, for
+     which the leaf does not hold (`skipped: args reference unresolved`), as rule 712 says.
+     Each build writes its own rows and no build rewrites one, so a row N-1 wrote keeps the
+     id or its digest, from which a reader who knows the org and the person (the row's
+     actor, or the ledger row's subject) tests a guessed address: an audit row for as long
+     as `LOOM_RETENTION_AUDIT_LOG_DAYS` keeps it, forever at its default of 0, and a ledger
+     row for the window of rule 712. Rolled back, N-1 writes both again.
+     `tests/unit/test_alias_proof.py` and `tests/unit/test_ledger_keyed_args.py` check N's
+     side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -17784,6 +17857,11 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - the second page of that search, read with a `next_cursor` this build issued, holds the
   older of two documents alone from a build that knows `cursor` and is named in
   `ignored_args` by one that does not (rule 123);
+- a `search.query` of the knowledge section with an empty query whose one filter is
+  `not_linked` lists a document this build wrote, matched by the filter alone and with
+  the order named in `applied`, on this build, and a base build that does not list by
+  the filter refuses it with 422 `ORDER_RECENT_NEEDS_A_WORD` (`listing_filters_across`,
+  rule 756);
 - a `knowledge.catalog` chain of one pushed set a page, each page read on from the last
   one's `next` by the other process of this build (this build, then N+1, then this
   build), serves the whole answer's sets once and in order, and a base build sent this

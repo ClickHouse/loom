@@ -350,8 +350,7 @@ process.
 
   ```python
   answer = await bot.live.query(
-      calls=[{"op": "team/events/count_by_service",
-              "params": {"service": "api", "since": "now-1d"}}],
+      calls=[{"op": "team/events/count_by_service", "params": {"service": "api", "since": "now-1d"}}],
   )
   [call] = answer["calls"]
   print(call["status"], call.get("rows"))

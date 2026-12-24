@@ -1640,6 +1640,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.memory.api.models_graph:MemoryLineageOutput.source_trace": "id",
     "server.memory.api.models_graph:MemoryLinkOutput.relation": "enum",
     "server.memory.api.models_graph:MemoryLinkOutput.repointed_to": "id",
+    "server.memory.api.models_graph:_DedupCluster.bulk_revision": "hash",
     "server.memory.api.models_graph:_DedupCluster.canonical_agent": "id",
     "server.memory.api.models_graph:_LineageCandidate.decided_by": "id",
     "server.memory.api.models_identity:IdentityEntry.asked": "not_content:the name the caller asked, canonicalised",

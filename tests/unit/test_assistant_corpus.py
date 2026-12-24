@@ -73,8 +73,8 @@ _WITHHELD: dict[str, dict[str, str]] = {
         "namespaces": "the answer reads its own namespace alone",
         "linked_to": "an answer cites a document or a memory, never a link between them",
         "not_linked": "an answer cites a document or a memory, never a link between them",
-        "facets": "an answer counts with the SQL tool, whose statement is its citation",
-        "facet_counts": "an answer counts with the SQL tool, whose statement is its citation",
+        "facets": "an answer counts with the query tools, whose statement is its citation",
+        "facet_counts": "an answer counts with the query tools, whose statement is its citation",
     },
     "knowledge.get": {
         "namespace": "the answer reads its own namespace alone",
@@ -646,12 +646,17 @@ def test_the_system_block_holds_the_catalogue_then_the_guide_and_the_time_ends_t
     offline: Seam, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _clocked(monkeypatch)
+    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
     offline.catalogue = {"sources": [DESCRIBED, REGISTRATION], "truncated": False}
     offline.guide = GUIDE
     replay = Replay()
     _run(monkeypatch, QUESTION, replay)
     system, question = _opening(replay)
-    named = {"search.query": "loom_search", "knowledge.get": "loom_fetch"}
+    named = {
+        "search.query": "loom_search",
+        "knowledge.get": "loom_fetch",
+        "insights.query": "loom_insights_query",
+    }
     assert system == "\n\n".join(
         [
             service.current_definition().instructions,

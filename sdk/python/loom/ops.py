@@ -9072,6 +9072,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "insights.catalog": {"reply_offset": ""},
     "insights.sql_access": {"reply_offset": ""},
     "instance.bundle.get_part": {"audience": "audience"},
+    "knowledge.composite.list": {"reply_offset": ""},
     "knowledge.corrections.apply": {"audience": "audience"},
     "knowledge.corrections.cancel": {"audience": "audience"},
     "knowledge.corrections.checkpoint": {"audience": "audience"},
@@ -10280,6 +10281,7 @@ class AuditListInput(TypedDict, total=False):
     org: Required[str]
     namespace: NotRequired[Optional[str]]
     event_type: NotRequired[Optional[str]]
+    resolver_memory_ids: NotRequired[Optional[list[str]]]
     actor: NotRequired[Optional[list[str]]]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
@@ -10302,6 +10304,7 @@ class AuditListBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[Optional[str]]
     event_type: NotRequired[Optional[str]]
+    resolver_memory_ids: NotRequired[Optional[list[str]]]
     actor: NotRequired[Optional[list[str]]]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
@@ -16299,6 +16302,7 @@ class ConflictsListOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     rows: Required[list["ConflictRow"]]
     next_before_version: NotRequired[Optional[int]]
+    next_version_cursor: NotRequired[Optional[str]]
     total: NotRequired[Optional[int]]
     open_conflicts: NotRequired[Optional[int]]
     proposals: NotRequired[Optional[int]]
@@ -22325,6 +22329,10 @@ class KnowledgeCompositeApproveOutput(TypedDict, total=False):
 class KnowledgeCompositeListInput(TypedDict, total=False):
     "List the namespace's approved composite reads with their parameters and parts."
 
+    reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
     name: NotRequired[Optional[str]]
@@ -22334,6 +22342,10 @@ class KnowledgeCompositeListInput(TypedDict, total=False):
 class KnowledgeCompositeListBody(TypedDict, total=False):
     "List the namespace's approved composite reads with their parameters and parts."
 
+    reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     name: NotRequired[Optional[str]]
@@ -26661,7 +26673,7 @@ class SearchHit(TypedDict, total=False):
     created_at: NotRequired[Optional[str]]
     authority: NotRequired[Literal["primary", "authoritative", "corroborating", "unrated"]]
     evidence: NotRequired[Literal["discovery", "complete", "partial"]]
-    matched_by: NotRequired[list[Literal["literal", "words", "meaning", "key", "title"]]]
+    matched_by: NotRequired[list[Literal["literal", "words", "meaning", "key", "title", "filter"]]]
     text_range: NotRequired[Optional["TextRange"]]
     rerank_score: NotRequired[Optional[float]]
     ranked_by: NotRequired[Optional[str]]
@@ -26904,6 +26916,7 @@ class KnowledgeSourceKindOptions(TypedDict, total=False):
     private_channels: NotRequired[Optional["KnowledgeSourcePrivateAccess"]]
     audience_attested: NotRequired[Optional[bool]]
     private_repositories_attested: NotRequired[Optional[bool]]
+    unshare_bound_s: NotRequired[Optional[int]]
 
 
 class KnowledgeSourcePrivateAccess(TypedDict, total=False):
@@ -27816,6 +27829,7 @@ class KnowledgeSourceSync(TypedDict, total=False):
     checks_held_total: NotRequired[int]
     repositories: NotRequired[list["KnowledgeSourceRepositoryState"]]
     traversal: NotRequired[Optional["KnowledgeSourceTraversal"]]
+    unshare: NotRequired[Optional["KnowledgeSourceUnshare"]]
     held_now: NotRequired[Optional[int]]
     dependency_hold: NotRequired[Optional["DependencyHoldOut"]]
     disabled: NotRequired[Optional["KnowledgeSourceDisabled"]]
@@ -27894,6 +27908,20 @@ class KnowledgeSourceTraversal(TypedDict, total=False):
     partitioned_queries: NotRequired[int]
     excluded: NotRequired[int]
     ancestry_unknown: NotRequired[int]
+
+
+class KnowledgeSourceUnshare(TypedDict, total=False):
+    "A `notion` source's id pass against its unshare bound, as its sync turns left it: times"
+
+    bound_s: NotRequired[int]
+    last_pass_at: NotRequired[str]
+    pass_age_s: NotRequired[Optional[int]]
+    listed: NotRequired[int]
+    pages: NotRequired[int]
+    smallest_bound_s: NotRequired[int]
+    binds: NotRequired[Literal["turns", "rate"]]
+    deferred: NotRequired[int]
+    missed: NotRequired[int]
 
 
 class DependencyHoldOut(TypedDict, total=False):
@@ -33624,6 +33652,8 @@ class DedupCluster(TypedDict, total=False):
     canonical_id: Required[str]
     canonical_key: NotRequired[str]
     canonical_agent: NotRequired[str]
+    canonical_created_at: NotRequired[Optional[str]]
+    bulk_revision: NotRequired[str]
     dup_count: Required[int]
     duplicates: NotRequired[list["DedupDuplicate"]]
 
@@ -44319,7 +44349,7 @@ class CatalogSearchHit(TypedDict, total=False):
     state: Required[Literal["current", "behind", "not_syncing", "paused", "unknown", "failed"]]
     source_uri: NotRequired[str]
     ref: NotRequired[str]
-    matched_by: NotRequired[list[Literal["literal", "words", "meaning", "key", "title"]]]
+    matched_by: NotRequired[list[Literal["literal", "words", "meaning", "key", "title", "filter"]]]
     probe_state: NotRequired[Optional[Literal["ok", "failing", "unknown"]]]
     evidence: NotRequired[Literal["discovery"]]
     next: NotRequired[Optional["NextCall"]]
