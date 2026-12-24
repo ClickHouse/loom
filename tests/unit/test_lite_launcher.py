@@ -5,6 +5,7 @@ calls a server up, and how it stops."""
 from __future__ import annotations
 
 import argparse
+import contextlib
 import io
 import itertools
 import json
@@ -17,8 +18,9 @@ import threading
 import urllib.request
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 
@@ -2262,3 +2264,98 @@ def test_windows_peeks_at_the_pipe_and_a_broken_one_is_closed(
     file.ReadFile.assert_called_once_with(7, 5)
     pipe.PeekNamedPipe.side_effect = _Broken()
     assert lite._stdin_closed()
+
+
+class _PipeError(Exception):
+    """pywin32's `win32api.error`: a Windows error code and its text."""
+
+    def __init__(self, winerror: int, strerror: str) -> None:
+        self.winerror, self.strerror = winerror, strerror
+
+
+@pytest.mark.parametrize(
+    ("peeks", "said"),
+    [
+        (
+            [0, 0, _PipeError(109, "The pipe has been ended.")],
+            "Loom Lite's server stops\n",
+        ),
+        (
+            [0, 5],
+            "! Loom Lite's server stops: 5 bytes came on its supervisor's pipe, which nothing "
+            "writes to\n",
+        ),
+        (
+            [0, _PipeError(6, "The handle is invalid.")],
+            "! Loom Lite's server stops: its supervisor's pipe failed (6: The handle is "
+            "invalid.)\n",
+        ),
+    ],
+)
+def test_a_windows_child_says_what_ended_its_wait_for_a_stop(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    peeks: list[int | _PipeError],
+    said: str,
+) -> None:
+    """A stop before the server serves ends it without a message of its own (uvicorn
+    exits 3): each end of the wait on the supervisor's pipe is said, the normal one too,
+    so a stop without the line came from elsewhere."""
+    from server.cli import _lite_child
+
+    interrupted = _child_pipe(monkeypatch, peeks)
+    _lite_child._wait_for_stop("server.cli")
+    interrupted.assert_called_once_with()
+    assert capsys.readouterr().err == said
+
+
+@pytest.mark.parametrize(
+    ("target", "name", "exits"),
+    [
+        ("loom_extractor", "extractor", False),
+        ("server.embedding.local_models", "model download", True),
+    ],
+)
+def test_a_windows_child_names_the_part_of_lite_that_stops(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    target: str,
+    name: str,
+    exits: bool,
+) -> None:
+    """The extractor and the model download say which part of Lite stops, as the server
+    does. The download ends at once (130), since a blocked read cannot handle Ctrl-C;
+    the extractor is interrupted as the server is."""
+    from server.cli import _lite_child
+
+    interrupted = _child_pipe(monkeypatch, [_PipeError(109, "The pipe has been ended.")])
+    exited = Mock(side_effect=SystemExit)
+    monkeypatch.setattr(_lite_child.os, "_exit", exited)
+    with contextlib.suppress(SystemExit):
+        _lite_child._wait_for_stop(target)
+    assert capsys.readouterr().err == f"Loom Lite's {name} stops\n"
+    assert exited.call_args_list == ([call(130)] if exits else [])
+    assert interrupted.called is not exits
+
+
+def _child_pipe(monkeypatch: pytest.MonkeyPatch, peeks: list[int | _PipeError]) -> Mock:
+    """A Windows child's pipe to its supervisor that answers `peeks` in turn; the main
+    thread's interruption returned."""
+
+    from server.cli import _lite_child
+
+    looks = iter(peeks)
+
+    def peek(handle: object, size: int) -> tuple[bytes, int, int]:
+        look = next(looks)
+        if isinstance(look, _PipeError):
+            raise look
+        return (b"", look, 0)
+
+    win32api = SimpleNamespace(error=_PipeError, GetStdHandle=lambda which: "stdin")
+    monkeypatch.setitem(sys.modules, "win32api", win32api)
+    monkeypatch.setitem(sys.modules, "win32pipe", SimpleNamespace(PeekNamedPipe=peek))
+    monkeypatch.setattr(_lite_child.time, "sleep", lambda s: None)
+    interrupted = Mock()
+    monkeypatch.setattr(_lite_child._thread, "interrupt_main", interrupted)
+    return interrupted

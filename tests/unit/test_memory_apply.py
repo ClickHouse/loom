@@ -29,6 +29,7 @@ from server.memory.domain.resolved_head import (
 )
 from server.memory.store import MemoryRow, key_write_lock, protection_gate
 from server.settings import settings
+from tests.unit.memory_store import pair_read_from
 
 _NOW = datetime(2026, 9, 12, 12, 0, 0)
 _ID = {"org": "test", "namespace": "personal", "agent": "cursor"}
@@ -392,6 +393,7 @@ def _stub(monkeypatch: pytest.MonkeyPatch, rows_by_key: dict[str, MemoryRow], ch
         return rows_by_key.get(key)
 
     monkeypatch.setattr("server.memory.store.get_by_key", _get_by_key)
+    pair_read_from(monkeypatch, _get_by_key)
 
     async def _get_many_by_keys(identity: Any, keys: list[str], **kw: Any) -> list[MemoryRow]:
         ch.bulk_reads.append((identity, list(keys), kw))
@@ -680,6 +682,7 @@ async def test_under_postgres_a_key_another_agent_holds_is_a_noop(
         return other if identity.agent == "*" else None
 
     monkeypatch.setattr("server.memory.store.get_by_key", _get_by_key)
+    pair_read_from(monkeypatch, _get_by_key)
 
     out = await handle_memory_apply(_enforce("delete"))
     assert [(r.status, r.detail) for r in out.rows] == [("noop", "")]
@@ -729,6 +732,7 @@ def _later_head(
         return None if later.tombstoned_at is not None else later
 
     monkeypatch.setattr("server.memory.store.get_by_key", _get_by_key)
+    pair_read_from(monkeypatch, _get_by_key)
 
 
 def _memory_rows(ch: _CH) -> list[dict[str, Any]]:
@@ -1906,6 +1910,7 @@ async def _apply_search(
 
     monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search)
     monkeypatch.setattr("server.memory.store.get_by_key", _get_by_key)
+    pair_read_from(monkeypatch, _get_by_key)
     monkeypatch.setattr("server.core.ch.get_client", lambda: _CH())
     return await handle_memory_apply(
         MemoryApplyInput(

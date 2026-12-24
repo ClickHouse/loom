@@ -72,6 +72,26 @@ def run(
     return _output(setup, sql, params, path=path, fmt="JSONEachRow")
 
 
+class KeptClient:
+    """The `query` and `command` of a clickhouse-connect client, over clickhouse-local kept
+    under `path`, in the database `loom`, which the tools' client connects to."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def query(self, sql: str, parameters: Any = None, settings: Any = None) -> SimpleNamespace:
+        """The rows `sql` returns, as JSON values (a UUID, a datetime or a FixedString as a
+        string), or none for an INSERT, which the driver also sends through `query`."""
+        if sql.lstrip().startswith("INSERT"):
+            self.command(sql, parameters)
+            return SimpleNamespace(result_rows=[])
+        found = run(["USE loom"], sql, parameters, path=self.path)
+        return SimpleNamespace(result_rows=[tuple(r.values()) for r in found])
+
+    def command(self, stmt: str, parameters: Any = None, settings: Any = None) -> None:
+        run(["USE loom", stmt], "SELECT 1", parameters, path=self.path)
+
+
 def _filled(sql: str) -> str:
     """`sql`, refused while it holds a `/*label*/` or `/*key*/` place: the server sends a
     statement through `label_scope.fill`, and the bare place leaves a condition with no

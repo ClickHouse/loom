@@ -1307,8 +1307,7 @@ async def test_a_join_request_says_who_asks_and_where(monkeypatch: pytest.Monkey
         "namespace": "team",
         "role": "writer",
         "url": url,
-        "restricted": False,
-        "admin_word": "admin",
+        "restricted_admin": None,
     }
     assert await mail.send_request("ann@example.com", requester="pat", **args)
     assert (sent[0]["To"], sent[0]["Subject"]) == (
@@ -1411,8 +1410,7 @@ async def test_a_join_request_emails_each_admin_with_an_account_email(
             "namespace": "api",
             "role": "reader",  # as a repository names its viewer
             "url": "https://loom.example/repositories?repo=api",
-            "restricted": False,
-            "admin_word": "maintainer",  # as a repository names its admin
+            "restricted_admin": None,  # a standard namespace's email names no token
         }
         for a in ("ann", "bea")
     ]
@@ -1429,7 +1427,7 @@ async def test_a_join_request_on_a_restricted_namespace_tells_each_email_so(
     world: World, admins: list[dict[str, Any]]
 ) -> None:
     """The join's `restricted` reaches every email, which then names the token that
-    decides the request."""
+    decides the request by the admin role's word."""
     await mod.tell_admins(
         "o",
         "vault",
@@ -1439,9 +1437,9 @@ async def test_a_join_request_on_a_restricted_namespace_tells_each_email_so(
         admins=["ann", "bea"],
         restricted=True,
     )
-    assert sorted((m["to"], m["restricted"]) for m in admins) == [
-        ("ann@example.com", True),
-        ("bea@example.com", True),
+    assert sorted((m["to"], m["restricted_admin"]) for m in admins) == [
+        ("ann@example.com", "admin"),
+        ("bea@example.com", "admin"),
     ]
 
 

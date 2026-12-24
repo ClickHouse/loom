@@ -927,6 +927,18 @@ def _canonical(text: str) -> str:
     return re.sub(r"[\s{}]", "", text)
 
 
+def _own_nodes(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.AST]:
+    """The nodes of `fn`, those of a function nested in it left out: a call there is not
+    `fn`'s own."""
+    nested = {
+        id(n)
+        for inner in ast.walk(fn)
+        if inner is not fn and isinstance(inner, ast.FunctionDef | ast.AsyncFunctionDef)
+        for n in ast.walk(inner)
+    }
+    return [n for n in ast.walk(fn) if id(n) not in nested]
+
+
 def _calls() -> list[tuple[str, str, str, str, str]]:
     """(file, enclosing function, resolution, table, column) of each call. Each call
     passes its statement's `limit`, which sets the shortlist floor's multiplier."""
@@ -946,12 +958,6 @@ def _calls() -> list[tuple[str, str, str, str, str]]:
         for fn in ast.walk(tree):
             if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
                 continue
-            nested = {
-                id(n)
-                for inner in ast.walk(fn)
-                if inner is not fn and isinstance(inner, ast.FunctionDef | ast.AsyncFunctionDef)
-                for n in ast.walk(inner)
-            }
             locals_ = {
                 t.id: n.value
                 for n in ast.walk(fn)
@@ -959,8 +965,8 @@ def _calls() -> list[tuple[str, str, str, str, str]]:
                 for t in n.targets
                 if isinstance(t, ast.Name)
             }
-            for call in ast.walk(fn):
-                if id(call) in nested or not isinstance(call, ast.Call):
+            for call in _own_nodes(fn):
+                if not isinstance(call, ast.Call):
                     continue
                 if not (
                     isinstance(call.func, ast.Name) and call.func.id == "vector_search_settings"
@@ -1042,6 +1048,8 @@ def test_the_unprobed_entries_hold_their_reasons() -> None:
         assert shapes[site.function] in _function_source(site.file, site.function), site.name
     # The audience count scans the chunks under the scope the knowledge scan's statement
     # builds on, at the scan's LIMIT, without the term that leaves withheld copies out.
+    # Both hand that scope their `shadows_only`, so the count's pass over the readable
+    # shadows alone reads the rows the scan's pass over them reads.
     (cut,) = vcr.SAME_STATEMENT_READS
     scan = _function_source(cut.file, "nearest_rows")
     counted = _function_source(cut.file, cut.function)
@@ -1053,8 +1061,14 @@ def test_the_unprobed_entries_hold_their_reasons() -> None:
     ):
         assert part in scan and part in counted, part
     assert 'vector_search_settings(limit=int(q.top_k), table="loom.chunks")' in counted
-    assert "return await _common_where(q)" in _function_source(cut.file, "cut_where")
-    assert "await _common_where(" in _function_source(cut.file, "_held_where")
+    for caller, callee in (
+        (cut.function, "cut_where"),
+        ("cut_where", "_common_where"),
+        ("_scan", "_held_where"),
+        ("_held_where", "_common_where"),
+    ):
+        passed = _passes_shadows_only(cut.file, caller, callee)
+        assert passed, f"{caller} does not pass shadows_only to {callee}"
 
 
 def _definitions(rel: str) -> tuple[str, dict[str, ast.AST]]:
@@ -1131,6 +1145,36 @@ def test_the_self_excluded_reads_are_the_ones_on_their_own_rows() -> None:
 def _function_source(rel: str, name: str) -> str:
     text, defs = _definitions(rel)
     return ast.get_source_segment(text, defs[name]) or ""
+
+
+def _passes_shadows_only(rel: str, caller: str, callee: str) -> bool:
+    """Whether `caller` in `rel` takes a keyword-only `shadows_only` it never rebinds and
+    calls `callee`, each call with that `shadows_only` as the keyword of that name. A call
+    in a function nested in `caller` is not its own, as for `_calls`."""
+    fn = _definitions(rel)[1][caller]
+    assert isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef), caller
+    own = _own_nodes(fn)
+    calls = [
+        n
+        for n in own
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == callee
+    ]
+    rebound = any(
+        isinstance(n, ast.Name) and n.id == "shadows_only" and isinstance(n.ctx, ast.Store)
+        for n in own
+    )
+    return (
+        "shadows_only" in {a.arg for a in fn.args.kwonlyargs}
+        and not rebound
+        and bool(calls)
+        and all(
+            any(
+                k.arg == "shadows_only" and isinstance(k.value, ast.Name) and k.value.id == k.arg
+                for k in call.keywords
+            )
+            for call in calls
+        )
+    )
 
 
 # -- the LIMIT each read binds at its op's default -------------------------------------

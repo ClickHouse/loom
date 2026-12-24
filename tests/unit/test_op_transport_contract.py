@@ -54,6 +54,7 @@ from server.operations.registry import ALL_OPERATIONS
 from server.operations.toolsets import _MCP_HIDDEN_OPS
 from server.settings import settings
 from server.transport.mcp_config import _LOOM_ACTIVATE_TOOL_NAME, _LOOM_SEARCH_TOOL_NAME
+from tests.unit.mcp_probe import STUB_ANSWERS
 
 ORG = "acme"
 NAMESPACE = "team"
@@ -235,13 +236,8 @@ _BODIES: dict[str, dict[str, Any]] = {
     "delegation.revoke": {"consent_id": "a" * 32},
     # A group is named `group:<id>`.
     "identity.members_in": {"group": "group:probe"},
-}
-
-
-# Stub answers' fields that have no default and that the output model's serializer reads.
-_ANSWERS: dict[str, dict[str, Any]] = {
-    # A document answer leaves out its label fields when it found no document.
-    "knowledge.get": {"found": False},
+    # A designation names the source by its namespace and its name, or sends `clear` alone.
+    "org.set_identity_source": {"name": "probe"},
 }
 
 
@@ -366,7 +362,7 @@ def _patched_app(
 ) -> Iterator[_Env]:
     """The router and the MCP dispatch over every op, each with a stub handler but the ops
     `real` names, which keep their own. A stub answers its op's output model with no field
-    set but those its serializer reads (`_ANSWERS`) and those `answers` holds for the op."""
+    set but those its serializer reads (`STUB_ANSWERS`) and those `answers` holds for the op."""
     import server.auth.authz as authz
     import server.auth.bearer as bearer_mod
     import server.code.app.member_writes as member_writes
@@ -376,7 +372,7 @@ def _patched_app(
     ran: list[str] = []
 
     def _stub(op: Operation) -> Operation:
-        fields = {**_ANSWERS.get(op.name, {}), **(answers or {}).get(op.name, {})}
+        fields = {**STUB_ANSWERS.get(op.name, {}), **(answers or {}).get(op.name, {})}
 
         async def _handler(_inp: Any) -> BaseModel:
             ran.append(op.name)

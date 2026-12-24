@@ -29,7 +29,7 @@ from typing import Any
 import pytest
 
 from server.erasure.api.models_speaker import SpeakerMirrorLine, SpeakerPreviewNamespace
-from server.erasure.app import speaker_derived, speaker_preview
+from server.erasure.app import speaker_derived, speaker_outside, speaker_preview
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import title_token_sequences
 from server.erasure.store import derived_rows
@@ -169,8 +169,8 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> Fake:
     monkeypatch.setattr(derived_rows, "stored_versions", stored_versions)
     monkeypatch.setattr(derived_rows, "revisions_below", revisions_below)
     monkeypatch.setattr(speaker_documents, "derived_heads", derived_heads)
-    monkeypatch.setattr(speaker_derived.label_scope, "scope", scope)
-    monkeypatch.setattr(speaker_derived.auth_context, "current_auth", lambda: f.caller)
+    monkeypatch.setattr(speaker_outside.label_scope, "scope", scope)
+    monkeypatch.setattr(speaker_outside.auth_context, "current_auth", lambda: f.caller)
     return f
 
 
@@ -264,7 +264,7 @@ async def test_a_row_in_a_mirror_a_block_offers_is_in_the_erasures_reach(
     fake: Fake, offered: bool
 ) -> None:
     """A namespace admin's request may include a mirror line of its preview, and the
-    confirmation then reaches the mirror's derived rows (`speaker_saga.in_reach`): such a
+    confirmation then reaches the mirror's derived rows (`scopes.in_reach`): such a
     row is listed, never counted outside the reach; one in a mirror no line offers is."""
     fake.page("wiki://acme/notes", f"Summary: {SAID}", PLANNING, ns="eng-copies")
     finder = speaker_derived.PreviewFinder(ORG, NS, NEEDLES)

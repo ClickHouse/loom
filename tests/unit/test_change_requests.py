@@ -535,6 +535,16 @@ async def test_an_audience_is_shown_only_the_memories_it_reads(
     assert (answer.total, answer.audience) == (1, "group:g")
 
 
+def test_a_card_names_the_class_of_the_memory_it_shows() -> None:
+    """A card's memory names the class its row stores, so the fence reaches a copied
+    memory's text. Fails when it names none: a restored memory's text is then served to
+    the reviewer unfenced."""
+    assert app._current(_head(source_class="imported")).source_class == "imported"
+    assert app._current(_head(source_class="asserted")).source_class == "asserted"
+    # A row written before rows stored a class is fenced as copied.
+    assert app._current(_head(source_class="")).source_class == "imported"
+
+
 @pytest.mark.parametrize(
     ("listed", "rows", "state"),
     [

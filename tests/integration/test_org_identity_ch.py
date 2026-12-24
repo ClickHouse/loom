@@ -13,8 +13,9 @@ a page claims its directory aliases under the org's alias lease and then the sou
 in one check of two statements; an address another record lists now leaves the person
 whose record no longer lists it; a retirement leaves an alias rewritten since its pick; and
 the group evidence dry run's statements count the copies and members the directory adds.
-The Postgres authority's case runs the designated source's turn and its namespace's
-removal on that authority's source and alias rows."""
+The Postgres authority's cases run the designated source's turn and its namespace's
+removal on that authority's source and alias rows, and a retirement's locked re-read of
+its picks on its alias rows."""
 
 from __future__ import annotations
 
@@ -903,6 +904,56 @@ async def test_a_retirement_leaves_an_alias_rewritten_since_its_pick(ch: Any) ->
     }
 
 
+async def test_under_postgres_a_retirement_leaves_an_alias_rewritten_since_its_pick() -> None:
+    """Fails when, under the Postgres authority, a retirement page's locked re-read writes
+    `removed` over a directory alias an admin's re-entry rewrote between the page's pick
+    and its write, or leaves one unchanged since its pick; or when its write does not move
+    the org's grants generation by one, or a page whose picks all changed moves it."""
+    from server.core import pg
+
+    pg.enabled() or pytest.skip("the Postgres authority's alias rows")
+    from server.auth import alias_rows, pg_alias_rows
+    from server.core import grant_cache, pg_generations
+    from tests.integration import _in_process
+
+    async with _in_process.stores():
+        org = unique_org("org-identity-unchanged-pg")
+        await alias_rows.write(
+            [
+                alias_rows.AliasRow(
+                    org, "bob", address, alias_rows.DIRECTORY, alias_rows.VERIFIED, "", None, 1
+                )
+                for address in (BOB2, "bob.m@example.com")
+            ]
+        )
+        picked = await alias_rows.directory_aliases(org, after=("", ""), limit=10)
+        assert [a.address for a in picked] == [BOB2, "bob.m@example.com"]
+        entered = dataclasses.replace(
+            picked[0],
+            origin=alias_rows.ADMIN,
+            state=alias_rows.PENDING,
+            entered_by="ops",
+            version=picked[0].version + 1,
+        )
+        await alias_rows.write([entered])
+        generation = await pg_generations.current(grant_cache.GRANTS, org)
+        assert await alias_rows.remove_unchanged(org, picked) == 1
+        assert await pg_generations.current(grant_cache.GRANTS, org) == generation + 1
+        # Every pick has changed since: the page writes nothing and moves nothing.
+        assert await alias_rows.remove_unchanged(org, picked) == 0
+        assert await pg_generations.current(grant_cache.GRANTS, org) == generation + 1
+        rows = await pg_alias_rows.held(None, org, [BOB2, "bob.m@example.com"], ["bob"])
+        by_address = {r.address: r for r in map(alias_rows.AliasRow.of, rows)}
+        removed = by_address["bob.m@example.com"]
+        assert removed.version > picked[1].version
+        assert by_address == {
+            BOB2: entered,
+            "bob.m@example.com": dataclasses.replace(
+                picked[1], state=alias_rows.REMOVED, version=removed.version
+            ),
+        }
+
+
 async def test_the_dry_run_counts_the_copies_and_members_the_directory_adds(
     ch: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -911,6 +962,7 @@ async def test_the_dry_run_counts_the_copies_and_members_the_directory_adds(
     address, count another source's copies, count a member the source's own evidence
     already holds as one the directory adds, or cut the named entries before matching them,
     which drops a match named less often than entries the directory does not hold."""
+    from server.core import request_work
     from server.core.datetimes import utc_now
     from server.core.naming import new_mirror_name
     from server.knowledge.app import identity_stream, org_identity
@@ -961,14 +1013,16 @@ async def test_the_dry_run_counts_the_copies_and_members_the_directory_adds(
     monkeypatch.setattr(org_identity.mirrors, "live_mirror", live_mirror)
     by_id = org_identity.EvidenceGroup("g-eng", "g-eng", "id", 2, 2, 1)
     by_address = org_identity.EvidenceGroup("eng@example.com", "g-eng", "email", 1, 2, 2)
-    shown = await org_identity.evidence_preview(src, GroupEvidence("org"), limit=1)
-    assert shown.designated is None
-    assert (shown.groups, shown.matched) == ([by_id], 1)
-    trusted = GroupEvidence("org", True)
-    shown = await org_identity.evidence_preview(src, trusted, limit=10)
-    assert (shown.groups, shown.matched) == ([by_id, by_address], 2)
-    shown = await org_identity.evidence_preview(src, trusted, limit=1)
-    assert (shown.groups, shown.matched) == ([by_id], 2)
+    # The dry run reads the mirror on a request marked as reading one, as an op call is.
+    with request_work.bind(request_work.RequestWork()):
+        shown = await org_identity.evidence_preview(src, GroupEvidence("org"), limit=1)
+        assert shown.designated is None
+        assert (shown.groups, shown.matched) == ([by_id], 1)
+        trusted = GroupEvidence("org", True)
+        shown = await org_identity.evidence_preview(src, trusted, limit=10)
+        assert (shown.groups, shown.matched) == ([by_id, by_address], 2)
+        shown = await org_identity.evidence_preview(src, trusted, limit=1)
+        assert (shown.groups, shown.matched) == ([by_id], 2)
 
 
 async def test_under_the_postgres_authority_a_turn_and_a_removal_run_on_its_rows(

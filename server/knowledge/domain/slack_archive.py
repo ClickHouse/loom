@@ -53,10 +53,13 @@ from server.knowledge.domain.source_controls import preview_sha256
 ARCHIVE_KINDS: Final = ("slack",)  # the source kinds whose export format this reads
 MAX_ARCHIVE_PARTS: Final = 1024  # not a setting: the wire bound on an import's upload parts
 # One member's compressed and inflated size, and the JSON values (arrays, objects, keys and
-# scalars) it may hold. While json.loads builds a member, its text takes up to 8 times its
-# bytes (once decoded and once in its strings, at 4 bytes a character when one is past
-# U+FFFF) and each value up to about 110 bytes more: the two bound the reader's memory.
+# scalars) it may hold. While json.loads builds a member, its text takes up to
+# PARSE_BYTE_FACTOR times its bytes (once decoded and once in its strings, at 4 bytes a
+# character when one is past U+FFFF) and each value up to PARSE_VALUE_BYTES more
+# (`archive_parts.parse_bound`): the two bound the reader's memory.
 MEMBER_MAX_BYTES: Final = 64 * 2**20  # not a setting: the reader's stated memory bound
+PARSE_BYTE_FACTOR: Final = 8  # not a setting: measured
+PARSE_VALUE_BYTES: Final = 110  # not a setting: measured
 # 2,000,000 values take about 0.2 GiB once parsed. users.json holds about 100 values a
 # person and channels.json one for each channel member, so about 20,000 people or about
 # 2,000,000 channel memberships in all reach it. A member at both bounds holds about
@@ -99,6 +102,9 @@ SkipReason = Literal[
     "root_not_in_archive",
     "source_full",
     "write_refused",
+    # The messages of a person with an active keep-out entry in the namespace, which the
+    # write stores as the placeholder; the key names no person.
+    "excluded: person",
 ]
 
 _DAY_MEMBER = re.compile(r"(?P<folder>[^/]+)/(?P<day>\d{4}-\d{2}-\d{2})\.json")
@@ -617,11 +623,21 @@ class ArchiveItem:
 class Judged:
     """What live sync's rules make of an item: `reason` keeps it out whole; otherwise the
     `kept` messages are written. `dropped` counts, per reason, the messages a rule left
-    out of it either way."""
+    out of it either way. `kept_out` counts the messages the namespace's keep-out entries
+    remove inside the write, which stores each as the placeholder: they stay in `kept`, so
+    the address is written and held, and are never counted written. The secret screen
+    runs after the entries, so an item it refuses keeps its `kept_out`."""
 
     reason: SkipReason | None
     kept: tuple[Mapping[str, Any], ...] = ()
     dropped: dict[SkipReason, int] = field(default_factory=dict)
+    kept_out: int = 0
+
+    @property
+    def written(self) -> int:
+        """The messages of `kept` the write stores as they are: none for an item kept out
+        whole, whose `kept_out` alone counts."""
+        return 0 if self.reason else len(self.kept) - self.kept_out
 
 
 class ArchivePaused(Exception):

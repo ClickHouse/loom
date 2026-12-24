@@ -28,6 +28,7 @@ def _row(key: str, **over: Any) -> dict[str, Any]:
         "value": f'"text of {key}"',
         "memory_type": "semantic",
         "status": "active",
+        "source_class": "asserted",
     } | over
 
 

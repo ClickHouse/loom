@@ -27,7 +27,13 @@ from typing import Any
 
 from server.core.ch import own_write_reads
 from server.core.error_summary import error_summary
-from server.knowledge.app import attribution_optout, identity_stream, legal_holds, suppression
+from server.knowledge.app import (
+    attribution_optout,
+    identity_stream,
+    legal_holds,
+    source_profile,
+    suppression,
+)
 from server.knowledge.domain import access_list, kinds
 from server.knowledge.domain.attribution_optout import OptOut, relabel
 from server.knowledge.domain.discussion import (
@@ -235,22 +241,12 @@ async def write_item(
     when given, is stored instead of one taken from the text. False, writing nothing, as
     `write_document` answers; its exceptions go on, HoldsUnreadable as `_turn_held` and
     OptOutUnreadable as `turn_optout`."""
-    # source_sync imports writes, which imports this module; source_gate reaches writes
-    from server.knowledge.app import source_gate, source_sync
+    # source_sync imports writes, which imports this module
+    from server.knowledge.app import source_sync
 
-    gate = source_gate.current()
     suppress = await turn_suppressor(src)
     address = item.meta.address
-    result = suppress.apply(item, held=False)
-    hold_ids: list[int] = []
-    held = EMPTY_HOLDS
-    if result.entries:  # the home namespace's holds, read only when a turn is dropped
-        held = gate.held if gate is not None else await _turn_held(src)
-    if not held.empty():
-        stored = await legal_holds.held_documents(src.org, home(src)[0], [address], held=held)
-        hold_ids = sorted({*held.covers({src.name}, address), *stored.get(address, ())})
-        if hold_ids:
-            result = suppress.apply(item, held=True)
+    result, hold_ids = await _suppressed(src, suppress, item)
     item = result.item
     if item.turn_map.kind == "meeting":
         item, _ = relabel(item, await turn_optout(src))
@@ -291,6 +287,56 @@ async def write_item(
             actor=SYNC_WORKER_ACTOR,
         )
     return written
+
+
+async def _suppressed(
+    src: KnowledgeSource, suppress: suppression.Suppressor, item: DiscussionItem
+) -> tuple[suppression.SuppressionResult, list[int]]:
+    """`item` as the namespace's keep-out entries in `suppress` leave it, and the legal
+    holds that keep it whole: when an entry drops a turn and a hold of the home namespace
+    covers the address, the held answer, which changes nothing. HoldsUnreadable as
+    `_turn_held`."""
+    from server.knowledge.app import source_gate  # source_gate reaches writes
+
+    gate = source_gate.current()
+    address = item.meta.address
+    result = suppress.apply(item, held=False)
+    hold_ids: list[int] = []
+    held = EMPTY_HOLDS
+    if result.entries:  # the home namespace's holds, read only when a turn is dropped
+        held = gate.held if gate is not None else await _turn_held(src)
+    if not held.empty():
+        stored = await legal_holds.held_documents(src.org, home(src)[0], [address], held=held)
+        hold_ids = sorted({*held.covers({src.name}, address), *stored.get(address, ())})
+        if hold_ids:
+            result = suppress.apply(item, held=True)
+    return result, hold_ids
+
+
+async def keeps_out(src: KnowledgeSource) -> bool:
+    """Whether the namespace holds an active keep-out entry, as the turn's writes read the
+    entries (`turn_suppressor`). SuppressionUnreadable as for a write."""
+    return bool((await turn_suppressor(src)).entries)
+
+
+async def as_stored(src: KnowledgeSource, item: DiscussionItem) -> tuple[str | None, int]:
+    """The text `write_item` would store of `item`, and the turns the namespace's keep-out
+    entries removed from it: none while a legal hold keeps the item whole. The text is the
+    entries' version without the boilerplate the source's profile strips
+    (`source_profile.strip_for`), which `write_document` strips before its keep-out test
+    and the secret screen read it. None for the text when an entry that erased the
+    document at its address whole keeps this version out, as `write_document` refuses it.
+    Writes nothing: no document, audit row or wait row. SuppressionUnreadable and
+    HoldsUnreadable as `write_item`; a failed profile read as `write_document`'s."""
+    suppress = await turn_suppressor(src)
+    result, _hold_ids = await _suppressed(src, suppress, item)
+    stored = result.item
+    text = stored.text
+    if (strip := await source_profile.strip_for(src)) is not None:
+        text = (await strip.off_loop(text)).text
+    if await suppress.kept_out_by(stored.meta.address, stored.title, text):
+        return None, 0
+    return text, result.dropped
 
 
 def _doc(row: DocumentInsertRow | DocumentRow) -> DocumentRow:
@@ -388,9 +434,11 @@ async def carried_map(
 
 __all__ = [
     "TurnMapDeferred",
+    "as_stored",
     "carried_map",
     "carried_maps",
     "head_maps",
+    "keeps_out",
     "record_turn_map",
     "record_turn_maps",
     "stamp",

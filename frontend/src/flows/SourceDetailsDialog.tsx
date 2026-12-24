@@ -65,7 +65,8 @@ function DetailSection({ id, section, children }: { id: string; section: SourceS
  *  wrote) and Coverage (how much of it Loom has read); the place's administrator also sees
  *  Contract, Access (who reads its copies, its retention, and what it excludes), Content
  *  (the files a required regression suite holds, with the cases of their text) and Jobs
- *  (the backfill a profile change started, which it cancels and resumes).
+ *  (the backfill a profile change started, which it cancels and resumes, and a chat
+ *  source's history imports, which it stops and undoes).
  *  Access also shows to a caller who may change an assigned source's exclusion list (the
  *  subject that assigned it, a platform administrator). A section a caller does not see is
  *  not drawn. A source assigned to a worker subject shows who syncs it, what it reads and
@@ -118,9 +119,13 @@ export function SourceDetailsDialog({
   onClose: () => void;
 }) {
   const [detail, setDetail] = useState<KnowledgeSourceDetail | null>(null);
+  // A change's failure, shown until the dialog closes.
   const [error, setError] = useState<unknown>(null);
-  // Bumped when a section or a dialog of the details changed the source: the details, and
-  // the Overview's card with its tier, are read again.
+  // The last read of the details failed: the next read that succeeds clears it, so a poll
+  // that failed once leaves no alert behind.
+  const [readError, setReadError] = useState<unknown>(null);
+  // Bumped when a section or a dialog of the details changed the source, or a history
+  // import is followed: the details, and the Overview's card with its tier, are read again.
   const [nonce, setNonce] = useState(0);
   const [privacyOpen, setPrivacyOpen] = useState(false);
   const [cardOpen, setCardOpen] = useState(false);
@@ -130,8 +135,12 @@ export function SourceDetailsDialog({
   useAbortableEffect(
     (signal, live) => {
       inspectKnowledgeSource({ org, namespace }, name, { signal })
-        .then((d) => live() && setDetail(d))
-        .catch((e) => live() && setError(e));
+        .then((d) => {
+          if (!live()) return;
+          setDetail(d);
+          setReadError(null);
+        })
+        .catch((e) => live() && setReadError(e));
     },
     [org, namespace, name, nonce],
   );
@@ -285,6 +294,7 @@ export function SourceDetailsDialog({
     );
   };
 
+  const failure = error || readError;
   return (
     <Modal
       open
@@ -297,8 +307,8 @@ export function SourceDetailsDialog({
         onShowDocuments?.(name);
       }}
     >
-      {!!error && <Alert role="alert" state="danger" text={humanizeError(error, { read: true })} />}
-      {!error && detail === null && <Loading label="Loading the source" />}
+      {!!failure && <Alert role="alert" state="danger" text={humanizeError(failure, { read: true })} />}
+      {!failure && detail === null && <Loading label="Loading the source" />}
       {detail && view && (
         <div className="space-y-6">
           {SECTION_ORDER.filter((section) => sectionShown(section, caller, changesExclusions)).map((section) => (
@@ -387,11 +397,11 @@ export function SourceDetailsDialog({
               )}
               {section === "jobs" && (
                 <Jobs
-                  org={org}
-                  namespace={namespace}
-                  name={name}
-                  derivation={detail.derivation}
-                  onChanged={(derivation) => {
+                  place={{ org, namespace }}
+                  detail={detail}
+                  reload={() => setNonce((n) => n + 1)}
+                  onChanged={onChanged}
+                  onDerivation={(derivation) => {
                     setDetail((d) => (d ? { ...d, derivation } : d));
                     onChanged();
                   }}

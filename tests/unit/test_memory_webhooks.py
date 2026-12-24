@@ -302,12 +302,25 @@ async def test_a_change_made_during_a_read_reads_the_registry_again_on_the_next_
 
 
 @pytest.mark.asyncio
-async def test_a_loaded_copy_serves_while_a_refresh_is_under_way() -> None:
+async def test_a_loaded_copy_serves_while_a_refresh_is_under_way(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     hooks = {("acme", "chat"): (("wh1", frozenset(EVENT_TYPES)),)}
+    reading, release = asyncio.Event(), asyncio.Event()
+
+    async def live() -> list[dict[str, Any]]:
+        reading.set()
+        await release.wait()
+        return [_registration("wh1")]
+
+    monkeypatch.setattr(store, "live_webhooks", live)
     app._registry._reset_for_tests(hooks, read_age_s=0.0, due_in_s=0.0)  # due again
-    async with app._registry._lock:  # another write is refreshing
-        got = await asyncio.wait_for(app.subscribers("acme", "chat", "memory.written"), 1)
+    refreshing = asyncio.create_task(app.subscribers("acme", "chat", "memory.written"))
+    await reading.wait()  # another write is refreshing
+    got = await asyncio.wait_for(app.subscribers("acme", "chat", "memory.written"), 1)
     assert got == ["wh1"]
+    release.set()
+    assert await refreshing == ["wh1"]
 
 
 # ------------------------------------------------------------ announcing
@@ -815,7 +828,7 @@ async def test_a_blacklist_sweep_announces_the_rows_it_tombstones(
 
     class _Matches:
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
-            return [{"memory_id": mid, "namespace": "chat"} for mid in rows]
+            return [{"memory_id": mid, "namespace": "chat", "served": 1} for mid in rows]
 
     async def get(memory_id: str, **k: Any) -> MemoryRow:
         return rows[memory_id]

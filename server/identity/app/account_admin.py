@@ -8,10 +8,10 @@ import asyncio
 import logging
 import re
 import time
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from contextlib import AsyncExitStack
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
 from server.auth import agents, bot_flags, machines, namespace_rows, revocation, sso_links
@@ -21,7 +21,10 @@ from server.auth.grant_claims import (
     to_its_end_within_claims,
     trusts_change,
 )
-from server.core import label_scope, pg, pg_grants, pg_registry, principals
+from server.auth.jwt import AuthInfo
+from server.auth.org_view import OrgWideView
+from server.core import bot_quota, label_scope, pg, pg_grants, pg_registry, principals
+from server.core.background import bounded_gather, gather_or_cancel
 from server.core.errors import AuthInsufficientError, GrantBusyError
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
@@ -33,6 +36,9 @@ from server.core.principals import (
     account_address_refusal,
 )
 from server.core.shielded import drain_waits_for, to_its_end
+from server.identity.app import bot_view
+from server.identity.store import bot_activity, bot_use
+from server.knowledge.app import source_reads_as
 from server.observability import audit
 from server.settings import settings
 
@@ -1268,6 +1274,171 @@ async def provision_agent(
         return bot["org"], await agents.ensure_namespace(bot, agent, by=by)
     except machines.Refused as e:
         raise ValueError(e.description or e.error) from None
+
+
+async def listed_bots(
+    info: AuthInfo | None, rows: Sequence[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The registry's bot `rows` (`machines.listed`) as `/v1/admin/bots.list` lists them to
+    `info`, bound as the current caller, in their order: each bot's namespaces and roles,
+    key or issuer, limits, flags, audience groups, redirect URIs, quota, mapping sources,
+    use and unmapped answers, each per-namespace field cut to the reader's org-wide view;
+    a platform admin's roles are the registry's as saved. A decision or a view that cannot
+    be read in one org raises (503), never a partial list."""
+    flags = {r["name"]: bot_flags.from_row(r) for r in rows}
+    reads = await _org_reads(info, _by_org(rows), flags)
+    return [_listed_bot(info, r, flags[r["name"]], reads[r["org"]]) for r in rows]
+
+
+async def registry_bots(
+    info: AuthInfo | None, rows: Sequence[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The registry fields alone of each bot `listed_bots` lists, cut as it cuts them: each
+    org's view is the one read, and no mapping source, use or unmapped answer is. A view
+    that cannot be read in one org raises (503), never a partial list."""
+    by_org = _by_org(rows)
+    views = await bounded_gather(
+        _ORG_READS_AT_ONCE, [bot_view.view_for(info, org) for org in by_org]
+    )
+    view_of = dict(zip(by_org, views, strict=True))
+    return [_registry_bot(info, r, bot_flags.from_row(r), view_of[r["org"]]) for r in rows]
+
+
+def _by_org(rows: Iterable[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    """`rows` by their org, each org's in their order."""
+    by_org: dict[str, list[dict[str, Any]]] = {}
+    for r in rows:
+        by_org.setdefault(r["org"], []).append(r)
+    return by_org
+
+
+class _OrgRead(NamedTuple):
+    """What one org's bots are cut by and shown with, read for one listing."""
+
+    view: OrgWideView | None
+    mapped: source_reads_as.MappedSources
+    use: dict[str, dict[str, Any]] | None  # None: the ledger was not read
+    unmapped: dict[str, bool]  # each bot's `answers_unmapped`; a bot left out lists null
+
+
+# Orgs whose reads one listing runs at once; each reads its view, then its mappings, its
+# use and its unmapped answers together.
+# not a setting: one request's fan-out; the ClickHouse pool bounds the total.
+_ORG_READS_AT_ONCE = 8
+
+
+async def _org_reads(
+    info: AuthInfo | None,
+    by_org: dict[str, list[dict[str, Any]]],
+    flags: dict[str, bot_flags.BotFlags],
+) -> dict[str, _OrgRead]:
+    """Each org's view and what it cuts. The first read that fails raises (a view that
+    cannot be read: 503) once the reads still running have stopped, so no partial list is
+    answered and no read outlives the request."""
+
+    async def read(org: str, rows: list[dict[str, Any]]) -> _OrgRead:
+        view = await bot_view.view_for(info, org)
+        hidden, scope, scope_params = bot_view.cut_of(view)
+        bots = [r["name"] for r in rows]
+        labels = sorted({label for name in bots for label in flags[name].reads_as})
+        # Tasks awaited together, so each result keeps its own type.
+        mapped = asyncio.ensure_future(
+            source_reads_as.mapped_sources(
+                org, labels, hidden=hidden, scope=scope, scope_params=scope_params
+            )
+        )
+        use = asyncio.ensure_future(
+            bot_use.use_in_view(org, bots, hidden=hidden, scope=scope, scope_params=scope_params)
+        )
+        unmapped = asyncio.ensure_future(_answers_unmapped(org, rows, view))
+        await gather_or_cancel(mapped, use, unmapped)
+        return _OrgRead(view, mapped.result(), use.result(), unmapped.result())
+
+    done = await bounded_gather(
+        _ORG_READS_AT_ONCE, [read(org, rows) for org, rows in by_org.items()]
+    )
+    return dict(zip(by_org, done, strict=True))
+
+
+async def _answers_unmapped(
+    org: str, rows: list[dict[str, Any]], view: OrgWideView | None
+) -> dict[str, bool]:
+    """Each bot's `answers_unmapped`, by name: whether an `assistant.ask` answer of the bot
+    (the op or the chat route) in a namespace of its own roles that `view` reaches is filed
+    under an unmapped person.
+    Left out, so null: every bot when the ledger cannot be read, and a bot with a role on
+    `*`, whose rows span the org, which no read bounds."""
+    own = {
+        r["name"]: {ns for ns, _ in r["ns_roles"] if bot_view.in_view(ns, view)}
+        for r in rows
+        if all(ns != "*" for ns, _ in r["ns_roles"])  # a `*` bot is left out
+    }
+    namespaces = sorted({ns for spaces in own.values() for ns in spaces})
+    subjects = {name: machines.subject(name) for name in own}
+    found = await bot_activity.bots_answering_unmapped(org, list(subjects.values()), namespaces)
+    if found is None:
+        return {}
+    return {
+        name: any((subjects[name], ns) in found for ns in spaces) for name, spaces in own.items()
+    }
+
+
+def _registry_bot(
+    info: AuthInfo | None, r: dict[str, Any], flags: bot_flags.BotFlags, view: OrgWideView | None
+) -> dict[str, Any]:
+    """One bot's registry fields, its roles cut to the reader's view."""
+    roles = bot_view.roles_in_view(info, r["ns_roles"], view)
+    return {
+        "name": r["name"],
+        "org": r["org"],
+        "active": bool(r["active"]),
+        "namespace_roles": [f"{ns}={role}" for ns, role in roles],
+        "key": bool(r["has_key"]),
+        "issuer": r["issuer"],
+        "audience": r["audience"],
+        "claims": dict(r["claims"]),
+        "agent_claim": r["agent_claim"],
+        "jwks_uri": r["jwks_uri"],
+        "max_token_s": int(r["max_token_s"]),
+        "max_agents": int(r["max_agents"]),
+        "max_access_token_s": int(r["max_access_token_s"]),
+        "platform_admin": bool(r.get("platform_admin", 0)),
+        "flags": bot_flags.flags_out(flags, row=True),
+        "label": bot_flags.label(flags),
+        "audience_groups": list(flags.audience_groups),
+        "redirect_uris": list(flags.redirect_uris),
+        "quota": _quota_out(r["org"], r["name"]),
+        "updated_by": r["updated_by"],
+    }
+
+
+def _listed_bot(
+    info: AuthInfo | None, r: dict[str, Any], flags: bot_flags.BotFlags, read: _OrgRead
+) -> dict[str, Any]:
+    """One listed bot: its registry fields, then what its org's reads show of it."""
+    return {
+        **_registry_bot(info, r, flags, read.view),
+        "reads_as": read.mapped.for_labels(flags.reads_as),
+        "reads_as_complete": read.mapped.complete,
+        # A bot with no ledger row in the reader's view over the window used nothing.
+        "use": (
+            None if read.use is None else read.use.get(r["name"], {"requests": 0, "cost_usd": 0.0})
+        ),
+        "answers_unmapped": read.unmapped.get(r["name"]),
+    }
+
+
+def _quota_out(org: str, name: str) -> dict[str, Any]:
+    """The bot's own quota as set (`own`: one is set), the same for every reader: no use
+    figure, which is bot-wide and counted apart on each replica."""
+    quota = bot_quota.quota_for(org, name)
+    return {
+        "rate_per_s": quota.rate_per_s,
+        "burst": quota.burst,
+        "daily_requests": quota.daily_requests,
+        "daily_cost_usd": quota.daily_cost_usd,
+        "own": quota != bot_quota.DEFAULT,
+    }
 
 
 async def end_tokens(subject: str, *, by: str, reason: str) -> datetime:

@@ -8,7 +8,11 @@ from server.identity.api.models_org_identity import (
     OrgIdentitySourceOutput,
     OrgSetIdentitySourceInput,
 )
-from server.identity.app.org_identity import handle_identity_source, handle_set_identity_source
+from server.identity.app.org_identity import (
+    handle_identity_source,
+    handle_set_identity_source,
+    set_audit_subject,
+)
 from server.operations.base import Operation, Role
 
 # Org-wide: the org admin of the org named, as a person over HTTP (the handler refuses
@@ -22,6 +26,7 @@ org_set_identity_source = Operation(
     idempotent=True,
     required_role=Role.ORG_ADMIN,
     audit=True,
+    audit_subject=set_audit_subject,
     skip_namespace_authz=True,
 )
 

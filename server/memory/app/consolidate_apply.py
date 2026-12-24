@@ -24,7 +24,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import server.memory.store as memory_repo
-from server.core import governance_journal, leases, org_quota
+from server.core import governance_journal, leases, naming, org_quota
 from server.core.ch import sequential_reads
 from server.core.errors import OverloadedError
 from server.core.hashing import hash_text, sha256_value
@@ -258,7 +258,12 @@ async def _write(
         return _answer(sent, FAILED, e.drop)
     canonical_key = str(canonical_row["memory_key"])  # the key written
     retired = await consolidate._retire_merged(
-        ch, input, cluster, canonical_key=canonical_key, now_naive=now
+        ch,
+        input,
+        cluster,
+        canonical_key=canonical_key,
+        now_naive=now,
+        namespace=canonical_row["namespace"],
     )
     await _record(
         ch,
@@ -285,6 +290,16 @@ async def _write(
     )
 
 
+async def _any_live(org: str, namespace: str, ids: list[str]) -> bool:
+    """Whether one of the members `ids` is still a live head under `namespace` or under its
+    derived shadow, which holds a labelled member: one read for each name, the shadow's
+    only when the namespace holds none of them."""
+    for name in naming.key_names(namespace):
+        if await memory_repo.heads_by_ids_for_write(org, name, ids, strong=True):
+            return True
+    return False
+
+
 async def _finish(
     ch: Any,
     input: MemoryConsolidateApplyInput,
@@ -306,9 +321,7 @@ async def _finish(
     absent = [m.memory_id for m in others if m.memory_id not in previewed]
     # One read for every member not as previewed: one still live makes the cluster `changed`,
     # whether or not the caller may read it.
-    if absent and await memory_repo.heads_by_ids_for_write(
-        input.org, input.namespace, absent, strong=True
-    ):
+    if absent and await _any_live(input.org, input.namespace, absent):
         return _answer(sent, SKIPPED, CHANGED)
     if not left:
         return _answer(sent, ALREADY_APPLIED, canonical_key=canonical_key)
@@ -323,12 +336,13 @@ async def _finish(
             {
                 "memory_id": holder,
                 "memory_key": canonical_key,
+                "namespace": summary.namespace,
                 "session_id": consolidate._CANONICAL_SESSION,
                 "content_sha256": summary.content_sha256,
             }
         )
     retired = await consolidate._retire_merged(
-        ch, input, cluster, canonical_key=canonical_key, now_naive=now
+        ch, input, cluster, canonical_key=canonical_key, now_naive=now, namespace=summary.namespace
     )
     await _record(
         ch,

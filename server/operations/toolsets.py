@@ -198,6 +198,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "org.issuers.get",
         "org.issuers.set",
         "org.issuers.delete",
+        # The read of its identity source, whose directory every source declaring org group
+        # evidence trusts; designating one, org.set_identity_source, is hidden above.
+        "org.identity_source",
         # The mail domains whose people join it at their first sign-in.
         "org.domain.add",
         "org.domain.verify",

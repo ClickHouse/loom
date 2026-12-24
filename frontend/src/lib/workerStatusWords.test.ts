@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  WORKER_MODE_WORDS,
   workerAccountStatusWords,
+  workerApprovalStatusWords,
   workerCapabilityStatusWords,
+  workerModeLabel,
   workerResourcesStatusWords,
   workerStatusWords,
 } from "./workerStatusWords";
@@ -34,6 +37,41 @@ describe("workerStatusWords", () => {
     expect(workerAccountStatusWords("unavailable")).toBe("The source worker is unavailable");
     expect(workerAccountStatusWords("quarantined")).toBe("quarantined");
     expect(workerAccountStatusWords("toString")).toBe("toString");
+  });
+
+  // Fails when a mode loses its words, when its label is not the same words, or when a
+  // mode a later server sends is dropped or worded as a known one.
+  it("a mode has its words and its label, and an unknown mode is shown as sent", () => {
+    expect([...WORKER_MODE_WORDS]).toEqual([
+      ["live", "live reads"],
+      ["snapshot", "snapshots"],
+      ["selected_refresh", "scheduled refreshes"],
+    ]);
+    expect(workerModeLabel("live")).toBe("Live reads");
+    expect(workerModeLabel("snapshot")).toBe("Snapshots");
+    expect(workerModeLabel("selected_refresh")).toBe("Scheduled refreshes");
+    expect(workerModeLabel("archive")).toBe("archive");
+    expect(workerModeLabel("toString")).toBe("toString");
+  });
+
+  // Fails when Loom's refusal of the profile list or of an approval is blamed on the
+  // source, when a refused change reads as a refused list, when a deployment with no
+  // source worker is said to have an unavailable one, when a stale revoke is told to
+  // save, or when another word reads as the status of a registration's turn, which
+  // promises a retry neither call makes.
+  it("an approval's refusal is Loom's own for a list and for a change, stale says to check and try again, unavailable says the deployment provisions no source workers, and any other word is shown as sent", () => {
+    expect(workerApprovalStatusWords("denied", "list")).toBe("You cannot approve worker profiles in this collection.");
+    expect(workerApprovalStatusWords("denied", "change")).toBe("Loom refused the change and stored nothing.");
+    for (const call of ["list", "change"] as const) {
+      expect(workerApprovalStatusWords("stale", call)).toBe(
+        "This approval changed since it was shown. Check it and try again.",
+      );
+      expect(workerApprovalStatusWords("unavailable", call)).toBe("This deployment provisions no source workers.");
+      expect(workerApprovalStatusWords("timeout", call)).toBe("timeout");
+      expect(workerApprovalStatusWords("overloaded", call)).toBe("overloaded");
+      expect(workerApprovalStatusWords("quarantined", call)).toBe("quarantined");
+      expect(workerApprovalStatusWords("toString", call)).toBe("toString");
+    }
   });
 
   // Fails when a refused read of what a server supports is blamed on the source, when an

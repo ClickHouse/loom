@@ -211,7 +211,8 @@ inside 60 seconds.
   card left under the name would be retired, and it exits 1 when none would be, or, with
   `--confirm`, when none was.
 
-At most `live_sources_max_per_namespace` sources (50 by default) live in one namespace.
+At most `live_sources_max_per_namespace` sources (50 by default, 1,000 at most) live in one
+namespace.
 
 ## Named operations
 

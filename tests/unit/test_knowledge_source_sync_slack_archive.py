@@ -129,6 +129,13 @@ class Leg:
     def row(self, job: JobRow) -> JobRow:
         return self.jobs.of(job.job_id).job
 
+    def run_counts(self, job: JobRow) -> ArchiveCounts:
+        """An import's counts without the channels it found changed since the preview, so
+        they compare with the preview's."""
+        counts = ArchiveCounts.from_json(self.row(job).counts)
+        counts.extra.pop("changed_channels", None)
+        return counts
+
     def confirm(self, job: JobRow) -> None:
         row = self.row(job)
         assert row.state == "previewed"

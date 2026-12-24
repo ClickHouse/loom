@@ -156,6 +156,39 @@ async def test_a_read_across_orgs_refuses_once_one_snapshot_is_past_the_stale_bo
     assert await nc.restricted_sets(["acme", "clickhouse"]) == both
 
 
+@pytest.mark.asyncio
+async def test_past_the_stale_bound_every_namespace_may_be_closed(directory, clock) -> None:
+    """Fails when, once the reads have failed past the bound, a refusal's join hint and an
+    MCP suggestion still take a namespace as open on the old snapshot's word."""
+    bound = settings.jwt_revocation_max_stale_seconds
+    directory.restricted["clickhouse"] = {"vault"}
+    await nc.restricted_set("clickhouse")
+    assert not nc.may_be_closed("clickhouse", "code-open")
+    directory.down = True
+    clock.advance(bound - 1)
+    await nc.restricted_set("clickhouse")  # the old snapshot still stands in
+    assert not nc.may_be_closed("clickhouse", "code-open")
+    clock.advance(1)
+    assert nc.may_be_closed("clickhouse", "code-open")
+    directory.down = False
+    await nc.restricted_set("clickhouse")
+    assert not nc.may_be_closed("clickhouse", "code-open")
+
+
+def test_a_head_snapshot_past_the_stale_bound_leaves_every_namespace_maybe_closed(
+    clock,
+) -> None:
+    """The Postgres head's snapshot carries when its read began into the same check."""
+    from server.core.registry_snapshots import Snapshot
+
+    rules = {"code-closed": (False, True, None)}
+    nc._served("clickhouse", Snapshot(rules, began=clock.t, mark=0, expires=clock.t + 30))
+    assert nc.may_be_closed("clickhouse", "code-closed")
+    assert not nc.may_be_closed("clickhouse", "code-open")
+    clock.advance(settings.jwt_revocation_max_stale_seconds)
+    assert nc.may_be_closed("clickhouse", "code-open")
+
+
 class _Held:
     """A directory read that answers the rows from before a write once `release` is set."""
 

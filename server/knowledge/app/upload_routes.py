@@ -43,16 +43,24 @@ from server.settings import settings
 
 upload_router = APIRouter()
 
+# not a setting: the digits of the largest size a signed 64-bit count holds: a declared
+# size of more is past any limit
+_CONTENT_LENGTH_DIGITS = 19
+
 
 def _refuse(status: int, code: str, message: str) -> HTTPException:
     return HTTPException(status_code=status, detail={"code": code, "message": message})
 
 
 async def _read_body(request: Request, limit: int) -> bytes:
-    """The request body, refused with 413 as soon as it passes `limit`, and
-    with 400 when it ends before the `Content-Length` it declared."""
+    """The request body, refused with 413 as soon as it passes `limit` or declares a
+    size past it, and with 400 when it ends before the `Content-Length` it declared."""
     header = request.headers.get("content-length") or ""
-    declared = int(header) if header.isdigit() else None
+    # `str.isdigit` passes digits `int` refuses and sets no length.
+    digits = header.isascii() and header.isdigit()
+    if digits and len(header) > _CONTENT_LENGTH_DIGITS:
+        raise _refuse(413, "PAYLOAD_TOO_LARGE", f"the file is over {limit} bytes")
+    declared = int(header) if digits else None
     if declared is not None and declared > limit:
         raise _refuse(413, "PAYLOAD_TOO_LARGE", f"the file is over {limit} bytes")
     body = bytearray()
