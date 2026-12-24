@@ -70,18 +70,24 @@ def convert(
 def _read(delta: str | Path, producer: str, commit: str) -> tuple[bytes, str, str]:
     """The delta file's bytes and the commit and base it names; ValueError when it is no
     delta, or not `producer`'s or `commit`'s."""
+    if producer not in PRODUCERS:
+        raise ValueError(f"unknown producer {producer}: one of {', '.join(PRODUCERS)}")
     data = Path(delta).read_bytes()
     try:
         fields = json.loads(data)
         named, base = str(fields["commit"]), str(fields.get("base", ""))
-        symbols = (s.get("scip_symbol") for f in fields.get("files", ()) for s in f["symbols"])
-        scheme = next((symbol for symbol in symbols if symbol), "").split(" ")[0]
-        scheme = "scip-clang" if scheme == "cxx" else scheme
+        symbols = (
+            s.get("scip_symbol") for f in fields.get("files", ()) for s in f.get("symbols", ())
+        )
+        schemes = {symbol.split(" ")[0] for symbol in symbols if symbol}
+        schemes = {"scip-clang" if scheme == "cxx" else scheme for scheme in schemes}
     except (AttributeError, KeyError, TypeError, ValueError) as e:
         raise ValueError(f"{delta} is not a SCIP delta: {type(e).__name__}: {e}") from e
     if commit and commit != named:
         raise ValueError(f"{delta} is the delta of commit {named}, not {commit}")
-    if scheme in PRODUCERS and scheme != producer:  # it would move the wrong watermark
+    for scheme in sorted(
+        schemes & set(PRODUCERS) - {producer}
+    ):  # it would move the wrong watermark
         raise ValueError(f"{delta} holds {scheme} symbols, not {producer}'s")
     return data, named, base
 

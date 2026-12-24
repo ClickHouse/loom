@@ -199,3 +199,21 @@ def test_what_cannot_be_sent_exits_2(
     assert "exit status 1" in said("--index", index, "--commit", SHA)
     server.refuse = 422
     assert "scip-upload" in said("--delta", _delta(tmp_path))
+
+
+def test_the_producer_is_checked_against_every_symbol_and_the_known_names(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server())
+    py = {"path": "a.py", "symbols": [{"scip_symbol": "scip-python python p 1 a/"}]}
+    go = {"path": "b.go", "symbols": [{"scip_symbol": "scip-go gomod m 1 b/"}]}
+    for files in ([py, go], [go, py]):
+        delta = _delta(tmp_path, files=files)
+        assert _run("--delta", delta, producer="scip-python") == 2
+    cxx = {"path": "c.cc", "symbols": [{"scip_symbol": "cxx . . $ c#"}]}
+    assert _run("--delta", _delta(tmp_path, files=[py, cxx]), producer="scip-python") == 2
+    with pytest.raises(ValueError, match="unknown producer scip-pyton"):
+        scip._read(_delta(tmp_path, files=[]), "scip-pyton", "")  # what `send` runs first
+    assert server.parts == []
+    gone = _delta(tmp_path, files=[{"path": "old.py", "deleted": True}])  # no `symbols`
+    assert _run("--delta", gone, producer="scip-python") == 0
