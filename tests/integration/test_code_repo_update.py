@@ -101,6 +101,41 @@ async def test_an_add_and_an_update_move_the_fields_only_the_configuration_set(
     assert (cfg.scip_extra_producers, cfg.scip_ts_projects) == (("python",), ("web",))
 
 
+async def test_an_update_turns_org_readable_on_only_once_the_whole_fleet_has_the_column(
+    admin_of: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails where an entry is made org-readable while a process of the previous build is
+    live: its add over the entry, once removed, would leave the next repository so. A
+    change of another field, and turning it off, ask nothing of the fleet."""
+    from unittest.mock import AsyncMock
+
+    from server.auth import machines
+    from server.code.api.models_repos import CodeRepoAddInput, CodeRepoUpdateInput
+    from server.code.app import repo_admin
+    from server.code.store.index import CodeRepo
+    from server.core.errors import OverloadedError
+
+    org = admin_of
+    added = await repo_admin.handle_code_repo_add(
+        CodeRepoAddInput(org=org, repo="team-a/api", branch="main")
+    )
+    call = {"org": org, "namespace": added.namespace}
+    with monkeypatch.context() as rollout:
+        rollout.setattr(machines, "fleet_state", AsyncMock(return_value=False))
+        with pytest.raises(OverloadedError) as refused:
+            await repo_admin.handle_code_repo_update(
+                CodeRepoUpdateInput(**call, forge="git", org_readable=True)
+            )
+        assert refused.value.to_detail()["reason"] == "rollout_incomplete"
+        row = await CodeRepo().code_repo_row(org, added.namespace)
+        assert row is not None and not row["org_readable"] and (row["forge"] or "") == ""
+        await repo_admin.handle_code_repo_update(
+            CodeRepoUpdateInput(**call, forge="git", org_readable=False)
+        )
+    out = await repo_admin.handle_code_repo_update(CodeRepoUpdateInput(**call, org_readable=True))
+    assert out.changed == ["org_readable"]
+
+
 async def test_an_update_is_listed_at_once_past_a_lagging_replica(
     admin_of: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

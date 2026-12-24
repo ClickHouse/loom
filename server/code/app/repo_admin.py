@@ -540,6 +540,31 @@ async def _require_branch_claim_fleet(stem: str) -> None:
     await machines.require_fleet(get_client(), code_repos.CODE_REPO_NAME_STEM_MIGRATION)
 
 
+# The columns `code_repos.CODE_REPO_SETTINGS_MIGRATION` adds, each with the value a row
+# without them reads as.
+_SETTINGS_DEFAULTS: Mapping[str, Any] = {
+    "org_readable": 0,
+    "git_dir": "",
+    "scip_checkout_dir": "",
+    "git_extra_branches": "",
+    "git_fetch_pr_heads": 1,
+    "trunk": 0,
+}
+
+
+async def _require_settings_fleet(columns: Mapping[str, Any]) -> None:
+    """A value of `columns` other than its default (`_SETTINGS_DEFAULTS`) is stored only
+    once every live process runs the migration that adds these columns: under the Postgres
+    authority an older build's add over a removed entry leaves them as they are, so the new
+    repository would keep the removed one's, `org_readable` among them. 503
+    `rollout_incomplete` until then, and nothing is written. Defaults alone, no gate."""
+    if all(columns.get(c, default) == default for c, default in _SETTINGS_DEFAULTS.items()):
+        return
+    from server.core.ch import get_client
+
+    await machines.require_fleet(get_client(), code_repos.CODE_REPO_SETTINGS_MIGRATION)
+
+
 def _branch_claim_key(repo: str, git_remote: str, branch: str) -> str:
     """The account-claim name of one repository branch: the repository as `_indexed` reads
     it. A colon is no part of a namespace, so no namespace's claim is the same."""
@@ -583,7 +608,7 @@ class _AddedFrom:
 
 @asynccontextmanager
 async def _branch_claimed(
-    org: str, repo: str, git_remote: str, branch: str, by_path: bool
+    org: str, repo: str, git_remote: str, branch: str, by_path: bool, confirm: str | None = None
 ) -> AsyncIterator[None]:
     """Hold the claim of the repository's branch, with the branch found free under it.
     One add of a repository's branch at a time, whatever namespace each would get: the
@@ -592,9 +617,13 @@ async def _branch_claimed(
     that of the entry a branch is added from, so none waits on another. An entry added
     by path (`by_path`) first claims its name with no branch, which no branch's claim
     is: two paths can get one name, and of two such adds at once, on whatever branches,
-    one finds the name free."""
+    one finds the name free. So does an add that may give its remote a second name
+    (`confirm` given), which is asked about once the branch is found free
+    (`_require_name_confirmed`): of two at once, one finds the other's name."""
     named = (
-        account_change(org, _branch_claim_key(repo, git_remote, "")) if by_path else nullcontext()
+        account_change(org, _branch_claim_key(repo, git_remote, ""))
+        if by_path or confirm is not None
+        else nullcontext()
     )
     async with named, account_change(org, _branch_claim_key(repo, git_remote, branch)):
         # A failed refresh keeps the old snapshot, which can miss a competing add.
@@ -609,7 +638,34 @@ async def _branch_claimed(
                 "join it instead",
                 code="REPO_EXISTS",
             )
+        if confirm is not None:
+            _require_name_confirmed(org, repo, git_remote, confirm)
         yield
+
+
+def _require_name_confirmed(org: str, repo: str, git_remote: str, confirm: str) -> None:
+    """CONFIRM_REQUIRED for an add that gives a remote a second name in the org, until
+    `confirm` is that name. An operator's configuration may give one too and is not asked.
+    The other name and its namespace are not told: they may be restricted."""
+    want = repo_key(repo, git_remote)
+    names = {
+        c.repo
+        for c in code_repos.configured_repos()
+        if c.org == org and repo_key(c.repo, c.git_remote) == want
+    }
+    if not names or repo in names or confirm.strip() == repo:
+        return
+    raise ValidationError(
+        f"this remote is already indexed here under another name. {quoted_name(repo)} would "
+        "be a repository of its own: its documents and decisions are kept in its own "
+        "namespace, for that namespace's readers. What goes by the remote stays common to "
+        "both: a memory tagged with the repository's id (repo:<id>) counts as about either, "
+        "and a lookup by that id or by either name answers only one of them, which may be "
+        "the new one. Do not put the documents of both in one collection: each would retire "
+        "documents of the other. To add a branch to the repository already here, use "
+        "code.repo.add_branch; to go on, send the new name in `confirm`",
+        code="CONFIRM_REQUIRED",
+    )
 
 
 @pg_registry.landing()
@@ -626,13 +682,15 @@ async def _register(
     indexer: str = "local",
     by_path: bool = False,
     directories: Mapping[str, str] | None = None,
+    confirm: str | None = None,
 ) -> CodeRepoAddOutput:
     """Register `repo` @ `branch` as `namespace`, under the repository branch's claim
     (`_branch_claimed`; `by_path` for an entry added by path) and the account claims.
     `entry`: the other keywords of `_store_entry`. A plain add gives them. A branch added
     from an entry gives where they are read (`_AddedFrom`): under that entry's account
     claim, held beside the branch's own. `directories`: those the add names, held before
-    the account claims (`_directories_held`)."""
+    the account claims (`_directories_held`). `confirm`: what a `code.repo.add` sent, for a
+    second name of a remote (`_require_name_confirmed`); None asks nothing."""
     from server.auth.default_namespace import auth_off_subject
     from server.code.app.index.bootstrap import set_stage
     from server.code.app.index.registry import sync_maintainers
@@ -641,7 +699,7 @@ async def _register(
 
     subject = current_caller()[0] or auth_off_subject()
     async with (
-        _branch_claimed(org, repo, git_remote, branch, by_path),
+        _branch_claimed(org, repo, git_remote, branch, by_path, confirm),
         _directories_held(repo, git_remote, directories or {}),
     ):
         # A branch added from an entry holds that entry's account claim too, as each change
@@ -761,6 +819,7 @@ async def _store_entry(
             code="REPO_EXISTS",
         )
     await _require_branch_claim_fleet(name_stem)
+    await _require_settings_fleet(columns or {})
     await erasing.refuse_erased(org, namespace, "the add")
     row = await _directory_row(get_client(), org, namespace)
     if kept := kept_join_rule(row):  # widening is code.repo.set_access's, confirmed
@@ -1007,6 +1066,7 @@ async def _add_extra_branches(
                     name_stem=input.name,
                 ),
                 by_path=by_path,
+                confirm=input.confirm,
             )
         except ValidationError as e:  # taken meanwhile, before any write: its own sentence
             skipped.append({"branch": branch, "reason": e.message})
@@ -1260,6 +1320,7 @@ async def _add_external(input: CodeRepoAddInput) -> CodeRepoAddOutput:
             base_namespace=await _reuse_from(input.org, input.embed_reuse_from),
             columns=_indexing_columns(input) | {"trunk": int(input.trunk)},
         ),
+        confirm=input.confirm,
         indexer="external",
     )
 
@@ -1361,6 +1422,7 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
         ),
         by_path=by_path,
         directories=directories,
+        confirm=input.confirm,
     )
     if input.branches:
         out.also, out.skipped = await _add_extra_branches(
@@ -1589,6 +1651,7 @@ async def handle_code_repo_update(input: CodeRepoUpdateInput) -> CodeRepoUpdateO
         if input.access_token is not None:
             await _check_token(entry, input.access_token)
         changes = _update_columns(input)
+        await _require_settings_fleet(changes)
         if not await CodeRepo(ch).change_code_repo_fields(row, changes):
             raise GrantBusyError(
                 f"{quoted_name(cfg.namespace)} changed while this update was made; retry"

@@ -17219,13 +17219,16 @@ in ClickHouse as before.
      that entry's readers there. The new parameters of `code.repo.add` and
      `code.repo.add_branch` are named in N-1's `ignored_args`, and N-1 has no
      `code.repo.update`: an SDK of N calling it on N-1 gets an unknown operation. Under the
-     Postgres authority an add on N-1 that takes the namespace of a repository removed on N
-     writes the columns N-1 names alone, so the new entry keeps the removed one's values of
-     these six, `org_readable` among them: until the last N-1 process is gone, add no
-     repository under the name of a removed one. An entry that kept them gets its own by
-     removing it and adding it again on N, and `code.repo.update` sets `org_readable`. A
-     rollback keeps the columns and their values. The mixed-version gate does not check this
-     rule.
+     Postgres authority an add on N-1 that takes the namespace of a removed repository
+     writes the columns N-1 names alone and would keep the removed one's values of these
+     six, `org_readable` among them. So N stores a value other than the default in them
+     only once every live process runs the migration (`CODE_REPO_SETTINGS_MIGRATION`): until
+     then an add, a branch add and an update that would are refused, 503
+     `rollout_incomplete`, and nothing is written. An add that names none of them asks
+     nothing of the fleet; a branch add asks where the index it is added from holds
+     `git_extra_branches`, `git_fetch_pr_heads` off or a named mirror. After a rollback the
+     columns and their values stay, so there an add on N-1 over a repository that was
+     removed with such values keeps them. The mixed-version gate does not check this rule.
 
 ## What checks them
 

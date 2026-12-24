@@ -20,7 +20,7 @@ from server.code.api.models_repos import (
     CodeRepoAddInput,
     CodeRepoUpdateInput,
 )
-from server.core.errors import AuthInsufficientError, ValidationError
+from server.core.errors import AuthInsufficientError, OverloadedError, ValidationError
 from server.operations.base import Role
 from server.settings import settings
 from tests.unit.test_code_repo_self_service import (  # noqa: F401
@@ -197,6 +197,83 @@ async def test_an_update_refuses_what_decides_what_is_indexed(
         )
     assert refused.value.to_detail()["code"] == "REMOVE_AND_ADD"
     assert _registered(plane) == []
+
+
+_SETTINGS: list[dict[str, Any]] = [
+    {"org_readable": True},
+    {"git_dir": f"{ROOT}/mine.git"},
+    {"scip_checkout_dir": f"{ROOT}/checkout-mine"},
+    {"git_extra_branches": "release/*"},
+    {"git_fetch_pr_heads": False},
+    {"trunk": True},
+]
+
+
+@pytest.fixture
+def behind(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """A fleet with a live process that runs none of the migrations asked about, which are
+    kept."""
+    from server.auth import machines
+
+    asked: list[int] = []
+
+    async def _behind(_ch: Any, migration: int) -> bool:
+        asked.append(migration)
+        return False
+
+    monkeypatch.setattr(machines, "fleet_at", _behind)
+    return asked
+
+
+@pytest.mark.parametrize("setting", _SETTINGS, ids=lambda s: next(iter(s)))
+async def test_an_add_stores_a_setting_only_once_the_whole_fleet_has_its_column(
+    plane: Any,  # noqa: F811
+    behind: list[int],
+    setting: dict[str, Any],
+) -> None:
+    """Fails where a value is stored that an older process's add over the removed entry
+    would hand to another repository; the same add without it goes through."""
+    from server.code.domain.index.repos import CODE_REPO_SETTINGS_MIGRATION
+    from tests.unit.principals import acting_as
+
+    with acting_as(_platform_admin()):
+        with pytest.raises(OverloadedError) as refused:
+            await admin.handle_code_repo_add(
+                CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", **setting)
+            )
+        assert refused.value.to_detail()["reason"] == "rollout_incomplete"
+        assert behind == [CODE_REPO_SETTINGS_MIGRATION]
+        assert _registered(plane) == [] and plane.grants == []
+        await admin.handle_code_repo_add(
+            CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", forge="git")
+        )
+    assert len(_registered(plane)) == 1 and len(behind) == 1  # a plain add asks nothing
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [s for s in _SETTINGS if s.keys() <= CodeRepoAddBranchInput.model_fields.keys()],
+    ids=lambda s: next(iter(s)),
+)
+async def test_a_branch_add_stores_a_setting_only_once_the_whole_fleet_has_its_column(
+    plane: Any,  # noqa: F811
+    behind: list[int],
+    setting: dict[str, Any],
+) -> None:
+    from tests.unit.principals import acting_as
+
+    with acting_as(_platform_admin()):
+        await admin.handle_code_repo_add(
+            CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main")
+        )
+        plane.ch.heads["code-widgets"] = "a" * 40
+        call = {"org": ORG, "namespace": "code-widgets", "branch": "dev"}
+        with pytest.raises(OverloadedError) as refused:
+            await admin.handle_code_repo_add_branch(CodeRepoAddBranchInput(**call, **setting))
+        assert refused.value.to_detail()["reason"] == "rollout_incomplete"
+        assert len(_registered(plane)) == 1 and len(behind) == 1
+        await admin.handle_code_repo_add_branch(CodeRepoAddBranchInput(**call))
+    assert len(_registered(plane)) == 2 and len(behind) == 1
 
 
 async def test_an_update_names_something_to_change(plane: Any) -> None:  # noqa: F811

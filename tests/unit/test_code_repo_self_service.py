@@ -4887,7 +4887,13 @@ async def test_a_second_name_over_one_remote_is_a_repository_of_its_own(plane) -
         CodeRepoAddBranchInput(org=ORG, namespace=first.namespace, branch="dev")
     )
     second = await admin.handle_code_repo_add(
-        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="26.8", repo_name="acme/widgets-lite")
+        CodeRepoAddInput(
+            org=ORG,
+            repo="acme/widgets",
+            branch="26.8",
+            repo_name="acme/widgets-lite",
+            confirm="acme/widgets-lite",
+        )
     )
     assert (second.repo, second.namespace) == ("acme/widgets-lite", "code-widgets-lite-26-8")
     assert [c.namespace for c in repos.repo_members(ORG, "acme/widgets")] == [
@@ -4911,6 +4917,108 @@ async def test_a_second_name_over_one_remote_is_a_repository_of_its_own(plane) -
         CodeRepoAddBranchInput(org=ORG, namespace=second.namespace, branch="27.1")
     )
     assert (joined.repo, joined.namespace) == ("acme/widgets-lite", "code-widgets-lite-27-1")
+
+
+def _over_widgets(monkeypatch: pytest.MonkeyPatch, *entries: tuple[str, str, str]) -> None:
+    """An operator's entries over acme/widgets, each (namespace, repo, branch)."""
+    from server.settings import settings
+
+    listed = [
+        {"org": ORG, "namespace": ns, "repo": repo, "git_branch": branch}
+        | {"git_remote": "https://github.com/acme/widgets.git", "git_dir": "/srv/widgets.git"}
+        for ns, repo, branch in entries
+    ]
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps(listed))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("held", "repo_name", "asked"),
+    [
+        ("acme/widgets", "acme/widgets-lite", "acme/widgets-lite"),
+        ("acme/internal-name", "", "acme/widgets"),
+    ],
+    ids=["a name beside the remote's", "the remote's beside a name"],
+)
+async def test_a_second_name_for_a_remote_is_added_once_confirmed(
+    plane, monkeypatch: pytest.MonkeyPatch, held: str, repo_name: str, asked: str
+) -> None:
+    """Fails where an add gives a remote of the org another name with no confirmation, or
+    names the index the caller may not read. The same call with `confirm` goes through, its
+    other branches with it, and a further add under the name asks nothing."""
+    _over_widgets(monkeypatch, ("code-kept-back", held, "main"))
+    call = {"org": ORG, "repo": "acme/widgets", "branch": "dev", "repo_name": repo_name}
+    for confirm in ("", held, "code-kept-back"):
+        with pytest.raises(ValidationError) as refused:
+            await admin.handle_code_repo_add(CodeRepoAddInput(**call, confirm=confirm))
+        assert refused.value.to_detail()["code"] == "CONFIRM_REQUIRED"
+        said = refused.value.message
+        assert f"{asked!r} would be a repository of its own" in said
+        assert said.endswith("send the new name in `confirm`")
+        assert "code-kept-back" not in said and "internal-name" not in said
+        assert _page_rows(plane) == [] and plane.grants == []
+    out = await admin.handle_code_repo_add(
+        CodeRepoAddInput(**call, branches=["26.8"], confirm=asked)
+    )
+    assert out.repo == asked and [a["branch"] for a in out.also] == ["26.8"]
+    again = await admin.handle_code_repo_add(CodeRepoAddInput(**(call | {"branch": "27.1"})))
+    assert again.repo == asked
+
+
+@pytest.mark.asyncio
+async def test_a_branch_already_indexed_is_refused_before_a_name_is_asked_about(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The branch the first name indexes stays `REPO_EXISTS`, confirmed or not, and an add
+    under the name the remote has asks nothing."""
+    _over_widgets(monkeypatch, ("code-widgets", "acme/widgets", "main"))
+    for confirm in ("", "acme/widgets-lite"):
+        with pytest.raises(ValidationError) as refused:
+            await admin.handle_code_repo_add(
+                CodeRepoAddInput(
+                    org=ORG,
+                    repo="acme/widgets",
+                    branch="main",
+                    repo_name="acme/widgets-lite",
+                    confirm=confirm,
+                )
+            )
+        assert refused.value.to_detail()["code"] == "REPO_EXISTS"
+    out = await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="dev")
+    )
+    assert out.repo == "acme/widgets"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lite", ["code-a-lite", "code-z-lite"])
+async def test_what_two_names_over_one_remote_share_is_what_the_confirmation_says(
+    plane, monkeypatch: pytest.MonkeyPatch, lite: str
+) -> None:
+    """Fails when a sentence of `_require_name_confirmed` stops being true: documents and
+    decisions are read in each name's own namespace, a memory's tag is the same for both,
+    and a lookup by the id or by either name answers one of the two, the first listed."""
+    from server.code.app import memory_links, repo_scope
+
+    first, second = sorted([("code-widgets", "acme/widgets"), (lite, "acme/widgets-lite")])
+    _over_widgets(monkeypatch, (*first, "main"), (*second, "dev"))
+    assert await reg.read_registry()
+
+    async def _reads(*_a: Any, **_k: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(repo_scope, "row_reach", _reads)
+    tags = set()
+    for ns, _repo in (first, second):
+        monkeypatch.setattr(repo_scope, "current_code_scope", lambda ns=ns: (ORG, ns))
+        assert await repo_scope.repo_namespace_in_scope(ORG) == ns
+        tags.add(await repo_scope.session_repo_tag(ORG, "team-notes"))
+    (tag,) = tags
+    assert tag.startswith("repo:")
+    for named in (tag, "acme/widgets", "acme/widgets-lite"):
+        found = repo_scope.resolve_repository(ORG, named)
+        assert found is not None and (found.code_namespace, found.name) == first
+    assert memory_links.namespace_for_tags(ORG, [tag]) == first[0]
 
 
 @pytest.mark.asyncio

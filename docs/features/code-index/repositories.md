@@ -500,6 +500,23 @@ A new name starts a separate repository over the same remote. Use it only for a
 deliberately separate line, such as one embedded with other `embed_exclude` globs; to
 index another branch of a repository, add the branch to it.
 
+An add that gives a remote a second name in the org asks first: it is refused with
+`CONFIRM_REQUIRED`, and the same call with `confirm` equal to the new name goes through. It
+asks both ways round, so an add without `repo_name` asks too where the remote is indexed
+only under a name of its own. The refusal does not say what the other name is, since the
+caller may not be allowed to read that index. An add under a name the remote already has
+asks nothing, and neither does an entry of the configuration. What two names over one
+remote have apart and in common:
+
+- Documents and decisions are kept in the namespace of each name's trunk, under that
+  namespace's access. In one collection they are not apart: a document's address holds the
+  remote's id, so each repository's pass retires the documents its own files and `paths` do
+  not name.
+- The `repo:<id>` tag is one: a memory that carries it counts as about either repository.
+- A lookup by that id, by the remote or by either name answers one repository only, the
+  first listed: an operator's entry before one added here, then by namespace. A new name can
+  come first.
+
 - The name decides the namespace's stem (`code-<last part of the name>`, unless `name`
   gives one), which branches are the repository's, its trunk, whose namespace holds the
   repository's documents and memory links (the first in branch order where it has no
@@ -532,6 +549,11 @@ on the entry, and a rotated token's check, reads that row. If the namespace was 
 and taken by another repository (or the same one at another branch or remote) since the
 call read it, the update is refused (`NOT_A_REPO`) and nothing changes. The answer lists
 the fields written and when each applies.
+
+`org_readable` turned on here, and any of `org_readable`, `git_dir`, `scip_checkout_dir`,
+`git_extra_branches`, `git_fetch_pr_heads` off and `trunk` that an add or a branch add would
+store, wait for an upgrade to end: while a process of a build without these columns is live,
+the call answers 503 `rollout_incomplete` and stores nothing.
 
 An update does not change the remote, the branch, the paths and excludes, `embed_exclude`,
 the compiler tiers (`scip_producer`, `scip_extra_producers`, `scip_ts_projects`), the

@@ -3220,6 +3220,7 @@ export interface CodeRepoAddInput {
   name?: string;
   /** The repository's name, as an operator's entry names it with `repo`: what groups its branches, its trunk, its documents and its maintainers. A name other than th */
   repo_name?: string;
+  confirm?: string;
   join_policy?: "open" | "approval";
   classification?: "standard" | "restricted";
   /** Token for a private HTTPS remote; stored encrypted, never returned. */

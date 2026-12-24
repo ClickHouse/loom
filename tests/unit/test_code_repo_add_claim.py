@@ -251,6 +251,32 @@ async def test_a_registry_that_cannot_be_read_stops_the_add_before_the_namespace
     insert.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+async def test_an_add_holds_the_remotes_claim_before_its_branchs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two adds at once that give one remote two names, on two branches: the claim both
+    take first, whatever the branch or the name, lets the second find the first's."""
+    from server.core.errors import GrantBusyError
+
+    claims: list[str] = []
+
+    @asynccontextmanager
+    async def _account_change(org: str, namespace: str) -> Any:
+        claims.append(namespace)
+        yield
+
+    monkeypatch.setattr(repo_admin, "account_change", _account_change)
+    monkeypatch.setattr(repo_admin.reg, "read_registry", AsyncMock(return_value=False))
+    remote = "https://github.com/o/x"
+    for name, branch in (("o/x", "main"), ("o/x-lite", "dev")):
+        with pytest.raises(GrantBusyError):
+            async with repo_admin._branch_claimed("dev", name, remote, branch, False, ""):
+                pass
+    first, main, second, dev = claims
+    assert first == second and len({first, main, dev}) == 3
+
+
 def test_the_fleet_gate_of_a_custom_name_is_the_migration_that_adds_the_stem() -> None:
     """The gate waits for the build that takes the branch claim, which ships with the
     column: its number follows the migration through a renumber."""
@@ -261,6 +287,23 @@ def test_the_fleet_gate_of_a_custom_name_is_the_migration_that_adds_the_stem() -
     journal = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
     files = sorted(journal.glob("*_code_repo_name_stem.sql"))
     assert [int(f.name[:3]) for f in files] == [CODE_REPO_NAME_STEM_MIGRATION]
+
+
+def test_the_fleet_gate_of_a_rows_settings_is_the_migration_that_adds_them() -> None:
+    """The gate, the governance field's first migration and the file move together through a
+    renumber, and the gate asks for each column the file adds."""
+    import re
+    from pathlib import Path
+
+    from server.code.app.repo_admin import _SETTINGS_DEFAULTS
+    from server.code.domain.index.repos import CODE_REPO_SETTINGS_MIGRATION
+    from server.core.governance_fields import _ORG_READABLE_SINCE
+
+    journal = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
+    (file,) = journal.glob("*_code_repo_entry_settings.sql")
+    assert int(file.name[:3]) == CODE_REPO_SETTINGS_MIGRATION == _ORG_READABLE_SINCE
+    added = re.findall(r"ADD COLUMN IF NOT EXISTS\s+`?(\w+)", file.read_text())
+    assert sorted(added) == sorted(_SETTINGS_DEFAULTS)
 
 
 def _entry(repo: str, branch: str, stem: str, namespace: str) -> Any:

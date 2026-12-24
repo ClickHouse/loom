@@ -393,6 +393,10 @@ class CodeRepoAddInput(BaseModel):
             "Not for a repository added by path, which is named by its path."
         ),
     )
+    # Must equal the name the entry is stored under (`repo_name`, else the remote's own) when
+    # the org already indexes the remote under another name, or the call is refused with
+    # CONFIRM_REQUIRED; else unused.
+    confirm: str = ""
     # `open`: any org member joins at once; `approval`: a maintainer approves each
     # request. A `restricted` repository is registered as `approval`, or `closed` when
     # its name is taken back from a closed restricted one, and so is a repository added
