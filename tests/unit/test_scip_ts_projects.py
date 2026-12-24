@@ -7661,33 +7661,50 @@ def test_a_member_s_import_moves_by_a_package_s_imports_or_type_alone(
 
 
 @pytest.mark.parametrize(
-    ("manifest", "after", "ignore"),
+    ("manifest", "after", "ignore", "selects"),
     [
-        ("packages/lib/node_modules/left-pad/package.json", {"version": "1.1.0"}, "/node_modules/"),
-        ("packages/lib/.fixtures/demo/package.json", {"version": "1.1.0"}, "node_modules"),
+        (
+            "packages/lib/node_modules/left-pad/package.json",
+            {"version": "1.1.0"},
+            "/node_modules/",
+            True,
+        ),
+        ("packages/lib/.fixtures/demo/package.json", {"version": "1.1.0"}, "node_modules", True),
         (
             ".github/actions/x/node_modules/core/package.json",
             {"version": "3.2.0"},
             "/node_modules/",
+            True,
         ),
-        (".github/actions/x/node_modules/core/package.json", {"main": "b.js"}, "/node_modules/"),
+        (".github/actions/x/package.json", {"main": "b.js"}, "/node_modules/", False),
+        ("packages/lib/package.json", {"version": "1.1.0"}, "/node_modules/", False),
     ],
-    ids=["dependency-in-a-package", "fixture-in-a-package", "action-dependency", "action-main"],
+    ids=[
+        "dependency-in-a-package",
+        "fixture-in-a-package",
+        "action-dependency",
+        "action-manifest",
+        "package-version",
+    ],
 )
-def test_a_manifest_in_a_node_modules_or_dot_directory_no_import_reads_selects_no_member(
+def test_a_manifest_in_a_node_modules_or_dot_directory_counts_by_any_field(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     manifest: str,
     after: dict[str, str],
     ignore: str,
+    selects: bool,
 ) -> None:
     """`web` and `core`, the latter unscoped, are members, and `node_modules/@x` links to
-    `packages`, where `@x/lib` lies. The window changes only `manifest`: a tracked
-    dependency's or a dot-directory fixture's `version` in `@x/lib`, whose own `node_modules`
-    no member reads, or a dependency's `version` or `main` in a GitHub action's
-    `node_modules`, at the name `core` begins with: no member's import reads it, so the
-    filter selects none. A window that moves no field the compiler reads reads no link at
-    all; in a `node_modules` that is a `version` too, as it can merge two copies."""
+    `packages`, where `@x/lib` lies. The window changes only `manifest`. One in a
+    `node_modules` or a dot-directory counts by any field, as a copy's `version` and
+    `peerDependencies` merge two copies, so a tracked dependency's or a dot-directory
+    fixture's `version` in `@x/lib`, which the root's link leads into, and a dependency's
+    `version` in a GitHub action's `node_modules`, at the name `core` begins with, select
+    every member, which rebuilds more than the compiler needs. The action's own manifest,
+    which no entry leads to, selects none, and a plain manifest's `version`, which neither
+    `exports_moved` nor the `imports` and `type` its files resolve by read, moves no field:
+    that window reads no link at all."""
     _write(tmp_path, ".gitignore", f"{ignore}\n")
     (tmp_path / "node_modules").mkdir()
     (tmp_path / "node_modules/@x").symlink_to("../packages")
@@ -7704,19 +7721,61 @@ def test_a_manifest_in_a_node_modules_or_dot_directory_no_import_reads_selects_n
         )
     _write(tmp_path, ".github/actions/x/package.json", json.dumps({"name": "x-action"}))
     before = {"name": Path(manifest).parent.name, "version": "1.0.0", "main": "a.js"}
+    if manifest == "packages/lib/package.json":
+        before["name"] = "@x/lib"
     _write(tmp_path, manifest, json.dumps(before))
     base = _commit(tmp_path, "base")
     _write(tmp_path, manifest, json.dumps({**before, **after}))
     _commit(tmp_path, "head")
     members = ["packages/web", "packages/core"]
-    if "node_modules" not in manifest:  # no field the compiler reads moves: it ends early
+    plain = not any(p == "node_modules" or p.startswith(".") for p in manifest.split("/")[:-1])
+    if plain:  # no field the check reads moves: it ends before the link walk
         monkeypatch.setattr(_MOD, "_Links", None)
     moved = _MOD.sources_moved_for(tmp_path, base, [manifest], [], members, paths=False)
-    assert moved == (False, frozenset())
+    assert moved == (selects, frozenset())
     monkeypatch.undo()
     out = _run("filter", tmp_path, manifest, "--base", base, "--", *members)
     assert out.returncode == 0, out.stderr
-    assert [p for p in out.stdout.decode().split("\0") if p] == []
+    assert [p for p in out.stdout.decode().split("\0") if p] == (members if selects else [])
+
+
+def test_tree_at_reads_each_link_and_the_whole_name_of_each_file_asked(tmp_path: Path) -> None:
+    """The base's tree is searched, not split (`_tree_at`): each link, `lnk`, comes back by
+    its name, and each asked regular file by the record whose whole name it is, so `na` is
+    not taken from `x\\tna`, whose name ends with a tab and it; an asked link reads the
+    regular files too."""
+    _write(tmp_path, "na", "b\n")
+    _write(tmp_path, "x\tna", "a\n")
+    (tmp_path / "lnk").symlink_to("na")
+    base = _commit(tmp_path, "base")
+    blob = {
+        name: _git(tmp_path, "rev-parse", f"{base}:{name}").strip().encode()
+        for name in ("na", "x\tna", "lnk")
+    }
+    tree = _MOD._tree_at(tmp_path, base, {"na", "missing"})
+    assert tree.links == {"lnk": blob["lnk"]}
+    assert tree.asked == {blob["na"]: ["na"]}
+    assert tree.files == frozenset()
+    tree = _MOD._tree_at(tmp_path, base, {"x\tna", "lnk"})
+    assert tree.asked == {blob["x\tna"]: ["x\tna"]}
+    assert tree.files == {"na", "x\tna"}
+
+
+def test_followed_at_reads_a_name_by_its_bytes_and_none_a_nul_cuts(tmp_path: Path) -> None:
+    """git's batch input reads a name up to a NUL, so `x\\0y.json` would read the blob of
+    `x`: it is unread. A name that is no UTF-8, as `os.fsdecode` gives `pk\\xff`, is read by
+    its bytes, through the link it is to the file it leads to."""
+    _write(tmp_path, "x", "{}\n")
+    _write(tmp_path, "shared/p.json", json.dumps({"name": "odd"}))
+    odd = Path(os.fsdecode(bytes(tmp_path) + b"/pk\xff"))
+    odd.mkdir()
+    (odd / "package.json").symlink_to("../shared/p.json")
+    base = _commit(tmp_path, "base")
+    name = os.fsdecode(b"pk\xff/package.json")
+    found, unread = _MOD._followed_at(tmp_path, base, ["x\0y.json", name])
+    assert unread == {"x\0y.json"}
+    blob = _git(tmp_path, "rev-parse", f"{base}:shared/p.json").strip()
+    assert found == {name: blob.encode()}
 
 
 def _copies_of_lib(root: Path) -> None:
@@ -7877,9 +7936,10 @@ def test_a_manifest_link_of_a_name_that_is_no_utf_8_fails_no_window(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """`pk\\xff/package.json`, a directory name that is no UTF-8, is a tracked link to
-    `shared/p.json`, and the window edits only that file: the check reads the link's name,
-    which git's batch input cannot take, as unread, so it selects every member rather
-    than fail, and reads the base tree once for the window."""
+    `shared/p.json`, and the window moves only that file's `main`: the check reads the
+    link's name by its bytes, as git holds it, through the link at the base, so it selects
+    every member by the moved field rather than fail, and reads the base tree once for the
+    window."""
     _write(tmp_path, "packages/app/package.json", json.dumps({"name": "@x/app"}))
     options = {"module": "CommonJS", "moduleResolution": "Node10"}
     config = {"compilerOptions": options, "include": ["src"]}

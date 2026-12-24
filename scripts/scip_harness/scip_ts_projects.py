@@ -1865,15 +1865,31 @@ def _held_listing(checkout: Path, commit: str) -> bytes:
 def _tree_at(checkout: Path, commit: str, asked: set[str]) -> _CommitTree:
     """`commit`'s links and the blobs of its `asked` regular files (`git ls-tree`), and its
     regular files when an asked name is a link, the one case that reads them. A name that
-    is not UTF-8 is left out: no window lists it (`_read_lines`)."""
-    listed = _listing_at(checkout, commit)
+    is not UTF-8 is left out, as `_entries` reads none: a window's lists hold none
+    (`_read_lines`), but a link's name `manifest_links` gives can be one, which a caller
+    reads by its bytes (`_followed_at`)."""
+    # the listing is searched, not split, as a large tree holds hundreds of thousands of
+    # records and a window asks for a few: each link's record, then each asked name's
+    listed = b"\0" + _listing_at(checkout, commit)
     links: dict[str, bytes] = {}
-    found: dict[bytes, list[str]] = {}
-    for mode, kind, oid, name in _entries(listed):
-        if mode == b"120000":
+    at = listed.find(b"\x00120000 ")
+    while at != -1:
+        end = listed.find(b"\0", at + 1)
+        for _mode, _kind, oid, name in _entries(listed[at + 1 : end]):
             links[name] = oid
-        elif kind == b"blob" and name in asked:
-            found.setdefault(oid, []).append(name)
+        at = listed.find(b"\x00120000 ", end)
+    found: dict[bytes, list[str]] = {}
+    for name in asked:
+        try:
+            record = b"\t" + name.encode() + b"\0"
+        except UnicodeEncodeError:
+            continue
+        # the record whose whole name it is: a longer name can end with a tab and this one
+        at = listed.find(record)
+        while at != -1 and len(meta := listed[listed.rfind(b"\0", 0, at) + 1 : at].split()) != 3:
+            at = listed.find(record, at + 1)
+        if at != -1 and meta[1] == b"blob" and meta[0] != b"120000":
+            found.setdefault(meta[2], []).append(name)
     files: frozenset[str] = frozenset()
     if asked & links.keys():
         regular = (
@@ -1898,32 +1914,27 @@ def _entries(listed: bytes) -> Iterator[tuple[bytes, bytes, bytes, str]]:
 _OBJECT_ID = re.compile(rb"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
-def _utf8(name: str) -> bool:
-    """Whether `name` is UTF-8 text, no `os.fsdecode` escape of a byte that is none."""
-    try:
-        name.encode()
-    except UnicodeEncodeError:
-        return False
-    return True
-
-
 def _followed_at(
     checkout: Path, commit: str, names: list[str]
 ) -> tuple[dict[str, bytes], set[str]]:
     """The blob each of `names` leads to at `commit`, read through the links on its way in
     the tree, a link to a directory included (`git cat-file --batch-check
     --follow-symlinks`), by name, and the names whose read leads out of the tree, to
-    nothing or round in a loop, or that the batch input cannot name (a newline, a
-    carriage return at the end, which git strips, or a name that is no UTF-8, as
-    `os.fsdecode` gives one from a file system name). A name the tree holds no file at is
+    nothing or round in a loop, or that the batch input cannot name: one holding a
+    newline, which ends its line, or a NUL, which git reads it up to, or ending in a
+    carriage return, which git strips, or one no file system path spells
+    (`_spells_a_path`). A name that is no UTF-8, as `os.fsdecode` gives one from a file
+    system name, is read by its bytes (`os.fsencode`). A name the tree holds no file at is
     in neither. git answers a link it cannot follow on two lines: `dangling`, `loop` or
     `notdir` with the name asked, or `symlink` with the target outside the tree, of the
     size the header gives; a name it cannot find, on one, after the name."""
-    unread = {name for name in names if "\n" in name or name.endswith("\r") or not _utf8(name)}
+    unread = {
+        name for name in names if "\n" in name or name.endswith("\r") or not _spells_a_path(name)
+    }
     asked = [name for name in names if name not in unread]
     if not asked:
         return {}, unread
-    payload = b"".join(f"{commit}:{name}\n".encode() for name in asked)
+    payload = b"".join(os.fsencode(f"{commit}:{name}") + b"\n" for name in asked)
     out = _git_out(checkout, "cat-file", "--batch-check", "--follow-symlinks", stdin=payload)
     found: dict[str, bytes] = {}
     at = 0
@@ -2092,8 +2103,9 @@ _ALIAS_FIELDS = ("name", "exports", "types", "typings", "typesVersions", "module
 # The fields the imports of a package's own files resolve by, a `#` import (`imports`) and
 # the conditions of the format `type` gives them: they move another member's program where
 # a link it reads leads to those files (`sources_moved_for`, `_Links.leads_into`), and the
-# members whose nearest manifest it is (`_nearest_above`); a member that reaches them
-# through a `paths` alias alone, its own or the rewrite's, is not selected by them
+# members whose nearest manifest it is (`_nearest_above`). A limit: a member that reaches
+# them through a `paths` alias alone, its own or the rewrite's, moves too, but the check,
+# which reads no member's import specifiers, does not select it
 _SCOPE_FIELDS = ("imports", "type")
 
 
@@ -2110,21 +2122,6 @@ def _scope_fields(data: object) -> tuple[str, ...]:
     """A manifest's `_SCOPE_FIELDS`, read as `_alias_fields` reads its own."""
     fields = data if isinstance(data, dict) else {}
     return tuple(json.dumps(fields.get(field)) for field in _SCOPE_FIELDS)
-
-
-def _resolved_fields(data: object) -> tuple[str, ...]:
-    """The fields of a manifest the compiler resolves its package's imports by:
-    `_alias_fields` and `_scope_fields`."""
-    return (*_alias_fields(data), *_scope_fields(data))
-
-
-def _copy_fields(data: object) -> tuple[str, ...]:
-    """The fields of a copy's manifest in a `node_modules` the compiler reads:
-    `_resolved_fields` and its `version`, as the compiler merges two copies of one `name`
-    and `version` into the first it reads, so bumping the nearer brings the other's files
-    into the program."""
-    fields = data if isinstance(data, dict) else {}
-    return (*_resolved_fields(data), json.dumps(fields.get("version")))
 
 
 def exports_moved(checkout: Path, base: str | None, paths: Iterable[str]) -> bool:
@@ -2317,24 +2314,18 @@ def sources_moved_for(
     added = _added_at(checkout, base, changed)
     relinked = _relinked_at(checkout, base, changed | deleted)
     # each `package.json` the window changes that `exports_moved` leaves out, in a
-    # `node_modules` or a dot-directory, whose fields the compiler resolves it by moved at
-    # the base, which moves the import of a copy's name (`_Links.copied`) or one a link
-    # leads the compiler to (`_Links.leads_into`), and in a `node_modules` its `version`,
-    # which can merge copies (`_copy_fields`); and each other whose `imports` or `type`
-    # moved, which moves the program of a member a link leads to its package
-    # (`_SCOPE_FIELDS`); all from one read of the base
+    # `node_modules` or a dot-directory: a copy's moves the import of its name, or one a
+    # link leads the compiler to, by any field, the `version` and `peerDependencies` the
+    # compiler merges two copies by among them (`_Links.copied`, `_Links.leads_into`); and
+    # each other whose `imports` or `type` moved at the base, which moves the program of a
+    # member a link leads to its package (`_SCOPE_FIELDS`)
     named = {path for path in changed if path.rpartition("/")[2] == "package.json"}
-    copies = {
+    manifests = frozenset(
         path
         for path in named
         if any(part == "node_modules" or part.startswith(".") for part in path.split("/")[:-1])
-    }
-    in_modules = {path for path in copies if "node_modules" in path.split("/")[:-1]}
-    copy_moved, resolved_moved, scope_moved = _fields_moved(
-        checkout, base, named, (_copy_fields, _resolved_fields, _scope_fields)
     )
-    entered = resolved_moved & copies
-    manifests, scope_moved = (copy_moved & in_modules) | entered, scope_moved - copies
+    (scope_moved,) = _fields_moved(checkout, base, named - manifests, (_scope_fields,))
     if not added and not deleted and not relinked and not manifests and not scope_moved:
         return SourcesMoved(False, frozenset())
     rewrite = _rewrite()
@@ -2490,9 +2481,9 @@ def sources_moved_for(
     reach = _Reach(aliased, linked, patching, suffixes, unknown, bare, own_at)
     # with the rewrite or without it: a link on the way from an entry, or a copy (`_Links`)
     moved = (
-        links.leads_into(scope_moved | entered)
+        links.leads_into(scope_moved | manifests)
         or (bool(relinked) and links.passed(relinked))
-        or links.copied(touched, manifests)
+        or links.copied(touched | manifests)
         or _aliased_moved(root, rewrite, reach, at_base, touched, relinked)
     )
     return SourcesMoved(moved, by_name)
@@ -3646,31 +3637,21 @@ class _Links:
         asked = [Path(path, "package.json") if led else Path(path) for path, led in walked]
         return _reads_through(Path(self.root), relinked, asked)
 
-    def copied(self, touched: frozenset[str], manifests: frozenset[str]) -> bool:
-        """Whether a path the window adds or deletes (`touched`), or a `package.json` it
-        changes whose fields the compiler resolves by moved (`manifests`), moves an import
-        of a package's name through a copy of it nearer than the package, which the
-        compiler takes first (tsc 5.9.3): one in a `node_modules` by its path
-        (`_in_modules`), for a manifest one the check reads, one behind a link on the way to
-        a `node_modules/<name>` the check reads (`_behind_a_link`), or a file a link in a
-        copy, or a field of its manifest, leads to (`_led_on`). Each reads more than the
-        compiler takes, never less."""
-        paths = touched | manifests
-        if not paths:
+    def copied(self, touched: frozenset[str]) -> bool:
+        """Whether a path the window adds or deletes, or a `package.json` it changes in a
+        `node_modules` or a dot-directory (`touched`), moves an import of a package's name
+        through a copy of it nearer than the package, which the compiler takes first (tsc
+        5.9.3): one in a `node_modules` by its path (`_in_modules`), one behind a link on
+        the way to a `node_modules/<name>` the check reads (`_behind_a_link`), or a file a
+        link in a copy, or a field of its manifest, leads to (`_led_on`). Each reads more
+        than the compiler takes, never less."""
+        if not touched:
             return False
         if any(self._in_modules(path) for path in touched):
             return True
-        if manifests:
-            read = {
-                self._directory(modules)
-                for directory in self.read
-                if os.path.lexists(modules := os.path.join(directory, "node_modules"))
-            }
-            if any(self._in_modules(path, read) for path in manifests):
-                return True
         behind = self._behind()
-        return any(self._behind_a_link(path, behind) for path in paths) or self._led_on(
-            paths, behind.copies
+        return any(self._behind_a_link(path, behind) for path in touched) or self._led_on(
+            touched, behind.copies
         )
 
     def leads_into(self, paths: Iterable[str]) -> bool:
@@ -3689,10 +3670,9 @@ class _Links:
                 return True
         return False
 
-    def _in_modules(self, path: str, read: set[str] | None = None) -> bool:
-        """Whether `path` lies in a `node_modules`, any of those on its way, or where `read`
-        are given, one whose real path is one of them or below one, at a name that begins with
-        that of a package of the checkout less its extension (`_stem`):
+    def _in_modules(self, path: str) -> bool:
+        """Whether `path` lies in a `node_modules`, any of those on its way, at a name that
+        begins with that of a package of the checkout less its extension (`_stem`):
         `<nm>/@x/lib/index.ts`, or `<nm>/@x/lib.ts`, `<nm>/@x/chart.ts` for `@x/chart.js`
         and `<nm>/@x/lib-native.ts` under `-native`, as the compiler tries the package's
         own path as a file, a suffix and an extension joined to it as text, or in
@@ -3700,18 +3680,14 @@ class _Links:
         where `.gitignore` names the root's `/node_modules/` alone, takes the import of
         its name from a file below that directory before one further up, as a link there
         does (`passed`), and its `package.json` names the file it takes, so a change of
-        that alone, of a field the compiler resolves it by (`_alias_fields`), moves the
-        import too: `types` switched from `a.d.ts` to `b.d.ts`. A name that begins so
-        counts too, which rebuilds more than the copy needs: `lib-extra` for `lib`, and a
-        dependency the checkout commits, `webpack/` for a package `web`, `typescript/` for
-        `types`, or `@x/chart/` for `@x/chart.js`. A path in a `node_modules` by any other
-        name counts for nothing here."""
-        parts, inside = path.split("/"), read is None
+        that alone, by any field, moves the import too: `types` switched from `a.d.ts` to
+        `b.d.ts`, or the `version` or `peerDependencies` the compiler merges two copies
+        of one name by. A name that begins so counts too, which rebuilds more than the copy
+        needs: `lib-extra` for `lib`, and a dependency the checkout commits, `webpack/` for
+        a package `web`, `typescript/` for `types`, or `@x/chart/` for `@x/chart.js`. A
+        path in a `node_modules` by any other name counts for nothing here."""
+        parts = path.split("/")
         for at in (at for at, part in enumerate(parts[:-1]) if part == "node_modules"):
-            # past one the check reads, the compiler reads each below it from its files
-            inside = inside or os.path.join(self.root, *parts[: at + 1]) in read
-            if not inside:
-                continue
             group, rest = parts[at + 1], parts[at + 2 :]
             if not group.startswith("@"):
                 group, rest = "", parts[at + 1 :]
