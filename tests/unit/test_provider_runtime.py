@@ -35,6 +35,7 @@ def clean_runtime(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(runtime, "_environment_settings", None)
     monkeypatch.setattr(runtime, "_maintenance_config_id", None)
     monkeypatch.setattr(runtime, "_refused", None)
+    monkeypatch.setattr(runtime, "_refusal_logged", "")
     monkeypatch.setattr(runtime, "_sealed_held", False)
     monkeypatch.setattr(runtime, "_held_unopened", False)
     gate = ModelWorkGate()

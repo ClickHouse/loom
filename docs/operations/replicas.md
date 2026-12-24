@@ -66,9 +66,9 @@ retry lands on a replica that agrees. The values
 compared are the env's: a model switch from the dashboard is the deployment's
 (every replica reads it from ClickHouse), so it is no drift, and a replica
 started with the same env after it is ready.
-`/v1/health` `deployment_config` shows the last check and the live hosts, and to a
-platform admin who published the snapshot (`loom deployment publish` stamps its host
-name).
+`/v1/health` `deployment_config` shows the last check and how many live hosts serve, and,
+in a platform admin's answer, who published the snapshot (`loom deployment publish`
+stamps its host name).
 
 The lease holder never publishes over a snapshot it drifts from: a replica
 with the wrong root secret or embedding model that wins the lease stays not
