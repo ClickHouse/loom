@@ -1338,6 +1338,11 @@ describe("the review", () => {
     act(() => useStore.setState({ whoami: { ...person, is_service_account: true } }));
     render(<StewardshipPanel />);
     await screen.findByRole("table", { name: "Owners & review dates" });
+    const review = screen.getByRole("button", { name: /Review memory refund-window by/ });
+    expect(review).toHaveAttribute("aria-disabled", "true");
+    expect(review).toHaveAccessibleDescription("A review needs an authenticated person.");
+    await userEvent.click(review);
+    expect(screen.queryByRole("dialog")).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Actions for refund-window" }));
     const entry = await screen.findByRole("menuitem", { name: "Review…" });
     expect(entry).toHaveAttribute("aria-disabled", "true");
@@ -1397,6 +1402,12 @@ describe("the review", () => {
     seed("viewer");
     render(<StewardshipPanel />);
     await screen.findByRole("table", { name: "Owners & review dates" });
+    expect(screen.queryByRole("button", { name: /Review memory old-runbook/ })).toBeNull();
+    const review = screen.getByRole("button", { name: /Review memory refund-window by/ });
+    expect(review).toHaveAttribute("aria-disabled", "true");
+    expect(review).toHaveAccessibleDescription("Needs writer on team. An admin of it can grant that.");
+    await userEvent.click(review);
+    expect(screen.queryByRole("dialog")).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Actions for refund-window" }));
     const entry = await screen.findByRole("menuitem", { name: "Review…" });
     expect(entry).toHaveAttribute("aria-disabled", "true");

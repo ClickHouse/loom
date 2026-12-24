@@ -472,15 +472,17 @@ export function StewardshipPanel() {
                           ) : (
                             NONE_YET
                           )}
-                          {item.state !== "missing" && !reviewReason && (
-                            <Button
-                              type="secondary"
-                              htmlType="button"
-                              aria-label={`Review ${noun(item)} ${item.target_key}${!isDocument(item) ? ` by ${reviewWriter(item.agent ?? "-")}` : ""}`}
-                              onClick={() => setReviewing(targetOf(item))}
-                            >
-                              Review
-                            </Button>
+                          {item.state !== "missing" && (
+                            <Unavailable reason={reviewReason}>
+                              <Button
+                                type="secondary"
+                                htmlType="button"
+                                aria-label={`Review ${noun(item)} ${item.target_key}${!isDocument(item) ? ` by ${reviewWriter(item.agent ?? "-")}` : ""}`}
+                                onClick={() => setReviewing(targetOf(item))}
+                              >
+                                Review
+                              </Button>
+                            </Unavailable>
                           )}
                         </div>
                       ),

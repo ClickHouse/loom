@@ -442,12 +442,14 @@ for (const [kind, width, writer] of [
 test("a page without eligible items still leads to the next shared item", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 850 });
   await installApi(page);
+  let firstPages = 0;
   await page.route("**/v1/stewardship.list", (route) =>
     route.fulfill({ json: { items: [], counts: { total: 0 }, truncated: false } }),
   );
   await page.route("**/v1/memory.list", (route) => {
     const { limit, offset, contains } = route.request().postDataJSON();
     if (limit !== 12) return route.fallback();
+    if (!offset && !contains) firstPages++;
     const row = { agent: "support", user_id: "-", session_id: "-", memory_key: "refunds", value: "Policy" };
     const result =
       contains && !offset
@@ -475,8 +477,14 @@ test("a page without eligible items still leads to the next shared item", async 
   await expect(picker.getByRole("listitem")).toHaveCount(0);
   await next.press("Enter");
   await expect(picker.getByRole("button", { name: /refunds.*support/ })).toBeFocused();
+  const firstReads = firstPages;
+  await picker.getByText("Memories", { exact: true }).click();
+  expect(await violations(page)).toEqual([]);
+  expect(firstPages).toBe(firstReads);
+  await expect(picker.getByRole("button", { name: /refunds.*support/ })).toBeVisible();
   await expect(next).toHaveCount(0);
   const search = picker.getByPlaceholder("Search shared memories by key or text");
+  await expect(search).toHaveAccessibleDescription(/Only shared memories qualify/);
   const full = "x".repeat(199) + "🔍";
   await search.fill(full + "x");
   await expect(picker.getByText(/Use up to 200 characters/)).toBeVisible();
@@ -490,10 +498,15 @@ test("a page without eligible items still leads to the next shared item", async 
   await expect(synced).toBeVisible();
   await next.press("Enter");
   await expect(picker.getByRole("button", { name: "support.md" })).toBeFocused();
+  await picker.getByText("Documents", { exact: true }).click();
+  await expect(picker.getByPlaceholder("Search documents by path or text")).toHaveAccessibleDescription(
+    /Search by any part of the path/,
+  );
   await expect(synced).toBeVisible();
   await expect(next).toHaveCount(0);
   expect(await sideways(page)).toBeLessThanOrEqual(0);
   expect(await violations(page)).toEqual([]);
+  await expect(picker.getByRole("button", { name: "support.md" })).toBeVisible();
 });
 
 for (const ignores of [false, true]) {

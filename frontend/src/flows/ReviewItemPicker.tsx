@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
+import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
 import type { Identity } from "../api";
 import { listKnowledge, searchKnowledge } from "../api/knowledge";
@@ -7,7 +8,7 @@ import { listMemories } from "../api/memory";
 import type { ItemTarget } from "../api/stewardship";
 import { AgentBadge, NameBadge } from "../components/AgentBadge";
 import { toastError } from "../components/Toast";
-import { Alert, Chip, Loading } from "../components/ui";
+import { Alert, Loading } from "../components/ui";
 import { BusyButton } from "../components/ui/BusyButton";
 import { ListRow } from "../components/ui/ListRow";
 import { Modal, ModalFooter } from "../components/ui/Modal";
@@ -27,6 +28,10 @@ type Page = { matches: Match[]; next?: Position; hint?: string };
 type Result = Page | { error: string };
 
 const LIMIT = 12;
+const ITEM_TYPES = [
+  { value: "memory", label: "Memories" },
+  { value: "document", label: "Documents" },
+];
 // The smallest allowed search_top_k_max is ten. Path pages have their own limit.
 const TEXT_LIMIT = 10;
 
@@ -142,6 +147,7 @@ export function ReviewItemPicker({
   onSaved: (target: ItemTarget, changed: boolean) => void;
 }) {
   const [kind, setKind] = useState<Kind>("memory");
+  const hintId = useId();
   const [text, setText] = useState("");
   const [before, setBefore] = useState<Page | null>(null);
   const [target, setTarget] = useState<ItemTarget | null>(null);
@@ -211,7 +217,8 @@ export function ReviewItemPicker({
       />
     );
   const label = isMemory ? "Search shared memories by key or text" : "Search documents by path or text";
-  const switchKind = (value: Kind) => {
+  const switchKind = (value: string) => {
+    if (value === kind || (value !== "memory" && value !== "document")) return;
     setBefore(null);
     setKind(value);
   };
@@ -224,12 +231,10 @@ export function ReviewItemPicker({
       className="w-full max-w-[560px]"
     >
       <div className="mt-3 flex flex-col gap-3">
-        <div className="flex flex-wrap gap-2">
-          <Chip label="Memories" selected={isMemory} onClick={() => switchKind("memory")} />
-          <Chip label="Documents" selected={!isMemory} onClick={() => switchKind("document")} />
-        </div>
+        <ButtonGroup aria-label="Item type" options={ITEM_TYPES} selected={kind} onClick={switchKind} />
         <SearchField
           aria-label={label}
+          aria-describedby={hintId}
           placeholder={label}
           value={text}
           onChange={(value) => {
@@ -237,7 +242,7 @@ export function ReviewItemPicker({
             setText(value);
           }}
         />
-        <p className="m-0 text-sm text-text-muted">
+        <p id={hintId} className="m-0 text-sm text-text-muted">
           {isMemory
             ? "Only shared memories qualify. Check the writing agent when keys repeat."
             : "Search by any part of the path or by words in the document. Choose a shared copy stored in this namespace."}
