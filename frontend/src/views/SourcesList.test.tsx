@@ -3648,7 +3648,7 @@ describe("a source's retention", () => {
   });
 
   // Fails when the deletions Zoom made that Loom holds go unsaid, the steps out of the hold
-  // are missing, or a viewer is offered the dialog that takes them.
+  // are missing, or a viewer is offered the steps or the dialog that takes them.
   it("names the deletions Zoom made that Loom holds, with the way out for an admin", async () => {
     admin();
     const held = listed({ follow_store: true, sync: { ...LISTED.sources[0]!.sync, store_deleted_held: 4 } });
@@ -3665,6 +3665,7 @@ describe("a source's retention", () => {
     render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
     const viewed = await row();
     expect(viewed).toHaveTextContent(storeHeldLines(4)[0]!);
+    expect(viewed).not.toHaveTextContent(STORE_WORDS.heldSteps);
     expect(within(viewed).queryByRole("button", { name: STORE_WORDS.heldAction })).toBeNull();
   });
 

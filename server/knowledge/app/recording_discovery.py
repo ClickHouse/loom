@@ -29,7 +29,9 @@ While the source follows the store, a full listing also lists each user's trash 
 window, and once the user's window is written records for removal the stored copies of
 each trashed meeting no listing of the turn names live (`record_store_deleted`); a
 meeting listed both ways was restored, and the live listing wins. A trash listing the
-store refuses records nothing: absence is never evidence.
+store refuses records nothing: absence is never evidence. Following turned off during the
+turn stops the trash requests at the next save of the position, or at once when the turn
+has a trashed meeting to record.
 
 The position is the last user whose window was listed to its end with every meeting
 written (`WindowCursor`, a user named by `user_key`). It moves in memory at each user, is
@@ -60,7 +62,7 @@ from server.clients import recording, upstream_draw
 from server.core.ch import own_write_reads, query_tag
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
-from server.knowledge.app import sync_health
+from server.knowledge.app import store_check, sync_health
 from server.knowledge.app.source_sync_recording import (
     ZoomDiscussionSource,
     fetch_and_write,
@@ -183,8 +185,6 @@ class _Walk:
         # its held and kept-out records of the meetings a full turn did not see.
         self.full = cursor.phase == "full"
         result.full = self.full and not (cursor.window or cursor.user_key)
-        # A full listing of a source that follows the store reads each user's trash too.
-        self.trash = self.full and source.follows_store
         result.kind_state |= {
             "config_sha256": self.digest,
             "days_total": sum(map(window_days, self.windows)),
@@ -195,6 +195,12 @@ class _Walk:
             "users_not_found": len(self.gone),
         }
         self.advance(window=True)
+
+    @property
+    def trash(self) -> bool:
+        """Whether the walk lists each user's trash too: a full listing of a source that
+        follows the store, until a re-read finds following turned off."""
+        return self.full and self.source.follows_store
 
     def advance(self, *, window: bool = False) -> None:
         """The position as the state records it, and the users walked of its window; with
@@ -260,7 +266,8 @@ class _Walk:
 
     async def checkpoint(self) -> None:
         """Save the position now, every other key of the state kept: insurance against a
-        crash, which the turn's end records again."""
+        crash, which the turn's end records again. A walk that lists the trash reads
+        following again, so a switch turned off stops its trash requests."""
         keys = (
             "window_cursor",
             "days_listed",
@@ -276,6 +283,8 @@ class _Walk:
             self.src, {k: self.result.kind_state[k] for k in keys}
         ):
             raise sync.SourceGone(source_key(self.src.org, self.src.namespace, self.src.name))
+        if self.trash:
+            self.source.follows_store = await store_check.follows(self.src)
 
 
 def _older(wait: object, oldest: date) -> bool:

@@ -1062,7 +1062,7 @@ account. Either answer follows the store's deletion; only the timing differs:
 
 A source that reads people's meetings also finds a trashed recording in its person's
 trash at its next full listing ([from the sync](#evidence-from-the-sync)), so either way
-Loom removes its copy by then.
+Loom removes its copy by then, unless [the share guard](#the-share-guard) holds it.
 
 An operator with a Zoom account finds out which applies:
 
@@ -1115,7 +1115,12 @@ so a later pass that finds them inside the share removes them and writes 0. A co
 check's candidates are not held: an admin reviewed their count. That review is the way
 out: turning following off cancels the follow candidates and writes the held count 0,
 and a store check then finds the same deletions for the admin to review and turn on
-again.
+again. The check finds a recording held on the trash listing's word only once Zoom
+answers it missing ([a recording in Zoom's trash](#a-recording-in-zooms-trash)): at once
+in the first case, and in the second only after Zoom deletes it for good, 30 days after
+it was trashed. Until then the check finds none of them, turning following on again
+takes effect at once when nothing else is missing, and the next full listing records the
+same meetings from the trash and holds them again while they are over the share.
 
 ### The store check and its states
 

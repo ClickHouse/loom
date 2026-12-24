@@ -4963,9 +4963,10 @@ deleted only on Zoom's word: Zoom answers that the recording or its transcript f
 gone while the meeting's series is still visible to the source's credential, or, for a
 source that reads people's meetings, while Zoom still knows the person it was listed for.
 A refused request, a rate limit, a server error, a meeting the credential no longer sees
-or a person Zoom no longer knows is no evidence, and the transcript stays. A meeting transcript made without a cloud recording
-and a meeting's summary are not asked about: Zoom's recording answer says nothing of the
-first, and the second goes with its transcript.
+or a person Zoom no longer knows is no evidence, and the transcript stays. A meeting
+transcript made without a cloud recording and a meeting's summary are not asked about:
+Zoom's recording answer says nothing of the first, and the second goes with its
+transcript.
 
 `store_check` on `knowledge.source.list`, `inspect` and the `set_retention` answer
 carries the check's state, for namespace admins only:
@@ -4987,17 +4988,22 @@ those Zoom deleted, with no further confirm. Its sync counts Zoom's word too: a 
 whose meeting transcript Zoom answers deleted or in the trash, and, for a source that
 reads people's meetings, each meeting a full listing finds in a person's trash and in
 none of the turn's listings. Loom removes such a meeting's transcript and its summary;
-`sync.store_deleted` counts those the last turn recorded. A meeting missing from a listing is
-never counted. Turning it off is in force at once and stops the removals not yet made,
-except for held transcripts the confirmed check found: those are deleted when their hold
-is released.
+`sync.store_deleted` counts the meetings the last turn recorded. A meeting missing from a
+listing is never counted. Turning it off is in force at once and stops the removals not
+yet made, except for held transcripts the confirmed check found: those are deleted when
+their hold is released.
 
 When Zoom's deletions waiting to be removed are more than
 `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX` (default 0.10) of a source's copies, Loom
 removes none of them, since so many at once is more likely a fault than a cleanup.
 `sync.store_deleted_held` counts them, and the source's row and **Privacy and retention…**
 say so. A source of fewer than 20 copies is never held. To remove them, turn the switch
-off, run a store check, then turn it on again and confirm what the check found.
+off, run a store check, then turn it on again and confirm what the check found. The check
+finds a recording in a person's Zoom trash only once Zoom answers it missing, which it may
+not do until it deletes the recording for good, 30 days after it was trashed
+([a recording in Zoom's trash](../architecture/source-governance.md#a-recording-in-zooms-trash)).
+Until then, once the switch is on again, the next full listing finds the same meetings
+in the trash, and they are held again while they are more than the share.
 
 ```bash
 loom sources retention --namespace legal --name board-calls --check-store

@@ -1778,7 +1778,9 @@ class KnowledgeSourceSync(BaseModel):
         description="Recording source that follows the store: store deletions held because "
         "they are more than knowledge_source_absent_share_max of the source's copies; none "
         "is removed. To remove them: turn follow-the-store off, run a store check, then turn "
-        "follow-the-store on again and confirm what the check found. Null when none is held.",
+        "follow-the-store on again and confirm what the check found. The check finds a "
+        "recording in the store's trash only once the store answers it missing, which may be "
+        "when the store deletes it for good. Null when none is held.",
     )
     revocation: KnowledgeSourceRevocation | None = Field(
         default=None,

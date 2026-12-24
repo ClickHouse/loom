@@ -79,10 +79,7 @@ STORE_WAIT = timedelta(seconds=60)
 # or showed none of its meetings (a check fails instead)
 FOLLOW_WAIT = timedelta(hours=1)
 LEASE_TTL_S = 120.0  # not a setting: the shape of every per-source lease
-# not a setting: the users of a scope by user a slice looks up when it opens, as many as
-# an id list's meetings, for one the store knows; when it knows none of them, the store
-# shows the source nothing
-OPEN_HOSTS = 20
+OPEN_HOSTS = 20  # not a setting: users a slice looks up when it opens before it fails NOTHING
 NO_CREDENTIAL = "Loom couldn't open this source's stored credential: rotate it."
 
 # The clock and the wait every pacer uses; tests replace both.
@@ -568,7 +565,7 @@ async def _series(src: KnowledgeSource, lane: Lane, token: str, until: float) ->
         raise _Stop(NOTHING)
     if rs.scope != "ids":
         users = dict(recording_scope.walk_order(src.source_id, rs.users, rs.exclude_users))
-        series = _Series((), {}, {}, users)
+        series = _Series(ids=(), visible={}, by_uuid={}, users=users)
         for key in list(users)[:OPEN_HOSTS]:
             series.hosts[key] = await _user_known(lane, token, users[key], until)
             if series.hosts[key]:

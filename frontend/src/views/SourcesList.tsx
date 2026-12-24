@@ -366,8 +366,9 @@ function SourceRow({
   // and a recording source's Zoom check, with what to do next.
   const deferred = waitingDeletions(s.deferred_deletions, s.kind);
   const storeLine = admin && s.kind === "recording" ? storeCheckRowLine(s.store_check, s.follow_store === true) : null;
-  // Zoom's deletions held over the share Loom removes at once, and the way out of the hold.
-  const storeHeld = s.kind === "recording" ? storeHeldLines(s.sync.store_deleted_held) : [];
+  // Zoom's deletions held over the share Loom removes at once, and for an admin, who can
+  // take them, the steps out of the hold.
+  const [heldCount, heldSteps] = s.kind === "recording" ? storeHeldLines(s.sync.store_deleted_held) : [];
   // Answered to a namespace admin alone, for an assigned source: copies withheld for a
   // stale access list, documents not stored without one, and those the worker kept back.
   const access = assigned ? accessCountsLine(s) : "";
@@ -558,12 +559,12 @@ function SourceRow({
             )}
           </div>
         )}
-        {storeHeld.length > 0 && (
+        {heldCount && (
           <div className="text-xs text-text-muted break-words">
-            {storeHeld.join(" ")}
+            {heldCount}
             {admin && (
               <>
-                {" "}
+                {` ${heldSteps} `}
                 <Link component="button" type="button" size="sm" disabled={!idle} onClick={onSaveRetention}>
                   {STORE_WORDS.heldAction}
                 </Link>

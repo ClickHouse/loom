@@ -378,8 +378,9 @@ class ZoomDiscussionSource:
         self.src = src
         self.session = session
         self.recording_links = recording_links
-        # While the source follows the store, the addresses of the instances the store
-        # answered deleted or trashed this turn, until `record_store_deleted` records them.
+        # While the source follows the store (off once a re-read finds it turned off), the
+        # addresses of the instances the store answered deleted or trashed this turn, until
+        # `record_store_deleted` records them.
         self.follows_store = follows_store
         self.deleted: set[str] = set()
         # The source's options; a config this build does not read (one the turn backfill
@@ -612,7 +613,8 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     if rs is None:
         result.fail("failed", "the source's config is not one this build reads")
         return result
-    links, applied = await _links_first(src, detail, run, result)
+    links, follows_store = await _switches(src)
+    applied = await _links_first(src, links, detail, run, result)
     credential = source_ops.credential_of(src)
     if not credential:
         # Fail closed: a credential that no longer opens is never read as "no auth".
@@ -636,7 +638,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         fleet_reads_options=await machines.fleet_at_cached(
             recording_scope.RECORDING_CONTENT_MIGRATION
         ),
-        follows_store=await _follows_store(src),
+        follows_store=follows_store,
     )
     result.kind_state["participants"] = participants_state(session)._asdict()
     result.kind_state["missing_scopes"] = source.missing_scopes
@@ -727,15 +729,31 @@ async def _listed_turn(
             break
 
 
+async def _switches(src: KnowledgeSource) -> tuple[bool, bool]:
+    """The turn's recording links and follow-the-store switches, from one read: the gate's
+    controls in a gated turn, else the controls row now. Both off when the row does not
+    decode or cannot be read, so such a turn stores no link and records no deletion."""
+    gate = source_gate.current()
+    if gate is not None:
+        return gate.controls.recording_links, gate.controls.follow_store
+    try:
+        controls = await source_controls.controls_of(src)
+    except ControlsUnreadable:
+        return False, False
+    return controls.recording_links, controls.follow_store
+
+
 async def _links_first(
-    src: KnowledgeSource, detail: Mapping[str, Any], run: sync.Pass, result: sync.TurnResult
-) -> tuple[bool, dict[str, Any]]:
+    src: KnowledgeSource,
+    links: bool,
+    detail: Mapping[str, Any],
+    run: sync.Pass,
+    result: sync.TurnResult,
+) -> dict[str, Any]:
     """The turn's links work before the credential is read, since an admin who turned
     links off may have revoked the app too: with links off, blank every stored link;
-    with them on, mark them stored before any is written. Answers whether links are on
-    and the state's `links` as the turn goes on with them."""
-    gate = source_gate.current()
-    links = gate.controls.recording_links if gate is not None else await _links_on(src)
+    with them on, mark them stored before any is written. Answers the state's `links` as
+    the turn goes on with them."""
     applied = _applied_links(detail)
     if not links and (applied["applied"] or applied["stored"]):
         result.kind_state["links"] = await _links_off_leg(src, run, applied)
@@ -743,14 +761,7 @@ async def _links_first(
         applied = await _mark_links_stored(src, applied)
     if links:
         result.kind_state["links"] = applied
-    return links, applied
-
-
-async def _follows_store(src: KnowledgeSource) -> bool:
-    """Whether the turn reads the store's deletions: the source follows the store, as the
-    gate's controls say in a gated turn, else as its controls row says now."""
-    gate = source_gate.current()
-    return gate.controls.follow_store if gate is not None else await store_check.follows(src)
+    return applied
 
 
 async def record_store_deleted(
@@ -759,11 +770,14 @@ async def record_store_deleted(
     """A `store_deleted` candidate under the source's follow change id for each live copy,
     transcript and summary, of the instances the store answered deleted or trashed since
     the last call (`source.deleted`), which the governance pass removes. Following is read
-    again first, so a switch turned off during the turn records nothing, and once more
-    after, so candidates written as it went off are cancelled. A meeting with a copy
-    recorded counts once in `store_deleted`."""
+    again first, so a switch turned off during the turn records nothing and the rest of
+    the turn finds nothing more, and once more after, so candidates written as it went off
+    are cancelled. A meeting with a copy recorded counts once in `store_deleted`."""
     deleted, source.deleted = source.deleted, set()
-    if not deleted or not await store_check.follows(src):
+    if not deleted:
+        return
+    if not await store_check.follows(src):
+        source.follows_store = False
         return
     summaries = (a for u in deleted if (a := summary_address(u)) is not None)
     asked = sorted({*deleted, *summaries})

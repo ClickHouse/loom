@@ -91,8 +91,12 @@ def follow(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Follow:  # noqa: 
     return f
 
 
-def _written_and_summarised(world: _World, store: RecordingStore) -> None:  # noqa: F811
-    world.sources = [_scoped()]
+def _written_and_summarised(
+    world: _World,  # noqa: F811
+    store: RecordingStore,  # noqa: F811
+    **config: Any,
+) -> None:
+    world.sources = [_scoped(**config)]
     started = _ago(30)
     store.add_meeting(ADA, store.meeting("m-1", started))
     store.add_summary(ADA, "m-1", started, MARKDOWN)
@@ -186,6 +190,56 @@ def test_a_refused_trash_listing_records_nothing_and_keeps_the_turn(
     asyncio.run(source_sync.run_sync(full=True))
     assert follow.recorded == [] and M1 in world.docs
     assert _detail(world, "team-calls")["status"] == "ok"
+
+
+# Fails when following turned off during a full listing still records what the store
+# deleted, or the listing goes on reading the trash: with a trashed meeting the re-read
+# before recording stops it, and without one the re-read at the window's save does.
+@pytest.mark.parametrize("trashed", [True, False])
+def test_following_turned_off_during_a_listing_records_nothing_and_reads_no_more_trash(
+    world: _World,  # noqa: F811
+    store: RecordingStore,  # noqa: F811
+    follow: _Follow,
+    monkeypatch: pytest.MonkeyPatch,
+    trashed: bool,
+) -> None:
+    _written_and_summarised(world, store, backfill_days=60)  # two windows, m-1 in the first
+    if trashed:
+        store.trash_meeting(ADA, "m-1")
+    store.requests.clear()
+    real = recording.user_recordings
+
+    async def turned_off(*args: Any, trash: bool = False, **kw: Any) -> Any:
+        follow.on = follow.on and not trash  # off once the first trash listing is read
+        return await real(*args, trash=trash, **kw)
+
+    monkeypatch.setattr(recording, "user_recordings", turned_off)
+    asyncio.run(source_sync.run_sync(full=True))
+    assert follow.recorded == [] and follow.cancelled == []
+    assert len(store.trash_listings()) == 1  # the second window's trash is not read
+    assert _detail(world, "team-calls")["store_deleted"] == 0
+
+
+# Fails when follow candidates recorded while following goes off stay open for governance
+# to remove.
+def test_candidates_recorded_as_following_goes_off_are_cancelled(
+    world: _World,  # noqa: F811
+    store: RecordingStore,  # noqa: F811
+    follow: _Follow,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _written_and_summarised(world, store)
+    store.trash_meeting(ADA, "m-1")
+    record = document_removals.record_candidates  # the fixture's
+
+    async def turned_off(*args: Any, **kw: Any) -> int:
+        follow.on = False
+        return await record(*args, **kw)
+
+    monkeypatch.setattr(document_removals, "record_candidates", turned_off)
+    asyncio.run(source_sync.run_sync(full=True))
+    assert [c for c, *_ in follow.recorded] == [FOLLOW]
+    assert follow.cancelled == [FOLLOW]
 
 
 # Fails when a stored meeting whose meeting transcript the store answers deleted keeps its
