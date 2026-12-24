@@ -23,6 +23,7 @@ from server.code.app.anchor_reads import Cursor, RepoReads
 from server.code.app.anchor_since import Asked, Found, Text, change_commits, file_names
 from server.code.app.index.gitrepo import GitError
 from server.code.domain.anchor import language, local_name, pathless
+from server.code.domain.extract.lang_go import go_dir_scope
 from server.code.domain.index.test_gate import is_test_path
 from server.code.domain.successor import TYPE_KINDS
 from server.core.datetimes import naive_utc_now, to_naive_utc
@@ -420,10 +421,10 @@ class _Dependencies:
         missing = own - indexed
         if not missing:
             return places
-        read, reads = self._own.get(path, (frozenset(), ()))
-        if new := missing - read:
+        ids_read, reads = self._own.get(path, (frozenset(), ()))
+        if new := missing - ids_read:
             reads += (await self._calls_of(new, [path]),)
-            self._own[path] = read | new, reads
+            self._own[path] = ids_read | new, reads
         return sorted({*places, *(p for c in reads for p in _callees(a, c))})
 
     async def _changes_of(
@@ -567,8 +568,15 @@ class _Dependencies:
         """The definition that code in `path` calls where the index says `place`. Two C,
         C++ or Go files may each define a function of one name and signature: they share an
         id (`_shares_ids`), whose row names one of the files, and each file calls its own. A
-        Go file that defines it builds only where the other does not."""
+        Go file that defines it builds only where the other does not, and nothing calls
+        `init`. Of two Go files, one whose directory has another package scope
+        (`go_dir_scope`) is in another package, and its names hold that scope (`go_scope`),
+        so no id of the two is the same and neither file is read. Two directories may have
+        one scope: the root and `root/`, or `a/b/` and `a.b/`. A callee of another language
+        holds no Go scope, so an id it shares with the Go file is read like any other."""
         if path == place[0] or not _shares_ids(path):
+            return place
+        if language(path) == language(place[0]) == "go" and _go_scope(path) != _go_scope(place[0]):
             return place
         own = (await self._prints(end, path) or {}).get(_local(place))
         named = (await self._prints(end, place[0]) or {}).get(_local(place))
@@ -600,6 +608,11 @@ class _Dependencies:
 
 def _local(place: Place) -> str:
     return local_name(place[1], place[0])
+
+
+def _go_scope(path: str) -> str:
+    """The package scope of a Go file's directory, as its names hold it."""
+    return go_dir_scope(path.rpartition("/")[0])
 
 
 def _shares_ids(path: str) -> bool:

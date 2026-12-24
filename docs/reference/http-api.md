@@ -81,6 +81,12 @@ reads under, and `consent_expires_at`, when that consent ends (null for a token 
 without it). From `auth_delegation_renew_notice_days` before that end it also gets
 `renewal_link`, a page where the person extends the consent
 ([bots that read as a person](../architecture/delegation.md#renewal)).
+`private_notes` says whether the caller can keep a note private, with `private: true` on
+`memory.set` or `memory.pin` ([private notes](../architecture/security.md#private-notes)):
+`available`, and when that is false `why` (`no_person`, `no_reach`, `no_sign_in`, or
+`rollout` while a server of an earlier release may still answer) and `fix`, what is missing
+and the step to take. It is null when a read it needs fails, and a server that predates it
+does not return it.
 `sender_constrained` is true for a token bound to a proof key (its `cnf.jkt` claim), which
 is served only with `Authorization: DPoP` and a proof of that key
 ([tokens bound to the bot's key](../operations/sso.md#tokens-bound-to-the-bots-key-dpop)).

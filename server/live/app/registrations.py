@@ -13,6 +13,13 @@ to a private or loopback address, and no host ever reaches a link-local or metad
 It is also the one call for which the outbound host check lists the hosts of the org's
 sources whose spec is approved (`server/live/app/egress_hosts.py`).
 
+`pin` is the one vetting of a stored registration's connection for a call: every engine
+takes the address of each connection from it, a replica host's too, and refuses on its
+refusal. It refuses a host `vet` refuses, and a plain connection of a host one of whose
+addresses is not loopback (`checks.plain_off_loopback`, the rule of item 2). A
+checklist run's login, and the ClickHouse golden check's, take their address from
+`checklist.reach`, which applies the same rule to every address of every host.
+
 `serving_state` is the one rule of whether a registration answers: the broker's classify
 step and every listed row read it, so the two never disagree.
 """
@@ -24,7 +31,7 @@ from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from server.auth import machines
 from server.core import lease_writes, leases
@@ -34,7 +41,8 @@ from server.core.errors import OverloadedError
 from server.core.hosts import vet_host_addresses
 from server.core.secrets_at_rest import unseal
 from server.core.ttl_cache import MISS, TtlCache
-from server.live.domain import hop_grant
+from server.live.domain import checks, hop_grant
+from server.live.domain.checks import CheckResult
 from server.live.domain.model import (
     LegFailure,
     Limits,
@@ -52,20 +60,34 @@ if TYPE_CHECKING:
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 
+# What `pin` refuses a plain connection with: fixed words that name no address.
+PLAIN_REFUSED: Final = "a plain connection goes only to a loopback address"
+
+
 @dataclass(frozen=True, slots=True)
 class Pinned:
     """A registration host vetted for one connection: the address to connect to, or the
-    refusal ("" when vetted), and every address the host resolved to, `address` first."""
+    refusal ("" when vetted), and every address the host resolved to, `address` first. A
+    refused pin holds no address, so it admits none."""
 
     host: str
     address: str
     refusal: str
     addresses: tuple[str, ...] = ()
+    # The checklist item a refusal fails: the host (1), or TLS (2) for a plain connection
+    # of a host that resolves off loopback.
+    fails: Literal["host", "tls"] = "host"
 
     def admits(self, address: str) -> bool:
         """Whether a connection to `address` may stay: the host resolves to it now. A
         rotated answer moves `address` alone."""
         return address == self.address or address in self.addresses
+
+    def failed_item(self, engine: str) -> CheckResult:
+        """The item of `engine`'s checklist a refused pin fails: the host in the refusal's
+        words, or TLS, whose sentence is fixed."""
+        detail = self.refusal if self.fails == "host" else ""
+        return checks.result(self.fails, False, engine=engine, detail=detail)
 
 
 # not a setting: how long another process's write may take to reach this one's reads
@@ -77,7 +99,7 @@ _ROWS: TtlCache[tuple[str, tuple[str, ...]], tuple[SourceRow, ...]] = TtlCache(
     _HEAD_TTL_S, name="live.registration_rows", maxsize=1_000
 )
 _LEFT_OUT: Final = dict.fromkeys(sources.ROWS_LEFT_OUT, "")
-_PINS: TtlCache[tuple[str, int, str], Pinned] = TtlCache(
+_PINS: TtlCache[tuple[str, int, str, bool], Pinned] = TtlCache(
     _HEAD_TTL_S, name="live.registration_pins", maxsize=10_000
 )
 # Approved specs by registration and digest, kept as long as a head.
@@ -228,15 +250,25 @@ async def vet(org: str, host: str) -> tuple[str, tuple[str, ...]]:
 
 
 async def pin(source: SourceRow, host: str | None = None) -> Pinned:
-    """`host` (the registration's own by default) vetted again, kept 5 s for the
-    registration's generation."""
+    """`host` (the registration's own by default) vetted again for one connection of
+    `source`, kept 5 s for the registration's generation and its `secure`, which the
+    verdict reads. A plain connection of a host that resolves to an address that is not
+    loopback is refused with no address, as item 2 of the checklist refuses it: the host
+    may resolve elsewhere than it did when the checklist ran."""
     h = source.host if host is None else host
-    key = (source.source_id, source.generation, h)
+    # `secure` is a second guard: only an add writes it, under a raised generation or a
+    # new source id.
+    key = (source.source_id, source.generation, h, source.secure)
     if (hit := _PINS.get(key)) is not None:
         return hit
     started = time.monotonic()
     refusal, addresses = await vet(source.org, h)
-    out = Pinned(h, addresses[0] if addresses else "", refusal, addresses)
+    # Every address, as the checklist judges them: a rotated answer moves the connection
+    # to any of them.
+    if not refusal and any(checks.plain_off_loopback(source.secure, a) for a in addresses):
+        out = Pinned(h, "", PLAIN_REFUSED, (), fails="tls")
+    else:
+        out = Pinned(h, addresses[0] if addresses else "", refusal, addresses)
     _PINS.put(key, out, started=started)
     return out
 

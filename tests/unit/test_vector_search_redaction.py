@@ -76,7 +76,7 @@ def _full(scope: str) -> ScopeStatus:
             band_held_by="acme/other",
         ),
         refused={"hnsw": "Refused."},
-        warnings=[ScopeWarning(code="note", text="A warning.")],
+        warnings=[ScopeWarning(code="cold_load", text="A warning.")],
     )
 
 
@@ -116,7 +116,7 @@ def test_a_viewer_reads_no_size_of_a_scope_other_than_documents_whole_namespace(
     assert all(getattr(seen, name) is None for name in hidden)
     assert seen.refused == {} and seen.ivf is None
     # It keeps what tells it why the scope serves what it does.
-    assert seen.progress == 40 and [w.code for w in seen.warnings] == ["note"]
+    assert seen.progress == 40 and [w.code for w in seen.warnings] == ["cold_load"]
     (whole,) = option._redacted("documents", [_full("")])
     assert (whole.rows, whole.clusters, whole.memory_bytes) == (5_000_000, 512, 1 << 20)
     assert whole.ivf is not None and whole.ivf.band == 0

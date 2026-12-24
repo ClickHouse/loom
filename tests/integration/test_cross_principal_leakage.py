@@ -61,7 +61,7 @@ from tests.integration._resources import (
     register_rows,
     unique_org,
 )
-from tests.integration.test_private_notes import _Team
+from tests.integration.test_private_notes import ANN, HOME, TEAM, _Team
 from tests.integration.test_private_notes import team as team  # the fixture
 from tests.integration.test_private_reads import FILE as PRIVATE_NOTE_FILE
 from tests.integration.test_private_reads import READS as PRIVATE_NOTE_READS
@@ -19898,3 +19898,167 @@ async def test_a_private_note_reaches_no_other_reader_of_the_team_it_is_about(
     for who in ("bob", "bot"):
         seen = json.dumps(await team.ok(who, op, **asked))
         assert canary not in seen and '"private' not in seen, who
+
+
+def test_a_failing_source_s_unreadable_repositories_reach_only_a_reader_of_the_whole_org(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """`ops.incidents` names the repositories a failing GitHub source could not read
+    (`no_access`) beside the source, and only to a caller that reads the whole org: a
+    token scoped to the source's namespace, whatever its role, and another org's admin are
+    served none of the names."""
+    from tests.integration._source_states import rewrite_detail
+    from tests.integration._sources import seed_source
+
+    org = unique_org("leak-no-access")
+    ns = f"gh-{uuid.uuid4().hex[:8]}"
+    hidden = f"acme/private-{uuid.uuid4().hex[:10]}"
+    seed_source(ch_client, org, ns, "issues")
+    failed = {
+        "status": "failed",
+        "error": f"no_access: {hidden}",
+        "last_synced_at": datetime.now(UTC).isoformat(),
+        "no_access": [hidden],
+    }
+    rewrite_detail(ch_client, org, ns, "issues", lambda detail: {**detail, **failed})
+    human = {"is_service_account": False}
+    lead = mint_test_token(org=org, roles=["org_admin"], subject="lead-gh", **human)
+
+    # Positive control: a reader of the whole org is shown the source and its names.
+    shown = _post(control_plane_url, lead, "ops.incidents", {"org": org})
+    assert shown.status_code == 200, shown.text[:300]
+    sample = shown.json()["sources"]["sample"]
+    assert [s["no_access"] for s in sample if s["name"] == "issues"] == [[hidden]], sample
+
+    principals = {
+        f"namespace_{role}": mint_test_token(
+            org=org, namespaces=[ns], roles=[role], subject=f"{role}-gh", **human
+        )
+        for role in ("viewer", "writer", "admin")
+    }
+    principals["other_org"] = mint_test_token(
+        org=unique_org("leak-no-access-other"), namespaces=["*"], roles=["org_admin"], **human
+    )
+    for who, token in principals.items():
+        r = _post(control_plane_url, token, "ops.incidents", {"org": org})
+        assert r.status_code in (200, 403, 404), f"{who}: {r.status_code} {r.text[:200]}"
+        assert hidden not in r.text, f"{who} was served an unreadable repository's name"
+        if r.status_code == 200:
+            assert r.json()["sources"]["sample"] == [], f"{who}: {r.text[:300]}"
+
+
+async def test_a_replaced_decision_is_named_to_no_reader_outside_its_namespace(
+    team: _Team, mint_test_token: Any
+) -> None:
+    """The team replaces a decision whose key is the canary. A memory of another namespace that
+    names the same thing says nothing of it, and Ann's private note about the team says so to
+    her alone while she reads with a token that reaches the team, not with one that reaches
+    her own namespace only."""
+    from server.memory.app import names_replaced
+    from server.memory.app.search import pg_validation
+
+    key = f"decisions/{_canary()}"
+    note = {"agent": "helper", "value": "Export `REDIS_URL` first.", "memory_type": "semantic"}
+    elsewhere = "personal-release-bot"
+    team.tokens["ann_at_home"] = mint_test_token(
+        org=team.org, subject=ANN, namespaces=[HOME], is_service_account=False
+    )
+    for value in ("Sessions live in Redis.", "Sessions live in Postgres."):
+        decision = {"memory_key": key, "value": value, "memory_type": "decision"}
+        await team.ok("bob", "memory.set", agent="helper", **decision)
+        if "Redis" in value:
+            await team.note(memory_key="note/redis", value=note["value"])
+            await team.ok("bot", "memory.set", namespace=elsewhere, memory_key="redis", **note)
+    for namespace in (TEAM, HOME, elsewhere):
+        await team.landed(namespace)
+        await pg_validation.admit(team.org, [namespace])
+        await names_replaced._refresh((team.org, namespace))
+
+    async def seen(who: str, namespace: str, memory_key: str) -> str:
+        read = {"namespace": namespace, "agent": "helper", "memory_key": memory_key}
+        got = await team.ok(who, "memory.get", **read)
+        assert got["found"]
+        found = await team.ok(who, "memory.search", namespace=namespace, query=str(note["value"]))
+        assert [h["memory_key"] for h in found["results"]] == [memory_key]
+        waiting = await team.ok(
+            who, "namespace.worklist", namespace=namespace, kinds=["names_replaced"]
+        )
+        return json.dumps([got, found, waiting])
+
+    assert key in await seen("ann", HOME, "note/redis")
+    assert key not in await seen("ann_at_home", HOME, "note/redis")
+    assert key not in await seen("bot", elsewhere, "redis")
+
+
+@pytest.mark.parametrize("owned", ["personal-ann", "ann@loom.test"])
+async def test_a_session_receipt_shows_no_other_persons_rows(
+    team: _Team, monkeypatch: pytest.MonkeyPatch, owned: str
+) -> None:
+    """Ann's session works in the team and in a place of her own, her home or a namespace
+    named after her. Its receipt and its row in the list name nothing of that place to
+    anyone else, the admin of every namespace of the org included: no key, count, dollar
+    or namespace. The team's admin and the org's keep what the session did in the team, and
+    a reader of the team sees no session."""
+    from server.auth.jwt import mint_token
+    from server.core import instances
+    from server.core.ch import get_client
+    from server.memory.app import read_batch
+    from server.observability.events import get_emitter
+
+    monkeypatch.setattr(instances, "every_live_replica_at", lambda _migration: True)
+    session, key = f"s-{uuid.uuid4().hex[:8]}", f"note/{_canary()}"
+    team.tokens |= {
+        who: mint_token(who, team.org, ["*"], [role], ttl_seconds=600)
+        for who, role in (("reader", "viewer"), ("owner", "org_admin"))
+    }
+    if owned != "personal-ann":
+        row = {**_restricted_row(team.org, owned, owned, ""), "classification": "standard"}
+        await register_rows(get_client(), [row])
+
+    async def works(op: str, **body: Any) -> None:
+        """A call of Ann's client in the session."""
+        r = await team.http.post(
+            f"/v1/{op}",
+            json={"org": team.org, "agent": "helper", **body},
+            headers={
+                "Authorization": f"Bearer {team.tokens['ann']}",
+                "X-Loom-Conversation-Id": session,
+            },
+            timeout=60,
+        )
+        assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:500]}"
+
+    async def seen_by(who: str) -> list[dict[str, Any]]:
+        """The receipt, then the caller's list, the team's and that of Ann's place."""
+        await team.landed(owned)
+        await _in_process.drain()
+        await read_batch._send_queued()
+        await get_emitter().flush_now()
+        await get_client().execute("SYSTEM FLUSH ASYNC INSERT QUEUE")
+        asked: list[tuple[str, dict[str, Any]]] = [("session.receipt", {"session_id": session})]
+        asked += [("session.list", {"namespace": ns}) for ns in ("", TEAM, owned)]
+        return [await team.ok(who, op, **body) for op, body in asked]
+
+    others = ("bob", "owner", "reader")
+    fact = {"memory_type": "semantic", "value": "The retry limit is five attempts"}
+    await works("run.begin", namespace=TEAM, run_id="R", session_id=session, goal="g")
+    await works("memory.set", namespace=TEAM, memory_key="shared", **fact)
+    await works("memory.get", namespace=TEAM, memory_key="shared")
+    before = {who: await seen_by(who) for who in others}
+    for who in ("bob", "owner"):
+        receipt, mine, in_team, in_place = before[who]
+        assert [i["memory_key"] for r in receipt["reads"] for i in r["items"]] == ["shared"], who
+        assert receipt["own"] is False and mine["sessions"] == in_place["sessions"] == []
+        assert [s["memories_served"] for s in in_team["sessions"]] == [1]
+    assert before["reader"][0]["empty_reason"] == "no_such_session"
+    assert all(listed["sessions"] == [] for listed in before["reader"][1:])
+
+    await works("memory.set", namespace=owned, memory_key=key, **fact)
+    await works("memory.get", namespace=owned, memory_key=key)
+    turn = {"message_id": "m1", "model": "claude-opus-5-5", "output_tokens": 1000}
+    await works("cost.record_turns", namespace=owned, session_id=session, turns=[turn])
+    after = {who: await seen_by(who) for who in others}
+    assert after == before
+    receipt, *_ = await seen_by("ann")
+    assert key in [i["memory_key"] for r in receipt["reads"] for i in r["items"]]
+    assert receipt["cost"]["agent_model"]["usd"] > 0

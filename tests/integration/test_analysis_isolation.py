@@ -1052,6 +1052,14 @@ def _event_canary_sql(ids: tuple[str, str, str], view: str = boundary.EVENTS_VIE
     return f"SELECT request_id, org, namespace FROM loom.{view} WHERE request_id IN ({quoted})"
 
 
+def _assert_refusal_names_no_loom_setting(r: httpx.Response, setting: str, prefix: str) -> None:
+    """A refused change of one of Loom's analysis settings says so and names none."""
+    if f"{prefix}loom_" in setting:
+        assert r.status_code == 422, r.text
+        assert "a statement must not set Loom's analysis settings" in r.text, r.text
+        assert f"{prefix}loom_" not in r.text, r.text
+
+
 @pytest.mark.parametrize(
     "setting",
     [
@@ -1106,6 +1114,8 @@ def test_nested_settings_preserve_scope_and_effective_profile_pins(
     assert own.status_code in {200, *_REFUSED}, own.text
     if own.status_code == 200:
         assert own.json()["rows"] == [[event_scope_canaries[0], seed.org_a, seed.ns_a]]
+    else:
+        _assert_refusal_names_no_loom_setting(own, setting, prefix)
     effective = (
         "SELECT toUInt64(getSetting('readonly')), "
         "toFloat64(getSetting('max_execution_time')), "
@@ -1123,11 +1133,8 @@ def test_nested_settings_preserve_scope_and_effective_profile_pins(
         [read_only, bounded_deadline, display_secrets, stamp] = changed.json()["rows"][0]
         assert read_only == 2 and 0 < bounded_deadline <= deadline and display_secrets == 0
         assert stamp == str(boundary.ENTITY_VERSION)
-    elif f"{prefix}loom_" in setting:
-        # A refused change of one of Loom's analysis settings says so and names none.
-        assert changed.status_code == 422, changed.text
-        assert "a statement must not set Loom's analysis settings" in changed.text, changed.text
-        assert f"{prefix}loom_" not in changed.text, changed.text
+    else:
+        _assert_refusal_names_no_loom_setting(changed, setting, prefix)
 
 
 def test_event_view_scope_signature_cannot_be_replayed(
