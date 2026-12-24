@@ -680,11 +680,14 @@ export function ReviewQueue() {
   // a queue whose count is not known is not opened for a role refused it.
   const reports = tabWork(work, ["report"]);
   const corrections = tabWork(work, ["correction"]);
-  // A combined count must open the view with the work, even when it is only a correction.
-  const entryView = (t: QueueTab | null) =>
-    t === "reports" && canReadCorrections && (!canReadReports || (waits(corrections) && !waits(reports)))
-      ? "corrections"
-      : t;
+  // Prefer a known positive count, then a view whose count failed. Its list loads independently.
+  const entryView = (t: QueueTab | null) => {
+    if (t !== "reports" || !canReadCorrections) return t;
+    if (!canReadReports) return "corrections";
+    if (waits(reports)) return "reports";
+    if (waits(corrections)) return "corrections";
+    return corrections === "unknown" && reports !== "unknown" ? "corrections" : "reports";
+  };
   const first = entryView((DECIDE.find((d) => waits(tabWork(work, d.kinds))) ?? DECIDE.find(offered))?.tab ?? null);
   const counted = !wholeNamespace || readFor === scopeKey;
   useEffect(() => {
@@ -993,6 +996,16 @@ export function ReviewQueue() {
                 }}
               />
             </div>
+            {view === "reports" && canReadCorrections && corrections === "unknown" && (
+              <p className="mt-0 mb-3 text-sm text-text-muted">
+                The correction count is unavailable. Open Corrections to check the list.
+              </p>
+            )}
+            {view === "corrections" && canReadReports && reports === "unknown" && (
+              <p className="mt-0 mb-3 text-sm text-text-muted">
+                The report count is unavailable. Open Reports to check the list.
+              </p>
+            )}
             <ReviewGuide key={view} view={view === "corrections" ? "corrections" : "reports"} />
             {view === "corrections" ? (
               <Suspense fallback={<TableSkeleton label="Loading corrections" />}>

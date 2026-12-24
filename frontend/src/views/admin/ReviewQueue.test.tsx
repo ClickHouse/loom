@@ -1057,13 +1057,19 @@ describe("ReviewQueue", () => {
     [2, 1, "Reports3", "Reports (2)"],
     [0, 2, "Reports2", "Corrections (2)"],
     [null, 2, "Reports2+", "Corrections (2)"],
+    [0, null, "Reports", "Corrections"],
+    [2, null, "Reports2+", "Reports (2)"],
+    [null, 0, "Reports", "Reports"],
+    [null, null, "Reports", "Reports"],
   ] as const)(
     "groups %s reports and %s corrections and opens the waiting view",
     async (report, correction, label, open) => {
-      const work = counted({ report: report ?? 0, correction });
-      if (report === null) {
-        delete work.counts.report;
-        work.unknown = ["report"];
+      const work = counted({ report: report ?? 0, correction: correction ?? 0 });
+      for (const [kind, count] of Object.entries({ report, correction })) {
+        if (count === null) {
+          delete work.counts[kind];
+          work.unknown.push(kind);
+        }
       }
       vi.mocked(readReviewWork).mockResolvedValue(work);
       seed("ns-a", "admin");
@@ -1071,13 +1077,30 @@ describe("ReviewQueue", () => {
       await waitFor(() => selected(/Reports/), WAIT);
       expect(tabNames()).toEqual([label]);
       expect(screen.getByRole("button", { name: open, pressed: true })).toBeVisible();
-      await userEvent.click(screen.getByRole("button", { name: /^Corrections/ }));
+      if (!open.startsWith("Corrections")) {
+        await userEvent.click(screen.getByRole("button", { name: /^Corrections/ }));
+      }
       expect(await screen.findByRole("button", { name: "Open Reports" }, WAIT)).toBeVisible();
       await userEvent.click(screen.getByRole("button", { name: /^Reports( |$)/ }));
       expect(await screen.findByText("No open reports", {}, WAIT)).toBeVisible();
       expect(address()).toBe(`${QUEUE}?tab=reports`);
     },
   );
+
+  it("keeps a direct Reports link when only the correction count fails", async () => {
+    const work = counted({});
+    delete work.counts.correction;
+    work.unknown = ["correction"];
+    vi.mocked(readReviewWork).mockResolvedValue(work);
+    window.history.replaceState(null, "", `${QUEUE}?tab=reports`);
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    expect(await screen.findByText("No open reports", {}, WAIT)).toBeVisible();
+    expect(await screen.findByText(/The correction count is unavailable/)).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Corrections" }));
+    expect(await screen.findByText("No corrections", {}, WAIT)).toBeVisible();
+    expect(screen.queryByText(/The correction count is unavailable/)).toBeNull();
+  });
 
   it("opens on the first queue where something waits, counts each, and hides the empty ones", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
