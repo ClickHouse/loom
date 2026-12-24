@@ -148,7 +148,7 @@ async def test_a_declared_downgrade_waits_for_the_setting(monkeypatch: pytest.Mo
 
     ran: list[str | None] = []
 
-    async def extract(input: Any, rule_agent: str, learnings_on: bool) -> Any:
+    async def extract(input: Any, rule_agent: str, learnings_on: bool, replayed: bool) -> Any:
         ran.append(input.source_class)
         return handler.MemorySetFromMessagesOutput()
 
@@ -188,7 +188,7 @@ async def test_a_declared_request_extracts_no_turn_removed_from_its_thread(
         asked.append((org, ns, agent, thread, *ids))
         return {"m1", "c1", "m3"}
 
-    async def extract(input: Any, rule_agent: str, learnings_on: bool) -> Any:
+    async def extract(input: Any, rule_agent: str, learnings_on: bool, replayed: bool) -> Any:
         ran.append(([m.msg_id for m in input.messages], [m.msg_id for m in input.last_messages]))
         return handler.MemorySetFromMessagesOutput(deferred=True, queue_id="q")
 
@@ -243,7 +243,7 @@ async def test_an_imported_request_is_refused_while_its_namespace_does_not_recor
 
     ran: list[str | None] = []
 
-    async def extract(input: Any, rule_agent: str, learnings_on: bool) -> Any:
+    async def extract(input: Any, rule_agent: str, learnings_on: bool, replayed: bool) -> Any:
         ran.append(input.source_class)
         return handler.MemorySetFromMessagesOutput(deferred=True, queue_id="q")
 

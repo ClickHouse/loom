@@ -8,6 +8,7 @@ extractor output observed on a real model (bench/forget_switch_eval.py).
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from typing import Any
 
@@ -20,6 +21,7 @@ from server.auth import single_user
 from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
 from server.core.errors import BackendUnavailableError, PreconditionFailedError
+from server.core.logging_config import request_id_var
 from server.memory.app import bulk_set as bulk_set_mod
 from server.memory.app import pipeline_state as pipeline_state
 from server.memory.app import private_echo
@@ -362,26 +364,32 @@ async def test_an_imported_request_to_forget_without_one_agent_retires_nothing(
         assert imported == ({}, []) and set(store) == {"user_salary"}
 
 
-def _forgotten(key: str, *, agent: str, session_id: str, actor: str) -> dict[str, Any]:
-    """The audit rows of one `dev/ns` window whose request to forget removed `key`."""
+def _subject(key: str, *, agent: str = "*", session_id: str = "-", **marks: Any) -> dict[str, Any]:
+    """The audit subject of the delete of `key` a `dev/ns` request to forget sent, with the
+    `marks` its row holds beside the op that asked."""
+    return {
+        "org": "dev",
+        "namespace": "ns",
+        "agent": agent,
+        "user_id": "-",
+        "session_id": session_id,
+        "run_id": "-",
+        "memory_key": key,
+        "via": "memory.set_from_messages",
+        **marks,
+    }
+
+
+def _forgotten(actor: str, *subjects: dict[str, Any], request_id: str = "") -> dict[str, Any]:
+    """The one `audit.emit_many` call of a `dev/ns` window whose request to forget sent
+    the deletes of `subjects`."""
     return {
         "event_type": "memory.delete",
         "org": "dev",
         "namespace": "ns",
         "actor": actor,
-        "subjects": [
-            {
-                "org": "dev",
-                "namespace": "ns",
-                "agent": agent,
-                "user_id": "-",
-                "session_id": session_id,
-                "run_id": "-",
-                "memory_key": key,
-                "via": "memory.set_from_messages",
-            }
-        ],
-        "request_id": "",
+        "subjects": list(subjects),
+        "request_id": request_id,
     }
 
 
@@ -393,8 +401,8 @@ async def test_a_request_to_forget_leaves_an_audit_row_of_who_asked_and_the_key(
     names the caller and the key: the tombstone stores the removed version's `actor`,
     `memory.set_from_messages` is not audited and its bulk write's row names the keys
     written, so nothing would say who removed the memory. The actor is the token's
-    subject, as on the row the transport writes for a `memory.delete` call: an
-    `audit.list` filter on one actor finds both."""
+    subject, as on the row the transport writes for a `memory.delete` call: one exact
+    `audit.list` filter on that actor finds both."""
     audited: list[dict[str, Any]] = []
 
     async def no_home(*_a: Any, **_kw: Any) -> None:
@@ -421,7 +429,7 @@ async def test_a_request_to_forget_leaves_an_audit_row_of_who_asked_and_the_key(
     finally:
         current_auth_var.reset(bound)
     assert window == ({}, ["user_salary"])
-    assert audited == [_forgotten("user_salary", agent="*", session_id="-", actor="alice")]
+    assert audited == [_forgotten("alice", _subject("user_salary"))]
 
 
 @pytest.mark.asyncio
@@ -430,6 +438,7 @@ async def test_an_imported_request_to_forget_is_audited_under_the_identity_it_de
 ) -> None:
     """Fails when the audit row of a declared request's delete is missing, or names
     another identity than the exact one the delete was sent under."""
+    monkeypatch.setattr(single_user, "single_user_subject", lambda: "")  # a server with sign-in
     store: dict[str, Any] = {}
     await _write(
         monkeypatch,
@@ -451,37 +460,94 @@ async def test_an_imported_request_to_forget_is_audited_under_the_identity_it_de
         store=store,
         audited=audited,
     )
-    # No token and no pipeline stage stands behind the window: the row names no one.
-    assert audited == [_forgotten("user_salary", agent="a", session_id="s1", actor="anonymous")]
-
-
-@pytest.mark.asyncio
-async def test_only_the_keys_a_request_to_forget_tombstoned_are_audited(monkeypatch) -> None:
-    """Fails when a delete that found no live row is audited as a removal, or when a
-    delete that fails drops the row of a key removed before it: the retry of that window
-    finds the key gone and would write none. A queued window's replay has no token: its
-    row names the writer the replay runs as."""
-
-    async def delete(inp: Any) -> Any:
-        if inp.memory_key == "c_fails":
-            raise BackendUnavailableError("the store did not answer")
-        return SimpleNamespace(tombstoned=inp.memory_key == "b_removed")
-
-    audited: list[dict[str, Any]] = []
-    _audit_rows(monkeypatch, audited)
-    monkeypatch.setattr(memory_handlers, "handle_memory_delete", delete)
-    state = pipeline_state.WorkflowState(org="dev", namespace="ns", agent="a")
-    with pytest.raises(BackendUnavailableError), pipeline_actor("process:extraction-worker"):
-        await mp._retire_forgotten(state, {"a_gone", "b_removed", "c_fails"})
+    # No principal stands behind this call, made outside a request: the row names Loom's
+    # own process, as the store names such a write.
     assert audited == [
-        _forgotten("b_removed", agent="*", session_id="-", actor="process:extraction-worker")
+        _forgotten("process:loom", _subject("user_salary", agent="a", session_id="s1"))
     ]
 
 
 @pytest.mark.asyncio
-async def test_a_request_to_forget_with_no_token_names_the_single_user(monkeypatch) -> None:
-    """Fails when the row of a request to forget on a single-user server names another
-    actor than the row the transport writes for a `memory.delete` call there (`you`)."""
+@pytest.mark.parametrize("declared", [False, True], ids=["any-session", "own-session"])
+@pytest.mark.parametrize(
+    "failure", [BackendUnavailableError, asyncio.CancelledError], ids=["error", "cancel"]
+)
+async def test_a_delete_that_raises_is_audited_as_unconfirmed(
+    monkeypatch, failure: type[BaseException], declared: bool
+) -> None:
+    """Fails when a delete that raises leaves no audit row for its key, or drops the row
+    of a key removed before it. A delete can raise once its tombstone is in, as the fake's
+    does, and the window's retry then finds no live row and audits nothing: the row says
+    `outcome: unconfirmed`. A key with no live row is not audited, and the failure
+    propagates. Both forms of the request are checked: the one that deletes under any
+    session, and a declared window's, which deletes its own session's rows."""
+    live = {"b_removed", "c_fails"}
+
+    async def get_by_key(identity: Any, key: str, **_kw: Any) -> Any:
+        return SimpleNamespace(source_class="imported", version=1) if key in live else None
+
+    async def delete(inp: Any, *, expected_version: int | None = None) -> Any:
+        tombstoned = inp.memory_key in live
+        live.discard(inp.memory_key)
+        if inp.memory_key == "c_fails":
+            raise failure("the store did not answer")
+        return SimpleNamespace(tombstoned=tombstoned)
+
+    audited: list[dict[str, Any]] = []
+    _audit_rows(monkeypatch, audited)
+    monkeypatch.setattr(memory_handlers, "handle_memory_delete", delete)
+    monkeypatch.setattr(memory_store, "get_by_key", get_by_key)
+    monkeypatch.setattr(single_user, "single_user_subject", lambda: "")  # a server with sign-in
+    where = {"agent": "a", "session_id": "s1"} if declared else {}
+    state = pipeline_state.WorkflowState(
+        org="dev", namespace="ns", **where, source_class="imported" if declared else None
+    )
+    retire = mp._retire_own_session_rows if declared else mp._retire_forgotten
+    with pytest.raises(failure):
+        await retire(state, {"a_gone", "b_removed", "c_fails"})
+    assert live == set()  # the failing delete's tombstone is in
+    assert audited == [
+        _forgotten(
+            "process:loom",
+            _subject("b_removed", **where),
+            _subject("c_fails", **where, outcome="unconfirmed"),
+        )
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stage", "queued", "request_id", "single_user_subject", "actor"),
+    [
+        # A queued window names its enqueuer, a person or a service account, by the bare
+        # subject the transport names on that principal's own `memory.delete` call.
+        ("human:alice", True, "", "", "alice"),
+        ("process:sa:ci", True, "", "", "sa:ci"),
+        # A token queued the window: its subject outranks a single-user server's user.
+        ("human:alice", True, "", "you", "alice"),
+        # A queue item with no enqueuer: the single user, else the queue's own worker.
+        ("process:extraction-worker", True, "", "you", "you"),
+        ("process:extraction-worker", True, "", "", "process:extraction-worker"),
+        # A worker's own replay of a session, under no stage: Loom's own process.
+        ("", False, "", "", "process:loom"),
+        # A request with no token: the single user, else the transport's `anonymous`.
+        ("", False, "r-1", "you", "you"),
+        ("", False, "r-1", "", "anonymous"),
+    ],
+)
+async def test_a_request_to_forget_with_no_token_names_who_stands_behind_the_window(
+    monkeypatch,
+    stage: str,
+    queued: bool,
+    request_id: str,
+    single_user_subject: str,
+    actor: str,
+) -> None:
+    """Fails when the row of a request to forget in a window with no token names another
+    actor than the transport's `memory.delete` row has for the same principal, names
+    `anonymous` outside a request, where no unauthenticated caller exists, or leaves out
+    `queued` on a row a queued window's replay writes: that row has the replay's time and
+    no request id, and without the mark it reads as its actor's act at that time."""
 
     async def delete(inp: Any) -> Any:
         return SimpleNamespace(tombstoned=True)
@@ -489,10 +555,49 @@ async def test_a_request_to_forget_with_no_token_names_the_single_user(monkeypat
     audited: list[dict[str, Any]] = []
     _audit_rows(monkeypatch, audited)
     monkeypatch.setattr(memory_handlers, "handle_memory_delete", delete)
-    monkeypatch.setattr(single_user, "single_user_subject", lambda: "you")
+    monkeypatch.setattr(single_user, "single_user_subject", lambda: single_user_subject)
+    state = pipeline_state.WorkflowState(org="dev", namespace="ns", agent="a", queued=queued)
+    bound = request_id_var.set(request_id or None)
+    try:
+        with pipeline_actor(stage):
+            assert await mp._retire_forgotten(state, {"user_salary"}) == 1
+    finally:
+        request_id_var.reset(bound)
+    marks = {"queued": True} if queued else {}
+    assert audited == [_forgotten(actor, _subject("user_salary", **marks), request_id=request_id)]
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_during_the_audit_insert_keeps_the_rows(monkeypatch) -> None:
+    """Fails when a cancel that arrives while the audit rows are being inserted drops
+    them: `audit.emit_many` counts an insert that fails, not one that is cancelled, so the
+    rows of the keys already tombstoned would be lost with no count."""
+    inserting, finish, inserted = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    audited: list[dict[str, Any]] = []
+
+    async def emit_many(event_type: str, **row: Any) -> None:
+        inserting.set()
+        await finish.wait()
+        audited.append({"event_type": event_type, **row})
+        inserted.set()
+
+    async def delete(inp: Any) -> Any:
+        return SimpleNamespace(tombstoned=True)
+
+    monkeypatch.setattr(audit, "emit_many", emit_many)
+    monkeypatch.setattr(memory_handlers, "handle_memory_delete", delete)
+    monkeypatch.setattr(single_user, "single_user_subject", lambda: "")  # a server with sign-in
     state = pipeline_state.WorkflowState(org="dev", namespace="ns", agent="a")
-    assert await mp._retire_forgotten(state, {"user_salary"}) == 1
-    assert audited == [_forgotten("user_salary", agent="*", session_id="-", actor="you")]
+    window = asyncio.create_task(mp._retire_forgotten(state, {"user_salary"}))
+    async with asyncio.timeout(5):  # a window that audits nothing fails here
+        await inserting.wait()
+    window.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await window
+    finish.set()
+    async with asyncio.timeout(5):
+        await inserted.wait()
+    assert audited == [_forgotten("process:loom", _subject("user_salary"))]
 
 
 @pytest.mark.asyncio

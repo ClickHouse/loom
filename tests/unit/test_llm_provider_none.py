@@ -1017,6 +1017,28 @@ def _deleted(env: Any) -> list[tuple[str, ...]]:
     ]
 
 
+# A window whose user turn asks to forget the stored `user_journal`, and the audit subject
+# of that removal: the delete as it was sent, and the op that asked.
+_FORGET_TURNS = [("user", "Please forget that I keep a journal."), ("assistant", "Done.")]
+_FORGOTTEN = {
+    "org": "o",
+    "namespace": "n",
+    "agent": "*",
+    "user_id": "u1",
+    "session_id": "-",
+    "run_id": "-",
+    "memory_key": "user_journal",
+    "via": "memory.set_from_messages",
+}
+
+
+def _forget_audit(ch: RecordingCH) -> tuple[str, dict[str, Any]]:
+    """The actor and the subject of the one audit row written, a `memory.delete` in `o/n`."""
+    (audited,) = ch.inserted("audit_log")
+    assert [audited[c] for c in ("event_type", "org", "namespace")] == ["memory.delete", "o", "n"]
+    return audited["actor"], json.loads(audited["subject"])
+
+
 async def test_a_request_to_forget_retires_its_target_under_none(
     no_llm: Any, capture_env: Any, stored_rows: Any
 ) -> None:
@@ -1028,9 +1050,7 @@ async def test_a_request_to_forget_retires_its_target_under_none(
         {"memory_key": "user_journal", "value": "User keeps a journal", "scope": ""},
         {"memory_key": "user_city", "value": "User lives in Lisbon", "scope": ""},
     ]
-    out = await handle_memory_set_from_messages(
-        _window([("user", "Please forget that I keep a journal."), ("assistant", "Done.")])
-    )
+    out = await handle_memory_set_from_messages(_window(_FORGET_TURNS))
     # The window's nearest rows, then the request's own clause.
     asked = [["Please forget that I keep a journal.", "Done."], ["I keep a journal"]]
     assert stored_rows.asked == asked and out.pipeline_errors == []
@@ -1041,25 +1061,39 @@ async def test_a_request_to_forget_retires_its_target_under_none(
     assert out.written == [] and _inserted_tables(capture_env.ch) == _TURN_TABLES | {
         "loom.audit_log"
     }
-    (audited,) = capture_env.ch.inserted("audit_log")
-    # No token stands behind this direct call, so the row names no one.
-    assert [audited[c] for c in ("event_type", "org", "namespace", "actor")] == [
-        "memory.delete",
-        "o",
-        "n",
-        "anonymous",
-    ]
-    assert json.loads(audited["subject"]) == {
-        "org": "o",
-        "namespace": "n",
-        "agent": "*",
-        "user_id": "u1",
-        "session_id": "-",
-        "run_id": "-",
-        "memory_key": "user_journal",
-        "via": "memory.set_from_messages",
-    }
+    # No principal stands behind this direct call, made outside a request: the row names
+    # Loom's own process, as the store names such a write.
+    assert _forget_audit(capture_env.ch) == ("process:loom", _FORGOTTEN)
     assert capture_env.calls == []
+
+
+@pytest.mark.parametrize(
+    ("enqueuer", "actor"),
+    [("human:alice", "alice"), ("", "process:extraction-worker")],
+    ids=["enqueuer", "no-enqueuer"],
+)
+async def test_a_queued_request_to_forget_is_audited_when_its_window_is_replayed(
+    no_llm: Any, capture_env: Any, stored_rows: Any, enqueuer: str, actor: str
+) -> None:
+    # The replay has no token. Its row names the enqueuer by the bare subject the transport
+    # names on that principal's own `memory.delete` call, or the queue's worker for a
+    # window queued for no one, and says the queue wrote it: its time is the replay's.
+    from server.memory.app import extraction_queue as queue
+    from server.memory.app.extract.handler import handle_memory_set_from_messages
+    from server.memory.domain.provenance import pipeline_actor
+
+    stored_rows.rows = [
+        {"memory_key": "user_journal", "value": "User keeps a journal", "scope": ""}
+    ]
+    with pipeline_actor(enqueuer):  # whom the server stamps the queued window with
+        out = await handle_memory_set_from_messages(_window(_FORGET_TURNS, defer=True))
+    assert out.deferred is True
+    (queued,) = capture_env.ch.inserted(queue.TABLE)
+    assert queue.enqueued_actor(queued) == enqueuer
+    assert stored_rows.deleted == [] and capture_env.ch.inserted("audit_log") == []
+    await queue.replay_row(queued)
+    assert _deleted(stored_rows) == [("o", "n", "*", "u1", "-", "user_journal")]
+    assert _forget_audit(capture_env.ch) == (actor, {**_FORGOTTEN, "queued": True})
 
 
 async def test_a_request_to_forget_keeps_what_the_user_said_instead_under_none(

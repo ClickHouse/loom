@@ -1,5 +1,5 @@
 ---
-description: Read earlier versions of a memory, see who wrote each version, and trace extracted facts to the turns that support them.
+description: Read earlier versions of a memory, see who wrote the value each version holds, and trace extracted facts to the turns that support them.
 seo:
   title: Agent memory history and provenance
 ---
@@ -8,8 +8,8 @@ seo:
 
 Every write to memory makes a new version; nothing is edited in place. Versions are kept
 in an append-only mirror, so a fact's history survives background merges. Each row
-records who wrote it and how it entered memory, derived rows record their sources, and a
-person can attest that a row is true. How the version mirror works is in
+records who wrote its value and how it entered memory, derived rows record their sources,
+and a person can attest that a row is true. How the version mirror works is in
 [memory architecture](../../architecture/memory-architecture.md).
 
 ![A memory's provenance and version history in the dashboard](../../images/dashboard-memory-detail.png)
@@ -222,14 +222,15 @@ the newest revisions; the Python client raises on that answer.
 ```
 
 `loom history versions <key> --namespace <ns>` prints one line a revision with the
-period it stood for and, for a rejected revision, `rejection reason:` and the reason on
-the same line; `--json` prints the answer with `rejection_reason`. `--diff A B` reads
-the two versions and prints when each was recorded, who wrote its text and a unified
-diff of their texts, or says which side is redacted or withheld. In the dashboard, a
-memory's **History** shows the reason under a rejected version. Tick **Compare** on two
-versions there: each is read by its version, and the drawer shows who wrote its text,
-when it was recorded, its source and the period it stood for, then the difference of
-the two texts, or why a side has none. A delete's side names no writer.
+writer it stores after `written by`, the period it stood for and, for a rejected
+revision, `rejection reason:` and the reason on the same line; `--json` prints the
+answer with `rejection_reason`. `--diff A B` reads the two versions and prints when
+each was recorded, who wrote its text and a unified diff of their texts, or says which
+side is redacted or withheld. In the dashboard, a memory's **History** shows the reason
+under a rejected version. Tick **Compare** on two versions there: each is read by its
+version, and the drawer shows who wrote its text, when it was recorded, its source and
+the period it stood for, then the difference of the two texts, or why a side has none.
+A delete's side names no writer.
 
 A tombstone is a version too, so a delete shows in history. Its `actor` is the writer of
 the version it removed: [the audit log names who removed it](#who-removed-a-memory).
@@ -372,8 +373,8 @@ exits 3 when the last page is not complete or a page names a gap other than `cut
 the Memories page, **Changed since** under a record time lists the same changes, and
 the address keeps the time as `?changed_since=`. The counts are chips: pressing one
 keeps the rows to that kind and leaves the counts as they are. A row opens its memory
-with the change's two versions ticked for a comparison. A line ends with the entry's
-`actor`, and a row shows it as `written by`.
+with the change's two versions ticked for a comparison. A line and a row both show the
+entry's `actor` after `written by`.
 
 For one instant, `memory.changes` with that `since` and a `namespace.rollback` dry run
 to it name the same keys, with one difference: a judged retirement that took effect
@@ -408,13 +409,17 @@ on every row from the token and the operation. The `source_class` values are in
 
 `actor` names who wrote the value a version holds. A write of a value stores its caller:
 `memory.set`, `memory.pin`, `memory.bulk_set`, `memory.amend`, and a caller's
-`memory.update` or `memory.update_by_id`, whether or not the text changes. A revision
-that extraction writes over a row keeps the row's writer. A version that changes only
-the row's state stores the `actor` of the version it was written over: a lock or an
-unlock, an unpin, an attestation, a restore, a rollback and a delete. `locked_by` and
-`verified_by` name who locked and who attested. A row therefore stays its writer's
-through a delete and a restore, and a delete's `actor` is the writer of the version it
-removed, not who removed it.
+`memory.update` or `memory.update_by_id`, whether or not the text changes. A fact that
+extraction writes under a key that holds a row is such a write: it stores the caller of
+the window, or for a queued window the writer it was queued under. An extraction that
+adopts an undecided memory a user decided revises that row and keeps the row's writer. A
+version that changes only the row's state stores the `actor` of the version it was
+written over: a lock or an unlock, an unpin, an attestation, a restore and a delete. A
+version that `namespace.rollback` reinstates stores the `actor` of the version it
+reinstates, and the tombstone of a key the rollback removes stores that of the version
+it was written over. `locked_by` and `verified_by` name who locked and who attested. A
+row therefore stays its writer's through a delete and a restore, and a delete's `actor`
+is the writer of the version it removed, not who removed it.
 
 `memory.provenance` returns both, plus:
 
@@ -480,27 +485,42 @@ and, to find one caller's removals, on `actor`.
 | Removal                                                                              | `event_type`            | The row names                                                                                        |
 | ------------------------------------------------------------------------------------ | ----------------------- | ---------------------------------------------------------------------------------------------------- |
 | `memory.delete`                                                                      | `memory.delete`         | the key and the identity it was deleted under                                                        |
-| A request to forget in `memory.set_from_messages`                                    | `memory.delete`         | the same, one row a key removed, with `via: memory.set_from_messages`                                |
+| A request to forget in `memory.set_from_messages`                                    | `memory.delete`         | the same for each key, with `via: memory.set_from_messages` and the marks described below            |
 | `memory.delete_version`                                                              | `memory.delete_version` | the key and the version                                                                              |
 | `memory.apply` with `action: delete`                                                 | `memory.apply`          | each key of `target.keys`, or each key and version of `target.rows`; no key for a filter or a search |
 | `memory.clear`                                                                       | `memory.clear`          | the agent and the user it cleared, and no key                                                        |
 | `namespace.rollback`                                                                 | `namespace.rollback`    | `as_of`, the counts of keys reinstated and removed, and `memory_keys` when the call named them       |
 | `blacklist.sweep`                                                                    | `blacklist.sweep`       | the pattern's id, and no key                                                                         |
-| `blacklist.add` with `sweep`                                                         | `blacklist.add`         | the pattern as a hash, and no key                                                                    |
+| `blacklist.add` with `sweep`                                                         | `blacklist.add`         | the pattern's length, and no key                                                                     |
 | Another op that deletes (`memory.move`, `memory.dedup_resolve`, `conflicts.resolve`) | the op name             | the naming fields of its input                                                                       |
 
-A window that `memory.set_from_messages` queued is extracted with no token: the row of
-its request to forget names the writer the window was queued under, as
-`human:<subject>` or `process:<subject>`. A row that names no key is matched to its
-deletes by time: `memory.changes` with `kinds: ["deleted"]` over a window that ends at
-the row's time lists them. Under the Postgres memory authority every committed revision
-also leaves a `memory.revision` row: a delete's holds the key, the version and
-`tombstoned: true`, and its `actor` is the caller as `human:<subject>` or
-`process:<subject>`.
+A request to forget writes one row for each key it removed. The row's `actor` is the
+subject that the row of a `memory.delete` call names for the same principal, so one
+`actor` filter finds a principal's `memory.delete` calls and the requests to forget in
+the windows they sent, queued ones included. A queued window is extracted later, with no
+token: its row names the principal the window was queued under, has the time of the
+extraction and no request id, and says so with `queued: true`. A window with no
+principal behind it names the one user of a single-user server that only its own
+machine reaches. Anywhere else it names `anonymous` in a request,
+`process:extraction-worker` when it comes from the queue, and `process:loom` when one
+of Loom's workers replays a session on its own.
+
+A row with `outcome: unconfirmed` is a delete that raised. Its tombstone may have
+landed, and the next attempt of the window then finds no row to remove and writes no
+audit row: `memory.history` of the key shows whether it was removed.
+
+A row that names no key is matched to its deletes by time: `memory.changes` with
+`kinds: ["deleted"]` over a window that ends at the row's time lists them. Under the
+Postgres memory authority every committed revision also leaves a `memory.revision` row:
+a delete's holds the key, the version and `tombstoned: true`, and its `actor` is the
+caller as `human:<subject>` or `process:<subject>`.
 
 An audit row is written after the call succeeds, and its insert can fail without failing
 the call ([limits](../observability/audit.md#limits-and-failure-modes)), so a removal can
-lack its row. A delete that one of Loom's own workers writes has no caller to name.
+lack its row. The rows of a window's requests to forget go in one insert after the
+window's deletes: a process that stops after a delete and before that insert loses the
+row, as it loses the row of a `memory.delete` call that finished and is not yet audited.
+A delete that one of Loom's own workers writes has no caller to name.
 
 ## Evidence: which turns a fact came from
 
@@ -1024,8 +1044,9 @@ To remove a person's data everywhere, use [erasure](./retention-and-erasure.md#e
 
 `namespace.rollback(as_of)` re-inserts, for each key, the highest version at or before
 `as_of` as the new head, and tombstones keys created after it. The rollback is itself new
-versions, so it can be undone the same way. Each version it writes carries the `actor`
-of the version it was written over, and the rollback's audit row names who rolled back
+versions, so it can be undone the same way. A version it reinstates carries the `actor`
+of the version it reinstates, the tombstone of a key it removes carries that of the
+version it was written over, and the rollback's audit row names who rolled back
 ([who removed a memory](#who-removed-a-memory)).
 
 - Dry run by default, reporting `reinstate`, `remove` and `sample`; `dry_run=false`

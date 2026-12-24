@@ -17581,14 +17581,19 @@ in ClickHouse as before.
      kinds digests `facets` as N does. The mixed-version gate does not check this rule:
      it syncs no source that takes a profile.
 
-749. **The audit row of a key a request to forget removed** (no migration, no stored
+750. **The audit row of a key a request to forget removed** (no migration, no stored
      form, no statement): on N a request to forget that `memory.set_from_messages` lands
-     writes one `memory.delete` audit row for each key it removed, naming the caller, the
-     key and `via`. N-1 writes none: under the ClickHouse authority a key it removes this
-     way has no audit row. A window is extracted by the build of the replica that takes
-     it, so every such removal is audited once every replica runs N. The audit rows are
-     ordinary ones: a rollback needs no step. `tests/unit/test_forget_and_switch.py`
-     checks N's side, and the mixed-version gate does not check this rule.
+     writes one `memory.delete` audit row for each key it removed, naming who asked, the
+     key and `via`, with `queued` for a window replayed from the queue and an
+     `unconfirmed` outcome for a key whose delete raised. N-1 writes none: under the
+     ClickHouse authority a key it removes this way has no audit row. A window is
+     extracted by the build of the replica that takes it, so a removal has its row only
+     where a replica on N extracted the window, which is every window once every replica
+     runs N. The insert fails open, as every audit row's does: a row whose insert failed
+     is counted (`audit_writes_dropped`), and a process that stops before the insert
+     writes none. The audit rows are ordinary ones: a rollback needs no step.
+     `tests/unit/test_forget_and_switch.py` checks N's side, and the mixed-version gate
+     does not check this rule.
 
 ## What checks them
 

@@ -9,7 +9,7 @@ from typing import Any
 
 import httpx
 import pytest
-from loom import cli, cli_history_restore
+from loom import cli, cli_history, cli_history_restore
 
 from tests.unit.cli_notes import NOTED, NOTES
 from tests.unit.test_cli_curator import _wired
@@ -393,8 +393,8 @@ def test_history_changes_prints_counts_and_coverage(
     assert [body.get("cursor") for _, body in wire.calls] == [None, "c-2"]
     assert out.splitlines() == [
         "added: 1  revised: 1  retired: 0  deleted: 0  restored: 0",
-        "added  deploy/freeze  2029-12-30T10:00:00Z  human:ana",
-        "revised  deploy/window  2029-12-30T10:00:00Z  human:ana",
+        "added  deploy/freeze  2029-12-30T10:00:00Z  written by human:ana",
+        "revised  deploy/window  2029-12-30T10:00:00Z  written by human:ana",
         COVERAGE["summary"],
     ]
     # Every page read and only `cut` on the way: the read is complete.
@@ -406,6 +406,15 @@ def test_history_changes_prints_counts_and_coverage(
     assert out.splitlines()[2:4] == ["  not covered: cut (1)", "more: --cursor c-2"]
     code, out, err = _run_history(capsys, "changes")
     assert (code, out) == (2, "") and "--since" in err
+
+
+def test_a_deleted_change_labels_the_writer_it_stores() -> None:
+    """A `deleted` change stores the writer of the version that was removed. Fails when
+    its line prints the name bare, which reads as who deleted the key."""
+    deleted = {**CHANGE, "kind": "deleted"}
+    line = "deleted  deploy/window  2029-12-30T10:00:00Z  written by "
+    assert cli_history.render_change(deleted) == line + "human:ana"
+    assert cli_history.render_change({**deleted, "actor": ""}) == line + "-"
 
 
 def test_history_changes_ignored_bound_is_a_failed_read(
@@ -436,9 +445,10 @@ def test_history_changes_ignored_bound_is_a_failed_read(
 def test_versions_diff_command(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """`versions` prints one line a revision with the period it stood for; `--diff`
-    reads the two versions and prints who wrote each and a unified diff, or says which
-    side has no text to serve instead of printing one."""
+    """`versions` prints one line a revision with the writer it stores, labelled, and
+    the period it stood for; `--diff` reads the two versions and prints who wrote each
+    text and a unified diff, or says which side has no text to serve instead of printing
+    one."""
     older, newer = 1893400000000000000, 1893488400000000000
     row = {
         "version": newer,
@@ -466,8 +476,9 @@ def test_versions_diff_command(
     assert op == "history" and (body["memory_key"], body["agent"]) == ("deploy/window", "*")
     assert (body["since"], body["limit"]) == ("2029-12-01", 2) and "until" not in body
     assert out.splitlines() == [
-        f"{newer}  2029-12-30T10:00:00Z  human:ana  active  held 2029-12-30T10:00:00Z to now",
-        f"{older}  2029-12-30T10:00:00Z  human:ana  deleted"
+        f"{newer}  2029-12-30T10:00:00Z  written by human:ana  active"
+        "  held 2029-12-30T10:00:00Z to now",
+        f"{older}  2029-12-30T10:00:00Z  written by human:ana  deleted"
         "  held 2029-12-29T09:26:40Z to 2029-12-30T10:00:00Z",
         "more: --cursor c-2",
     ]
@@ -520,7 +531,8 @@ def test_versions_prints_why_a_revision_was_rejected(
     _wired(monkeypatch, tmp_path, _Ops(history=[answer, answer]))
     code, out, err = _run_history(capsys, "versions", "deploy/window")
     assert (code, err) == (0, "")
-    line = f"{stamp}  2029-12-30T10:00:00Z  human:ana  rejected  held 2029-12-30T10:00:00Z to now"
+    line = f"{stamp}  2029-12-30T10:00:00Z  written by human:ana  rejected"
+    line += "  held 2029-12-30T10:00:00Z to now"
     named = "rejection reason: the board withdrew it\\nsee the minutes"
     assert out.splitlines() == [
         f"{line.replace('rejected', 'deleted')}  {named}",
@@ -564,7 +576,7 @@ def test_versions_prints_the_world_period_and_the_marks(
     _wired(monkeypatch, tmp_path, _Ops(history=[answer, answer]))
     code, out, err = _run_history(capsys, "versions", "deploy/window")
     assert (code, err) == (0, "")
-    head, held = f"{stamp}  {written}  human:ana  active", f"held {written} to now"
+    head, held = f"{stamp}  {written}  written by human:ana  active", f"held {written} to now"
     assert out.splitlines() == [
         f"{head}  holds from {start} (stated) to {end}  {held}",
         f"{head}  holds from {written} (first_write)  amended  {held}",
