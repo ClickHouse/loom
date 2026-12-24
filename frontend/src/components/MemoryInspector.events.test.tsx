@@ -618,6 +618,7 @@ describe("MemoryInspector recheck due", () => {
     vi.mocked(api.verifyMemory).mockResolvedValue(ATTESTED);
     await openDrawer(unverified);
     expect(due()).toBeVisible();
+    const decisions = useStore.getState().reviewDecisions;
     vi.mocked(api.getMemory).mockResolvedValue({ ...DUE, recheck_at: "2026-12-17 08:00:00", recheck_due: false });
     await userEvent.click(screen.getByRole("button", { name: "More actions" }));
     const menu = await screen.findByRole("menu", { name: "More actions" });
@@ -627,6 +628,23 @@ describe("MemoryInspector recheck due", () => {
     );
     await waitFor(() => expect(screen.queryByRole("region", { name: "Due for a recheck" })).toBeNull());
     expect(api.getMemory).toHaveBeenCalledTimes(2);
+    // Confirmed: the Review queue's counts and its Other tab read again.
+    expect(useStore.getState().reviewDecisions).toBe(decisions + 1);
+  });
+
+  // Fails when a due fact an edit confirms stays listed in the Review queue until the page
+  // is loaded again: the read after the save finds it no longer due.
+  it("says the Review queue decision when an edit confirms a due memory", async () => {
+    await openDrawer(DUE);
+    serve(DUE);
+    const decisions = useStore.getState().reviewDecisions;
+    await userEvent.click(within(due()).getByRole("button", { name: "Edit" }));
+    const box = screen.getByLabelText("Memory value");
+    await userEvent.clear(box);
+    await userEvent.type(box, "PR #4127 merged; the release is unblocked");
+    await userEvent.click(screen.getByRole("button", { name: "Save new version" }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Due for a recheck" })).toBeNull());
+    expect(useStore.getState().reviewDecisions).toBe(decisions + 1);
   });
 
   it("reads a due memory with no kept tags again after More actions → Pin, so the banner goes", async () => {
@@ -649,6 +667,7 @@ describe("MemoryInspector recheck due", () => {
 
   it("adds a tag to a due memory with its own recheck time, which leaves it due", async () => {
     await openDrawer({ ...DUE, tags: ["release"] });
+    const decisions = useStore.getState().reviewDecisions;
     await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
     await waitFor(() =>
       expect(api.setMemory).toHaveBeenCalledWith(
@@ -663,6 +682,9 @@ describe("MemoryInspector recheck due", () => {
       ),
     );
     expect(due()).toBeVisible();
+    // Still due: nothing in the Review queue changed.
+    await waitFor(() => expect(api.getMemory).toHaveBeenCalledTimes(3));
+    expect(useStore.getState().reviewDecisions).toBe(decisions);
   });
 
   it("restates the row its read finds, validity and provenance included, on a tag or expiry change", async () => {

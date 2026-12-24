@@ -92,9 +92,9 @@ export function sharedBudgetStatus(id: Pick<Identity, "org" | "namespace">): Pro
   );
 }
 
-// The Review queue counts read since the last decision, by name; null before any. The next
-// read of any other asks `fresh`, so one that fails, or one of another namespace, leaves it
-// asked.
+// The Review queue reads (its counts, its Other tab's rows) made since the last decision, by
+// name; null before any. The next read of any other asks `fresh`, so one that fails, or one
+// of another namespace, leaves it asked.
 let readSinceDecision: Set<string> | null = null;
 
 /** Forgets the Review queue's counts after a decision (`reviewDecided`): the next asker
@@ -121,9 +121,9 @@ export function sharedReviewWork(id: Pick<Identity, "org" | "namespace">): Promi
   );
 }
 
-/** Reads the Review queue count `name` with `read`, asking `fresh` (sequential consistency)
- *  when it is the first read of `name` since the last decision. A decision made while it
- *  runs leaves the next read fresh. */
+/** Reads the Review queue's `name` (a count, or the Other tab's rows) with `read`, asking
+ *  `fresh` (sequential consistency) when it is the first read of `name` since the last
+ *  decision. A decision made while it runs leaves the next read fresh. */
 export async function readAfterDecision<T>(name: string, read: (fresh: boolean) => Promise<T>): Promise<T> {
   const since = readSinceDecision;
   const out = await read(!!since && !since.has(name));

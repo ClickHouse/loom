@@ -1323,12 +1323,13 @@ export function MemoryInspector({
       // server. A failed read is said after the line. The button leaves with the marks.
       const unread: unknown[] = [];
       const row = await onStateChanged((e) => unread.push(e));
-      const rechecked = row?.found === true && row.memory_id === detail.memory_id && row.recheck_due === false;
-      const cleared = clearedMarks({ ...marks, recheck: marks.recheck && rechecked });
+      const rechecked = row !== null && confirmsDue(detail, row);
+      const cleared = clearedMarks({ ...marks, recheck: rechecked });
       toast(n > 0 ? stillTrueDone(n, { cleared, moved }) : stillTrueDoneLine(cleared), "ok");
       for (const e of unread) rereadFailed(e);
-      // The Review queue lists both marks: its counts and its Other tab read again.
-      if (marks.replaced || (marks.recheck && rechecked)) reviewDecided();
+      // The read said the confirmed recheck time (`reread`): the replaced decision's mark
+      // alone is said here.
+      if (marks.replaced && !rechecked) reviewDecided();
     } catch (e) {
       await verifyFailed(e, "Still true failed");
     }
@@ -1481,6 +1482,9 @@ export function MemoryInspector({
     try {
       const row = await readInTurn(() => showing() && wanted());
       if (!row) return null;
+      // A due fact the write confirmed (Still true, Verify, an edit) leaves the Review queue:
+      // its counts and its Other tab read again.
+      if (confirmsDue(detail, row)) reviewDecided();
       setDetail(row);
       // The drawer shows its own last save: the record of it has served (`savedOver`).
       if (row.content_sha256 && row.content_sha256 === savedOver.current?.to) savedOver.current = null;
@@ -3563,6 +3567,12 @@ export function MemoryInspector({
 
 // The row an editor opened on: its id, writer and the hash of its text (`keptRecheck`).
 type EditedRow = { sha?: string; id?: string; writer: Pick<MemoryDetail, "agent" | "user_id" | "session_id"> };
+
+/** Whether `row`, read after a write, is the due fact `shown` with its recheck time
+ *  confirmed: the same memory, no longer due. */
+function confirmsDue(shown: MemoryDetail | null, row: MemoryDetail): boolean {
+  return shown?.recheck_due === true && row.found && row.memory_id === shown.memory_id && row.recheck_due === false;
+}
 
 function sameWriter(row: MemoryDetail, writer: EditedRow["writer"]): boolean {
   return row.agent === writer.agent && row.user_id === writer.user_id && row.session_id === writer.session_id;
