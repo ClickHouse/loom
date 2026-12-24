@@ -1276,6 +1276,21 @@ async def handle_namespace_register(
         async with retention_admitted(row, existing, lengthens, ch), indexed:
             if revived:
                 await identity_index.account_reactivated(revived, input.org)
+            if input.label_person_writes is not None:
+                if pg.enabled():
+                    # The row's refusals, before the label settings change for a call
+                    # that stores nothing.
+                    pg_namespace_types.refuse(types)
+                    pg_registry.refuse([row])
+                # Before the registry row: a failure here leaves a confirmed opt-out list
+                # unstored for the same `preview_sha256`; a retry after a later failure
+                # writes nothing.
+                await namespace_labels.put_settings(
+                    input.org,
+                    input.namespace,
+                    set_by=writer_actor(caller) or "",
+                    label_person_writes=input.label_person_writes,
+                )
             # A changed rule, clean-up, opt-out list or person grouping is in the table
             # before the call answers.
             await _write_registered(
@@ -1286,15 +1301,6 @@ async def handle_namespace_register(
                 rule_changed=bool(rules_by or restricted_by or regrouped)
                 or clean_up_was is not None
                 or opt_out is not None,
-            )
-        if input.label_person_writes is not None:
-            # Its stored label settings with this one changed, every other kept; under the
-            # account lock, so two setting changes never drop each other's.
-            await namespace_labels.put_settings(
-                input.org,
-                input.namespace,
-                set_by=writer_actor(caller) or "",
-                label_person_writes=input.label_person_writes,
             )
         await _record_rule_changes(
             input,
@@ -1785,9 +1791,20 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         attribution_opt_out=attribution_settings.read_back(row) if admin else None,
         # A policy, not data: every viewer reads it.
         facet_person_grouping=facet_grouping.policy_of(row),
+        label_person_writes=await _labels_people_writes(input.org, input.namespace),
         created_at=row["created_at"],
         updated_at=max(row["updated_at"], row["created_at"]),
     )
+
+
+async def _labels_people_writes(org: str, namespace: str) -> bool | None:
+    """Whether people's writes into the namespace are labelled from their runs' reads, from
+    the org's cached label settings, which every viewer reads; None when they cannot be
+    read, which decides only that field."""
+    try:
+        return await namespace_labels.label_person_writes(org, namespace)
+    except namespace_labels.LabelStateUnavailable:
+        return None
 
 
 async def _caller_administers(org: str, namespace: str) -> bool:

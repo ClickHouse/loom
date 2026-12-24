@@ -50,7 +50,7 @@ from server.memory.app import labels, record_publish
 from server.memory.app.decisions import parse_record_json
 from server.memory.app.past_time_records import query_at
 from server.memory.domain import record_constraints
-from server.memory.domain.provenance import fenced_class, source_class_for, strictest_class
+from server.memory.domain.provenance import copied_of, fenced_class, source_class_for
 from server.memory.domain.record_kinds import (
     ASSESSED_FIELDS,
     ASSESSMENT,
@@ -534,7 +534,8 @@ def _fold_onto_active_record(
     # emptied field could never clear.
     combine = restate if input.schema_name in KINDS else fold
     result = combine(prior_json, record_json)
-    both = strictest_class(own, prior_row.source_class)
+    # Text from both records: the copied class if either is copied, else the writer's.
+    both = copied_of(own, prior_row.source_class) or own
     conflict_rows = [
         {
             "org": input.org,
