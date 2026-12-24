@@ -598,5 +598,8 @@ to use. It never holds facts: those go to memory.
   keep the current one.
 - On `conflict: true` someone saved first: merge your change into
   `current.content` and send it again with the returned `revision`.
+- Where the namespace requires independent review a person saves the guide:
+  a save refused with `reason: "review_required"` is not sent again or
+  another way. Tell the person the text you would have saved.
 - Looking for the right namespace? `namespace.browse` with `query` searches
   public namespaces' guide summaries.
