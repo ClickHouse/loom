@@ -454,7 +454,8 @@ async def test_a_claim_the_stack_section_has_no_room_for_is_left_out_and_every_e
     that the definitions may not all be shown, or when the line of an entry is cut or
     left out to make room for another claim."""
     a, b = mark_tests.A, mark_tests.B
-    mark_tests._put(namespace, (a, THIRTY), (b, NINETY))
+    # Rows of a class Loom wrote: the section owes no fence, so its budget is its lines'.
+    mark_tests._put(namespace, (a, THIRTY), (b, NINETY), source_class="asserted")
     pinned, recent = [_served_head(namespace, a, pinned=1)], [_row("note", "A note.")]
     _, out, _ = await _definition_stack(monkeypatch, pinned, recent)
     state = _stack_section(out, 80)
@@ -574,7 +575,8 @@ async def test_a_pack_holds_what_its_stack_section_says_of_a_dispute_past_its_bu
     and no more, is cut for those characters: the pack's budget grows by what the
     section holds past its own."""
     a, b = mark_tests.A, mark_tests.B
-    mark_tests._put(namespace, (a, THIRTY), (b, NINETY))
+    # Rows of a class Loom wrote: the section owes no fence, so its budget is its lines'.
+    mark_tests._put(namespace, (a, THIRTY), (b, NINETY), source_class="asserted")
     filler = 480 - len(_THIRTY_ITEM) - len(_NOTE_ITEM.replace("A note.", "")) - 6
     pinned, recent = [_served_head(namespace, a, pinned=1)], [_row("note", "x" * filler)]
     _, out, _ = await _definition_stack(monkeypatch, pinned, recent)
