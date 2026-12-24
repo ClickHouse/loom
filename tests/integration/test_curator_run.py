@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
 from loom.agent import Agent
 from loom.curator_run import run
 from loom.errors import AuthInsufficient
+from loom.session_protection import SessionProtection
 
 from tests.integration._eventually import eventually
 from tests.integration._resources import auth_on_sync, unique_org
@@ -27,7 +29,7 @@ def team_url(control_plane_url: str) -> Iterator[str]:
 
 
 @pytest.fixture
-async def team(team_url: str, mint_test_token: Any):
+def team_client(team_url: str, mint_test_token: Any, tmp_path: Path) -> Callable[[str], Agent]:
     org = unique_org("review-run")
     namespace = "shared-team"
 
@@ -35,26 +37,30 @@ async def team(team_url: str, mint_test_token: Any):
         token = mint_test_token(
             org=org, namespaces=[namespace], roles=[role], subject=role, is_service_account=False
         )
-        return Agent(org, namespace, "bot", api_key=token, base_url=team_url)
+        # A second server on Lite cannot prove an unprotected client may write.
+        return Agent(
+            org,
+            namespace,
+            "editor" if role == "viewer" else "bot",
+            api_key=token,
+            base_url=team_url,
+            session_protection=SessionProtection.create(base=tmp_path / role),
+            declare_session_protection=True,
+        )
 
-    async with client("admin") as admin, client("writer") as writer:
+    return client
+
+
+@pytest.fixture
+async def team(team_client: Callable[[str], Agent]):
+    async with team_client("admin") as admin, team_client("writer") as writer:
         await admin.call("namespace.register", {"owner_email": "admin"})
         yield admin, writer
 
 
 @pytest.fixture
-async def reader(team: tuple[Agent, Agent], team_url: str, mint_test_token: Any):
-    admin, _ = team
-    token = mint_test_token(
-        org=admin.org,
-        namespaces=[admin.namespace],
-        roles=["viewer"],
-        subject="reader",
-        is_service_account=False,
-    )
-    async with Agent(
-        admin.org, admin.namespace, "editor", api_key=token, base_url=team_url
-    ) as client:
+async def reader(team_client: Callable[[str], Agent]):
+    async with team_client("viewer") as client:
         yield client
 
 
