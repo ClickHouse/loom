@@ -717,6 +717,7 @@ python scripts/codegen/docs_reference.py
 | `loom connect` | Print the dashboard link to connect your own Google, Notion or Linear account. | `<provider>`, `--profile`, `--server` |
 | `loom pointers` | Print the code pointer block for the task prompt on standard input. | `--namespace`, `--org`, `--top-k`, `--checkout-prefix`, `--server`, `--profile` |
 | `loom curator` | Report what in a namespace needs a person, ask a model about chosen proposals, set its curator mode and name its reminders inbox (`loom curator --help`). |  |
+| `loom curator run` | preview a team review or apply the changes you selected | `--namespace`, `--weekly`, `--questions`, `--post`, `--json`, `--choose`, `--plan`, `--recover`, `--apply`, `--dry-run`, `--org`, `--server`, `--profile` |
 | `loom curator status` | the proposal queue, the facts that need a second look and the startup budget | `--namespace`, `--section`, `--limit`, `--json`, `--org`, `--server`, `--profile` |
 | `loom curator opinions` | ask the deployment's model for its opinion on chosen pending proposals | `<KEY>`, `--id`, `--namespace`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile` |
 | `loom curator mode` | set whether the curator's scheduled pass reads the namespace | `<mode>`, `--namespace`, `--apply`, `--dry-run`, `--org`, `--server`, `--profile` |
@@ -906,13 +907,17 @@ python scripts/codegen/docs_reference.py
 | `loom definitions confirm` | record that two definitions disagree; a dry run without --apply | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<NAME>`, `--reason`, `--keys`, `--apply`, `--dry-run`, `--sha256`, `--peer-sha256` |
 | `loom definitions withdraw` | remove a recorded allow or confirmation; a dry run without --apply | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<NAME>`, `--reason`, `--keys`, `--apply`, `--dry-run` |
 | `loom ontology` | List, read and edit a namespace's team vocabulary (usage notes, aliases, code refs, transitive verbs), follow a transitive relation, confirm stale terms and try a prompt (`loom ontology --help`). |  |
-| `loom ontology list` | one line per term | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--kind`, `--status`, `--retired`, `--stale` |
+| `loom ontology list` | one line per term | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--kind`, `--status`, `--retired`, `--hidden`, `--stale` |
 | `loom ontology show` | every field of one term | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<NAME>`, `--kind` |
-| `loom ontology set` | add a term or change its fields; a dry run without --apply | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<NAME>`, `--kind`, `--description`, `--usage-notes`, `--code-ref`, `--add-code-ref`, `--remove-code-ref`, `--no-code-refs`, `--alias`, `--add-alias`, `--remove-alias`, `--no-aliases`, `--transitive`, `--no-transitive`, `--status`, `--apply`, `--dry-run` |
+| `loom ontology set` | add a term or change its fields; a dry run without --apply | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<NAME>`, `--kind`, `--description`, `--usage-notes`, `--code-ref`, `--add-code-ref`, `--remove-code-ref`, `--no-code-refs`, `--alias`, `--add-alias`, `--remove-alias`, `--no-aliases`, `--transitive`, `--no-transitive`, `--status`, `--memory-facts`, `--no-memory-facts`, `--inherit-memory-facts`, `--apply`, `--dry-run` |
 | `loom ontology stale` | each possibly stale term, what changed and how to confirm it | `--namespace`, `--json`, `--org`, `--server`, `--profile` |
 | `loom ontology confirm` | record that a possibly stale term still holds | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<NAME>`, `--kind`, `--seen`, `--note` |
 | `loom ontology retire` | retire a term, or reject a pending one; a dry run without --apply | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<NAME>`, `--kind`, `--apply`, `--dry-run` |
 | `loom ontology restore` | bring a retired or rejected term back; a dry run without --apply | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<NAME>`, `--kind`, `--apply`, `--dry-run` |
+| `loom ontology hide` | turn a seed relation off in the namespace; a dry run without --apply | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<NAME>`, `--kind`, `--apply`, `--dry-run` |
+| `loom ontology unhide` | turn a hidden seed relation back on; a dry run without --apply | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<NAME>`, `--kind`, `--apply`, `--dry-run` |
+| `loom ontology follow` | drop the namespace's copy of a seed relation's fields; a dry run without --apply | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<NAME>`, `--kind`, `--apply`, `--dry-run` |
+| `loom ontology verbs` | verbs facts store that the vocabulary does not hold | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--limit` |
 | `loom ontology closure` | what one transitive relation reaches from an entity, with the facts behind each | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<RELATION>`, `--from`, `--direction`, `--max-hops`, `--max-nodes`, `--as-of` |
 | `loom ontology try` | what agents are told for a prompt, then a file read | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<PROMPT>`, `--file`, `--repo` |
 | `loom facts` | Read a namespace's entity graph under its registered relation names: facts, an entity's neighbours, a walk and a path (`loom facts --help`). |  |

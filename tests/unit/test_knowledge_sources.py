@@ -659,9 +659,12 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     judged = {"health", "last_success_age_s", "lag_bound_s"}
     # Read from the revocation purge queue; null with no entry.
     queued = {"revocation"}
+    # A recording source's, from its governance state while it follows the store.
+    governed = {"store_deleted_held"}
     shown = set(domain.SYNC_FIELDS) | assigned_only | derived | counted | judged | queued
+    shown |= governed
     assert set(sync) == shown and sync["pending_extract"] == 1
-    assert not any(sync[field] for field in assigned_only | derived | queued)
+    assert not any(sync[field] for field in assigned_only | derived | queued | governed)
     # A source that is not assigned is in none of the list's counts.
     assert listed.copy_counts.model_dump() == {
         "expired_sources_week": 0,
@@ -4697,6 +4700,22 @@ def test_list_and_inspect_show_retention_and_a_change_s_values_to_admins_only(
         assert change.documents == 4
 
 
+def test_a_following_recording_source_shows_the_store_deletions_governance_held(
+    fake: _Store, governed: _Governed
+) -> None:
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    src = fake.rows[key] = dataclasses.replace(fake.rows[key], kind="recording")
+    governed.controls_row(src, 0, follow_store=1)
+    governed.states["design-decks"] = (src.source_id, {"counts": {"store_deleted_held": 4}})
+    for entry in _listed_and_inspected():
+        assert entry.sync.store_deleted_held == 4
+    # Off, the count is left out until governance or the turn-off clears it.
+    governed.controls_row(src, 0)
+    for entry in _listed_and_inspected():
+        assert entry.sync.store_deleted_held is None
+
+
 def test_a_source_whose_retention_does_not_read_shows_blocked_with_the_defaults(
     fake: _Store, governed: _Governed
 ) -> None:
@@ -5431,66 +5450,30 @@ def test_a_source_moved_from_people_to_meeting_ids_shows_no_walk(
     assert {k: sync[k] for k in walked} == dict.fromkeys(walked)
 
 
-def test_a_source_that_reads_people_does_not_follow_the_store(
-    fake: _Store, scoped: dict[str, Any]
-) -> None:
-    """The store check lists the meetings a source names by id: an add that reads people
-    refuses following the store, and a source that follows it is not moved to people."""
+def test_a_source_that_reads_people_follows_the_store(fake: _Store, scoped: dict[str, Any]) -> None:
+    """Its sync asks Zoom for each listed person's recordings, so an add that reads people
+    may follow the store, and a source that follows it moves to people as it is."""
     from server.knowledge.domain import source_controls as controls_domain
     from server.knowledge.store import source_controls as controls_store
 
     attested = BY_SCOPE | {"participants_notified": True}
-    with pytest.raises(BadConfigError) as refused:
-        asyncio.run(
-            app.handle_knowledge_source_add(_add_calls(attested, retention={"follow_store": True}))
+    dry = asyncio.run(
+        app.handle_knowledge_source_add(
+            _add_calls(attested, retention={"follow_store": True}, dry_run=True)
         )
-    assert refused.value.to_detail()["reason"] == "store_check_scope"
-    assert fake.probes == [] and (ORG, NS, "calls") not in fake.rows
+    )
+    assert dry.notice == _scope_notice() and (ORG, NS, "calls") not in fake.rows
     ids = {"provider": "zoom", "ids": ["84512345678"]}
     asyncio.run(app.handle_knowledge_source_add(_add_calls(ids)))
     src = fake.rows[(ORG, NS, "calls")]
     following = dataclasses.replace(
         controls_domain.defaults("recording", src.source_id), follow_store=True
     )
-    row = controls_store.controls_row(src, following, "", actor="x", version=1)
-    scoped["controls"]["calls"] = row
-    with pytest.raises(BadConfigError) as refused:
-        asyncio.run(app.handle_knowledge_source_update(_update_calls(config=attested)))
-    assert refused.value.to_detail()["reason"] == "follow_store_on"
-    assert fake.rows[(ORG, NS, "calls")].config == ids
-    # Moved to people once following is off.
-    scoped["controls"]["calls"] = row | {"follow_store": 0, "version": 2}
+    scoped["controls"]["calls"] = controls_store.controls_row(
+        src, following, "", actor="x", version=1
+    )
     asyncio.run(app.handle_knowledge_source_update(_update_calls(config=attested)))
     assert fake.rows[(ORG, NS, "calls")].config == BY_SCOPE
-
-
-def test_following_turned_on_during_the_probe_refuses_the_move_under_the_lease(
-    fake: _Store, scoped: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A set_retention that turns following on while an update to people is probed lands
-    first under the sources lease: the update refuses there and stores nothing."""
-    from server.knowledge.domain import source_controls as controls_domain
-    from server.knowledge.store import source_controls as controls_store
-
-    ids = {"provider": "zoom", "ids": ["84512345678"]}
-    asyncio.run(app.handle_knowledge_source_add(_add_calls(ids)))
-    src = fake.rows[(ORG, NS, "calls")]
-    following = dataclasses.replace(
-        controls_domain.defaults("recording", src.source_id), follow_store=True
-    )
-    probe = source_probes.probe
-
-    async def _turned_on(*args: Any, **kw: Any) -> source_probes.Probe:
-        row = controls_store.controls_row(src, following, "", actor="x", version=1)
-        scoped["controls"]["calls"] = row
-        return await probe(*args, **kw)
-
-    monkeypatch.setattr(source_probes, "probe", _turned_on)
-    attested = BY_SCOPE | {"participants_notified": True}
-    with pytest.raises(BadConfigError) as refused:
-        asyncio.run(app.handle_knowledge_source_update(_update_calls(config=attested)))
-    assert refused.value.to_detail()["reason"] == "follow_store_on"
-    assert fake.rows[(ORG, NS, "calls")].config == ids
 
 
 def test_an_update_replaces_only_a_recording_source_s_config(fake: _Store) -> None:

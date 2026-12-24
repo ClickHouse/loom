@@ -118,10 +118,18 @@ async def similar_in_namespace(
         raise ValidationError("text, issue_number or frames is required")
     from server.tracker.domain import similar as sim
 
-    src = tsource.tracker_source(input.org, input.namespace)
     legs_on = set(input.legs) or set(_SIMILAR_LEGS)
+    src = tsource.tracker_source(input.org, input.namespace)
     kinds = list(dict.fromkeys(input.kinds)) or ["issue", "pr"]
     try:
+        if await src.reads_loom():
+            # No worker indexes a binding on Loom's store, and its text legs would scan
+            # every body of the binding: once admitted, it finds no items and reads nothing.
+            await src.admit()
+            return TrackerSimilarOutput(
+                query={"number": int(input.issue_number), "known": False},
+                legs={leg: "not_computed" for leg in _SIMILAR_LEGS if leg in legs_on},
+            )
         q, stats, item = await _similar_query(src, input, sim)
     except TrackerUnavailable as e:
         common._unavailable("tracker.similar", input.namespace, e)

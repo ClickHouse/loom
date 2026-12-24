@@ -57,7 +57,7 @@ from server.observability import degradations, metrics
 from server.settings import settings
 
 if TYPE_CHECKING:
-    from server.identity.app.namespace_ontology import OntologySnapshot
+    from server.identity.domain.ontology_layers import OntologySnapshot
     from server.memory.app.facts_closure import Closure
     from server.memory.app.graph_write_marks import LastWrite
 

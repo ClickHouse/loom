@@ -1741,8 +1741,9 @@ async def start_token_state() -> list[asyncio.Task[None]]:
     from server.auth import namespace_labels
     from server.core import grant_cache, pg, pg_listen
     from server.core.ch import query_tag
+    from server.memory.app import run_reads
 
-    namespace_labels.install()
+    namespace_labels.install(bot_of=run_reads.bot_family)
     snapshots = await start_token_snapshots()
     # Under Postgres the grant watermark is the cache generations' listener.
     if pg.enabled():

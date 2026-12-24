@@ -119,6 +119,9 @@ def test_continuations_sit_where_the_output_models_declare_them() -> None:
     assert continuation_places("audit.reads") == {**cut, "next": {}}
     assert continuation_places("live.query") == {**cut, "calls": cut}
     assert continuation_places("knowledge.source.list_org") == {**cut, "next": {}}
+    # Their outputs type no continuation beyond the envelope's cut.
+    assert continuation_places("entity.suggestions") == cut
+    assert continuation_places("knowledge.composite.list") == cut
     assert continuation_places("task.pull") == continuation_places("memory.set") == {}
 
 
@@ -149,7 +152,9 @@ def test_every_ops_output_is_walked_and_only_these_hold_continuations() -> None:
     held = {name for name, at in places.items() if at}
     assert held == {
         "audit.reads",
+        "entity.suggestions",
         "knowledge.catalog",
+        "knowledge.composite.list",
         "knowledge.get",
         "knowledge.search",
         "knowledge.source.list_org",

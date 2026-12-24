@@ -4905,7 +4905,7 @@
           "maximum": 1.0,
           "minimum": 0.0,
           "type": "number",
-          "description": "The share of the copies of a source assigned to a worker subject that one full turn may retire because its listing no longer names them. A turn that finds more absent retires none of them until `knowledge.source.sync_now` with `accept_absent` accepts the loss. A source of fewer than 20 copies is not held; 1 never holds."
+          "description": "The share of the copies of a source assigned to a worker subject that one full turn may retire because its listing no longer names them. A turn that finds more absent retires none of them until `knowledge.source.sync_now` with `accept_absent` accepts the loss. Also the share of a recording source's copies that its store deletions may remove while it follows the store: past it, none is removed until following is turned off. A source of fewer than 20 copies is not held; 1 never holds."
         },
         "knowledge_source_acl_max_entries": {
           "default": 10000,
@@ -9914,6 +9914,13 @@
           "default": 1.5,
           "type": "number",
           "description": "`max_execution_time` on the remote of a read that sends no budget, seconds; the receive timeout is the larger of this and the largest tracker read budget, plus 5 s."
+        },
+        "tracker_loom_store_cache_ttl_s": {
+          "default": 30.0,
+          "maximum": 300.0,
+          "minimum": 0.0,
+          "type": "number",
+          "description": "Seconds a tracker read over Loom's store serves its rows from the process cache; a deleted or erased document leaves tracker answers within this bound. 0 = no cache."
         },
         "tracker_patch_line_timeout_s": {
           "default": 3.0,
