@@ -974,8 +974,11 @@ row, is written above any such copy and never ties. On 113,447 keys of 3,072-dim
 with 29% of the rows superseded, in 150 parts, the read took a median of 224 ms where
 `FINAL` took 534 ms, in 80 MiB of memory against 568 MiB, and returned the same rows; on
 80,000 keys in 14 parts with none superseded it took 118 ms against 132 ms, in 36 MiB
-against 197 MiB. `tests/unit/test_fact_leg_dedup.py` runs the statement on clickhouse-local
-over versions in parts of their own.
+against 197 MiB. A namespace whose partitions each hold one part costs more, as `FINAL`
+reads such a partition without merging while the set still reads every row's identity: on
+340,000 keys in 13 such parts, with the codes, the read took 316 ms against 243 ms.
+`tests/unit/test_fact_leg_dedup.py` runs the statement on clickhouse-local over versions in
+parts of their own.
 
 ### Vector classes
 
