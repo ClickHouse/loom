@@ -8,8 +8,8 @@ facts     the worker plan that holds every pass deadline at 900 s, D once it app
 meetings  write the planned meeting transcripts as a recording source's sync pass does
 snapshot  read the stores for the gate's orgs (oracle.Snapshot as JSON): Postgres and
           ClickHouse under the Postgres authority, ClickHouse alone otherwise; at a hosted
-          rung the stores are compared by partition sums and the scan reads only the
-          erasures' scopes
+          rung the stores are compared by partition sums, the Postgres heads of the keys in
+          `keys` are read by key, and the scan reads only the erasures' scopes
 plant     the self-check's defects planted in the stores
 
 Each payload says whether the deployment has two stores (`two_stores`, the Postgres
@@ -110,6 +110,8 @@ class Scan:
         self.watched: set[str] = set(payload.get("watched", ()))
         self.scopes: list[dict[str, Any]] = list(payload.get("erasures", ()))
         self.rung = bool(payload.get("rung"))
+        # At a rung, the memory keys whose Postgres heads I1 reads (oracle.unfound).
+        self.keys: list[oracle.Ident] = [tuple(k) for k in payload.get("keys", ())]
         self.scan_orgs = sorted({e["org"] for e in self.scopes}) if self.rung else self.orgs
         self.snap = oracle.Snapshot()
 
@@ -631,8 +633,20 @@ async def _differing(conn: Any, ports: Iterable[int], orgs: list[str]) -> Parts:
     return parts
 
 
+async def _memory_heads(conn: Any, where: str, args: list[Any]) -> dict[Any, Any]:
+    rows = await conn.fetch(
+        "SELECT org, namespace, agent, user_id, session_id, memory_key, memory_id::text AS id,"
+        " version, (row->>'status' = 'tombstoned' OR row->>'tombstoned_at' IS NOT NULL) AS gone"
+        f" FROM loom.memory_current WHERE {where}",
+        *args,
+    )
+    key = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
+    return {tuple(r[c] for c in key): (r["id"], int(r["version"]), bool(r["gone"])) for r in rows}
+
+
 async def _pg_heads(conn: Any, scan: Scan, parts: Parts | None = None) -> None:
-    """The Postgres heads of the gate's orgs, or at a rung of the partitions in `parts`."""
+    """The Postgres heads of the gate's orgs, or at a rung of the partitions in `parts` and,
+    by key, of the keys in `scan.keys`."""
     where, args = "org = ANY($1::text[])", [scan.orgs]
     doc_args = args
     if parts is not None:
@@ -642,22 +656,15 @@ async def _pg_heads(conn: Any, scan: Scan, parts: Parts | None = None) -> None:
             [o for o, _ in sorted(parts.documents)],
             [n for _, n in sorted(parts.documents)],
         ]
-    rows = await conn.fetch(
-        "SELECT org, namespace, agent, user_id, session_id, memory_key, memory_id::text AS id,"
-        " version, (row->>'status' = 'tombstoned' OR row->>'tombstoned_at' IS NOT NULL) AS gone"
-        f" FROM loom.memory_current WHERE {where}",
-        *args,
-    )
-    for r in rows:
-        ident = (
-            r["org"],
-            r["namespace"],
-            r["agent"],
-            r["user_id"],
-            r["session_id"],
-            r["memory_key"],
+    scan.snap.pg_heads = await _memory_heads(conn, where, args)
+    if scan.keys:
+        found = await _memory_heads(
+            conn,
+            "(org, namespace, agent, user_id, session_id, memory_key) IN (SELECT * FROM"
+            " unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[]))",
+            [list(column) for column in zip(*scan.keys, strict=True)],
         )
-        scan.snap.pg_heads[ident] = (r["id"], int(r["version"]), bool(r["gone"]))
+        scan.snap.key_heads = {k: found.get(k) for k in scan.keys}
     for r in await conn.fetch(
         f"SELECT org, namespace, source_uri, version FROM loom.knowledge_heads WHERE {where}",
         *doc_args,
@@ -793,6 +800,7 @@ def dump(snap: oracle.Snapshot) -> dict[str, Any]:
         "census": snap.census,
         "markers": snap.markers,
         "keyed": snap.keyed,
+        "key_heads": keyed(snap.key_heads),
     }
 
 
@@ -815,6 +823,7 @@ def load(data: Mapping[str, Any]) -> oracle.Snapshot:
         census=dict(data["census"]),
         markers=int(data["markers"]),
         keyed=list(data.get("keyed", ())),
+        key_heads=keyed(data["key_heads"], lambda v: tuple(v) if v else None),
     )
 
 

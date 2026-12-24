@@ -16,9 +16,9 @@ Under ClickHouse-only, with one store: every replica holds replica 1's rows of w
 workload wrote.
 
 At a hosted rung the oracle reads less (`judge_rung`): I1 reads back the seeded keys and the
-keys written within a minute of a fault (`rung_writes`), the store scan reads only the
-erasures' scopes, and R compares each store's count and sum per partition, reading keys
-only where they differ.
+keys written within a minute of a fault (`rung_writes`) and the Postgres heads of those it
+does not find, the store scan reads only the erasures' scopes, and R compares each store's
+count and sum per partition, reading keys only where they differ.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ import json
 import re
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from server.erasure.domain.scopes import SESSION_NAMESPACE_COLUMNS, session_columns
@@ -304,6 +304,9 @@ class Snapshot:
     markers: int = 0
     # At a hosted rung, the partitions whose sums differed, which R read key by key.
     keyed: list[str] = field(default_factory=list)
+    # At a hosted rung, the Postgres head of each judged key the readback did not find, read
+    # by key (`unfound`), or None where the key has no row.
+    key_heads: dict[Ident, tuple[str, int, bool] | None] = field(default_factory=dict)
 
 
 @dataclass
@@ -860,6 +863,13 @@ def rung_writes(
     ]
 
 
+def unfound(judged: Sequence[Write], readback: Mapping[Ident, ReadBack]) -> list[Ident]:
+    """The memory keys of `judged` that memory.bulk_get did not find: the keys whose
+    Postgres heads I1 reads, to tell a tombstone or no row from a lost write."""
+    keys = {w.ident() for w in judged if w.op in MEMORY_WRITES}
+    return sorted(k for k in keys if not readback.get(k, ReadBack(found=False)).found)
+
+
 def judge_rung(
     writes: Sequence[Write],
     judged: Sequence[Write],
@@ -873,9 +883,14 @@ def judge_rung(
     and I2 over the whole ledger, and R over the partitions whose sums differed. No org is
     deleted at a rung."""
     report = Report()
-    # The snapshot holds the Postgres heads of the differing partitions only: a key with no
-    # head there passes under an open delete, as one with no row does.
-    invariant_1(judged, readback, docs, snapshot, erasures, set(), report)
+    # The snapshot's Postgres heads cover only the partitions whose sums differ, so I1 takes
+    # the heads read by key of the keys the readback did not find. A key whose head was not
+    # read fails, since no head would pass it under an open delete.
+    for ident in unfound(judged, readback):
+        if ident not in snapshot.key_heads:
+            report.add("I1", _key(ident), "its Postgres head was not read")
+    heads = {k: h for k, h in snapshot.key_heads.items() if h is not None}
+    invariant_1(judged, readback, docs, replace(snapshot, pg_heads=heads), erasures, set(), report)
     during_reads(reads, writes, erasures, report)
     invariant_2(writes, erasures, snapshot, set(), report)
     reconcile(snapshot, {w.ident() for w in writes if w.op in MEMORY_WRITES}, report)

@@ -29,6 +29,7 @@ from scripts.gates.testsupport.fault_gate.oracle import (
     judge_rung,
     rung_writes,
     settle,
+    unfound,
 )
 
 A = "fg-a"
@@ -230,6 +231,41 @@ def test_an_open_delete_explains_a_key_tombstoned_after_the_last_version() -> No
     _fails(world, "I1", "request 3")
     world.head(_ident("k-3"), ("m-3", 10_000_000_000, True))
     _fails(world, "I1", "request 3")
+
+
+def test_a_rung_reads_by_key_the_head_of_a_key_gone_under_an_open_delete() -> None:
+    """At a rung the stores agree, so no partition's heads are read: I1 takes the Postgres
+    head read by key of each key memory.bulk_get did not find. A tombstone below the last
+    version fails, and no row passes only when the head was read."""
+    world = _world()
+    world.snapshot = Snapshot(ch_heads=[{}, {}], ch_embeddings=[{}, {}], ch_docs=[{}, {}])
+    last = _set(3, "k-3", at=50.0, version=50_050_000_000)
+    timed_out = _set(
+        4, "k-3", at=5.0, answered=65.0, op="memory.delete", sentinel="", status=0, version=0
+    )
+    world.writes += [last, timed_out]
+    world.readback[_ident("k-3")] = ReadBack(False)
+    assert unfound(world.writes, world.readback) == [_ident("k-3")]
+
+    def violations(head: tuple[str, int, bool] | None, *, read: bool = True) -> list[str]:
+        world.snapshot.key_heads = {_ident("k-3"): head} if read else {}
+        report = judge_rung(
+            world.writes,
+            world.writes,
+            world.reads,
+            world.erasures,
+            world.readback,
+            world.docs,
+            world.snapshot,
+        )
+        return [str(v) for v in report.violations]
+
+    assert any("I1 request 3" in v for v in violations(("m-3", 10_000_000_000, True)))
+    assert violations(("m-3", 60_000_000_000, True)) == []
+    assert violations(None) == []
+    assert violations(None, read=False) == [
+        "I1 fg-a/ns-1/fg/u-1/s-1/k-3: its Postgres head was not read"
+    ]
 
 
 def test_a_document_holds_any_revision_still_open_when_the_last_was_sent() -> None:

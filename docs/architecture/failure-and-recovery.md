@@ -1762,12 +1762,14 @@ failover](../operations/backup-and-recovery.md#after-a-postgres-failover)) is ju
 it by hand.
 
 At a rung's volume the oracle cannot read every row, so each check narrows. I1 reads back
-the keys the gate seeded and the writes acknowledged within 60 s of a fault's start or heal.
-The ledger keeps only the reads a read check could fault and counts the rest. I2 scans only
-the scopes the erasures covered. For R both stores sum, per org and namespace, the first 64
-bits of the MD5 of each head's canonical text (Postgres has no `cityHash64`), of each live
-head's key and version against its newest search document with a vector, and of each
-document head, and the keys are compared only in the partitions whose sums differ.
+the keys the gate seeded and the writes acknowledged within 60 s of a fault's start or heal,
+and reads by key the Postgres head of each one it does not find, which tells a tombstone
+from a lost write. The ledger keeps only the reads a read check could fault and counts the
+rest. I2 scans only the scopes the erasures covered. For R both stores sum, per org and
+namespace, the first 64 bits of the MD5 of each head's canonical text (Postgres has no
+`cityHash64`), of each live head's key and version against its newest search document with a
+vector, and of each document head, and the keys are compared only in the partitions whose
+sums differ.
 
 ## Invariants
 
