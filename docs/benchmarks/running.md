@@ -1360,10 +1360,10 @@ which reproduce the answer times measured against a ClickHouse Cloud service fro
 region), and `measure` sends the same requests to each server as the measurement reader
 `latency-bench`. It prints the build that answered, each stage at p50 and at p99 (the
 maximum below 563 requests), the wall's paired difference from the first server with the 95%
-interval of its median, and the statements a request sent with how many of them ran one
-after another. With the harness ClickHouse on port 18471, start the base build's server on
-7872 and the change's on 7871, each from its own checkout with its `LOOM_CH_PORT` on the
-proxy:
+interval of its median, the hits of each answer and how many answers named a `degraded`
+reason, and the statements a request sent with how many of them ran one after another. With
+the harness ClickHouse on port 18471, start the base build's server on 7872 and the change's
+on 7871, each from its own checkout with its `LOOM_CH_PORT` on the proxy:
 
 ```bash
 # migrate, load and measure read the harness ClickHouse; export its user and password too

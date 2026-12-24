@@ -276,6 +276,15 @@ def test_report_shows_the_hits_and_names_degraded_and_empty_answers() -> None:
     assert any(line.startswith("No answer held a hit") for line in lines)
 
 
+def test_report_notes_nothing_when_some_answer_held_a_hit_and_none_was_degraded() -> None:
+    t = Timings(build="aaa", walls=[1.0, 2.0], hits=[0, 3], degraded=0)
+
+    lines = report("memory.search", {"http://a": t}).splitlines()
+
+    assert "| hits | 0.0 | 3.0 |" in lines
+    assert not any("degraded" in line or line.startswith("No answer") for line in lines)
+
+
 def test_report_names_a_query_log_that_holds_none_of_the_requests() -> None:
     t = Timings(build="aaa", walls=[10.0], unlogged="localhost:8123")
 
@@ -462,6 +471,8 @@ def test_measure_pairs_each_request_across_the_servers(monkeypatch: pytest.Monke
         assert t.request_ids == [f"{host}-3", f"{host}-4", f"{host}-5"]
         assert t.stages == {"embed": [3.0, 4.0, 5.0]}
         assert len(t.walls) == 3 and not t.statements
+        # the answers list no `results`, so no hit is counted
+        assert t.hits == [] and t.degraded == 0
 
 
 def test_measure_counts_each_answer_s_hits_and_the_degraded_answers(

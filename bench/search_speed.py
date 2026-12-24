@@ -282,18 +282,20 @@ def _measure(args: argparse.Namespace) -> dict[str, Timings]:
             for url in rnd.sample(args.base_url, len(args.base_url)):
                 t0 = time.perf_counter()
                 # a refusal stops the run with the server's reason; nothing is resent
-                answer = _http.post(client, f"{url}/v1/{args.op}", body, timeout_s=120, waits_429=0)
+                response = _http.post(
+                    client, f"{url}/v1/{args.op}", body, timeout_s=120, waits_429=0
+                )
                 wall = (time.perf_counter() - t0) * 1000
                 if i < args.warm:
                     continue
                 t = out[url]
                 t.walls.append(wall)
-                t.request_ids.append(answer.headers.get("x-request-id", ""))
-                read = answer.json()
-                if isinstance(read.get("results"), list):
-                    t.hits.append(len(read["results"]))
-                t.degraded += bool(read.get("degraded"))
-                for stage, ms in stage_ms(read).items():
+                t.request_ids.append(response.headers.get("x-request-id", ""))
+                answer = response.json()
+                if isinstance(answer.get("results"), list):
+                    t.hits.append(len(answer["results"]))
+                t.degraded += bool(answer.get("degraded"))
+                for stage, ms in stage_ms(answer).items():
                     t.stages.setdefault(stage, []).append(ms)
     if ch is not None:
         for t in out.values():
