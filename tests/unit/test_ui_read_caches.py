@@ -1196,6 +1196,53 @@ async def test_a_listing_dates_its_statuses_before_its_state_read(
 
 
 @pytest.mark.asyncio
+async def test_a_listing_whose_state_read_failed_dates_each_status_when_it_starts(
+    monkeypatch, clock: ManualClock
+) -> None:
+    """A listing whose one state read failed hands its statuses no state, so each reads
+    its own and is dated when it starts, not before the read that failed. After a read
+    that failed a TTL after the listing began, a status that finds every slot held waits
+    for one and is computed, the listing answers, and its statuses are kept."""
+    import asyncio
+
+    from server.code.app import repos as listing
+    from tests.unit.code_fixtures import repo_config
+
+    index_status.reset_repo_status_cache()
+    release = asyncio.Event()
+    asked: list[str] = []
+
+    async def _status(cfg: Any, *, state: Any = None):
+        asked.append(cfg.namespace)
+        await release.wait()
+        return SimpleNamespace(org=cfg.org, namespace=cfg.namespace)
+
+    class _Repo:
+        async def all_state_many(self, pairs: list[tuple[str, str]]) -> dict[Any, Any]:
+            clock.advance(settings.code_status_ttl_s)
+            raise ConnectionError("the state read failed")
+
+    async def _no_branches(_entries: Any) -> dict[Any, str]:
+        return {}
+
+    monkeypatch.setattr(index_status, "_repo_status", _status)
+    monkeypatch.setattr(listing, "CodeRepo", _Repo)
+    monkeypatch.setattr(listing, "_default_branches", _no_branches)
+    monkeypatch.setattr(index_status, "_status_sem", asyncio.Semaphore(1))
+    entries = [repo_config(org="acme", namespace=ns, repo=f"acme/{ns}") for ns in ("a", "b")]
+    with idle_time(asyncio.get_running_loop(), clock):
+        warming = asyncio.create_task(listing._warm_statuses(entries))
+        await _settled()
+        assert asked == ["a"] and not warming.done()
+        release.set()
+        status_of, _ = await warming
+        assert [(await status_of(c)).namespace for c in entries] == ["a", "b"]
+    assert asked == ["a", "b"]
+    assert index_status._kept_status(("acme", "a")) is not None
+    index_status.reset_repo_status_cache()
+
+
+@pytest.mark.asyncio
 async def test_a_status_a_read_left_smaller_names_it_on_every_answer_and_is_not_published(
     monkeypatch,
 ) -> None:

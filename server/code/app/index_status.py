@@ -191,14 +191,16 @@ async def _repo_status_cached(
     reads of a cold status rather than show the index as it was when the process was last
     asked. `state` is the namespace's state when the caller has read it, and `began` the
     reading of `_status_clock` the caller took before that read: a computation started
-    here builds on that state and is dated `began` (now, when no read came before).
+    here builds on that state and is dated `began`. With no state handed over (none was
+    read, or the caller's read failed) the computation reads its own and is dated now,
+    whatever `began` says: the time a failed read took is no part of its age or its wait.
 
     An entry another Loom instance indexes is never kept: another process's apply moves
     its state, so each call builds its status, in its key's turn and a status slot: calls
     that ask at once are computed one after another. It builds on `state`, which the wait
     never ages past the TTL (the module's rules), and with none handed it reads its own
     once it holds the slot."""
-    if began is None:
+    if began is None or state is None:
         began = time.monotonic()
     key = (cfg.org, cfg.namespace)
     if externally_indexed(cfg):

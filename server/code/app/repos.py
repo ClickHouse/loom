@@ -376,9 +376,11 @@ async def _warm_statuses(entries: list[Any]) -> tuple[_StatusOf, dict[tuple[str,
 
     A warm-up refused for its key's turn or a status slot (`slot_refused`) is the
     listing's answer, raised here before any row is built: `code.repos` answers 503
-    OVERLOADED for the whole listing. Every warm-up shares the listing's date, so their
-    waits end together, one TTL after it; asking again for each refused row could wait a
-    TTL per row. A warm-up that failed any other way leaves its row to ask once more."""
+    OVERLOADED for the whole listing. Every warm-up built on the listing's read shares
+    the listing's date, so their waits end together, one TTL after it; asking again for
+    each refused row could wait a TTL per row. Where that read failed, each warm-up reads
+    its own state and is dated when it starts. A warm-up that failed any other way leaves
+    its row to ask once more."""
     from server.code.app import watches
 
     cold = [
