@@ -4325,7 +4325,7 @@
           "maximum": 1.0,
           "minimum": 0.5,
           "type": "number",
-          "description": "The Wilson lower bound an extractor version's audited precision must reach to serve strong links, 0.5 to 1.0: a deployment extractor serves leads until it does, a default one once its labels show it below."
+          "description": "The Wilson lower bound an extractor version's audited precision must reach to serve strong links, 0.5 to 1.0: a deployment extractor serves leads until it does, a default one once its labels put it under the floor."
         },
         "knowledge_extractors_per_source_max": {
           "default": 64,
@@ -6323,7 +6323,7 @@
           "maximum": 3600,
           "minimum": 1,
           "type": "integer",
-          "description": "Seconds the automatic clean-up waits, instead of `memory_clean_up_interval_s`, after a pass that left namespaces for the next one: 500 done, or the pass's time over (1 to 3600)."
+          "description": "Seconds the automatic clean-up waits, instead of `memory_clean_up_interval_s`, after a pass that left namespaces for the next one, having taken its page of 500 or reached its deadline (1 to 3600)."
         },
         "memory_clean_up_interval_s": {
           "default": 86400,
