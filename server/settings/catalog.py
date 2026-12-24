@@ -4072,10 +4072,10 @@ class KnowledgeSettings(BaseModel):
     # write keeps its strong links first; the rest are counted in the source's
     # `links_capped`, not stored.
     knowledge_links_per_item_max: Annotated[int, LIVE] = Field(default=2_000, ge=100, le=20_000)
-    # The visible links past which a node a links read reaches is a hub, listed and not
-    # walked through, and an item a derived rule's walk reaches one no path passes (an
-    # item read is always walked); and the links one read page takes per address key past
-    # the links a read wants, 10 to 100,000.
+    # The visible links past which a node a links read reaches is a hub: listed, not
+    # walked through, and passed by no derived rule's path (an item read is always
+    # walked). Also the links one read page takes per address key past the links a read
+    # wants, 10 to 100,000.
     knowledge_links_hub_degree: Annotated[int, LIVE] = Field(default=200, ge=10, le=100_000)
     # The most nodes one links read answers, the items read included, 100 to 20,000; past
     # it the graph is cut with reason `nodes` and a `next` that reads on.
@@ -4108,7 +4108,8 @@ class KnowledgeSettings(BaseModel):
     knowledge_links_traverse_max_hops: Annotated[int, LIVE] = Field(default=3, ge=1, le=4)
     # The most items one links read starts from, 1 to 200 (the wire bound of `items`); a
     # `knowledge.get` with `links` and more `items` is refused with 422 `limit_exceeded`
-    # naming this setting.
+    # naming this setting. A step of a derived rule from more items stops the rule's walk
+    # with warning `seeds`.
     knowledge_links_traverse_max_seeds: Annotated[int, LIVE] = Field(
         default=50, ge=1, le=FETCH_ITEMS_CEILING
     )
@@ -10932,7 +10933,7 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # links read, then each derived rule of the namespace walked step by step, up to 16
     # rules in waves of 4, each step one alias read and one paged end read with its head
     # and reach reads, each rule one source kind read of the items it serves, and a rule
-    # that projects a facet one keyed read per namespace of its ends. A later page of a
+    # that projects a facet one keyed read of its ends' values. A later page of a
     # paged read, and a read of an item no link can name, walk nothing and are priced as
     # the links read they are. Not measured.
     "knowledge.get": {

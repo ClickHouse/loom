@@ -660,24 +660,3 @@ async def test_a_block_value_names_its_block_and_author_and_a_dictionary_its_dat
     assert (first.block, first.author, first.excerpt) == ("verdict@2", "ada@example.com", TEXT[:8])
     assert (second.dataset, second.snapshot) == ("kb://acme/codes.csv#t1", "77")
     assert "block" not in second.model_dump() and "dataset" not in first.model_dump()
-
-
-async def test_the_values_of_one_field_are_read_once_per_namespace(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    reads: list[tuple[str, list[str], str, int]] = []
-
-    async def field_values(
-        org: str, namespace: str, uris: list[str], field: str, *, per: int
-    ) -> dict[str, list[str]]:
-        assert org == "acme"
-        reads.append((namespace, list(uris), field, per))
-        return {u: [f"{namespace}:{u}"] for u in uris if u != "c"}
-
-    monkeypatch.setattr(document_facets, "field_values", field_values)
-    stored = [("eng", "a"), ("mirror", "b"), ("eng", "c")]
-    assert await facet_reads.values_of("acme", stored, "team", per=3) == {
-        ("eng", "a"): ["eng:a"],
-        ("mirror", "b"): ["mirror:b"],
-    }
-    assert reads == [("eng", ["a", "c"], "team", 3), ("mirror", ["b"], "team", 3)]

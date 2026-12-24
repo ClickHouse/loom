@@ -497,8 +497,9 @@ def _init_memory_instruments(meter: Any) -> None:
         description="Seconds one links read or derived rule walk took, by depth and rule",
         unit="s",
     )
-    # Derived rule walks by outcome, a closed set: `ok`, `cut` (a node, seed or hub bound
-    # stopped it) and `relation_retired` (a relation of its path is not accepted).
+    # Derived rule walks by outcome, a closed set: `ok`, `cut` (the node or seed bound
+    # stopped it; a hub left out alone counts as `ok`) and `relation_retired` (a relation
+    # of its path is not accepted).
     _links_derived_evaluations = meter.create_counter(
         name="loom.links.derived_evaluations",
         description="Derived rule walks of a links read, by outcome",

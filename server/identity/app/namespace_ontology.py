@@ -1657,12 +1657,13 @@ RelationState = Literal["pending", "retired"]
 
 @dataclass(frozen=True, slots=True)
 class OntologySnapshot:
-    # accepted entries of every kind, the seed left out: what load_ontology answers
+    # accepted entries of every kind, the seed and derived rules left out: what
+    # load_ontology answers
     entries: tuple[OntologyEntry, ...]
     # the seed merged under the namespace's relation verbs, pending and retired ones kept
     relations: RelationIndex
-    # the namespace's accepted relation verbs in their stored form; a seed relation only
-    # under a namespace entry of its name
+    # the namespace's accepted relation verbs in their stored form, derived rules left
+    # out; a seed relation only under a namespace entry of its name
     relation_map: RelationMap
     # the accepted entity types whose spec this build reads: the namespace's entity kinds
     entity_kinds: Mapping[str, EntitySpec] = field(default_factory=dict)
@@ -1724,7 +1725,8 @@ async def load_snapshot(org: str, namespace: str) -> OntologySnapshot:
         rows = await store.read_snapshot(org, namespace, chars=DESCRIPTION_CHARS)
     defs, unreadable = _relation_defs(rows)
     index = relations.index(defs, unreadable=unreadable)
-    own = [d for d in index.relations.values() if d.origin == "namespace"]
+    # A derived rule's name computes links at read: it is no memory verb.
+    own = [d for d in index.relations.values() if d.origin == "namespace" and not d.derived]
     snapshot = OntologySnapshot(
         entries=tuple(
             OntologyEntry(
@@ -1734,7 +1736,7 @@ async def load_snapshot(org: str, namespace: str) -> OntologySnapshot:
                 str(r.get("cardinality") or ""),
             )
             for r in rows
-            if r["status"] == "accepted"
+            if r["status"] == "accepted" and not r.get("derived_json")
         ),
         relations=index,
         relation_map=_relation_map(org, namespace, own),
@@ -1825,8 +1827,9 @@ def _entity_kinds(
 
 async def load_ontology(org: str, namespace: str) -> tuple[OntologyEntry, ...]:
     """The namespace's accepted ontology entries, by kind and name; empty on a cold
-    namespace. Seed relations are not entries: the memory extraction prompt, the triple
-    writer and the typed facts reads see only what the namespace registered."""
+    namespace. Seed relations and derived rules are not entries: the memory extraction
+    prompt, the triple writer and the typed facts reads see only the verbs and types the
+    namespace registered."""
     return (await load_snapshot(org, namespace)).entries
 
 

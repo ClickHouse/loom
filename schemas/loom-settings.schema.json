@@ -4527,7 +4527,7 @@
           "maximum": 100000,
           "minimum": 10,
           "type": "integer",
-          "description": "The visible links past which a node a links read reaches is a hub, listed and not walked through, and an item a derived rule's walk reaches one no path passes (an item read is always walked); and the links one read page takes per address key past the links a read wants, 10 to 100,000."
+          "description": "The visible links past which a node a links read reaches is a hub: listed, not walked through, and passed by no derived rule's path (an item read is always walked). Also the links one read page takes per address key past the links a read wants, 10 to 100,000."
         },
         "knowledge_links_per_item_max": {
           "default": 2000,
@@ -4555,7 +4555,7 @@
           "maximum": 200,
           "minimum": 1,
           "type": "integer",
-          "description": "The most items one links read starts from, 1 to 200 (the wire bound of `items`); a `knowledge.get` with `links` and more `items` is refused with 422 `limit_exceeded` naming this setting."
+          "description": "The most items one links read starts from, 1 to 200 (the wire bound of `items`); a `knowledge.get` with `links` and more `items` is refused with 422 `limit_exceeded` naming this setting. A step of a derived rule from more items stops the rule's walk with warning `seeds`."
         },
         "knowledge_live_search_max_ancestors": {
           "default": 3,

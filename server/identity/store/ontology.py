@@ -163,8 +163,8 @@ async def read_relation_verbs(
     ch = ch or _default_client()
     within, params = ch_params.one_of("namespace", namespaces, "namespaces")
     rows: list[dict[str, Any]] = await ch.query_all(
-        f"SELECT namespace, kind, name, status, cardinality, transitive, {_RELATION} "
-        f"FROM {TABLE} FINAL WHERE org = {{org:String}} AND {within} "
+        f"SELECT namespace, kind, name, status, cardinality, transitive, {_RELATION}, "
+        f"derived_json FROM {TABLE} FINAL WHERE org = {{org:String}} AND {within} "
         "AND kind = 'relation_verb' ORDER BY namespace, name",
         params={"org": org, **params},
     )
@@ -186,8 +186,9 @@ async def read_layers(
     rows: list[dict[str, Any]] = await ch.query_all(
         "SELECT kind, name, status, cardinality, created_by, created_at, updated_at, "
         f"{_RELATION}, usage_notes, code_refs, transitive, ever_accepted, entity_spec, "
-        "multiIf((kind, name) IN {keys:Array(Tuple(String, String))}, description, "
-        "kind = 'entity_type', leftUTF8(description, {chars:UInt32}), '') AS description "
+        "derived_json, multiIf((kind, name) IN {keys:Array(Tuple(String, String))}, "
+        "description, kind = 'entity_type', leftUTF8(description, {chars:UInt32}), '') "
+        "AS description "
         f"FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} "
         "AND (status = 'accepted' OR kind = 'relation_verb' "

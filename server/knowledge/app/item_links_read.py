@@ -833,12 +833,12 @@ async def node_links(
     want: int,
     *,
     hub_degree: int,
+    skip: Sequence[str],
     direction: Literal["out", "in", "both"] = "both",
     after: LinkPosition | None = None,
     at: datetime | None = None,
     valid_at: datetime | None = None,
     ends: Literal["resolved", "stored"] = "resolved",
-    skip: Sequence[str] = (),
 ) -> dict[SeedRef, NodeLinks]:
     """Each seed's visible logical links: pages of `max(want, hub_degree) + 1` rows per key
     (`hub_degree` as the read's `WalkLimits` holds it), each past the furthest row the
@@ -857,7 +857,8 @@ async def node_links(
     `ends="stored"` keeps the owner check, the authority rule and `collapse`, resolves no
     other end and leaves checking it to the caller: each link's `other_address` is its
     end as stored, and `resolved` is empty. No row stored under a relation `skip` names
-    is read: a derived rule's name (`RelationIndex.derived_names`)."""
+    is read: every caller passes the derived rules' names of the registry its relations
+    resolve in (`RelationIndex.derived_names`), whose links are computed at read."""
     stored = ends == "stored"
     per_end = max(want, hub_degree) + 1
     owner_namespaces = scope.owner_namespaces()
@@ -998,6 +999,7 @@ def walk_limits() -> WalkLimits:
         max_hops=settings.knowledge_links_traverse_max_hops,
         max_nodes=settings.knowledge_links_traverse_max_nodes,
         hub_degree=settings.knowledge_links_hub_degree,
+        max_seeds=settings.knowledge_links_traverse_max_seeds,
     )
 
 
@@ -1145,13 +1147,14 @@ def answer_graph(walk: LinkWalk, room: Room | None, *, graph_only: bool = False)
         if best is None:
             budget = current_budget()
             assert budget.chars is not None and budget.bound_by is not None
+            derived = walk.derived is not None and bool(walk.derived.edges)
             raise ReplyBudgetTooSmallError(
                 min_reply_chars=budget.chars
                 - room.chars
                 + room.measure(walk.graph(least, room.reason)),
                 bound_by=budget.bound_by,
                 chars=budget.chars,
-                narrow=_LINKS_NARROW,
+                narrow=(*_LINKS_NARROW, "links.derived") if derived else _LINKS_NARROW,
             )
         n = best
         graph = walk.graph(n, room.reason)
@@ -1190,7 +1193,9 @@ GRAPH_ONLY: Final = ("source_uri",)
 # The arguments of a read of one document that select a span of its text: the `next` of
 # a node other than the item read leaves them out.
 _SPAN_ARGUMENTS: Final = frozenset({"chars", "lines"})
-# The links fields a refusal of a links read past its reply budget offers to narrow by.
+# The links fields a refusal of a links read past its reply budget offers to narrow by,
+# with `links.derived` when the graph holds derived links, which it serves whole whatever
+# `limit` and `depth` say.
 _LINKS_NARROW: Final = ("links.limit", "links.depth", "links.relations")
 # A cursor naming a node, or a hop, the read it was sent with does not walk.
 _NOT_THIS_READ: Final = (
@@ -1481,13 +1486,9 @@ class _Walk:
     repeated: Mapping[str, Any]
     item: str | None
     terms: AuthorityTerms = field(init=False)
-    # the relations no row is read under: the derived rules' names, whose links are
-    # computed at read (`links_derived`)
-    skip: list[str] = field(init=False)
 
     def __post_init__(self) -> None:
         self.terms = authority_terms(self.scope, self.req.authority)
-        self.skip = self.ix.derived_names()
 
     async def read(
         self, refs: Sequence[SeedRef], want: int, after: LinkPosition | None = None
@@ -1505,7 +1506,7 @@ class _Walk:
             after=after,
             at=self.as_of,
             valid_at=self.valid_at,
-            skip=self.skip,
+            skip=self.ix.derived_names,
         )
 
     def alone(self, ref: SeedRef, req: LinksRequest) -> _Call:
@@ -1974,11 +1975,6 @@ class Following:
     ix: RelationIndex
     pairs: tuple[tuple[str, str], ...] = ()
 
-    @property
-    def skip(self) -> tuple[str, ...]:
-        """The relations no row is read under: the registry's derived rules' names."""
-        return tuple(self.ix.derived_names())
-
 
 @dataclass(frozen=True, slots=True)
 class Expansion:
@@ -2097,11 +2093,11 @@ async def expand(
     items whose rows are out of reach. One paged end read serves the items of every hit,
     a second only items sharing a key with one already read or following other
     relations. No row stored under a derived rule's name of a hit's namespace is read
-    (`Following.skip`). Hits of one item share its expansion; a hit placed nowhere, or whose
-    address no link can name, has none. The entity ends of every hit resolve in one
-    `entity_read.resolve_links` call, as the hit's item mentions each (`_with_entities`).
-    The answer retains the proof of every mirrored copy the expansion rests on: each
-    seed's and those its served links rest on (`_admitted`)."""
+    (`RelationIndex.derived_names`). Hits of one item share its expansion; a hit placed
+    nowhere, or whose address no link can name, has none. The entity ends of every hit
+    resolve in one `entity_read.resolve_links` call, as the hit's item mentions each
+    (`_with_entities`). The answer retains the proof of every mirrored copy the
+    expansion rests on: each seed's and those its served links rest on (`_admitted`)."""
     placed, seen = await _placed(scope, hits)
     shown: dict[Address, HitAt] = {}
     for at, hit in zip(placed, hits, strict=True):
@@ -2115,7 +2111,7 @@ async def expand(
     groups: dict[tuple[tuple[tuple[str, str], ...], tuple[str, ...]], list[SeedRef]] = {}
     for seed in seeds.values():
         follow = follows[seed.shown_namespace]
-        groups.setdefault((follow.pairs, follow.skip), []).append(seed)
+        groups.setdefault((follow.pairs, follow.ix.derived_names), []).append(seed)
     hub_degree = settings.knowledge_links_hub_degree
     want = max(limit, hub_degree)
     terms = authority_terms(scope, req.authority)

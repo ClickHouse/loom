@@ -474,8 +474,8 @@ def test_the_journal_files() -> None:
 
 def test_the_gate_constants_name_their_files() -> None:
     """A write of a vocabulary or provenance field or a derived rule, and the usage fold's
-    one pass over every total, wait for the fleet at the constant's migration, so a renumber that misses the
-    constant would wait on another file."""
+    one pass over every total, wait for the fleet at the constant's migration, so a
+    renumber that misses the constant would wait on another file."""
     assert (MIGRATIONS / f"{VOCABULARY_MIGRATION}_ontology_vocabulary.sql").is_file()
     assert (MIGRATIONS / f"{CHANGE_REQUESTS_MIGRATION}_memory_change_requests.sql").is_file()
     assert (MIGRATIONS / f"{CODE_REFS_MIGRATION}_ontology_code_refs.sql").is_file()

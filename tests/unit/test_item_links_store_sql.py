@@ -22,7 +22,7 @@ rows of a cut attempt's tombstone live; a retry that writes again a page a cut a
 finished. A source's pending items are those whose newest record reads pending, and it
 holds items while one reads pending or current. The facet reads answer the newest
 version of each key for the owners asked, an item's live values by field and value, and
-each item's values of one field, a URI list longer than one form field read in parts.
+items' values of one field, a list of items longer than one form field read in parts.
 Skips without the clickhouse binary."""
 
 from __future__ import annotations
@@ -42,8 +42,8 @@ from server.knowledge.domain.item_links import FAILED_ALONE, RETRACT_PAGE_ROWS, 
 from server.knowledge.store.document_facets import (
     FacetsRecord,
     facets_record,
-    field_values,
     item_facets,
+    items_facets,
     live_facets,
 )
 from server.knowledge.store.item_links import (
@@ -213,7 +213,7 @@ async def test_a_facets_record_answers_the_newest_record_and_its_count(tmp_path:
     assert await facets_record(ORG, "pub", "kb://docs/none.md", count="x", ch=ch) is None
 
 
-async def test_field_values_answer_each_items_live_values_of_one_field_up_to_per(
+async def test_items_facets_of_one_field_answer_each_items_live_values_up_to_limit(
     tmp_path: Path,
 ) -> None:
     ch = item_link_rows.kept(tmp_path)
@@ -231,32 +231,35 @@ async def test_field_values_answer_each_items_live_values_of_one_field_up_to_per
             {**facet(E, "team", "Other"), "org": "globex"},
         ],
     )
-    uris = [D, E, "kb://docs/none.md"]
-    assert await field_values(ORG, "pub", uris, "team", per=5, ch=ch) == {
-        D: ["Billing", "Search"],
-        E: ["Search"],
+    items = [("pub", D), ("pub", E), ("pub", "kb://docs/none.md")]
+    assert await items_facets(ORG, items, limit=5, field="team", ch=ch) == {
+        ("pub", D): {"team": ["Billing", "Search"]},
+        ("pub", E): {"team": ["Search"]},
     }
-    assert await field_values(ORG, "pub", uris, "team", per=1, ch=ch) == {
-        D: ["Billing"],
-        E: ["Search"],
+    assert await items_facets(ORG, items, limit=1, field="team", ch=ch) == {
+        ("pub", D): {"team": ["Billing"]},
+        ("pub", E): {"team": ["Search"]},
     }
-    assert await field_values(ORG, "pub", [], "team", per=5, ch=ch) == {}
+    assert await items_facets(ORG, [], limit=5, field="team", ch=ch) == {}
 
 
-async def test_field_values_read_more_uris_than_one_form_field_carries_in_parts(
+async def test_items_facets_read_more_items_than_one_form_field_carries_in_parts(
     tmp_path: Path,
 ) -> None:
     tables = ("document_facets", "document_facet_items")
     ch = FieldBoundCH(tmp_path, *(ddl(t) for t in tables), view("document_facet_items_mv"))
-    uris = [f"kb://docs/{i:05d}-{'x' * 40}.md" for i in range(2_000)]
-    assert not ch_params.fits(uris)
+    items = [("pub", f"kb://docs/{i:05d}-{'x' * 40}.md") for i in range(2_000)]
+    assert not ch_params.fits(items)
+    first, last = items[0][1], items[-1][1]
     await _seed(
-        ch, "document_facets", [facet(uris[0], "team", "Ads"), facet(uris[-1], "team", "Search")]
+        ch,
+        "document_facets",
+        [facet(first, "team", "Ads"), facet(last, "team", "Search"), facet(last, "owner", "ada")],
     )
 
-    got = await field_values(ORG, "pub", uris, "team", per=5, ch=ch)
+    got = await items_facets(ORG, items, limit=5, field="team", ch=ch)
 
-    assert got == {uris[0]: ["Ads"], uris[-1]: ["Search"]}
+    assert got == {("pub", first): {"team": ["Ads"]}, ("pub", last): {"team": ["Search"]}}
     assert ch.statements > 1
 
 

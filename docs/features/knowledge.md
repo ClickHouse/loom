@@ -6902,8 +6902,9 @@ names the rules to walk; unset walks the first 16 by name. A paged read carries 
 derived links on its first page, whole: a graph the reply budget cuts leaves out stored
 links instead. With `as_of`, the rules walk the links as they stood then, and a
 projected facet's values are the item's now. Nothing is stored: each read computes the
-links again, so a changed or deleted link or item changes the next answer.
-`graph.derived_warnings` says why a rule answered fewer links than it could, `[]` when
+links again, so a changed or deleted link or item changes the next answer. A search's
+[link filters](#link-filters) read stored links alone, so one that names a rule matches
+none. `graph.derived_warnings` says why a rule answered fewer links than it could, `[]` when
 none did: `relation_retired` (a relation of its path is retired), `nodes`, `seeds` or
 `hub` (a bound stopped it), `rules_capped`, `rule_unreadable` or `rule_too_long` (its
 path is longer than the limit allows now). How rules are checked and walked:

@@ -64,9 +64,17 @@ SEED_DEFAULTS: dict[str, Any] = {
 }
 
 
+def _selected(sql: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """`rows` with only the columns the statement's SELECT names, as ClickHouse answers
+    them: a read that leaves a column out never sees it."""
+    named = set(re.findall(r"\w+", sql.split(" FROM ", 1)[0]))
+    return [{k: v for k, v in r.items() if k in named} for r in rows]
+
+
 class Ontology:
     """loom.namespace_ontology over RecordingCH: each key answers its newest
-    `updated_at`, the later insert on a tie, as FINAL does."""
+    `updated_at`, the later insert on a tie, as FINAL does, with the columns each read
+    selects."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.ch = RecordingCH()
@@ -91,64 +99,81 @@ class Ontology:
             r for r in self.final() if (r["org"], r["namespace"]) == (params["org"], params["ns"])
         ]
 
-    def _entry(self, _sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        return [
-            r
-            for r in self._scoped(params)
-            if (r["kind"], r["name"]) == (params["kind"], params["name"])
-        ]
+    def _entry(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return _selected(
+            sql,
+            [
+                r
+                for r in self._scoped(params)
+                if (r["kind"], r["name"]) == (params["kind"], params["name"])
+            ],
+        )
 
-    def _snapshot(self, _sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        return [
-            r
-            | {
-                "description": r["description"][: params["chars"]]
-                if r["kind"] == "entity_type"
-                else ""
-            }
-            for r in self._scoped(params)
-            if r["status"] in ("accepted", "pending") or r["kind"] == "relation_verb"
-        ]
+    def _snapshot(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return _selected(
+            sql,
+            [
+                r
+                | {
+                    "description": r["description"][: params["chars"]]
+                    if r["kind"] == "entity_type"
+                    else ""
+                }
+                for r in self._scoped(params)
+                if r["status"] in ("accepted", "pending") or r["kind"] == "relation_verb"
+            ],
+        )
 
-    def _verbs(self, _sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    def _verbs(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         """The relation verbs of the namespaces a list parameter (`namespaces`,
         `namespaces_1`, ...) names, each with its namespace; `verb_reads` notes whether
         each read was sequential."""
         self.verb_reads.append(sequential_reads_active())
         names = {ns for k, v in params.items() if k.startswith("namespaces") for ns in v}
-        return [
-            r
-            for r in self.final()
-            if r["org"] == params["org"]
-            and r["namespace"] in names
-            and r["kind"] == "relation_verb"
-        ]
+        return _selected(
+            sql,
+            [
+                r
+                for r in self.final()
+                if r["org"] == params["org"]
+                and r["namespace"] in names
+                and r["kind"] == "relation_verb"
+            ],
+        )
 
-    def _layers(self, _sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    def _layers(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         keys = {tuple(k) for k in params["keys"]}
         cut = params["chars"]
-        return [
-            r
-            | {
-                "description": r["description"]
-                if (r["kind"], r["name"]) in keys
-                else r["description"][:cut]
-                if r["kind"] == "entity_type"
-                else ""
-            }
-            for r in self._scoped(params)
-            if r["status"] == "accepted"
-            or r["kind"] == "relation_verb"
-            or (r["kind"], r["name"]) in keys
-        ]
+        return _selected(
+            sql,
+            [
+                r
+                | {
+                    "description": r["description"]
+                    if (r["kind"], r["name"]) in keys
+                    else r["description"][:cut]
+                    if r["kind"] == "entity_type"
+                    else ""
+                }
+                for r in self._scoped(params)
+                if r["status"] == "accepted"
+                or r["kind"] == "relation_verb"
+                or (r["kind"], r["name"]) in keys
+            ],
+        )
 
-    def _entries(self, _sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        return [
-            r
-            for r in self._scoped(params)
-            if params.get("kind", r["kind"]) == r["kind"]
-            and (r["kind"] == "relation_verb" or params.get("status", r["status"]) == r["status"])
-        ]
+    def _entries(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return _selected(
+            sql,
+            [
+                r
+                for r in self._scoped(params)
+                if params.get("kind", r["kind"]) == r["kind"]
+                and (
+                    r["kind"] == "relation_verb" or params.get("status", r["status"]) == r["status"]
+                )
+            ],
+        )
 
 
 @pytest.fixture

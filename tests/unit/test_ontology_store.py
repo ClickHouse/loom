@@ -17,6 +17,8 @@ from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
 T0 = datetime(2026, 5, 1, 12, 0, 0)
+# A derived rule as a register stores it.
+_RULE = '{"path":[{"direction":"out","optional":false,"relation":"fixes"}],"project":""}'
 
 
 def _row(kind: str, name: str, status: str = "accepted", **fields: Any) -> dict[str, Any]:
@@ -126,7 +128,7 @@ async def test_the_relation_verbs_of_many_namespaces_read_in_one_statement(
         _row("relation_verb", "fixes", inverse="", updated_at=T0.replace(second=1)),
         _row("relation_verb", "closes", status="tombstoned", aliases=["shuts"]),
         _row("entity_type", "service"),
-        _row("relation_verb", "tracks", namespace="ops"),
+        _row("relation_verb", "tracks", namespace="ops", derived_json=_RULE),
         _row("relation_verb", "blocks", namespace="other"),
     ):
         await store.insert_entry(row, ch=ch)  # type: ignore[arg-type]
@@ -137,6 +139,7 @@ async def test_the_relation_verbs_of_many_namespaces_read_in_one_statement(
         ("ops", "tracks", "accepted"),
     ]
     assert rows[0]["aliases"] == ["shuts"] and rows[1]["inverse"] == ""
+    assert [r["derived_json"] for r in rows] == ["", "", _RULE]
 
 
 async def test_the_layers_read_holds_the_snapshots_rows_and_each_key_whole(
@@ -149,6 +152,7 @@ async def test_the_layers_read_holds_the_snapshots_rows_and_each_key_whole(
         _row("entity_type", "draft", status="pending", description="y" * 20),
         _row("entity_type", "other", status="pending"),
         _row("relation_verb", "closes", status="pending", description="long text"),
+        _row("relation_verb", "affects", derived_json=_RULE),
         _row("attribute", "pet", status="tombstoned"),
     ):
         await store.insert_entry(row, ch=ch)  # type: ignore[arg-type]
@@ -158,12 +162,15 @@ async def test_the_layers_read_holds_the_snapshots_rows_and_each_key_whole(
         ("attribute", "pet", "tombstoned", ""),
         ("entity_type", "draft", "pending", "y" * 20),
         ("entity_type", "service", "accepted", "xxxxx"),
+        ("relation_verb", "affects", "accepted", ""),
         ("relation_verb", "closes", "pending", ""),
     ]
     assert set(store.ROW_COLUMNS) - {"org", "namespace"} <= set(rows[2])
     assert rows[2]["usage_notes"] == "notes"
+    # A save of a rule compares, keeps and digests its stored path.
+    assert [r["derived_json"] for r in rows] == ["", "", "", _RULE, ""]
     unkeyed = await store.read_layers("acme", "eng", keys=[], chars=5, ch=ch)  # type: ignore[arg-type]
-    assert [r["name"] for r in unkeyed] == ["service", "closes"]
+    assert [r["name"] for r in unkeyed] == ["service", "affects", "closes"]
 
 
 async def test_the_live_code_refs_leave_out_retired_entries(tmp_path: Path) -> None:

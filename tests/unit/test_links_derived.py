@@ -10,17 +10,22 @@ rule's name is read as a link."""
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 from collections.abc import Callable
 from typing import Any
 
 import pytest
 
+from server.core.errors import ReplyBudgetTooSmallError
+from server.core.read_envelope import ReplyBudget, bind_budget
 from server.identity.domain import relations
 from server.identity.domain.relations import RelationDef
 from server.knowledge.api.models_knowledge import KnowledgeGetInput
-from server.knowledge.app import facet_reads, item_links_read, links_derived
+from server.knowledge.app import item_links_read, links_derived
 from server.knowledge.domain.derived_rules import DerivedRule, Step, to_json
+from server.knowledge.store import document_facets
+from server.observability import metrics
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from server.settings import settings
 from tests.fixtures.links.link_world import ORG, LinkWorld, next_call
@@ -53,7 +58,7 @@ class Derived:
         self.value_reads: list[tuple[list[tuple[str, str]], str, int]] = []
         monkeypatch.setattr(item_links_read, "load_relations", self._relations)
         monkeypatch.setattr(links_derived, "node_links", self._node_links)
-        monkeypatch.setattr(facet_reads, "values_of", self._values_of)
+        monkeypatch.setattr(document_facets, "items_facets", self._items_facets)
 
     async def _relations(self, org: str, namespace: str) -> relations.RelationIndex:
         return relations.index(self.defs)
@@ -75,12 +80,12 @@ class Derived:
         self.finished.append(n)
         return found
 
-    async def _values_of(
-        self, org: str, stored: list[tuple[str, str]], field: str, *, per: int
-    ) -> dict[tuple[str, str], list[str]]:
+    async def _items_facets(
+        self, org: str, items: list[tuple[str, str]], *, limit: int, field: str
+    ) -> dict[tuple[str, str], dict[str, list[str]]]:
         assert org == ORG
-        self.value_reads.append((list(stored), field, per))
-        return {s: self.values[s] for s in stored if s in self.values}
+        self.value_reads.append((list(items), field, limit))
+        return {s: {field: self.values[s]} for s in items if s in self.values}
 
     async def get(self, uri: str = SEED, **links: Any) -> dict[str, Any]:
         inp = KnowledgeGetInput(
@@ -222,6 +227,8 @@ async def test_a_hub_past_the_first_step_is_not_walked_through(
     world: LinkWorld, derived: Derived, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(settings, "knowledge_links_hub_degree", 3)
+    outcomes: list[str] = []
+    monkeypatch.setattr(metrics, "record_derived_evaluation", outcomes.append)
     derived.defs = [rule("owned_by", FIXES, MEMBER_OF)]
     for i in range(3):
         world.doc(f"teams/t{i}.md")
@@ -232,7 +239,8 @@ async def test_a_hub_past_the_first_step_is_not_walked_through(
 
     assert {k: e["via"] for k, e in edges(graph).items()} == {("owned_by", TEAM): [ISSUE_2]}
     assert graph["derived_warnings"] == [{"rule": "owned_by", "reason": "hub", "relation": ""}]
-    assert graph["truncated"] is False
+    # A hub alone cuts nothing: the walk counts as ok.
+    assert graph["truncated"] is False and outcomes == ["ok"]
 
 
 async def test_the_item_read_is_never_a_hub_and_a_bounded_middle_is(
@@ -286,14 +294,17 @@ async def test_the_node_cap_the_links_read_left_bounds_the_rules(
 async def test_a_step_past_the_frontier_bound_stops_the_walk(
     derived: Derived, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(links_derived, "FRONTIER_MAX", 1)
+    # The bound of the items a links read starts from bounds a step's items too.
+    monkeypatch.setattr(settings, "knowledge_links_traverse_max_seeds", 1)
+    outcomes: list[str] = []
+    monkeypatch.setattr(metrics, "record_derived_evaluation", outcomes.append)
     derived.defs = [rule("owned_by", FIXES, MEMBER_OF)]
 
     graph = await derived.get()
 
     assert edges(graph) == {} and len(derived.calls) == 1
     assert graph["derived_warnings"] == [{"rule": "owned_by", "reason": "seeds", "relation": ""}]
-    assert graph["truncated"] is True
+    assert graph["truncated"] is True and outcomes == ["cut"]
 
 
 @pytest.mark.parametrize("member_of", [RelationDef("member_of", status="tombstoned"), None])
@@ -453,6 +464,30 @@ async def test_the_derived_links_join_a_graph_the_reply_budget_cuts_whole(
         ("owned_by", TEAM, True),
     ]
     assert graph["cut"]["reason"] == "reply_budget"
+
+
+async def test_a_graph_its_derived_links_alone_overflow_offers_to_leave_them_out(
+    world: LinkWorld, derived: Derived
+) -> None:
+    """Fails when the refusal offers only fields that leave the derived links whole: a
+    client that narrows as told would be refused again."""
+    derived.defs = [rule("owned_by", FIXES, MEMBER_OF)]
+    inp = KnowledgeGetInput(org=ORG, namespace="pub", source_uri=SEED, links={"derived": True})
+    walk = await links_derived.add(
+        inp, await item_links_read.read_links(inp, world.seed_row(SEED), call={})
+    )
+    room = item_links_read.Room(0, lambda graph: len(graph.edges), "reply_budget")
+    plain = dataclasses.replace(walk, derived=links_derived.DerivedGraph())
+
+    with bind_budget(ReplyBudget(100, "call")):
+        with pytest.raises(ReplyBudgetTooSmallError) as refused:
+            item_links_read.answer_graph(walk, room)
+        with pytest.raises(ReplyBudgetTooSmallError) as plain_refused:
+            item_links_read.answer_graph(plain, room, graph_only=True)
+
+    narrow = ["links.limit", "links.depth", "links.relations"]
+    assert refused.value.extra["narrow"] == [*narrow, "links.derived"]
+    assert plain_refused.value.extra["narrow"] == narrow
 
 
 def test_the_rules_a_read_walks_and_why_others_are_left_out(

@@ -144,6 +144,43 @@ async def test_a_status_only_register_keeps_the_rule(
     assert fleet == [DERIVED_RULES_MIGRATION]
 
 
+async def test_an_edit_of_an_accepted_rule_stores_its_new_path(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    await _register(name="affects", derived=PATH)
+    clock[0] = T0 + timedelta(minutes=1)
+    out = await _register(name="affects", derived={"path": [{"relation": "fixes"}]})
+    assert out.written and table.final()[0]["derived_json"] == (
+        '{"path":[{"direction":"out","optional":false,"relation":"fixes"}],"project":""}'
+    )
+    assert out.previous.derived.project == "team" and out.entry.derived.project == ""
+
+
+async def test_a_tombstone_sent_with_the_listed_digest_keeps_the_rule(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """Fails when the register digests its stored row without the rule, which the list's
+    digest covers: every save sent with it would be refused as moved."""
+    await _register(name="affects", derived=PATH)
+    [listed] = (await _list(origin="namespace")).entries
+    clock[0] = T0 + timedelta(minutes=1)
+    out = await _register(name="affects", status="tombstoned", if_match_sha256=listed.sha256)
+    assert out.written and out.previous.sha256 == listed.sha256
+    assert table.final()[0]["status"] == "tombstoned"
+    assert table.final()[0]["derived_json"] == STORED
+
+
+async def test_a_rule_is_no_memory_verb(table: Ontology, fleet: list[int]) -> None:
+    # Its name computes links at read: the extraction prompt never offers it, and a memory
+    # fact under it is not one of the namespace's verbs.
+    await _register(name="closes", inverse="closed_by")
+    await _register(name="affects", derived=PATH)
+    snap = await onto.load_snapshot("acme", "eng")
+    assert [e.name for e in snap.entries] == ["closes"]
+    assert list(snap.relation_map.defs) == ["closes"]
+    assert snap.relations.relations["affects"].derived == STORED
+
+
 async def test_before_the_fleet_runs_the_migration_a_rule_waits_and_nothing_is_written(
     table: Ontology, monkeypatch: pytest.MonkeyPatch
 ) -> None:

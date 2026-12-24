@@ -334,23 +334,6 @@ def _served(span: tuple[int, int], cuts: Sequence[tuple[int, int]]) -> tuple[int
     return s - shift, e - shift
 
 
-async def values_of(
-    org: str, stored: Sequence[tuple[str, str]], field: str, *, per: int
-) -> dict[tuple[str, str], list[str]]:
-    """Each item's live values of `field`, sorted, at most `per`, by where it is stored
-    (`(namespace, source_uri)`, a mirrored copy's mirror and suffixed address): one keyed
-    read per namespace. An item that holds none is absent. The caller has checked that
-    the reader reads each item."""
-    by_namespace: dict[str, list[str]] = {}
-    for namespace, uri in stored:
-        by_namespace.setdefault(namespace, []).append(uri)
-    out: dict[tuple[str, str], list[str]] = {}
-    for namespace, uris in by_namespace.items():
-        found = await document_facets.field_values(org, namespace, uris, field, per=per)
-        out |= {(namespace, uri): values for uri, values in found.items()}
-    return out
-
-
 # {field: how the sources in scope declare it}
 type DeclaredFields = Mapping[str, DeclaredField]
 # {(namespace, name): source id} of live sources

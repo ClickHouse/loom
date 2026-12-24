@@ -221,7 +221,8 @@ CONTEXT_FIELD_DESCRIPTIONS: dict[tuple[str, str], str] = {
         "Only these answer fields; each answer keeps found, its address and the span it holds."
     ),
     ("loom_fetch", "links"): (
-        "Walk the document's links into graph: depth (1 by default), relations, direction, limit."
+        "Walk links into graph: depth (1 by default), relations, direction, limit; derived: "
+        "links the namespace's rules compute."
     ),
     ("loom_query", "calls"): "Operations to run at once, each as a catalogue hit names it.",
     ("loom_query", "handle"): (

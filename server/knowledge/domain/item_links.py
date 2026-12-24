@@ -1237,11 +1237,13 @@ def hub_order(links: Iterable[LogicalLink]) -> list[LogicalLink]:
 class WalkLimits:
     """The bounds of one links read, read from the settings once a request so one read
     never mixes values: the hops it walks, the nodes one answer lists (the items read
-    included) and the visible links past which a node it reaches is a hub."""
+    included), the visible links past which a node it reaches is a hub, and the most
+    items one step of a derived rule reads from: as many as a links read starts from."""
 
     max_hops: int
     max_nodes: int
     hub_degree: int
+    max_seeds: int
 
 
 class WalkPoint(NamedTuple):

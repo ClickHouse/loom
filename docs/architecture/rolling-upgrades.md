@@ -17681,6 +17681,7 @@ in ClickHouse as before.
      nothing is rewritten back and N-1 reads N's rows the same way.
      `tests/unit/test_ledger_scrub_args.py` checks N's side; the mixed-version gate does
      not check this rule.
+
 753. **Search ranks what is settled and holds here above what does not** (no migration; a new
      score component): N's `memory.search` and `search.query` move an undecided memory, one
      that applies only to another session, branch or person than the request's, and one

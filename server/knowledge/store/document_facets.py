@@ -203,28 +203,38 @@ _ITEMS: Final = (
     f"FROM {FACET_ITEMS_TABLE} FINAL "
     "WHERE org = {org:String} AND namespace IN {nss:Array(String)} "
     "AND (namespace, source_uri) IN {items:Array(Tuple(String, String))} AND removed = 0 "
+)
+_ITEMS_ORDER: Final = (
     "ORDER BY namespace, source_uri, field, value LIMIT {n:UInt32} BY namespace, source_uri"
 )
 
 
 async def items_facets(
-    org: str, items: Sequence[tuple[str, str]], *, limit: int, ch: _CHClient | None = None
+    org: str,
+    items: Sequence[tuple[str, str]],
+    *,
+    limit: int,
+    field: str | None = None,
+    ch: _CHClient | None = None,
 ) -> dict[tuple[str, str], dict[str, list[str]]]:
     """The live facet values of each of `items` (namespace, source_uri), by field, each
-    field's values sorted, at most `limit` an item: one keyed read of the item-keyed table
-    per parameter's worth of items. An item with none is absent."""
+    field's values sorted, at most `limit` an item, of `field` alone when it is set: one
+    keyed read of the item-keyed table per parameter's worth of items. An item with none
+    is absent."""
     client = ch or _default_client()
+    one = "" if field is None else "AND field = {field:String} "
+    sql = f"{_ITEMS}{one}{_ITEMS_ORDER}"
     out: dict[tuple[str, str], dict[str, list[str]]] = {}
     for part in ch_params.chunks(sorted(set(items))):
-        rows = await client.query_all(
-            _ITEMS,
-            params={
-                "org": org,
-                "nss": sorted({ns for ns, _ in part}),
-                "items": part,
-                "n": limit,
-            },
-        )
+        params: dict[str, Any] = {
+            "org": org,
+            "nss": sorted({ns for ns, _ in part}),
+            "items": part,
+            "n": limit,
+        }
+        if field is not None:
+            params["field"] = field
+        rows = await client.query_all(sql, params=params)
         for r in rows:  # read by item, field, then value
             by_field = out.setdefault((str(r["namespace"]), str(r["source_uri"])), {})
             by_field.setdefault(str(r["field"]), []).append(str(r["value"]))
@@ -299,41 +309,6 @@ async def context_facets(
         for r in rows:
             owner = (str(r["namespace"]), str(r["source_uri"]))
             out.setdefault(owner, {})[str(r["field"])] = str(r["only"])
-    return out
-
-
-# Each item's live values of one field, by the item-keyed table's key prefix
-# `(org, namespace, source_uri, field)`, the first `per` of an item by value.
-_FIELD_VALUES: Final = (
-    "SELECT source_uri, value "
-    f"FROM {FACET_ITEMS_TABLE} FINAL "
-    "WHERE org = {org:String} AND namespace = {ns:String} "
-    "AND source_uri IN {uris:Array(String)} AND field = {field:String} AND removed = 0 "
-    "ORDER BY source_uri, value LIMIT {per:UInt32} BY source_uri"
-)
-
-
-async def field_values(
-    org: str,
-    namespace: str,
-    uris: Sequence[str],
-    field: str,
-    *,
-    per: int,
-    ch: _CHClient | None = None,
-) -> dict[str, list[str]]:
-    """`source_uri` -> its live values of `field`, sorted, at most `per`, for each of
-    `uris` stored in `namespace` that holds one: one keyed read per form field's worth of
-    URIs; none for no URI."""
-    client = ch or _default_client()
-    out: dict[str, list[str]] = {}
-    for part in ch_params.chunks(sorted(set(uris))):
-        rows = await client.query_all(
-            _FIELD_VALUES,
-            params={"org": org, "ns": namespace, "uris": part, "field": field, "per": per},
-        )
-        for r in rows:
-            out.setdefault(str(r["source_uri"]), []).append(str(r["value"]))
     return out
 
 

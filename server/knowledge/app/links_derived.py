@@ -36,7 +36,6 @@ from server.core.ch import plain_reads, query_tag
 from server.identity.domain.relations import RelationIndex, fold
 from server.knowledge.api.models_knowledge import KnowledgeGetInput
 from server.knowledge.api.models_links import DerivedWarning, GraphEdge, GraphNode
-from server.knowledge.app import facet_reads
 from server.knowledge.app.item_links_read import (
     Address,
     LinkWalk,
@@ -55,6 +54,7 @@ from server.knowledge.app.source_access import Admitted
 from server.knowledge.domain import derived_rules
 from server.knowledge.domain.derived_rules import DerivedRule
 from server.knowledge.domain.item_links import AuthorityTerms
+from server.knowledge.store import document_facets
 from server.observability import label_cap, metrics
 from server.observability.budget_shape import note_budget_shape
 from server.settings import settings
@@ -67,7 +67,6 @@ DERIVED_SHAPE: Final = "derived"
 RULES_PER_READ: Final = 16  # not a setting: rules one read walks when links.relations names none
 VALUES_PER_END: Final = 32  # not a setting: projected facet values per linked item
 RULES_AT_ONCE: Final = 4  # not a setting: rules one read walks concurrently
-FRONTIER_MAX: Final = 50  # not a setting: the items one step of a rule reads the links of
 
 WarningReason = Literal["nodes", "seeds", "hub"]
 
@@ -203,6 +202,7 @@ class _Walk:
 
     seed: SeedRef
     nodes_left: int
+    max_seeds: int
     frontier: dict[Address, tuple[Resolved, _Path]] = field(default_factory=dict)
     ends: dict[Address, tuple[Resolved, _Path]] = field(default_factory=dict)
     seen: set[Address] = field(default_factory=set)
@@ -212,8 +212,8 @@ class _Walk:
 
     def bound(self) -> WarningReason | None:
         """The bound that stops the walk before its next step: a frontier past
-        FRONTIER_MAX (`seeds`), or no budget left (`nodes`); None when neither does."""
-        if len(self.frontier) > FRONTIER_MAX:
+        `max_seeds` items (`seeds`), or no budget left (`nodes`); None when neither does."""
+        if len(self.frontier) > self.max_seeds:
             return "seeds"
         if len(self.seen) >= self.nodes_left:
             return "nodes"
@@ -237,11 +237,12 @@ async def _walk(
 ) -> tuple[DerivedGraph, int]:
     """One rule's derived links from the item read, and the budget it used: one of
     `nodes_left` per distinct item it reaches. A rule over a relation that is no longer
-    an accepted stored relation reads nothing. A step past FRONTIER_MAX items, or past
-    the node budget, stops the walk; past the first step an item with more than
-    knowledge_links_hub_degree links is a hub that no path continues through. Each (end,
-    path) keeps the first path that reached it, the shortest, preferring one of strong
-    links alone at the same length."""
+    an accepted stored relation reads nothing. A step from more items than a links read
+    starts from (knowledge_links_traverse_max_seeds), or past the node budget, stops the
+    walk and cuts it; past the first step an item with more than
+    knowledge_links_hub_degree links is a hub that no path continues through, which
+    warns but cuts nothing. Each (end, path) keeps the first path that reached it, the
+    shortest, preferring one of strong links alone at the same length."""
     started = time.perf_counter()
     seed = seeded.seed
     retired = next((s.relation for s in rule.path if not _stored(seeded.ix, s.relation)), None)
@@ -251,7 +252,12 @@ async def _walk(
         return DerivedGraph(warnings=[warning]), 0
     end_at = derived_rules.end_steps(rule)
     start = Resolved(seed.address, seed.namespace, seed.shown_namespace, seed.source_uri, "live")
-    walk = _Walk(seed, nodes_left, {(seed.namespace, seed.source_uri): (start, _Path((), False))})
+    walk = _Walk(
+        seed,
+        nodes_left,
+        seeded.lim.max_seeds,
+        {(seed.namespace, seed.source_uri): (start, _Path((), False))},
+    )
     for i, step in enumerate(rule.path):
         if not walk.frontier or walk.spent:  # nothing to step from, or the budget ran out
             break
@@ -264,6 +270,7 @@ async def _walk(
                 walk.ends.setdefault(stored, found)
     out = await _answer(seeded.scope.org, seed, rule, walk.ends)
     out.warnings = [DerivedWarning(rule=rule.name, reason=r) for r in walk.reasons]
+    # A hub leaves out the paths through one item; the node and seed bounds stop the walk.
     out.cut = bool(walk.reasons.keys() - {"hub"})
     metrics.record_link_read(
         time.perf_counter() - started,
@@ -296,6 +303,7 @@ async def _step(
             terms,
             want,
             hub_degree=hub_degree,
+            skip=(),  # the step's relation is a stored one (`_stored`), never a rule
             at=seeded.at,
             valid_at=seeded.valid_at,
         )
@@ -350,9 +358,11 @@ async def _answer(
     """The edges from `seed` to each of `ends` and the nodes they pass, each at the first
     hop it is reached, with the rule's facet values read by each end's stored address and
     the nodes' kinds in one read (`item_links_read.with_kinds`)."""
-    values: dict[Address, list[str]] = {}
+    values: dict[Address, dict[str, list[str]]] = {}
     if rule.project and ends:
-        values = await facet_reads.values_of(org, list(ends), rule.project, per=VALUES_PER_END)
+        values = await document_facets.items_facets(
+            org, list(ends), limit=VALUES_PER_END, field=rule.project
+        )
     edges: list[GraphEdge] = []
     hops: dict[Address, tuple[Resolved, int]] = {}
     for stored, (end, path) in ends.items():
@@ -369,7 +379,11 @@ async def _answer(
                     "hop": len(path.via) + 1,
                     "derived": True,
                     "via": [v.address for v in path.via],
-                    "projected": {rule.project: values.get(stored, [])} if rule.project else None,
+                    "projected": (
+                        {rule.project: values.get(stored, {}).get(rule.project, [])}
+                        if rule.project
+                        else None
+                    ),
                 }
             )
         )

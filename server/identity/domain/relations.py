@@ -157,6 +157,9 @@ class RelationIndex:
     # fold(spelling) -> (name, is_inverse); a spelling two namespace entries claim, or one
     # an entry this build cannot read may hold, is absent
     spellings: Mapping[str, tuple[str, bool]]
+    # the names of its derived rules, sorted: a link read reads no row stored under one,
+    # since a relation tombstoned before its name became a rule keeps its rows
+    derived_names: tuple[str, ...] = ()
 
     def get(self, name: str) -> RelationDef | None:
         return self.relations.get(name)
@@ -165,11 +168,6 @@ class RelationIndex:
         """The relation's inverse; '' when it has none or is not registered."""
         rel = self.relations.get(name)
         return rel.inverse if rel else ""
-
-    def derived_names(self) -> list[str]:
-        """The names of its derived rules, sorted. A links read reads no row stored under
-        one: a relation tombstoned before its name became a rule keeps its rows."""
-        return sorted(name for name, rel in self.relations.items() if rel.derived)
 
 
 @cache
@@ -454,7 +452,8 @@ def _merged(namespace_rows: Sequence[RelationDef], unreadable: Collection[str]) 
             second,
             len(dropped),
         )
-    return RelationIndex(relations=relations, spellings=spellings)
+    derived = tuple(sorted(name for name, rel in relations.items() if rel.derived))
+    return RelationIndex(relations=relations, spellings=spellings, derived_names=derived)
 
 
 def normalise(

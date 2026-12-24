@@ -4682,10 +4682,10 @@ settings:
   # `links_capped`, not stored. [live]
   # knowledge_links_per_item_max: 2000
 
-  # The visible links past which a node a links read reaches is a hub, listed and not
-  # walked through, and an item a derived rule's walk reaches one no path passes (an
-  # item read is always walked); and the links one read page takes per address key past
-  # the links a read wants, 10 to 100,000. [live]
+  # The visible links past which a node a links read reaches is a hub: listed, not
+  # walked through, and passed by no derived rule's path (an item read is always
+  # walked). Also the links one read page takes per address key past the links a read
+  # wants, 10 to 100,000. [live]
   # knowledge_links_hub_degree: 200
 
   # The most nodes one links read answers, the items read included, 100 to 20,000; past
@@ -4722,7 +4722,8 @@ settings:
 
   # The most items one links read starts from, 1 to 200 (the wire bound of `items`); a
   # `knowledge.get` with `links` and more `items` is refused with 422 `limit_exceeded`
-  # naming this setting. [live]
+  # naming this setting. A step of a derived rule from more items stops the rule's walk
+  # with warning `seeds`. [live]
   # knowledge_links_traverse_max_seeds: 50
 
   # The most relation steps a derived rule's path holds, 1 to 4; a longer path is

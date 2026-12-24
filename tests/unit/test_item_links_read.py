@@ -279,7 +279,7 @@ async def links_of(
 ) -> item_links_read.NodeLinks:
     """`seed`'s strong links as `node_links` reads them, under the hub degree set now."""
     terms, hub = authority_terms(scope, "strong"), settings.knowledge_links_hub_degree
-    return (await node_links(scope, [seed], [], terms, want, hub_degree=hub))[seed]
+    return (await node_links(scope, [seed], [], terms, want, hub_degree=hub, skip=()))[seed]
 
 
 async def test_stored_ends_are_kept_as_stored_and_every_owner_is_checked(
@@ -296,8 +296,10 @@ async def test_stored_ends_are_kept_as_stored_and_every_owner_is_checked(
     terms, hub = authority_terms(scope, "strong"), settings.knowledge_links_hub_degree
     seed = item_links_read.SeedRef("", "", SEED, "pub", (key(ORG, SEED),))
 
-    resolved = (await node_links(scope, [seed], [], terms, 10, hub_degree=hub))[seed]
-    stored = (await node_links(scope, [seed], [], terms, 10, hub_degree=hub, ends="stored"))[seed]
+    resolved = (await node_links(scope, [seed], [], terms, 10, hub_degree=hub, skip=()))[seed]
+    stored = (
+        await node_links(scope, [seed], [], terms, 10, hub_degree=hub, skip=(), ends="stored")
+    )[seed]
 
     assert resolved.links == []
     assert [link.other_address for link in stored.links] == [canonical(pr)]

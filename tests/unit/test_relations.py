@@ -356,6 +356,8 @@ def test_a_derived_rule_claims_its_name_and_is_served_as_stored() -> None:
     # A seed name taken by a rule keeps none of the seed's fields or spellings.
     assert ix.relations["blocks"] == RelationDef("blocks", derived=_RULE)
     assert "blocked_by" not in ix.spellings
+    # The names no links read reads a row under, built once with the index.
+    assert ix.derived_names == ("affects", "blocks") and index(()).derived_names == ()
 
 
 def test_a_derived_rule_and_a_relation_may_not_share_a_spelling() -> None:
