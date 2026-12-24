@@ -1470,9 +1470,9 @@ settings:
   # [live]
   # assistant_turn_key_window_s: 3600
 
-  # Characters of the source catalogue in a corpus answer's system block; past it, item
-  # descriptions, then item names, then counts and dates are left out, and a line says
-  # so. [live]
+  # Characters of the source catalogue in a corpus answer's system block. A facet-fields
+  # line takes up to a quarter of it first; past the rest, item descriptions, then item
+  # names, then counts and dates are left out, and a line says so. [live]
   # assistant_catalog_chars: 12000
 
   # Characters of the namespace guide in a corpus answer's system block, its heading and
@@ -4762,7 +4762,7 @@ settings:
 
   # The Wilson lower bound an extractor version's audited precision must reach to serve
   # strong links, 0.5 to 1.0: a deployment extractor serves leads until it does, a
-  # default one once its labels show it below. [live]
+  # default one once its labels put it under the floor. [live]
   # knowledge_extractor_precision_floor: 0.95
 
   # The labels an extractor version's audit needs before it gives any verdict, 20 to
@@ -5562,8 +5562,8 @@ settings:
   # memory_clean_up_interval_s: 86400
 
   # Seconds the automatic clean-up waits, instead of `memory_clean_up_interval_s`, after
-  # a pass that left namespaces for the next one: 500 done, or the pass's time over (1
-  # to 3600). [restart]
+  # a pass that stopped with namespaces left: more than its page of 500, or too little
+  # time before its deadline to take another (1 to 3600). [restart]
   # memory_clean_up_behind_interval_s: 300
 
   # `demote` multiplies confidence by this factor, never below

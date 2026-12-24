@@ -80,7 +80,8 @@ class PartIn(ClosedModel):
     # named operation of live.query).
     kind: dom.PartKind
     # The op's request, less the fields each call supplies (org, agent, user_id,
-    # session_id, read_scope, audience, run_id, deadline_ms, reply_chars).
+    # session_id, read_scope, audience, run_id, deadline_ms, reply_chars,
+    # include_per_item).
     request: dict[str, Any] = Field(default_factory=dict)
     # The request fields filled at run from a parameter or an earlier part.
     bindings: list[BindingIn] = Field(

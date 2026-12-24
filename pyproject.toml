@@ -84,8 +84,10 @@ dependencies = [
   # The conflict resolver's sibling check and the Postgres memory authority's admission check.
   "numpy>=1.26",
   # lemmagen3 (the English lemmatizer) is the `[lemma]` extra below, not a
-  # core dep: it ships no wheel and compiles against Python.h, and a host
-  # that only wants the `loom` CLI (`loom up`) may have no build toolchain.
+  # core dep. The lockfile ships wheels for CPython 3.12 through 3.14 on
+  # macOS, Linux x86_64 and Windows. A platform with no wheel, such as Linux
+  # arm64, compiles against Python.h. A host that only wants the `loom` CLI
+  # (`loom up`) installs neither this extra nor a toolchain.
 ]
 
 [project.optional-dependencies]

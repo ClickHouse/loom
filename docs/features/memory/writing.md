@@ -1816,7 +1816,11 @@ They answer predicate questions without parsing text.
 
 - A field has a `type` (`string`, `number`, `integer`, `boolean`) and may be `required`,
   an `identity` field, an enum (`enum_values`), or constrained (`pattern`, `min_length`,
-  `max_length`, `min_value`, `max_value`).
+  `max_length`, `min_value`, `max_value`). A `pattern` is an RE2 regular expression of at
+  most 256 characters that compiles within 1 MiB of memory; a declaration with one past
+  either bound is refused (`BAD_CONSTRAINT`). Many copies of a wide character class are
+  past the memory bound, written out or as a long counted repeat such as `^\pL{1,64}$`:
+  write `^\pL+$` and bound the length with `min_length` and `max_length`.
 - Identity fields derive the key when none is given (`key_source="identity"`), so two
   writes of one entity land on one record. A name-like field (`name`, `title`, `label`,
   `*_name`, `*_title`, `*_label`) keys on its words without case, a leading article or a

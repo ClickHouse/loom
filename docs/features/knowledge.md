@@ -2762,10 +2762,11 @@ operation's own input and checks:
 | `live`    | one named operation of `live.query`: its request holds `op` (`<namespace>/<live source>/<operation>`) and only `params`, `fields` and `max_rows` |
 
 A part's request leaves out what each call supplies: `org`, `agent`, `user_id`,
-`session_id`, `read_scope`, `audience`, `run_id`, `deadline_ms` and `reply_chars`. A
-`search` part sets no `namespaces` and no `namespace_scope` other than `this`, a `fetch`
-part's `items` name no `namespace` of their own, and a `live` part never names another
-composite read.
+`session_id`, `read_scope`, `audience`, `run_id`, `deadline_ms`, `reply_chars` and
+`include_per_item`. Every part reads per-item content as the `live.query` call that runs
+it asks (`include_per_item`); a part cannot set its own. A `search` part sets no
+`namespaces` and no `namespace_scope` other than `this`, a `fetch` part's `items` name no
+`namespace` of their own, and a `live` part never names another composite read.
 
 A binding fills one field of a part's request when the composite runs. `path` is the
 field, dotted (`links.depth`), and a `name[]` segment maps a list into objects:
