@@ -266,8 +266,8 @@ name one since to run only if the query log shows that table lacks it. The resum
 check refuses, until the same flag, on a cut of the old table's listing, or of the live
 table's on a table with steps. The swap or a later check of the resume stops (exit 6),
 naming what to check or run by hand. `python -P -m scripts.ops.table_rebuild --help` and
-step 2 of the [upgrade procedure](../operations/upgrades.md#upgrade-procedure) give each
-case, its refusal and what to run.
+[after a table rebuild stops](../operations/upgrades.md#after-a-table-rebuild-stops) give
+each case, its refusal and what to run.
 
 The target keeps the table's columns (so the swap is additive), and its sort key keeps the
 old key's columns, reordered: that key is also what a `ReplacingMergeTree` merges on. The
