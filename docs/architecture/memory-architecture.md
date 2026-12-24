@@ -398,23 +398,30 @@ every selection for as long as its calls go on being held.
 
 The statement that picks the window keeps only the keys that hold a due stub row, its key
 set, and skips every row below the oldest due stub row's version, its floor. A key counts
-in the key set even once the worker filled it, until a merge drops its stub row. A stub
-row in another month's partition than the key's newest row never merges with it: a stub
-queued from its memory row (the orphan scan, `memory.reindex`'s check of the heads it
-rewrote, a profile's re-embed, a Postgres lane's stub for a copied revision such as a pin,
-a touch or a status, `namespace.restore`, `loom instance import`, `loom reconcile`) takes
-the memory's month, and a write before the fill puts the key's newest row in the current
-month. A row of the memory's month written above a stub of the current month strands that
-stub the same way: `memory.reindex`'s fills take the memory's month, while
-`namespace.rollback` and a Postgres lane's stub document write theirs in the current
-month. Every pass, an idle one too, reads the granules of each such key, and its stub
-row's version can set the floor. Past 10,000 keys with a due stub row, the key set no
-longer prunes the statement through the primary index. It then reads the key and flag
-columns, never the vectors, of the namespaces that hold a due stub row, from the oldest
-one's version on. A due stub as old as their rows (the orphan scan and `loom reconcile`
-queue one at its memory's version) makes it read those namespaces whole. Past 10,000 such
-namespaces, the namespace set stops pruning too, and the read takes those columns of every
-namespace from that version on.
+in the key set even once the worker filled it, until a merge drops its stub row.
+
+A stub row in another month's partition than the key's newest row never merges with it. A
+stub queued from its memory row takes the memory's month, and a write before the fill puts
+the key's newest row in the current month. These queue a stub from its memory row:
+
+- the orphan scan;
+- `memory.reindex`'s check of the heads it rewrote;
+- a profile's re-embed;
+- a Postgres lane's stub for a copied revision, such as a pin, a touch or a status;
+- `namespace.restore`, `loom instance import` and `loom reconcile`.
+
+A row of the memory's month written above a stub of the current month strands that stub
+the same way: `memory.reindex`'s fills take the memory's month, while `namespace.rollback`
+and a Postgres lane's stub document write theirs in the current month. Every pass, an idle
+one too, reads the granules of each such key, and its stub row's version can set the
+floor.
+
+Past 10,000 keys with a due stub row, the key set no longer prunes the statement through
+the primary index. It then reads the key and flag columns, never the vectors, of the
+namespaces that hold a due stub row, from the oldest one's version on. A due stub as old
+as their rows (the orphan scan and `loom reconcile` queue one at its memory's version)
+makes it read those namespaces whole. Past 10,000 such namespaces, the namespace set stops
+pruning too, and the read takes those columns of every namespace from that version on.
 
 ### Repair walks
 
