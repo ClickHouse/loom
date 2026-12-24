@@ -29,7 +29,7 @@ DIRECT_SOURCE_ID: Final = "org-identity-direct"
 ORG_SOURCE_NAME: Final = "org-identity"
 # The migration whose build reads the org identity rows and the option: nothing designates
 # a source, so no turn writes them, until every live process runs it.
-ORG_IDENTITY_MIGRATION: Final = 398
+ORG_IDENTITY_MIGRATION: Final = 401
 
 # A directory person's states (`loom.org_identity_people.state`).
 ACTIVE: Final = "active"
