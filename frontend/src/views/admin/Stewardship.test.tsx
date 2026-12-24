@@ -484,7 +484,11 @@ describe("the Stewardship tab", () => {
     render(<StewardshipPanel />);
     expect(await screen.findByText(/A namespace admin adds a shared memory or document/)).toBeVisible();
     expect(screen.queryByRole("button", { name: "Open Memories" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Add for review" })).toBeNull();
+    const add = screen.getByRole("button", { name: "Add for review" });
+    expect(add).toHaveAttribute("aria-disabled", "true");
+    expect(add).toHaveAccessibleDescription(NEEDS_ADMIN);
+    await userEvent.click(add);
+    expect(screen.queryByRole("dialog", { name: "Add for review" })).toBeNull();
   });
 
   // Fails when a build without the op shows an error banner, or a real failure shows no Retry.

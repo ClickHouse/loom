@@ -267,10 +267,12 @@ export function StewardshipPanel() {
     if (changed) reviewDecided();
   };
 
-  const add = !assignReason && (
-    <Button type="primary" htmlType="button" onClick={() => setAdding(true)}>
-      Add for review
-    </Button>
+  const add = (
+    <Unavailable reason={assignReason}>
+      <Button type="primary" htmlType="button" onClick={() => setAdding(true)}>
+        Add for review
+      </Button>
+    </Unavailable>
   );
   return (
     <div className="flex flex-col gap-3">
@@ -280,12 +282,10 @@ export function StewardshipPanel() {
           icon="users"
           title={fallback ? "No items assigned for review" : "No review owners yet"}
           actions={
-            !assignReason && (
-              <>
-                {add}
-                <ReviewItemLinks />
-              </>
-            )
+            <>
+              {add}
+              {!assignReason && <ReviewItemLinks />}
+            </>
           }
           description={
             assignReason

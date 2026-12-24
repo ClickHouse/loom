@@ -322,7 +322,9 @@ for (const [kind, width] of [
       });
     });
     await page.route("**/v1/knowledge.list", (route) => route.fulfill({ json: { rows: [] } }));
+    let textLimit = 0;
     await page.route("**/v1/knowledge.search", (route) => {
+      textLimit = route.request().postDataJSON().top_k;
       const row = { source_uri: key, title: "Support refunds" };
       return route.fulfill({
         json: {
@@ -356,6 +358,19 @@ for (const [kind, width] of [
     const match = choose.getByRole("button", { name: doc ? key : /policy\/refund-window.*support/ });
     await expect(match).toBeVisible();
     await expect(choose.getByRole("listitem")).toHaveCount(3);
+    if (doc) expect(textLimit).toBe(10);
+    const rows = choose.locator("[data-row-open]");
+    await match.focus();
+    await page.keyboard.press("ArrowDown");
+    await expect(rows.nth(1)).toBeFocused();
+    await page.keyboard.press("ArrowUp");
+    await expect(match).toBeFocused();
+    await page.keyboard.press("End");
+    await expect(rows.last()).toBeFocused();
+    await page.keyboard.press("Home");
+    await expect(match).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(choose.getByRole("button", { name: "Cancel" })).toBeFocused();
     if (doc) await expect(choose.getByRole("button", { name: "copy.md" })).toBeVisible();
     if (doc) await expect(choose.getByRole("button", { name: "repo-doc:policy:returns.md" })).toBeVisible();
     if (!doc) {
@@ -425,10 +440,14 @@ test("a page without eligible items still leads to the next shared item", async 
   await next.press("Enter");
   await expect(picker.getByRole("button", { name: /refunds.*support/ })).toBeFocused();
   await expect(next).toHaveCount(0);
-  await picker.getByPlaceholder("Search shared memories by key or text").fill("narrowed");
+  const search = picker.getByPlaceholder("Search shared memories by key or text");
+  const full = "x".repeat(199) + "🔍";
+  await search.fill(full + "x");
+  await expect(picker.getByText(/Use up to 200 characters/)).toBeVisible();
+  await search.fill(full);
   await expect(picker.getByRole("button", { name: /narrowed/ })).toBeVisible();
   await expect(next).toHaveCount(0);
-  await picker.getByPlaceholder("Search shared memories by key or text").clear();
+  await search.clear();
   await next.click();
   await picker.getByText("Documents", { exact: true }).click();
   const synced = picker.getByRole("button", { name: "source.md" });

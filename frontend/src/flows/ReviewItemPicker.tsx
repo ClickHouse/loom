@@ -1,20 +1,21 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
-import { Link } from "@clickhouse/click-ui/Link";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
 import type { Identity } from "../api";
 import { listKnowledge, searchKnowledge } from "../api/knowledge";
 import { listMemories } from "../api/memory";
 import type { ItemTarget } from "../api/stewardship";
+import { AgentBadge } from "../components/AgentBadge";
 import { toastError } from "../components/Toast";
 import { Alert, Chip, Loading } from "../components/ui";
 import { BusyButton } from "../components/ui/BusyButton";
+import { ListRow } from "../components/ui/ListRow";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { errorLine } from "../lib/errorWords";
 import { previewValue } from "../lib/format";
 import { targetName } from "../lib/stewardship";
 import { useLastPageFocus } from "../lib/useLastPageFocus";
-import { drawnRows } from "../lib/useShowMore";
+import { openButtonRows, useRowNav } from "../lib/useRowNav";
 import { queueReadSignal } from "../views/admin/queueReadSignal";
 import { StewardshipDialog } from "./StewardshipDialog";
 
@@ -25,6 +26,8 @@ type Page = { matches: Match[]; next?: Position; hint?: string };
 type Result = Page | { error: string };
 
 const LIMIT = 12;
+// The smallest allowed search_top_k_max is ten. Path pages have their own limit.
+const TEXT_LIMIT = 10;
 
 const keyOf = (item: ItemTarget) => (item.kind === "document" ? item.uri : JSON.stringify([item.agent, item.key]));
 
@@ -78,7 +81,7 @@ async function documents(id: Identity, query: string, signal: AbortSignal, { cur
       uriPrefix: query ? [query] : undefined,
       signal,
     }),
-    query && !cursor ? searchKnowledge(id, query, LIMIT, { filters: { words: true }, signal }) : null,
+    query && !cursor ? searchKnowledge(id, query, TEXT_LIMIT, { filters: { words: true }, signal }) : null,
   ]);
   const matches: Match[] = [];
   for (const row of [...page.rows, ...(hits?.results ?? [])]) {
@@ -95,7 +98,7 @@ async function documents(id: Identity, query: string, signal: AbortSignal, { cur
     matches,
     next: next && next !== cursor ? { cursor: next } : undefined,
     hint:
-      hits && hits.results.length >= LIMIT
+      hits && hits.results.length >= TEXT_LIMIT
         ? "Only the top text matches are shown. Search by path to find a specific document."
         : undefined,
   };
@@ -119,18 +122,26 @@ export function ReviewItemPicker({
   const [answer, setAnswer] = useState<Result | null>(null);
   const result = answer ?? before;
   const next = result && "matches" in result ? result.next : undefined;
-  const list = useRef<HTMLUListElement>(null);
+  const list = useRef<HTMLUListElement | null>(null);
+  const nav = useRowNav({ local: true });
+  const mountList = useCallback(
+    (el: HTMLUListElement | null) => {
+      list.current = el;
+      nav(el);
+    },
+    [nav],
+  );
   const empty = useRef<HTMLParagraphElement>(null);
   const markShown = useLastPageFocus({
     loading: !answer,
     more: !!next,
-    rows: () => drawnRows(list.current, "data-target"),
+    rows: () => openButtonRows(list.current),
     fallback: () => empty.current,
   });
   const [retry, setRetry] = useState(0);
   const query = text.trim();
   const isMemory = kind === "memory";
-  const tooLong = isMemory && query.length > 200;
+  const tooLong = isMemory && Array.from(query).length > 200;
   useEffect(() => {
     if (tooLong) return;
     const controller = new AbortController();
@@ -226,22 +237,22 @@ export function ReviewItemPicker({
             {query && !next && " Try a different search."}
           </p>
         ) : (
-          <ul ref={list} className="m-0 flex list-none flex-col gap-3 p-0">
+          <ul ref={mountList} className="m-0 flex list-none flex-col gap-2 p-0">
             {result.matches.map(({ target: item, preview }) => (
-              <li key={keyOf(item)} data-target={keyOf(item)} className="min-w-0">
-                <Link
-                  component="button"
-                  type="button"
-                  size="md"
-                  className="max-w-full break-all text-left"
-                  onClick={() => setTarget(item)}
-                >
-                  {targetName(item)}
-                  {item.kind === "memory" && item.agent !== "-" && (
-                    <span className="text-text-muted"> · {item.agent}</span>
-                  )}
-                </Link>
-                {preview && <div className="line-clamp-2 break-words text-sm text-text-muted">{preview}</div>}
+              <li key={keyOf(item)} className="min-w-0">
+                <ListRow>
+                  <button
+                    data-row-open
+                    data-key={keyOf(item)}
+                    type="button"
+                    className="list-row-open flex max-w-full flex-wrap items-center gap-1 break-all font-medium"
+                    onClick={() => setTarget(item)}
+                  >
+                    {targetName(item)}
+                    {item.kind === "memory" && item.agent !== "-" && <AgentBadge agent={item.agent} quiet />}
+                  </button>
+                  {preview && <div className="line-clamp-2 break-words text-sm text-text-muted">{preview}</div>}
+                </ListRow>
               </li>
             ))}
           </ul>
