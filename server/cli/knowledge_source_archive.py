@@ -81,7 +81,7 @@ _HELP = (
     "Import a chat source's older history from a workspace export: split it into upload "
     "parts, upload them, preview the import and confirm it; --job picks up a job started "
     "earlier (waits for its preview, shows its counts, confirms it), --cancel stops a job, "
-    "--undo removes the documents a job wrote (/v1/knowledge.upload, "
+    "--undo removes the documents a job wrote (the knowledge.upload route, "
     "knowledge.source.import_archive, knowledge.source.inspect). --channel takes a channel "
     "id or its name in the export. Progress and prompts go to standard error; --json prints "
     "one JSON document on standard output, keyed by op name. Exit 0 done, 1 refused or not "
@@ -322,6 +322,14 @@ def _export_channels(f: IO[bytes], path: Path) -> dict[str, str] | None:
     return held
 
 
+def _source_command(args: argparse.Namespace, verb: str, after: Sequence[str]) -> str:
+    """A command on the run's source for the person to run next, with the run's server,
+    profile and org. A top-level function, so the printer census reads its words."""
+    words = ["loom", "knowledge", "source", verb, *option("--namespace", args.namespace)]
+    words += option("--name", str(args.name))
+    return printed_command(words, session_words(args), after)
+
+
 @dataclass(slots=True)
 class _Run:
     """One run of the command: who calls which server, and the answers it keeps."""
@@ -400,11 +408,7 @@ class _Run:
         print(line, file=sys.stderr if self.args.json else sys.stdout)
 
     def command(self, *after: str, verb: str = "import-archive") -> str:
-        """A command on this source for the person to run next, with this run's server,
-        profile and org."""
-        words = ["loom", "knowledge", "source", verb, *option("--namespace", self.args.namespace)]
-        words += option("--name", self.name)
-        return printed_command(words, session_words(self.args), after)
+        return _source_command(self.args, verb, after)
 
     def confirm_command(self, job_id: str) -> str:
         """The one command that confirms a job's preview. At a terminal it prints the counts
