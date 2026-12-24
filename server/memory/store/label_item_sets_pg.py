@@ -8,7 +8,7 @@ every item it held and stores nothing new.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable
 from typing import Final
 
 from server.core import pg
@@ -30,8 +30,9 @@ WHERE s.org = $1
 """
 
 
-async def insert_set(org: str, item_set_id: int, items: Sequence[ItemRef]) -> None:
-    """Store every item of the set `item_set_id` in one statement."""
+async def insert_set(org: str, item_set_id: int, items: Iterable[ItemRef]) -> None:
+    """Store every item of the set `item_set_id`, sorted and once each, in one
+    statement."""
     held = sorted(set(items))
     if not held:
         return

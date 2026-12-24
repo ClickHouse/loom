@@ -108,22 +108,26 @@ async def read_namespace(ch: Any, *, org: str, namespace: str) -> list[dict[str,
     with every column `snapshot_fields` reads. Under Postgres, the heads the authority
     holds (every persisted column): ClickHouse may not have a committed delete yet, or may
     never (a parked delivery). Only the rows the request's label scope admits, and none
-    whose label carries items: a snapshot exports what its caller may read, and what its
-    restore can label again."""
+    whose label carries items (`per_item_ceiling("none")`, under which no item is
+    checked): a snapshot exports what its caller may read, and what its restore can label
+    again."""
+    with label_scope.per_item_ceiling("none"):
+        return await _namespace_rows(ch, org=org, namespace=namespace)
+
+
+async def _namespace_rows(ch: Any, *, org: str, namespace: str) -> list[dict[str, Any]]:
     if pg.enabled():
         label = await label_scope.scope(org, [namespace])
         heads: list[dict[str, Any]] = []
         for name in (namespace, naming.shadow_of(namespace)):
             after = None
             while page := await pg_memory.live_heads_in(org, name, after=after):
-                heads += [h for h in page if label_scope.admits(h, label, per_item="none")]
+                heads += [h for h in page if label_scope.admits(h, label)]
                 after = identity_key(page[-1])
         return sorted(heads, key=lambda r: r["created_at"])
     # `ns` names the namespace of the usage totals joined to the rows.
     params: dict[str, Any] = {"org": org, "ns": namespace}
-    names = await label_scope.where(
-        params, org=org, targets=[namespace], alias="memory", per_item="none"
-    )
+    names = await label_scope.where(params, org=org, targets=[namespace], alias="memory")
     return list(
         await ch.query_all(
             f"""

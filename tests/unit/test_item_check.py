@@ -1,7 +1,8 @@
-"""The per-item check (`server.knowledge.app.item_check.check`): each item's mirror maps
-to the namespace it mirrors, a namespace the request cannot reach admits none of its
-items, one that cannot be verified makes the whole answer unverified, and the items left
-are checked by one read plan, in bounded batches, as a mirror read checks a copy."""
+"""The per-item check (`server.knowledge.app.item_check.check`): each item's live mirror
+maps to the namespace it mirrors, read as a decision with sequential consistency, a
+namespace the request cannot reach admits none of its items, one that cannot be verified
+makes the whole answer unverified, and the items left are checked by one read plan, in
+bounded batches, as a mirror read checks a copy."""
 
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ from typing import Any
 import pytest
 
 from server.auth import authz
+from server.core import ch
 from server.core.label_scope import ItemRef
 from server.knowledge.app import item_check, source_access
 from server.knowledge.store import mirrors as mirrors_repo
@@ -43,9 +45,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
         reach={"eng": True, "ops": False}, plan=_Plan({E1, E2, O1}), prepared=[], live=[]
     )
 
-    async def namespaces_of(org: str, mirrors: Any, *, live_only: bool = False) -> dict[str, str]:
-        w.live.append(live_only)
-        return {m: n for m, n in ((ENG, "eng"), (OPS, "ops")) if m in mirrors}
+    async def owners_of(keys: Any, *, live_only: bool = False) -> dict[tuple[str, str], str]:
+        w.live.append(
+            (live_only, ch.decision_reads_var.get(), ch.sequential_reads_active(), sorted(keys))
+        )
+        named = {ENG: "eng", OPS: "ops"}
+        return {(o, m): named[m] for o, m in keys if m in named}
 
     async def row_reach(org: str, namespace: str, role: Any = None) -> bool | None:
         return w.reach[namespace]
@@ -54,7 +59,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
         w.prepared.append(namespaces)
         return w.plan
 
-    monkeypatch.setattr(mirrors_repo, "namespaces_of", namespaces_of)
+    monkeypatch.setattr(mirrors_repo, "owners_of", owners_of)
     monkeypatch.setattr(authz, "row_reach", row_reach)
     monkeypatch.setattr(source_access, "prepare", prepare)
     return w
@@ -62,7 +67,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
 
 async def test_only_the_items_of_a_reachable_namespace_are_checked(world: Any) -> None:
     assert await item_check.check(ORG, [O1, E2, E1, GONE, E1]) == frozenset({E1, E2})
-    assert world.prepared == [["eng"]] and world.live == [True]
+    assert world.prepared == [["eng"]]
+    # Each mirror once, its live namespace read as a decision, with sequential consistency.
+    assert world.live == [(True, True, True, [(ORG, GONE.mirror), (ORG, ENG), (ORG, OPS)])]
     ((batch,),) = [world.plan.batches]
     assert [(c["namespace"], c["source_uri"], c["revision"]) for c in batch] == [
         (ENG, E2.source_uri, 0),

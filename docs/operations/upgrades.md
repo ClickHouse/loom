@@ -2311,9 +2311,9 @@ Three releases are named by their migrations: the release that reads labels (mig
 per-item entries (migration 377). A build below the writing release stores a bot's write
 without the label its reads call for; a build below the reading release serves labelled
 rows to every reader of the namespace; a build below the per-item release serves a row
-whose label carries items to every reader its other entries admit. Before any rollback, run the check
-on the build you roll back from, with the target build's schema version (its `loom doctor
---json` prints `schema_version`):
+whose label carries items to every reader its other entries admit. Before any rollback, run
+the check on the build you roll back from, with the target build's schema version (its
+`loom doctor --json` prints `schema_version`):
 
 ```bash
 loom doctor --rollback-to 340
@@ -2334,8 +2334,8 @@ disable`, which revokes its tokens, so the bot is re-created after the roll-forw
 - `rollback_label_state`, below the reading release, fails while a shadow row, a row with
   removal entries or a namespace default label exists. Declassify or erase that state
   first, or roll forward instead.
-- `rollback_per_item_rows`, below the per-item release, fails while any label carries
-  per-item entries (a row of `loom.label_item_sets`, read from Postgres under its memory
+- `rollback_per_item_rows`, below the per-item release, fails while a shadow row's label
+  set carries per-item entries (the label sets are read from Postgres under its memory
   authority). Erase those rows first, or roll forward instead.
 
 Ledger rows for private namespaces may be absent; the audit rows of `memory.set`,

@@ -809,10 +809,11 @@ made under it later reads those rows. A merge stores a memory through `memory.bu
 which labels only the import's own writes, so the plan refuses a merge of a row that
 carries a label or removals: land the namespace as a created one.
 
-Neither carries a row whose label carries [per-item entries](#per-item-entries): a
-payload and a bundle carry a label as its entries alone, and the restore or import would
-serve the row by them. A snapshot reads its rows under `per_item="none"`, and `loom
-instance export` leaves such a shadow row behind (`memories_with_items` in the manifest).
+Neither carries a row whose label carries [per-item entries](#per-item-entries): a payload
+and a bundle carry a label as its entries alone, and the restore or import would serve the
+row by them. A snapshot reads its rows under `per_item_ceiling("none")`, and
+`loom instance export` leaves behind every shadow row whose label set it did not read,
+before the rows, as one that carries no items (`memories_with_items` in the manifest).
 
 ## Storing a labelled write
 
@@ -923,37 +924,40 @@ already stored is not written again. An item is never an entry of `input_namespa
 `_with_shadows` loads the item set of each label set whose entries the request holds
 (`namespace_labels.item_sets`: one statement, read with sequential consistency, or from
 Postgres under its authority), once per request. A set that loads fewer items than its
-`item_count` is refused: an erasure took part of it. The items of the sets left are
-checked once per distinct item per request (`namespace_labels.items_admitted`) by the
-check the knowledge plane installs (`server/knowledge/app/item_check.py`): each mirror
-maps to the namespace it mirrors, the request must reach that namespace
-(`authz.row_reach`), and one read plan over the namespaces left checks each item, 500 at
-a time, as a mirror read checks a copy (`source_access.ReadPlan.check`): its document
-still serves it, its source's listing is current, and its list admits the reader. A read
-narrowed to an audience gets a plan that admits no item. A set is readable when every
-item is admitted: it joins the shadow's readable sets, and `LabelScope.per_item` names
-it. An answer that could not be verified, a check that fails and a process with no check
-installed admit nothing. Past `LABEL_ITEMS_CHECKED_MAX` (20,000) distinct items in one
-request, the remaining sets are refused and `loom.labels.per_item_check_capped` counts
-them; no reply says so. The check runs before any statement, so no page, count or cut
-sees a refused row. No set that carries items is withheld for a count: its check ran for
-the request alone.
+`item_count` is refused: an erasure took part of it. The items of the sets left are checked
+once per distinct item per request (`namespace_labels.items_admitted`) by the check the
+knowledge plane installs (`server/knowledge/app/item_check.py`): each live mirror maps to
+the namespace it mirrors (a decision read), the request must reach that namespace
+(`authz.row_reach`), and one read plan over the namespaces left checks each item, 500 at a
+time, as a mirror read checks a copy (`source_access.ReadPlan.check`): its document still
+serves it, its source's listing is current, and its list admits the reader. A read narrowed
+to an audience gets a plan that admits no item. A set is readable when every item is
+admitted: it joins the shadow's readable sets, and `LabelScope.per_item` names it. An answer
+that could not be verified, a check that fails and a process with no check installed admit
+nothing, and an unverified answer marks the reply the server's. A request loads and checks
+at most `LABEL_ITEMS_CHECKED_MAX` (20,000) items: in order, a set counts its `item_count`
+until it is loaded and then its items not yet checked, and once a set does not fit, it and
+the remaining sets are refused and `loom.labels.per_item_check_capped` counts them; no reply
+says so. The check runs before any statement, so no page, count or cut sees a refused row.
+No set that carries items is withheld for a count: its check ran for the request alone.
 
-A read's `per_item` keyword (`label_scope.PerItemMode`) says which of those rows it lets
-in: `admitted` (the default) every readable one, `none` none, and `own` only those the
-reader wrote (its `actor`, on a table that names the writer; elsewhere `own` reads as
-`none`). `label_scope.per_item_ceiling` bounds every read inside a block. Past
-`SHADOW_IDS_BOUND_MAX` the subquery reads only the sets that carry no items, and the
+A read's `per_item` keyword (`label_scope.PerItemMode`) says which of those rows it lets in:
+`admitted` (the default) every readable one, `none` none, and `own` only those the reader
+wrote (its `actor`, on a table that names the writer; elsewhere `own` reads as `none`).
+`label_scope.per_item_ceiling` bounds every read inside a block, and under a `none` ceiling
+the loader loads and checks no item, so its scope is kept apart from the request's others.
+Past `SHADOW_IDS_BOUND_MAX` the subquery reads only the sets that carry no items, and the
 checked per-item sets are bound beside it, since no statement can run an item's check.
 
 A person entry has a kept form, `user:<p>#kept`, held as `user:<p>` is held.
 
-Some surfaces cannot run the check for whoever reads them, and each decides by the row's
-own namespace, never by the label state: every labelled row lives in a shadow, and a
-shadow's name is reserved. The SQL surface's views serve no row of a reserved name
-([SQL surface](../reference/sql-surface.md)). A change in a shadow raises no webhook
-event (`webhooks.announce`). The pull request block (`decision.pr_block`) and the
-instructions plan (`memory.instructions_plan`) read under `per_item_ceiling("none")`:
+Some surfaces cannot run the check for whoever reads them, and each decides by the row's own
+namespace, never by the label state: every labelled row lives in a shadow, and a shadow's
+name is reserved. The SQL surface's views serve no row of a reserved name
+([SQL surface](../reference/sql-surface.md)). No webhook is registered on a reserved name,
+and `webhooks.announce` drops a change in a shadow before it reads the registry, so it
+raises no event and reads nothing for one. The pull request block (`decision.pr_block`) and
+the instructions plan (`memory.instructions_plan`) read under `per_item_ceiling("none")`:
 their text is published to readers no check ran for.
 
 ## One current version per key
@@ -1095,8 +1099,8 @@ carries removals, so no derived row needs them.
 
 A build before `label_scope.PER_ITEM_LABEL_MIGRATION` reads a label set by its entries
 alone, so it would serve a row whose label carries items to every reader those entries
-admit: `loom doctor --rollback-to` refuses a rollback below that migration while an item
-set is stored. From that migration on no webhook event leaves for a shadow row.
+admit: `loom doctor --rollback-to` refuses a rollback below that migration while a
+shadow row's label set carries items.
 
 A build that does not label working-memory blocks reads and writes a block under its
 target alone and serves no shadow row: its write over a block stored in the shadow starts

@@ -523,9 +523,10 @@ async def _memories(
     """Every live head of each namespace and of its derived shadow, as the snapshot
     payload's rows (a labelled row with its entries, which place it on import) plus their
     org and namespace; returns each (org, user id) of an end user they name, and each
-    (org, subject) of a verifier or locker. A shadow row whose label carries per-item
-    entries stays behind, counted in `left_out`: the bundle carries a label as its entries
-    alone, and the target would serve the row by them."""
+    (org, subject) of a verifier or locker. A shadow row stays behind, counted in
+    `left_out`, unless its label set is one the export read, before the rows, as carrying
+    no per-item entries: the bundle carries a label as its entries alone, and the target
+    would serve a row whose label carries items by them."""
     from server.core.naming import is_anonymous_user, shadow_of
     from server.identity.api.models import _SnapshotMemoryRow
     from server.memory.app import snapshot_rows as snap
@@ -536,10 +537,10 @@ async def _memories(
     with w.section("memories") as sink:
         for org, names in selected.items():
             for ns, name in ((n, stored) for n in names for stored in (n, shadow_of(n))):
-                carried = await _item_label_sets(ch, org, name) if name != ns else frozenset()
+                plain = await _plain_label_sets(ch, org, name) if name != ns else None
                 behind = 0
                 async for r in memory_heads(ch, org, name):
-                    if carried and int(r.get("label_set_id") or 0) in carried:
+                    if plain is not None and int(r.get("label_set_id") or 0) not in plain:
                         behind += 1
                         continue
                     sink.write({"org": org, "namespace": ns, **snap.snapshot_fields(r, keep)})
@@ -556,9 +557,10 @@ async def _memories(
     return users, actors
 
 
-async def _item_label_sets(ch: Any, org: str, shadow: str) -> frozenset[int]:
-    """The ids of the label sets of `shadow` that carry items, read where the label sets
-    live, with sequential consistency: each was stored before any row that carries it."""
+async def _plain_label_sets(ch: Any, org: str, shadow: str) -> frozenset[int]:
+    """The ids of the label sets of `shadow` that carry no items, read where the label sets
+    live, with sequential consistency. A label set is stored before any row that carries
+    it, so a row whose set is not among them carries items, or a set stored since."""
     from server.core.set_ids import u64
 
     if pg.enabled():
@@ -566,7 +568,7 @@ async def _item_label_sets(ch: Any, org: str, shadow: str) -> frozenset[int]:
             return frozenset()
         rows = await pg.fetch(
             "SELECT label_set_id FROM loom.label_sets "
-            "WHERE org = $1 AND namespace = $2 AND item_set_id <> 0",
+            "WHERE org = $1 AND namespace = $2 AND item_set_id = 0",
             org,
             shadow,
         )
@@ -574,7 +576,7 @@ async def _item_label_sets(ch: Any, org: str, shadow: str) -> frozenset[int]:
     with sequential_reads():
         rows = await ch.query_all(
             "SELECT label_set_id FROM loom.label_sets FINAL "
-            "WHERE org = {org:String} AND namespace = {ns:String} AND item_set_id != 0",
+            "WHERE org = {org:String} AND namespace = {ns:String} AND item_set_id = 0",
             params={"org": org, "ns": shadow},
         )
     return frozenset(int(r["label_set_id"]) for r in rows)

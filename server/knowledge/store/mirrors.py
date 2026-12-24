@@ -44,39 +44,21 @@ async def _ch_mirrors_of(
     return {str(r["mirror"]): str(r["namespace"]) for r in rows}
 
 
-async def namespaces_of(
-    org: str, mirrors: Sequence[str], *, live_only: bool = False, ch: _CHClient | None = None
-) -> dict[str, str]:
-    """The namespace of each of `mirrors` the registry names ({mirror: namespace}), the
-    reverse of `mirrors_of`: every one, written `deleted` or not, or with `live_only` those
-    not yet written `deleted`."""
-    if not mirrors:
-        return {}
-    if pg.enabled():
-        return await pg_knowledge_mirrors.namespaces_of(org, mirrors, live_only=live_only)
-    live = " AND NOT deleted" if live_only else ""
-    rows = await (ch or _default_client()).query_all(
-        f"SELECT mirror, namespace FROM {TABLE} FINAL "
-        "WHERE org = {org:String} AND mirror IN {mirrors:Array(String)}"
-        f"{live} ORDER BY mirror",
-        params={"org": org, "mirrors": sorted(set(mirrors))},
-    )
-    return {str(r["mirror"]): str(r["namespace"]) for r in rows}
-
-
 async def owners_of(
-    keys: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+    keys: Sequence[tuple[str, str]], *, live_only: bool = False, ch: _CHClient | None = None
 ) -> dict[tuple[str, str], str]:
-    """The namespace of each (org, mirror) of `keys` the registry names, written `deleted`
-    or not: its namespace's legal holds keep a mirror's copies until its erasure."""
+    """The namespace of each (org, mirror) of `keys` the registry names: written `deleted`
+    or not, since its namespace's legal holds keep a mirror's copies until its erasure, or
+    with `live_only` those not yet written `deleted`, as an item's check reads them."""
     if not keys:
         return {}
     if pg.enabled():
-        return await pg_knowledge_mirrors.owners_of(keys)
+        return await pg_knowledge_mirrors.owners_of(keys, live_only=live_only)
+    live = " AND NOT deleted" if live_only else ""
     rows = await query_all_sliced(
         ch or _default_client(),
         f"SELECT org, mirror, namespace FROM {TABLE} FINAL "
-        "WHERE (org, mirror) IN {keys:Array(Tuple(String, String))}",
+        f"WHERE (org, mirror) IN {{keys:Array(Tuple(String, String))}}{live}",
         {"keys": sorted(set(keys))},
         "keys",
     )
@@ -168,7 +150,6 @@ __all__ = [
     "forget_frozen",
     "forget_mirrors",
     "mirrors_of",
-    "namespaces_of",
     "owners_of",
     "record_listing",
 ]

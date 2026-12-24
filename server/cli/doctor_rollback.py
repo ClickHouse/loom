@@ -9,9 +9,9 @@ pause and restore it. Below the release that reads them
 the target, so it also refuses while a shadow row, a row with removal entries or a
 namespace default label exists. Below the release that checks a label's per-item entries
 (`label_scope.PER_ITEM_LABEL_MIGRATION`) a build would serve a row whose label carries
-items to every reader its other entries admit, so the check refuses while an item set is
-stored. Every line reads ClickHouse alone, but the item sets under the Postgres memory
-authority, with the deployment's credentials, and needs no running server
+items to every reader its other entries admit, so the check refuses while a shadow row's
+label set carries items. Every line reads ClickHouse alone, but the label sets under the
+Postgres memory authority, with the deployment's credentials, and needs no running server
 (docs/operations/upgrades.md).
 """
 
@@ -21,7 +21,7 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from server.cli.doctor import FAIL, PASS, WARN, _doctor_ch_query, _doctor_pg_read
-from server.core import instances, naming, pg
+from server.core import instances, naming, pg, set_ids
 from server.core.ch import sequential_reads
 from server.core.label_scope import (
     LABEL_MIGRATION,
@@ -81,8 +81,16 @@ FROM {table}"""
 _DEFAULT_LABELS = """
 SELECT count() AS n FROM loom.namespace_label_settings FINAL WHERE notEmpty(default_label)"""
 
-# Whether any label carries per-item entries: one stored item set is enough.
-_ITEM_SETS = "SELECT 1 AS held FROM loom.label_item_sets LIMIT 1"
+# The label sets that carry items, read from the store that keeps the label sets. A label's
+# items take part in its id, so the id alone tells a row that carries them.
+_ITEM_LABEL_SETS = "SELECT DISTINCT label_set_id FROM loom.label_sets WHERE item_set_id != 0"
+
+# The shadow rows of one labelled table by label set: row metadata alone.
+_SHADOW_ROWS_BY_SET = """
+SELECT label_set_id, count() AS n
+FROM {table}
+WHERE endsWith(namespace, {suffix:String})
+GROUP BY label_set_id"""
 
 
 def _names(names: Sequence[str]) -> str:
@@ -217,8 +225,9 @@ def _label_state_line(query: Query) -> Line:
     return ("rollback_label_state", PASS, "no labelled state")
 
 
-def _pg_item_sets(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-    """`_ITEM_SETS` on the Postgres twin, where the item sets live under its authority."""
+def _pg_label_sets(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """`_ITEM_LABEL_SETS` on the Postgres twin, where the label sets live under its
+    authority."""
 
     async def read(conn: Any) -> list[dict[str, Any]]:
         return [dict(r) for r in await conn.fetch(sql)]
@@ -226,20 +235,31 @@ def _pg_item_sets(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
     return _doctor_pg_read(read)
 
 
-def _per_item_line(query: Query) -> Line:
+def _per_item_line(query: Query, label_sets: Query) -> Line:
+    """FAIL while a shadow row's label set carries items, counted on ClickHouse against
+    the label sets read where they live: an item set no row names any more is harmless."""
+    rows = 0
     try:
-        held = bool(query(_ITEM_SETS, {}))
+        carrying = {set_ids.u64(int(r["label_set_id"])) for r in label_sets(_ITEM_LABEL_SETS, {})}
+        if carrying:
+            for table in sorted(LABELLED_TABLES):
+                by_set = query(
+                    _SHADOW_ROWS_BY_SET.replace("{table}", table), {"suffix": naming.SHADOW_SUFFIX}
+                )
+                rows += sum(
+                    int(r["n"]) for r in by_set if set_ids.u64(int(r["label_set_id"])) in carrying
+                )
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
-        return ("rollback_per_item_rows", FAIL, f"could not read the item sets: {e}")
-    if held:
+        return ("rollback_per_item_rows", FAIL, f"could not read the per-item labels: {e}")
+    if rows:
         return (
             "rollback_per_item_rows",
             FAIL,
-            "rows carry per-item entries that an older build would serve by namespace "
-            f"alone; a build below migration {PER_ITEM_LABEL_MIGRATION} runs no item's "
-            "check. Erase those rows first, or roll forward instead.",
+            f"{rows} shadow row(s) carry per-item entries that an older build would serve by "
+            f"namespace alone; a build below migration {PER_ITEM_LABEL_MIGRATION} runs no "
+            "item's check. Erase those rows first, or roll forward instead.",
         )
-    return ("rollback_per_item_rows", PASS, "no label carries per-item entries")
+    return ("rollback_per_item_rows", PASS, "no row carries per-item entries")
 
 
 def rollback_checks(
@@ -259,9 +279,9 @@ def rollback_checks(
     import time
 
     run: Query = query or (lambda sql, params: _doctor_ch_query(settings, sql, params))
-    items: Query = run
+    label_sets: Query = run
     if pg.enabled():
-        items = pg_query or _pg_item_sets
+        label_sets = pg_query or _pg_label_sets
     now = int(time.time() * 1000) if now_ms is None else now_ms
     lines = [_target_line(target_schema)]
     if lines[0][1] == FAIL or target_schema >= PER_ITEM_LABEL_MIGRATION:
@@ -272,5 +292,5 @@ def rollback_checks(
             lines.append(_registered_line(run))
         if target_schema < LABEL_READER_MIGRATION:
             lines.append(_label_state_line(run))
-        lines.append(_per_item_line(items))
+        lines.append(_per_item_line(run, label_sets))
     return lines

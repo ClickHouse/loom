@@ -437,10 +437,11 @@ def _state_of(
 
 # --- The read condition of a labelled table ---------------------------------------------
 
-# The scopes the current request built, by (org, targets): its reads of one set of targets
-# share one. Binding a principal clears it (`context.set_current_auth`).
-scope_memo: ContextVar[dict[tuple[str, tuple[str, ...] | None], LabelScope] | None] = ContextVar(
-    "loom_label_scopes", default=None
+# The scopes the current request built, by (org, targets, whether its reads may let in a
+# row whose label carries items): its reads of one set of targets share one. Binding a
+# principal clears it (`context.set_current_auth`).
+scope_memo: ContextVar[dict[tuple[str, tuple[str, ...] | None, bool], LabelScope] | None] = (
+    ContextVar("loom_label_scopes", default=None)
 )
 
 
@@ -479,7 +480,8 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
     if memo is None:
         memo = {}
         scope_memo.set(memo)
-    found = memo.get((org, targets))
+    key = (org, targets, label_scope.lets_in_per_item())
+    found = memo.get(key)
     if found is not None:
         request_work.note_admitted(found.shadows)
         return found
@@ -492,7 +494,7 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
         found = await _scope(org, targets, removals)
     if targets is not None:
         found = await _with_shadows(org, found)
-    memo[(org, targets)] = found
+    memo[key] = found
     request_work.note_admitted(found.shadows)
     log.debug(
         "label scope: org %s, %s targets, %d with unheld entries, %d readable shadows, "
@@ -562,7 +564,7 @@ async def removal_holders(org: str, targets: Iterable[str]) -> set[tuple[str, in
 
 class ShadowSet(NamedTuple):
     """One label set of a shadow: its id, its entries, and the item set it carries (0 for
-    none) with the items that set holds."""
+    none) and how many items that set holds."""
 
     label_set_id: int
     entries: tuple[str, ...]
@@ -668,8 +670,9 @@ async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
     namespace's current incarnation (`label_scope.set_admitted`) and, for a set that
     carries items, when every item's list admits the request (`_readable_item_sets`); such
     a set is also noted in `per_item`, and never withheld, since its check runs for the
-    request alone. Label state that cannot be read serves no shadow row; the removal part
-    of `scope` is kept."""
+    request alone. Under a `none` ceiling no item is checked and no such set is read.
+    Label state that cannot be read serves no shadow row; the removal part of `scope` is
+    kept."""
     targets = [t for t in scope.targets or () if not naming.is_reserved_name(t)]
     if not targets:
         return scope
@@ -690,8 +693,12 @@ async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
         shadow: [s for s in held if label_scope.set_admitted(s.entries, admit)]
         for shadow, held in sets.items()
     }
-    checked = await _readable_item_sets(
-        org, [s for held in entered.values() for s in held if s.item_set_id]
+    checked = (
+        await _readable_item_sets(
+            org, [s for held in entered.values() for s in held if s.item_set_id]
+        )
+        if label_scope.lets_in_per_item()
+        else frozenset()
     )
     shadows: dict[str, tuple[int, ...]] = {}
     withhold: dict[str, tuple[int, ...]] = {}
@@ -763,32 +770,34 @@ def _memo() -> _ItemMemo:
 async def _readable_item_sets(org: str, sets: Sequence[ShadowSet]) -> frozenset[int]:
     """The item sets of `sets` the request reads: one that loads whole, as many items as
     its label set counts, whose every item's list admits the request. In the order given,
-    sets are checked while their distinct items stay within `LABEL_ITEMS_CHECKED_MAX` for
-    the request; the rest are refused and counted, and no reply says so. An item set that
-    cannot be read refuses every set."""
-    counts = {s.item_set_id: s.item_count for s in sets}
-    if not counts:
+    sets are loaded and checked while their items fit what the request has left of
+    `LABEL_ITEMS_CHECKED_MAX`: a set counts its size until it is loaded, then its items
+    not yet checked. The rest are refused and counted, and no reply says so. An item set
+    that cannot be read refuses every set."""
+    counts = {s.item_set_id: s.item_count for s in sets if s.item_count > 0}
+    memo = _memo()
+    known = memo.items.get(org, {})
+    room = label_scope.LABEL_ITEMS_CHECKED_MAX - len(known)
+    taken: dict[int, int] = {}
+    for set_id, count in counts.items():
+        held = memo.sets.get((org, set_id))
+        cost = count if held is None else sum(i not in known for i in held)
+        if cost > room:
+            metrics.count_label_per_item_check_capped(len(counts) - len(taken))
+            break
+        room -= cost
+        taken[set_id] = count
+    if not taken:
         return frozenset()
     try:
-        loaded = await item_sets(org, counts)
+        loaded = await item_sets(org, taken)
     except Exception as e:  # noqa: BLE001 — an unread item set serves no row that carries it
         log.warning("item sets of org %s unread: %s", log_value(org), error_summary(e))
         return frozenset()
     # A set that loads short lost an item to an erasure of its mirror or document.
-    whole = {i: loaded[i] for i, count in counts.items() if 0 < len(loaded[i]) == count}
-    known = _memo().items.get(org, {})
-    room = label_scope.LABEL_ITEMS_CHECKED_MAX - len(known)
-    wanted: set[ItemRef] = set()
-    kept: list[int] = []
-    for set_id, items in whole.items():
-        new = {i for i in items if i not in known} - wanted
-        if len(wanted) + len(new) > room:
-            metrics.count_label_per_item_check_capped(len(whole) - len(kept))
-            break
-        wanted |= new
-        kept.append(set_id)
-    admitted = await items_admitted(org, {i for set_id in kept for i in whole[set_id]})
-    return frozenset(i for i in kept if admitted.issuperset(whole[i]))
+    whole = {i: loaded[i] for i, count in taken.items() if len(loaded[i]) == count}
+    admitted = await items_admitted(org, {i for items in whole.values() for i in items})
+    return frozenset(i for i, items in whole.items() if admitted.issuperset(items))
 
 
 async def item_sets(org: str, ids: Iterable[int]) -> Mapping[int, tuple[ItemRef, ...]]:
@@ -829,6 +838,8 @@ async def items_admitted(org: str, items: Iterable[ItemRef]) -> frozenset[ItemRe
     knowledge plane installs (`label_scope.install_item_check`) runs once for the items
     the request has not checked yet, and its answer holds for the rest of the request. No
     installed check, a check that could not verify and one that fails admit none."""
+    from server.auth.fail_closed import note_answered_unverified
+
     wanted = set(items)
     known = _memo().items.setdefault(org, {})
     if new := sorted(wanted - known.keys()):
@@ -841,6 +852,8 @@ async def items_admitted(org: str, items: Iterable[ItemRef]) -> frozenset[ItemRe
         admitted = found if found is not None else frozenset()
         known.update((i, i in admitted) for i in new)
         if found is None:
+            # A row hidden because its items could not be checked is the server's answer.
+            note_answered_unverified()
             metrics.count_label_per_item_checks("unverified", len(new))
         else:
             metrics.count_label_per_item_checks("admitted", sum(i in admitted for i in new))

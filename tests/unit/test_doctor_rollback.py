@@ -1,6 +1,6 @@
 """`loom doctor --rollback-to`: a rollback below the label releases is refused while bot
-writers, labelled state or item sets exist, and never passes on a store it could not
-read."""
+writers, labelled state or rows whose label carries items exist, and never passes on a
+store it could not read."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import pytest
 
 from server.cli import doctor, doctor_rollback
 from server.cli.doctor import FAIL, PASS, WARN
-from server.core import pg
+from server.core import pg, set_ids
 from server.core.label_scope import (
     LABEL_MIGRATION,
     LABEL_READER_MIGRATION,
@@ -38,19 +38,27 @@ class FakeCH:
         shadow: int = 0,
         removed: int = 0,
         defaults: int = 0,
-        items: bool = False,
+        per_item: int = 0,
+        item_sets: bool = False,
         broken: str = "",
     ) -> None:
         self.bots, self.ledger, self.audit = bots or [], ledger or [], audit or []
         self.shadow, self.removed, self.defaults, self.broken = shadow, removed, defaults, broken
-        self.items = items
+        # Rows of label set 7, which carries items, in each table's shadows; label set 9
+        # carries none, and 8 carries items no row names any more.
+        self.per_item, self.item_sets = per_item, item_sets or bool(per_item)
         self.tables: list[str] = []
+        self.by_set: list[str] = []
 
     def __call__(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         if self.broken and self.broken in sql:
             raise ConnectionError("connection refused")
-        if "label_item_sets" in sql:
-            return [{"held": 1}] if self.items else []
+        if "FROM loom.label_sets" in sql:
+            return [{"label_set_id": "7"}, {"label_set_id": "8"}] if self.item_sets else []
+        if "GROUP BY label_set_id" in sql:
+            self.by_set.append(sql.split("FROM ", 1)[1].split()[0])
+            assert params["suffix"] == "~derived"
+            return [{"label_set_id": "7", "n": self.per_item}, {"label_set_id": "9", "n": 5}]
         if "machine_identities" in sql:
             return self.bots
         if "agent_events" in sql:
@@ -82,29 +90,46 @@ def _bot(name: str, **cols: Any) -> dict[str, Any]:
 
 
 def test_a_target_at_or_above_the_per_item_release_checks_nothing_more() -> None:
-    lines = _lines(PER_ITEM_LABEL_MIGRATION, FakeCH(bots=[_bot("x")], items=True))
+    lines = _lines(PER_ITEM_LABEL_MIGRATION, FakeCH(bots=[_bot("x")], per_item=1))
     assert list(lines) == ["rollback_target"]
     assert lines["rollback_target"][0] == PASS
 
 
-def test_a_target_that_writes_labels_checks_only_the_item_sets() -> None:
+def test_a_target_that_writes_labels_checks_only_the_per_item_rows() -> None:
     lines = _lines(LABEL_MIGRATION, FakeCH(bots=[_bot("x")]))
     assert list(lines) == ["rollback_target", "rollback_per_item_rows"]
     assert lines["rollback_per_item_rows"][0] == PASS
 
 
 @pytest.mark.parametrize("target", [BELOW, BETWEEN, PER_ITEM_LABEL_MIGRATION - 1])
-def test_below_the_per_item_release_a_stored_item_set_fails(target: int) -> None:
-    grade, detail = _lines(target, FakeCH(items=True))["rollback_per_item_rows"]
-    assert grade == FAIL and f"below migration {PER_ITEM_LABEL_MIGRATION}" in detail
+def test_below_the_per_item_release_a_row_whose_label_carries_items_fails(target: int) -> None:
+    ch = FakeCH(per_item=2)
+    grade, detail = _lines(target, ch)["rollback_per_item_rows"]
+    # Two rows in each table carry label set 7; the rows of set 9 carry no items.
+    assert grade == FAIL and detail.startswith(f"{2 * len(LABELLED_TABLES)} shadow row(s)")
+    assert f"below migration {PER_ITEM_LABEL_MIGRATION}" in detail
+    assert sorted(ch.by_set) == sorted(LABELLED_TABLES)
 
 
-def test_an_unread_item_set_store_fails() -> None:
-    grade, detail = _lines(BETWEEN, FakeCH(broken="label_item_sets"))["rollback_per_item_rows"]
+def test_an_item_set_no_row_carries_passes() -> None:
+    """An item set outlives the rows that carried it: erasing those rows clears the line."""
+    assert _lines(BETWEEN, FakeCH(item_sets=True))["rollback_per_item_rows"][0] == PASS
+
+
+def test_without_a_label_set_that_carries_items_no_table_is_read() -> None:
+    ch = FakeCH()
+    assert _lines(BETWEEN, ch)["rollback_per_item_rows"][0] == PASS
+    assert ch.by_set == []
+
+
+@pytest.mark.parametrize("broken", ["FROM loom.label_sets", "GROUP BY label_set_id"])
+def test_an_unread_per_item_label_fails(broken: str) -> None:
+    ch = FakeCH(per_item=1, broken=broken)
+    grade, detail = _lines(BETWEEN, ch)["rollback_per_item_rows"]
     assert grade == FAIL and detail.startswith("could not read")
 
 
-def test_under_postgres_the_item_sets_are_read_from_its_twin(
+def test_under_postgres_the_label_sets_are_read_from_its_twin(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(pg, "enabled", lambda: True)
@@ -112,13 +137,22 @@ def test_under_postgres_the_item_sets_are_read_from_its_twin(
 
     def twin(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         asked.append(sql)
-        return [{"held": 1}]
+        # The twin holds the id as a signed bigint.
+        return [{"label_set_id": set_ids.pg_int64(2**63 + 7)}]
+
+    class _CH(FakeCH):
+        def __call__(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            assert "FROM loom.label_sets" not in sql
+            if "GROUP BY label_set_id" in sql:
+                return [{"label_set_id": str(2**63 + 7), "n": 1}]
+            return super().__call__(sql, params)
 
     out = doctor_rollback.rollback_checks(
-        LABEL_MIGRATION, query=FakeCH(), pg_query=twin, now_ms=NOW_MS
+        LABEL_MIGRATION, query=_CH(), pg_query=twin, now_ms=NOW_MS
     )
-    assert dict((n, g) for n, g, _ in out)["rollback_per_item_rows"] == FAIL
-    assert asked and "loom.label_item_sets" in asked[0]
+    grade, detail = {n: (g, d) for n, g, d in out}["rollback_per_item_rows"]
+    assert grade == FAIL and detail.startswith(f"{len(LABELLED_TABLES)} shadow row(s)")
+    assert asked == [doctor_rollback._ITEM_LABEL_SETS]
 
 
 def test_an_idle_registered_bot_passes_and_is_named_with_its_commands() -> None:

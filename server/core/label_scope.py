@@ -637,7 +637,7 @@ def item_check() -> ItemCheck | None:
     return _item_check
 
 
-# The distinct items one request checks; past it the request's remaining per-item label
+# The items one request loads and checks; past it the request's remaining per-item label
 # sets are refused, and no reply says so.
 # not a setting: a bound on the work one request does, far above what a reader holds
 LABEL_ITEMS_CHECKED_MAX: Final = 20_000
@@ -654,6 +654,12 @@ def per_item_ceiling(mode: PerItemMode) -> Iterator[None]:
         yield
     finally:
         _ceiling.reset(token)
+
+
+def lets_in_per_item() -> bool:
+    """Whether a read here may let in a row whose label carries items: not under a `none`
+    ceiling, where the loader checks no item."""
+    return _ceiling.get() != "none"
 
 
 # The label set ids one shadow's term binds; past it the term reads `loom.label_sets` in a

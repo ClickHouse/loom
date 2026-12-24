@@ -21,11 +21,21 @@ from typing import Any
 
 import pytest
 
-from server.auth import alias_rows, aliases, authz, consent, revocation, scim, scim_people
+from server.auth import (
+    alias_rows,
+    aliases,
+    authz,
+    consent,
+    namespace_labels,
+    revocation,
+    scim,
+    scim_people,
+)
 from server.auth.alias_rows import AliasClaim
 from server.auth.reader_identity import ReaderIdentity
 from server.core import ch, control_state, grant_cache, idempotency
 from server.core.ch_params import chunks
+from server.core.label_scope import ItemRef
 from server.erasure.app import (
     hold_waits,
     org_delete,
@@ -43,7 +53,7 @@ from server.erasure.store.steps_held import ReleaseKeys
 from server.identity.app import direct_roles, namespace_classification
 from server.identity.store import instance_transfers
 from server.knowledge.api.models_access_explain import KnowledgeAccessExplainInput
-from server.knowledge.app import access_explain, source_access, source_search
+from server.knowledge.app import access_explain, item_check, source_access, source_search
 from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain.access_list import AccessList, to_json
@@ -65,7 +75,7 @@ from server.knowledge.store.source_retirements import switched_in
 from server.live.store import sources as live_sources
 from server.live.store import specs as live_specs
 from server.memory.app import decision_people_read, decision_versions_read, run_reads
-from server.memory.store import MemoryRow, history
+from server.memory.store import MemoryRow, history, label_item_sets
 
 OFF = {"use_query_condition_cache": 0}
 
@@ -398,6 +408,8 @@ _HEAD = MemoryRow(
     created_at=datetime(2026, 1, 1),
 )
 
+_LABEL_ITEM = ItemRef("acl-" + "a" * 24, "https://docs.example.com/a")
+
 # Each decision funnel, driven against the recording client.
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "erasure residue census": lambda c: census.residue_census(
@@ -605,6 +617,13 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     # A run's record labels its writes: its begin row, its levels and its markers.
     "run record": lambda c: run_reads.reads_of("acme", "run:r1"),
+    # A label's items, which decide whether a row whose label carries them is served, the
+    # namespace each item's reach is checked on, and the sets that hold an item that left.
+    "label item sets": lambda c: namespace_labels.item_sets("acme", [7]),
+    "item check mirror owners": lambda c: item_check.check("acme", [_LABEL_ITEM]),
+    "label item sets holding an item": lambda c: label_item_sets.sets_holding(
+        "acme", [_LABEL_ITEM]
+    ),
 }
 
 

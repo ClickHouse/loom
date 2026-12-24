@@ -5,10 +5,12 @@ keep a set once (`label_item_sets`, its Postgres twin, `labels.record_item_set`)
 from __future__ import annotations
 
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
 
+from server.auth import namespace_labels
 from server.core import ch, pg, set_ids
 from server.core.errors import DerivationPendingError
 from server.core.label_scope import (
@@ -24,6 +26,7 @@ from server.core.label_scope import (
 )
 from server.memory.app import labels
 from server.memory.store import label_item_sets, label_item_sets_pg
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 ORG = "acme"
 A = ItemRef("acl-" + "a" * 24, "https://docs.example.com/a")
@@ -178,3 +181,26 @@ async def test_the_postgres_twin_binds_the_id_as_a_bigint(monkeypatch: pytest.Mo
     # An item Postgres cannot store is held by no set, and reads nothing.
     assert await label_item_sets_pg.sets_holding(ORG, [ItemRef("m", "a\x00b")]) == []
     assert len(sent) == 2
+
+
+# --- the statements on clickhouse-local ------------------------------------------------
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_statements_store_load_and_find_a_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Run on clickhouse-local over the table's definition: a set written twice loads each
+    item once, a set holds only its org's items, an id no row holds loads none, and the
+    sets that hold an item are found by it."""
+    kept = KeptCH(tmp_path, ddl("label_item_sets"))
+    monkeypatch.setattr(ch, "get_client", lambda: kept)
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    await label_item_sets.insert_set(ORG, 7, [B, A, A])
+    await label_item_sets.insert_set(ORG, 7, [A, B])
+    await label_item_sets.insert_set(ORG, 8, [C])
+    await label_item_sets.insert_set("globex", 9, [A])
+    namespace_labels.items_memo.set(None)
+    assert await namespace_labels.item_sets(ORG, [9, 8, 7]) == {7: (A, B), 8: (C,), 9: ()}
+    assert await label_item_sets.sets_holding(ORG, [A, C]) == [7, 8]
+    assert await label_item_sets.sets_holding(ORG, [ItemRef(A.mirror, "x")]) == []

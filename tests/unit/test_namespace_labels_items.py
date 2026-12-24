@@ -1,8 +1,9 @@
 """Which label sets that carry items a request reads (`namespace_labels._with_shadows`,
 `item_sets`, `items_admitted`): a set whose entries the request holds is read when its
 item set loads whole and every item's list admits the request; the check runs once per
-distinct item per request and never for a set the entries refuse; an unverified answer,
-a failed check, no check and a request past its item bound admit nothing."""
+distinct item per request and never for a set the entries refuse or under a `none`
+ceiling; an unverified answer (marked the server's), a failed check, no check and a set
+past the request's item bound admit nothing, and a set past the bound is not loaded."""
 
 from __future__ import annotations
 
@@ -12,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from server.auth import authz, namespace_labels, reach
+from server.auth import authz, fail_closed, namespace_labels, reach
 from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSet, _OrgState
 from server.core import label_scope
 from server.core.label_scope import ItemRef, LabelScope
@@ -47,7 +48,12 @@ class _Check:
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     check = _Check()
-    w = SimpleNamespace(check=check, items=dict(ITEMS), loads=[], counted=[], capped=[], bound=None)
+    w = SimpleNamespace(
+        check=check, items=dict(ITEMS), loads=[], counted=[], capped=[], bound=None, unverified=0
+    )
+
+    def note_answered_unverified() -> None:
+        w.unverified += 1
 
     async def shadow_sets(org: str, shadows: Any) -> dict[str, Any]:
         return {s: SETS if s == SHADOW else () for s in shadows}
@@ -79,6 +85,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(reach, "audience_allows", audience_allows)
     monkeypatch.setattr("server.auth.context.current_auth", lambda: SimpleNamespace())
     monkeypatch.setattr(label_scope, "_item_check", check)
+    monkeypatch.setattr(fail_closed, "note_answered_unverified", note_answered_unverified)
     monkeypatch.setattr(
         namespace_labels.metrics,
         "count_label_per_item_checks",
@@ -143,6 +150,8 @@ async def test_an_answer_no_check_verified_admits_no_item(
     scope = await _read()
     assert scope.shadows == {SHADOW: (24,)} and scope.per_item == {}
     assert world.counted == [("unverified", 3)]
+    # The rows it hides are the server's answer, not the reader's refusal.
+    assert world.unverified == 1
 
 
 async def test_past_the_item_bound_the_remaining_sets_are_refused_and_counted(
@@ -152,6 +161,38 @@ async def test_past_the_item_bound_the_remaining_sets_are_refused_and_counted(
     scope = await _read()
     assert scope.shadows == {SHADOW: (21, 24)} and scope.per_item == {SHADOW: frozenset({21})}
     assert world.check.asked == [[A, B]] and world.capped == [1]
+    # The set past the bound is not loaded either: its count says it does not fit.
+    assert world.loads == [[101]] and world.unverified == 0
+
+
+async def test_a_set_loaded_earlier_in_the_request_counts_only_its_unchecked_items(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(label_scope, "LABEL_ITEMS_CHECKED_MAX", 4)
+    await _read()
+    # Three items checked leave room for one: both sets, already loaded and checked, fit.
+    scope = await _read()
+    assert scope.per_item == {SHADOW: frozenset({21, 22})} and world.capped == []
+    assert world.loads == [[101, 102]] and world.check.asked == [[A, B, C]]
+
+
+async def test_under_a_none_ceiling_no_item_is_loaded_or_checked(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def no_removals(*_: Any) -> tuple[()]:
+        return ()
+
+    monkeypatch.setattr(namespace_labels.grant_cache, "org_value", no_removals)
+    namespace_labels.scope_memo.set(None)
+    with label_scope.per_item_ceiling("none"):
+        scope = await namespace_labels.request_scope(ORG, ("c",))
+        assert await namespace_labels.request_scope(ORG, ("c",)) is scope
+    assert scope.shadows == {SHADOW: (24,)} and scope.per_item == {}
+    assert world.loads == [] and world.check.asked == []
+    # A read outside the ceiling in the same request builds its own scope, and checks.
+    scope = await namespace_labels.request_scope(ORG, ("c",))
+    assert scope.per_item == {SHADOW: frozenset({21, 22})}
+    assert world.check.asked == [[A, B, C]]
 
 
 async def test_an_unread_item_set_serves_no_row_that_carries_items(

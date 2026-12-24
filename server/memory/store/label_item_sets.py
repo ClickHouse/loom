@@ -2,15 +2,15 @@
 stored once per distinct set under its id (docs/architecture/labels.md, "Per-item entries").
 
 A set is written before the label set that names it and before any row that carries it, by
-a waited insert: acknowledged once the table's replicas hold it, never buffered, so every
-replica's sequentially consistent read sees it. A set is keyed by its items, so writing it
-again stores nothing new. `label_item_sets_pg` keeps it under the Postgres memory
-authority; the read a request takes is `namespace_labels.item_sets`.
+a waited insert: acknowledged once a majority of the table's replicas hold it, never
+buffered, so every replica's sequentially consistent read sees it. A set is keyed by its
+items, so writing it again stores nothing new. `label_item_sets_pg` keeps it under the
+Postgres memory authority; the read a request takes is `namespace_labels.item_sets`.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable
 from typing import Final
 
 from server.core import ch
@@ -28,8 +28,9 @@ ORDER BY item_set_id
 """
 
 
-async def insert_set(org: str, item_set_id: int, items: Sequence[ItemRef]) -> None:
-    """Store every item of the set `item_set_id` in one waited insert."""
+async def insert_set(org: str, item_set_id: int, items: Iterable[ItemRef]) -> None:
+    """Store every item of the set `item_set_id`, sorted and once each, in one waited
+    insert."""
     rows = [
         {"org": org, "item_set_id": item_set_id, "mirror": i.mirror, "source_uri": i.source_uri}
         for i in sorted(set(items))

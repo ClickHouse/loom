@@ -207,7 +207,7 @@ async def announce(
     restore carries forward. `actor` and `request_id` override them. A change in a
     derived shadow (`<namespace>~derived`) leaves no event: its row carries a label no
     receiver was checked against. Never raises."""
-    changes = [(e, c) for e, c in changes if not naming.is_shadow(str(c["namespace"]))]
+    changes = [(e, c) for e, c in changes if not naming.is_shadow(str(c.get("namespace", "")))]
     if not changes:
         return False
     rows: list[dict[str, Any]] = []

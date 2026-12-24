@@ -2,8 +2,8 @@
 "Per-item entries"): whether each item's current list admits the request, as a read of
 the item's mirror judges its copy.
 
-An item names a mirror and a source URI. Each mirror maps to the namespace it mirrors
-(`mirrors.namespaces_of`); the request must reach that namespace (`authz.row_reach`), and
+An item names a mirror and a source URI. Each live mirror maps to the namespace it mirrors
+(`mirrors.owners_of`); the request must reach that namespace (`authz.row_reach`), and
 one read plan over the namespaces left then checks every item as a mirror read checks a
 copy (`source_access.ReadPlan.check`): its document still serves it, its source's listing
 is current, and its list admits the reader. An audience-narrowed request gets a plain
@@ -18,11 +18,13 @@ from collections.abc import Sequence
 from typing import Final
 
 from server.auth import authz
+from server.core import ch
 from server.core.label_scope import ItemRef
 from server.knowledge.app import source_access
 from server.knowledge.store import mirrors as mirrors_repo
 
 # The items one plan check reads, as a mirror read's bounded batch.
+# not a setting: the statement size of one plan check, the same on every deployment
 CHECK_BATCH: Final = 500
 
 
@@ -35,7 +37,10 @@ async def check(org: str, items: Sequence[ItemRef]) -> frozenset[ItemRef] | None
         by_mirror[item.mirror].append(item)
     if not by_mirror:
         return frozenset()
-    owners = await mirrors_repo.namespaces_of(org, sorted(by_mirror), live_only=True)
+    # Which namespace's reach an item is checked against decides access: a decision read.
+    with ch.decision_reads(), ch.sequential_reads():
+        named = await mirrors_repo.owners_of([(org, m) for m in by_mirror], live_only=True)
+    owners = {mirror: namespace for (_, mirror), namespace in named.items()}
     readable: set[str] = set()
     for namespace in sorted(set(owners.values())):
         reach = await authz.row_reach(org, namespace)

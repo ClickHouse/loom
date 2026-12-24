@@ -29,29 +29,19 @@ async def mirrors_of(org: str, namespaces: Sequence[str], *, live_only: bool) ->
     return {str(r["mirror"]): str(r["namespace"]) for r in rows}
 
 
-async def namespaces_of(org: str, mirrors: Sequence[str], *, live_only: bool) -> dict[str, str]:
-    names = sorted({m for m in mirrors if not pg.unstorable(m)})
-    if pg.unstorable(org) or not names:
-        return {}
-    live = " AND NOT deleted" if live_only else ""
-    rows = await pg.fetch(
-        f"SELECT mirror, namespace FROM {TABLE} WHERE org = $1 AND mirror = ANY($2::text[])"
-        f"{live} ORDER BY mirror",
-        org,
-        names,
-    )
-    return {str(r["mirror"]): str(r["namespace"]) for r in rows}
-
-
-async def owners_of(keys: Sequence[tuple[str, str]]) -> dict[tuple[str, str], str]:
-    """The namespace of each (org, mirror) of `keys` with a row, `deleted` or not."""
+async def owners_of(
+    keys: Sequence[tuple[str, str]], *, live_only: bool = False
+) -> dict[tuple[str, str], str]:
+    """The namespace of each (org, mirror) of `keys` with a row, `deleted` or not, or with
+    `live_only` not."""
     keys = [k for k in dict.fromkeys(keys) if not pg.unstorable(k)]
     if not keys:
         return {}
+    live = " WHERE NOT m.deleted" if live_only else ""
     rows = await pg.fetch(
         f"SELECT m.org, m.mirror, m.namespace FROM {TABLE} AS m "
         "JOIN unnest($1::text[], $2::text[]) AS k(org, mirror) "
-        "ON m.org = k.org AND m.mirror = k.mirror",
+        f"ON m.org = k.org AND m.mirror = k.mirror{live}",
         [o for o, _ in keys],
         [m for _, m in keys],
     )

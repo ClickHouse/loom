@@ -930,7 +930,7 @@ async def record_item_set(org: str, items: Collection[label_scope.ItemRef]) -> i
         return set_id
     store = label_item_sets_pg if pg.enabled() else label_item_sets
     try:
-        await store.insert_set(org, set_id, sorted(set(items)))
+        await store.insert_set(org, set_id, items)
     except Exception as e:  # any failure: a set not stored names no row, the caller retries
         raise DerivationPendingError(DERIVATION_PENDING_TEXT) from e
     _known_item_sets.put((org, set_id), True)
