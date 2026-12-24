@@ -256,7 +256,9 @@ class _Capture:
         return []
 
 
-# The list statement by time with every term, as `list_with_chunk_counts` writes it.
+# The list statement by time with every term, as `list_with_chunk_counts` writes it. Its
+# namespace term is the label scope's (`label_scope.where`): the plain filter of the one
+# namespace listed, with nothing to leave out of it.
 _LIST_STATEMENT = (
     "\n"
     "        SELECT namespace, source_uri, superseded_at, tags,\n"
@@ -274,7 +276,7 @@ _LIST_STATEMENT = (
     "               JSONExtractString(metadata, 'ingested_format') AS ingested_format,\n"
     "               version, protected_at, revision\n"
     "        FROM loom.documents FINAL\n"
-    "        WHERE org = {org:String} AND namespace IN {ns:Array(String)}\n"
+    "        WHERE org = {org:String} AND (namespace = {ls_t0:String})\n"
     "               AND hasAll(arrayMap(t -> lowerUTF8(t), tags), arrayMap(t -> lowerUTF8(t), "
     "{tags:Array(String)})) AND NOT hasAny(tags, {tags_none:Array(String)}) AND dated_at >= "
     "{dated_since:DateTime} AND dated_at <= {dated_until:DateTime} AND (startsWith(source_uri,"

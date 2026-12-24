@@ -220,6 +220,7 @@ CACHE_NAMES = frozenset(
         "knowledge.coverage_sources_over_bound",
         "knowledge.declared_key_kinds",
         "knowledge.extractors.known",
+        "knowledge.facets.compiled",
         "knowledge.index_skips",
         "knowledge.ivf_routers",
         "knowledge.owner_screen_policy",

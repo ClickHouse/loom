@@ -595,6 +595,30 @@ def test_a_sent_file_whose_registrations_cannot_be_read_keeps_its_index_rows(
     files = {p: SentFile(p, "cpp", (), (), (), r) for p, r in (("a.c", None), ("b.c", ()))}
     tree = SentTree("", files, frozenset({"gone.c"}), {}, frozenset())
     assert tree.registrations() == {"b.c": (), "gone.c": ()}
+    assert tree.registrations_unread() == ["a.c"]
+    overlay = pr_overlay.PrOverlay(0, replaced=frozenset({"a.c", "b.c"}), registrations={"b.c": ()})
+    assert overlay.registrations_unread == {"a.c"}
+
+
+async def test_an_answer_that_keeps_a_sent_file_s_index_rows_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the registrations of a file the request sent are read from the index,
+    since its text's could not be read, and the answer names nothing in `degraded`: the
+    rows describe the indexed text, not the one sent."""
+    files, (function, *_) = LINKS["table T.f"]
+    noted: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        served.degradations, "partial", lambda plane, code, *_: noted.append((plane, code))
+    )
+    assert (await _of(_Repo(files), function)).facts and noted == []
+    found = await _of(_Repo(files), function, unread=["a.c"])
+    assert found.facts, "the index's rows answer"
+    assert noted == [("code_index", "sent_registrations_unread")]
+    # with the facts off nothing is looked up, so no index row is served in the text's place
+    monkeypatch.setattr(settings, "code_registration_facts", False)
+    assert await _of(_Repo(files), function, unread=["a.c"]) == SeedRegistrations()
+    assert noted == [("code_index", "sent_registrations_unread")]
 
 
 @pytest.mark.parametrize(

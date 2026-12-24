@@ -18,6 +18,7 @@ server/code/app/answers_cache.py::_reuse_from_trunk::2                          
 server/code/app/answers_cache.py::_serve_from_cache::1                                 cache_fallback
 server/code/app/answers_cache.py::_tombstone_entry::1                                  write
 server/code/app/answers_cache.py::_trunk_of::1                                         cache_fallback
+server/code/app/answers_cache.py::cited_namespace::1                                   fail_closed  # the trunk's grant for the read receipts of an answer reused from it: unread, the receipts are filed in the namespace the caller read, as for a caller the trunk refuses; the answer is whole
 server/code/app/answers_cache.py::reuse_allowed::1                                     cache_fallback
 server/code/app/ask.py::handle_code_ask::2                                             telemetry
 server/code/app/ask.py::handle_code_ask::3                                             telemetry
@@ -82,6 +83,7 @@ server/code/app/index/pr_overlay.py::_file_edges::1                             
 server/code/app/index/pr_overlay.py::_index_head::1                                    cache_fallback  # the names are read, nothing kept
 server/code/app/index/pr_overlay.py::_merged_files::1                                  noted_by_caller  # leaves out the paths it raised for: _merge_index marks a changed one's calls failed, which _note_left_out counts in overlay_note, and counts a deleted one in its own part of a working tree's overlay_note (a pull request's answer lists no changes and serves the same rows)
 server/code/app/index/pr_overlay.py::_parsed_facts::1                                  noted_by_caller  # returns the failure: _note_left_out counts it in overlay_note
+server/code/app/index/pr_overlay.py::_registrations::1                                 noted_by_caller  # returns None: the path keeps the index's registration rows (PrOverlay.registrations_unread, SentTree.registrations_unread), and seed_registrations notes sent_registrations_unread
 server/code/app/index/pr_overlay.py::_state_generation::1                              cache_fallback  # the names are read, nothing kept
 server/code/app/index/registry.py::ensure_registered::1                                write
 server/code/app/index/retire.py::refresh_code_views::1                                 write
@@ -220,12 +222,18 @@ server/knowledge/app/ingest_run.py::_map_published::1                           
 server/knowledge/app/ingest_run.py::_run_recheck::1                                    logged_only_nonanswer  # the ingest worker's hidden-text recheck run: the job ends in a state and loom.knowledge.hidden_recheck counts the outcome
 server/knowledge/app/ingest_run.py::_transcribe_once::1                                logged_only_nonanswer  # the transcribe worker's job run; the job ends in a state (_after_failure)
 server/knowledge/app/ingest_run.py::run::1                                             logged_only_nonanswer  # the ingest worker's job run; the job ends failed with code internal
+server/knowledge/app/item_derive.py::_Page._rewrite::1                                 logged_only_nonanswer  # the derive worker's rewrite of one stored item: a failure of the store raises; any other is logged, counts against the item's revision alone, and the page goes on
+server/knowledge/app/item_derive.py::_alias_round::1                                   logged_only_nonanswer  # the derive worker's alias catch-up: one org's failure is noted on the pass and logged, and a later pass takes the org up again
+server/knowledge/app/item_derive.py::_mirrored_turn::1                                 logged_only_nonanswer  # the derive worker's page of a mirrored source: a failure is noted on the pass as SYNC_FAILED alone, and a later pass resumes the lap from its stored cursor
+server/knowledge/app/item_derive.py::_turn::1                                          logged_only_nonanswer  # the derive worker's page of one source: a failure is noted on the pass and logged, and a later pass resumes the lap from its stored cursor
+server/knowledge/app/item_derive.py::_with_work::1                                     logged_only_nonanswer  # the derive worker's profile read of one org: noted on the pass, its sources take no page, and the next pass reads the profiles again
+server/knowledge/app/item_derive.py::catch_up_aliases::1                               logged_only_nonanswer  # the derive worker's alias wave: a failure of the store raises; any other runs the wave's items again in waves of one, and an item that still fails is counted deferred, logged and left to the repair its pending record reaches
+server/knowledge/app/item_links_write.py::_Turn.waves::1                               logged_only_nonanswer  # one catch-up wave's failure no retry would pass: the wave is split in halves, each run before the next wave, until the copy that fails is alone, which is counted deferred, reads pending and is set aside for an hour, while its wave's other copies and the waves after it run
 server/knowledge/app/item_links_write.py::_mark_pending::1                             write  # the pending records of a failed link wave: the documents are stored, the failure is logged, and the next derive of each states its links again; a deleted document whose mark failed too keeps its links until its address is written again, purged, or its source removed
 server/knowledge/app/item_links_write.py::_pending_after::1                            logged_only_nonanswer  # the sync turn's read of its source's pending link records, after the listed copies' waves: unread, those copies stay derived and the next turn reads the records again
 server/knowledge/app/item_links_write.py::behind::1                                    logged_only_nonanswer  # the sync turn's read of its copies' derivation records: unread, it marks no copy behind and the next turn reads them again
 server/knowledge/app/item_links_write.py::carry_on_move::1                             write  # a moved document's links and aliases written again where it went: the move stands and answers, and the failure is logged
 server/knowledge/app/item_links_write.py::catch_up::1                                  logged_only_nonanswer  # the sync turn's links catch-up, stopped by a failure a retry may pass or by its home unread: counted deferred, a failed wave marks its copies pending, and every later turn takes them up again with the source's other pending records
-server/knowledge/app/item_links_write.py::catch_up.waves::1                            logged_only_nonanswer  # one catch-up wave's failure no retry would pass: the wave is split in halves, each run before the next wave, until the copy that fails is alone, which is counted deferred, reads pending and is set aside for an hour, while its wave's other copies and the waves after it run
 server/knowledge/app/item_links_write.py::on_wave::1                                   write  # a stored write's item links: the write stands, the failure is counted deferred and its records read pending, so a later derive states them again; a deleted document's links are retracted by its pending record at the next sync turn the server runs for the source that wrote it (catch_up), and one no source wrote, or of a source assigned to a worker subject, keeps them until its address is written again or purged
 server/knowledge/app/ivf_routers.py::_cached_load::1                                   full_answer_fallback  # unread centroids: a read scans the namespace's whole coded copy as one cluster, and a writer stores its rows in the fresh tier, which every read probes
 server/knowledge/app/lexical_leg.py::_add::1                                           telemetry  # a counter of the ranked lexical leg; the page is whole
@@ -462,6 +470,9 @@ server/memory/app/capacity.py::_count::1                                        
 server/memory/app/capacity.py::_rates::1                                               telemetry
 server/memory/app/capacity.py::observe::1                                              telemetry
 server/memory/app/capacity.py::observe::2                                              telemetry
+server/memory/app/change_requests.py::_close::1                                        write  # the deferred close of the changes a list read found settled: the list answered without them, the failure is logged, and the next read finds them settled again
+server/memory/app/change_requests.py::decide::1                                        write  # the decision row of an accepted change, written after the change itself: the memory is revised and the answer says accepted either way, the failure is logged, and a later list read closes the change its memory settled
+server/memory/app/change_requests.py::offer::1                                         fail_closed  # what a refusal offers (`next`, or `rejected_on`): its checks or the past decisions, unread, offer nothing, as for a change that cannot be sent; the refusal answers either way and the failure is logged
 server/memory/app/chunk_context.py::contextualize_chunks.one::1                        write
 server/memory/app/chunk_projection.py::_embed_chunks::1                                full_answer_fallback
 server/memory/app/chunk_projection.py::_embed_chunks::2                                write
@@ -623,6 +634,7 @@ server/memory/app/loom_search/parked.py::park_live::1                           
 server/memory/app/loom_search/plan.py::_prepare_knowledge::1                           noted_by_caller  # the knowledge section raises it, and note_dropped() notes the leg
 server/memory/app/loom_search/plan.py::_tracker::1                                     noted_by_caller  # the tracker section raises it, and note_dropped() notes the leg
 server/memory/app/move.py::_redirect_source::1                                         write
+server/memory/app/move_to_team.py::_index::1                                           write  # the search document of a note moved to the team: the move stands and answers, the failure is logged, and the row is queued for the embedding worker
 server/memory/app/names_replaced.py::_refresh::1                                       logged_only_nonanswer  # the replaced-decision list's build, behind the reads in its own context: a failed first build is kept unread, which _namespace_marks notes as names_replaced_unread, a list held before still answers, and the build is due again after REFRESH_S
 server/memory/app/namespace_retrieval_defaults.py::parse::1                            settings
 server/memory/app/namespace_retrieval_defaults.py::resolve::1                          settings
@@ -676,6 +688,7 @@ server/memory/app/pr_block.py::_runs::2                                         
 server/memory/app/precedents.py::fast_reuse::1                                         cache_fallback
 server/memory/app/precedents.py::reuse::1                                              cache_fallback
 server/memory/app/precedents.py::schedule_store._bg::1                                 cache_fallback
+server/memory/app/private_notes.py::_records::1                                        fail_closed  # the team's recording switch for a saved private note's answer: unread, it is told as on, so the answer warns that the conversation is recorded; the note is saved either way
 server/memory/app/procedure.py::handle_procedure_record_run::1                         telemetry
 server/memory/app/procedure_evolve.py::_record_evolve_metric::1                        telemetry
 server/memory/app/profile_search.py::_queue_detached::1                                write

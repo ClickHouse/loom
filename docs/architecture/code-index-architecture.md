@@ -1086,7 +1086,8 @@ with registrations at most four: the rows at its keys, and the definitions of it
 a row has the bare name. `code.callers` sends them beside its walk. All of them have
 0.25 s together, and a read that fails or takes longer leaves the block out of the answer
 (`registrations_unread`). In a file whose text the request sends, the facts are those of
-that text, unless they cannot be read from it: then the rows of the index stay.
+that text, unless they cannot be read from it: then the rows of the index stay, and an
+answer that looked registrations up names it in `degraded` (`sent_registrations_unread`).
 
 ### Embeddings and vector tables
 
