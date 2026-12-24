@@ -99,6 +99,21 @@ def test_load_writes_each_namespace_s_keys_with_vectors_of_their_own(tmp_path: P
 
 
 @needs_local
+def test_load_refuses_a_store_that_holds_another_org_s_memory(tmp_path: Path) -> None:
+    ch = KeptLocalCH(tmp_path / "ch")
+    ch.command(
+        "INSERT INTO loom.memory (org, namespace, agent, memory_key, value) "
+        "VALUES ('acme', 'ns', 'a', 'k', 'v')"
+    )
+
+    with pytest.raises(SystemExit, match="1 memory rows of other orgs"):
+        load(argparse.Namespace(sizes="4", batch=4), ch=ch)
+
+    (written,) = _rows(ch, "SELECT count() AS n FROM loom.memory WHERE org != 'acme'")
+    assert int(written["n"]) == 0
+
+
+@needs_local
 def test_statements_end_each_span_on_the_log_s_microsecond_clock(tmp_path: Path) -> None:
     """Two statements of one request that overlap by a fraction of a millisecond are one
     round of the chain; a start row and another op's statement are not counted, a failed

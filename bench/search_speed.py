@@ -11,12 +11,11 @@ versions and two random vectors each, as `bench/scale_load.py` shapes them, unde
 `proxy` puts a network round trip in front of that ClickHouse: each request waits `--rtt-ms`
 before its first byte goes on, and a new connection waits `--connect-ms` (TCP and TLS)
 before its first byte. On Linux the event loop sleeps whole milliseconds, so a fraction
-rounds up there.
-The defaults, 2 ms and 26 ms, model a ClickHouse Cloud service as measured with curl from a
-host in its region: a `SELECT 1` on an open connection began answering after 2.7 to 3.8 ms,
-and on a new connection after 29 to 31 ms. Through the proxy, a local server that answers in
-1.2 ms begins answering after 3.2 ms and 29.2 ms. Point a server's `LOOM_CH_PORT` at
-`--listen`:
+rounds up there. The defaults, 2 ms and 26 ms, model a ClickHouse Cloud service as measured
+with curl from a host in its region: a `SELECT 1` on an open connection began answering
+after 2.7 to 3.8 ms, and on a new connection after 29 to 31 ms. Through the proxy, a local
+server that answers in 1.2 ms begins answering after 3.2 ms and 29.2 ms. Point a server's
+`LOOM_CH_PORT` at `--listen`:
 
     PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py proxy --listen 18472 \\
         --target 127.0.0.1:18471
@@ -325,9 +324,7 @@ def report(op: str, results: dict[str, Timings]) -> str:
             counted = "" if len(values) == len(t.walls) else f", {len(values)} requests"
             rows.append((f"stage {name} ms{counted}", values))
         highs = {_high(values) for _, values in rows}
-        column = {frozenset({0.99}): "p99", frozenset({1.0}): "max"}.get(
-            frozenset(highs), "p99 or max"
-        )
+        column = "p99 or max" if len(highs) > 1 else ("p99" if 0.99 in highs else "max")
         lines += [
             f"{op} at {url}, build {t.build or 'unknown'}, {len(t.walls)} requests",
             "",
