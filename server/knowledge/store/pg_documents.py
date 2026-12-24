@@ -1112,8 +1112,8 @@ _HEAD_DOC = f"COALESCE(NULLIF(h.row->>'doc_id', ''), '{NIL_DOC_ID}')"
 async def purged_heads(
     org: str, namespace: str, purged: Sequence[tuple[str, str, datetime]]
 ) -> dict[str, tuple[int, bool]]:
-    """The heads, live or deleted, that the purged documents of `purged` (address,
-    document id, when its privacy removal record entered state `purged`) may have left,
+    """The heads, live or deleted, each one a purged record matches, for the records
+    `purged` (address, document id, when the privacy removal record entered state `purged`),
     as source to (version, named): `named` for a head that carries the document id a
     record names at its address, which is the purged document's. A head committed before
     the record entered the state is answered too, since each text write of the removed

@@ -3004,7 +3004,9 @@ list, answers the same and deletes and records nothing, until
 that repeats after a fresh read of the source is a head not yet published: the caller
 does not retry it. A user or namespace erasure deletes such a head; a speaker erasure
 fails its `speaker.rewrite` step while a document it lists has one, and completes once
-the head is published. The step fails before it records such a document as gone or for
+the head is published or, for a document whose privacy removal is purged, deleted by the
+reconcile of a Postgres restore. The step fails before it records such a document as
+gone or for
 removal, whether the read answers no row of it, an older deleted row or an older live
 row without the person's turns; a rewrite of an older live row that holds them is
 refused as a write is, and the erasure's census counts that row. After a Postgres restore,

@@ -87,16 +87,16 @@ async def _unpublished(ch: Any, versions: Mapping[Key, int]) -> set[Key]:
     return {key for key, version in versions.items() if newest.get(key, -1) < version}
 
 
-class _Left(NamedTuple):
-    """A head a purged document may have left (`_left_by_purges`)."""
+class _Matched(NamedTuple):
+    """A head a purged record matches (`_matched_by_purges`)."""
 
     version: int
     purged: bool  # the head of a purged document
     by_time: bool  # purged, and matched by its commit time alone: no record names its id
 
 
-async def _left_by_purges(ch: Any, keys: Sequence[Key]) -> dict[Key, _Left]:
-    """Of the heads `keys`, each one a purged document may have left, as key to its
+async def _matched_by_purges(ch: Any, keys: Sequence[Key]) -> dict[Key, _Matched]:
+    """Of the heads `keys`, each one a purged record matches, as key to its
     version and whether it is purged: a head that carries the document id a privacy
     removal record in state `purged` names at its address, or one committed before such a
     record entered that state. `purged` for the first, and for the second when ClickHouse
@@ -118,18 +118,18 @@ async def _left_by_purges(ch: Any, keys: Sequence[Key]) -> dict[Key, _Left]:
         ch, {key: version for key, (version, named) in found.items() if not named}
     )
     return {
-        key: _Left(version, named or key in unpublished, key in unpublished)
+        key: _Matched(version, named or key in unpublished, key in unpublished)
         for key, (version, named) in found.items()
     }
 
 
 async def purged_heads(ch: Any, keys: Sequence[Key]) -> set[Key]:
     """The heads among `keys`, live or deleted, of documents whose privacy removal record
-    reads `purged` (`_left_by_purges`): a head that carries the document id such a record
-    names at its address, or one committed before the record entered that state of which
-    ClickHouse holds no row at or above its version. A document written again at the
-    address since the purge carries another id and is committed later."""
-    return {key for key, head in (await _left_by_purges(ch, keys)).items() if head.purged}
+    reads `purged` (`_matched_by_purges`): a head that carries the document id such a
+    record names at its address, or one committed before the record entered that state of
+    which ClickHouse holds no row at or above its version. A document written again at
+    the address since the purge carries another id and is committed later."""
+    return {key for key, head in (await _matched_by_purges(ch, keys)).items() if head.purged}
 
 
 # not a setting: the heads matched by their commit time alone that one run names one by
@@ -156,7 +156,7 @@ async def delete_purged_heads(ch: Any, *, apply: bool, page: int = 2000) -> Purg
     which the purge deleted, go. Each delete of a key marks its org owed a retirement of
     its wrap, which the key retirement worker runs. With `apply` False nothing is deleted.
     Returns the heads found, or with `apply` deleted, and of them the heads
-    their commit time alone matched (`_left_by_purges`), which the same read tells apart:
+    their commit time alone matched (`_matched_by_purges`), which the same read tells apart:
     the head of a document written between a removal and its purge, whose delivery
     ClickHouse has not taken, is one."""
     done = more = 0
@@ -167,18 +167,18 @@ async def delete_purged_heads(ch: Any, *, apply: bool, page: int = 2000) -> Purg
         if not heads:
             break
         keys = [(h["org"], h["namespace"], h["source_uri"]) for h in heads]
-        left = await _left_by_purges(ch, keys)
+        found = await _matched_by_purges(ch, keys)
         after = keys[-1]
-        matched = sorted(key for key, head in left.items() if head.by_time)
+        matched = sorted(key for key, head in found.items() if head.by_time)
         room = BY_TIME_NAMED - len(by_time)
         by_time += matched[:room]
         more += len(matched[room:])
         if not apply:
-            done += sum(head.purged for head in left.values())
+            done += sum(head.purged for head in found.values())
             continue
         # One past the version of a purged document's head; the version of a head kept.
         floors: dict[tuple[str, str], list[tuple[str, int]]] = {}
-        for (org, ns, uri), head in left.items():
+        for (org, ns, uri), head in found.items():
             floors.setdefault((org, ns), []).append((uri, head.version + head.purged))
         for (org, ns), below in floors.items():
             done += await pg_documents.drop_purged(org, ns, below)

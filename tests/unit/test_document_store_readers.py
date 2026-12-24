@@ -501,7 +501,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.restore._restore": "writer",
     "knowledge.app.restore._undo": "writer",
     "knowledge.app.restore._write_back": "writer",
-    "knowledge.app.restore_reconcile._left_by_purges": "offline",
+    "knowledge.app.restore_reconcile._matched_by_purges": "offline",
     "knowledge.app.restore_reconcile.delete_purged_heads": "offline",
     "knowledge.app.restore_reconcile.held_sources": "offline",
     "knowledge.app.restore_reconcile.hold": "offline",

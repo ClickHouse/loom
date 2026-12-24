@@ -781,9 +781,12 @@ in ClickHouse as before.
     worker publishes it again; an erased document's text stays in its head. Once N-1
     stops serving, run again with N every erasure that completed while an N-1 replica
     served since N first served, a rollback's included, before an operator retries a
-    parked delivery or runs `loom reconcile --restored clickhouse --point <time> --apply`,
-    which publishes each head ClickHouse holds no row of
-    ([upgrade procedure](../operations/upgrades.md#upgrade-procedure), step 11). N refuses to boot with `LOOM_RETENTION_DOCUMENTS_DAYS` set under this
+    parked delivery or runs
+    `loom reconcile --restored clickhouse --point <time> --apply`, which publishes each
+    head ClickHouse holds no row of except that of a document whose privacy removal is
+    purged
+    ([upgrade procedure](../operations/upgrades.md#upgrade-procedure), step 11). N
+    refuses to boot with `LOOM_RETENTION_DOCUMENTS_DAYS` set under this
     authority (unset it first, step 2) and puts no namespace retention TTL on
     `loom.documents` or `loom.chunks`; while an N-1 replica leads the
     `retention_reconcile` pass it applies a namespace's `retention_days` to both again

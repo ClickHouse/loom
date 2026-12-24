@@ -216,7 +216,9 @@ class SpeakerDeliveriesOwed(Exception):
 
 class SpeakerHeadsUnpublished(Exception):
     """Listed documents of a namespace have a head ClickHouse does not hold at its
-    version: the step waits for the reconcile after a ClickHouse restore to publish them."""
+    version: the step waits for the reconcile after a ClickHouse restore to publish them
+    or, for a document whose privacy removal is purged, for the reconcile after a Postgres
+    restore to delete its head."""
 
 
 # ============================================================
@@ -1600,7 +1602,9 @@ async def _refuse_unpublished(run: SpeakerRun, ns: str, uris: Sequence[str]) -> 
     if waiting:
         raise SpeakerHeadsUnpublished(
             f"{len(waiting):,} documents of {quoted_name(ns)} have a head ClickHouse does not "
-            "hold; `loom reconcile --restored clickhouse --point <time> --apply` publishes them"
+            "hold; `loom reconcile --restored clickhouse --point <time> --apply` publishes them "
+            "or, for a document whose privacy removal is purged, "
+            "`loom reconcile --restored postgres --point <time> --apply` deletes its head"
         )
 
 
