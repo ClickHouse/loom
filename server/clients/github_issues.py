@@ -571,7 +571,7 @@ async def comments(
         number,
         "issue",
         before=None,
-        read=0,
+        read_bytes=0,
         max_bytes=max_bytes,
         policy=policy,
         pages_left=MAX_COMMENT_PAGES,
@@ -587,15 +587,15 @@ async def _comment_pages(
     parent: Literal["issue", "pullRequest"],
     *,
     before: str | None,
-    read: int,
+    read_bytes: int,
     max_bytes: int,
     policy: page_step.StepPolicy,
     pages_left: int,
     size: int = PAGE_SIZES[0],
 ) -> tuple[list[list[dict[str, Any]]], int]:
     """The pages of `parent`'s comments before the cursor `before`, newest page first, and
-    how many it has, read as `comments` reads them, `pages_left` of them at most; `read`
-    is the bytes already read of it, and `size` the first page's size."""
+    how many it has, read as `comments` reads them, `pages_left` of them at most;
+    `read_bytes` is the bytes already read of it, and `size` the first page's size."""
     owner, name = github_values.repository(full_name).split("/")
     pages: list[list[dict[str, Any]]] = []
     total = 0
@@ -618,9 +618,9 @@ async def _comment_pages(
         nodes = _nodes(found)
         total = found["totalCount"] if isinstance(found.get("totalCount"), int) else len(nodes)
         pages.append(nodes)
-        read += _body_bytes(nodes)
+        read_bytes += _body_bytes(nodes)
         before = _earlier(found)
-        if read >= max_bytes or before is None:
+        if read_bytes >= max_bytes or before is None:
             break
     return pages, total
 
@@ -754,7 +754,7 @@ async def pull_detail(
             number,
             "pullRequest",
             before=before,
-            read=read,
+            read_bytes=read,
             max_bytes=max_bytes,
             policy=policy,
             # A query that answered only smaller is not counted against the page bound.

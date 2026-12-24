@@ -118,6 +118,7 @@ for (const width of [1400, 375]) {
             clusters: [
               {
                 canonical_id: "mem-canonical",
+                bulk_revision: "before",
                 canonical_key: "profile/home_city",
                 canonical_agent: "claude-code",
                 dup_count: 1,
@@ -164,6 +165,16 @@ for (const width of [1400, 375]) {
           );
         }),
       ).toBeLessThanOrEqual(0);
+      await page.getByRole("button", { name: "Review all duplicate memories" }).click();
+      const dialog = page.getByRole("dialog", { name: "Review duplicate memories" });
+      await expect(dialog.getByText("Keep profile/home_city")).toBeVisible();
+      await expect(dialog.getByRole("button", { name: "Delete 1 copy" })).toBeVisible();
+      // Measure the dialog's text contrast once it has faded in.
+      await dialog.evaluate(async (el) => {
+        await Promise.all(el.getAnimations().map((animation) => animation.finished));
+      });
+      expect(await violations(page)).toEqual([]);
+      await dialog.getByRole("button", { name: "Cancel" }).click();
     });
   });
 }
@@ -1282,6 +1293,28 @@ for (const width of [1400, 375]) {
       .getByLabel("Choose a file to upload")
       .setInputFiles({ name: "standup.m4a", mimeType: "audio/mp4", buffer: Buffer.from("audio") });
     await expect(dialog.getByRole("group", { name: "Transcription" })).toBeVisible();
+    expect(await violations(page)).toEqual([]);
+  });
+}
+
+// Settings → Structure's Add derived rule dialog, open, at desktop and phone width.
+for (const width of [1400, 375]) {
+  test(`the Add derived rule dialog at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await installApi(page);
+    await page.route("**/v1/memory_schema.list", (route) => route.fulfill({ json: { schemas: [] } }));
+    await page.route("**/v1/profile_schema.get", (route) =>
+      route.fulfill({ json: { found: false, json_schema: {}, updated_by: "", updated_at: null } }),
+    );
+    await page.route("**/v1/namespace.list_ontology", (route) =>
+      route.fulfill({ json: { entries: [], derived_max_path: 3 } }),
+    );
+    await page.route("**/v1/namespace.list_categories", (route) => route.fulfill({ json: { categories: [] } }));
+    await page.goto("/settings?tab=structure");
+    await page.getByRole("button", { name: "Add rule" }).click();
+    const dialog = page.getByRole("dialog", { name: "Add derived rule" });
+    await expect(dialog.getByRole("button", { name: "Add step" })).toBeVisible();
+    await page.waitForLoadState("networkidle");
     expect(await violations(page)).toEqual([]);
   });
 }

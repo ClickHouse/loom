@@ -62,6 +62,7 @@ from server.knowledge.app import catalog, composites
 from server.knowledge.domain import composites as composite_dom
 from server.knowledge.domain.catalog_card import CardExample, ExpectedCall, ExpectedProperty
 from server.knowledge.store.composites import CompositeRow
+from server.settings.catalog import COMPOSITE_PARTS_CEILING
 from tests.fixtures.composite_decl import composite_decl
 from tests.unit import test_catalog_cards as world_of
 
@@ -395,7 +396,7 @@ def _live() -> CatalogCard:
 def _composite() -> CatalogCard:
     """An approved composite read's card, as its provider builds it: the declaration
     fixture's parameter, its four parts and its call."""
-    decl = composite_dom.parse(composite_decl(), max_parts=composite_dom.PARTS_WIRE_MAX)
+    decl = composite_dom.parse(composite_decl(), max_parts=COMPOSITE_PARTS_CEILING)
     row = CompositeRow(
         org="acme",
         namespace=NS,

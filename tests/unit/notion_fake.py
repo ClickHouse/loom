@@ -24,6 +24,7 @@ from server.knowledge.app import (
     document_removals,
     source_sync,
     source_sync_notion,
+    source_sync_notion_unshare,
     source_sync_notion_workspace,
     writes,
 )
@@ -436,6 +437,7 @@ class Workspace(PageStore):
         monkeypatch.setattr(leases, "cluster_lease", _held)
         monkeypatch.setattr(source_sync_notion, "_now", lambda: self.now)
         monkeypatch.setattr(source_sync_notion_workspace, "_now", lambda: self.now)
+        monkeypatch.setattr(source_sync_notion_unshare, "_now", lambda: self.now)
         client = httpx.AsyncClient(transport=httpx.MockTransport(self.answer))
         monkeypatch.setattr(notion, "get_client", lambda: client)
         monkeypatch.setattr(documents, "get_one", self._get_one)

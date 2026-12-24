@@ -1003,6 +1003,95 @@ def test_json_agent_carries_what_the_answer_left_out(
     assert envelope["taken_up_results"][0]["why"] == "foreign+1.00"
 
 
+def _code_hit(key: str, state: str, commit: str = "", **more: Any) -> dict[str, Any]:
+    """A hit linked to code in `state`, as `memory.search` serves it."""
+    return {**_PLAIN, "memory_key": key, "code_state": state, "code_changed_since": commit, **more}
+
+
+_CHANGED = " (its code changed since it was written, commit 4be1c22d0e: check before relying on it)"
+_MISSING = " (the code it is about is gone: check before relying on it)"
+
+
+def test_a_hits_line_ends_with_what_became_of_its_code(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a hit whose code changed, is gone or moved reads like any other, in the
+    home, the taken-up or the private block, when the cut of a long excerpt drops the note,
+    when a path in it reaches the terminal with a control character, or when a hit whose
+    code stands or that names none gets a note."""
+    moved = {"path": "b\x1b[2J.py", "symbol": "run", "was_path": "a.py", "was_symbol": "run"}
+    answer = {
+        "results": [
+            _code_hit("changed", "changed", "4be1c22d0e", content_excerpt="x" * 300),
+            _code_hit("missing", "missing"),
+            _code_hit("fresh", "fresh"),
+            _code_hit("moved", "moved", code_moved=[moved]),
+            _PLAIN,
+        ],
+        "taken_up_results": [_code_hit("theirs", "changed", "4be1c22d0e", namespace="team-a")],
+        "private_results": [_code_hit("note", "missing", namespace="me")],
+    }
+    _answering(monkeypatch, answer)
+    assert shell._cmd_memory_search(_search_args()) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert [line for line in out if line.startswith("      ")] == [
+        f"      {'x' * 160}{_CHANGED}",
+        f"      my note{_MISSING}",
+        "      my note",
+        "      my note (code moved: `run` is now at b [2J.py)",
+        "      my note",
+        f"      my note{_CHANGED}",
+        f"      my note{_MISSING}",
+    ]
+
+
+def test_json_agent_carries_the_state_of_stale_code_and_the_scope(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an agent reads a hit whose code changed or is gone, or one kept for a
+    branch, as any other, or when a hit whose code stands gains a key."""
+    scope = "(branch feat/oauth only)"
+    hits = [
+        _code_hit("changed", "changed", "4be1c22d0e"),
+        _code_hit("missing", "missing"),
+        _code_hit("unresolved", "unresolved", "4be1c22d0e", fact_scope_label=scope),
+        _code_hit("fresh", "fresh"),
+        _code_hit("unlinked", "unlinked", fact_scope_label=""),
+    ]
+    _answering(monkeypatch, {"results": hits, "private_results": [hits[0]]})
+    assert shell._cmd_memory_search(_search_args(json_agent=True)) == 0
+    envelope = json.loads(capsys.readouterr().out)
+    names = ("code_state", "code_changed_since", "fact_scope_label")
+    marks = [{n: hit[n] for n in names if n in hit} for hit in envelope["results"]]
+    changed = {"code_state": "changed", "code_changed_since": "4be1c22d0e"}
+    assert marks == [
+        changed,
+        {"code_state": "missing", "code_changed_since": ""},
+        {**changed, "code_state": "unresolved", "fact_scope_label": scope},
+        {},
+        {},
+    ]
+    assert changed.items() <= envelope["private_results"][0].items()
+
+
+def test_an_answer_with_no_hit_says_where_it_looked(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the server's sentence is dropped for `(no hits)`, in the text or in the
+    agent envelope, or when an answer without one prints anything but `(no hits)`."""
+    searched = "Nothing found. Searched: n and your private notes, nothing else."
+    _answering(monkeypatch, {"results": [], "searched": searched})
+    assert shell._cmd_memory_search(_search_args()) == 0
+    assert capsys.readouterr().out == f"  {searched}\n"
+    assert shell._cmd_memory_search(_search_args(json_agent=True)) == 0
+    assert json.loads(capsys.readouterr().out)["searched"] == searched
+    _answering(monkeypatch, {"results": []})
+    assert shell._cmd_memory_search(_search_args()) == 0
+    assert capsys.readouterr().out == "  (no hits)\n"
+    assert shell._cmd_memory_search(_search_args(json_agent=True)) == 0
+    assert "searched" not in json.loads(capsys.readouterr().out)
+
+
 def test_json_prints_the_ops_answer_and_nothing_else(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
