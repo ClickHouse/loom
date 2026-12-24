@@ -25,7 +25,7 @@ import functools
 import string
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any, Final, Literal
 
 from server.core.errors import ValidationError
@@ -588,19 +588,3 @@ def _note(label: str, fld: TextField, text: str, m: Match, outcome: str, address
         address=address,
         outcome=outcome,
     )
-
-
-def served_note(n: MatchNote, cuts: Sequence[tuple[int, int]]) -> MatchNote | None:
-    """`n` as shown to a read that leaves out the body's `cuts` (`hidden_text.served`):
-    None for a body match inside or across a cut, else `n` with its context either side
-    ending at the nearest cut, so it shows no character the read leaves out. The title
-    holds no hidden passage."""
-    if n.field != "body" or not cuts:
-        return n
-    start, end = n.span
-    if any(a < end and start < b for a, b in cuts):
-        return None
-    lo = max((b for _, b in cuts if b <= start), default=0)
-    hi = min((a for a, _ in cuts if a >= end), default=end + len(n.after))
-    keep = min(len(n.before), start - lo)
-    return replace(n, before=n.before[len(n.before) - keep :], after=n.after[: hi - end])

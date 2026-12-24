@@ -854,15 +854,19 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
     rewrite (a new authority, trust entry or attributes) and remove on up to
     PREVIEW_ITEMS stored items the caller may read, drawn in a stable order from twice as
     many (`sample_source_uris`), with each item's extractor matches, their spans and a
-    little context either side, none of it from a passage a read leaves out (`_cuts`),
-    and the keys a write under the change would give its chunks, by the write path's
-    matcher (`key_outputs.key_spans`). An item the caller may not read is neither listed
-    nor counted, nor read by a range check, and a stored row this build cannot read
-    refuses the preview (`_stored`). Each listed item is noted at the revision read
-    (`note_document`), for the receipts of the update op's dry run. A deployment's rules
-    read at most `extraction.DEPLOYMENT_SCAN_CHARS` of each item, which bounds the
-    preview's scans. The update op's gate admits a writer of the namespace: a writer
-    previews what an admin applies."""
+    little context either side, and the keys a write under the change would give its
+    chunks, by the write path's matcher (`key_outputs.key_spans`). All of it is planned
+    over the text a read serves (`_as_served`), spans being offsets into that text: a
+    passage a read leaves out gives no match, link, key or count. The write derives over
+    the stored text, so for an item with such a passage the preview may list fewer links
+    than the write adds, and list as removed a stored link only the passage states, which
+    the write keeps. An item the caller may not read is neither listed nor counted, nor
+    read by a range check, and a stored row this build cannot read refuses the preview
+    (`_stored`). Each listed item is noted at the revision read (`note_document`), for
+    the receipts of the update op's dry run. A deployment's rules read at most
+    `extraction.DEPLOYMENT_SCAN_CHARS` of each item, which bounds the preview's scans.
+    The update op's gate admits a writer of the namespace: a writer previews what an
+    admin applies."""
     # Imported here: the link writer and the key outputs module import this module.
     from server.knowledge.app import item_links_write, key_outputs
 
@@ -910,9 +914,7 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
                 )
                 for i, (row, o) in enumerate(zip(rows, p.owners, strict=True)):
                     uri = strip_mirror(row.source_uri, row.tags)
-                    key = keys[i] if keying else None
-                    cuts = _cuts(row) if linking else ()
-                    if sample.add(uri, row.title, o, key, cuts=cuts):
+                    if sample.add(uri, row.title, o, keys[i] if keying else None):
                         note_document(
                             namespace,
                             row.source_uri,
@@ -994,7 +996,7 @@ async def _texts(
     check read, a chunk at a time, so a preview plans each chunk before it reads the next
     text. An item written again since is left out: its new row was not checked. A mirrored
     copy written again also fails its proof, which refuses the whole answer."""
-    # served: hidden_text.served — a match shows no text a read leaves out (`_cuts`)
+    # served: hidden_text.served — each row is read as a read serves it (`_as_served`)
     kept = 0
     for chunk in batched(checked, _PREVIEW_CHUNK):
         wanted = list(chunk[: PREVIEW_ITEMS - kept])
@@ -1002,7 +1004,11 @@ async def _texts(
             r.source_uri: r
             for r in await documents_store.get_many_by_uris(src.org, namespace, wanted)
         }
-        rows = [r for u in wanted if (r := got.get(u)) is not None and r.version == checked[u]]
+        rows = [
+            _as_served(r)
+            for u in wanted
+            if (r := got.get(u)) is not None and r.version == checked[u]
+        ]
         if rows:
             kept += len(rows)
             yield rows
@@ -1010,12 +1016,24 @@ async def _texts(
             return
 
 
-def _cuts(row: DocumentRow) -> tuple[tuple[int, int], ...]:
-    """The ranges of the row's text a read leaves out (`hidden_text.served`), which no
-    match a preview lists shows."""
+def _as_served(row: DocumentRow) -> DocumentRow:
+    """`row` with the text a read serves (`hidden_text.served`) and the spans of the
+    passages that text keeps, at their offsets there: a preview's matches, links, keys and
+    counts come from no passage a read leaves out, and its key step still gives no key in
+    a kept passage, as a write gives none. Stored spans that do not verify serve the
+    stored text, as a read does."""
     if not row.hidden_json:
-        return ()
-    return hidden_text.served(row.content, row.hidden_json, row.hidden_visible).cuts
+        return row
+    s = hidden_text.served(row.content, row.hidden_json, row.hidden_visible)
+    if not s.omitted:
+        return row
+    kept = [
+        hidden_text.HiddenSpan(p.passage_sha256, p.reason, p.place, p.start, p.end)
+        for p in s.passages
+    ]
+    return row.model_copy(
+        update={"content": s.text, "hidden_json": hidden_text.spans_json(kept, checked=True)}
+    )
 
 
 def _link(a: LinkAssertion | LiveRow) -> PreviewLink:
@@ -1048,18 +1066,9 @@ class _Sample:
         self.reasons: Counter[str] = Counter()  # the extractors' drops, by reason
         self.truncated = False
 
-    def add(
-        self,
-        uri: str,
-        title: str,
-        o: Owned,
-        keyed: KeyRun | None = None,
-        *,
-        cuts: Sequence[tuple[int, int]] = (),
-    ) -> bool:
+    def add(self, uri: str, title: str, o: Owned, keyed: KeyRun | None = None) -> bool:
         """Count one sampled item; whether it is listed, its title, matches and keys
-        shown. A match is shown as a read leaving out its text's `cuts` shows it
-        (`extraction.served_note`), and counted either way."""
+        shown."""
         self.sampled += 1
         spans, no_key = keyed if keyed is not None else ([], Counter[str]())
         self.totals.update(no_key)
@@ -1099,7 +1108,7 @@ class _Sample:
             matched=matched,
             read_in_part=int(any(c.read_in_part for c in extracted)),
         )
-        notes = [s for n in o.entry.notes if (s := extraction.served_note(n, cuts)) is not None]
+        notes = o.entry.notes
         listed = added or changed or removed or o.counts.refused or invalid or dropped
         if not (listed or notes or spans):
             return False

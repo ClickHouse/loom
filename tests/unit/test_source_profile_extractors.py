@@ -1018,65 +1018,121 @@ async def test_a_preview_counts_the_key_matches_past_the_items_limit(
     assert item.keys_total == 10 and (got.totals["keys"], got.totals["key_capped"]) == (10, 15)
 
 
-async def test_a_preview_counts_a_key_in_a_hidden_passage_and_lists_none(
-    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
+def _shown(row: DocumentRow, shown: bool) -> DocumentRow:
+    """`row`, its hidden passages shown to agents by a person when `shown`."""
+    if not shown:
+        return row
+    visible = [s.passage_sha256 for s in hidden_text.spans_of(row.hidden_json)]
+    return row.model_copy(update={"hidden_visible": visible})
+
+
+@pytest.mark.parametrize("shown", [True, False])
+async def test_a_preview_lists_no_key_in_a_hidden_passage_and_counts_one_a_read_serves(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch, shown: bool
 ) -> None:
+    """No hidden passage gives a key, as a write gives none. A passage a read serves (one
+    a person showed to agents) is counted `key_hidden`; one a read leaves out is not read
+    at all, so no count tells the caller what it holds."""
     row = _ticket("https://tracker.example.com/acme/41", "Failed with error 62, then error 7.")
-    _sampling(monkeypatch, [_hiding(row, "error 7")])
+    _sampling(monkeypatch, [_shown(_hiding(row, "error 7"), shown)])
     got = await source_profile.preview(SOURCE, _profile(extractors=[ERROR_KEYS]))
     (item,) = got.items
     assert [k.value for k in item.keys or ()] == ["62"] and item.keys_total == 1
-    assert (got.totals["keys"], got.totals["key_hidden"]) == (1, 1)
+    assert (got.totals["keys"], got.totals["key_hidden"]) == (1, int(shown))
 
 
-async def test_a_preview_shows_no_match_text_or_context_from_a_hidden_passage(
+@pytest.mark.parametrize("shown", [True, False])
+async def test_a_preview_lists_a_value_hidden_first_where_it_shows(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch, shown: bool
+) -> None:
+    """A defect: the hidden occurrence wins the value's one match and the item lists no
+    key, though its visible text names the value. The span is an offset into the text a
+    read serves, which leaves out a passage no person showed to agents."""
+    text = "Note: error 62. The deploy failed with error 62."
+    row = _ticket("https://tracker.example.com/acme/41", text)
+    _sampling(monkeypatch, [_shown(_hiding(row, "error 62"), shown)])
+    got = await source_profile.preview(SOURCE, _profile(extractors=[ERROR_KEYS]))
+    (item,) = got.items
+    at = text.rindex("error 62") - (0 if shown else len("error 62"))
+    assert [(k.value, k.span) for k in item.keys or ()] == [("62", (at, at + len("error 62")))]
+    assert (got.totals["keys"], got.totals["key_hidden"]) == (1, int(shown))
+
+
+SMALL_PRINT = "[small print: also OPS-7]"
+
+
+async def test_a_preview_shows_no_match_link_or_count_from_a_passage_a_read_leaves_out(
     profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A defect: a writer's dry run lists the match in a passage the original hid, and
-    the context of the matches beside it, though `knowledge.get` leaves the passage out
-    for that caller. The match is still counted, as the write derives it."""
-    passage = "[small print: also OPS-7]"
-    text = f"Blocked by ENG-12 {passage} and QA-3 later"
+    """A defect: a writer's dry run lists the match in a passage the original hid, its
+    link, its count and the context of the matches beside it, though `knowledge.get`
+    leaves the passage out for that caller. The preview plans the text a read serves:
+    its spans are offsets into that text."""
+    text = f"Blocked by ENG-12 {SMALL_PRINT} and QA-3 later"
+    served = "Blocked by ENG-12  and QA-3 later"
     row = _ticket("https://tracker.example.com/acme/41", text)
-    _sampling(monkeypatch, [_hiding(row, passage)])
+    _sampling(monkeypatch, [_hiding(row, SMALL_PRINT)])
     got = await source_profile.preview(SOURCE, _profile(extractors=[TICKET]))
     (item,) = got.items
-    assert [(m.text, m.before, m.after) for m in item.matches or ()] == [
-        ("ENG-12", "Blocked by ", " "),
-        ("QA-3", " and ", " later"),
+    at = served.index("QA-3")
+    assert [(m.text, m.span, m.before, m.after) for m in item.matches or ()] == [
+        ("ENG-12", (11, 17), "Blocked by ", "  and QA-3 later"),
+        ("QA-3", (at, at + 4), "Blocked by ENG-12  and ", " later"),
     ]
-    assert item.matches_total == 3 and got.totals["matched"] == 3
-    shown = json.dumps([m.model_dump() for m in item.matches or ()])
-    assert "OPS" not in shown and "small print" not in shown
+    assert sorted(a.to for a in item.added) == [
+        "https://tracker.example.com/ENG/12",
+        "https://tracker.example.com/QA/3",
+    ]
+    assert item.matches_total == 2
+    assert (got.totals["matched"], got.totals["added"], got.totals["items_changed"]) == (2, 2, 1)
+    answer = got.model_dump_json()
+    assert "OPS" not in answer and "small print" not in answer
+
+
+async def test_a_preview_reads_a_match_crossing_a_hidden_passage_as_a_read_serves_it(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row = _ticket("https://tracker.example.com/acme/41", "Fixed in ENG-12345 today")
+    _sampling(monkeypatch, [_hiding(row, "345 today")])
+    got = await source_profile.preview(SOURCE, _profile(extractors=[TICKET]))
+    (item,) = got.items
+    assert [(m.text, m.after) for m in item.matches or ()] == [("ENG-12", "")]
+    assert [a.to for a in item.added] == ["https://tracker.example.com/ENG/12"]
+    assert "345" not in got.model_dump_json()
+
+
+async def test_a_preview_mention_captures_no_text_of_a_hidden_passage(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A defect: a mention's capture runs into the passage, and its end names the
+    passage's words."""
+    probe = {
+        "id": "probe",
+        "pattern": r"(?P<w>\w+)(?P<x>.{1,200})",
+        "address": {"template": "https://x.example/{w}", "context": "none"},
+        "output": [{"type": "mention", "entity_kind": "ticket", "capture": "x"}],
+    }
+    passage = "[small print: secret words]"
+    row = _ticket("https://tracker.example.com/acme/41", f"Note one {passage} two")
+    _sampling(monkeypatch, [_hiding(row, passage)])
+    got = await source_profile.preview(SOURCE, _profile(extractors=[probe]))
+    (item,) = got.items
+    assert item.added and item.matches
+    answer = got.model_dump_json()
+    assert "secret" not in answer and "small print" not in answer
 
 
 async def test_a_preview_shows_a_match_in_a_passage_a_person_showed_to_agents(
     profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    passage = "[small print: also OPS-7]"
-    row = _hiding(_ticket("https://tracker.example.com/acme/41", f"See {passage}"), passage)
-    shown = row.model_copy(update={"hidden_visible": [hidden_text.passage_sha256(passage)]})
-    _sampling(monkeypatch, [shown])
+    row = _ticket("https://tracker.example.com/acme/41", f"See {SMALL_PRINT}")
+    _sampling(monkeypatch, [_shown(_hiding(row, SMALL_PRINT), True)])
     got = await source_profile.preview(SOURCE, _profile(extractors=[TICKET]))
     (item,) = got.items
     assert [(m.text, m.before) for m in item.matches or ()] == [
         ("OPS-7", "See [small print: also ")
     ]
-
-
-async def test_a_preview_lists_a_value_hidden_first_where_it_shows(
-    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A defect: the hidden occurrence wins the value's one match and the item lists no
-    key, though its visible text names the value."""
-    text = "Note: error 62. The deploy failed with error 62."
-    row = _ticket("https://tracker.example.com/acme/41", text)
-    _sampling(monkeypatch, [_hiding(row, "error 62")])
-    got = await source_profile.preview(SOURCE, _profile(extractors=[ERROR_KEYS]))
-    (item,) = got.items
-    at = text.rindex("error 62")
-    assert [(k.value, k.span) for k in item.keys or ()] == [("62", (at, at + len("error 62")))]
-    assert (got.totals["keys"], got.totals["key_hidden"]) == (1, 1)
+    assert [a.to for a in item.added] == ["https://tracker.example.com/OPS/7"]
 
 
 async def test_a_preview_lists_no_key_of_an_ingested_file(

@@ -885,13 +885,16 @@ stored) and `removed`. With extractors, each listed item also holds its first 10
 matches, each extractor's in the title, then in the body, in text order, each with its
 span, its text and up to 60 characters either side, the end it asserted and its outcome,
 and the sums gain `matched`, `read_in_part` (the items an extractor read in part) and
-`match_<reason>` for each drop reason. A match shows no text a read leaves out
-(`hidden_text.served`): one in or across such a passage is counted and not listed, and the
-context of another ends at the nearest one (`extraction.served_note`). A range check reads
-the highest number among the drawn items the caller may read, never the stored highest,
-which would count the items hidden from the caller. The answer carries the titles and match context of the items it
-lists, so the dry run is receipted as a read of each listed item at the revision it read
-([read receipts](read-receipts.md#what-gets-a-receipt)).
+`match_<reason>` for each drop reason. The plan, its matches and keys run over the text a
+read serves (`source_profile._as_served`, through `hidden_text.served`): a passage a read
+leaves out gives no match, link, key or count, and every span is an offset into that
+text. The write derives over the stored text, passages included, so for an item with such
+a passage the dry run may list fewer links than the write adds, and list as removed a
+stored link only the passage states, which the write keeps. A range check reads the
+highest number among the drawn items the caller may read, never the stored highest, which
+would count the items hidden from the caller. The answer carries the titles and match
+context of the items it lists, so the dry run is receipted as a read of each listed item
+at the revision it read ([read receipts](read-receipts.md#what-gets-a-receipt)).
 
 **Moves.** When a sync finds an item at a new address, `record_move` writes, before the
 fetch, `moved` aliases from the old address and from each address the old one had moved
@@ -994,11 +997,13 @@ over each item's title and body in the derive, as the `extractors` contributor, 
   hidden only now holds; it keys the new chunks the same way and hands their digest to
   its derive, and reads the profile only for a cut or a passage shown. Keys are not
   embedded, so `embed_input_sha256` is unchanged and a keys-only rewrite reuses every
-  vector. The dry run runs the same matcher over each kept row in the contributors'
-  thread step (`preview_plan`'s `beside`), its range checks reading the highest number
-  among the sampled items its caller may read, and `key_outputs.document_keys` gives the
-  keys a profile's key outputs put on a stored row's chunks, none for an ingested
-  file's, whose chunks hold only its artifact's keys.
+  vector. The dry run runs the same matcher over each kept row, as a read serves its
+  text, in the contributors' thread step (`preview_plan`'s `beside`): a passage the read
+  keeps (a hidden slide or sheet, or one a person showed to agents) gives no key and is
+  counted `key_hidden`, and one it leaves out is not read. Its range checks read the
+  highest number among the sampled items its caller may read, and
+  `key_outputs.document_keys` gives the keys a profile's key outputs put on a stored
+  row's chunks, none for an ingested file's, whose chunks hold only its artifact's keys.
 - **Checks.** An apply, a dry run and an add refuse an id two entries take
   (`extractor_duplicate`), an unknown default, more extractors than the deployment runs,
   an id a field rule has, a rule or container rule that does not compile, a key output
