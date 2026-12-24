@@ -1397,7 +1397,8 @@ memory the workers process has. The full index of such a tree takes about an hou
   file, as tsc reads them, and the file is retired where they leave it out (a `.js` or
   `.d.ts` file beside a `.ts` one of its name, a `*.min.js` file, a dot-prefixed name, a
   nested `node_modules`, an upper-case suffix), or kept and marked stale where the
-  member's run fails. A member with a tsconfig.json git does not track is indexed through
+  member's run fails. A member with a tsconfig.json the pass does not read, one git does
+  not track or one below a dot-prefixed directory or a `node_modules`, is indexed through
   that file as it is, and is rebuilt the same way. A file the window deletes is retired
   all the same. The config at the base bounds the files to those below the paths its
   `files` and `include` name, up to a wildcard (`*` or `?`). An entry a relative `extends`
@@ -1408,9 +1409,11 @@ memory the workers process has. The full index of such a tree takes about an hou
   a lockfile change, which rebuilds every member. A link the base holds on the way to one
   of the paths, or below one, adds its target. Any file counts under an extended config
   the base holds unread, or a link that leads out of the tree. A config the base does not
-  hold owned nothing. One past 1 MiB, one whose links lead out of the tree, to nothing or
-  round in a loop, or one whose syntax error leaves no JSON object is not read, and every
-  member rebuilds. The window keeps the file's document while the project that owns it
+  hold owned nothing, but that of a member directory the base holds, which the harness
+  indexed there through a config it generated or one git did not track, lists that
+  directory. One past 1 MiB, one whose links lead out of the tree, to nothing or round in
+  a loop, or one whose syntax error leaves no JSON object is not read, and every member
+  rebuilds. The window keeps the file's document while the project that owns it
   at the head compiles it. A rebuild, of every member or of
   fewer, lists a file no member is left to own as deleted itself, and an upload retires
   its rows too. A member a rebuild selects brings each member whose config shares its directory

@@ -4393,11 +4393,12 @@ def _generated_members(tree: _Tree, checkout: Path | None, projects: Iterable[st
     for which it generates a config whose wildcards include its TypeScript files as tsc
     reads them, which leaves out, among others, a `.js` or `.d.ts` file beside a `.ts` one
     of its name, a `*.min.js` file, a dot-prefixed name, a nested node_modules and an
-    upper-case suffix; or one with a tsconfig.json git does not track, which it indexes
-    as it is. The run of such a member can emit a file of its directory that no file list
-    holds, and the merge keeps that document; one no such run emits is retired once each
-    of them ran (`rebuilt_by`). A file an untracked config lists outside its directory is
-    not known as the member's."""
+    upper-case suffix; or one with a tsconfig.json the tree does not read, which it
+    indexes as it is: one git does not track, or one below a dot-prefixed directory or a
+    node_modules (`_tsconfig_paths`). The run of such a member can emit a file of its
+    directory that no file list holds, and the merge keeps that document; one no such run
+    emits is retired once each of them ran (`rebuilt_by`). A file such a config lists
+    outside its directory is not known as the member's."""
     if checkout is None:
         return []
     return [
@@ -4423,7 +4424,9 @@ def taken_over(
     `tools/tsconfig.json` that nothing references, owned no file at the base either, as a
     project leaves the pool only with a config that goes, a reference dropped, or a hub,
     `extends` or link change that rebuilds every member. With `base`, the configs are read
-    there (`_listed_at`): one the base does not hold owned nothing, and each project the
+    there (`_listed_at`): one the base does not hold owned nothing, but that of a member
+    directory the base holds, which the harness indexed there through a config it generates
+    or one git did not track (`_generated_members`), lists that directory, and each project the
     references they name there reach that the pool no longer holds counts too, as it took
     the files it owned out of the pool. A file counts where such a project, as a clean
     holder, comes before the file's owner at the head (`_owner_rank`), among the files
@@ -4480,7 +4483,13 @@ def taken_over(
         found = _listed_at(checkout, base, givers, names)
         if found is None:
             return Takeover(set(names) - failing, set(unbuilt))
-        listed = found
+        listed = dict(found)
+        # a member directory the base holds, whose config it does not, was indexed there
+        # through a config the harness generates, or one git did not track: its directory
+        members = {project_identity(p, checkout) for p in projects if (checkout / p).is_dir()}
+        for giver in givers.keys() - found.keys():
+            if giver in members and _git_out(checkout, "ls-tree", base, "--", f"{giver}/"):
+                listed[giver] = [giver]
     order = {name: _holder_order(name) for name in {*owner_of.values(), *listed}}
     paths = sorted(owner_of)
     anywhere = {owner for path, owner in owner_of.items() if not project_owns(owner, path)}

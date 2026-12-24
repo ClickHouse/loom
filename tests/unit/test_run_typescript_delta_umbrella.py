@@ -2386,6 +2386,45 @@ def test_a_changed_config_whose_project_does_not_load_skips_its_own_files_by_its
     assert (delta["deleted_files"], delta["skipped_files"]) == ([], ["bad/b.ts"])
 
 
+@pytest.mark.parametrize("inner", ["gen/inner", "gen/z"])
+def test_a_tsconfig_a_member_with_none_gains_leaves_its_files_to_the_members_below_it(
+    tmp_path: Path, inner: str
+) -> None:
+    """`gen` has no tsconfig at the base, so the harness indexed it through one it
+    generates, whose run gave q.ts below it, which no list holds: `gen/inner`'s config
+    misses a comma (TS1005) and lists nothing, and `gen/z`, with no tsconfig either, sorts
+    after `gen`. The window adds gen's tsconfig.json, listing a.ts alone: gen's config at
+    the base counts as listing its directory, so q.ts, left to `gen/inner`, whose run
+    would fail, is skipped, kept and marked stale, as a full pass at the head skips it,
+    and `gen/z` is rebuilt for it, whose run gives its document, as in a full pass."""
+    files = {
+        "app/tsconfig.json": json.dumps({"files": ["a.ts"]}),
+        "app/a.ts": "export const a = 1;\n",
+        "gen/a.ts": "export const g = 1;\n",
+        "gen/package.json": json.dumps({"name": "gen"}),
+        f"{inner}/q.ts": "export const q = 1;\n",
+    }
+    if inner == "gen/inner":
+        files["gen/inner/tsconfig.json"] = '{"include": ["."] "compilerOptions": {}}'
+    else:
+        files["gen/z/package.json"] = json.dumps({"name": "z"})
+    repo, base = _layout(tmp_path, files)
+    (repo / "gen/tsconfig.json").write_text(json.dumps({"files": ["a.ts"]}))
+    head = _commit(repo, "gen gets a tsconfig")
+    env = {"SCIP_TS_PROJECTS": f"app gen {inner}"}
+    delta = _compiled_delta(tmp_path, repo, base, head, env)
+    runs = _targets(_runs((tmp_path / "calls").read_text()))
+    q = f"{inner}/q.ts"
+    if inner == "gen/inner":
+        assert runs == ["gen"]
+        assert [f["path"] for f in delta["files"]] == ["gen/a.ts"]
+        assert (delta["deleted_files"], delta["skipped_files"]) == ([], [q])
+    else:
+        assert runs == ["gen", "gen/z/tsconfig.scip.json"]
+        assert [f["path"] for f in delta["files"]] == ["gen/a.ts", q]
+        assert (delta["deleted_files"], delta["skipped_files"]) == ([], [])
+
+
 @pytest.mark.parametrize("run", ["passes", "fails"])
 def test_a_file_a_member_with_no_tsconfig_does_not_emit_is_retired_or_skipped(
     tmp_path: Path, run: str

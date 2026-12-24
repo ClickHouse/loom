@@ -10,7 +10,8 @@ project references. With --checkout, the compiler's file lists decide
 instead (`ownership_of`): a part keeps a document iff its emitter (`--emitter`,
 default its `--project`) is the project whose list holds the file, wherever
 the file lies, and a document no list holds comes from the first emitter by
-name, so a delta and a full pass keep the same copy. Sibling tsconfigs in the same directory share a
+name, so a delta in which each of its emitters ran and a full pass keep the same
+copy. Sibling tsconfigs in the same directory share a
 scope, so each keeps the documents it emitted and a path present in more
 than one of those indexes keeps the last copy. Metadata is taken from
 the first non-empty input, every metadata record in it, as the parser
@@ -172,11 +173,12 @@ def rebuilt_by(
     list holds the path (`ownership_of`), as the merge keeps its document wherever it
     lies, the way `owned_by` reads it. A path no compiler file list holds is in the index
     only where the run of a member whose directory holds it and whose config the tree
-    lacks emitted it (`_unread_holders`), such as one the harness generates, as in a full
-    pass at the head: it counts where each such member ran and did not fail, whatever
-    else ran, as scip-typescript emits a document only for a file of its project's list.
-    No build compiles it then, and a config that stopped naming it leaves rows that read
-    as current. One such a member did not run, or failed on, keeps its rows."""
+    lacks emitted it (`_unread_holders`), such as one the harness generates: it counts
+    where each such member ran and did not fail, whatever else ran, as a full pass at the
+    head then holds no document of it either, since scip-typescript emits a document only
+    for a file of its project's list. No build compiles it then, and a config that stopped
+    naming it leaves rows that read as current. One such a member did not run, or failed
+    on, keeps its rows."""
     ran = {_member_id(member, known_projects) for member in rebuilt} - {
         _member_id(member, known_projects) for member in failed
     }
