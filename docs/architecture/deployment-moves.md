@@ -420,6 +420,10 @@ instead of replacing:
   the records stay behind, as an export leaves them (`consolidate_ch.NOT_CARRIED`): a
   record comes back when its origin next writes its key here, hashed under this
   deployment's key, and until then the copied alias rows of its address lead to no record.
+  The entity pairs (`loom.entity_pairs`), keyed by org and address, are copied with the
+  admins' decisions they hold. An open suggestion is written again once its records are; a
+  decided pair keeps its person keys under the source's key, which no erasure step reads:
+  a user erasure finds the pairs its user wrote or revoked by name.
   Values derived from the org's name (person tags, personal collection names, suppression
   hashes, `audit_log.row_hash`) stay valid because the org keeps its name; renaming an org
   on the way in would have to recompute each of them, so a rename goes through

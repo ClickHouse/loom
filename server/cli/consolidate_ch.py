@@ -50,6 +50,8 @@ NOT_CARRIED: Mapping[str, str] = {
     # holds the values in clear: a copied record would join none written here, and a person
     # erasure here would not match its person keys.
     "entity_records": "keyed under the source's entity hash key: each comes back when rewritten",
+    # `entity_pairs` is copied: keyed by org and address, it holds admins' decisions, and
+    # no erasure step reads a decided pair's person keys, which stay under the source's key.
 }
 # Keyed by name across the deployment: a source bot is copied only under a name this
 # deployment does not hold, and never one that wields platform_admin, which spans every org.

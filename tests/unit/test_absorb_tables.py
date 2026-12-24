@@ -1995,6 +1995,12 @@ def test_an_absorb_leaves_the_entity_records_behind_as_an_export_does() -> None:
     # Their alias rows are keyed by org and address, no deployment key, and are copied.
     assert "address_aliases" in _org_tables()
     assert "address_aliases" not in cc.NOT_CARRIED
+    # So are the pairs, which hold admins' decisions: a user erasure finds the pairs its
+    # user wrote or revoked by name, and no step reads a decided pair's person keys, which
+    # stay under the source's key.
+    assert "entity_pairs" in _org_tables()
+    assert "entity_pairs" not in cc.NOT_CARRIED
+    assert "entity_pairs" not in {kind for kind, _, _ in instance_export._LEFT_BEHIND}
 
 
 def test_the_plan_names_the_sealed_tables_the_absorb_copies(
