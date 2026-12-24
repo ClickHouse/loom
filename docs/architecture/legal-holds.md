@@ -68,8 +68,9 @@ preserves what the address holds when it is placed, and the text of a rewrite ma
 the hold is already gone.
 
 Under the Postgres authority a read by address (the refusal of a delete, a move, a retag or
-a retirement, a sync turn's retirements, the attribution opt-out, a person's erasure, its
-preview and its purge of the decisions just mined from a held document,
+a retirement, a sync turn's retirements, a source's thread retention and its rolling
+purges, the attribution opt-out, a person's erasure, its preview and its purge of the
+decisions just mined from a held document,
 `speaker_saga.after_mined`) also counts the
 `source:<name>` tags of the head committed in Postgres at the address, published to
 ClickHouse or not, live or deleted (`legal_holds.held_documents`,
@@ -261,8 +262,8 @@ and its purge stays owed in the governance row for the next visit. One covered b
 rolling sweep's purge counts in `rolling_deferred`, and one covered before a rolling turn's
 purge leaves the turn's queue. A hold placed after a batch's read is seen by the next batch:
 the window is one chunk of at most 50 rewrites, or one purge call. A thread rewritten in a
-chunk's window keeps its earlier versions, since the purge call that follows reads the holds
-again.
+chunk's window is not purged below its new head, since the purge call that follows reads
+the holds again.
 
 When the holds can't be read, the org's namespaces of that batch purge nothing and the
 pass notes a failure. The old-tombstone purge and blob GC read them again at their next

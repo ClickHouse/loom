@@ -34,7 +34,7 @@ from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.domain import rolling
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.removals import Removal
-from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource, home
 from server.knowledge.store import document_purge, documents
 from server.knowledge.store import rolling as rolling_store
 from server.knowledge.store import sources as store
@@ -1041,6 +1041,57 @@ async def test_a_hold_placed_after_the_sweep_read_its_holds_keeps_the_versions_b
     tally = await world.sweep()
     assert world.calls["purge"] == []
     assert tally.versions_purged == 0 and tally.deferred == 1
+
+
+async def test_a_hold_placed_on_one_copy_of_a_purge_call_leaves_the_other_purged_below_its_head(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The read before a purge call takes the addresses a hold covers out of it, and the
+    rest of the call goes on: the purge names the other copy alone, below its own head,
+    and the held one counts deferred."""
+    src = _drive(world)
+    world.rolling_since(src)
+    held, free = "https://example.com/held", "https://example.com/plan"
+    world.copy(held, timedelta(days=2), revision=2)
+    world.copy(free, timedelta(days=2), revision=3)
+    for uri in (held, free):
+        world.chunks[uri].append(NOW - PAST)  # the version it replaced
+
+    async def stale_then_held(org: str, ns: str, tag: str, **kw: Any) -> list[str]:
+        # The stale read follows the sweep's own read of the holds.
+        world.held = HeldSet({}, {held: (3,)})
+        return await world._stale_addresses(org, ns, tag, **kw)
+
+    monkeypatch.setattr(rolling_store, "stale_addresses", stale_then_held)
+    tally = await world.sweep()
+    assert world.calls["purge"] == [{free: 3}]
+    assert tally.versions_purged == 1 and tally.counts()["rolling_deferred"] == 1
+
+
+async def test_a_hold_placed_in_a_mirror_after_the_sweep_read_its_holds_keeps_the_versions_below(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A mirrored source's sweep reads the holds before a purge call for the mirror, the
+    namespace the purge names: an address a hold covers there at that read keeps its
+    versions and counts deferred."""
+    src = replace(_src(), access=MIRRORED_ACCESS, mirror="docs-mirror")
+    world = World(monkeypatch, src)
+    mirror, own_tag = home(src)  # where its copies live, and the tag that marks them its own
+    world.states[("acme", mirror, src.source_id)] = {rolling.SINCE_KEY: STARTED.isoformat()}
+    uri = "https://example.com/plan"
+    world.copy(uri, timedelta(days=2), revision=3, tag=own_tag)
+    world.chunks[uri].append(NOW - PAST)  # the version it replaced
+
+    async def stale_then_held(org: str, ns: str, tag: str, **kw: Any) -> list[str]:
+        # The stale read follows the sweep's own read of the holds.
+        world.held_in[mirror] = HeldSet({}, {uri: (3,)})
+        return await world._stale_addresses(org, ns, tag, **kw)
+
+    monkeypatch.setattr(rolling_store, "stale_addresses", stale_then_held)
+    tally = await world.sweep()
+    assert tally.sources == 1 and world.calls["purge"] == []
+    assert tally.versions_purged == 0 and tally.counts()["rolling_deferred"] == 1
+    assert world.failures == []
 
 
 async def test_holds_unread_beside_a_purge_of_versions_end_the_sweep_and_purge_nothing(
