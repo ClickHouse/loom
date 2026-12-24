@@ -155,6 +155,9 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         # How many top per-item hits a search asked to recheck live, as sent; a bounded number.
         # A request that rechecked a hit read mirrored copies, so its marked row drops it.
         "recheck_permissions",
+        # The facet fields a search counted: field names a source profile declares, never
+        # values (`facets`, whose values may name people, is not one).
+        "facet_counts",
         "as_of",
         "as_of_basis",
         "from_org",

@@ -31,6 +31,7 @@ from server.knowledge.api.models_knowledge import (
     _SearchHit,
 )
 from server.knowledge.app import hit_copies, lexical_leg, source_publication
+from server.knowledge.app.facet_reads import FacetAsk
 from server.knowledge.domain.search_order import relevance_key
 from server.observability import degradations
 from server.settings import settings
@@ -66,8 +67,11 @@ class RepoSearchRequest:
     def wider(self, top_k: int) -> RepoSearchRequest:
 
         def resize(request: SearchRequest, size: int) -> SearchRequest:
+            # The first search counted the facets: a wider one keeps their filter alone.
             return dataclasses.replace(
-                request, input=request.input.model_copy(update={"top_k": size}, deep=True)
+                request,
+                input=request.input.model_copy(update={"top_k": size}, deep=True),
+                facets=dataclasses.replace(request.facets, count_fields=()),
             )
 
         return RepoSearchRequest(
@@ -270,8 +274,8 @@ def repo_input(input: KnowledgeSearchInput, repo_namespace: str) -> KnowledgeSea
         match=input.match,
         uri_prefix=list(input.uri_prefix),
         literal=input.literal,
-        # Nor one outside its document filters; its hits are ranked, narrowed and folded
-        # as the search's are.
+        # Nor one outside its document filters; its hits are ranked, narrowed, folded and
+        # dressed as the search's are.
         session_ids=list(input.session_ids),
         source_classes=list(input.source_classes),
         formats=list(input.formats),
@@ -291,6 +295,7 @@ def repo_input(input: KnowledgeSearchInput, repo_namespace: str) -> KnowledgeSea
         # `run_repo_search` resolves once for both searches.
         prefer=list(input.prefer),
         rewrite=input.rewrite,
+        fields=input.fields,
     )
 
 
@@ -314,6 +319,9 @@ async def resolve_repo_search(
         try:
             async with asyncio.timeout_at(deadline):
                 extra = await resolve_search(repo_input(input, repo_namespace))
+            # Its documents pass the caller's facet conditions too, resolved against the
+            # sources the caller reads; the base search counts the facets.
+            extra = dataclasses.replace(extra, facets=FacetAsk(filters=base.facets.filters))
         except Exception:  # noqa: BLE001 — an additive scope failure leaves the base search intact
             degradations.partial("knowledge", "repo_docs_dropped")
             dropped = True

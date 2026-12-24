@@ -1130,6 +1130,40 @@ describe("Assistant: the worklist card", () => {
     expect(await axeViolations(card)).toEqual([]);
   });
 
+  // Fails when a misleading memory opens Clean up without its row, or the arrival takes the
+  // focus to the page heading in place of the row.
+  it("opens a misleading memory in Memories → Clean up at its row", async () => {
+    const navigate = vi.fn();
+    useStore.setState({ navigate });
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [
+        ...WORKLIST.kinds,
+        kind("misleading_memory", 1, { settle_op: "memory.update_by_id", settle_role: "writer" }),
+      ],
+      entries: [
+        entry({
+          kind: "misleading_memory",
+          target_kind: "memory",
+          target_key: "db/port",
+          agent: "claude",
+          ref: "id-1",
+          revision: null,
+          state: "open",
+          label: "db/port",
+        }),
+      ],
+    });
+    const [row] = rowsOf(card, "Misleading memories");
+    expect(row).toHaveTextContent("waiting since");
+    await userEvent.click(within(row).getByRole("button", { name: "Open db/port in Clean up" }));
+    expect(navigate).toHaveBeenLastCalledWith("clean-up", {
+      query: { clean_up_key: "db/port", clean_up_id: "id-1" },
+      arriveFocus: "clean-up:misleading:id-1",
+    });
+    expect(await axeViolations(card)).toEqual([]);
+  });
+
   // Fails when a disputed name opens nothing, opens the tab unfiltered, or its link is
   // named as any other entry's.
   it("opens a dispute at its name on the Definitions tab", async () => {

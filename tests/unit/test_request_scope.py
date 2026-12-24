@@ -260,9 +260,8 @@ async def test_grant_facts_name_org_readable_code_apart_from_a_grant_to_everyone
     monkeypatch.setattr(namespace_labels, "facts", label_facts)
     monkeypatch.setattr(sharing, "audience_collections", everyone)
     monkeypatch.setattr(authz, "is_org_readable_code_namespace", code)
-    got = await namespace_labels.grant_facts(
-        ORG, "t", ["col-handbook", "code-open", "col-team", "notes"]
-    )
+    names = {"col-handbook", "code-open", "col-team", "notes"}
+    got = (await namespace_labels._grant_facts(ORG, {"t": names}))["t"]
     assert got.granted_everyone == {"col-handbook", "code-open"}
     assert got.org_readable == {"code-open"}
 

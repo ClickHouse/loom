@@ -14,6 +14,7 @@ const api = vi.hoisted(() => ({
   listKnowledge: vi.fn(),
   restoreKnowledge: vi.fn(),
   restoreMemory: vi.fn(async () => ({ restored: true })),
+  clearMemoryExpiry: vi.fn(async () => ({ touched: false })),
 }));
 vi.mock("../../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../../api")>()), ...api }));
 const confirm = vi.hoisted(() => ({ confirmAction: vi.fn(async () => true) }));
@@ -176,6 +177,21 @@ describe("a deleted decision's footer", () => {
     expect(restore).toHaveAccessibleDescription(REFUSED_REASON);
     await userEvent.click(restore);
     expect(api.restoreMemory).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails when the refusal of an expired row the sweep deleted before the press is lost, or
+  // leaves the row saying the days left.
+  it("says the text of an expired row is refused when its restore is", async () => {
+    const refusal = forgotten();
+    api.restoreMemory.mockRejectedValueOnce(refusal);
+    const expired = { tombstoned_at: null, expires_at: new Date().toISOString(), expired: true };
+    footer(memory({ memory_key: "notes/a", source_trace: "", ...expired }), null);
+    expect(screen.getByText("Expired · 14 days left to restore")).toBeInTheDocument();
+    const restore = screen.getByRole("button", { name: "Restore" });
+    await userEvent.click(restore);
+    await waitFor(() => expect(restore).toHaveAccessibleDescription(REFUSED_REASON));
+    expect(api.clearMemoryExpiry).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Expired · its text is refused, so it cannot be restored")).toBeInTheDocument();
   });
 
   // Fails when a retired decision whose restore was refused still offers its document's

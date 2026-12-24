@@ -1409,7 +1409,7 @@ def test_an_entry_with_no_int_passes_is_no_wait_to_the_counts_and_the_turn(
     turn = source_sync.TurnResult()
     turn.waits = {"f1": entry}
     assert failures.failed_counts(turn.waits) == {"item": 0, "dependency": 0, "queued": 0}
-    assert not source_sync._spent(entry)
+    assert not failures.given_up(entry)
     assert source_sync._waiting(turn, {"id": "f1", "modifiedTime": "r"}) is None
     assert turn.waits == {}
 

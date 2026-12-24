@@ -1,4 +1,4 @@
-// The Copy rules page, the Memories section's third tab: the rules that propose memories
+// The Copy rules page, the Memories section's fourth tab: the rules that propose memories
 // from another namespace to this one, each with what it selects in words. A rule's owner
 // adds, revises, enables, pauses, schedules and deletes it here, and an admin of the
 // namespace deletes any rule. A writer previews a rule, its owner runs it from the preview,

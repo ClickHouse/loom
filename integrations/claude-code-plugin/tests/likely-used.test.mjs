@@ -35,8 +35,10 @@ const serve = (...records) => noteServed(SESSION, "", records);
 function inSession(t, body) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-likely-used-"));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
-  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
-  return withTmpdir(tmp, () => body((ms = 1000) => t.mock.timers.tick(ms)));
+  // Node 18's mock timers cannot hold the clock.
+  let now = 1_000_000;
+  t.mock.method(Date, "now", () => now);
+  return withTmpdir(tmp, () => body((ms = 1000) => (now += ms)));
 }
 
 test("a command the note taught is likely used", (t) =>

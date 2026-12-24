@@ -10,8 +10,9 @@ issue that a served knowledge hit and a general tracker row both name is served
 once, as the hit (`drop_documented_issues`). A failed section returns
 `{"error": ..., "results": []}` and one the deadline cut returns
 `{"results": [], "cut_off": "deadline"}`; the others still answer. A section that
-cannot apply a literal filter the request sets (`contains`, `match: "all"`,
-`uri_prefix`) reports itself skipped, so no section serves a hit lacking the literal.
+cannot apply a literal or facet filter the request sets (`contains`, `match: "all"`,
+`uri_prefix`, `facets`, which only knowledge applies) reports itself skipped, so no
+section serves a hit the filter would leave out.
 Typed input refusals propagate instead of producing partial results. The MCP
 `loom_search` tool renders this payload as its text and lean result; the `search`
 operation returns it as is.
@@ -355,7 +356,8 @@ class _Knowledge(NamedTuple):
     serves, with those that held no creation date under `date: "created"`, why the
     reranker did not run, the passages `collapse_documents` folded into each of its
     hits, by ref, the namespaces the search ended before (`_unreached`) and whether the
-    repository's documents were dropped from it (`_repo_dropped`); the section carries none
+    repository's documents were dropped from it (`_repo_dropped`), and the first search's
+    facet counts leg and whether they lost the mirrored copies; the section carries none
     of them."""
 
     section: dict[str, Any]
@@ -370,6 +372,8 @@ class _Knowledge(NamedTuple):
     tier: str | None = None
     unreached: tuple[str, ...] = ()
     repo_dropped: bool = False
+    facet_leg: LegCoverage | None = None
+    facet_mirrors_unread: bool = False
 
 
 async def _filtered_knowledge(
@@ -419,6 +423,7 @@ async def _filtered_knowledge(
     section, below = knowledge_above_floor(know, floor, literal=plan.input.literal, copies=copies)
     if below:
         section[BELOW_FLOOR_DROPPED] = below
+    # The facet counts are the first search's: a wider one counts none.
     documents = {h.ref: h._documents_folded for h in served.results if h._documents_folded}
     return _Knowledge(
         section,
@@ -433,6 +438,8 @@ async def _filtered_knowledge(
         tier,
         served._unreached,
         served._repo_dropped,
+        first._facet_leg,
+        first._facet_mirrors_unread,
     )
 
 
@@ -865,11 +872,14 @@ async def _knowledge_result(
         tier,
         unreached,
         repo_dropped,
+        facet_leg,
+        mirrors_unread,
     ) = knowledge
     leg = knowledge_leg(
         lexical,
         section.get("namespaces_skipped") or [],
-        sources_unread=isinstance(sources, coverage_sources.SourcesUnread),
+        # A mirror check the facet counts lost drops the hits' mirrored copies too.
+        sources_unread=isinstance(sources, coverage_sources.SourcesUnread) or mirrors_unread,
         tier=tier,
     )
     leg.rerank = rerank
@@ -882,6 +892,8 @@ async def _knowledge_result(
         documents_folded=documents,
         looked=Looked(unreached, repo_dropped=repo_dropped),
     )
+    if facet_leg is not None:
+        result.legs.append(facet_leg)
     result.notes.add(notes)
     result.trimmed["below_floor"] = int(section.get(BELOW_FLOOR_DROPPED) or 0)
     if archived:

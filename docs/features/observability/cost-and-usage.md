@@ -306,7 +306,12 @@ read that returned items, and where its time and money went.
   under the conversation its client declared, the `X-Loom-Conversation-Id` header or
   `conversation_id` in an MCP call's `_meta.loom`, so the MCP calls of a coding session
   count in it. The Claude Code plugin declares it unless `LOOM_SHUNT_REPORT=off`; the MCP
-  calls of Codex declare none and are found by run.
+  calls of Codex declare none and are found by run. A memory does not store the declared
+  conversation. So what a worker later spends on a memory saved over MCP without a
+  `session_id`, such as its entity extraction, is in the undeclared group when you group by
+  session. When you group by run, it is under the memory's run, which is its connection's
+  unless the save named one. [`session.receipt`](#one-sessions-receipt) counts it in the
+  session, unless several sessions shared the connection.
 
 A turn dimension is the only dimension of the call, the call reads no `measures`, and the
 window covers at most 31 days; anything else answers 422 `VALIDATION_FAILED`. The read is one scan of
@@ -682,6 +687,44 @@ began a run; `session.receipt` answers any session by its id. Its `memories_serv
 the calls that named the session, not those that named only a run. With `namespace` it lists
 everyone's sessions there for the namespace's administrator.
 
+### In a terminal
+
+`loom session show` prints a receipt. In a checkout it takes your latest session of the
+repository its origin names, on the checkout's branch before any other; anywhere, it takes
+the id of a session, which `loom session list` prints:
+
+```bash
+loom session show                    # this checkout's latest session
+loom session show <session> --cost   # or --memory, for one part
+loom session list --branch feat/oauth
+```
+
+```text
+Session 7f3a… · Claude Code · 2h 14m · org/app @ feat/oauth
+Cost                       USD   input   output    embed
+  Agent model             4.12    1.2M      38k        -
+  Loom requests           0.01     41k        -       9k
+  Loom background         0.03     88k       6k      12k   estimate
+  Total                   4.16    1.3M      44k      21k   partial: subagents are not counted
+Memory served: 9 in 5 reads · used 3 · likely used 1 · misled 0 · no signal 5
+  10:02  session start    4   acme/ch-port, acme/deploy-freeze …
+  10:41  topic changed    2   acme/oauth-retry (used), acme/token-ttl
+  11:05  error            1   acme/ch-port (likely used)
+  11:20  file             1   acme/auth-owner (used)
+  11:52  agent's search   1   acme/retry-limits (used)
+Silent 12 times: 9 on the same topic, 2 with no confident match, 1 past the limit
+```
+
+The dollars are rounded so that the lines add up to the total, and a line below a cent reads
+`under 0.01`. A total that leaves something out says why after `partial:`, and there is none
+when the client reported no turns. When `coverage.truncated` is set, the second line says
+that the numbers may be too low. For a client whose MCP calls name no session, such as
+Codex, a line says that those calls are not listed. A read's line has its local time, its
+trigger, how many memories it served and the first two of their keys; `--json` prints the
+whole receipt, a failed command's or a file's `cause` included. The command exits 1 when you
+see no such session or none is recorded for the repository, and 2 outside a checkout with a
+remote when no session is named.
+
 ## Which agents are talking to Loom
 
 `agents.connected` rolls `agent_events` up per agent over `window_hours` (24, up to 720):
@@ -869,11 +912,13 @@ See the [configuration reference](../../reference/configuration.md#runtime) for 
 
 ## Where to use it
 
-- `session.receipt` ([reference](../../reference/operations/session.md#sessionreceipt)):
-  `loom call session.receipt`, and the SDKs. Not served over MCP: a person reads what a
-  session cost outside the chat.
+- `session.receipt` ([reference](../../reference/operations/session.md#sessionreceipt)): in
+  the dashboard, the [session timeline](../code-index/agent-use.md#a-sessions-timeline);
+  [`loom session show`](#in-a-terminal); `loom call session.receipt`; the SDKs. Not served
+  over MCP: a person reads what a session cost outside the chat.
 - `session.list` ([reference](../../reference/operations/session.md#sessionlist)):
-  `loom call session.list`, and the SDKs. Not served over MCP, as the receipt.
+  `loom session list`, `loom call session.list`, and the SDKs. Not served over MCP, as the
+  receipt.
 
 ## Related
 

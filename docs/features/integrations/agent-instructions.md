@@ -444,8 +444,8 @@ namespace and on a connection that routes writes:
    it read in `inspected`. Loom reads each under the agent's token and keeps the revision
    read.
 3. `knowledge.corrections.close` ends the correction with a `result`. The result
-   `awaiting_review` carries the `plan`: each item revises one row at the version the
-   agent read, or adds a row under a key that holds none.
+   `awaiting_review` carries the `plan`: each item revises one row that holds the
+   content the agent read, or adds a row under a key that holds none.
 
 An item needs evidence of what is right: a quote the
 [citation check](../knowledge.md#checking-a-quote) finds in a shared document of the

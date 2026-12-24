@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 314 tables + 8 views + 29 materialized views.
+-- Counts: 315 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (314)
+-- Tables (315)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -3297,6 +3297,43 @@ ENGINE = ReplacingMergeTree
 ORDER BY (org, namespace, kind, key, clen, name)
 SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
 
+-- loom.entity_pairs
+CREATE TABLE IF NOT EXISTS loom.entity_pairs
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `actor` LowCardinality(String) DEFAULT '',
+    `source_class` LowCardinality(String) DEFAULT '',
+    `kind` LowCardinality(String),
+    `left_address` String,
+    `right_address` String,
+    `decision_id` String DEFAULT '',
+    `pair_kind` Enum8('mention_record' = 1, 'record_record' = 2),
+    `state` Enum8('open' = 1, 'decided' = 2, 'dropped' = 3, 'same' = 4, 'different' = 5),
+    `name_score` Float32 DEFAULT 0,
+    `shared_keys` Array(LowCardinality(String)) DEFAULT [],
+    `co_mentions` UInt32 DEFAULT 0,
+    `person_keys` Array(String) DEFAULT [],
+    `keep` String DEFAULT '',
+    `reason` String DEFAULT '',
+    `opened_at` DateTime64(3, 'UTC') DEFAULT now64(3),
+    `decided_at` Nullable(DateTime64(3, 'UTC')) DEFAULT NULL,
+    `revoked_at` Nullable(DateTime64(3, 'UTC')) DEFAULT NULL,
+    `revoked_by` String DEFAULT '',
+    `revoke_reason` String DEFAULT '',
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
+    INDEX idx_right right_address TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX idx_decision decision_id TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX idx_person_keys person_keys TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX idx_actor actor TYPE bloom_filter(0.01) GRANULARITY 4
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, kind, left_address, right_address, decision_id)
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
+
 -- loom.entity_records
 CREATE TABLE IF NOT EXISTS loom.entity_records
 (
@@ -3859,7 +3896,8 @@ CREATE TABLE IF NOT EXISTS loom.item_links
     INDEX user_bloom lowerUTF8(user_id) TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX asserter_bloom asserter TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX from_key_bloom from_key TYPE bloom_filter(0.01) GRANULARITY 4,
-    INDEX to_key_bloom to_key TYPE bloom_filter(0.01) GRANULARITY 4
+    INDEX to_key_bloom to_key TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX idx_version version TYPE minmax GRANULARITY 1
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, owner_uri, asserter, relation, to_key, from_key)

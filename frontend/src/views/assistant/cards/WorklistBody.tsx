@@ -68,11 +68,11 @@ import { useCardSection } from "./section";
  * its skill's page on Changes, a suite whose draft cases
  * wait opens on Regression suites, a correction opens its record on the queue's
  * Corrections tab, a possibly stale section opens its document in the Library at the
- * section's callout, and a possibly stale term opens Settings → Structure at its row. A
- * kind the answer did not read for the caller is
- * one line with no number. Under the sections one line names the newest correction the
- * card's read found, where it found the kind listed. The card settles nothing: it links to
- * where a person does.
+ * section's callout, a possibly stale term opens Settings → Structure at its row, and a
+ * misleading memory opens Memories → Clean up at its row. A kind the answer did not read
+ * for the caller is one line with no number. Under the sections one line names the newest
+ * correction the card's read found, where it found the kind listed. The card settles
+ * nothing: it links to where a person does.
  *
  * What the answer left out stands first, in the server's notes, and an answer with a note
  * never reads as empty. A kind that holds more than the card read says how many of it show
@@ -237,6 +237,17 @@ const KINDS: Record<string, KindSpec> = {
       query: { tab: "upstream" },
       name: `Open ${e.label} in the Review queue`,
     }),
+  },
+  misleading_memory: {
+    label: "Misleading memories",
+    // Memories → Clean up at the memory, by its id as well: two writers can hold one key.
+    link: (e) => ({
+      view: "clean-up",
+      query: { clean_up_key: e.target_key, clean_up_id: e.ref },
+      name: `Open ${e.label} in Clean up`,
+      arriveFocus: `clean-up:misleading:${e.ref}`,
+    }),
+    stateWords: () => WAITING_FOR_REVIEW,
   },
   proposal: { label: "Proposals", opens: "proposal" },
   // A question an agent asked a person: the Tasks page at it, in its inbox, where a writer

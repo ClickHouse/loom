@@ -128,7 +128,8 @@ import { parseChTime } from "../lib/chTime";
 import { docsText } from "../lib/docsText";
 import { isOwnPlace } from "../lib/namespace";
 import { detectEncodedValue } from "../lib/encoded";
-import { useNamespaceRoleRead } from "../lib/namespaceRole";
+import { roleOnNamespace, useNamespaceRoleRead } from "../lib/namespaceRole";
+import { PRIVATE_TAG } from "../lib/privateNotes";
 import { canCall } from "../lib/canCall";
 import { ACCESS_LOADING, callReason, codeMember } from "../lib/callReason";
 import {
@@ -251,6 +252,7 @@ const ReportProblemDialog = lazy(() =>
 const AskToRemoveDialog = lazy(() =>
   import("../flows/AskToRemoveDialog").then((m) => ({ default: m.AskToRemoveDialog })),
 );
+const MoveToTeamDialog = lazy(() => import("../flows/MoveToTeamDialog").then((m) => ({ default: m.MoveToTeamDialog })));
 
 // The served revisions of the memory are read when their section opens: the chunk loads then.
 const ServedRevisions = lazy(() => import("../flows/ServedRevisions").then((m) => ({ default: m.ServedRevisions })));
@@ -370,6 +372,16 @@ interface InspectorProps {
 /** The editor's field error for text that is no JSON over a stored object. */
 const NOT_JSON =
   "This memory holds an object and the text is not valid JSON, so it was not saved. Correct it, or cancel to keep the stored value.";
+
+const NOT_FOUND: MemoryDetail = {
+  found: false,
+  value: null,
+  memory_type: null,
+  confidence: null,
+  version: null,
+  pinned: false,
+  created_at: null,
+};
 
 const isStoredObject = (value: unknown) => typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -507,6 +519,7 @@ export function MemoryInspector({
   const [proposing, setProposing] = useState<{ source: Identity; key: string; row: MemoryDetail } | null>(null);
   // A removal request of a meeting or chat decision, asked in a dialog over the drawer.
   const [askingRemoval, setAskingRemoval] = useState(false);
+  const [moving, setMoving] = useState(false);
   // The source conversation, replayed in a dialog over the drawer.
   const [sourceThread, setSourceThread] = useState<ReplayThread | null>(null);
   const menuHandsOff = useRef(false);
@@ -569,6 +582,7 @@ export function MemoryInspector({
   // Set by "Ask about this", which closes the drawer for the assistant panel's field.
   const leaving = useRef(false);
   const inspect = useStore((s) => s.inspect);
+  const fromSession = useStore((s) => s.inspectedFrom === "session");
   const openMemory = onInspectMemory ?? ((key: string) => inspect(key, { namespace: identity.namespace }));
   // Another definition of the name is a namespace-wide row: it opens as one, whoever reads.
   const openDefinition =
@@ -586,23 +600,30 @@ export function MemoryInspector({
         namespace: identity.namespace,
         exact: verifyWriter,
       }));
+  // A memory of another namespace opens in the app's drawer, whichever drawer this one is.
+  const openIn = (
+    namespace: string,
+    key: string,
+    writer: { agent?: string; userId?: string; sessionId?: string; exact?: boolean },
+  ) => {
+    onClose();
+    inspect(key, { ...writer, namespace });
+  };
   const readMemory = useCallback(async (): Promise<MemoryDetail> => {
     const row = await getMemory(identity, memoryKey, { include_recall_breakdown: true, include_shared: true });
+    // The namespace holds no such key and the reader has a private note under it, which is
+    // read and written in the namespace it names, never here.
+    if (row.namespace && row.namespace !== identity.namespace) {
+      const { namespace, agent, user_id, session_id } = row;
+      return verifyWriter ? NOT_FOUND : { ...NOT_FOUND, namespace, agent, user_id, session_id };
+    }
     // A key lookup can fall back to a namesake if the selected writer's row disappeared.
     if (
       verifyWriter &&
       row.found &&
       (row.agent !== identity.agent || row.user_id !== identity.user_id || row.session_id !== identity.session_id)
     ) {
-      return {
-        found: false,
-        value: null,
-        memory_type: null,
-        confidence: null,
-        version: null,
-        pinned: false,
-        created_at: null,
-      };
+      return NOT_FOUND;
     }
     return row;
   }, [identity, memoryKey, verifyWriter]);
@@ -659,6 +680,7 @@ export function MemoryInspector({
     stewardOf !== null ||
     reportOf !== null ||
     askingRemoval ||
+    moving ||
     sourceThread !== null ||
     reasonDialog !== null ||
     redacting !== null ||
@@ -731,6 +753,7 @@ export function MemoryInspector({
     setRedacting(null);
     setBringingBack(null);
     setStewardOf(null);
+    setMoving(false);
     setRestoring(false);
     focusStatus.current = false;
     setRestoreHold(null);
@@ -769,6 +792,11 @@ export function MemoryInspector({
     (writes ? writes.then(() => readMemory()) : readMemory())
       .then((res) => {
         if (!live) return;
+        if (!res.found && res.namespace) {
+          const { agent, user_id: userId, session_id: sessionId } = res;
+          openIn(res.namespace, memoryKey, { agent, userId, sessionId, exact: true });
+          return;
+        }
         detailOf.current = inspection.current;
         if (rowTurns.current === turn || readShown.current !== inspection.current) setDetail(res);
         if (res.content_sha256 && res.content_sha256 === savedOver.current?.to) savedOver.current = null;
@@ -965,6 +993,16 @@ export function MemoryInspector({
   const setReason = ownRow ? null : why("memory.set");
   const deleteReason = ownRow ? null : why("memory.delete");
   const verifyReason = why("memory.verify");
+  // The team a private note is about, where the move writes too.
+  const noteTeam = (detail?.private && detail.private_to) || "";
+  const moveToTeamReason =
+    setReason ??
+    callReason(
+      "memory.move_to_team",
+      { ...roleRead, role: roleOnNamespace(whoami, roleRead.rows, noteTeam) },
+      whoami,
+      noteTeam,
+    );
   // A decision whose read serves its review actions is confirmed through them: Confirm takes
   // Verify's place, writing the same record, and Still true goes where Confirm is offered or
   // where the reviews went unread. A server a release behind serves none: Verify stays. A
@@ -1272,7 +1310,8 @@ export function MemoryInspector({
       </Unavailable>
     );
 
-  // A person's verdict on the fact: it helped, or relying on it went badly.
+  // A person's verdict on the fact: it helped, or relying on it went badly. The session
+  // timeline's steps keep what the agent reported, so a mark made from one says so.
   const onOutcome = async (outcome: "positive" | "negative") => {
     if (!detail?.memory_id) return;
     try {
@@ -1282,13 +1321,14 @@ export function MemoryInspector({
         toast("Couldn't record that", "error");
         return;
       }
-      if (r.quarantined) {
+      const said = [
+        outcome === "positive" ? "Recorded as used." : "Recorded as misled.",
         // Enough bad outcomes retire the memory: it leaves search.
-        toast("Recorded as unhelpful; the memory is now rejected", "ok");
-        await reread();
-        return;
-      }
-      toast(outcome === "positive" ? "Recorded as helpful" : "Recorded as unhelpful", "ok");
+        r.quarantined && "The memory is now rejected.",
+        fromSession && "It counts for the memory; this session's steps show only what the agent reported.",
+      ];
+      toast(said.filter(Boolean).join(" "), "ok");
+      if (r.quarantined) await reread();
     } catch (e) {
       toastError("Couldn't record that", e);
     }
@@ -2128,24 +2168,28 @@ export function MemoryInspector({
             reason: applyEverywhereReason,
             onSelect: () => void onApplyEverywhere(),
           },
-        !repository && {
-          label: "Copy live to namespace…",
-          icon: "folder-open",
-          reason: copyReason,
-          onSelect: handOff(() => setCopyOpen(true)),
-        },
+        // A private note goes to its team by its own button alone, which says who will read it.
+        !repository &&
+          !detail.private && {
+            label: "Copy live to namespace…",
+            icon: "folder-open",
+            reason: copyReason,
+            onSelect: handOff(() => setCopyOpen(true)),
+          },
         // Reviewed in the other namespace, where a live copy is not: the target list holds
         // only the namespaces the person writes.
-        !repository && {
-          label: "Propose to namespace…",
-          icon: "share",
-          onSelect: handOff(() => setProposing({ source: identity, key: memoryKey, row: detail })),
-        },
+        !repository &&
+          !detail.private && {
+            label: "Propose to namespace…",
+            icon: "share",
+            onSelect: handOff(() => setProposing({ source: identity, key: memoryKey, row: detail })),
+          },
         !repository &&
           (detail.lock_mode
             ? { label: "Unlock", icon: "lock", reason: lockReason, onSelect: onUnlock }
             : { label: "Lock…", icon: "lock", reason: lockReason, onSelect: handOff(() => setReasonDialog("lock")) }),
         !repository &&
+          !detail.private &&
           shareable && {
             label: "Share with every agent here",
             icon: "users",
@@ -2154,6 +2198,7 @@ export function MemoryInspector({
           },
         // Only while the namespace shares the key; a server that does not say offers it always.
         !repository &&
+          !detail.private &&
           detail.shared !== false && {
             label: "Stop sharing",
             icon: "user",
@@ -2285,6 +2330,7 @@ export function MemoryInspector({
                 decision={detail?.memory_type === "decision" ? detail : undefined}
               />
               {detail?.protected && <AboutBadge state="neutral" text="Protected" about={PROTECTED_TIP} />}
+              {detail?.private && <Badge size="sm" state="info" text="Private" />}
               {detail?.stage === "undecided" && <UndecidedBadge />}
               {kindState && (
                 <>
@@ -2690,7 +2736,8 @@ export function MemoryInspector({
                                 : `Show all memories tagged ${label}`
                             }
                             onClick={elsewhere ? undefined : () => searchByTag(t)}
-                            onRemove={setReason ? undefined : () => onRemoveTag(t)}
+                            // The server keeps a private note's tag whatever a write sends.
+                            onRemove={setReason || t.startsWith(PRIVATE_TAG) ? undefined : () => onRemoveTag(t)}
                           />
                         );
                       })}
@@ -3256,6 +3303,13 @@ export function MemoryInspector({
                   </Button>
                 </Unavailable>
               )}
+              {noteTeam && !formOpen && !deleteLocked && (
+                <Unavailable reason={moveToTeamReason}>
+                  <Button type="secondary" htmlType="button" iconLeft="arrow-right" onClick={() => setMoving(true)}>
+                    {`Move to ${noteTeam}…`}
+                  </Button>
+                </Unavailable>
+              )}
               {/* Asking about a memory does not depend on editing it: it stays in view while
                   a form is open, unavailable until the form is saved or cancelled. */}
               <AskAboutThis
@@ -3377,6 +3431,21 @@ export function MemoryInspector({
                 target={{ memory_id: detail.memory_id }}
                 noun={detail.origin === "chat" ? "thread" : "meeting"}
                 onClose={() => setAskingRemoval(false)}
+              />
+            </Suspense>
+          )}
+          {moving && noteTeam && (
+            <Suspense fallback={null}>
+              <MoveToTeamDialog
+                org={identity.org}
+                team={noteTeam}
+                memoryKey={memoryKey}
+                onClose={() => setMoving(false)}
+                onMoved={(key) => {
+                  onChanged();
+                  openIn(noteTeam, key, { agent: "*" });
+                }}
+                onOpenTeam={(key) => openIn(noteTeam, key, { agent: "*" })}
               />
             </Suspense>
           )}

@@ -103,13 +103,16 @@ from server.transport.mcp_descriptions import (
     CODING_TOOL_DESCRIPTIONS as _CODING_TOOL_DESCRIPTIONS,
 )
 from server.transport.mcp_descriptions import (
+    CONTEXT_FIELD_DESCRIPTIONS,
     CONTEXT_TOOL_DESCRIPTIONS,
     EMPTY_RESULT_RULE,
+    FACET_COUNTS_SENTENCE,
     OP_POINTERS,
     READ_BY_ADDRESS,
     UNCONFIRMED_LEADS,
     coding_search_description,
     every_tag_to_document_search,
+    without_facet_counts,
 )
 from server.transport.mcp_descriptions import (
     TOOL_DESCRIPTIONS as _TOOL_DESCRIPTIONS,
@@ -201,13 +204,15 @@ def _synthetic_tool_descriptors(
                 d["description"] = _CODING_TOOL_DESCRIPTIONS[d["name"]]
             elif d["name"] == _LOOM_SEARCH_TOOL_NAME:
                 d["description"] = coding_search_description(d["description"])
-    unlisted = frozenset().union(*(_UNLISTED_SEARCH_FIELDS.get(part, ()) for part in parts))
+    unlisted = _unlisted(_LOOM_SEARCH_TOOL_NAME, toolset)
     for d in out:
         if d["name"] == _LOOM_SEARCH_TOOL_NAME and unlisted:
             props = d["inputSchema"]["properties"]
             d["inputSchema"]["properties"] = {k: v for k, v in props.items() if k not in unlisted}
             if "tags_every" in unlisted:
                 d["description"] = every_tag_to_document_search(d["description"])
+            if "facet_counts" in unlisted:
+                d["description"] = without_facet_counts(d["description"])
         if d["name"] == _LOOM_SEARCH_TOOL_NAME and context:
             # `context` lists its fixed set; a union, that set plus the other part's fields.
             # Either way the tool takes the `context` text.
@@ -247,6 +252,21 @@ _TAG_OPTIONS: dict[str, Any] = {
         "type": "array",
         "items": {"type": "string"},
         "description": "Leave out memory and documents carrying any of these.",
+    },
+}
+
+
+# loom_search's facet options: the filter on knowledge items' facets and the fields to count,
+# described as the `context` listing describes them.
+_FACET_OPTIONS: dict[str, Any] = {
+    "facets": {
+        "type": "object",
+        "description": CONTEXT_FIELD_DESCRIPTIONS[("loom_search", "facets")],
+    },
+    "facet_counts": {
+        "type": "array",
+        "items": {"type": "string"},
+        "description": CONTEXT_FIELD_DESCRIPTIONS[("loom_search", "facet_counts")],
     },
 }
 
@@ -320,17 +340,35 @@ _EXPAND_OPTION: dict[str, Any] = {
 }
 
 
-# The loom_search fields a tier's listing leaves out, since the listing sits at its
+# The fields a tier's listing leaves out, by tool or op name, since the listing sits at its
 # ceiling; a call that sends one is still served. The coding and tasks tiers both leave
-# out the tag, section and shaping options, the live deadline and the linked items; the
-# coding tier also leaves out the date window.
+# out loom_search's tag, section, shaping and facet options, its live deadline and its
+# linked items, and the coding tier its date window and memory.set's `labels` too: there
+# a bot's write that declares nothing after reading nothing is stored unchecked, and the
+# one refusal that names `labels` answers a call that sent it.
 _UNLISTED_BY_BOTH_TIERS = frozenset(
-    {*_TAG_OPTIONS, *_SECTION_OPTIONS, *_SHAPING_OPTIONS, *_EXPAND_OPTION, "live_deadline_ms"}
+    {
+        *_TAG_OPTIONS,
+        *_SECTION_OPTIONS,
+        *_SHAPING_OPTIONS,
+        *_EXPAND_OPTION,
+        *_FACET_OPTIONS,
+        "live_deadline_ms",
+    }
 )
-_UNLISTED_SEARCH_FIELDS: dict[str, frozenset[str]] = {
-    "coding": _UNLISTED_BY_BOTH_TIERS | {"since", "until"},
-    "tasks": _UNLISTED_BY_BOTH_TIERS,
+_UNLISTED_FIELDS: dict[str, dict[str, frozenset[str]]] = {
+    "coding": {
+        _LOOM_SEARCH_TOOL_NAME: _UNLISTED_BY_BOTH_TIERS | {"since", "until"},
+        "memory.set": frozenset({"labels"}),
+    },
+    "tasks": {_LOOM_SEARCH_TOOL_NAME: _UNLISTED_BY_BOTH_TIERS},
 }
+
+
+def _unlisted(name: str, toolset: str) -> frozenset[str]:
+    """The fields of tool or op `name` a listing on `toolset` leaves out."""
+    tiers = (_UNLISTED_FIELDS.get(part, {}) for part in toolset_parts(toolset))
+    return frozenset().union(*(tier.get(name, ()) for tier in tiers))
 
 
 # The body budget `bodies: "unit"` spends when the call sends none: memory.search's default.
@@ -385,7 +423,7 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                 "knowledge, arithmetic, or code/syntax help. "
                 f"{READ_BY_ADDRESS} Documents by line "
                 "(string or regex): knowledge.grep; by date, folder, format or block "
-                "type: knowledge.search. " + UNCONFIRMED_LEADS
+                "type: knowledge.search. " + FACET_COUNTS_SENTENCE + UNCONFIRMED_LEADS
             ),
             "inputSchema": {
                 # `namespace` / `namespace_scope` deliberately omitted: the
@@ -420,6 +458,7 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                         ),
                     },
                     **_TAG_OPTIONS,
+                    **_FACET_OPTIONS,
                     "recipe": {
                         "type": "string",
                         # search.query's own values, so listing and validation agree.
@@ -629,7 +668,7 @@ def _with_identity(
     return out
 
 
-def _without(schema: dict[str, Any], names: set[str]) -> dict[str, Any]:
+def _without(schema: dict[str, Any], names: Set[str]) -> dict[str, Any]:
     """Omit optional properties from a tool listing."""
     if not isinstance(schema.get("properties"), dict):
         return schema
@@ -638,6 +677,11 @@ def _without(schema: dict[str, Any], names: set[str]) -> dict[str, Any]:
         **schema,
         "properties": {k: v for k, v in schema["properties"].items() if k not in names},
     }
+
+
+def without_private(tool: dict[str, Any]) -> dict[str, Any]:
+    """`tool` without `memory.set`'s `private` argument; no other tool has one of the name."""
+    return {**tool, "inputSchema": _without(tool["inputSchema"], {"private"})}
 
 
 def assistant_connection(requested: str | None) -> bool:
@@ -1092,6 +1136,7 @@ async def _tools_descriptor(
             # descriptions say to pass them: a compact profile keeps one sentence of each
             # and drops the tool description's ARGS line.
             input_schema = _with_identity(input_schema, op, _NEXT_IDENTITY_ARGS)
+        input_schema = _without(input_schema, _unlisted(op.name, toolset))
         if compact_shapes(profile) and op.name in _REPO_GROUP_TOOLS:
             input_schema = _without(input_schema, {"repo_group"})
         if compact_shapes(profile) and toolset == "coding" and op.name == "code.grep":
@@ -1756,17 +1801,17 @@ def _fence_note(
     memory: dict[str, Any],
     mem_hits: list[dict[str, Any]],
     know_hits: list[dict[str, Any]],
-    live_lines: list[str],
+    fenced_lines: list[str],
     top_k: int,
     notes: list[dict[str, Any]],
 ) -> list[str]:
     """The line that says what the fence markers mean, when the text fenced what it prints:
-    a live hit or row (`live_lines`), or a memory or knowledge hit or private note (`notes`)
-    it fences (`_copied`); none otherwise. The reader block (`memory`'s) prints every memory
-    hit, the plain lines the first `top_k`."""
+    a live hit or row or a facet count's values (`fenced_lines`), or a memory or knowledge
+    hit or private note (`notes`) it fences (`_copied`); none otherwise. The reader block
+    (`memory`'s) prints every memory hit, the plain lines the first `top_k`."""
     block = str(memory.get("reader_block") or "").strip()
     printed = [*(mem_hits if block else mem_hits[:top_k]), *know_hits[:top_k], *notes]
-    fenced = bool(live_lines) or any(_copied(h) for h in printed)
+    fenced = bool(fenced_lines) or any(_copied(h) for h in printed)
     return [prompt_fence.UNTRUSTED_NOTE] if fenced else []
 
 
@@ -1867,6 +1912,33 @@ def _live_without_bodies(live: dict[str, Any]) -> dict[str, Any]:
     return lean
 
 
+# The values of each counted facet field the text lists; the structured result holds all.
+_FACET_VALUES_SHOWN = 10
+
+
+def _facet_count_lines(counted: dict[str, Any] | None) -> list[str]:
+    """`loom_search`'s text of the answer's `facet_counts`: per field its most frequent
+    values with their counts, fenced as data on the line (`_untrusted`), since a source's
+    rules read the values from its items' text, then the value counts not listed and the
+    items with no value; none without counts. What the counts left out is the coverage
+    summary's."""
+    if not counted:
+        return []
+    lines = ["\nFacet counts (every readable item that passes the filters):"]
+    for field, found in counted.items():
+        values = found["values"]
+        shown = values[:_FACET_VALUES_SHOWN]
+        other = found["other_count"] + sum(v["count"] for v in values[len(shown) :])
+        missing = found["missing"]
+        parts = [
+            _untrusted(", ".join(f"{v['value']} {v['count']}" for v in shown)),
+            f"other {other}" if other else "",
+            f"no value {missing}" if missing else "",
+        ]
+        lines.append(f"  - {field}: " + ("; ".join(p for p in parts if p) or "none"))
+    return lines
+
+
 def search_answer(
     payload: dict[str, Any],
     arguments: dict[str, Any],
@@ -1892,9 +1964,10 @@ def search_answer(
     its address (`lean_results.lean_evidence`); `cut` what a reply budget cut from the
     answer `payload` holds the rest of (`_cut_line`). It reads and writes no state.
     The counts name only the sections that served a search, and a `reviewed_only`
-    answer names what it did not search (`_count_lines`). A page call's text shows every
-    hit the page served: the page serves its first call's `top_k`, which the page call's
-    own arguments do not hold."""
+    answer names what it did not search (`_count_lines`); facet counts follow the
+    knowledge hits (`_facet_count_lines`). A page call's text shows every hit the page
+    served: the page serves its first call's `top_k`, which the page call's own arguments
+    do not hold."""
     top_k = sys.maxsize if arguments.get("page") else int(arguments.get("top_k") or 5)
     explain = bool(arguments.get("explain") or False)
     mem_hits = payload["memory"].get("results") or []
@@ -1955,6 +2028,8 @@ def search_answer(
             payload["knowledge"], know_hits[:top_k], arguments, indexed_said=indexed_said
         )
     )
+    facet_lines = _facet_count_lines(payload.get("facet_counts"))
+    lines.extend(facet_lines)
     lines.extend(_conversation_lines(conv, conv_hits[:top_k], arguments, namespace))
     live_lines = _live_lines(payload.get("live") or {}, top_k, arguments.get("bodies") != "none")
     lines.extend(live_lines)
@@ -1966,7 +2041,9 @@ def search_answer(
         structured = {**structured, "live": _live_without_bodies(structured["live"])}
     text = (
         ([payload["searched"]] if payload.get("searched") else [])
-        + _fence_note(payload["memory"], mem_hits, know_hits, live_lines, top_k, notes)
+        + _fence_note(
+            payload["memory"], mem_hits, know_hits, [*live_lines, *facet_lines], top_k, notes
+        )
         + _covered(payload)
         + lines
     )

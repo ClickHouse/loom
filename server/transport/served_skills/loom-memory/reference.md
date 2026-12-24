@@ -275,25 +275,46 @@ These filters are `knowledge.search` via `loom_op` (`since`, `until`,
   with an existing fact: `peers` lists the rows, `next` names the op to
   revise with. Tell the user both values in one sentence and ask
   which is current; do not silently overwrite and do not pick for them.
-  `409 PINNED_CONFLICT` means a human protected the existing fact: report it,
-  do not retry with a new key.
+- **`private: true`, or `(private)` on a line.** A note given only to
+  this person's agents: use it, and do not repeat it in team memories,
+  documents or pull requests. When the user wants the team to have it,
+  `memory.move_to_team` moves it. A private save that was refused is not
+  saved: tell the user, and do not save it to the team instead.
 - **A moved key redirects.** `memory.get` on a key that `memory.move`
   renamed answers the old value with `canonical_key`; pass `follow: true` to
   read the current row, and write revisions to `canonical_key`, never back
   to the old key.
+- **`423 memory_protected` or `409 PINNED_CONFLICT`.** A person protects the
+  memory: only a person can change it, so keep following it. If it is wrong,
+  send the answer's `next` (`memory.suggest_change`) with its `arguments` as
+  given and your `reason` added, and tell the user: a person decides it in
+  the Review queue. Do not write the fact under another key. `rejected_on`
+  means a person already rejected this change: stop.
 - **`abstain: true` on search.** Loom found nothing above its noise floor.
   The honest answer is "not in memory", not the nearest weak hit.
 - **`verification`** on a memory (where present): `human` or `process` means
   a named actor attested to this exact content — prefer it over your own
   inference. `stale` means the content changed after the attestation — treat
-  as unverified. Never call `memory.verify` on your own judgement; it is the
-  user's act ("yes, that's right, mark it verified").
+  as unverified. Never call `memory.verify` on your own judgement: it is the
+  person's answer (*keep*, "yes, that's right").
 - `abstain` and `below_threshold` are answers; `verified: false` or a stale
   `valid_at` means say so; a moved key answers with `canonical_key`.
+- **"names `REDIS_URL`; a decision about Redis was replaced on 3 December"**
+  before a text: the note may rest on what is no longer so. Check it, and say
+  so to the user before you act on a request that rests on the replaced
+  decision.
 - `code_state: changed` means the code the memory is about changed after it
-  was written: check the code before relying on it, then `memory.update` it.
+  was written: check the code before relying on it. Text wrong: correct it,
+  which links it to the code as it is now (protected: send the suggestion).
+  Still right: add it to the session's one question about out-of-date
+  memories, and when the person says keep, send `memory.verify` with the
+  `memory_id` of your `memory.get` and its `content_sha256` as
+  `if_match_sha256`, which clears the mark.
   `unresolved` means it was renamed or removed and not followed: find it again;
   `missing` means it is gone.
+  `dependencies_note` ("Code it relies on changed: ...") comes while
+  `code_state` is `fresh` or `moved` and names code that the linked code calls
+  or reads: read that code, then do as for `changed`.
 
 ## End-of-task review (before you report done)
 
@@ -419,6 +440,10 @@ carry on. "Cannot check here" is a loud degraded path, never the quiet default.
 `loom_op knowledge.covering {path, repo}` (or `{symbol, repo}`) lists the
 sections that describe a file or a symbol, nearest first, with any stale mark;
 read the section before you change that code.
+
+Fix the text of a section marked stale (`code_state: changed`, `moved`, `missing`)
+where `text_owner` says. Never `confirm` a section your unmerged branch changes: the
+mark clears when the change reaches trunk.
 
 ## Reporting a problem with knowledge that is not yours to change
 

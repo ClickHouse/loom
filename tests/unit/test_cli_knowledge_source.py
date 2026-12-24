@@ -48,6 +48,7 @@ def _args(**kw: Any) -> SimpleNamespace:
     base |= {"clear_tags": False, "item_description": [], "item_tag": [], "authority": None}
     base |= {"archived_on": None, "preferred": None}
     base |= {"item": [], "remove_item": [], "kind_option": [], "rolling_days": None}
+    base |= {"exclude_data_source": []}
     base |= {"example_json": [], "clear_examples": False}
     base |= {"declared_rps": None, "burst": None, "class_rps": [], "no_rate_budget": None}
     base |= {"recheck_after_s": None}
@@ -2689,6 +2690,40 @@ def test_an_item_is_given_as_type_and_value(tmp_path: Path, calls: list[Any]) ->
     assert body["remove_items"] == [{"type": "folder", "id": "1AbC"}]
 
 
+def test_a_workspace_s_exclusions_are_given_by_link_or_id(tmp_path: Path, calls: list[Any]) -> None:
+    key = tmp_path / "token"
+    key.write_text("ntn_integration_token_for_tests", encoding="utf-8")
+    rows = "https://www.notion.so/acme/Rows-0123456789abcdef0123456789abcdef?v=1"
+    person = "66666666-6666-4666-8666-666666666666"
+    add = ["add", "--namespace", "docs", "--name", "wiki", "--kind", "notion"]
+    add += ["--credential-file", str(key), "--item", "workspace"]
+    assert _run([*add, "--exclude-data-source", rows, "--item", f"exclude_creator:{person}"]) == 0
+    assert calls[-1][1]["items"] == [
+        {"type": "workspace"},
+        {"type": "exclude_creator", "id": person},
+        {"type": "exclude_data_source", "id": rows},
+    ]
+    update = ["update", "--namespace", "docs", "--name", "wiki"]
+    assert _run([*update, "--remove-item", f"exclude_data_source:{rows}"]) == 0
+    assert calls[-1][1]["remove_items"] == [{"type": "exclude_data_source", "id": rows}]
+    assert _run([*update, "--exclude-data-source", rows]) == 0
+    assert calls[-1][1]["add_items"] == [{"type": "exclude_data_source", "id": rows}]
+    assert _run([*update, "--remove-item", f"exclude_creator:{person}"]) == 0
+    assert calls[-1][1]["remove_items"] == [{"type": "exclude_creator", "id": person}]
+
+
+def test_a_page_store_s_workspace_item_takes_no_include_into_it(
+    tmp_path: Path, calls: list[Any]
+) -> None:
+    key = tmp_path / "token"
+    key.write_text("ntn_integration_token_for_tests", encoding="utf-8")
+    add = ["add", "--namespace", "docs", "--name", "wiki", "--kind", "notion"]
+    add += ["--credential-file", str(key), "--item", "workspace", "--include", "docs"]
+    assert _run(add) == 0
+    body = calls[-1][1]
+    assert (body["items"], body["include"]) == ([{"type": "workspace"}], ["docs"])
+
+
 def test_a_team_is_given_by_key_or_id_and_its_data_sets_go_into_the_item(
     tmp_path: Path, calls: list[Any]
 ) -> None:
@@ -3377,7 +3412,35 @@ def test_a_preview_prints_each_items_keys_and_counts_the_rest(
     assert capsys.readouterr().out.splitlines()[2:] == [
         "    key error_code:62 12-20",
         "    2 more keys",
-        "  more items, links, facets or keys than listed",
+        "  more items, links, facets, keys, strips or blocks than listed",
+    ]
+
+
+def test_a_preview_prints_each_items_strips_blocks_and_refetch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a strip's excerpt breaks its line, when an untrusted valid block reads
+    as counted, or when an item only a fetch makes whole is not said."""
+    strip = {"rule": "footer", "start": 40, "end": 62, "chars": 22, "excerpt": "-- sent\nby"}
+    blocks = [
+        {"block": "verdict", "author": "bo@example.com", "state": "valid", "trusted": False},
+        {"block": "verdict", "author": "", "state": "invalid", "reason": "block_invalid_enum"},
+    ]
+    item = {
+        "source_uri": "linear://acme/ENG-1",
+        "unchanged": 0,
+        "stripped": [strip],
+        "blocks": blocks,
+        "refetch": True,
+    }
+    preview = {"sampled": 1, "items": [item], "totals": {}, "rules": {}, "truncated": False}
+    _answers(monkeypatch, 200, {"name": "handbook", "preview": preview})
+    assert _run([*UPDATE, "--profile-file", _profile_file(tmp_path)]) == 0
+    assert capsys.readouterr().out.splitlines()[2:] == [
+        "    strip footer 40-62 '-- sent\\nby'",
+        "    block verdict by bo@example.com: untrusted",
+        "    block verdict by ?: block_invalid_enum",
+        "    refetch: a changed strip rule left text only a fetch restores",
     ]
 
 

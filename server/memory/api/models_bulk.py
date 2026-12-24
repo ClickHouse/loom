@@ -452,6 +452,9 @@ class MemorySetFromMessagesOutput(AudienceEcho):
     # Stored undecided memories this capture's user turns decided: each a new version of
     # that memory (an adoption, memory.history shows both), not a new row.
     adopted: int = 0
+    # Extracted facts not written because they repeat one of the caller's private notes,
+    # which the team does not get.
+    dropped_private: int = 0
     # Request fields the server did not apply: unknown keys, `agent_learnings=true`
     # while memory_extract_agent_learnings is off or with a `source_class`, and
     # `proposed` and `expire_offered_before` outside the caller's own namespace.

@@ -4168,7 +4168,9 @@
           "replaces",
           "change_note",
           "expected_draft_sha256",
-          "decisions"
+          "decisions",
+          "labels",
+          "derived_from_run"
         ],
         "wait_for_ingest": [
           "ingestion_id",
@@ -4483,7 +4485,10 @@
           "relations",
           "dry_run",
           "proposed",
-          "citations"
+          "citations",
+          "private",
+          "labels",
+          "derived_from_run"
         ],
         "promote": [
           "memory_key",
@@ -4635,7 +4640,10 @@
           "relations",
           "dry_run",
           "proposed",
-          "citations"
+          "citations",
+          "private",
+          "labels",
+          "derived_from_run"
         ],
         "set_from_messages": [
           "messages",
@@ -4831,6 +4839,7 @@
           "retrieval_defaults",
           "review_policy",
           "memory_protection",
+          "clean_up_auto",
           "curator_mode",
           "reminder_inbox",
           "proposal_policy",
@@ -5586,6 +5595,7 @@
     "PartResult",
     "PastTimeNotAnswered",
     "PreconditionFailed",
+    "PrivateNotKept",
     "Publication",
     "PublicationError",
     "PublicationSet",

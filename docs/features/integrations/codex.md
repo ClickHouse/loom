@@ -264,7 +264,9 @@ index elsewhere, `on` or `off`; `LOOM_PROMPT_RECALL` sets the memory recall, wit
 for one more [at each change of topic](claude-code.md#recall-when-the-topic-changes), and
 `LOOM_PROMPT_CONTEXT=off` stops both and the
 [team vocabulary](../team-vocabulary.md#in-a-coding-session), which `LOOM_VOCABULARY=off`,
-or `"vocabulary": false` in `~/.loom/config.json`, stops alone. `LOOM_RECALL_HOLDOUT=10`,
+or `"vocabulary": false` in `~/.loom/config.json`, stops alone.
+`LOOM_PROMPT_RECALL_FORMAT=pointers` prints each recalled record as one line, and the
+`recall format` line of `$loom-status` says that it is set. `LOOM_RECALL_HOLDOUT=10`,
 set in the environment Codex starts from, gives one session in ten
 [no recalled memory](claude-code.md#compare-sessions-with-and-without-recalled-memory).
 Codex posts no usage rows, so compare its arms by the runs' metadata (`recall_arm`), not

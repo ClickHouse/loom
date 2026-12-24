@@ -3618,19 +3618,23 @@ namespace's vector index resets and the state read of a write an erasure overtoo
 state is Postgres's, and the boot's copy is the one sequential read of the ClickHouse
 table left), the audit verifier's walk (a window it closes holds every row Postgres
 published before the pass;
-[audit](../features/observability/audit.md#the-verifier-worker)), a knowledge delete's
-read after a restore and, under the Postgres authority, four more: the read that drops
-a knowledge head ClickHouse no longer holds, the erasure's read of the document ids it
-refuses afterwards ([storage authority](storage-authority.md#knowledge-documents)), the
-originals sweep's ClickHouse read after its read of the unpublished commits
+[audit](../features/observability/audit.md#the-verifier-worker)), the facet read of a
+`knowledge.get` that explains its facets or may leave text out (the item's derivation
+record, then its facet values, which a derive writes before the record;
+[links](links.md#facets)), a knowledge delete's read after a restore and, under the
+Postgres authority, four more: the read that drops a knowledge head ClickHouse no longer
+holds, the erasure's read of the document ids it refuses afterwards
+([storage authority](storage-authority.md#knowledge-documents)), the originals sweep's
+ClickHouse read after its read of the unpublished commits
 ([knowledge](../features/knowledge.md#replacing-editing-and-deleting)) and a
 conversation read in a namespace whose message state publication landed within the
 read-your-writes window
 ([conversation state](storage-layout.md#conversation-state)). They hold exactly on
 Cloud and a single server. A self-hosted replicated cluster must send every Loom
-process to one replica; `loom doctor`'s `replica_consistency` line warns while
-`loom.tasks`, `loom.task_events`, `loom.document_blobs`, `loom.blob_uploads`,
-`loom.documents`, `loom.skills` or `loom.audit_log`, under the ClickHouse authority
+process to one replica, which covers each of them, the facet read included;
+`loom doctor`'s `replica_consistency` line warns while `loom.tasks`, `loom.task_events`,
+`loom.document_blobs`, `loom.blob_uploads`, `loom.documents`, `loom.skills` or
+`loom.audit_log`, under the ClickHouse authority
 `loom.auth_attempts`, `loom.signing_keys` or `loom.chunk_vector_state`, and under the
 Postgres authority `loom.conversation_states`, has more than one. A save's tombstone
 check does not rest on this: on such a cluster it asks every replica and refuses the save
@@ -3766,9 +3770,13 @@ live. Such a statement runs inside `ch.decision_reads()`, which adds
 `use_query_condition_cache = 0` over a caller's own value as each statement in the block is
 built, tasks spawned inside it included, or sends `ch.decision_settings()` itself. The
 funnels that do are the erasure residue census, the speaker erasure's census and its read
-of the copies below the head of a passage gone since the preview, the org deletion's
-residue count, the residue count of a released hold's documents and the whole speaker
-release runner, the reads of the legal holds an erasure works beside, which say what its
+of the copies below the head of a passage gone since the preview, its judgement of the
+decisions mined from a document's versions (`_judged_decisions` in
+`server/erasure/app/speaker_saga.py`, which its steps, the release runner and
+`after_mined` share) and the rest of `speaker.decisions`' reads in a namespace
+(`_record_decisions`: the documents it loads, the decisions mined late from a recorded
+document and those read back from the person's changes), the org deletion's residue count,
+the residue count of a released hold's documents and the whole speaker release runner, the reads of the legal holds an erasure works beside, which say what its
 steps keep, its record of held documents writes and a release erases
 (`server/erasure/store/steps_held.py`, where one function sends every ClickHouse
 statement of the module, which `tests/unit/test_ch_decision_settings.py` checks by the
@@ -3779,7 +3787,8 @@ reads of a namespace's legal holds that a deleting path asks before it deletes o
 holds, the namespaces with one, the erasures waiting at an address and the namespace a
 mirror belongs to, whose registry read is a Postgres statement under the Postgres
 authority), each a decision statement in the hold read that asks it, so for every
-caller, the check under a tombstone write among them
+caller, the check under a tombstone write and the read by address beside a rewrite or a
+version purge of a source's pass among them
 (`server/knowledge/store/legal_holds.py`), the directory read of a person's spellings,
 the revocation
 snapshot and the keyed and outright revocation reads, the grant load, the reads of the

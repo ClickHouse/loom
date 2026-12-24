@@ -552,7 +552,7 @@ fn a_vector_search_warning_code_this_build_does_not_know_reads_unknown() {
         }]
     });
     let status: VectorSearchStatusOutput =
-        serde_json::from_value(json!({"classes": [class.clone()]})).unwrap();
+        serde_json::from_value(json!({"classes": [class]})).unwrap();
     let codes: Vec<ScopeWarningCode> = status.classes[0].scopes[0]
         .warnings
         .iter()

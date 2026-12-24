@@ -425,10 +425,10 @@ WHERE m.org = {org:String}
   -- a row judged alone (a definition, requirement, hypothesis or experiment) under
   -- another key is another row, never a revision to merge
   AND m.memory_type NOT IN {unmerged:Array(String)}
-  -- nor is a row with a reserved tag (kind status, set-aside, people, or the team of a
-  -- private note) or a decision with an active record: a merge would carry its tags to the
-  -- summary and leave its record and edges on a deleted row. A captured decision without
-  -- either is a fact like any other.
+  -- nor is a row with a reserved tag (kind status, set-aside, people, the team of a
+  -- private note, or the mark of the automatic clean-up) or a decision with an active
+  -- record: a merge would carry its tags to the summary and leave its record and edges on a
+  -- deleted row. A captured decision without either is a fact like any other.
   AND NOT """
     + reserved_sql("m")
     + """
