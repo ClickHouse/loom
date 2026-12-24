@@ -907,10 +907,11 @@ See the [configuration reference](../../reference/configuration.md#runtime) for 
 ## Where to use it
 
 - `session.receipt` ([reference](../../reference/operations/session.md#sessionreceipt)):
-  `loom call session.receipt`, and the SDKs. Not served over MCP: a person reads what a
-  session cost outside the chat.
+  [`loom session show`](#in-a-terminal), `loom call session.receipt`, and the SDKs. Not
+  served over MCP: a person reads what a session cost outside the chat.
 - `session.list` ([reference](../../reference/operations/session.md#sessionlist)):
-  `loom call session.list`, and the SDKs. Not served over MCP, as the receipt.
+  `loom session list`, `loom call session.list`, and the SDKs. Not served over MCP, as the
+  receipt.
 
 ## Related
 

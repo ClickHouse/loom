@@ -13,13 +13,14 @@ latest on any branch.
 
 It prints the cost in dollars and in input, output and embedding tokens: the agent's own
 model, Loom's requests, and the work Loom did afterwards on what the session saved.
-`estimate` marks a line that holds a share of a batch. The total says `partial:` and why
-when it leaves something out, and there is none when the client reports no turns. Then one
-line for each answer that served a memory: the local time, what began it, how many
-memories it held and the first two of their keys, each with `(used)`, `(likely used)` or
-`(misled)` where the session said so. The last line counts the recalls the client
-considered and did not make. `--cost` prints the cost alone and `--memory` the memories.
-The second line says when the session has more than the server reads for one receipt.
+`estimate` marks a line that is partly estimated: a share of a batch, or a call whose
+provider reported no usage. The total says `partial:` and why when it leaves something out,
+and there is none when the client reports no turns. Then one line for each answer that
+served a memory: the local time, what began it, how many memories it held and the first two
+of their keys, each with `(used)`, `(likely used)` or `(misled)` where the session said so.
+The last line counts the recalls the client considered and did not make. `--cost` prints the
+cost alone and `--memory` the memories. The second line says when the session has more than
+the server reads for one receipt.
 
 `list` prints your sessions of the last 30 days, latest first, with the id `show` takes.
 With `--namespace` it lists the sessions of that namespace: everyone's where you
