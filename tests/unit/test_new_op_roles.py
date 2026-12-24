@@ -112,6 +112,8 @@ CENSUS_OPS: dict[str, Literal["new", "changed"]] = {
             "live.source.remove",
             "live.source.rotate",
             "live.source.set_spec",
+            "org.identity_source",
+            "org.set_identity_source",
             "person.alias_add",
             "person.alias_confirm",
             "person.alias_remove",

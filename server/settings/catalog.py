@@ -684,7 +684,8 @@ class AuthSettings(BaseModel):
     jwt_revocation_full_read_seconds: Annotated[float, LIVE] = Field(default=3600.0, gt=0)
     # Oldest revocation snapshot a process still trusts, seconds. Past it
     # (refreshes keep failing) every bearer is refused with a retryable 503.
-    # A subject's cached grants are trusted as long when a re-read fails.
+    # A subject's cached grants, and an org's namespace classifications, are trusted
+    # as long when a re-read fails.
     jwt_revocation_max_stale_seconds: float = 600.0
     # Seconds a subject's grant rows are cached for the namespace gate, which
     # caps a token's claim at the grant it holds there. The backstop: a grant
@@ -3920,6 +3921,11 @@ class KnowledgeSettings(BaseModel):
     # Most aliases (extra email addresses an org admin enters for a person) one person holds,
     # pending and verified together; an alias past it is refused.
     knowledge_identity_alias_max_per_person: Annotated[int, LIVE] = Field(default=10, ge=1, le=50)
+    # Most levels of groups held by groups that the org identity source's flattening walks
+    # from each group: a member reached only through a deeper path is not a member of that
+    # group, and each edge between groups the bound cuts is counted once per turn. 1 reads
+    # the groups a group holds directly.
+    knowledge_identity_nesting_max_depth: Annotated[int, LIVE] = Field(default=10, ge=1, le=32)
     # Groups of one person counted for an audience that names them; past it no group grant
     # counts, only what the person's own grants and everyone's admit. Also the groups of one
     # mirrored source that admit one reader: past it no listed group of that source admits
@@ -4043,6 +4049,12 @@ class KnowledgeSettings(BaseModel):
     # value as 50,000. A repository's checked-in documents and a source assigned to a
     # worker stay at most 200,000 whatever the value.
     knowledge_source_max_documents: Annotated[int, LIVE] = Field(default=500_000, ge=1)
+    # Most active users the account of a recording source with an account scope may have,
+    # excluded users included. An account with more is refused at add and check, and ends
+    # each turn `too_many_users`, writing and retiring nothing.
+    knowledge_recording_account_max_users: Annotated[int, LIVE] = Field(
+        default=10_000, ge=1, le=1_000_000
+    )
     # Bytes the upload parts of one chat archive import may hold together; a dry run past it
     # is refused (ARCHIVE_TOO_LARGE) and reads no part's bytes.
     knowledge_source_archive_max_bytes: Annotated[int, LIVE] = Field(default=21_474_836_480, ge=1)
@@ -5599,7 +5611,8 @@ class MemoryAskSettings(BaseModel):
 
     # Serve the earlier synthesized answer to the same question and shape, with no LLM call,
     # when the synthesis window is byte-identical (same keys, same content_sha256 per key);
-    # otherwise synthesize and store. A per-request precedents field overrides.
+    # otherwise synthesize and store. An ask whose prompt holds its run's working-memory
+    # blocks neither reuses nor stores one. A per-request precedents field overrides.
     memory_ask_precedents: Annotated[bool, LIVE] = False
     # Hours a stored precedent stays servable; 0 = no age bound, the evidence alone decides.
     memory_ask_precedents_max_age_hours: Annotated[int, LIVE] = 0
@@ -9085,6 +9098,9 @@ class TrackerSettings(BaseModel):
     # Process cache TTL for live rows, seconds (upstream refreshes every 5–10 min); an
     # empty result is kept at most 60 s.
     tracker_live_cache_ttl_s: float = 300.0
+    # Seconds a tracker read over Loom's store serves its rows from the process cache; a
+    # deleted or erased document leaves tracker answers within this bound. 0 = no cache.
+    tracker_loom_store_cache_ttl_s: Annotated[float, LIVE] = Field(default=30.0, ge=0.0, le=300.0)
     # Kill switch: off = every tracker read answers `tracker_unavailable`.
     tracker_live_serve: bool = True
     # Budget of the tracker scans that ask for it, the bisect candidate, link and duplicate
@@ -10571,6 +10587,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "org.domain.list": 400,
     "org.domain.remove": 400,
     "org.domain.verify": 1500,
+    # The designated rows and the designated source's sync state.
+    "org.identity_source": 100,
+    # A set: the fleet gate, the org's designation lease, the source read and an option
+    # write under each touched source's lease. A clear also retires every membership,
+    # directory alias and person the source loaded, a page at a time.
+    "org.set_identity_source": 3000,
     # A Postgres read or one-row write; a set with a jwks_url resolves its host once to vet it.
     "org.issuers.delete": 200,
     "org.issuers.get": 100,

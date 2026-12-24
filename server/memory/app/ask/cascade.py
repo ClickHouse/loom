@@ -278,20 +278,7 @@ async def _first_answer(run: _AskRun, reader: _AskReader, ans: _AskAnswer, *, ll
                 question,
                 run.memories,
                 reader.answer_chars,
-                hedge_ident=reader.hedge_ident,
-                stage="ask_synthesize_strong",
-                recent_block=reader.recent_block,
-                presupposition=reader.presupposition,
-                record_note=reader.record_note,
-                inference_note=reader.inference_note,
-                temporal_derive=reader.temporal_derive,
-                chain_note=reader.chain_note,
-                knowledge_block=reader.knowledge_block,
-                intent=run.intent,
-                omitted=reader.omitted,
-                timeline=reader.timeline,
-                premise_system=reader.premise_system,
-                world_knowledge=reader.world_knowledge,
+                **reader.later_kwargs("ask_synthesize_strong"),
             )
             ans.serve(strong, _keys_cited(strong, run.memories))
             ans.tier, ans.reason, ans.escalated, ans.client = (
@@ -394,20 +381,7 @@ async def _deep_answer(
                 question,
                 run.memories + extra,
                 reader.answer_chars,
-                hedge_ident=reader.hedge_ident,
-                stage="ask_synthesize_deep",
-                recent_block=reader.recent_block,
-                presupposition=reader.presupposition,
-                record_note=reader.record_note,
-                inference_note=reader.inference_note,
-                temporal_derive=reader.temporal_derive,
-                chain_note=reader.chain_note,
-                knowledge_block=reader.knowledge_block,
-                intent=run.intent,
-                omitted=reader.omitted,
-                timeline=reader.timeline,
-                raw_evidence=deep.block,
-                world_knowledge=reader.world_knowledge,
+                **reader.later_kwargs("ask_synthesize_deep", deep.block),
             )
             # Read before the excerpt call below writes its own.
             deep_verdict = _premise_verdict_of_last_call()

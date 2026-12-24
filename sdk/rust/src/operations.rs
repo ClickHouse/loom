@@ -6827,6 +6827,43 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::OrgRetentionOutput>, crate::CallFailure> {
         self.call("org.retention", &request, options).await
     }
+    /// Call `org.set_identity_source`.
+    pub async fn org_set_identity_source(
+        &self,
+        request: crate::OrgSetIdentitySourceInput,
+    ) -> Result<crate::OrgIdentitySourceOutput, crate::Error> {
+        self.org_set_identity_source_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.set_identity_source` with per-request options and metadata.
+    pub async fn org_set_identity_source_with_options(
+        &self,
+        request: crate::OrgSetIdentitySourceInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgIdentitySourceOutput>, crate::CallFailure> {
+        self.call("org.set_identity_source", &request, options)
+            .await
+    }
+    /// Call `org.identity_source`.
+    pub async fn org_identity_source(
+        &self,
+        request: crate::OrgIdentitySourceInput,
+    ) -> Result<crate::OrgIdentitySourceOutput, crate::Error> {
+        self.org_identity_source_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.identity_source` with per-request options and metadata.
+    pub async fn org_identity_source_with_options(
+        &self,
+        request: crate::OrgIdentitySourceInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgIdentitySourceOutput>, crate::CallFailure> {
+        self.call("org.identity_source", &request, options).await
+    }
     /// Call `org.scim.issue`.
     pub async fn org_scim_issue(
         &self,

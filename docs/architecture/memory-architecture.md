@@ -832,7 +832,7 @@ it and the conflict check dates the entry by it, as for a `memory.set` with that
 | `loom.llm_extract`                | The extraction call; long transcripts are split and merged.                                                                                                                |
 | `loom.drop_recall_echoes`         | Drops a fact whose value names another memory key of the namespace.                                                                                                        |
 | `loom.drop_session_echoes`        | Drops facts that restate what the session's own Loom calls wrote or read.                                                                                                  |
-| `loom.drop_activity_narration`    | Drops narration of tool activity with no durable outcome.                                                                                                                  |
+| `loom.drop_activity_narration`    | Drops narration of tool activity with no durable outcome. Outside a coding session, only a sentence about the assistant or one that names code, files or Loom's tools.     |
 | `loom.drop_non_durable`           | Coding sessions: drops status snapshots, housekeeping and plans.                                                                                                           |
 | `loom.verify_durable`             | Coding sessions: a model pass drops a fact that is non-durable, that another fact of the capture restates or replaces, or that a stored memory already states. Fails open. |
 | `loom.hash_dedup`                 | Drops facts whose canonical hash is already stored.                                                                                                                        |

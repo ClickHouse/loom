@@ -1674,8 +1674,10 @@ _RUN_READS_OF_SPELLING = "subjects @> ARRAY[$2::text]"
 _RUN_READS_OF_SESSION = "session_namespace = $2 AND session_id = $4"
 
 
-def _run_read_subjects(user_id: str, spellings: Sequence[str]) -> list[str]:
-    """The lower-cased names a user's run reads hold in `subjects`, as stamped at write."""
+def _person_spellings(user_id: str, spellings: Sequence[str]) -> list[str]:
+    """The user id and the user's spellings (`folded_spellings`), lower-cased, that
+    Postgres can store: the names a user's run reads hold in `subjects`, as stamped at
+    write, and the persons a user's label sets name."""
     return sorted({s.lower() for s in (user_id, *spellings) if not pg.unstorable(s)})
 
 
@@ -1689,7 +1691,7 @@ async def delete_pg_run_reads_by_namespace(org: str, namespace: str | Sequence[s
 async def delete_pg_run_reads_by_user(org: str, user_id: str, spellings: Sequence[str]) -> int:
     """The reads whose `subjects` hold one of the user's spellings, lower-cased
     (`folded_spellings`)."""
-    names = _run_read_subjects(user_id, spellings)
+    names = _person_spellings(user_id, spellings)
     if pg.unstorable((org, user_id)) or not names:
         return 0
     return await _erase_in_pages(org, _DELETE_RUN_READS, _RUN_READS_OF_SPELLING, names, user_id)
@@ -1774,7 +1776,18 @@ WITH gone AS (
 )
 SELECT count(*) FROM gone
 """
-_LABEL_SET_OF_USER = "('user:' || $2) = ANY(input_namespaces)"
+# A set that holds a person entry, plain (`user:<P>`) or in a bot's form (`user:<P>/<bot>`),
+# whose person, lower-cased and without the `#0` an older build's write appends
+# (`label_scope.person_of`), is the spelling bound as $2 (`_LABEL_SET_OF_USER`: a step's
+# page), or one of the lower-cased spellings bound as $2 (`_LABEL_SET_OF_SPELLINGS`: a
+# census, a dated count). Each binds `_person_spellings`, so the counts and the delete agree.
+_LABEL_SET_NAMING = (
+    "EXISTS (SELECT 1 FROM unnest(input_namespaces) AS e(v) WHERE starts_with(lower(e.v),"
+    " 'user:') AND split_part(regexp_replace(substr(lower(e.v), 6), '#0$', ''), '/', 1)"
+    " {person})"
+)
+_LABEL_SET_OF_USER = _LABEL_SET_NAMING.format(person="= lower($2::text)")
+_LABEL_SET_OF_SPELLINGS = _LABEL_SET_NAMING.format(person="= ANY($2::text[])")
 
 
 async def delete_pg_label_state_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
@@ -1789,11 +1802,13 @@ async def delete_pg_label_state_by_namespace(org: str, namespace: str | Sequence
     return removed + await _erase_in_pages(org, _DELETE_LABEL_SETS, "namespace = $2", names, None)
 
 
-async def delete_pg_label_sets_by_user(org: str, user_id: str) -> int:
-    """The label sets that hold the user's person entry, in every shadow of the org."""
-    if pg.unstorable((org, user_id)):
+async def delete_pg_label_sets_by_user(org: str, user_id: str, spellings: Sequence[str]) -> int:
+    """The label sets that hold a person entry of one of the user's spellings, lower-cased
+    (`folded_spellings`), in every shadow of the org."""
+    names = _person_spellings(user_id, spellings)
+    if pg.unstorable((org, user_id)) or not names:
         return 0  # no row holds what Postgres cannot store
-    return await _erase_in_pages(org, _DELETE_LABEL_SETS, _LABEL_SET_OF_USER, [user_id], user_id)
+    return await _erase_in_pages(org, _DELETE_LABEL_SETS, _LABEL_SET_OF_USER, names, user_id)
 
 
 # The document catalog under the Postgres authority (server/knowledge/store/pg_blobs.py):
@@ -5123,10 +5138,11 @@ _BY_ACTOR = {"loom.knowledge_schema_checks": "actor"}
 # (`server.erasure.domain.person_keys`).
 _BY_PERSON = frozenset({_REPORTS, _CORRECTIONS})
 # The steps that own them, which need the user's spellings to count a user's rows, the
-# alias step, which finds the rows by them, and the principals step, which finds by them
-# the memory rows of any writer that name the user (`PG_PRINCIPAL_CENSUS`).
+# alias and label state steps, which find the rows by them, and the principals step, which
+# finds by them the memory rows of any writer that name the user (`PG_PRINCIPAL_CENSUS`).
 SPELLING_STEPS = frozenset(PG_CENSUS["pg:" + table] for table in (*_BY_ACTOR, *_BY_PERSON)) | {
     "pg_person_aliases.delete",
+    PG_CENSUS["pg:loom.label_sets"],
     _PRINCIPALS_STEP,
 }
 
@@ -5578,7 +5594,7 @@ async def pg_residue(
         else:
             tasks = len(await _person_tasks(conn, org, names or [str(scope_value).lower()]))
         out["pg:loom.tasks"] = int(tasks or 0)
-        out |= await _scope_label_state(conn, org, scope_type, arg)
+        out |= await _scope_label_state(conn, org, scope_type, arg, names)
         out[f"pg:{_RUN_READS}"] = await _scope_run_reads(conn, org, scope_type, arg, names)
         out["pg:loom.idempotency"] = int(
             await conn.fetchval(
@@ -5601,22 +5617,26 @@ async def _scope_run_reads(
     if scope_type == "namespace":
         pred, value = "namespace = ANY($2::text[])", arg
     else:
-        pred, value = "subjects && $2::text[]", _run_read_subjects(str(arg), spellings)
+        pred, value = "subjects && $2::text[]", _person_spellings(str(arg), spellings)
     n = await conn.fetchval(
         f"SELECT count(*) FROM {_RUN_READS} WHERE org = $1 AND {pred}", org, value
     )
     return int(n or 0)
 
 
-async def _scope_label_state(conn: Any, org: str, scope_type: str, arg: Any) -> dict[str, int]:
-    """A scope's label sets and, in a namespace scope, its removal entries."""
+async def _scope_label_state(
+    conn: Any, org: str, scope_type: str, arg: Any, spellings: Sequence[str]
+) -> dict[str, int]:
+    """A scope's label sets and, in a namespace scope, its removal entries; a user's are
+    the sets that hold a person entry of one of the user's spellings."""
     if scope_type == "namespace":
         pred = "namespace = ANY($2::text[])"
         removals = await conn.fetchval(
             f"SELECT count(*) FROM loom.label_removals WHERE org = $1 AND {pred}", org, arg
         )
     else:
-        pred, removals = _LABEL_SET_OF_USER, None
+        pred, removals = _LABEL_SET_OF_SPELLINGS, None
+        arg = _person_spellings(str(arg), spellings)
     sets = await conn.fetchval(
         f"SELECT count(*) FROM loom.label_sets WHERE org = $1 AND {pred}", org, arg
     )
@@ -5791,12 +5811,28 @@ def _subjects_written(
     """The count of a user's run reads written after `$3`, by any of the names their
     `subjects` hold, as the step deletes them (the GIN index serves it), with the names `$2`
     binds; none when the step does not run or no name can be stored."""
-    subjects = _run_read_subjects(user_id, spellings)
+    subjects = _person_spellings(user_id, spellings)
     if PG_CENSUS[f"pg:{_RUN_READS}"] not in steps or not subjects:
         return []
     at = _WRITE_TIMES[_RUN_READS]
     sql = f"SELECT count(*) FROM {_RUN_READS} WHERE org = $1 AND subjects && $2::text[]"
     return [(f"{sql} AND {at} > $3", subjects)]
+
+
+def _label_sets_written(
+    user_id: str, steps: set[str], spellings: Sequence[str]
+) -> list[tuple[str, list[str]]]:
+    """The statement counting a user's label sets written after $3, those that name the
+    user under any of the spellings bound as $2, as `delete_pg_label_sets_by_user` deletes
+    them, with those spellings; none when `steps` leaves that step out."""
+    if PG_CENSUS["pg:loom.label_sets"] not in steps:
+        return []
+    at = _WRITE_TIMES["loom.label_sets"]
+    sql = (
+        f"SELECT count(*) FROM loom.label_sets WHERE org = $1 AND {_LABEL_SET_OF_SPELLINGS}"
+        f" AND {at} > $3"
+    )
+    return [(sql, _person_spellings(user_id, spellings))]
 
 
 async def pg_written_after(
@@ -5815,13 +5851,13 @@ async def pg_written_after(
     since count too, and a user's access steps change the grant, invitation, group, registry,
     tree and alias rows naming the user (`_ACCESS_WRITES`). A user's `spellings` find the rows of a
     table the user step reaches by who wrote them (`_BY_ACTOR`) or by any name a row holds
-    (`_BY_PERSON`), and the memory rows of any writer that the principals step rewrites,
-    those naming the user as the principal of an act made after `after`
-    (`PG_PRINCIPAL_CENSUS`). None when the memory steps run and the journal, the only dated
-    record of a memory write, dropped a row committed after `after`, or the newest version
-    of a migrated namespace or the newest revision an older build wrote, which only
-    ClickHouse's history holds, was written after it: in one of the namespaces, or in any
-    namespace of the org for a user."""
+    (`_BY_PERSON`), the memory rows of any writer that the principals step rewrites, those
+    naming the user as the principal of an act made after `after` (`PG_PRINCIPAL_CENSUS`),
+    and the label sets whose person entries name the user. None when the memory steps run
+    and the journal, the only dated record of a memory write, dropped a row committed after
+    `after`, or the newest version of a migrated namespace or the newest revision an older
+    build wrote, which only ClickHouse's history holds, was written after it: in one of the
+    namespaces, or in any namespace of the org for a user."""
     arg: Any
     if scope_type == "namespace":
         pred, arg = "namespace = ANY($2::text[])", _storable(scope_value)
@@ -5830,14 +5866,16 @@ async def pg_written_after(
         pred, arg = "user_id = $2", scope_value
         held = not pg.unstorable(scope_value)
     census = pg_census(scope_type)
-    of_scope = (
-        {}
-        if scope_type == "namespace"
-        else {"loom.conversation_states": _STATES_OF_USER, "loom.label_sets": _LABEL_SET_OF_USER}
-    )
+    of_scope = {} if scope_type == "namespace" else {"loom.conversation_states": _STATES_OF_USER}
     # A candidate has no user column: a user scope counts its curator drafts below. A run
-    # read names the user in `subjects`, counted with the access rows (`_subjects_written`).
-    skip = set() if scope_type == "namespace" else {"loom.learning_candidates", _RUN_READS}
+    # read names the user in `subjects`, and a label set names its person under any of the
+    # user's spellings: both counted with the access rows (`_subjects_written`,
+    # `_label_sets_written`).
+    skip = (
+        set()
+        if scope_type == "namespace"
+        else {"loom.learning_candidates", _RUN_READS, "loom.label_sets"}
+    )
     counted, named_tables = [], []
     for table, at in _WRITE_TIMES.items():
         step, changed = census.get(f"pg:{table}"), ""
@@ -5865,8 +5903,11 @@ async def pg_written_after(
     access = (
         []
         if scope_type == "namespace"
-        else _access_writes(org, str(scope_value), steps, spellings)
-        + _subjects_written(str(scope_value), steps, spellings)
+        else [
+            *_access_writes(org, str(scope_value), steps, spellings),
+            *_subjects_written(str(scope_value), steps, spellings),
+            *_label_sets_written(str(scope_value), steps, spellings),
+        ]
     )
     if not held:
         counted, access = [], []  # no row holds what Postgres cannot store

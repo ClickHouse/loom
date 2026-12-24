@@ -170,6 +170,7 @@ from server.knowledge.store import composites as composite_store
 from server.knowledge.store import facet_query as facet_query_store
 from server.knowledge.store import field_classes as field_class_store
 from server.knowledge.store import group_members as identity_groups
+from server.knowledge.store import org_identity as org_identity_store
 from server.knowledge.store import rolling as rolling_store
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.ingestions import Lane
@@ -1260,6 +1261,22 @@ async def _withheld_sources(client: _SettingsRecorder) -> None:
         await copy_freshness._read_withholding("acme", ["team"], client)
 
 
+async def _aggregate(client: _SettingsRecorder, read: Callable[[], Awaitable[Any]]) -> None:
+    """A read of one aggregate with no GROUP BY, which ClickHouse answers with one row even
+    when no row matches."""
+    record = client.query_all
+
+    async def query_all(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **kw: Any
+    ) -> list[dict[str, Any]]:
+        await record(sql, params, settings, **kw)
+        return [_Counts()]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", query_all)
+        await read()
+
+
 _ITEM = source_retirements.Retirement("acme", "docs", "notes", "s1", "mcp", "docs")
 _REVOCATION = revocation_queue.Revocation(
     "acme",
@@ -1720,6 +1737,20 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "erased user's alias addresses": lambda c: alias_rows.addresses_of(
         "acme", ["ada", "ada@example.com"], c
     ),
+    # The org identity source's directory: whose account a record's primary is, the
+    # directory aliases a retirement picks and the re-read that keeps one changed since.
+    "directory record persons": lambda c: alias_rows.persons_of("acme", ["ada@example.com"]),
+    "directory aliases a retirement picks": lambda c: alias_rows.directory_aliases(
+        "acme", after=("", ""), limit=10
+    ),
+    "directory alias removal re-read": lambda c: alias_rows.remove_unchanged(
+        "acme",
+        [
+            alias_rows.AliasRow(
+                "acme", "ada", "ada2@example.com", alias_rows.DIRECTORY, "verified", "", None, 1
+            )
+        ],
+    ),
     # A person's entity records, which name every row the person erasure deletes, and the
     # counts of those rows left, which gate the records' delete and pass the census.
     "person entity plan": lambda c: entity_person_erasure.plan("acme", ["k"], user_id="ada"),
@@ -1988,6 +2019,31 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         _JOB,
         after="",
         ch=c,  # type: ignore[arg-type]
+    ),
+    # What an undo counts, and the removals its end counts again.
+    "archive import undo count": lambda c: _aggregate(
+        c,
+        lambda: archive_imports.undo_figures(
+            "acme",
+            "docs",
+            "chat://acme/",
+            "src:chat",
+            _JOB,
+            b"",
+            ch=c,  # type: ignore[arg-type]
+        ),
+    ),
+    "archive import undo removals": lambda c: _aggregate(
+        c,
+        lambda: archive_imports.removed_since(
+            "acme",
+            "docs",
+            "chat://acme/",
+            "src:chat",
+            _JOB,
+            datetime(2026, 1, 1, tzinfo=UTC),
+            ch=c,  # type: ignore[arg-type]
+        ),
     ),
     "source copies": lambda c: source_store.every_copy("acme", "docs", "source:notes", ch=c),  # type: ignore[arg-type]
     "source copies at addresses": lambda c: source_store.revisions_at(
@@ -2327,6 +2383,84 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     "grant field classes carried over": _grant_class_carry,
     "the owner of a mirror a classed read touches": _mirror_owner_of_a_classed_read,
+    # The org identity source: which source is designated, and which removed one still
+    # holds evidence to retire.
+    "org identity source": lambda c: source_store.org_identity_sources(
+        "acme",
+        limit=8,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "removed org identity sources": lambda c: source_store.retired_org_identity_sources(
+        limit=8,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # A turn's keep-out read, the address lookup and an evidence read by address.
+    "erased directory addresses": lambda c: org_identity_store.erased(
+        "acme",
+        ["h1"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "known directory addresses": lambda c: org_identity_store.known(
+        "acme",
+        ["h1"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "directory groups by address": lambda c: org_identity_store.groups_by_email(
+        "acme",
+        ["eng@example.com"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # What a turn's flattening reads, and what a retirement or an erasure rewrites.
+    "directory groups a turn listed": lambda c: org_identity_store.turn_groups(
+        "acme",
+        datetime(2026, 1, 1, tzinfo=UTC),
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "directory groups' own members": lambda c: org_identity_store.direct_members(
+        "acme",
+        ["g1"],
+        datetime(2026, 1, 1, tzinfo=UTC),
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "directory people re-read": lambda c: org_identity_store.people_of(
+        "acme",
+        ["h1"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "directory people a turn did not list": lambda c: org_identity_store.unlisted_people(
+        "acme",
+        datetime(2026, 1, 1, tzinfo=UTC),
+        after="",
+        limit=10,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "directory groups re-read": lambda c: org_identity_store.groups_of(
+        "acme",
+        ["g1"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "directory groups a turn did not list": lambda c: org_identity_store.unlisted_groups(
+        "acme",
+        datetime(2026, 1, 1, tzinfo=UTC),
+        after="",
+        limit=10,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "org memberships naming an erased user": lambda c: org_identity_store.naming_keys(
+        "acme",
+        ["ada@example.com"],
+        after=("", ""),
+        limit=10,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "org memberships naming an erased user, read whole": lambda c: (
+        org_identity_store.members_naming(
+            "acme",
+            ["ada@example.com"],
+            [("org-identity", "g1")],
+            ch=c,  # type: ignore[arg-type]
+        )
+    ),
     # A namespace erasure's receipt counts the transcriptions it cuts by this read.
     "open transcriptions of an erased namespace": lambda c: ingestions.open_in_lane(
         "acme",

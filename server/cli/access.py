@@ -292,6 +292,7 @@ async def _mint_token(args: argparse.Namespace) -> tuple[str, dict[str, Any]] | 
             consumer=args.consumer,
             jti=jti,
             saves_to=saves_to or None,
+            credential_kind=_credential_kind(args),
         )
         summary = {
             "token": token,
@@ -336,6 +337,7 @@ async def _mint_token(args: argparse.Namespace) -> tuple[str, dict[str, Any]] | 
             consumer=args.consumer,
             jti=jti,
             saves_to=saves_to or None,
+            credential_kind=_credential_kind(args),
         )
         summary = {
             "token": token,
@@ -354,6 +356,12 @@ async def _mint_token(args: argparse.Namespace) -> tuple[str, dict[str, Any]] | 
         }
 
     return token, summary
+
+
+def _credential_kind(args: argparse.Namespace) -> str:
+    """The kind of credential a minted token is: a person's with `--user-token`, else a
+    minted subject's."""
+    return "minted" if args.service_account else "person"
 
 
 async def _saves_to(
@@ -402,6 +410,7 @@ async def _saves_to(
             parent_iats=[],
             creator="",
             is_service_account=args.service_account,
+            credential_kind=_credential_kind(args),
         )
         return (await saves_to_target(args.org, delegated, asked)).saves_to
     except HTTPException as e:  # the routes' refusal: its message is the line

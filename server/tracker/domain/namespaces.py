@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from typing import Final
 
 from server.tracker.domain import sources as _sources
+from server.tracker.domain import store_loom
 from server.tracker.domain.scope import scope_digest
 
 log = logging.getLogger("loom.tracker.namespaces")
@@ -50,6 +51,10 @@ class TrackerNamespace:
     aud_values: tuple[str, ...] = ()
     # `scope.scope_digest` of the repositories and audience: the cached reads' key
     scope_key: str = ""
+    # What the source reads: `external`, its database, or `loom`, Loom's own store as
+    # `store_spec` says (None for an external source, or a stored spec that does not parse)
+    store: str = "external"
+    store_spec: store_loom.StoreSpec | None = field(default=None, hash=False)
 
     @property
     def credential(self) -> str:
@@ -57,7 +62,10 @@ class TrackerNamespace:
 
     @property
     def database(self) -> str:
-        """The database the namespace's statements name — the source's."""
+        """The database the namespace's statements name — the source's, or the placeholder
+        `store_loom.rewrite` replaces for a binding on Loom's store."""
+        if self.store == "loom":
+            return store_loom.LOOM_STORE_DB
         ep = _sources.endpoint(self.source)
         return ep.database if ep is not None else ""  # No default database
 
@@ -73,6 +81,8 @@ def repo_namespaces(org: str) -> dict[str, str]:
 
 
 def _namespace_of(e: _sources.NamespaceEntry) -> TrackerNamespace:
+    ep = _sources.endpoint(e.source)
+    loom = ep is not None and ep.store == "loom"
     return TrackerNamespace(
         org=e.org,
         namespace=e.namespace,
@@ -83,6 +93,8 @@ def _namespace_of(e: _sources.NamespaceEntry) -> TrackerNamespace:
         aud_containers=tuple(e.audience.containers) if e.audience else (),
         aud_values=tuple(e.audience.values) if e.audience else (),
         scope_key=scope_digest(e.repos, e.restricted, e.audience),
+        store="loom" if loom else "external",
+        store_spec=store_loom.parse_spec(ep.store_spec_json) if loom and ep is not None else None,
     )
 
 

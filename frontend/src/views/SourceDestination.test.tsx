@@ -25,6 +25,7 @@ import { toast } from "../components/Toast";
 import { repeatedTitles } from "../lib/collections";
 import { ApiError } from "../lib/errors";
 import {
+  ATTENDEES_READ,
   KIND_OPTIONS,
   PRIVATE_TEAMS_ATTESTATION,
   PRIVATE_TEAMS_WORDS,
@@ -275,6 +276,12 @@ const described = () => document.getElementById(select().getAttribute("aria-desc
 const reasonOf = (radio: HTMLElement) =>
   document.getElementById(radio.getAttribute("aria-describedby") ?? "")?.textContent ?? "";
 const RECORDING = KIND_OPTIONS.find((o) => o.value === "recording")?.label ?? "";
+/** Picks who reads a recording source's copies. */
+async function chooseReaders(option: string) {
+  await userEvent.click(screen.getByLabelText("Who reads the copies"));
+  await waitFor(() => expect(items().map((i) => i.textContent)).toContain(option));
+  await userEvent.click(items().find((i) => i.textContent === option) as HTMLElement);
+}
 const alerts = () => screen.queryAllByRole("alert").map((a) => a.textContent ?? "");
 async function fill() {
   await screen.findByText("Using reader@example.com.");
@@ -993,6 +1000,32 @@ describe("the add-source dialog's destination", () => {
       ["docs", false],
     ]);
     expect(api.listGrants).not.toHaveBeenCalled();
+  });
+
+  // Fails when the line under the select says a namespace's readers read what a recording
+  // source keeps for each meeting's attendees, or keeps saying so once the namespace's
+  // readers are chosen again.
+  it("says each meeting's attendees read the copies a recording source keeps for them", async () => {
+    open({ opened: { namespace: "docs", label: "docs", noun: "namespace" } });
+    const namespaceReads = "Whoever reads the namespace docs reads what it imports.";
+    await userEvent.click(await screen.findByRole("radio", { name: RECORDING }));
+    await chooseReaders("Only attendees");
+    expect(described()).toHaveTextContent(ATTENDEES_READ);
+    expect(described()).not.toHaveTextContent(namespaceReads);
+    await chooseReaders("Everyone in the namespace");
+    expect(described()).toHaveTextContent(namespaceReads);
+    expect(described()).not.toHaveTextContent(ATTENDEES_READ);
+  });
+
+  // Fails when a collection's line about who can see it goes, with its Retry, or when the
+  // attendees' line is left out under it.
+  it("keeps who can see a collection above the attendees' line", async () => {
+    open();
+    await userEvent.click(await screen.findByRole("radio", { name: RECORDING }));
+    await chooseReaders("Only attendees");
+    await waitFor(() => expect(described()).toHaveTextContent("Only you"));
+    const text = described().textContent ?? "";
+    expect(text.indexOf(ATTENDEES_READ)).toBeGreaterThan(text.indexOf("Only you"));
   });
 });
 

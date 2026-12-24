@@ -1,12 +1,15 @@
 """The `recording` kind's spec: its meetings' transcripts, located by meeting id, dated by
-the meeting's start. Its scope, users and window are `config` keys, never kind options
-(`recording_scope`)."""
+the meeting's start. Its scope, users, window and audience are `config` keys, never kind
+options (`recording_scope`)."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from datetime import datetime
 from typing import Any
 
+from server.knowledge.domain.access_list import AccessList
+from server.knowledge.domain.discussion import Participant
 from server.knowledge.domain.kinds.base import (
     AUTHOR_TAGS,
     FACET_PREFIXES,
@@ -15,6 +18,7 @@ from server.knowledge.domain.kinds.base import (
     capabilities,
     last_complete,
 )
+from server.knowledge.domain.recording_scope import RecordingScope
 from server.knowledge.domain.source_contract import Terms
 from server.knowledge.domain.sources import meeting_id_of
 
@@ -28,6 +32,26 @@ def document_id(source_uri: str, metadata: Mapping[str, Any]) -> Mapping[str, st
         return None
     meeting = meeting_id_of(metadata, "")
     return {"instance_id": instance, **({"meeting_id": meeting} if meeting else {})}
+
+
+def access(
+    host_email: str,
+    people: Sequence[Participant],
+    rs: RecordingScope,
+    checked_at: datetime,
+    *,
+    known: bool,
+) -> AccessList | None:
+    """Who reads a meeting's copy: None for a source every reader of its namespace reads;
+    for one whose audience is each meeting's attendees, its host, its participants with
+    an email when the store answered who attended (`known`), and the source's groups
+    (which admit nobody until Loom holds their membership), as read at `checked_at`. A
+    person the attribution opt-out covers stays on it: the list says who may read the
+    copy, not who is named in it."""
+    if rs.audience != "participants":
+        return None
+    emails = (host_email, *((p.email for p in people if p.email) if known else ()))
+    return AccessList(emails=emails, groups=rs.audience_groups, checked_at=checked_at.isoformat())
 
 
 synced_at = last_complete
@@ -60,4 +84,4 @@ SPEC = KindSpec(
     default_date="created",
 )
 
-__all__ = ["SPEC", "document_id", "synced_at"]
+__all__ = ["SPEC", "access", "document_id", "synced_at"]
