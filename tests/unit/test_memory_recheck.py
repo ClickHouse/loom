@@ -852,17 +852,10 @@ def test_a_batch_restatement_confirms_a_time_a_confirmation_moves() -> None:
     `bulk_set._bulk_confirm` writes), so the time stays where a single memory.set would
     have moved it. A time a confirmation keeps (a one-off date ahead), no time, and a
     conflicted row confirm nothing. The batch counts each restatement unchanged."""
+    from server.memory.api.models_bulk import _BulkSetEntry
     from server.memory.app.bulk_rows import _confirms, _restates_stored_row
 
-    entry = SimpleNamespace(
-        memory_key="k",
-        tags=(),
-        sensitivity="",
-        pinned=False,
-        ttl_seconds=None,
-        stage=None,
-        _branch_unknown=False,
-    )
+    entry = _BulkSetEntry(memory_key="k", value="v")
 
     def confirms(**over: Any) -> bool:
         live = _row(memory_key="k", **over)
@@ -882,24 +875,13 @@ def test_a_batch_entry_that_says_another_scope_or_stage_writes_its_own_version()
     """Fails when a batch entry repeating the stored text with another scope or stage
     (`bulk_rows._says_otherwise`) is taken for an unchanged restatement that only moves the
     recheck time: it builds a version of its own, which `_full_version_row` confirms."""
+    from server.memory.api.models_bulk import _BulkSetEntry
     from server.memory.app.bulk_rows import _bulk_skip_gate
 
     live = _row(memory_key="k", recheck_at=_NOW - timedelta(days=1), recheck_after_seconds=_WEEK)
 
     def gate(**over: Any) -> tuple[bool, list[str]]:
-        entry = SimpleNamespace(
-            memory_key="k",
-            value=live.value,
-            tags=(),
-            sensitivity="",
-            pinned=False,
-            ttl_seconds=None,
-            stage=None,
-            memory_type="semantic",
-            _branch_unknown=False,
-        )
-        for name, value in over.items():
-            setattr(entry, name, value)
+        entry = _BulkSetEntry(memory_key="k", value=live.value, **over)
         state = _BulkWriteState(
             existing_rows={"k": live}, existing_sha={"k": "s"}, now_utc=_NOW.replace(tzinfo=UTC)
         )
