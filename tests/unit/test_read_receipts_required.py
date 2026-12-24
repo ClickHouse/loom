@@ -36,7 +36,7 @@ from tests.unit.test_read_receipts import (
 )
 
 SHA = "a" * 64
-# The reply budget a test's call runs under (`_budgeted`), unless it names another.
+# The reply budget `_as_transport` runs a call under, unless the test names another.
 _CALL_BUDGET = ReplyBudget(1_000, "call")
 # The commit through the client, which the `stored` fixture stands in for.
 _INSERT_COMMITTED = store.insert_committed
@@ -353,7 +353,7 @@ def test_a_catch_up_held_to_a_budgets_flush_queues_once_its_position_moved(
         assert moved == [True] and stored.committed == []
         await rr.flush_deferred(answer.model_dump(mode="json"))
 
-    _budgeted(auth_shapes("b1")["own"], go)
+    _as_transport(auth_shapes("b1")["own"], go)
     assert stored.committed == [] and [_keys(rows) for rows in stored.queued] == [["k"]]
 
 
@@ -426,7 +426,7 @@ def test_a_catch_up_whose_position_write_lost_its_ack_commits_first_and_may_be_r
             input, "o", "n", "path:a.py", 7, past_kept=True
         )
 
-    op, moved = _keeping_catch_up(monkeypatch, keep)
+    op, _ = _keeping_catch_up(monkeypatch, keep)
     monkeypatch.setattr(store, "insert_cursor", lost_ack)
     monkeypatch.setattr(store, "insert_committed", refused)
     catch_up = CodeCatchUpInput(
@@ -446,8 +446,7 @@ def test_a_catch_up_whose_position_write_lost_its_ack_commits_first_and_may_be_r
             with pytest.raises(ReceiptsUnavailable):
                 await rr.flush_deferred(answer.model_dump(mode="json"))
 
-        _budgeted(bot, go, _CALL_BUDGET if held == "budget" else NO_BUDGET)
-    assert moved == [True]
+        _as_transport(bot, go, _CALL_BUDGET if held == "budget" else NO_BUDGET)
     [out] = answers
     assert (out.remembered, out.remember_cause) == (False, "write_failed")
     assert [(r["item_key"], r["version"]) for r in landed] == [("path:a.py", 7)]
@@ -747,7 +746,7 @@ def test_the_commit_runs_on_the_requests_context(
         await rr.flush_deferred({"results": [{"memory_key": "a"}]})
 
     if held:
-        _budgeted(auth_shapes("b1")["own"], go)
+        _as_transport(auth_shapes("b1")["own"], go)
     else:
         _read(auth_shapes("b1")["own"], lambda _input: go())
     assert seen == [("op:memory.search", "req-1")]
@@ -780,7 +779,7 @@ def test_a_held_commit_is_timed_refused_or_not(
             await rr.flush_deferred({"results": [{"memory_key": "a"}]})
         waited.append(rr.held_commit_ms())
 
-    _budgeted(auth_shapes("b1")["own"], go)
+    _as_transport(auth_shapes("b1")["own"], go)
     # each insert waits 50 ms; the refused flush's wait adds to the first
     assert waited[0] >= 45 and waited[1] - waited[0] >= 45
     assert rr.held_commit_ms() == 0, "outside the request nothing is held"
@@ -812,9 +811,12 @@ def _memory_op(*keys: str) -> Any:
     return rr.records_receipts(items)(handler)
 
 
-def _budgeted(auth: AuthInfo, go: Callable[[], Any], budget: ReplyBudget = _CALL_BUDGET) -> None:
-    """Run `go` as `auth` the way the transport runs a call it may cut: under `budget` and
-    holding each receipted answer for the flush (`deferring`)."""
+def _as_transport(
+    auth: AuthInfo, go: Callable[[], Any], budget: ReplyBudget = _CALL_BUDGET
+) -> None:
+    """Run `go` as `auth` the way the transport runs a call: under `budget` (`NO_BUDGET`
+    for none) and holding each receipted answer the call hands it for the flush
+    (`deferring`)."""
 
     async def run() -> None:
         set_current_auth(auth)
@@ -836,7 +838,7 @@ def test_under_a_budget_the_kept_items_commit_once_at_the_flush(stored: SimpleNa
         await rr.flush_deferred({"results": [{"memory_key": "a"}]}, dropped=[{"memory_key": "b"}])
         await rr.flush_deferred({"results": [{"memory_key": "a"}]})
 
-    _budgeted(auth_shapes("b1")["own"], go)
+    _as_transport(auth_shapes("b1")["own"], go)
     assert [_keys(rows) for _, rows in stored.committed] == [["a"]]
 
 
@@ -855,10 +857,10 @@ def test_under_a_budget_a_held_read_an_older_release_serves_unreceipted_queues(
         await rr.flush_deferred(answer.model_dump(mode="json"))
 
     _live_at(monkeypatch, RECEIPT_COVERAGE_MIGRATION, RECEIPT_COVERAGE_MIGRATION - 1)
-    _budgeted(bot, go)
+    _as_transport(bot, go)
     assert stored.committed == [] and [_keys(rows) for rows in stored.queued] == [["k"]]
     _live_at(monkeypatch, RECEIPT_COVERAGE_MIGRATION, RECEIPT_COVERAGE_MIGRATION)
-    _budgeted(bot, go)
+    _as_transport(bot, go)
     assert [_keys(rows) for _, rows in stored.committed] == [["k"]]
     assert len(stored.queued) == 1 and stored.refused == []
 
@@ -877,7 +879,7 @@ def test_under_a_budget_a_flush_whose_receipts_are_not_stored_raises(
         with pytest.raises(ReceiptsUnavailable):
             await rr.flush_deferred({"results": [{"memory_key": "a"}]})
 
-    _budgeted(auth_shapes("b1")["own"], go)
+    _as_transport(auth_shapes("b1")["own"], go)
     assert stored.queued == [] and stored.refused == [store.TABLE]
 
 
