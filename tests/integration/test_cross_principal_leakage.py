@@ -13531,7 +13531,7 @@ def _searched(t: _PrivateThread, who: str, query: str) -> dict[str, Any]:
     return dict(answer["structuredContent"])
 
 
-def _hits(answer: dict[str, Any], section: str | None = None) -> list[Any]:
+def _section_hits(answer: dict[str, Any], section: str | None = None) -> list[Any]:
     """The hits of a search answer: of its `section`, or of every section."""
     held = [answer.get(section)] if section else list(answer.values())
     return [hit for found in held if isinstance(found, dict) for hit in found.get("results") or ()]
@@ -13599,14 +13599,14 @@ async def test_private_channel_listing_and_catalogue_per_viewer(
         assert await catalog_section.refresh_index(t.org, t.ns)
     # A private channel has no index line, so no viewer's search finds it by its name,
     # while a search for the source's name finds the source's card.
-    named = _hits(_searched(t, "n", _THREAD_SOURCE), "catalog")
+    named = _section_hits(_searched(t, "n", _THREAD_SOURCE), "catalog")
     assert any(h["type"] == "source" and h["name"] == _THREAD_SOURCE for h in named), named
     for who in ("m", "a", "p", "n"):
-        hits = _hits(_searched(t, who, _THREAD_CHANNEL_NAME), "catalog")
+        hits = _section_hits(_searched(t, who, _THREAD_CHANNEL_NAME), "catalog")
         assert not any(h["type"] == "item" or _names_the_channel(h) for h in hits), (who, hits)
     # The answer echoes the query, so the viewer's is read through its hits, and for the id.
     viewer = _searched(t, "n", _THREAD_CHANNEL_NAME)
-    assert not _names_the_channel({"hits": _hits(viewer)}), viewer
+    assert not _names_the_channel({"hits": _section_hits(viewer)}), viewer
     assert _THREAD_CHANNEL not in json.dumps(viewer), viewer
 
     absent = f"absent-{uuid.uuid4().hex[:6]}"
@@ -19944,7 +19944,7 @@ async def test_a_listing_lists_and_counts_no_item_the_caller_cannot_read(
         facet_counts=["component"],
         namespaces=[restricted],
     )
-    assert (restricted, "issues/hidden.md") in _hits(closed)
+    assert (restricted, "issues/hidden.md") in _hit_addresses(closed)
     assert closed["facet_counts"]["component"]["missing"] == 2
 
 
