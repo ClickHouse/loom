@@ -28,6 +28,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from server.auth import machines
 from server.core import ch, pg
 from server.core.leases import LOCK_TABLE
 from server.knowledge.app import source_worker_turns
@@ -753,6 +754,13 @@ def test_a_poll_of_a_worker_answers_503_and_writes_no_clickhouse_row(
     # Fails when a worker's poll is answered from ClickHouse alone, or writes a ClickHouse
     # row, while Postgres is unreachable. The caller rule is made to pass, so the poll
     # goes on to read the sources assigned to the worker, Postgres's under its authority.
+    # The poll first asks whether the fleet stores access lists, a read of the heartbeats
+    # that also tries Postgres and answers False unread: it is left out here, so the
+    # attempt asserted is the assigned read's.
+    async def unread_fleet(_migration: int) -> bool:
+        return False
+
+    monkeypatch.setattr(machines, "fleet_at_cached", unread_fleet)
     monkeypatch.setattr(source_worker_turns, "_worker_subject", lambda _org: "svc")
     r = down["client"].post("/v1/knowledge.source.worker.claim", json=_POLL)
     assert r.status_code == 503, r.text
