@@ -47758,7 +47758,7 @@
            "nargs": null,
            "type": "server.cli.ops:_positive_int",
            "required": false,
-           "help": "--phase index: processes that index the cursor batches and run the edge pass, each with its own connection and --concurrency (1: this process; default: LOOM_CODE_BACKFILL_WORKERS, else sized from the host's CPUs and free memory and from the number of files, for a run that runs the edge pass anyway)",
+           "help": "--phase index: processes that index the cursor batches and run the edge pass, each with its own connection and --concurrency (1: this process; default: LOOM_CODE_BACKFILL_WORKERS, else sized from the host's CPUs and free memory and from the number of files, for a run that runs the edge pass anyway; a LOOM_STORAGE=chdb run always uses one process)",
            "metavar": null
           },
           {

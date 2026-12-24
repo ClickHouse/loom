@@ -9,7 +9,7 @@ resource:
   build_commit    settings.build_commit (the /v1/health field; '' unknown)
   instance_label  LOOM_INSTANCE_LABEL — set by whoever launched the process
                   ('' for the deployment; the isolated-server launcher sets
-                  `iso:<worktree>:<port>`)
+                  `iso:<worktree>:<port>`, `loom lite` `lite:<port>`)
 
 All three are fail-quiet: a stamp that cannot be read is ''. Values are
 computed on first use per process (never at import, so a forked web worker
@@ -23,6 +23,8 @@ import socket
 from typing import Any
 
 _INSTANCE_LABEL_ENV = "LOOM_INSTANCE_LABEL"
+# What the label of a server `loom lite` starts begins with, unless its settings name one.
+LITE_LABEL_PREFIX = "lite:"
 
 _cache: dict[str, Any] = {}
 

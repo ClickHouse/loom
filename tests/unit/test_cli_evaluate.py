@@ -291,24 +291,23 @@ def test_part_two_outside_the_container_writes_nothing(
     assert not fake.posts
 
 
-def test_part_two_under_chdb_names_why_the_stores_did_not_open(
-    fake: FakeServer, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("storage", ["chdb", "clickhouse"], ids=["lite-shell", "plain-shell"])
+def test_part_two_under_loom_lite_says_it_does_not_run_there(
+    fake: FakeServer,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    storage: str,
 ) -> None:
-    """Loom Lite has no container to run part two in: the line is the connect's own."""
-
-    def held(run: object, **_: Any) -> None:
-        raise ClickHouseUnreachable(
-            "  ✗ could not start chDB: another process (such as Loom Lite) has /d open"
-        )
-
-    monkeypatch.setattr(settings, "storage", "chdb")
-    monkeypatch.setattr(evaluate, "run_control_connected", held)
+    """A server `loom lite` started carries its `lite:<port>` label, which a shell does not,
+    and part two would open the stores the server holds: the line says why, not where a
+    container would run it. A shell with none of Lite's settings knows it by the label."""
+    fake.label = "lite:7777"
+    monkeypatch.setattr(settings, "storage", storage)
+    connects: list[object] = []
+    monkeypatch.setattr(evaluate, "run_control_connected", lambda *a, **_: connects.append(a))
     assert _run("--part-two") == 2
-    assert capsys.readouterr().err == (
-        "Part two cannot open the stores: could not start chDB: another process (such as "
-        "Loom Lite) has /d open\n"
-    )
-    assert not fake.posts
+    assert capsys.readouterr().err == evaluate.NOT_UNDER_LITE + "\n"
+    assert not fake.posts and not connects
 
 
 @pytest.mark.parametrize(
