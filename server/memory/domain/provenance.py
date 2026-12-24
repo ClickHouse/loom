@@ -48,6 +48,10 @@ def is_declarable(source_class: str) -> TypeGuard[DeclaredSourceClass]:
     return source_class in CALLER_DECLARABLE
 
 
+# What starts the `source_trace` of every row an OKF import writes (`loom import`):
+# `okf:<the concept's path in the bundle>`.
+OKF_TRACE_PREFIX: Final = "okf:"
+
 # source_trace conventions already in the data → class.
 _TRACE_PREFIXES: Final[tuple[tuple[str, str], ...]] = (
     ("pipeline:set_from_messages", "extracted"),
@@ -68,7 +72,7 @@ _TRACE_PREFIXES: Final[tuple[tuple[str, str], ...]] = (
     ("memory.consolidate", "derived"),
     ("profile.fold", "derived"),
     ("reflection:", "derived"),
-    ("okf:", "imported"),
+    (OKF_TRACE_PREFIX, "imported"),
     ("curated_doc://", "imported"),
 )
 
@@ -308,6 +312,12 @@ def class_from_trace(source_trace: str) -> str:
         if s.startswith(prefix):
             return cls
     return "imported" if _states_memory(s) else ""
+
+
+def is_import_trace(source_trace: str | None) -> bool:
+    """Whether `source_trace` is an OKF import's: its body starts with `OKF_TRACE_PREFIX`,
+    behind a set-aside prefix and before a move marker."""
+    return trace_body(source_trace).startswith(OKF_TRACE_PREFIX)
 
 
 def source_class_for(

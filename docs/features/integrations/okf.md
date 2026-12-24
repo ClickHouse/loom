@@ -277,9 +277,11 @@ a concept when the rows it read already hold what the write would send. A concep
 run sends and that the next run's reads still do not show that way is sent again. Among
 them:
 
-- a concept the target merges into another key, which is sent again on every run and
-  reinforces that row (counted as merged); that row takes no pin from a pinned concept, and
-  each run names the file and the key on standard error;
+- a concept the target merges into another key, which is sent again on every run (counted
+  as merged) and reinforces that row once: the first merge records one `evidence` event on
+  the row under the import's agent, and a later run under that agent records none
+  ([limits](#limits)); that row takes no pin from a pinned concept, and each run names the
+  file and the key on standard error;
 - a duplicate at the source that a pinned row at the target refuses, which is sent again on
   every run (counted as merged);
 - a concept whose changed metadata a pinned row at the target refuses, which is sent again
@@ -730,6 +732,13 @@ uv run --project .okf-lint-loom --frozen --python 3.12 loom lint <OKF_ROOT> --js
   and each run of a bundle that holds it writes it again. Import such bundles into
   namespaces of their own, pass `--no-links` to one of the imports, or, on a server
   that issues tokens, give each import a token with a subject of its own.
+- **A merged concept reinforces its row once per agent.** The target records the merge's
+  `evidence` event only while the agent the concept is written under has none on the row,
+  so concepts imported under two agents (two `--agent` values, or no `--agent` and two
+  writers at the source) reinforce one row twice. Two runs that send the concept within a
+  second of each other can both record it, and with
+  `LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS` set a run records it again once the earlier
+  event has left the [usage window](../memory/retention-and-erasure.md#the-usage-ledger).
 - **High-sensitivity rows stay home** unless you pass `--include-high`: a row is high by
   its `sensitivity` field or its `sensitivity:high` tag. A row whose sensitivity the export
   could not read, or read as a level it does not know, stays home too. So do the raw chunks
