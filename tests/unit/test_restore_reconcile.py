@@ -6113,6 +6113,53 @@ def test_the_hold_of_the_heads_committed_since_leaves_out_those_of_purged_docume
     assert held == [(since, [("o", "n", "kb://a"), ("o", "n", "kb://c")])]
 
 
+@pytest.mark.parametrize("which", ["committed since", "behind"])
+def test_a_hold_holds_nothing_when_the_removal_records_are_not_read(
+    monkeypatch: pytest.MonkeyPatch, which: str
+) -> None:
+    """Neither hold of the reconcile sends a hold when the read of the privacy removal
+    records fails: the error leaves the function. `which` is the hold of the heads
+    committed since the reconcile's start, or the one of the heads ClickHouse is behind."""
+    from server.knowledge.store import document_removals, pg_documents
+
+    class _Unread(Exception):
+        pass
+
+    async def head_page(after: Any, limit: int, **_: Any) -> list[dict[str, Any]]:
+        # One page, so a hold that went on past the failed read would end, not loop.
+        return (
+            [] if after else [{"org": "o", "namespace": "n", "source_uri": "kb://a", "version": 2}]
+        )
+
+    async def purged_at(keys: Any, *, ch: Any) -> list[Any]:
+        raise _Unread
+
+    sent: list[str] = []
+
+    async def hold_heads(keys: Any) -> int:
+        sent.append("hold_heads")
+        return len(keys)
+
+    async def hold_for_republish(after: datetime, leave_out: Any) -> int:
+        sent.append("hold_for_republish")
+        return 1
+
+    class _NoRows:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            return []  # ClickHouse holds no row of the head, so the head is behind
+
+    monkeypatch.setattr(pg_documents, "head_page", head_page)
+    monkeypatch.setattr(pg_documents, "hold_heads", hold_heads)
+    monkeypatch.setattr(pg_documents, "hold_for_republish", hold_for_republish)
+    monkeypatch.setattr(document_removals, "purged_at", purged_at)
+    with pytest.raises(_Unread):
+        if which == "committed since":
+            asyncio.run(_hold(_now(), _NoRows(), page=2))
+        else:
+            asyncio.run(knowledge_reconcile.hold_documents_behind(_NoRows(), page=2))
+    assert sent == []
+
+
 def _purged_heads_world(monkeypatch: pytest.MonkeyPatch, calls: list[Any]) -> Any:
     """Stores for `delete_purged_heads`: heads at kb://a to kb://e in three pages, a
     purged record at each address but kb://b, and ClickHouse holding kb://d alone, at its
@@ -6228,7 +6275,7 @@ def test_a_purged_heads_step_that_fails_says_what_the_run_may_have_left(
 
 
 @pytest.mark.parametrize("apply, verb", [(False, "to delete"), (True, "deleted")])
-def test_the_purged_heads_step_names_each_head_its_commit_time_alone_matched(
+def test_the_purged_heads_step_names_the_first_heads_its_commit_time_alone_matched_and_counts_the_rest(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], apply: bool, verb: str
 ) -> None:
     """After its count line the step prints one line for each head of a purged document
