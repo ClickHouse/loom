@@ -64,7 +64,7 @@ from server.memory.domain.context_block import keeps_served_place
 from server.memory.domain.cut_mark import marked
 from server.memory.domain.memory_kinds import kind_tags, of_kind, serve_kinds_first
 from server.memory.domain.search_sql import hard_tag_filter
-from server.memory.domain.search_types import PageFilters, is_shared_row
+from server.memory.domain.search_types import PageFilters, hit_row_key, is_shared_row
 from server.memory.store.entities import RowEntities, row_entities
 from server.observability import degradations as _degradations
 from server.settings import settings
@@ -521,6 +521,10 @@ async def _select_served_hits(
     )
     ctx.stale_dropped += stale_recent + stale_anchor
     window = _apply_min_body_chars(anchored, input)
+    if input.recent_first or input.anchor_first:
+        # a later page would serve the ranked copy of a tier's row again
+        shown = {hit_row_key(h, input.namespace) for h in window}
+        ctx.page_tail = [h for h in ctx.page_tail if hit_row_key(h, input.namespace) not in shown]
     # After the verdict, which read relevance, and the tiers and body floor, which cut
     # rows: a memory whose code or upstream changed is served lower, never left out. Every
     # pass reads its rows' upstream notes, which their guidance below reads, and marks

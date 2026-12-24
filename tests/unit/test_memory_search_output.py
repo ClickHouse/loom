@@ -63,6 +63,14 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     return env
 
 
+@pytest.fixture
+def pages(world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The store the searches of `world` park their pages in."""
+    parked = PageStore()
+    patch_handler_name(monkeypatch, "get_client", lambda: parked)
+    monkeypatch.setattr(search_pages, "get_client", lambda: parked)
+
+
 def _hold(world: SimpleNamespace, **rows: tuple[str, ...]) -> None:
     """Store a row of each key with its tags, best first; a session's row in `s-writer`."""
     world.hits_by_ns["ns"] = [
@@ -183,12 +191,10 @@ async def test_search_query_ranks_scoped_rows_lower_unless_it_includes_them(
     assert _keys(out) == (["x", "settled", "y"] if include_scoped else ["settled", "x", "y"])
 
 
+@pytest.mark.usefixtures("pages")
 async def test_a_settled_row_past_the_window_rises_and_the_cut_row_leads_the_next_page(
-    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+    world: SimpleNamespace,
 ) -> None:
-    store = PageStore()
-    patch_handler_name(monkeypatch, "get_client", lambda: store)
-    monkeypatch.setattr(search_pages, "get_client", lambda: store)
     unsettled = {f"x{i}": (ELSEWHERE,) for i in range(6)}
     _hold(world, **unsettled, settled=())
     out = await handler.handle_memory_search_op(_asked(paging=True))
@@ -219,6 +225,31 @@ async def test_a_tier_row_is_not_served_again_from_the_ranked_tail(
 
     monkeypatch.setattr(store, "list_by_namespace", newest)
     assert await _order(recent_first=1) == ["a", "b", "x"]
+
+
+@pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("tags", [(), (ELSEWHERE,)], ids=["no-row-moves", "rows-move"])
+@pytest.mark.parametrize("tier", ["recent_first", "anchor_first"])
+async def test_a_tier_row_is_not_served_again_on_a_later_page(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, tier: str, tags: tuple[str, ...]
+) -> None:
+    """Another session's row of the tier row's key is a memory of its own: it is served."""
+    _hold(world, x=tags, y=tags, z=(), a=(), b=())
+    rows = world.hits_by_ns["ns"]
+    rows.append(replace(rows[3], identity=("a", "-", "s-2"), content_excerpt="another a"))
+
+    async def tier_row(identity: Any, **asked: Any) -> list[Any]:
+        who = {"agent": "a", "user_id": "-", "session_id": "-"}
+        return [SimpleNamespace(memory_key="a", value="the whole of a", tags=[], **who)]
+
+    monkeypatch.setattr(store, "list_by_namespace", tier_row)
+    out = await handler.handle_memory_search_op(_asked(paging=True, **{tier: 1}))
+    served = list(out.results)
+    while out.next_page:
+        out = await handler.handle_memory_search_op(_asked(page=out.next_page))
+        served += out.results
+    texts = [h.content_excerpt for h in served if h.memory_key == "a"]
+    assert texts == ["the whole of a", "another a"]
 
 
 async def test_recall_credit_goes_to_the_rows_served(
@@ -268,7 +299,8 @@ async def test_an_answer_with_no_such_row_is_the_one_without_the_step(
     _hold(world, a=(), b=(HERE,), c=(), d=())
 
     async def answer(asked: MemorySearchInput) -> str:  # but for its timings
-        return (await handle_memory_search(asked)).model_dump_json(exclude={"retrieval_work"})
+        timings = {"retrieval_work", "fallback_elapsed_ms"}
+        return (await handle_memory_search(asked)).model_dump_json(exclude=timings)
 
     ranks = _asked()
     ranks._ranks_settled = rank_reasons([])
