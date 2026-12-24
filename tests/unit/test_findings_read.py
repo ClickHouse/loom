@@ -40,9 +40,17 @@ class Records:
         self.schema_reads: list[tuple[str, str]] = []
         self.fail = False
 
-    def put(self, ns: str, key: str, fields: dict[str, Any], *, schema: str = "finding") -> str:
+    def put(
+        self,
+        ns: str,
+        key: str,
+        fields: dict[str, Any],
+        *,
+        schema: str = "finding",
+        source_class: str = "asserted",
+    ) -> str:
         self.heads[(ns, schema, key)] = RecordHead(
-            ns, schema, key, "r1", "bot", "bo@example.com", "s1", json.dumps(fields)
+            ns, schema, key, "r1", "bot", "bo@example.com", "s1", json.dumps(fields), source_class
         )
         self.schemas.setdefault((ns, schema), {"status": "active", "link_json": LINK_JSON})
         return finding_address(ns, schema, key)
@@ -71,6 +79,24 @@ def stored(monkeypatch: pytest.MonkeyPatch) -> Records:
 
 def resolve(namespaces: tuple[str, ...], addresses: list[str]) -> dict[str, RecordNode | None]:
     return asyncio.run(findings.resolve_records(ORG, namespaces, addresses))
+
+
+@pytest.mark.parametrize(
+    ("stored_class", "named"),
+    [("imported", "imported"), ("external", "external"), ("", "imported"), ("asserted", "")],
+)
+def test_a_finding_s_record_names_the_class_of_its_title(
+    stored: Records, stored_class: str, named: str
+) -> None:
+    """Fails when a finding's record node names no class for a copied record: its title is
+    the record's own text, which the fence reads by the node's class, and a record written
+    before records stored a class reads as copied."""
+    from server.knowledge.app.item_links_read import _finding_end
+
+    address = stored.put(NS, "k1", {"item": ISSUE, "summary": SUMMARY}, source_class=stored_class)
+    node = resolve((NS,), [address])[address]
+    assert node == RecordNode(NS, SUMMARY, named)
+    assert _finding_end(address, node).source_class == named
 
 
 def test_a_finding_resolves_to_its_record_titled_with_its_own_text(stored: Records) -> None:

@@ -154,6 +154,8 @@ class RecordHead(NamedTuple):
     user_id: str
     session_id: str
     record_json: str
+    # The class the record stores; '' for one written before records stored a class.
+    source_class: str = ""
 
 
 async def key_heads(
@@ -171,6 +173,7 @@ async def key_heads(
             r["user_id"],
             r["session_id"],
             r["record_json"],
+            str(r.get("source_class") or ""),
         )
         for r in await record_store.key_heads(org, keys)
     }

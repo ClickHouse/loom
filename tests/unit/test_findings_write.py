@@ -165,6 +165,18 @@ def test_a_record_reads_as_the_agents_lead_link_with_its_identity(world: World) 
     assert world.taken == [f"finding:{ORG}:{owner}"]
 
 
+@pytest.mark.parametrize(("declared", "stored"), [(None, "asserted"), ("imported", "imported")])
+def test_a_record_s_lead_link_takes_the_class_its_write_declared(
+    world: World, declared: str | None, stored: str
+) -> None:
+    """Fails when a record write that declares a downgrade stores its lead link under
+    `asserted`: the link is the record's, and takes the class the record stores."""
+    out = write(record().model_copy(update={"source_class": declared}))
+    assert out.finding is not None
+    ((row),) = world.links.newest_links().values()
+    assert row["source_class"] == stored
+
+
 def test_the_lease_holds_every_read_with_sequential_consistency_as_a_decision(
     world: World,
 ) -> None:

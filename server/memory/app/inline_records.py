@@ -94,7 +94,7 @@ async def _write_inline_record_projection(
             },
             valid_at=getattr(input, "valid_at", None),
             # The record stores the class its memory row does: the request's downgrade.
-            source_class=getattr(input, "source_class", None),
+            source_class=input.source_class,
         )
     )
     return True

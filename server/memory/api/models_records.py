@@ -215,9 +215,9 @@ class MemoryRecordWriteInput(PerItemInput, AudienceInput):
         default=None, max_length=24, pattern=r"^(absent|[0-9]{1,20})$"
     )
     # Declare that this record was derived from other content (`derived`) or came from
-    # outside Loom (`external`, `imported`); the record's text is then fenced as copied
-    # where a model reads it. The server stores `asserted` otherwise; a body may only
-    # downgrade. Default none.
+    # outside Loom (`external`, `imported`), whose text is then fenced as data where a
+    # model reads it. The server stores `asserted` otherwise; a body may only downgrade.
+    # Default none.
     source_class: DeclaredSourceClass | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
 
     # Refused at the wire, as in both modes the record's Nullable(UUID) column cannot hold

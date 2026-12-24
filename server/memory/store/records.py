@@ -668,7 +668,7 @@ async def active_record(
 # sort key after `org`. `AS rid`: the alias would shadow the column.
 _KEY_HEADS = """
 SELECT namespace, schema_name, memory_key, toString(record_id) AS rid,
-       identity_agent, user_id, session_id, record_json
+       identity_agent, user_id, session_id, record_json, source_class
 FROM loom.memory_records FINAL
 WHERE org = {org:String}
   AND (namespace, schema_name, memory_key) IN {keys:Array(Tuple(String, String, String))}

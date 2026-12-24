@@ -722,9 +722,16 @@ async def resolve[K: Hashable](
 
 
 def _finding_end(address: str, node: findings.RecordNode) -> Resolved:
-    """A finding's record as a link end: live, titled with its own text."""
+    """A finding's record as a link end: live, titled with its own text, of its class."""
     return Resolved(
-        address, node.namespace, node.namespace, address, "live", node.title, kind="record"
+        address,
+        node.namespace,
+        node.namespace,
+        address,
+        "live",
+        node.title,
+        kind="record",
+        source_class=node.source_class,
     )
 
 

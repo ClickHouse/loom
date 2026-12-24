@@ -586,7 +586,7 @@ def test_what_a_mined_decision_quotes_of_its_document_is_fenced_on_any_class() -
 
 def test_the_decision_a_document_s_mark_or_rests_on_names_is_fenced_on_any_class() -> None:
     """The text of the decision a mark part names, or a document rests on, and of its
-    successor, is read from the decisions' records, which keep no class: it is fenced
+    successor, is read from the decisions' records without their class: it is fenced
     whatever the document's class, and the decision's key is not."""
     decision = {
         "key": "decision:0123456789abcdef",
@@ -2408,7 +2408,7 @@ _BUNDLE = (
 )
 _MARKED_SECTION = (
     "a marked section's headings as the mirrored repository document writes them, with "
-    "Loom's note quoting a decision's record, which keeps no class (`covering._mark_row`)"
+    "Loom's note quoting a decision's record, read without its class (`covering._mark_row`)"
 )
 _LINES = (
     "lines built with a copied memory's or document's text fenced on the line; a marked "

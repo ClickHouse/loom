@@ -59,9 +59,7 @@ async def _write_source_evidence(
     # The checkout's repository, so session search can keep to it.
     repo = repo_from_tags(input.extra_tags)
     # The turns take the class the request's facts do: its downgrade, else `extracted`.
-    source_class = source_class_for(
-        default="extracted", requested=getattr(input, "source_class", None)
-    )
+    source_class = source_class_for(default="extracted", requested=input.source_class)
     rows = await write_evidence_rows(
         [
             EvidenceInput(

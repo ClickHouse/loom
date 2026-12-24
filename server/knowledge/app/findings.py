@@ -32,6 +32,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.ifc import copied_class
 from server.identity.app.namespace_ontology import load_relations
 from server.identity.app.request_scope import request_narrowed
 from server.identity.domain import relations
@@ -80,7 +81,7 @@ from server.memory.app import records as memory_records
 from server.memory.app.log_once import LogOnce
 from server.memory.app.provenance import writer_actor
 from server.memory.app.records import RecordHead
-from server.memory.domain.provenance import source_class_for
+from server.memory.domain.provenance import fenced_class, source_class_for
 from server.memory.domain.record_kinds import KINDS
 from server.observability import degradations, metrics
 from server.observability.budget_shape import note_budget_shape
@@ -114,10 +115,12 @@ class Finding:
 
 @dataclass(frozen=True, slots=True)
 class RecordNode:
-    """A finding's record as a links read shows it: its namespace and title."""
+    """A finding's record as a links read shows it: its namespace, its title and the
+    class of that text (`imported` or `external` for a copied record, '' for Loom's)."""
 
     namespace: str
     title: str
+    source_class: str = ""
 
 
 # ---- declaring a link ----
@@ -235,7 +238,7 @@ async def prepare(input: MemoryRecordWriteInput, link_json: str, memory_key: str
     actor = writer_actor(fallback=input.agent)
     writer = Writer(
         actor=actor,
-        source_class=source_class_for(default="asserted"),
+        source_class=source_class_for(default="asserted", requested=input.source_class),
         agent=input.agent or "-",
         user_id=input.user_id or "-",
         session_id=input.session_id or "-",
@@ -495,5 +498,5 @@ async def resolve_records(
         if (head := heads.get(r.key)) is not None:
             link = links[(r.namespace, r.schema)]
             title = finding_title(_fields_of(head), link, r.schema, r.memory_key)
-            out[a] = RecordNode(r.namespace, title)
+            out[a] = RecordNode(r.namespace, title, copied_class(fenced_class(head.source_class)))
     return out
