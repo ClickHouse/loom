@@ -11,7 +11,8 @@ denial refuses the call; so does an item that names a catalogue card the reader 
 beside a field a card refuses (`catalog_fetch.check_shown`). Under a reply budget the items
 are served in order while they fit beside what the rest take as deferred items; the first
 is served, a page of it when it is long (its own `cut.next` reads on), or the call is
-refused, and the rest answer `deferred: true`, read by the answer's `cut.next`. A deferred
+refused, and the rest answer `deferred: true`, read by the answer's `cut.next`. Each item,
+its page too, is measured with every null, on MCP too (`ReplyBudget.as_sent`). A deferred
 item read in a batch keeps nothing of its read: its publication proofs are dropped with it.
 With `links`, one graph walks from every item the caller may read, read or deferred,
 before the items are read, so they are fitted beside the least graph the answer serves,
@@ -34,6 +35,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Collection, Iterable, Sequence
+from dataclasses import replace
 from functools import partial
 from typing import Any, Final, NamedTuple
 
@@ -47,6 +49,7 @@ from server.core.read_envelope import (
     CutReason,
     NextCall,
     ReplyBudget,
+    bind_budget,
     budget_share,
     current_budget,
 )
@@ -200,8 +203,12 @@ async def handle_items(
         at_once = len(reading) if input.fresh else _ITEM_READS_AT_ONCE
         served = await _a_few_at_a_time(partial(one, fresh=input.fresh), reading, at_once)
     else:
-        held = _held(input, items, budget, walk, max_items)
-        served = await _fitted(input, reading, budget, held, one, partial(one, fresh=True))
+        # Measured as dumped: whether MCP drops an answer's empty values turns on the depth
+        # of every item it serves (`lean_results.answer_as_sent`), which no item's read knows.
+        budget = replace(budget, sent_form=None)
+        with bind_budget(budget):
+            held = _held(input, items, budget, walk, max_items)
+            served = await _fitted(input, reading, budget, held, one, partial(one, fresh=True))
     if persons_read and not input.fresh:  # a deferred item's read made its lookup too
         note_budget_shape(ITEMS_PERSONS_SHAPE)
     for read in served:

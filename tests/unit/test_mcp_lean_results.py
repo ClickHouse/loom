@@ -753,6 +753,28 @@ def test_lean_keeps_coverage_and_item_times() -> None:
         assert leaned[name] == full[name], name
 
 
+def test_a_self_fitted_answer_is_measured_as_the_reply_writes_it() -> None:
+    """A handler that fits its own answer measures it as the reply writes it
+    (`ReplyBudget.as_sent`): leaned with its coverage block whole, as `_success_response`
+    sends it. An explained call, and an answer nested past `MAX_NESTING`, which the
+    transport may serve cut for its depth with every null, are measured as dumped."""
+    from server.core.nesting import MAX_NESTING
+    from server.memory.api.models_crud import MemoryGetOutput
+    from server.transport.lean_results import answer_as_sent, keep_coverage, sent_form
+
+    full = _past_answer()
+    form = sent_form(MemoryGetOutput, {})
+    assert form is not None
+    assert form(full) == keep_coverage(MemoryGetOutput, full, lean_result(full, {}))
+    assert form(full)["coverage"] == full["coverage"] and None in full.values()
+    assert sent_form(MemoryGetOutput, {"explain": True}) is None
+    deep: list[Any] = []
+    for _ in range(MAX_NESTING):
+        deep = [deep]
+    nested = {**full, "value": deep}
+    assert answer_as_sent(MemoryGetOutput, nested) is nested
+
+
 def _searched_memory() -> Coverage:
     """The coverage of a search whose one leg, memory, was searched and found nothing."""
     legs = [LegCoverage(leg="memory", state="searched", hits=0)]

@@ -1343,8 +1343,9 @@ def _graph_room(
     is measured, and with text the least page of it (`fetch_page.PAGE_MIN_CHARS`), so the
     graph never leaves the text no room; None with no budget. A graph's share of the reply
     is its own measure (`item_links_read.graph_chars`): it is one value of the measured
-    answer."""
-    budget = current_budget()
+    answer. The rest is measured as dumped, as the graph is: the empty graph that stands
+    in for it is a value MCP leaves out (`ReplyBudget.as_sent`)."""
+    budget = replace(current_budget(), sent_form=None)
     if budget.chars is None:
         return None
     empty = Graph(nodes=[], edges=[])
@@ -1354,7 +1355,7 @@ def _graph_room(
         rest = budget.chars - units.reply_chars(bare.model_dump(mode="json"))
     else:
         req = _page_request(input, served.text)
-        text = _without_text(bare, input, req, fenced=budget.fences_copied_text)
+        text = _without_text(bare, input, req, budget)
         rest = budget.chars - text - fetch_page.PAGE_MARGIN_CHARS - fetch_page.PAGE_MIN_CHARS
     room = rest + units.reply_chars(empty.model_dump(mode="json"))
     fenced = budget.fences_copied_text
@@ -2173,7 +2174,7 @@ def _planned(
     if budget.chars is None or (keep is not None and "content" not in keep):
         return fetch_page.plan_page(text, req, None)
     assert budget.bound_by is not None  # a budget that holds chars names what set it
-    without = _without_text(output, input, req, fenced=budget.fences_copied_text)
+    without = _without_text(output, input, req, budget)
     output._beside_page = without + fetch_page.PAGE_MARGIN_CHARS
     room = budget.chars - output._beside_page
     try:
@@ -2224,16 +2225,17 @@ def _without_text(
     output: KnowledgeGetOutput,
     input: KnowledgeGetInput,
     req: fetch_page.PageRequest,
-    *,
-    fenced: bool,
+    budget: ReplyBudget,
 ) -> int:
-    """What the answer takes without its text, as `units.reply_chars` measures a reply:
-    with every passage of the span at its offset in the text, and the longest `range`,
-    count of controls and `cut` the read can name. When the transport sends it `fenced`
-    (`ReplyBudget.fences_copied_text`, MCP), a document copied from outside Loom is
-    measured as the reply fences it (`prompt_fence.fence_untrusted`): its fields fenced,
-    the fence its text sits in, and the line before the text block that says what the
-    markers mean."""
+    """What the answer takes without its text, as `units.reply_chars` measures a reply
+    written as `budget` sends it (`ReplyBudget.as_sent`: over MCP, without the empty
+    values it leaves out; knowledge.get's own trims there only leave more out): with every
+    passage of the span at its offset in the text, and the longest `range`, count of
+    controls and `cut` the read can name, none of them empty. When the transport fences
+    copied text (`ReplyBudget.fences_copied_text`, MCP), a document copied from outside
+    Loom is measured as the reply fences it (`prompt_fence.fence_untrusted`): its fields
+    fenced, the fence its text sits in, and the line before the text block that says what
+    the markers mean."""
     total = output.body_total or 0
     lines = max(output.line_count or 0, 1)
     served = output._served
@@ -2257,8 +2259,8 @@ def _without_text(
             ),
         }
     )
-    sent, note = skeleton.model_dump(mode="json"), 0
-    if fenced:
+    sent, note = budget.as_sent(skeleton.model_dump(mode="json")), 0
+    if budget.fences_copied_text:
         nonce = prompt_fence.new_nonce()  # a fence is as long under any nonce
         sent, count = prompt_fence.fence_untrusted(sent, nonce)
         note = len(prompt_fence.UNTRUSTED_NOTE) + 1 if count else 0

@@ -15,7 +15,8 @@ principal set only; the caller-side builder is `server.auth.context.principal_of
 `ReplyBudget` is the request's reply budget in characters, the one home of the value:
 the transport computes it (`server.transport.reply_budget.reply_budget`) and binds it
 (`bind_budget`) around the handler, and a handler that fits its own answer reads it with
-`current_budget()`, so no handler imports the transport.
+`current_budget()`, with how the transport writes an answer before it sends it
+(`ReplyBudget.as_sent`), so no handler imports the transport.
 
 A read also hands the builder notes (`CoverageNotes`): the sources in scope the caller
 must connect and present an account to read or that an admin withheld, each by name and
@@ -1013,6 +1014,17 @@ class ReplyBudget:
     # Whether the transport fences copied text and adds the note on the markers (MCP, for
     # every client); a handler that fits its own answer measures it fenced only then.
     fences_copied_text: bool = False
+    # How the transport writes an answer's JSON-mode dump before it sends it (`as_sent`):
+    # MCP's, with the empty values it leaves out dropped, for a call that does not keep the
+    # full output; None for an answer sent as dumped (HTTP, `explain`).
+    sent_form: Callable[[Any], Any] | None = None
+
+    def as_sent(self, answer: Any) -> Any:
+        """`answer`, the JSON-mode dump of a whole answer, as the transport writes it
+        before it sends it: what a handler that fits its own answer measures. Only a whole
+        answer: whether MCP drops an answer's empty values turns on all of it, so a part
+        measured apart is measured as dumped, which is never shorter."""
+        return answer if self.sent_form is None else self.sent_form(answer)
 
     @property
     def cut_reason(self) -> BudgetCutReason:
