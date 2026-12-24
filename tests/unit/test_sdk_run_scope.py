@@ -293,20 +293,35 @@ async def test_used_and_misled_take_the_hit_a_search_returns(agent: Agent) -> No
     """Fails when the scope keeps the hit object as a key: the close of the run then
     raises, and `run.complete` is never sent."""
     t: Any = agent.transport
-    exact = MemorySearchHit("exact", "semantic", "x", version=7, version_text=str(V))
-    plain = MemorySearchHit("plain", "semantic", "x", version=V + 1)
+    known = MemorySearchHit("known", "semantic", "x", version=V)
     unknown = MemorySearchHit("unknown", "semantic", "x")
     async with agent.run_scope(goal="g") as run:
-        run.used(exact, plain, unknown)
+        run.used(known, unknown)
         run.misled(MemorySearchHit("wrong", "semantic", "x", version=V + 2))
     done = t.payload("/v1/run.complete")
-    assert done["memories_used"] == ["exact", "plain", "unknown"]
-    # The exact decimal text where the server sent it, else the hit's number.
-    assert done["used_versions"] == [str(V), str(V + 1), "0"]
+    assert done["memories_used"] == ["known", "unknown"]
+    assert done["used_versions"] == [str(V), "0"]
     assert done["memories_misled"] == ["wrong"]
 
 
-@pytest.mark.parametrize("item", [7, None, ["k"], object()])
+async def test_a_hit_on_a_passage_names_the_memory_the_passage_is_of(agent: Agent) -> None:
+    """Fails when a passage hit is reported by its passage id, which no close keeps: the
+    run would close with that hit uncredited and say nothing."""
+    t: Any = agent.transport
+    passage = MemorySearchHit(
+        "chunk:s1:3", "episodic", "x", version=V, source="chunk", parent_memory_key="notes/s1"
+    )
+    async with agent.run_scope(goal="g") as run:
+        run.used(passage, {"memory_key": "chunk:s2:0", "parent_memory_key": "notes/s2"})
+        run.misled({"memory_key": "chunk:s3:1", "version": V, "parent_memory_key": "notes/s3"})
+    done = t.payload("/v1/run.complete")
+    # The hit's version is the passage's, so the memory is named with none.
+    assert done["memories_used"] == ["notes/s1", "notes/s2"]
+    assert "used_versions" not in done
+    assert done["memories_misled"] == ["notes/s3"]
+
+
+@pytest.mark.parametrize("item", [7, ["k"], object(), MemorySearchHit])
 async def test_an_item_that_names_no_memory_is_refused_where_it_is_named(
     agent: Agent, item: Any
 ) -> None:
@@ -323,6 +338,18 @@ async def test_an_item_that_names_no_memory_is_refused_where_it_is_named(
     with pytest.raises(TypeError, match="by its key or by a hit"):
         async with agent.run_scope(goal="g") as run:
             run.misled(item)
+
+
+@pytest.mark.parametrize("item", [None, "", 0, False, [], {}])
+async def test_an_empty_item_names_nothing(agent: Agent, item: Any) -> None:
+    """Fails when an empty item, such as a key a row did not hold, fails the run."""
+    t: Any = agent.transport
+    async with agent.run_scope(goal="g") as run:
+        run.used("k", item)
+        run.misled(item)
+    done = t.payload("/v1/run.complete")
+    assert (done["status"], done["memories_used"]) == ("completed", ["k"])
+    assert "memories_misled" not in done
 
 
 async def test_a_zero_version_is_sent_as_unknown(agent: Agent) -> None:

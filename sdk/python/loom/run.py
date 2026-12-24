@@ -981,19 +981,25 @@ class RunClient:
         )
 
 
-def _named(item: str | Mapping[str, Any] | MemorySearchHit) -> tuple[str, Any]:
+def _named(item: str | Mapping[str, Any] | MemorySearchHit | None) -> tuple[str, Any]:
     """The memory key an item names and the version it prints, None for a key alone: the
     item itself, or the `memory_key` and `version` of a hit, as the mapping an op answers
-    or as the object `memory.search` returns. Anything else is refused where it is named:
-    kept as a key, it would fail the close of the run instead."""
+    or as the object `memory.search` returns. A hit on a passage names the memory the
+    passage is of (`parent_memory_key`), whose version it does not carry: a run reports
+    memories, and a passage id is none. An empty item names nothing. Any other is refused
+    where it is named: kept as a key, it would fail the close of the run instead."""
+    if not item:
+        return "", None
     if isinstance(item, str):
         return item, None
     if isinstance(item, Mapping):
-        return str(item.get("memory_key") or ""), item.get("version")
-    key = getattr(item, "memory_key", None)
-    if not isinstance(key, str):
-        raise TypeError(f"a run names a memory by its key or by a hit, not by {item!r:.80}")
-    return key, getattr(item, "version_text", "") or getattr(item, "version", None)
+        key, parent, version = (item.get(f) for f in ("memory_key", "parent_memory_key", "version"))
+    else:
+        key = getattr(item, "memory_key", None)
+        if not isinstance(key, str):
+            raise TypeError(f"a run names a memory by its key or by a hit, not by {item!r:.80}")
+        parent, version = getattr(item, "parent_memory_key", ""), getattr(item, "version", None)
+    return (str(parent), None) if parent else (str(key or ""), version)
 
 
 class RunScope:
@@ -1052,14 +1058,15 @@ class RunScope:
         # The report that opens the run's turn, while it may still be in flight.
         self._turn: asyncio.Future[Any] | Future[Any] | None = None
 
-    def used(self, *items: str | Mapping[str, Any] | MemorySearchHit) -> None:
+    def used(self, *items: str | Mapping[str, Any] | MemorySearchHit | None) -> None:
         """Name memories the run used (in addition to what recall cited): each a
         memory key, or a hit (a mapping with `memory_key` and `version`, or the hit
-        `memory.search` returns), which also names the version used."""
+        `memory.search` returns), which also names the version used. A hit on a passage
+        names the memory the passage is of."""
         for item in items:
             self._use(*_named(item))
 
-    def misled(self, *items: str | Mapping[str, Any] | MemorySearchHit) -> None:
+    def misled(self, *items: str | Mapping[str, Any] | MemorySearchHit | None) -> None:
         """Name memories that sent the run the wrong way, each a memory key or a hit as
         `used()` takes them. Each is charged whatever the run's outcome, whether or not
         `delivered()` names it, and earns no credit when it was also used. A server that
