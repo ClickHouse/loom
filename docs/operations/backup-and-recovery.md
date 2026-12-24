@@ -2169,7 +2169,10 @@ entry in the file. The apply tombstones the copy's live version of the key under
 other name below the newest such delete's version, before the key's own, retiring what
 was derived from it as the carry of a delete retires it, with a trace a later export of
 the copy reads as a delete of that key of its own. A version written there since, above
-the delete's version, stays. A `memory.delete` that served the caller no version
+the delete's version, stays. A delete of a row stored under the shadow retires what was
+derived from it where the store's delete did: its kind's record and its procedure's runs
+under the target, which a write under either name keeps them under, and the summaries
+built from the key under both names. A `memory.delete` that served the caller no version
 tombstoned each one it did not serve, with neither a refusal nor a call that names it:
 the file holds none of them, and the copy serves such a version again to a reader of its
 label. List those deletes before stopping the deployment: `audit.list` with

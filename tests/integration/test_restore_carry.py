@@ -4046,3 +4046,171 @@ async def test_a_delete_of_a_key_held_under_both_names_leaves_neither_live(
     assert sorted(e["namespace"] for e in deletes(tmp_path / "again.jsonl")) == both
     if copied == both:
         assert again == [["would issue"] * 2, ["issued"] * 2, [_SKIPPED] * 2]
+
+
+def _search_rows_in_shadow(ch_sync: Any, org: str, ns: str, key: str) -> None:
+    """The live search rows of `key` under `ns` copied under its derived shadow, a version
+    above: those of the copy `_also_in_shadow` made there."""
+    from server.core import naming
+
+    ch_sync.command(
+        "INSERT INTO loom.memory_embeddings SELECT * REPLACE ({shadow:String} AS namespace, "
+        "version + 1 AS version) FROM (SELECT * FROM loom.memory_embeddings FINAL "
+        "WHERE org = {o:String} AND namespace = {ns:String} AND memory_key = {k:String} "
+        "AND tombstoned_at IS NULL)",
+        parameters={"o": org, "ns": ns, "k": key, "shadow": naming.shadow_of(ns)},
+        settings=_SEQUENTIAL,
+    )
+
+
+async def test_a_summary_stored_in_the_shadow_keeps_no_live_search_row_of_a_deleted_source(
+    control_plane_url: str,
+    mint_test_token: Any,
+    store: Any,
+    ch_client: Any,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A summary built from a key is held under the namespace and under its derived
+    shadow. A delete of the key judges the summaries built from it under both names, and
+    tombstones both. The backup copied the search rows before the delete and the memory
+    tables after: the apply retires the live search rows of the summary under both names,
+    as the store's tombstones retired them."""
+    from server.cli import restore_carry
+    from server.core import instances
+    from server.knowledge.store import connected_accounts
+    from server.memory.domain.provenance import cli_actor, pipeline_actor
+
+    async def no_worker_ran(ch: Any = None) -> int:
+        return 0
+
+    async def none_live(ch: Any, **_: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(connected_accounts, "restore_workers_recent", no_worker_ran)
+    monkeypatch.setattr(instances, "read_live", none_live)
+    o = _Org(control_plane_url, mint_test_token)
+    key, summary = f"source-{uuid.uuid4().hex[:8]}", f"summary-{uuid.uuid4().hex[:8]}"
+    k = {"agent": "a", "user_id": "u", "memory_key": key}
+    point = datetime.now(UTC).replace(microsecond=0)
+    await asyncio.sleep(1.1)  # the backup starts after the point's second
+    await o.call("memory.set", {**k, "value": _DELETED})
+    built = {"value": "a summary of the vault", "tags": ["consolidated", f"src:{key}"]}
+    await o.call("memory.set", {**k, "memory_key": summary, **built})
+    _also_in_shadow(ch_client, o.org, o.ns, summary, step=1)
+    _search_rows_in_shadow(ch_client, o.org, o.ns, summary)
+    searched = (
+        "SELECT count() FROM loom.memory_embeddings FINAL WHERE org = {o:String} "
+        "AND memory_key = {k:String} AND tombstoned_at IS NULL"
+    )
+    assert _count(ch_client, searched, o.org, k=summary) == 2
+    backup = {"memory_embeddings": _rows(ch_client, o.org, "memory_embeddings")}
+    assert (await o.call("memory.delete", k))["tombstoned"]
+    assert _live_names(ch_client, o.org, summary) == []  # judged under both names
+    assert _count(ch_client, searched, o.org, k=summary) == 0
+    backup |= {t: _rows(ch_client, o.org, t) for t in _TABLES if t not in backup}
+    ended = datetime.now(UTC)
+    _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
+    record = tmp_path / "carry.jsonl"
+    assert await restore_carry.export(store, record, orgs={o.org}) == 0
+    for t, rows in backup.items():
+        _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
+    assert _count(ch_client, searched, o.org, k=summary) == 2
+    for apply in (False, True, True):
+        with pipeline_actor(cli_actor("restore-carry")):
+            rc = await restore_carry.apply_record(
+                record, point, apply=apply, ch=store, backup_end=ended, orgs={o.org}
+            )
+        out = capsys.readouterr().out
+        assert rc == 0, out
+        assert _count(ch_client, searched, o.org, k=summary) == (0 if apply else 2), out
+
+
+async def test_a_carried_delete_of_a_decision_in_the_shadow_closes_its_record(
+    control_plane_url: str,
+    mint_test_token: Any,
+    store: Any,
+    ch_client: Any,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A decision's record is written under the namespace, its row also under the
+    derived shadow. The backup copied the memory tables before the decision and the record
+    tables after it; the store then deleted the decision, which closed its record under
+    the namespace. The apply closes that record too, read under the target whatever name
+    the deleted row is stored under."""
+    from server.cli import restore_carry
+    from server.core import instances
+    from server.knowledge.store import connected_accounts
+    from server.memory.app.decisions import decision_key
+    from server.memory.domain.provenance import cli_actor, pipeline_actor
+
+    async def no_worker_ran(ch: Any = None) -> int:
+        return 0
+
+    async def none_live(ch: Any, **_: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(connected_accounts, "restore_workers_recent", no_worker_ran)
+    monkeypatch.setattr(instances, "read_live", none_live)
+    o = _Org(control_plane_url, mint_test_token)
+    fields = {
+        "category": "storage",
+        "scenario": f"which store holds the ledger {uuid.uuid4().hex[:8]}",
+        "reasoning": "a single table fits the read path",
+        "outcome": "a single table",
+        "alternatives": ["one table per tenant"],
+    }
+    key = decision_key(fields["category"], fields["scenario"])
+    k = {"agent": "decider", "user_id": "-", "memory_key": key}
+    records = (
+        "memory_records",
+        "memory_record_versions",
+        "memory_record_fields",
+        "memory_record_conflicts",
+    )
+    active = (
+        "SELECT count() FROM loom.memory_records FINAL WHERE org = {o:String} "
+        "AND memory_key = {k:String} AND status = 'active' AND tombstoned_at IS NULL"
+    )
+    point = datetime.now(UTC).replace(microsecond=0)
+    await asyncio.sleep(1.1)  # the backup starts after the point's second
+    memory = ("memory", "memory_versions", "memory_embeddings")
+    backup = {t: _rows(ch_client, o.org, t) for t in memory}  # before the decision
+    await o.call("decision.record", {"agent": "decider", **fields})
+    _also_in_shadow(ch_client, o.org, o.ns, key, step=1)  # the version its writer is served
+    # The shadow's alone: a writer's live row of the kind under the namespace keeps the
+    # record (`tombstone_kind_records`).
+    ch_client.command(
+        "DELETE FROM loom.memory WHERE org = {o:String} AND namespace = {ns:String} "
+        "AND memory_key = {k:String}",
+        parameters={"o": o.org, "ns": o.ns, "k": key},
+    )
+    backup |= {t: _rows(ch_client, o.org, t) for t in records}
+    assert _count(ch_client, active, o.org, k=key) == 1
+    assert (await o.call("memory.delete", k))["tombstoned"]
+    assert _count(ch_client, active, o.org, k=key) == 0  # the store's delete closed it
+    backup |= {t: _rows(ch_client, o.org, t) for t in _TABLES if t not in backup}
+    ended = datetime.now(UTC)
+    _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
+    record = tmp_path / "carry.jsonl"
+    assert await restore_carry.export(store, record, orgs={o.org}) == 0
+    for t, rows in backup.items():
+        _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
+    assert _count(ch_client, active, o.org, k=key) == 1
+    statuses = []
+    for apply in (False, True, True):
+        with pipeline_actor(cli_actor("restore-carry")):
+            rc = await restore_carry.apply_record(
+                record, point, apply=apply, ch=store, backup_end=ended, orgs={o.org}
+            )
+        out = capsys.readouterr().out
+        assert rc == 0, out
+        assert _count(ch_client, active, o.org, k=key) == (0 if apply else 1), out
+        (line,) = [x for x in out.splitlines() if f"memory_delete {o.org}/" in x]
+        statuses.append(line.split(": ", 1)[1])
+    rows = restore_carry._DERIVED_ROWS
+    done = "skipped: the copy does not hold the key"
+    assert statuses == [f"would issue, {rows}", f"issued, {rows}", done]

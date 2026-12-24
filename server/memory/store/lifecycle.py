@@ -1115,23 +1115,25 @@ async def downgrade_consolidated_dependents(
 async def retire_tombstoned_dependents(
     org: str, namespace: str, source_key: str, *, ch: _CHClient, apply: bool = True
 ) -> int:
-    """Retire the vectors of each tombstoned summary built from `source_key`, below its
-    tombstone's version: a strict call that raised once a summary's tombstone landed left
-    them, a backup that copied the search rows before a delete of the key and loom.memory
-    after holds them live, and `consolidated_dependents_of` reads live summaries only. A
-    summary whose vectors are retired already gets no write; a redacted one's are its
-    purge's (`_write_dependents`). Without `apply`, counted and left. Returns the search
-    rows retired. Read on ClickHouse, the authority `loom restore-carry` runs under."""
+    """Retire the vectors of each tombstoned summary built from `source_key`, under
+    `namespace`'s target and the target's derived shadow, as a delete of the key judges
+    them (`consolidated_dependents_of`), below its tombstone's version: a strict call that
+    raised once a summary's tombstone landed left them, a backup that copied the search
+    rows before a delete of the key and loom.memory after holds them live, and
+    `consolidated_dependents_of` reads live summaries only. A summary whose vectors are
+    retired already gets no write; a redacted one's are its purge's (`_write_dependents`).
+    Without `apply`, counted and left. Returns the search rows retired. Read on
+    ClickHouse, the authority `loom restore-carry` runs under."""
     rows = await ch.query_all(
         f"""
         SELECT org, namespace, agent, user_id, session_id, memory_key, version
         FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+        WHERE org = {{org:String}} AND namespace IN {{names:Array(String)}}
           AND has(tags, 'consolidated') AND has(tags, {{srctag:String}})
           AND tombstoned_at IS NOT NULL AND redacted_at IS NULL
         {_SEQUENTIAL}
         """,
-        params={"org": org, "ns": namespace, "srctag": f"src:{source_key}"},
+        params={"org": org, "names": key_names(namespace), "srctag": f"src:{source_key}"},
     )
     if not rows:
         return 0

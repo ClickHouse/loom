@@ -7470,6 +7470,42 @@ def test_a_tombstone_only_a_clear_asked_for_removed_no_type(tmp_path: Path) -> N
     assert "unproven" not in entry
 
 
+def test_the_rows_derived_from_a_shadow_s_key_are_read_where_its_delete_left_them() -> None:
+    """A row under a derived shadow writes its kind's record and its procedure's runs
+    under the key's target, and a summary built from the key may be stored under either
+    name: the batch's read of what the copy may hold of a deleted row under the shadow
+    reads its records and runs under the target and the summaries under both names, and
+    finds the target's record its writer wrote below the delete."""
+    at = datetime(2026, 1, 1)
+    writer = {"agent": "a", "user_id": "u1", "session_id": "-", "memory_key": "k"}
+    ch = RecordingCH()
+    ch.on("AS lowest FROM loom.memory_embeddings", [])
+    ch.on("parent_memory_key AS memory_key", [])
+    ch.on("AS lowest FROM loom.memory_records", [{"namespace": "n", **writer, "lowest": 5}])
+    ch.on("FROM loom.procedure_runs", [])
+    ch.on("FROM loom.memory FINAL ARRAY JOIN", [])
+    e = _delete(AFTER, "k", 10) | {"namespace": "n~derived", "memory_type": "decision"}
+    types = {"decision": Removed(10, at), "procedural": Removed(10, at)}
+    bound = restore_carry._Bound(10, False, at, types)
+    held, _ = asyncio.run(restore_carry._derived_held(SimpleNamespace(ch=ch), [(e, bound)]))
+    assert held == {restore_carry._entry_at(e)}
+    asked = {
+        table: [tuple(k) for k in c.params[name]]
+        for c in ch.calls
+        for table, name in (
+            ("loom.memory_records", "keys"),
+            ("loom.procedure_runs", "keys"),
+            ("ARRAY JOIN", "keys"),
+        )
+        if table in c.sql
+    }
+    assert asked == {
+        "loom.memory_records": [("n", "k")],
+        "loom.procedure_runs": [("n", "k")],
+        "ARRAY JOIN": [("n", "src:k"), ("n~derived", "src:k")],
+    }
+
+
 def test_a_delete_call_proves_its_tombstone_under_the_derived_shadow() -> None:
     """A memory.delete names the target and tombstones the version it is served under the
     target or its derived shadow, and its audit row is the target's: the export asks for

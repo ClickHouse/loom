@@ -620,8 +620,9 @@ _HEADLESS_CHUNKS = (
     "GROUP BY namespace, memory_key, user_id"
 )
 # And of those keys, the oldest active typed record of each writer, and the first run of
-# each procedure key: what `retire_headless` closes and deletes of a kind's or a
-# procedure's key.
+# each procedure key, under the key's target, which a row under its derived shadow writes
+# them under too: what `retire_headless` closes and deletes of a kind's or a procedure's
+# key.
 _HEADLESS_RECORDS = (
     "SELECT namespace, identity_agent AS agent, user_id, session_id, memory_key, "
     "min(version) AS lowest FROM loom.memory_records FINAL PREWHERE org = {org:String} "
@@ -3418,11 +3419,12 @@ async def _derived_held(
     below its version, a live memory.set chunk of its user or of none made by its time, an
     active typed record of its writer below the version of the last delete or sweep of its
     kind, a procedure's run by the time of the last delete of a procedure, the last two
-    read only for a kind's key or a procedure's, by the types of the rows its deletes
-    removed and the kinds its sweeps retired the records of, or a
-    live search row of a summary built from the key that the copy
-    holds tombstoned; and the (org, namespace, key) of those last (`_stale_summaries`).
-    `retire_headless` reads each again, by the key's types."""
+    the key's under its target and read only for a kind's key or a procedure's, by the
+    types of the rows its deletes removed and the kinds its sweeps retired the records of,
+    or a live search row of a summary built from the key that the copy holds tombstoned;
+    and the (org, namespace, key) of those last (`_stale_summaries`). `retire_headless`
+    reads each again, by the key's types."""
+    from server.core.naming import target_of
     from server.core.repo_base import query_all_sliced
     from server.memory.domain.memory_types import KIND_TYPES
     from server.memory.domain.set_chunk_session import set_chunk_session_id
@@ -3450,14 +3452,17 @@ async def _derived_held(
         kinds = [e for e, b in part if (b.types.keys() | b.swept.keys()) & KIND_TYPES]
         recorded: dict[tuple[str, ...], int] = {}
         if kinds:
-            named = sorted({(str(e["namespace"]), str(e["memory_key"])) for e in kinds})
+            # A kind's record and a procedure's runs are the key's, under its target.
+            named = sorted({(target_of(str(e["namespace"])), str(e["memory_key"])) for e in kinds})
             params = {"org": org, "keys": named}
             for r in await query_all_sliced(run.ch, _HEADLESS_RECORDS, params, "keys"):
                 recorded[(org, *(str(r[c]) for c in _HEADLESS_KEY))] = int(r["lowest"])
         procedures = [e for e, b in part if "procedural" in b.types]
         ran: dict[tuple[str, str], datetime] = {}
         if procedures:
-            named = sorted({(str(e["namespace"]), str(e["memory_key"])) for e in procedures})
+            named = sorted(
+                {(target_of(str(e["namespace"])), str(e["memory_key"])) for e in procedures}
+            )
             params = {"org": org, "keys": named}
             for r in await query_all_sliced(run.ch, _HEADLESS_RUNS, params, "keys"):
                 ran[(str(r["namespace"]), str(r["memory_key"]))] = to_naive_utc(_at(r["first"]))
@@ -3471,12 +3476,13 @@ async def _derived_held(
             chunks = not b.cleared and any(
                 first is not None and first <= b.before for first in made
             )
+            of_target = (key[0], target_of(ns), *key[2:])
             records = any(
-                recorded.get(key, d.version) < d.version
+                recorded.get(of_target, d.version) < d.version
                 for t, d in (*b.types.items(), *b.swept.items())
                 if t in KIND_TYPES
             )
-            first, ran_by = ran.get((ns, memory_key)), b.types.get("procedural")
+            first, ran_by = ran.get((target_of(ns), memory_key)), b.types.get("procedural")
             runs = ran_by is not None and first is not None and first <= ran_by.at
             if below or chunks or records or runs or (ns, memory_key) in summarized:
                 held.add(_entry_at(e))
@@ -3489,21 +3495,24 @@ async def _stale_summaries(
     """Of `sources`, (namespace, memory key) pairs, those a summary built from which the
     copy holds tombstoned, its search row live below its tombstone: a backup that copied
     the search rows before a delete of the source and loom.memory after holds it, which
-    `retire_tombstoned_dependents` retires."""
+    `retire_tombstoned_dependents` retires. A summary is read under the source's target and
+    the target's derived shadow, as a delete of the source judges it under both
+    (`consolidated_dependents_of`)."""
     import server.memory.store as memory_repo
+    from server.core.naming import key_names, target_of
     from server.core.repo_base import query_all_sliced
     from server.memory.store.rows import IDENTITY_COLUMNS, identity_key
 
     if not sources:
         return set()
-    asked = sorted((ns, f"src:{key}") for ns, key in sources)
-    params = {"org": org, "namespaces": sorted({ns for ns, _ in sources}), "keys": asked}
+    asked = sorted({(n, f"src:{key}") for ns, key in sources for n in key_names(ns)})
+    params = {"org": org, "namespaces": sorted({n for n, _ in asked}), "keys": asked}
     tombstones: dict[IdentityKey, int] = {}
     cites: dict[IdentityKey, set[tuple[str, str]]] = {}
     for r in await query_all_sliced(run.ch, _TOMBSTONED_SUMMARIES, params, "keys"):
         summary = identity_key({"org": org, **r})
         tombstones[summary] = int(r["version"])
-        source = (str(r["namespace"]), str(r["source"]).removeprefix("src:"))
+        source = (target_of(str(r["namespace"])), str(r["source"]).removeprefix("src:"))
         cites.setdefault(summary, set()).add(source)
     if not tombstones:
         return set()
@@ -3511,7 +3520,8 @@ async def _stale_summaries(
         list(tombstones), ch=run.ch, sequential=True, columns=(*IDENTITY_COLUMNS, "version")
     )
     stale = {identity_key(r) for r in live if int(r["version"]) < tombstones[identity_key(r)]}
-    return set().union(*(cites[s] for s in stale))
+    cited = set().union(*(cites[s] for s in stale))
+    return {(ns, key) for ns, key in sources if (target_of(ns), key) in cited}
 
 
 def _row_since_tombstone(last: datetime | None, head: Any) -> bool:
