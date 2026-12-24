@@ -3126,7 +3126,7 @@ def _resolution_moved(
     for (name, pkg_dir, data), keys in packages:
         # `_own_paths` reads the paths in node_modules for `.` alone
         own = keys is None or "." in keys
-        at = own_at.moving(name, pkg_dir, suffixes[pkg_dir]) if own else []
+        at = own_at.moving(name, pkg_dir, suffixes[pkg_dir]) if own else ()
         got, below = rewrite.resolution_candidates(pkg_dir, data, at_base, keys, reached_at=at)
         files += _suffixed(got, suffixes[pkg_dir])
         roots += below
@@ -3309,7 +3309,8 @@ class _OwnAt:
     real path, where the window moves it by its name (`_inside`). Each directory is read
     once a window, so a real `node_modules/@x`, which holds the links pnpm writes and no
     module, costs one read, not one for each package and form; where the window changes a
-    link, each link in it is read at most once more, for where it leads (`_straight`)."""
+    link, each link in it is read once more for each package and suffix set, for where it
+    leads (`_straight`)."""
 
     def __init__(
         self,
@@ -3331,13 +3332,13 @@ class _OwnAt:
         # each last part of a name, under some suffixes, with the names its files take
         self.tried: dict[tuple[str, frozenset[str]], dict[str, frozenset[str] | None]] = {}
         # each package, under some suffixes, with the paths `moving` gives for it
-        self.entries: dict[tuple[str, Path, frozenset[str]], list[Path]] = {}
-        # each real path below a scope's entry with the names a file there can move by,
-        # None for any (`_moved_in`), and each scope's real path
+        self.entries: dict[tuple[str, Path, frozenset[str]], tuple[Path, ...]] = {}
+        # each scope entry's real path with the names a file there can move by, None for
+        # any (`_moved_in`), and each scope's real path
         self.moved: dict[str, frozenset[str] | None] = {}
         self.real: dict[str, str] = {}
 
-    def moving(self, name: str, pkg_dir: Path, suffixes: Collection[str]) -> list[Path]:
+    def moving(self, name: str, pkg_dir: Path, suffixes: Collection[str]) -> tuple[Path, ...]:
         """The paths `<nm>/<name>` of the package named `name` in `pkg_dir` where the
         window can move a file the compiler tries for its own path under the module
         suffixes `suffixes` (`_moves`), read once. A suffix that holds a `/` puts such a
@@ -3348,9 +3349,9 @@ class _OwnAt:
             leaf, every, opened = self._scopes(name, pkg_dir)
             tried = self._tried(leaf, suffixes)
             scopes = every if any(below is not None for below in tried.values()) else opened
-            found = [Path(scope, leaf) for scope in scopes if self._moves(scope, tried)]
+            found = tuple(Path(scope, leaf) for scope in scopes if self._moves(scope, tried))
             self.entries[key] = found
-        return list(found)
+        return found
 
     def opened(self, name: str, pkg_dir: Path) -> list[Path]:
         """The paths `<nm>/<name>` of the package named `name` in `pkg_dir` whose directory
@@ -3409,17 +3410,20 @@ class _OwnAt:
         window changes lies on the way to it, so it can move only where:
 
         - such a link lies on the way to the scope or in it (`_near`, read before);
-        - such a link lies past `path`, no link straight to that real path (`_straight`),
-          or below it (`_reads_through`);
+        - `path` is no link straight to that real path (`_straight`), and such a link lies
+          past it or below it (`_reads_through`);
         - such a link lies on the way to that real path (`_moved_in`);
         - that real path cannot be listed;
         - that real path lists one of `names`;
         - the window adds, deletes or relinks a path at one of `names` in that real path,
           or below one (`_moved_in`)."""
         real = self.links.real.get(path) or os.path.realpath(path)
-        if self.relinked and not self._straight(path, real):
-            if _reads_through(self.root, self.relinked, [Path(path)]):
-                return True
+        if (
+            self.relinked
+            and not self._straight(path, real)
+            and _reads_through(self.root, self.relinked, [Path(path)])
+        ):
+            return True
         listed = _listed(real, self.links.held)
         moved = self._moved_in(real)
         return listed is None or moved is None or not names.isdisjoint(listed | moved)

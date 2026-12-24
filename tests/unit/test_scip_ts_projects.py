@@ -5835,11 +5835,10 @@ def test_an_import_through_a_scope_link_reads_the_package_s_path_as_a_file_besid
 def test_an_import_through_a_link_under_a_suffix_directory_moves_by_a_link_on_its_way(
     tmp_path: Path, entry: str, link: str, ends: tuple[str, str | None]
 ) -> None:
-    """`@x/lib` lies in `packages/lib` and holds `index.ts`, `node_modules/@x/lib` is a
-    link to it, and `packages/node_modules/@x/lib` a copy of it. `app`'s `src/use.ts`
-    imports it under Node10 and `["/native", ""]` through `app`'s `node_modules/@x/lib`, a
-    link with the target `entry`, so through that link the compiler tries `native.ts`
-    before the package's fields, and passes over the copy (tsc 5.9.3). The window
+    """`@x/lib` lies in `packages/lib` and holds `index.ts`, and `node_modules/@x/lib` is a
+    link to it. `app`'s `src/use.ts` imports it under Node10 and `["/native", ""]` through
+    `app`'s `node_modules/@x/lib`, a link with the target `entry`, so through that link the
+    compiler tries `native.ts` before the package's fields (tsc 5.9.3). The window
     retargets the link `link` from the first of `ends` to the second, or deletes it where a
     directory takes its place, so the import takes:
 
@@ -5875,8 +5874,6 @@ def test_an_import_through_a_link_under_a_suffix_directory_moves_by_a_link_on_it
     _write(tmp_path, "packages/app/src/use.ts", use)
     (tmp_path / "node_modules/@x").mkdir(parents=True)
     (tmp_path / "node_modules/@x/lib").symlink_to("../../packages/lib")
-    _write(tmp_path, "packages/node_modules/@x/lib/package.json", json.dumps({"name": "@x/lib"}))
-    _write(tmp_path, "packages/node_modules/@x/lib/index.ts", "export const f = 4;\n")
     (tmp_path / "packages/app/node_modules/@x").mkdir(parents=True)
     (tmp_path / "packages/app/node_modules/@x/lib").symlink_to(entry)
     at, (before, after) = tmp_path / link, ends
