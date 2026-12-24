@@ -1470,10 +1470,12 @@ not a list of `group:<id>` and `public` entries, `audience_grants_everyone`,
 
 ### Audience grants on the card
 
-An opened repository's card lists its trunk's **Audience grants** to everyone who reads
-the repository: each group, and **Public: readable outside the org**, each marked **Set
-here** or **Configuration**. A list an operator entry sets is shown and never changed
-there. The controls show only to those the `code.repo.set_access` gate admits on the trunk.
+An opened repository's card lists its trunk's **Audience grants** to every reader of its
+trunk: each group, and **Public: readable outside the org**, each marked **Set here** or
+**Configuration**. A list an operator entry sets is shown and never changed there. The
+controls show only to those the `code.repo.set_access` gate admits on the trunk. A branch
+that keeps its own readers has a list of its own, which the card does not show: set it with
+`loom call code.repo.set_access` on that branch.
 
 - A maintainer of a standard repository adds a group (`group:<id>`) and removes any entry.
   Each change sends the whole list as the card shows it, and the server stores that list.

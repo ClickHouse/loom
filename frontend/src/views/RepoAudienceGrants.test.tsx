@@ -303,6 +303,18 @@ describe("RepoAudienceGrants: a maintainer who is not an org admin", () => {
     expect(toast).not.toHaveBeenCalled();
     expect(reread).toHaveBeenCalledTimes(1);
   });
+
+  it("reports an answer that names the list in ignored_args as not applied, a failure", async () => {
+    const user = userEvent.setup();
+    set.mockResolvedValue(answer({ audience_grants: ["group:eng"], ignored_args: ["audience_grants"] }));
+    render(view({ audience_grants: ["group:eng"] })());
+    await user.click(screen.getByRole("button", { name: "Remove group eng" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(NOT_APPLIED);
+    expect(set).toHaveBeenCalledWith(ORG, ROLE_NAMESPACE, [], {});
+    expect(screen.getByText("group:eng")).toBeInTheDocument();
+    expect(toast).not.toHaveBeenCalled();
+    expect(reread).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("movedLine", () => {

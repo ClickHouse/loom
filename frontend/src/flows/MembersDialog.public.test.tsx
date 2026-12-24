@@ -15,7 +15,8 @@ import { invalidateShared } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 import { roleState, renderAsRoles, type TestRole } from "../test/renderAsRoles";
 import { render, screen, waitFor, within } from "../test/rtl";
-import { MembersDialog, publicPreviewLines } from "./MembersDialog";
+import { MembersDialog } from "./MembersDialog";
+import { publicPreviewLines } from "./PublicGrant";
 
 vi.mock("../api/knowledgeSources", () => ({ listKnowledgeSources: vi.fn() }));
 vi.mock("../components/ConfirmDialog", () => ({ confirmAction: vi.fn(async () => true) }));
