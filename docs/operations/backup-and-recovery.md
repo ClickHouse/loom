@@ -2172,13 +2172,16 @@ the copy reads as a delete of that key of its own. A version written there since
 the delete's version, stays. A delete of a row stored under the shadow retires what was
 derived from it where the store's delete did: its kind's record and its procedure's runs
 under the target, which a write under either name keeps them under, and the summaries
-built from the key under both names. A `memory.delete` that served the caller no version
-tombstoned each one it did not serve, with neither a refusal nor a call that names it:
-the file holds none of them, and the copy serves such a version again to a reader of its
-label. List those deletes before stopping the deployment: `audit.list` with
-`event_type` `memory.delete` and `since` the backup's start names each call, and a row
-whose `tombstoned` is false one that served none; once the deployment serves, delete each
-such key again with a token that reads its labelled version.
+built from the key under both names. A blacklist sweep closes the records of a swept
+row's kind under the name the row is stored under, and so does its carry: a swept row
+under the shadow leaves the record under the target, as the store's sweep left it. A
+`memory.delete` that served the caller no version tombstoned each one it did not serve,
+with neither a refusal nor a call that names it: the file holds none of them, and the
+copy serves such a version again to a reader of its label. List those deletes before
+stopping the deployment: `audit.list` with `event_type` `memory.delete` and `since` the
+backup's start names each call, and a row whose `tombstoned` is false one that served
+none; once the deployment serves, delete each such key again with a token that reads its
+labelled version.
 
 A revocation that would leave a namespace no admin is refused when its other admin was
 granted after the backup: start the server with its workers off

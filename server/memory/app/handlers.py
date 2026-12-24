@@ -1447,10 +1447,18 @@ async def retire_headless(
                 key, before=min(before, whole_by), checked=True, apply=False, head=head
             )
     target = naming.target_of(namespace)  # the key's records and runs are under its target
-    for schema, below in sorted(_schema_bounds(memory_types, swept or {}).items()):
+    # A sweep closed its kind's records under the row's own name (`_record_bounds`).
+    if naming.is_shadow(namespace):
+        bounds = [(target, s, b) for s, b in sorted(_schema_bounds(memory_types).items())]
+        bounds += [(namespace, s, b) for s, b in sorted(_schema_bounds(swept or {}).items())]
+    else:
+        bounds = [
+            (target, s, b) for s, b in sorted(_schema_bounds(memory_types, swept or {}).items())
+        ]
+    for name, schema, below in bounds:
         held += await memory_repo.close_writer_records(
             org,
-            target,
+            name,
             memory_key,
             (agent, user_id, session_id),
             schema=schema,
@@ -1474,6 +1482,32 @@ def _schema_bounds(*types: Mapping[str, Removed]) -> dict[str, int]:
             schema = KINDS[t].schema
             bounds[schema] = max(bounds.get(schema, 0), removed.version)
     return bounds
+
+
+def _record_bounds(
+    row: Any,
+    own: Collection[str],
+    below: int,
+    types: Mapping[str, Removed],
+    swept: Mapping[str, Removed],
+) -> list[tuple[str, int, bool]]:
+    """Each record schema a carried delete of `row` closes, with the version it closes
+    below and whether under the name the row is stored under (`_retire_records`): of a kind
+    the deletes removed (`types`) or the sweeps did (`swept`) below its own last one, of the
+    row's own type (`own`, empty or that type) below `below`. A delete closed its records
+    under the key's target and a sweep under the row's own name (`tombstone_cascade_by_ids`),
+    so for a row under a derived shadow each closes by its own, the deletes' under the
+    target and the sweeps' under the shadow."""
+    kinds = (set(own) | set(types) | set(swept)) & KIND_TYPES
+    if not naming.is_shadow(row.namespace):
+        bounds = {KINDS[t].schema: below for t in kinds} | _schema_bounds(types, swept)
+        return [(schema, bound, False) for schema, bound in sorted(bounds.items())]
+    deleted = {KINDS[t].schema: below for t in kinds - set(swept) | (set(own) & kinds)}
+    deleted |= _schema_bounds(types)
+    by_sweep = _schema_bounds(swept)
+    return [(s, b, False) for s, b in sorted(deleted.items())] + [
+        (s, b, True) for s, b in sorted(by_sweep.items())
+    ]
 
 
 async def retire_unheaded_chunks(
@@ -1511,7 +1545,12 @@ async def retire_unheaded_chunks(
 
 
 async def _retire_records(
-    row: Any, *, schema: str, version: int, carried: tuple[int, datetime] | None
+    row: Any,
+    *,
+    schema: str,
+    version: int,
+    carried: tuple[int, datetime] | None,
+    stored: bool = False,
 ) -> None:
     """The records of `schema` at the key of `row`, under its target whichever name the row
     is stored under, which a delete removed: each one whose writer has no live row of the
@@ -1519,11 +1558,12 @@ async def _retire_records(
     writer's below the delete's `version`, as a delete of its row then closed them
     (`close_writer_records`). A copy whose derived tables a backup read after a later
     write of the key holds that write's record, which the delete never closed, and its row
-    only in the history."""
+    only in the history. With `stored`, a carried sweep's, under the name the row is stored
+    under, as a sweep closes them (`tombstone_cascade_by_ids`)."""
     import server.memory.store as memory_repo
 
     ch = get_client()
-    target = naming.target_of(row.namespace)
+    target = row.namespace if stored else naming.target_of(row.namespace)
     if carried is None:
         await memory_repo.tombstone_kind_records(
             row.org, target, [row.memory_key], schema=schema, version=version, ch=ch
@@ -1590,7 +1630,9 @@ async def _carried_retire(
             *identity_key(row), ts=ts, version=below, ch=get_client()
         )
         for schema, bound in sorted(_schema_bounds(swept or {}).items()):
-            await _retire_records(row, schema=schema, version=bound, carried=(below, before))
+            await _retire_records(
+                row, schema=schema, version=bound, carried=(below, before), stored=True
+            )
         return
     # The chunks go as the deletes retired them, which the trace names: a later clear
     # retired none.
@@ -2666,12 +2708,12 @@ async def _retire_followers(
     kinds = ({existing.memory_type} if own_type else set()) | set(types) | set(swept)
     kinds &= KIND_TYPES
     if kinds and not pg.enabled():
-        # A kind the deletes or sweeps removed goes below its own last one, the row's own
-        # below this.
-        bounds = {KINDS[t].schema: below for t in kinds} | _schema_bounds(types, swept)
         try:
-            for schema, bound in sorted(bounds.items()):
-                await _retire_records(existing, schema=schema, version=bound, carried=carried)
+            own = {existing.memory_type} if own_type else set()
+            for schema, bound, stored in _record_bounds(existing, own, below, types, swept):
+                await _retire_records(
+                    existing, schema=schema, version=bound, carried=carried, stored=stored
+                )
         except Exception as e:  # the tombstone stands
             if strict:
                 raise

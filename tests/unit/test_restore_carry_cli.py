@@ -7500,10 +7500,34 @@ def test_the_rows_derived_from_a_shadow_s_key_are_read_where_its_delete_left_the
         if table in c.sql
     }
     assert asked == {
-        "loom.memory_records": [("n", "k")],
+        "loom.memory_records": [("n", "k"), ("n~derived", "k")],
         "loom.procedure_runs": [("n", "k")],
         "ARRAY JOIN": [("n", "src:k"), ("n~derived", "src:k")],
     }
+
+
+def test_a_carried_delete_closes_a_sweep_s_records_under_the_row_s_own_name() -> None:
+    """A delete closes a kind's records under the key's target and a blacklist sweep under
+    the name its row is stored under (`tombstone_cascade_by_ids`): the carry of a row under
+    a derived shadow closes each by its own, and of any other row as one, the later bound of
+    each schema."""
+    from server.memory.app import handlers
+    from server.memory.domain.record_kinds import KINDS
+
+    at = datetime(2026, 1, 1)
+    decision, requirement = KINDS["decision"].schema, KINDS["requirement"].schema
+    types = {"decision": Removed(7, at)}
+    swept = {"decision": Removed(9, at), "requirement": Removed(8, at)}
+
+    def bounds(namespace: str) -> list[tuple[str, int, bool]]:
+        row = SimpleNamespace(namespace=namespace)
+        return handlers._record_bounds(row, {"decision"}, 10, types, swept)
+
+    assert bounds("n") == sorted([(decision, 9, False), (requirement, 8, False)])
+    assert bounds("n~derived") == [
+        (decision, 7, False),
+        *sorted([(decision, 9, True), (requirement, 8, True)]),
+    ]
 
 
 def test_a_delete_call_proves_its_tombstone_under_the_derived_shadow() -> None:

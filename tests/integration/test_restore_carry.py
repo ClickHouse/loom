@@ -4214,3 +4214,83 @@ async def test_a_carried_delete_of_a_decision_in_the_shadow_closes_its_record(
     rows = restore_carry._DERIVED_ROWS
     done = "skipped: the copy does not hold the key"
     assert statuses == [f"would issue, {rows}", f"issued, {rows}", done]
+
+
+async def test_a_carried_sweep_of_a_decision_in_the_shadow_closes_what_the_store_s_did(
+    control_plane_url: str,
+    mint_test_token: Any,
+    store: Any,
+    ch_client: Any,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A blacklist sweep closes the records of a swept row's kind under the name the row
+    is stored under (`tombstone_cascade_by_ids`), while a decision's record is written
+    under the namespace. A decision whose row is held under the derived shadow alone is
+    swept after the backup: the apply tombstones the row and leaves the record as the
+    store's sweep left it."""
+    from server.cli import restore_carry
+    from server.core import instances
+    from server.knowledge.store import connected_accounts
+    from server.memory.app.decisions import decision_key
+    from server.memory.domain.provenance import cli_actor, pipeline_actor
+
+    async def no_worker_ran(ch: Any = None) -> int:
+        return 0
+
+    async def none_live(ch: Any, **_: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(connected_accounts, "restore_workers_recent", no_worker_ran)
+    monkeypatch.setattr(instances, "read_live", none_live)
+    o = _Org(control_plane_url, mint_test_token)
+    own = f"sweptshadow{uuid.uuid4().hex[:8]}"
+    fields = {
+        "category": "storage",
+        "scenario": f"which store holds the {own} ledger",
+        "reasoning": "a single table fits the read path",
+        "outcome": "a single table",
+        "alternatives": ["one table per tenant"],
+    }
+    key = decision_key(fields["category"], fields["scenario"])
+    await o.call("decision.record", {"agent": "decider", **fields})
+    _also_in_shadow(ch_client, o.org, o.ns, key, step=1)
+    ch_client.command(
+        "DELETE FROM loom.memory WHERE org = {o:String} AND namespace = {ns:String} "
+        "AND memory_key = {k:String}",
+        parameters={"o": o.org, "ns": o.ns, "k": key},
+    )
+    records = (
+        "memory_records",
+        "memory_record_versions",
+        "memory_record_fields",
+        "memory_record_conflicts",
+    )
+    active = (
+        "SELECT count() FROM loom.memory_records FINAL WHERE org = {o:String} "
+        "AND memory_key = {k:String} AND status = 'active' AND tombstoned_at IS NULL"
+    )
+    assert _count(ch_client, active, o.org, k=key) == 1
+    point = datetime.now(UTC).replace(microsecond=0)
+    await asyncio.sleep(1.1)  # the backup starts after the point's second
+    backup = {t: _rows(ch_client, o.org, t) for t in (*_TABLES, *records)}
+    ended = datetime.now(UTC)
+    swept = await o.call("blacklist.add", {"pattern": own, "reason": "r", "sweep": True})
+    assert _live_names(ch_client, o.org, key) == [], swept  # the store's sweep took the row
+    kept = _count(ch_client, active, o.org, k=key)  # and closed no record under the target
+    _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
+    record = tmp_path / "carry.jsonl"
+    assert await restore_carry.export(store, record, orgs={o.org}) == 0
+    for t, rows in backup.items():
+        _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
+    assert _count(ch_client, active, o.org, k=key) == 1
+    for apply in (False, True, True):
+        with pipeline_actor(cli_actor("restore-carry")):
+            rc = await restore_carry.apply_record(
+                record, point, apply=apply, ch=store, backup_end=ended, orgs={o.org}
+            )
+        out = capsys.readouterr().out
+        assert rc == 0, out
+        assert _live_names(ch_client, o.org, key) == ([] if apply else [f"{o.ns}~derived"]), out
+        assert _count(ch_client, active, o.org, k=key) == (kept if apply else 1), out

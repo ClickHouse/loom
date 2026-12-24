@@ -621,8 +621,8 @@ _HEADLESS_CHUNKS = (
 )
 # And of those keys, the oldest active typed record of each writer, and the first run of
 # each procedure key, under the key's target, which a row under its derived shadow writes
-# them under too: what `retire_headless` closes and deletes of a kind's or a procedure's
-# key.
+# them under too, and a sweep's records under the name its row is stored under: what
+# `retire_headless` closes and deletes of a kind's or a procedure's key.
 _HEADLESS_RECORDS = (
     "SELECT namespace, identity_agent AS agent, user_id, session_id, memory_key, "
     "min(version) AS lowest FROM loom.memory_records FINAL PREWHERE org = {org:String} "
@@ -3452,8 +3452,15 @@ async def _derived_held(
         kinds = [e for e, b in part if (b.types.keys() | b.swept.keys()) & KIND_TYPES]
         recorded: dict[tuple[str, ...], int] = {}
         if kinds:
-            # A kind's record and a procedure's runs are the key's, under its target.
-            named = sorted({(target_of(str(e["namespace"])), str(e["memory_key"])) for e in kinds})
+            # A kind's record and a procedure's runs are the key's, under its target; a
+            # sweep closed the records under the name its row is stored under.
+            named = sorted(
+                {
+                    (n, str(e["memory_key"]))
+                    for e in kinds
+                    for n in (target_of(str(e["namespace"])), str(e["namespace"]))
+                }
+            )
             params = {"org": org, "keys": named}
             for r in await query_all_sliced(run.ch, _HEADLESS_RECORDS, params, "keys"):
                 recorded[(org, *(str(r[c]) for c in _HEADLESS_KEY))] = int(r["lowest"])
@@ -3478,8 +3485,9 @@ async def _derived_held(
             )
             of_target = (key[0], target_of(ns), *key[2:])
             records = any(
-                recorded.get(of_target, d.version) < d.version
-                for t, d in (*b.types.items(), *b.swept.items())
+                recorded.get(at, d.version) < d.version
+                for at, kinds_of in ((of_target, b.types), (key, b.swept))
+                for t, d in kinds_of.items()
                 if t in KIND_TYPES
             )
             first, ran_by = ran.get((target_of(ns), memory_key)), b.types.get("procedural")
