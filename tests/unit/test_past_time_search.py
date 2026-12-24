@@ -526,7 +526,7 @@ async def test_the_stored_vectors_read_takes_the_request_s_label_scope(
 ) -> None:
     """The read of a words-only hit's stored vector asks the installed loader for the
     request's scope of the namespace, as the vector leg does: a removal the request does not
-    hold is bound in its condition. Fails when `_stored_vectors` builds a plain scope of
+    hold is bound in its condition. Fails when `_measure_words_hits` builds a plain scope of
     the namespace."""
     from server.core import label_scope
 
@@ -583,9 +583,7 @@ def test_the_shared_stored_vectors_read_answers_the_served_copies_unchanged_sinc
     lapsed for the reader, a copy of another namespace and a copy not asked for answer
     nothing; a copy in the namespace's shadow under a label set the reader may read
     answers. The shadow and removal rows stand in for the request's whole label
-    condition. The read matches each served copy by its key and version, which one
-    promotion writes once, so no copy answers twice and the read keeps no `LIMIT 1 BY`;
-    the private read matches a text's hash, which a namespace and its shadow can share."""
+    condition. Each served copy answers once."""
 
     def put(
         key: str,

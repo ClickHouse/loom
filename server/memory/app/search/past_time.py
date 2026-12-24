@@ -11,7 +11,7 @@ and the candidates then pass the guards of a read of each key
 (`server.memory.app.past_time.read_ranked`): the head check, the retention window, the
 erasure fence, the rule and the refusal probe. Every field of a hit that describes the
 version served comes from the version row. A served hit only the words leg returned
-whose text has its stored vector is given that vector's similarity (`_stored_vectors`).
+whose text has its stored vector is given that vector's similarity (`_measure_words_hits`).
 
 The namespace's shared copies at the record time asked
 (`server.memory.app.past_time.shared_at`) are ranked by the same two legs over
@@ -344,7 +344,7 @@ def _hit(
     to the key since from `answer`, its similarity from the fusion (`c`) and its rank
     score as the place it holds (`seat`). A refused text is a hit with no text. A key only
     the words leg returned has no vector distance: it carries the distance of no
-    similarity until `_stored_vectors` finds the stored vector of its text."""
+    similarity until `_measure_words_hits` finds the stored vector of its text."""
     decision = answer.decision
     by_vector = c.distance is not None
     distance = float(c.distance) if c.distance is not None else 1.0
@@ -484,7 +484,7 @@ def _shared_hit(input: MemorySearchInput, served: SharedServed, c: _Fused) -> _M
     of shared copies, its version and what happened to it since from `served.copy`, under
     the identity a shared row carries with no time field, scored by the fusion (`c`). A
     refused text is a hit with no text; a copy only the words leg returned carries the
-    distance of no similarity until `_stored_vectors` finds the stored vector of its
+    distance of no similarity until `_measure_words_hits` finds the stored vector of its
     text."""
     copy, row = served.copy, served.row
     by_vector = c.distance is not None
@@ -714,7 +714,7 @@ async def _shared_hits(
     return shared, hits, pool
 
 
-async def _stored_vectors(
+async def _measure_words_hits(
     input: MemorySearchInput,
     hits: Sequence[_MemorySearchHit],
     vector: list[float] | None,
@@ -797,7 +797,7 @@ async def search_at(
     served = sorted(served + shared_served, key=lambda pair: -pair[0].rank_score)
     served = served[: int(input.top_k)]
     hits = [hit for hit, _ in served]
-    await _stored_vectors(input, hits, vector, model)
+    await _measure_words_hits(input, hits, vector, model)
     for _, row in served:
         if row is not None:
             note_row(row)  # the revision this search served with its text
