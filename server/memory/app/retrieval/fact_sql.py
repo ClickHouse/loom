@@ -20,7 +20,7 @@ from server.memory.domain.search_types import SearchQuery, _CHClient
 def _main_leg_threads_sql(settings_obj: Any) -> str:
     """The thread pin on the main fact statement is a setting, written in the statement's own
     SETTINGS clause so it holds whoever sends the statement. `max_threads = 4` measured
-    neutral on the exact scan; under the codes plan the same table serves (quantized
+    neutral on the plain FINAL scan; under the codes plan the same table serves (quantized
     shortlist, lazy join over many parts) the pin cost server time for identical rows. 0 = no
     pin (the threads follow the marks)."""
     pin = int(settings_obj.memory_search_scan_max_threads or 0)
@@ -94,11 +94,10 @@ def head_rows_sql(prewhere: list[str]) -> str:
     each take the table's parts as the statement is planned, so a revision written between
     the two is in one of them alone: the read serves the version it replaced, as a read
     planned a moment earlier would, or leaves the key out of that one search. A row passes
-    as its identity's newest version in the set's parts, or as the newest version of
-    another identity with the same hash, a pair no one is known to be able to find for a
-    128-bit SipHash. The set is grouped by the identity columns, not the hash, so two
-    identities whose hashes are equal each keep their own entry and neither hides the
-    other's head.
+    as its identity's newest version in the set's parts, or as the newest version of another
+    identity with the same 128-bit SipHash, a pair that takes about 2^64 tries to find. The
+    set is grouped by the identity columns, not the hash, so two identities whose hashes are
+    equal each keep their own entry and neither hides the other's head.
 
     Rows that tie on the highest version all pass until a merge folds them, where FINAL
     keeps the later insert; the WHERE tests each copy, and the leg keeps the better ranked
@@ -288,8 +287,8 @@ async def _fact_leg_sql(
             {main_threads_sql}-- A text index on content_excerpt_lc, if one is declared, fires on
             -- hasAnyTokens with no per-query setting. Its DIRECT-READ
             -- shortcut (the __text_index_*_hasAnyTokens virtual columns) hands
-            -- back an empty block without the PREWHERE columns for some token
-            -- sets — code 10, deterministic on 26.6. The shortcut stays off.
+            -- back an empty block without the PREWHERE columns under FINAL for
+            -- some token sets — code 10, deterministic on 26.6. The shortcut stays off.
             query_plan_direct_read_from_text_index = 0,
             use_statistics_cache = 1,
             allow_statistics_optimize = 1,

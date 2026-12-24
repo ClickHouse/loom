@@ -963,20 +963,20 @@ step that builds the set. The set and the outer read each take the table's parts
 statement is planned, so a revision written between the two is in one of them alone: the
 read serves the version it replaced, as a read planned a moment earlier would, or leaves the
 key out of that one search. A row passes as its identity's newest version in the set's
-parts, or as the newest version of another identity with the same hash, a pair no one is
-known to be able to find for a 128-bit SipHash. The set is grouped by the identity columns,
-so two identities whose hashes are equal each keep their own entry and neither hides the
-other's head. Rows that tie on the newest version all pass until a merge folds them, where
-`FINAL` keeps the later insert: the `WHERE` tests each copy and the leg keeps the better
-ranked hit. Two metadata copies of one read row written at once tie, and so can a status
-mirror that serves a row again, written at read + 1 too; a retire, or a mirror that hides a
-row, is written above any such copy and never ties. On 113,447 keys of 3,072-dim vectors
-with 29% of the rows superseded, in 150 parts, the read took a median of 224 ms where
-`FINAL` took 534 ms, in 80 MiB of memory against 568 MiB, and returned the same rows; on
-80,000 keys in 14 parts with none superseded it took 118 ms against 132 ms, in 36 MiB
-against 197 MiB. A namespace whose partitions each hold one part costs more, as `FINAL`
-reads such a partition without merging while the set still reads every row's identity: on
-340,000 keys in 13 such parts, with the codes, the read took 316 ms against 243 ms.
+parts, or as the newest version of another identity with the same 128-bit SipHash, a pair
+that takes about 2^64 tries to find. The set is grouped by the identity columns, so two
+identities whose hashes are equal each keep their own entry and neither hides the other's
+head. Rows that tie on the newest version all pass until a merge folds them, where `FINAL`
+keeps the later insert: the `WHERE` tests each copy and the leg keeps the better ranked hit.
+Two metadata copies of one read row written at once tie, and so can a status mirror that
+serves a row again, written at read + 1 too; a retire, or a mirror that hides a row, is
+written above any such copy and never ties. On 113,447 keys of 3,072-dim vectors with 29% of
+the rows superseded, in 150 parts, the read took a median of 224 ms where `FINAL` took 534
+ms, in 80 MiB of memory against 568 MiB, and returned the same rows; on 80,000 keys in 14
+parts with none superseded it took 118 ms against 132 ms, in 36 MiB against 197 MiB. A
+namespace whose partitions each hold one part costs more, as `FINAL` reads such a partition
+without merging while the set still reads every row's identity: on 340,000 keys in 13 such
+parts, with the codes, the read took 316 ms against 243 ms.
 `tests/unit/test_fact_leg_dedup.py` runs the statement on clickhouse-local over versions in
 parts of their own.
 
