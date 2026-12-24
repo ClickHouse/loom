@@ -587,6 +587,11 @@ class MemorySearchHit:
     source_class: str = ""
     source_resource_id: str = ""
     verified: bool = False
+    # Who may read the row: its namespace's audience label, `personal` for a row kept for
+    # one user, or under an audience the audience it was served for; `unknown` from a
+    # server that labels no memory hit. `loom.audience.within` says whether an audience
+    # may see it.
+    audience_label: str = field(default="unknown", kw_only=True)
     use_guidance: UseGuidance | None = field(default=None, kw_only=True)
     # The merged or closed PR, issue or branch that makes the served revision out of
     # date; None when none does.
@@ -906,6 +911,7 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         source_class=str(r.get("source_class") or ""),
         source_resource_id=str(r.get("source_resource_id") or ""),
         verified=bool(r.get("verified") or False),
+        audience_label=str(r.get("audience_label") or "unknown"),
         use_guidance=r.get("use_guidance"),
         event=r.get("event"),
         upstream_changed=r.get("upstream_changed"),

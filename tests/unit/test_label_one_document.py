@@ -586,6 +586,33 @@ async def test_a_write_over_a_document_its_caller_is_not_served_answers_as_over_
     assert (stored.label_set_id, stored.auto_anchors_off) == (0, 0)
 
 
+async def test_a_refusal_to_remove_a_hidden_document_still_reads_the_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.unit.test_knowledge_write_overtaken import _Writes
+
+    store = _Writes(monkeypatch)
+    previous = _doc(SHADOW, 1)
+    newer = _doc(SHADOW, 2)
+    store.documents[URI] = previous
+
+    async def moved(org: str, docs: list[DocumentRow]) -> None:
+        assert org == ORG and docs == [previous]
+        # Only the read under the write's claim sees the version that refused removal.
+        store.behind[URI] = previous
+        store.documents[URI] = newer
+        raise HeadMoved(URI)
+
+    monkeypatch.setattr(writes, "_remove_unserved", moved)
+    result = await writes.handle_knowledge_upsert(
+        KnowledgeUpsertInput(org=ORG, namespace=SHADOW, source_uri=URI, content="new text"),
+        scope=label_scope.LabelScope(targets=(NS,), shadows={}),
+    )
+    assert result.outcome == "published"
+    assert store.documents[URI].revision == newer.revision + 1
+    assert store.documents[URI].label_set_id == 0
+
+
 async def test_a_capped_shadow_serves_the_document_its_request_holds(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

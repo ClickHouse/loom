@@ -141,6 +141,9 @@ export interface KnowledgeSourceSync {
   /** Drive only: the copies derived again before their window ended, since the source
    *  began rolling. Absent from an older server. */
   rederived_total?: number;
+  /** Drive only: the audio and video copies handed to transcription again before their
+   *  window ended, since the source began rolling. Absent from an older server. */
+  rederive_queued?: number;
   /** A shared Drive source in its namespace only: the age in seconds of the oldest copy
    *  within its window, as the governance pass last read it; 0 with none and for every
    *  other source. Absent from an older server. */
@@ -176,6 +179,14 @@ export interface KnowledgeSourceSync {
    *  absent before a first turn and from an older server. */
   window_phase?: "backfill" | "full" | "incremental" | null;
   window_end?: string | null;
+  /** A recording or Drive source: its audio and video items handed to transcription and
+   *  not yet written as copies; null or absent for every other source and from an older
+   *  server. */
+  pending_transcription?: number | null;
+  /** A source whose copies live in its namespace's mirror: which of
+   *  `pending_transcription`, `no_extractor` and `transcription_failed:<code>` its last
+   *  turn saw, without counts; null or absent for every other source. */
+  transcription_codes?: string[] | null;
   /** The days its listing covers and has listed, the users it walked of those it reads,
    *  those the store does not know, and when it last listed a user's window to its end. */
   days_listed?: number;
@@ -1205,15 +1216,20 @@ export function unshareLine(s: { sync?: { unshare?: KnowledgeSourceUnshare | nul
 }
 
 /** A rolling source's window, for its details: whether copies are derived again within it,
- *  and how many were; a connected or crawl source's defaults. "" for any other. */
+ *  how many were and how many media copies were handed to transcription again; a connected
+ *  or crawl source's defaults. "" for any other. */
 export function rollingLine(
   s: Pick<KnowledgeSource, "kind" | "worker_subject" | "kind_options" | "credential_mode"> & {
-    sync?: { rederived_total?: number } | null;
+    sync?: Pick<KnowledgeSourceSync, "rederived_total" | "rederive_queued"> | null;
   },
 ): string {
   if (!isRolling(s)) return "";
   const choice = rollingChoice(s);
-  const count = s.sync?.rederived_total ? `; ${fmtInt(s.sync.rederived_total)} re-derived` : "";
+  const total = s.sync?.rederived_total ?? 0;
+  const queued = s.sync?.rederive_queued ?? 0;
+  const count =
+    (total ? `; ${fmtInt(total)} re-derived` : "") +
+    (queued ? `; ${fmtInt(queued)} handed to transcription again` : "");
   if (choice === null) return s.credential_mode === "shared" ? "" : `${ROLLING_DEFAULT_LINE}${count}`;
   if (!choice.rederive) return `${fmtInt(choice.days)}-day window; copies are not re-derived`;
   return `Copies re-derived before they are ${fmtInt(choice.days)} days old${count}`;
@@ -1682,6 +1698,31 @@ export interface KnowledgeSourceMissingScope {
   scope: string;
 }
 
+/** What transcribing a source's audio and video would take, as an add dry run and a check
+ *  project it (`transcriptionLines` words it). */
+export interface KnowledgeSourceTranscription {
+  /** Null, with `window_days`, for a Drive source that transcribes each file once. */
+  audio_hours_per_window: number | null;
+  window_days: number | null;
+  daily_quota_hours: number;
+  fits: boolean;
+  files_counted: number;
+  /** Some lengths were estimated, or the listing stopped short: the hours are a floor. */
+  estimated: boolean;
+  cut: boolean;
+  backfill_hours: number;
+  /** A recording source's backfill in days; null for a Drive source. */
+  backfill_days: number | null;
+  /** Null when the namespace's daily quota is 0. */
+  backfill_days_at_quota: number | null;
+  cost_usd_per_window: number | null;
+  backfill_cost_usd: number | null;
+  route: "local" | "remote" | "none" | "unpriced" | "unread";
+  /** A recording source that keeps the store's own meeting transcripts: a counted meeting
+   *  that has one is not transcribed. Absent from an older server. */
+  meeting_transcripts?: boolean;
+}
+
 export interface KnowledgeSourceAddResult {
   name: string;
   kind: string;
@@ -1689,6 +1730,10 @@ export interface KnowledgeSourceAddResult {
   config: Record<string, unknown>;
   probe: KnowledgeSourceProbe;
   dry_run: boolean;
+  /** A dry run of a source with media; absent from an older server. */
+  transcription?: KnowledgeSourceTranscription | null;
+  /** A dry run of a source with media whose projection could not be read. */
+  transcription_unread?: boolean;
   /** Who would read the source's copies; absent from an older server. */
   access_rule?: AccessRule | null;
   /** The request fields the server did not know: a build a release behind names `repo`. */
@@ -1706,6 +1751,10 @@ export interface KnowledgeSourceCheckResult extends KnowledgeSourceProbe {
   reachable: boolean;
   summary: string;
   checked_at: string;
+  /** A source with media; absent from an older server. */
+  transcription?: KnowledgeSourceTranscription | null;
+  /** A source with media whose projection could not be read. */
+  transcription_unread?: boolean;
 }
 
 export interface KnowledgeSourceRotateResult {
@@ -3103,6 +3152,7 @@ export function syncCounts(sync: KnowledgeSourceSync): string {
   parts.push(`${sync.changed} written`);
   if (sync.removed) parts.push(`${sync.removed} retired`);
   if (sync.unconverted) parts.push(`${sync.unconverted} not converted`);
+  if (sync.pending_transcription) parts.push(`${sync.pending_transcription} waiting for transcription`);
   if (sync.skipped) parts.push(`${sync.skipped} skipped`);
   if (sync.checks_held_total) parts.push(`${sync.checks_held_total} held by a suite`);
   if (sync.secrets_masked)
@@ -3114,7 +3164,7 @@ export function syncCounts(sync: KnowledgeSourceSync): string {
 
 const REASON_LABEL: Record<string, string> = {
   no_address: "no https link",
-  no_extractor: "file type not readable",
+  no_extractor: "no extractor or transcriber for this file type",
   too_large: "over the size limit",
   extractor_unavailable: "file reading unavailable",
   "write_refused:CHECKS_REQUIRED": "held by a required suite",
@@ -3125,6 +3175,37 @@ const REASON_LABEL: Record<string, string> = {
   too_many_users: "account over the user limit",
 };
 
+/** A short label for each code an audio or video job of a source ends with (the server's
+ *  `media.CODE_TEXT`, its bound codes and the run's own ends), which a source's turn records
+ *  as `transcription_failed:<code>`. */
+export const MEDIA_CODE_LABEL: Record<string, string> = {
+  no_extractor: "no transcriber",
+  stt_unpriced: "transcriber unpriced",
+  too_large: "over the size limit",
+  too_long: "too long",
+  retries_exhausted: "failed on every attempt",
+  cancelled: "cancelled",
+  no_speech: "no speech",
+  corrupt: "cannot be decoded",
+  format_mismatch: "not the format it was sent as",
+  unsupported_format: "codec not supported",
+  resource_limit: "over the transcriber's limits",
+  invalid_artifact: "transcript failed its check",
+  original_gone: "original gone",
+  transcript_gone: "transcript gone",
+  source_gone: "gone at the source",
+  source_changed: "changed at the source",
+  credential_invalid: "store refused the credential",
+  unsupported_source: "not read by every server yet",
+  write_refused: "copy refused",
+  checks_required: "held by a required suite",
+  superseded: "a store transcript came first",
+  internal: "unexpected error",
+};
+
+/** The prefix of a source's reason for a media item whose transcription failed. */
+export const TRANSCRIPTION_FAILED = "transcription_failed:";
+
 /** The reasons a recording source's turns record, each worded by `unconvertedDetail`. */
 export const RECORDING_REASONS: readonly string[] = [
   "no_address",
@@ -3132,15 +3213,48 @@ export const RECORDING_REASONS: readonly string[] = [
   "transcript_off_host",
   "participants_unreadable",
   "too_many_users",
+  "no_extractor",
+  ...Object.keys(MEDIA_CODE_LABEL).map((code) => `${TRANSCRIPTION_FAILED}${code}`),
 ];
 
-/** Why documents were not converted, most first: "file type not readable: 2; http_404: 1".
- *  A reason the card has no words for is shown as the server wrote it. */
+/** A reason in words: its label, "transcription failed (too long)" for a failed media
+ *  item, else the reason as the server wrote it. */
+function reasonLabel(reason: string): string {
+  if (reason in REASON_LABEL) return REASON_LABEL[reason];
+  if (!reason.startsWith(TRANSCRIPTION_FAILED)) return reason;
+  return `transcription failed (${mediaCodeLabel(reason)})`;
+}
+
+/** The label of a failed media item's reason's code ("too long"), or the code itself. */
+function mediaCodeLabel(reason: string): string {
+  const code = reason.slice(TRANSCRIPTION_FAILED.length);
+  return MEDIA_CODE_LABEL[code] ?? code;
+}
+
+/** Why documents were not converted, most first: "no extractor or transcriber for this
+ *  file type: 2; http_404: 1". A reason the card has no words for is shown as the server
+ *  wrote it. */
 export function unconvertedDetail(reasons: Record<string, number>): string {
   return Object.entries(reasons)
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-    .map(([reason, n]) => `${REASON_LABEL[reason] ?? reason}: ${n}`)
+    .map(([reason, n]) => `${reasonLabel(reason)}: ${n}`)
     .join("; ");
+}
+
+/** A mirrored source's `transcription_codes` as lines without numbers, since a mirror's
+ *  figures stay in it: "Some meetings wait for transcription" ("Some files" for Drive),
+ *  then each reason media went untranscribed ("Not transcribed: no speech"). */
+export function transcriptionCodeLines(kind: string, codes: readonly string[] | null | undefined): string[] {
+  const lines: string[] = [];
+  for (const code of codes ?? []) {
+    if (code === "pending_transcription")
+      lines.unshift(`Some ${kind === "recording" ? "meetings" : "files"} wait for transcription`);
+    else
+      lines.push(
+        `Not transcribed: ${code.startsWith(TRANSCRIPTION_FAILED) ? mediaCodeLabel(code) : reasonLabel(code)}`,
+      );
+  }
+  return lines;
 }
 
 // ---------------------------------------------------------------------------
@@ -3300,9 +3414,10 @@ export interface FileType {
 }
 
 /** The file types a Drive source's `include` takes, in the server's order
- *  (GDRIVE_MIME_TYPES). Google's own files have no extension: they take the ones the Drive
- *  desktop client shows for them. The list is closed: the server lists Drive by MIME type,
- *  and each type has an extractor. */
+ *  (GDRIVE_MIME_TYPES, then GDRIVE_MEDIA_KINDS). Google's own files have no extension:
+ *  they take the ones the Drive desktop client shows for them. The list is closed: the
+ *  server lists Drive by MIME type, each type has an extractor, and audio and video,
+ *  which take every audio or video file, go to the deployment's transcriber. */
 export const FILE_TYPES: readonly FileType[] = [
   { value: "docs", pattern: "*.gdoc" },
   { value: "slides", pattern: "*.gslides" },
@@ -3315,6 +3430,12 @@ export const FILE_TYPES: readonly FileType[] = [
   { value: "txt", pattern: "*.txt" },
   { value: "csv", pattern: "*.csv" },
   { value: "html", pattern: "*.html", also: ["htm"] },
+  {
+    value: "audio",
+    pattern: "*.mp3",
+    also: ["m4a", "aac", "oga", "ogg", "opus", "wav", "flac", "weba"],
+  },
+  { value: "video", pattern: "*.mp4", also: ["m4v", "mov", "webm"] },
 ];
 
 /** The kinds a folder takes unless its form says otherwise: the server's default
@@ -3368,6 +3489,18 @@ export function parseFileTypes(text: string): ParsedFileTypes {
     unknown: [...unknown],
     notTypes: [...notTypes],
   };
+}
+
+/** The kinds of `include` that take every file of their media type, each transcribed. */
+const MEDIA_KINDS = ["audio", "video"] as const;
+
+/** What the File types field says once it names audio or video: any one of a kind's
+ *  extensions takes every file of the kind, and each file is transcribed; "" when it
+ *  names neither. */
+export function mediaKindsNotice(include: readonly string[]): string {
+  const kinds = MEDIA_KINDS.filter((k) => include.includes(k));
+  if (!kinds.length) return "";
+  return `Every ${andList(kinds)} file is pulled, whatever its extension, and transcribed by a speech-to-text service this deployment runs or calls.`;
 }
 
 /** The File types field's refusal when it names no type. */
@@ -3487,6 +3620,9 @@ export interface SourceForm {
   recordingTranscripts: RecordingTranscripts;
   /** recording: whether it copies the meeting store's summary of each meeting. */
   recordingSummaries: boolean;
+  /** recording: whether a settled meeting with no transcript is transcribed from its
+   *  audio. */
+  recordingTranscribe: boolean;
   /** recording: who reads the copies; "" until chosen, which a scope other than listed
    *  meetings needs before it is checked. */
   audience: "" | RecordingAudience;
@@ -3692,6 +3828,7 @@ export function emptySourceForm(): SourceForm {
     recordingBackfillDays: String(BACKFILL_DAYS),
     recordingTranscripts: "all",
     recordingSummaries: false,
+    recordingTranscribe: false,
     audience: "",
     audienceGroups: "",
     participantsNotified: false,
@@ -4073,6 +4210,11 @@ export const TRANSCRIPT_OPTIONS: readonly { value: RecordingTranscripts; label: 
 ];
 /** The summaries switch's label. */
 export const SUMMARIES_LABEL = "Copy the meeting store's summary of each meeting";
+/** The transcription switch's label, and what turning it on tells the people whose
+ *  meetings it reads (the server's `recording_scope.TRANSCRIBE_NOTICE`). */
+export const TRANSCRIBE_LABEL = "Transcribe meetings that have no transcript from their audio";
+export const TRANSCRIBE_NOTICE =
+  "A meeting with no transcript is transcribed from its audio by a speech-to-text service this deployment runs or calls.";
 export const AUDIENCE_OPTIONS: readonly { value: RecordingAudience; label: string }[] = [
   { value: "namespace", label: "Everyone in the namespace" },
   { value: "participants", label: "Only attendees" },
@@ -4141,12 +4283,14 @@ export function recordingConfig(f: SourceForm): Record<string, unknown> {
   };
 }
 
-/** The transcripts and summaries options, sent only off their defaults, so a source that
- *  changes neither stays one an older server reads. */
+/** The transcripts, summaries and transcription options, sent only off their defaults,
+ *  so a source that changes none stays one an older server reads. Each is in the config,
+ *  so turning one on moves the fingerprint and clears the person's statement. */
 function recordingContent(f: SourceForm): Record<string, unknown> {
   return {
     ...(f.recordingTranscripts === "cloud" ? { transcripts: "cloud" } : {}),
     ...(f.recordingSummaries ? { summaries: true } : {}),
+    ...(f.recordingTranscribe ? { transcribe: true } : {}),
   };
 }
 
@@ -4285,6 +4429,10 @@ export function recordingReadsRows(config: Record<string, unknown>): { label: st
     value: config.transcripts === "cloud" ? "Cloud recordings only" : "All transcripts",
   });
   rows.push({ label: "Summaries", value: config.summaries === true ? "Copied" : "Not copied" });
+  rows.push({
+    label: "No transcript",
+    value: config.transcribe === true ? "Transcribed from the audio" : "Waits for one",
+  });
   const attendees = recordingAudienceOf(config) === "participants";
   rows.push({
     label: "Who reads the copies",
@@ -4323,6 +4471,7 @@ export function recordingFormOf(config: Record<string, unknown> | null | undefin
     recordingBackfillDays: String(backfillDaysOf(stored)),
     recordingTranscripts: stored.transcripts === "cloud" ? "cloud" : "all",
     recordingSummaries: stored.summaries === true,
+    recordingTranscribe: stored.transcribe === true,
     audience: recordingAudienceOf(stored),
     audienceGroups: lines("audience_groups"),
   };
@@ -5052,13 +5201,122 @@ export function missingScopeLine(probe: Pick<KnowledgeSourceProbe, "participants
 }
 
 /** What a recording source's credential cannot do for the options it was given, a line
- *  for each `missing_scopes` entry; [] when it serves them all. */
-export function missingScopesLines(source: { missing_scopes?: KnowledgeSourceMissingScope[] }): string[] {
+ *  for each `missing_scopes` entry; [] when it serves them all. With `transcribe` on, a
+ *  meeting with no transcript may still be copied from its audio. */
+export function missingScopesLines(
+  source: { missing_scopes?: KnowledgeSourceMissingScope[] },
+  transcribe = false,
+): string[] {
+  const unless = transcribe ? ", unless transcription from audio is on" : "";
   return (source.missing_scopes ?? []).map((m) =>
     m.feature === "meeting_transcripts"
-      ? `Without ${m.scope}, meetings with no cloud recording are not copied (counted as no transcript yet).`
+      ? `Without ${m.scope}, meetings with no cloud recording are not copied${unless} (counted as no transcript yet).`
       : `Without ${m.scope}, meeting summaries are not read.`,
   );
+}
+
+/** A line of a transcription projection, and whether the dashboard shows it as a warning. */
+export interface TranscriptionLine {
+  text: string;
+  warning: boolean;
+}
+
+// The projection's figures as the CLI prints them, whatever the browser's locale, so both
+// say the same sentences.
+const _hoursFmt = new Intl.NumberFormat("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const _costFmt = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const _countFmt = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
+const projectedHours = (h: number) => `${_hoursFmt.format(h)} h`;
+const projectedDays = (n: number) => `${_countFmt.format(n)} ${n === 1 ? "day" : "days"}`;
+const projectedCost = (usd: number | null) => (usd == null ? "" : `, about $${_costFmt.format(usd)}`);
+
+/** What a transcription projection says, the CLI's sentences (`_projection_lines`): the
+ *  hours a window transcribes against the namespace's daily quota (for a Drive source that
+ *  transcribes each file once, that it does), the first sync's (Drive) or backfill's
+ *  (recording) hours, days and cost, and a warning when the quota does not cover a window;
+ *  in place of them one warning when no transcriber, or no price, would take the media.
+ *  "At least" in place of "about" for a floor, else "at most" for a recording source that
+ *  keeps the store's own meeting transcripts, with a line saying why. With none, the one
+ *  line saying it could not be read (`unread`), else []. */
+export function transcriptionLines(
+  t: KnowledgeSourceTranscription | null | undefined,
+  unread = false,
+): TranscriptionLine[] {
+  if (unread)
+    return [
+      {
+        text: "The audio and video this source transcribes could not be counted just now; a later dry run or check counts them.",
+        warning: false,
+      },
+    ];
+  if (!t) return [];
+  const recording = t.backfill_days != null;
+  if (t.route === "none") {
+    const item = recording ? "meeting without a transcript" : "audio or video file";
+    return [
+      {
+        text:
+          `No transcriber serves audio or video on this deployment, so nothing is transcribed: each ${item} is ` +
+          "counted no_extractor. An operator enables one (the chart's transcriber.enabled, or audio and video " +
+          "routes in document_extractors_json).",
+        warning: true,
+      },
+    ];
+  }
+  if (t.route === "unpriced")
+    return [
+      {
+        text:
+          "The remote transcriber has no price (knowledge_stt_price_per_minute_usd), so nothing is transcribed: " +
+          "each job ends stt_unpriced. A platform admin sets the price.",
+        warning: true,
+      },
+    ];
+  const about = t.cut || t.estimated ? "at least" : t.meeting_transcripts ? "at most" : "about";
+  const window = projectedDays(t.window_days ?? 0);
+  const quota = `this namespace transcribes up to ${projectedHours(t.daily_quota_hours)} a day.`;
+  const lines: TranscriptionLine[] = [
+    {
+      text:
+        t.audio_hours_per_window == null
+          ? `Each audio or video file is transcribed once, as it is new or changed; ${quota}`
+          : `${sentenceCase(about)} ${projectedHours(t.audio_hours_per_window)} of audio to transcribe every ` +
+            `${window}${projectedCost(t.cost_usd_per_window)}; ${quota}`,
+      warning: false,
+    },
+  ];
+  const hours = `${about} ${projectedHours(t.backfill_hours)} of audio`;
+  const first =
+    t.backfill_days != null
+      ? `First backfill: ${hours} over the last ${projectedDays(t.backfill_days)}`
+      : `First sync: ${hours}`;
+  const cost = projectedCost(t.backfill_cost_usd);
+  lines.push({
+    text:
+      t.backfill_days_at_quota == null
+        ? `${first}${cost}, and this namespace transcribes nothing until knowledge_stt_daily_audio_seconds is raised.`
+        : `${first}, about ${projectedDays(t.backfill_days_at_quota)} at the daily quota${cost}.`,
+    warning: false,
+  });
+  if (t.meeting_transcripts)
+    lines.push({
+      text:
+        "These hours count meetings without a transcript file; one the store has a meeting transcript for is " +
+        "written from it and not transcribed (transcripts: all).",
+      warning: false,
+    });
+  if (!t.fits)
+    lines.push({
+      text:
+        `That is more than the daily quota transcribes in ${window} (knowledge_stt_daily_audio_seconds): ` +
+        (recording
+          ? "meetings wait longer and longer for a transcript."
+          : "copies expire before they are transcribed again."),
+      warning: true,
+    });
+  if (t.route === "unread")
+    lines.push({ text: "The transcriber could not be read just now, so its cost is not known.", warning: false });
+  return lines;
 }
 
 /** A slack source's channel items as the list answered them; from its items, with no

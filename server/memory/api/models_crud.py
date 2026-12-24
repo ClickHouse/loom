@@ -510,9 +510,9 @@ class MemoryGetOutput(
     # for a row kept for one session, branch or person. Left out on a row that applies
     # everywhere.
     fact_scope: FactScope = "everywhere"
-    # The branch a branch row is kept for, its `branch:` tag as stored when that is a
-    # branch name in the form a line names one; left out on any other row and tag, whose
-    # label reads `(applies to one branch)` (`fact_scope.wire_of`).
+    # The branch a branch row is kept for: its first `branch:` tag, as stored, that is a
+    # branch name in the form a line names one (`fact_scope.wire_of`); left out on any
+    # other row and when no tag is in that form.
     fact_branch: str = ""
     # Whose a person row is: `(applies to you)` for the caller's, `(applies to <writer>)`
     # when its last writer is its person, else `(applies to one person)`; left out on any
@@ -1486,7 +1486,7 @@ class _MemoryListEntry(
     # applies everywhere.
     fact_scope: FactScope = "everywhere"
     # The branch a branch row is kept for, from `tags`, as on memory.get: left out on any
-    # other row and on a tag that is no branch name in a line's form.
+    # other row and when no `branch:` tag is a branch name in a line's form.
     fact_branch: str = ""
     # Whose a person row is, as on memory.get, which the list sets; left out on any other
     # row.
@@ -1912,7 +1912,7 @@ class MemoryApplyEverywhereOutput(BaseModel):
     scope_after: str = ""
     # The branch of the branch scope the call removed or restored, or of the one the
     # memory keeps when nothing was written, as memory.get serves it; '' for any other
-    # scope and for a tag that is no branch name in a line's form.
+    # scope and when no `branch:` tag is a branch name in a line's form.
     fact_branch: str = ""
     # The written version; None when nothing was written.
     new_version: int | None = None

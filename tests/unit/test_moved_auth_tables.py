@@ -200,6 +200,9 @@ MOVED: dict[str, dict[str, str]] = {
         "server/erasure/store/org_scope.py:<module>": "classification",
         # _AGENT_TRUSTS_SQL; under Postgres the auth retention worker reads the trusts.
         "server/observability/otel_probes.py:<module>": "pg:server.auth.pg_machines.agent_trusts",
+        # _REGISTERED_WRITERS, which `_registered_bots` runs under ClickHouse alone; under
+        # Postgres it runs _REGISTERED_WRITERS_PG on the registry.
+        "server/cli/doctor_rollback.py:<module>": "pg:server.cli.doctor_rollback._registered_bots",
     },
     "namespace_invites": {
         # TABLE, which only the ClickHouse statements and the copy load.

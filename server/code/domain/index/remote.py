@@ -124,17 +124,19 @@ def parse_remote(value: str) -> RemoteSpec:
     refused, and so is a square bracket anywhere else in a remote, written or
     percent-encoded, and a percent-encoded ``/`` or ``:`` in the login of an SSH URL:
     git reads the host and the port of a remote by those characters, so the host and
-    the port it is handed are the ones the entry names. A port is a number from 1 to
-    65535, written with leading zeros or without, and a ``:`` with no port is no port:
-    port 0 is refused. So are a ``login@host:path`` whose login starts with ``-`` or
-    whose path starts with ``//``, and a value that holds a character that does not
-    print once the white space at its ends and its trailing ``/`` are dropped. Where
-    the URL split takes the value, those refusals are an ``AmbiguousHost`` and stand
-    after every other one but the last, so each is raised for a remote whose scheme and
-    host are taken; brackets around a plain name the split refuses itself. The last
-    refusal is of a remote that reads as the name of an entry added by path
-    (``_network_spec``), asked of a remote every other rule takes. Each refusal is a
-    fixed text, which holds no part of the value.
+    the port it is handed are the ones the entry names. An SSH URL whose user info
+    holds a ``:`` and no password after it is refused the same way, so the login of an
+    SSH URL the parser takes is its whole user info, kept as written in the URL it
+    stores. A port is a number from 1 to 65535, written with leading zeros or without,
+    and a ``:`` with no port is no port: port 0 is refused. So are a ``login@host:path``
+    whose login starts with ``-`` or whose path starts with ``//``, and a value that
+    holds a character that does not print once the white space at its ends and its
+    trailing ``/`` are dropped. Where the URL split takes the value, those refusals are
+    an ``AmbiguousHost`` and stand after every other one but the last, so each is raised
+    for a remote whose scheme and host are taken; brackets around a plain name the split
+    refuses itself. The last refusal is of a remote that reads as the name of an entry
+    added by path (``_network_spec``), asked of a remote every other rule takes. Each
+    refusal is a fixed text, which holds no part of the value.
     """
     raw = (value or "").strip().rstrip("/")
     if not raw or any(c in raw for c in ("\n", "\r", "\0")):
@@ -197,14 +199,16 @@ def parse_remote(value: str) -> RemoteSpec:
     # URL once and then reads its host: brackets that follow an `@` are the host wherever
     # they stand, the first `/` ends the host and a `:` starts the port. A login that
     # holds one of those characters once it is decoded, or a path that holds a bracket,
-    # is refused, so the host and the port git is handed are the ones read here. An
+    # is refused, so the host and the port git is handed are the ones read here. The
+    # login of an SSH URL is its whole user info, all of the authority before its last
+    # `@`, so a user info that ends with a `:` is refused with those characters. An
     # HTTPS URL has no login, and its path keeps the same rule. Refused with them: a
     # value that holds a character that does not print, and port 0, however many zeros
     # it is written with.
-    hostinfo = parsed.netloc.rpartition("@")[2]
+    userinfo, _, hostinfo = parsed.netloc.rpartition("@")
     if (
         ("[" in hostinfo and not _address_in_brackets(hostinfo, parsed.hostname))
-        or _holds(parsed.username or "", "/:[]")
+        or _holds(userinfo if parsed.scheme == "ssh" else "", "/:[]")
         or _holds(path, "[]")
         or not raw.isprintable()
         or port == 0

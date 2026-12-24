@@ -619,9 +619,9 @@ checkpoint naming every step that `loom restore-carry apply` writes in a restore
 with the census time it carries: a run from it, while it is the saga's latest ledger row,
 writes the receipt and the completed row only and keeps the turns, and one that reads a
 completed row of the apply writes nothing. A build from migration
-`205_session_erasure.sql` to 403 wrote both after the ledger's rows and passed a failed
+`205_session_erasure.sql` to 404 wrote both after the ledger's rows and passed a failed
 write: [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
-holds erasures from the last time any build before migration `404_erasure_receipts.sql`
+holds erasures from the last time any build before migration `405_erasure_receipts.sql`
 ran, a `loom` command of one included, which the operator names, or from when that
 migration was applied when that is later: a later build writes the start row of a session
 saga such a build requested before running it again.
@@ -1179,7 +1179,7 @@ saga writes it before its completed row and fails when the write fails, which th
 worker runs again: it outlives the ledger row, a session erasure's after 7 days, and
 [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
 names an erasure requested before the ledger it reads by it. A build before migration
-`404_erasure_receipts.sql` wrote it after the completed row on a best-effort basis. When
+`405_erasure_receipts.sql` wrote it after the completed row on a best-effort basis. When
 the requester got no answer (a saga the recovery worker finished, one run detached, a call
 that timed out), read `erasure.status` within 89 days.
 
@@ -2136,7 +2136,11 @@ front of an agent, so it was read. `unused` counts only the days a recall served
 run that reports what it used. A dashboard read does not count as served. A token
 narrowed to one user lists and counts that user's memories alone, those among the first
 1,000 memories of the namespace's group: in a larger group some of that user's memories
-are not listed.
+are not listed. What a memory was written from (`source_ref`) is the text its writer
+sent, so the op is a content read: it takes `audience`, and for an audience it lists only
+the memories of no one user. A row names `source_class` when its memory was copied from
+outside Loom or names no class, so over MCP its `source_ref` is fenced
+([provenance](../provenance.md)).
 
 Several agents, users or sessions can hold a memory under the same key. A run reports the
 key, so a use of one of these memories keeps all of them out of `unused`, while a day the

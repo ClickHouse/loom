@@ -46,9 +46,14 @@ _SCOPED: dict[str, tuple[str, str]] = {
     "server.knowledge.app.crawl_expansion": (_UNDER, "crawl_sources' and the turn's scope"),
     "server.knowledge.app.crawl_sources": (_OPENS, "add; check, rotate, update: sources' scope"),
     "server.knowledge.app.dependency_checks": (_UNDER, "the upstream probe: the sync turn's"),
-    "server.knowledge.app.ingest_run": (_NONE, "dependency_checks.down with no source to probe"),
+    "server.knowledge.app.ingest_run": (
+        _NONE,
+        "dependency_checks.down with no source to probe; _vendor's errors",
+    ),
     "server.knowledge.app.live_provider_search": (_UNDER, "the live broker's budget_scope"),
     "server.knowledge.app.live_search": (_OPENS, "_renew: budget_scope; legs: the broker's"),
+    "server.knowledge.app.media_projection": (_UNDER, "sources' add and check op scopes"),
+    "server.knowledge.app.media_sources": (_OPENS, "a source media job's: sync_scope per request"),
     "server.knowledge.app.person_directory": (
         _OPENS,
         "member_names: live_scope on the workspace's drawer",

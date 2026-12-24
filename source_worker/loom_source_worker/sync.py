@@ -68,7 +68,8 @@ turns too. Such a turn reads the source's users and groups through the backend's
 identity reader, one step of the turn's share an upstream page, and sends them with
 `put_identities` in pages of the op's bounds, the last with `done`; a document turn
 never calls an identity reader. A turn whose backend runs no identity reader for the
-source ends at once with `no_identity_reader`.
+source ends at once with `no_identity_reader`, and one whose channel takes puts shorter
+than `IDENTITY_PUT_MIN_BYTES` with `internal`.
 
 A reader with a field profile (`sync_types.Profiled`) reads each record through it. A
 document it built through another profile, or none, is not uploaded, and neither is one
@@ -90,7 +91,7 @@ import json
 import logging
 import random
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple
@@ -216,12 +217,33 @@ _ONE_PUT = frozenset({"CHECKS_REQUIRED", "SOURCE_ADDRESS_TAKEN", "VALIDATION_FAI
 _PUT_TOO_LARGE = "PAYLOAD_TOO_LARGE"
 # A claim answer's `turn_kind` for a turn that reads a source's users and groups.
 IDENTITIES = "identities"
-# What one put_identities carries at most: the op's bounds.
+# What one put_identities carries at most: the op's bounds. A put's held groups
+# (`member_groups`) are bounded in all as its members are.
 USERS_PER_PUT = 1000
 GROUPS_PER_PUT = 500
 MEMBERS_PER_PUT = 50_000
+HELD_GROUPS_PER_PUT = 50_000
 # The members one group may carry; a larger group is sent incomplete, with none.
 MEMBERS_PER_GROUP = 20_000
+# The groups one group may hold; a group holding more is sent incomplete, with no member
+# and no held group: its members could not be read whole.
+HELD_GROUPS_PER_GROUP = 1000
+# The other addresses a user carries and the addresses a group carries; past them the
+# first distinct ones are sent. Sending fewer only leaves addresses unmatched.
+EMAILS_PER_USER, EMAILS_PER_GROUP = 50, 16
+# A put's JSON at most when the channel takes more (`SyncLimits.max_put_bytes`): half the
+# server's default request cap of 32 MiB, which a put at every count bound above exceeds.
+IDENTITY_PUT_BYTES = 16 * 1024 * 1024
+# What a put's arguments hold beside its users and groups, at most: the scope, the page's
+# number and flags, and the budget's fields.
+_IDENTITY_FRAME_BYTES = 4096
+# The shortest put an identity turn runs with: the frame and the longest row `_narrowed`
+# leaves, every field at its longest in characters JSON writes as 12 bytes
+# (test_identity_turn pins it). A channel that takes less could not carry such a row, so a
+# turn on it ends before it reads.
+IDENTITY_PUT_MIN_BYTES = 20 * 1024
+# The error an identity turn ends on when its channel takes puts shorter than that.
+_PUT_TOO_SHORT = "internal"
 # The longest id, name and email a put takes; a user or group past it is left out, a
 # name past it is cut, and an email past it is no email.
 _ID_MAX, _NAME_MAX, _EMAIL_MAX, _GROUP_ID_MAX = 256, 256, 320, 320
@@ -517,7 +539,7 @@ async def run_turn(
         if not isinstance(backend, ReadsIdentities):
             return TurnReport("stopped")  # never offered to a claim that did not ask
         pacer = Pacer(now=now, sleep=sleep, rand=rand)
-        return await _identity_turn(loom, backend, claimed, now, pacer)
+        return await _identity_turn(loom, backend, claimed, limits, now, pacer)
     try:
         pacer = Pacer(now=now, sleep=sleep, rand=rand)
         turn = _Turn(loom, backend, claimed, limits, now, pacer, wall=wall)
@@ -1366,11 +1388,12 @@ async def _identity_turn(
     loom: LoomOps,
     backend: ReadsIdentities,
     claimed: dict[str, Any],
+    limits: SyncLimits,
     now: Callable[[], float],
     pacer: Pacer,
 ) -> TurnReport:
     try:
-        turn = _IdentityTurn(loom, backend, claimed, now, pacer)
+        turn = _IdentityTurn(loom, backend, claimed, limits, now, pacer)
     except LoomError:
         return TurnReport("stopped")
     report = await turn.run()
@@ -1384,40 +1407,87 @@ async def _identity_turn(
     return report
 
 
+def _addresses(values: Iterable[str], most: int) -> list[str]:
+    """The first `most` distinct of `values` an address may be: an empty one, or one
+    longer than an email, is left out."""
+    kept = dict.fromkeys(one for one in values if one and len(one) <= _EMAIL_MAX)
+    return list(kept)[:most]
+
+
 def _user(user: IdentityUser) -> dict[str, Any] | None:
-    """`user` as a put carries it; None for one whose id the op does not take."""
+    """`user` as a put carries it, with its other addresses and a deactivation only when
+    the reader gives them; None for one whose id the op does not take."""
     if not user.id or len(user.id) > _ID_MAX:
         return None
     email = user.email if len(user.email) <= _EMAIL_MAX else ""
-    return {
+    sent: dict[str, Any] = {
         "id": user.id,
         "name": user.name[:_NAME_MAX],
         "email": email,
         "email_verified": bool(email) and user.email_verified,
     }
+    if others := _addresses(user.emails, EMAILS_PER_USER):
+        sent["emails"] = others
+    if not user.active:
+        sent["active"] = False
+    return sent
 
 
 def _group(group: IdentityGroup) -> dict[str, Any] | None:
-    """`group` as a put carries it, sent incomplete with no member when it has more than
-    one group holds; None for one whose id the op does not take. A member longer than
-    an email is left out: it is no reader's address."""
+    """`group` as a put carries it, sent incomplete with no member and no held group when
+    it has more members or held groups than one group carries; None for one whose id the
+    op does not take. A member longer than an email is left out: it is no reader's
+    address; a held group whose id the op does not take is left out, as that group is.
+    Its display name, addresses and held groups are sent only when the reader gives
+    them."""
     if not group.id or len(group.id) > _GROUP_ID_MAX:
         return None
     members = [one for one in group.members if len(one) <= _EMAIL_MAX]
-    whole = group.complete and len(members) <= MEMBERS_PER_GROUP
-    return {"id": group.id, "members": members if whole else [], "complete": whole}
+    held = list(dict.fromkeys(g for g in group.member_groups if g and len(g) <= _GROUP_ID_MAX))
+    whole = (
+        group.complete and len(members) <= MEMBERS_PER_GROUP and len(held) <= HELD_GROUPS_PER_GROUP
+    )
+    sent: dict[str, Any] = {
+        "id": group.id,
+        "members": members if whole else [],
+        "complete": whole,
+    }
+    if name := group.display_name[:_NAME_MAX]:
+        sent["display_name"] = name
+    if addresses := _addresses(group.emails, EMAILS_PER_GROUP):
+        sent["emails"] = addresses
+    if whole and held:
+        sent["member_groups"] = held
+    return sent
+
+
+def _narrowed(row: dict[str, Any]) -> dict[str, Any]:
+    """`row` without what makes a user's or a group's row long: its other addresses, and a
+    group's members and held groups, which leaves the group incomplete: it admits nobody.
+    Each only narrows who the row admits."""
+    out = {key: value for key, value in row.items() if key not in ("emails", "member_groups")}
+    if "members" in out:
+        out.update(members=[], complete=False)
+    return out
+
+
+def _size(row: dict[str, Any]) -> int:
+    """The bytes `row` adds to a put's JSON, with the separator before it. ASCII escapes
+    make it no shorter than the row's UTF-8."""
+    return len(json.dumps(row)) + 2
 
 
 class _IdentityTurn(_Paced):
     """One claimed identity turn: the source's users and groups read page by page, each
     upstream page a step of the turn's share, and sent in puts of at most the op's
-    bounds, the last with `done`."""
+    bounds and the channel's bytes, the last with `done`."""
 
     def __init__(
         self,
         loom: LoomOps,
         backend: ReadsIdentities,
         claimed: dict[str, Any],
+        limits: SyncLimits,
         now: Callable[[], float],
         pacer: Pacer,
     ) -> None:
@@ -1430,7 +1500,14 @@ class _IdentityTurn(_Paced):
         self._seq = 0
         self._users: list[dict[str, Any]] = []
         self._groups: list[dict[str, Any]] = []
-        self._members = 0
+        self._members = self._held_groups = self._bytes = 0
+        self._most = (
+            IDENTITY_PUT_BYTES
+            if limits.max_put_bytes is None
+            else min(IDENTITY_PUT_BYTES, limits.max_put_bytes)
+        )
+        # The bytes of users and groups one put carries.
+        self._room = self._most - _IDENTITY_FRAME_BYTES
         self._counts = {"users": 0, "groups": 0}
         self.pacer = pacer
         pacer.take(claimed, features=_features(claimed))
@@ -1438,8 +1515,16 @@ class _IdentityTurn(_Paced):
     async def run(self) -> TurnReport:
         complete, error = False, ""
         try:
-            reader = await self._backend.identity_reader(self._binding)
-            if reader is None:
+            if self._most < IDENTITY_PUT_MIN_BYTES:
+                log.warning(
+                    "identity turn: source=%r the channel takes puts of %d bytes, under the "
+                    "%d a turn needs; it ends before it reads",
+                    self.source,
+                    self._most,
+                    IDENTITY_PUT_MIN_BYTES,
+                )
+                error = _PUT_TOO_SHORT
+            elif (reader := await self._backend.identity_reader(self._binding)) is None:
                 error = NO_IDENTITY_READER
             else:
                 async for page in self._pages(reader):
@@ -1487,19 +1572,39 @@ class _IdentityTurn(_Paced):
         """Hold the page's users and groups, sending what is held first whenever one more
         would pass a put's bounds."""
         for user in page.users:
-            if (sent := _user(user)) is None:
+            if (fitted := self._fitted(_user(user))) is None:
                 continue
-            if len(self._users) >= USERS_PER_PUT:
+            sent, size = fitted
+            if len(self._users) >= USERS_PER_PUT or self._bytes + size > self._room:
                 await self._put()
             self._users.append(sent)
+            self._bytes += size
         for group in page.groups:
-            if (held := _group(group)) is None:
+            if (fitted := self._fitted(_group(group))) is None:
                 continue
-            members = len(held["members"])
-            if len(self._groups) >= GROUPS_PER_PUT or self._members + members > MEMBERS_PER_PUT:
+            sent, size = fitted
+            members, holds = len(sent["members"]), len(sent.get("member_groups", ()))
+            if (
+                len(self._groups) >= GROUPS_PER_PUT
+                or self._members + members > MEMBERS_PER_PUT
+                or self._held_groups + holds > HELD_GROUPS_PER_PUT
+                or self._bytes + size > self._room
+            ):
                 await self._put()
-            self._groups.append(held)
+            self._groups.append(sent)
             self._members += members
+            self._held_groups += holds
+            self._bytes += size
+
+    def _fitted(self, row: dict[str, Any] | None) -> tuple[dict[str, Any], int] | None:
+        """`row` and its bytes as a put alone carries it, narrowed (`_narrowed`) when it is
+        longer; a narrowed row always fits (`IDENTITY_PUT_MIN_BYTES`)."""
+        if row is None:
+            return None
+        if (size := _size(row)) > self._room:
+            row = _narrowed(row)
+            size = _size(row)
+        return row, size
 
     async def _put(self, *, done: bool = False, complete: bool = False, error: str = "") -> None:
         """Send what is held as the turn's next page."""
@@ -1516,4 +1621,5 @@ class _IdentityTurn(_Paced):
         await self._exchange(self._loom.put_identities, arguments, answers=True)
         self._counts["users"] += len(self._users)
         self._counts["groups"] += len(self._groups)
-        self._users, self._groups, self._members = [], [], 0
+        self._users, self._groups = [], []
+        self._members = self._held_groups = self._bytes = 0

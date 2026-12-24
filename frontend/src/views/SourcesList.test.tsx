@@ -240,6 +240,24 @@ describe("SourcesList", () => {
     ).toEqual(["Held values…", "Privacy and retention…", "Retire"]);
   });
 
+  it("reads a mirrored source's transcription codes as lines without numbers", async () => {
+    const listed = LISTED.sources[0]!;
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [
+        {
+          ...listed,
+          access: "mirrored",
+          sync: { ...listed.sync, transcription_codes: ["no_extractor", "pending_transcription"] },
+        },
+      ],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+    const waiting = await screen.findByText("Some files wait for transcription");
+    const reason = screen.getByText("Not transcribed: no extractor or transcriber for this file type");
+    for (const line of [waiting, reason]) expect(line.textContent).not.toMatch(/\d/);
+  });
+
   it("shows a reader no section when the read fails", async () => {
     sources.listKnowledgeSources.mockRejectedValue(failure());
     const panel = document.createElement("div");

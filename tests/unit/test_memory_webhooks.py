@@ -1161,6 +1161,7 @@ async def test_run_retention_announces_the_rows_it_revises(
         demote_factor=0.5,
         demote_floor=0.1,
         expire_days=7,
+        source_operation="run.complete",
     )
     (call,) = announced  # one insert for the run
     assert {(e, c["memory_key"]) for e, c in call} == {

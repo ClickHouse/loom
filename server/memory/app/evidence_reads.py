@@ -10,6 +10,7 @@ from datetime import datetime
 from typing import Any
 
 from server.core import label_scope, pg
+from server.core.ifc import copied_class
 from server.identity.app.request_scope import request_scope
 from server.identity.app.restricted_access import reads_named_namespace
 from server.identity.domain.read_scope import ReadFilters, scope_and
@@ -217,8 +218,7 @@ async def _source_memories(
             "role": "memory",
             "observed_at": r.get("observed_at"),
             "content": f"[{r.get('memory_key', '')}] {text}",
-            # Required: a statement that left the column out would read as trusted.
-            "source_class": fenced_class(str(r["source_class"])),
+            "source_class": copied_class(fenced_class(str(r.get("source_class") or ""))),
         }
     return out
 
@@ -255,8 +255,7 @@ async def handle_memory_evidence(input: MemoryEvidenceInput) -> MemoryEvidenceOu
         if hit is not None:
             memory_id, value, trust_row = hit["memory_id"], hit.get("value"), hit
             sensitivity = str(hit.get("sensitivity") or "")
-            # Required: a statement that left the column out would read as trusted.
-            source_class = str(hit["source_class"])
+            source_class = str(hit.get("source_class") or "")
     if row is None and not memory_id:
         return MemoryEvidenceOutput(found=False)
     links = await _belief_links(ch, input, memory_id)
@@ -295,7 +294,7 @@ async def handle_memory_evidence(input: MemoryEvidenceInput) -> MemoryEvidenceOu
                 char_start=cs,
                 char_end=ce,
                 span=span,
-                # A derived item's source memory's class; a turn names none.
+                # A derived item's source memory's copied class; a turn names none.
                 source_class=str(ev.get("source_class") or ""),
                 **evidence_turns.item_fields(ev),
             )
@@ -313,7 +312,7 @@ async def handle_memory_evidence(input: MemoryEvidenceInput) -> MemoryEvidenceOu
         memory_key=input.memory_key,
         memory_id=memory_id,
         value=text[:2000],
-        source_class=fenced_class(source_class),
+        source_class=copied_class(fenced_class(source_class)),
         items=items,
         truncated=n_links > len(page),
         cited=counts["cited"],

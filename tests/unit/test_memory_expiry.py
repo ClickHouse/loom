@@ -792,6 +792,7 @@ async def test_a_failed_mirror_is_recorded_per_writer_and_the_repair_applies_it(
     # One failure per writer, its keys' items in the payload.
     failure, other = recorded
     assert (failure["projection"], failure["memory_keys"]) == (pf.EXPIRY_MIRROR, ["a", "b"])
+    assert failure["source_operation"] == "memory.sweep_expired"
     assert (other["memory_keys"], json.loads(other["payload"])["user_id"]) == (["d"], "u2")
     assert json.loads(failure["payload"]) == {
         "items": [
@@ -828,8 +829,13 @@ async def test_a_failed_mirror_is_recorded_per_writer_and_the_repair_applies_it(
     assert [r.resolved for r in results] == [True, True]
     assert retired == [("a", written["a"]), ("d", written["d"])]
     assert clients == [ch, ch]  # the repair's client, not the default
-    # The replayed demote is a metadata copy of the head (read + 1), never pinned.
-    assert _DEMOTE_REEMITS == [("b", {"expires_at": None, "confidence": 0.45})]
+    # The replayed demote copies the head at its version + 1, below a later write's vectors.
+    assert _DEMOTE_REEMITS == [
+        (
+            "b",
+            {"expires_at": None, "confidence": 0.45, "tags": [], "version": written["b"] + 1},
+        )
+    ]
 
 
 def _emb(key: str, version: int) -> dict[str, Any]:
@@ -986,9 +992,9 @@ async def test_a_replay_mirrors_the_heads_as_they_are_now(
 ) -> None:
     # Writes since the sweep moved the heads: a touch set a new expiry, a lock changed
     # neither expiry nor confidence, and one key was deleted. Each demote copies its
-    # head's expiry and confidence as a metadata copy (read + 1, no pinned version, so a
-    # row a later set or update lands is newer); the deleted key, and the one relabelled
-    # 'high' (no vector), have nothing to copy. Anonymize and tombstone retire (below).
+    # head's expiry, confidence and tags at the head's version + 1, so a vector a later
+    # write lands above it keeps its own; the deleted key, and the one relabelled 'high'
+    # (no vector), have nothing to copy. Anonymize and tombstone retire (below).
     applied: list[Any] = []
     copied: list[Any] = []
 
@@ -1017,12 +1023,18 @@ async def test_a_replay_mirrors_the_heads_as_they_are_now(
     )
 
     def head(version: int, *, sha: str = "c" * 64, **kw: Any) -> SimpleNamespace:
-        base = {"expires_at": None, "confidence": 0.4, "sensitivity": "", "redaction_reason": ""}
+        base = {
+            "expires_at": None,
+            "confidence": 0.4,
+            "tags": [],
+            "sensitivity": "",
+            "redaction_reason": "",
+        }
         return SimpleNamespace(version=version, content_sha256=sha, **(base | kw))
 
     live = {
         touched: head(300, expires_at=later),
-        locked: head(310),
+        locked: head(310, tags=["ops"]),
         relabelled: head(320, sensitivity="high"),
         # Still the anonymized shell, its head moved by a supersede at 350.
         shell: head(350, sha=ANONYMIZED_SHA, redaction_reason="expired:anonymize|gdpr"),
@@ -1050,8 +1062,8 @@ async def test_a_replay_mirrors_the_heads_as_they_are_now(
     assert applied == [[(shell, 352), (rewritten, 200), (marker, 200), (gone, 200)]]
     assert copied == [
         [
-            (touched, {"expires_at": later, "confidence": 0.4}),
-            (locked, {"expires_at": None, "confidence": 0.4}),
+            (touched, {"expires_at": later, "confidence": 0.4, "tags": [], "version": 301}),
+            (locked, {"expires_at": None, "confidence": 0.4, "tags": ["ops"], "version": 311}),
         ]
     ]
 
@@ -1074,12 +1086,12 @@ async def test_a_mirror_failure_that_cannot_be_recorded_still_reports(
 
 
 @pytest.mark.asyncio
-async def test_a_replay_retires_bare_and_copies_the_head_unpinned(
+async def test_a_replay_retires_bare_and_copies_the_head_above_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Through the store's own code: a replayed tombstone leaves no text or vector, an
-    # anonymized shell's copy at head + 1 is retired, and a demote copies the head at
-    # read + 1.
+    # anonymized shell's copy at head + 1 is retired, and a demote copies the head at its
+    # version + 1.
     inserted, _ = _real_embeddings(
         monkeypatch,
         [_emb("deleted", 100), _emb("shell", 351), _emb("demoted", 250)],
@@ -1093,7 +1105,7 @@ async def test_a_replay_retires_bare_and_copies_the_head_unpinned(
             sensitivity="",
         ),
         _key("demoted"): SimpleNamespace(
-            version=300, expires_at=later, confidence=0.4, sensitivity=""
+            version=300, expires_at=later, confidence=0.4, tags=["ops"], sensitivity=""
         ),
     }
 
@@ -1112,8 +1124,40 @@ async def test_a_replay_retires_bare_and_copies_the_head_unpinned(
     assert got["deleted"]["version"] == 200 and got["deleted"]["tombstoned_at"] is not None
     assert not got["deleted"]["content_excerpt"] and not got["deleted"]["embedding"]
     assert got["shell"]["version"] == 352 and not got["shell"]["content_excerpt"]
-    assert got["demoted"]["version"] == 251 and got["demoted"]["expires_at"] == later
+    assert got["demoted"]["version"] == 301 and got["demoted"]["expires_at"] == later
+    assert got["demoted"]["tags"] == ["ops"]
     assert got["demoted"]["content_excerpt"] == "the original text"
+
+
+@pytest.mark.asyncio
+async def test_a_label_landing_after_the_replay_read_its_head_keeps_its_tags(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The replay reads the heads, then the store reads the live vectors. A label that
+    # lands in between, two above the head the replay read (`version_over`), has
+    # already copied its vector with the new tags: the replay's copy of the older head
+    # leaves it, while the key it did not race is copied.
+    inserted, _ = _real_embeddings(
+        monkeypatch,
+        [
+            {**_emb("raced", 302), "tags": ["done"]},  # the label's copy
+            {**_emb("plain", 250), "tags": ["ops"]},
+        ],
+    )
+
+    def head(**kw: Any) -> SimpleNamespace:
+        return SimpleNamespace(version=300, expires_at=None, confidence=0.4, sensitivity="", **kw)
+
+    heads = {_key("raced"): head(tags=["q3"]), _key("plain"): head(tags=["ops"])}
+
+    async def _heads(keys, *, ch=None) -> dict[Any, Any]:
+        return {k: heads[k] for k in keys if k in heads}
+
+    monkeypatch.setattr("server.memory.store.memory_rows_by_identity_keys", _heads)
+    await X.replay_mirror([(_key("raced"), 200, "demote"), (_key("plain"), 200, "demote")])
+    assert [(r["memory_key"], r["version"], r["tags"]) for r in inserted] == [
+        ("plain", 301, ["ops"])
+    ]
 
 
 @pytest.mark.parametrize("action", X.ACTIONS)
