@@ -1376,7 +1376,9 @@ def test_prune_withdraws_a_set_aside_copy_whose_trace_is_served_as_stored(
     assert _run(_bundle(tmp_path / "1" / "b", [_entry("a"), _entry("gone")])) == 0
     copy = loom.rows[("okf-sync", "-", "gone")]
     copy["source_trace"] = set_aside_trace(copy["source_trace"])
-    loom.put("okf-sync", "hand-written", source_trace=set_aside_trace("cli:manual"), tags=[])
+    # Same agent and token, set aside, not stamped by an import.
+    hand = set_aside_trace("cli:manual")
+    loom.put("okf-sync", "hand-written", source_trace=hand, tags=[], actor=_ACTOR)
     loom.calls.clear()
 
     assert _run(_bundle(tmp_path / "2" / "b", [_entry("a")]), "--prune") == 0

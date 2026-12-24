@@ -1408,7 +1408,7 @@ def test_two_tenants_that_both_write_exchange_their_own_rows_and_a_quiet_round_w
     export does not count the copies or name the evidence it left out, or when the round
     with nothing changed adds a version to a row or changes a file. Each import sends
     the folder's chunks and digests again, as any import does. The case also states what
-    the evidence export does today with two digests of one session id: it serves the one
+    the evidence export does with two digests of one session id: it serves the one
     written last, so dev-b's own export writes dev-b's digest before dev-b stores dev-a's
     and not after."""
     a, b = _two_machines(control_plane_url, mint_test_token, tmp_path, "own")
