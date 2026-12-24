@@ -319,7 +319,11 @@ async def connect_declared(
     `check_authority`, or on a cell for an org-free write or revocation, it first refuses a
     deployment other than its own (`check_configured`): an org's rows and its tenancy row
     land only in this deployment's stores, and the cell state is read from this
-    deployment's Postgres. An org-free command is then judged by `check_org_free`."""
+    deployment's Postgres. An org-free command is then judged by `check_org_free`.
+
+    A store it cannot reach or open raises its own error, not an exit: `loom doctor`'s
+    checks connect here alone and make each failure a line of the report. Every other
+    command has passed `connect_verified` first, which exits for it."""
     from server.settings import settings
 
     named = _declared(orgs, org_free)
