@@ -242,10 +242,10 @@ function GradeBadge({ run }: { run: RunRow }) {
 
 /** A neutral badge whose tooltip carries the detail; the wrapper takes focus so keyboard
  *  users reach the tip. */
-function TipBadge({ text, tip }: { text: string; tip: string }) {
+function TipBadge({ text, tip, state = "neutral" }: { text: string; tip: string; state?: BadgeState }) {
   return (
     <TipTarget tip={tip}>
-      <Badge text={text} state="neutral" size="sm" />
+      <Badge text={text} state={state} size="sm" />
     </TipTarget>
   );
 }
@@ -358,7 +358,11 @@ function KeyChipButtons({
       {notes.map((k) => (
         <span key={`private ${k}`} className="inline-flex min-w-0 items-center gap-1">
           <Chip label={k} mono />
-          <TipBadge text="Private" tip="Your private note, in your own namespace. Your team does not see it here." />
+          <TipBadge
+            text="Private"
+            state="info"
+            tip="Your private note, in your own namespace. Your team does not see it here."
+          />
         </span>
       ))}
     </div>
