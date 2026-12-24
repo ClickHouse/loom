@@ -334,6 +334,10 @@ class ValidationError(LoomServerError):
     `run.begin` answers it with `reason` `parent_is_self` for a `parent_run` that names
     the run it opens, and `parent_chain_too_long` for a begin whose chain of runs, with
     this run and the runs it already continues, would pass 16.
+    `namespace.restore` and `namespace.rollback` answer it with `reason` `forgotten` for
+    rows whose value a previous deletion refuses, with `refused_rows`, the first 50 of
+    them by `memory_key`, `agent`, `user_id` and `session_id`, and `refused_rows_total`,
+    the count of all (`server.memory.domain.refused_rows`): no memory is written.
     `memory.set`, `memory.pin` and `knowledge.upsert` answer it when the write's label cannot
     be computed or stored, with `namespaces` naming what the writer read or declared:
     `derivation_required`, `derivation_unknown`, `derived_from_mirror` and

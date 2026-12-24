@@ -139,6 +139,26 @@ async def owned_alias_addresses(
     return {owner: sorted(addresses) for (_ns, owner), addresses in held.items()}
 
 
+async def aliases_owned_by(
+    org: str, owners: Sequence[tuple[str, str]], *, limit: int
+) -> set[tuple[str, str]]:
+    """`(namespace, address)` of every address the entity aliases of each owner
+    `(namespace, owner_uri)` (a record's address or `decision:<id>`) name it by in the
+    owner's namespace, retracted ones too: the alias addresses a person erasure takes as
+    the person's there, since mention links name them. More than `limit` past the bound."""
+    return await store.entity_aliases_owned(org, owners, limit=limit)
+
+
+async def alias_targets(
+    org: str, keys: Sequence[int], namespaces: Sequence[str] | None, *, per_key: int
+) -> dict[tuple[str, int], list[str]]:
+    """`(namespace, alias_key)` for each of `keys` a live entity alias names in one of
+    `namespaces` (None: every namespace of the org) -> the canonical addresses those
+    aliases resolve it to there, at most `per_key`: whose a person erasure's address may
+    be in each namespace besides the person's."""
+    return await store.entity_alias_targets(org, keys, namespaces, per_key=per_key)
+
+
 def _ends(rows: Iterable[tuple[str, str, int]]) -> list[MentionEnd]:
     """`rows` as mention ends, each item and key once (two asserters give two rows)."""
     return list(dict.fromkeys(MentionEnd(ns, uri, k) for ns, uri, k in rows))
