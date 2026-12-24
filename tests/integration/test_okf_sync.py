@@ -21,8 +21,10 @@ which carries the mark of its file, beside a chunk of the target's own, which ke
 source; the chunks and digests of
 one call under one user and under two, of which those that quote a text their own user
 deleted are left out and no other; rows the target stores with other tags or another type
-than the bundle sends, which are written once; and the commands with no token on a server
-without sign-in, as Loom Lite runs."""
+than the bundle sends, which are written once; new concepts written in batches, which
+store the rows a `memory.set` of each stores, are left alone by a second run, land as
+proposals under a review rule and leave a blacklisted one refused alone; and the commands
+with no token on a server without sign-in, as Loom Lite runs."""
 
 from __future__ import annotations
 
@@ -31,6 +33,7 @@ import subprocess
 import sys
 import time
 import uuid
+from datetime import UTC, datetime
 from operator import itemgetter
 from pathlib import Path
 from typing import Any
@@ -38,11 +41,12 @@ from typing import Any
 import httpx
 import pytest
 
+from server.cli import okf as cli_okf
+from server.memory.domain import okf_bundle, okf_lint
 from server.memory.domain import okf_evidence as okf_ev
-from server.memory.domain import okf_lint
 from server.memory.domain.procedural_contract import RETYPE_TAG
 from server.memory.domain.record_kinds import is_reserved
-from tests.integration._resources import unique_org
+from tests.integration._resources import require_independent_review, unique_org
 
 SRC_ORG, DST_ORG = unique_org("okfsrc"), unique_org("okfdst")
 ROOT = Path(__file__).resolve().parents[2]
@@ -56,9 +60,23 @@ def _op(url: str, token: str, org: str, op: str, body: dict[str, Any]) -> dict[s
     return dict(r.json())
 
 
-def _loom(url: str, token: str, *argv: str, rc: int = 0, home: Path | None = None) -> str:
+# The CLI with no concept written in a batch: every one goes through memory.set.
+_SET_ONLY = (
+    "import sys; from server.cli import main, okf; "
+    "okf._bulk_eligible = lambda *_: False; sys.exit(main())"
+)
+
+
+def _loom(
+    url: str,
+    token: str,
+    *argv: str,
+    rc: int = 0,
+    home: Path | None = None,
+    set_only: bool = False,
+) -> str:
     """The command's output; with token '' it runs with no token, from `home`, which
-    holds no saved one."""
+    holds no saved one. `set_only` runs it with every concept written by memory.set."""
     env = {**os.environ, "LOOM_ENV_FILE": ""}
     if not token:
         assert home is not None, "a run without a token needs a home of its own"
@@ -74,7 +92,8 @@ def _loom(url: str, token: str, *argv: str, rc: int = 0, home: Path | None = Non
             env.pop(name, None)
         env["HOME"] = str(home)
     p = subprocess.run(
-        [sys.executable, "-m", "server.cli", *argv, "--server-url", url]
+        [sys.executable, *(["-c", _SET_ONLY] if set_only else ["-m", "server.cli"]), *argv]
+        + ["--server-url", url]
         + (["--token", token] if token else []),
         cwd=ROOT,
         env=env,
@@ -1229,6 +1248,194 @@ def test_the_items_a_call_leaves_out_are_those_that_quote_a_text_their_own_user_
     assert sorted(fields(c) for c in page["chunks"]) == sorted(
         fields(c) for c in chunks if c not in left_out
     )
+
+
+def _concept(key: str, **over: Any) -> dict[str, Any]:
+    """A row as an export reads it, for a bundle written without a source."""
+    row: dict[str, Any] = {
+        "memory_key": key,
+        "memory_type": "semantic",
+        "value": f"{key}: the nightly job fails when the part count passes {len(key) * 100}.",
+        "tags": ["lesson"],
+        "agent": "writer-a",
+        "namespace": "src",
+        "created_at": "2026-09-01T10:00:00",
+        "valid_at": "2026-08-30T08:00:00",
+        "status": "active",
+        "confidence": 1.0,
+        "entities": ["MergeTree"],
+    }
+    return {**row, **over}
+
+
+def _written_bundle(root: Path, entries: list[dict[str, Any]]) -> Path:
+    """The bundle a complete export of `entries` writes."""
+    exported_at = datetime(2026, 9, 1, tzinfo=UTC)
+    files = okf_bundle.plan_bundle(entries, namespace="src", exported_at=exported_at, complete=True)
+    cli_okf._write_bundle(root, files)
+    return root
+
+
+# What a write stores of a concept and a read by key serves: every field but the row's
+# id, version and times.
+_STORED = [
+    "value",
+    "memory_type",
+    "confidence",
+    "expires_at",
+    "on_expire",
+    "valid_at",
+    "valid_to",
+    "temporal_anchor",
+    "temporal_confidence",
+    "pinned",
+    "actor",
+    "source_class",
+    "evidence_class",
+    "source_trace",
+    "source_resource_id",
+    "agent",
+    "user_id",
+    "session_id",
+    "status",
+    "superseded_by",
+    "duplicate_of",
+    "conflict_verdict",
+    "tags",
+    "entities",
+    "files",
+    "content_sha256",
+    "char_limit",
+    "verification",
+    "said_by",
+    "stage",
+    "fact_scope",
+    "sensitivity",
+    "embedding_models",
+]
+
+
+def _copies(url: str, token: str, ns: str, keys: list[str]) -> dict[str, dict[str, Any]]:
+    """`_STORED` of each of the import's rows of `keys` that the target holds."""
+    who = {"namespace": ns, "agent": "okf-sync", "memory_keys": keys, "fields": _STORED}
+    return dict(_op(url, token, DST_ORG, "memory.bulk_get", who)["results"])
+
+
+def _audit_events(ch_client: Any, ns: str) -> dict[str, int]:
+    """How many audit rows of each event the target holds for a namespace."""
+    ch_client.command("SYSTEM FLUSH ASYNC INSERT QUEUE loom.audit_log")
+    res = ch_client.query(
+        "SELECT event_type, count() FROM loom.audit_log WHERE org = {org:String} "
+        "AND namespace = {ns:String} GROUP BY event_type",
+        parameters={"org": DST_ORG, "ns": ns},
+    )
+    return {str(event): int(n) for event, n in res.result_rows}
+
+
+def test_new_concepts_written_in_a_batch_are_the_rows_a_memory_set_of_each_stores(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, tmp_path: Path
+) -> None:
+    """Fails when a concept written in a batch is stored otherwise than a memory.set of it
+    stores it, when a first import writes one audit row per concept, or when a second
+    import writes over a row a batch stored."""
+    url = control_plane_url
+    tag = uuid.uuid4().hex[:6]
+    batched, single = f"okf-batch-{tag}", f"okf-single-{tag}"
+    writer = mint_test_token(org=DST_ORG, namespaces=[batched, single], subject="okf-sync-writer")
+    entries = [
+        *[_concept(f"lesson-{i}") for i in range(3)],
+        # No `loom.files`: the file is one the text names.
+        _concept("names-a-file", value="The retry loop in src/retry.py gives up after 3 tries."),
+        _concept(
+            "declared",
+            source_class="derived",
+            valid_to="2030-01-01T00:00:00",
+            confidence=0.7,
+            tags=["lesson", "storage"],
+            entities=["ReplicatedMergeTree", "ZooKeeper"],
+        ),
+        # Stored as `semantic` with the tag that says where it came from. Their files sort
+        # first, so one is the run's first write and the other goes into the batch.
+        _concept("retyped-a", memory_type="procedural", value="Rotate the key, then reload it."),
+        _concept("retyped-b", memory_type="procedural", value="Drain the queue, then restart it."),
+        _concept("object", value={"service": "billing", "replicas": 3, "zone": "eu-west"}),
+        _concept("contact", value="Page the on-call at oncall@example.com for a stuck merge."),
+        # Written one at a time by both runs: a pin, and a value long enough to be chunked.
+        _concept("pin", pinned=True),
+        _concept("long", value="The merge queue stalls when a part is detached. " * 40),
+    ]
+    keys = [e["memory_key"] for e in entries]
+    bundle = _written_bundle(tmp_path / "bundle", entries)
+
+    def sync(ns: str, **how: Any) -> str:
+        to = ["--org", DST_ORG, "--namespace", ns, "--agent", "okf-sync", "--no-evidence"]
+        return _loom(url, writer, "import", str(bundle), *to, **how)
+
+    wrote = f"{len(keys)} written, 0 unchanged, 0 failed"
+    assert wrote in sync(batched)
+    assert wrote in sync(single, set_only=True)
+
+    in_batches, one_by_one = _copies(url, writer, batched, keys), _copies(url, writer, single, keys)
+    assert sorted(in_batches) == sorted(keys)
+    for key in keys:
+        assert in_batches[key] == one_by_one[key], key
+    assert in_batches["names-a-file"]["files"] == ["src/retry.py"]
+    assert RETYPE_TAG in in_batches["retyped-b"]["tags"]
+
+    # The first new concept, the pin and the long value by memory.set; the other eight in
+    # one batch, which leaves one audit row.
+    events = _audit_events(ch_client, batched)
+    assert (events.get("memory.set"), events.get("memory.bulk_set")) == (3, 1)
+    assert _audit_events(ch_client, single).get("memory.set") == len(keys)
+    assert "memory.bulk_set" not in _audit_events(ch_client, single)
+
+    versions = {k: _versions(url, writer, batched, k) for k in keys}
+    assert f"0 written, {len(keys)} unchanged, 0 failed" in sync(batched)
+    assert {k: _versions(url, writer, batched, k) for k in keys} == versions
+    assert _audit_events(ch_client, batched) == events
+
+
+def test_a_batch_under_a_review_rule_lands_as_proposals_and_a_blacklisted_concept_is_refused_alone(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, tmp_path: Path
+) -> None:
+    """Fails when a batch stores, as served rows, concepts a memory.set of each would
+    store as proposals, or when one blacklisted concept in a batch fails the concepts
+    sent with it or is stored."""
+    from server.settings import settings
+
+    url = control_plane_url
+    tag = uuid.uuid4().hex[:6]
+    reviewed, guarded = f"okf-review-{tag}", f"okf-guard-{tag}"
+    writer = mint_test_token(org=DST_ORG, namespaces=[reviewed, guarded], subject="okf-sync-writer")
+    admin = mint_test_token(org=DST_ORG, namespaces=[guarded], roles=["admin"], subject="okf-admin")
+    keys = [f"lesson-{i}" for i in range(5)]
+
+    def sync(ns: str, bundle: Path, rc: int = 0) -> str:
+        to = ["--org", DST_ORG, "--namespace", ns, "--agent", "okf-sync", "--no-evidence"]
+        return _loom(url, writer, "import", str(bundle), *to, rc=rc)
+
+    require_independent_review(ch_client, DST_ORG, reviewed)
+    plain = _written_bundle(tmp_path / "plain", [_concept(k) for k in keys])
+    out = sync(reviewed, plain)
+    assert "0 written, 5 stored as proposals, 0 unchanged, 0 failed" in out
+    assert "5 writes are stored as proposals" in out
+    assert {row["status"] for row in _copies(url, writer, reviewed, keys).values()} == {"proposed"}
+    assert _audit_events(ch_client, reviewed).get("memory.bulk_set") == 1
+    again = sync(reviewed, plain)
+    assert "0 written, 5 unchanged, 0 failed" in again
+    assert "5 writes are stored as proposals" in again
+
+    banned = {"pattern": "zq-banned-phrase", "pattern_type": "substring", "scope": "namespace"}
+    _op(url, admin, DST_ORG, "blacklist.add", {"namespace": guarded, **banned, "reason": "consent"})
+    time.sleep(settings.blacklist_version_check_interval_seconds + 0.5)
+    entries = [_concept(k) for k in keys]
+    entries[2]["value"] = "lesson-2: the zq-banned-phrase must not be stored here."
+    out = sync(guarded, _written_bundle(tmp_path / "banned", entries), rc=1)
+    assert "4 written, 0 unchanged, 1 failed" in out
+    assert "✗ semantic/lesson-2.md: memory.set → HTTP 422 BLACKLISTED" in out
+    assert sorted(_copies(url, writer, guarded, keys)) == [k for k in keys if k != "lesson-2"]
+    # The batch that held the refused concept stored the other three.
+    assert _audit_events(ch_client, guarded).get("memory.bulk_set") == 1
 
 
 def test_without_a_token_a_server_without_sign_in_takes_an_export_and_a_pruning_import(

@@ -27,8 +27,10 @@ as `relates_to` frontmatter; import re-creates them with `memory.link`
 `valid_to`; `sensitivity: high` rows stay home unless `--include-high`. Pins and files
 travel: an import adds a pin the bundle marks and never takes one away.
 
-Import is `memory.set` per concept (under the writer each file records, or `--agent`), subject
-to conflict detection. A concept whose live row or pending proposal already holds
+Import is `memory.set` per changed concept (under the writer each file records, or
+`--agent`), subject to conflict detection; the concepts the target holds no row of, and
+stores the same either way, go through `memory.bulk_set` in batches (`_bulk_eligible`).
+A concept whose live row or pending proposal already holds
 everything the set would write is skipped, as is an edge that is already live: re-sending
 them would count as reinforcement and write version and audit rows, so a
 scheduled sync stays a no-op until the source changes. A concept whose copy was rejected
@@ -47,11 +49,13 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import itertools
 import json
 import math
 import sys
 from collections import Counter
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -83,12 +87,13 @@ from server.memory.domain import okf_evidence as okf_ev
 from server.memory.domain import okf_lint
 from server.memory.domain.conflicts import canonical
 from server.memory.domain.edge_relations import canonical_edge
-from server.memory.domain.files import detect_value_files, normalize_files
+from server.memory.domain.files import detect_value_files, files_for_set, normalize_files
 from server.memory.domain.graph_quality import canonical_entities
-from server.memory.domain.procedural_contract import retype_for
+from server.memory.domain.procedural_contract import PROCEDURAL_TYPE, retype_for
 from server.memory.domain.provenance import class_from_trace
 from server.memory.domain.record_kinds import is_reserved
 from server.memory.domain.sensitivity import ATTRIBUTE_TAG_PREFIX, SENSITIVITY_TAG_PREFIX, is_high
+from server.memory.domain.set_chunk_session import derives_set_chunks
 from server.memory.domain.trust import actor_for
 
 _PAGE = 1000
@@ -101,8 +106,35 @@ _LIST_ATTEMPTS = 3  # not a setting: a CLI's consistency retry while a namespace
 _TRACE_PREFIX = "okf:"
 # The agent of a concept that names none, imported without --agent.
 _NO_AGENT = "okf-import"
+# The concepts of one memory.bulk_set call: as many as the target compares with its stored
+# rows in one call (`bulk_conflict_check_max_entries`) and names in the call's audit row.
+_SET_BATCH = 200  # not a setting: the target's bounds on a batch it checks whole
 # A target row: (agent, user_id, session_id, memory_key).
 type Row = tuple[str, str, str, str]
+# A concept and its memory.set payload.
+type _Planned = tuple[okf.Concept, dict[str, Any]]
+# Where a concept goes in the write order (`_write_rank`).
+type _Rank = tuple[bool, bool, bool]
+# What a memory.bulk_set call carries once for its entries.
+_IDENTITY = ("org", "namespace", "agent", "user_id", "session_id")
+# The memory.set payload a batch can carry: its identity and the fields an entry has. A
+# payload with any other field (a source resource, a pin) is written by memory.set.
+_BATCHED_FIELDS = frozenset(
+    {
+        *_IDENTITY,
+        "memory_key",
+        "memory_type",
+        "value",
+        "tags",
+        "confidence",
+        "source_trace",
+        "source_class",
+        "valid_at",
+        "valid_to",
+        "entities",
+        "files",
+    }
+)
 # Tags memory.set adds itself (sensitivity tier, attribute labels); a live row carrying one
 # the bundle lacks is not a change, since the next write adds it back.
 _SERVER_TAGS = (SENSITIVITY_TAG_PREFIX, ATTRIBUTE_TAG_PREFIX)
@@ -158,11 +190,13 @@ def _resolve_org(args: argparse.Namespace, token: str) -> str:
 
 
 class _OpRefused(RuntimeError):
-    """A non-200 answer: its printed line, with the error envelope's `code` and `detail`
-    for a caller that counts one refusal apart or reads a field the line cuts."""
+    """A non-200 answer: its printed line, with the HTTP status and the error envelope's
+    `code` and `detail` for a caller that counts one refusal apart or reads a field the
+    line cuts."""
 
-    def __init__(self, line: str, raw: bytes) -> None:
+    def __init__(self, line: str, raw: bytes, status: int) -> None:
         super().__init__(line)
+        self.status = status
         try:
             detail = json.loads(raw or b"{}").get("detail")
         except (ValueError, AttributeError):
@@ -235,7 +269,7 @@ class _Client:
             line = f"{op} → {error_line(r.status_code, r.reason_phrase, r.content)}"
             if r.status_code == 401 and self._signed_out:
                 line += f"; {self._signed_out}"
-            raise _OpRefused(line, r.content)
+            raise _OpRefused(line, r.content, r.status_code)
         try:
             data = r.json()
         except ValueError as e:
@@ -1253,18 +1287,21 @@ def _row_of(payload: dict[str, Any]) -> Row:
 
 async def _live_rows(
     client: _Client, org: str, args: argparse.Namespace, planned: set[Row], *, with_files: bool
-) -> tuple[dict[Row, dict[str, Any]], dict[Row, dict[str, Any]]]:
+) -> tuple[dict[Row, dict[str, Any]], dict[Row, dict[str, Any]], set[Row]]:
     """The live rows and pending proposals the import may write in the target namespace, by
     (agent, user_id, session_id, memory_key): under `--agent`, that agent's; without it,
     every writer's. A `planned` row also carries every field memory.set writes that a read
     returns, `files` only `with_files`; the rest only what the listing returns, which is all
     prune reads. With them, the `planned` rows the target holds as rejected, each with
     `_REJECTED_FIELDS` alone: no listing returns one and the read by key does. They are
-    kept apart, so nothing reads one as a live row."""
+    kept apart, so nothing reads one as a live row. Last, the rows the target holds that
+    the run writes as it writes a new one: an expired row, and any other row that only the
+    read by key answers."""
     agent = args.agent or "*"
     user_id = (args.user_id or SENTINEL) if args.agent else "*"
     sessions = "*" if args.keep_sessions or not args.agent else (args.session_id or SENTINEL)
     rows: dict[Row, dict[str, Any]] = {}
+    expired: set[Row] = set()
     now = _now()
     offset = 0
     while True:
@@ -1289,16 +1326,18 @@ async def _live_rows(
         )
         entries = page.get("entries") or []
         for r in entries:
-            expires = _when(r.get("expires_at"))
-            if isinstance(expires, datetime) and expires <= now:
-                continue  # memory.get and search already hide it, so write it again
             # A scoped list leaves out the identity column it was scoped by; a stored ''
             # user is the '-' the plan writes.
             who = (
                 r.get("agent") or agent,
                 r.get("user_id") or args.user_id or SENTINEL,
             )
-            rows[(*who, str(r.get("session_id") or SENTINEL), str(r["memory_key"]))] = r
+            row = (*who, str(r.get("session_id") or SENTINEL), str(r["memory_key"]))
+            expires = _when(r.get("expires_at"))
+            if isinstance(expires, datetime) and expires <= now:
+                expired.add(row)  # memory.get and search already hide it, so write it again
+                continue
+            rows[row] = r
         if not page.get("truncated") or not entries:
             break
         offset += len(entries)
@@ -1310,7 +1349,8 @@ async def _live_rows(
         rows[row].update({f: g.get(f) for f in fields})
     unlisted = planned - rows.keys()
     by_key = await _read_by_key(client, org, args.namespace, unlisted, _REJECTED_FIELDS)
-    return rows, {row: g for row, g in by_key.items() if g.get("status") == "rejected"}
+    rejected = {row: g for row, g in by_key.items() if g.get("status") == "rejected"}
+    return rows, rejected, expired | (by_key.keys() - rejected.keys())
 
 
 async def _read_by_key(
@@ -1501,11 +1541,9 @@ def _comparable_tags(row_tags: list[str], payload_tags: list[str]) -> set[str]:
     return {t for t in row_tags if t in payload_tags or not t.startswith(_SERVER_TAGS)}
 
 
-def _in_write_order(
-    planned: list[tuple[okf.Concept, dict[str, Any]]],
-) -> list[tuple[okf.Concept, dict[str, Any]]]:
-    """The concepts that do not pin, then the pins, then those that would take the place of
-    a pinned row if written before it.
+def _write_rank(planned: list[_Planned]) -> Callable[[_Planned], _Rank]:
+    """The sort key of the write order: the concepts that do not pin, then the pins, then
+    those that would take the place of a pinned row if written before it.
 
     A pinned row refuses a later write of a close text, and one of its key that does not
     pin, so the bundle's own pins would keep its other rows out. But the target merges a
@@ -1521,7 +1559,7 @@ def _in_write_order(
         if "pinned" in p:
             pins.setdefault(_merge_text(p), set()).add((p["user_id"], p["memory_key"]))
 
-    def rank(item: tuple[okf.Concept, dict[str, Any]]) -> tuple[bool, bool, bool]:
+    def rank(item: _Planned) -> _Rank:
         c, p = item
         pinned = "pinned" in p
         takes_place = not pinned and any(
@@ -1530,7 +1568,7 @@ def _in_write_order(
         )
         return _is_duplicate(c) or takes_place, pinned, p["user_id"] != SENTINEL
 
-    return sorted(planned, key=rank)
+    return rank
 
 
 def _merge_text(payload: dict[str, Any]) -> str:
@@ -1559,95 +1597,316 @@ def _moved_on_remedy(row: dict[str, Any]) -> str:
     return _MOVED_ON_PROPOSED if row.get("status") == "proposed" else _MOVED_ON
 
 
-async def _import_concepts(
-    client: _Client,
-    org: str,
-    args: argparse.Namespace,
-    planned: list[tuple[okf.Concept, dict[str, Any]]],
-    live: dict[Row, dict[str, Any]],
-    rejected: dict[Row, dict[str, Any]],
-    waiting: list[str],
-) -> Counter[str]:
-    """memory.set per changed or new concept (conflict detection, blacklist and audit
-    apply); `--verify` re-attests human-verified concepts as the caller. A write the
-    server stored as a proposal is counted apart from the written ones and its key joins
-    `waiting`, as does the key of a pending proposal that already holds the concept. A
-    changed concept whose row is a pending proposal is written as one (`_set_body`). A
-    concept whose `rejected` row holds its text is not sent, whatever else of it changed:
-    the target binds a rejection to the text it judged, and the concept is counted apart.
-    Nor is one whose row, live or rejected, changed in Loom since the export (`_moved_on`)."""
-    n: Counter[str] = Counter()
-    for c, payload in _in_write_order(planned):
-        bundle_actor = okf.human_verified_actor(c)
-        exported_sha256 = _exported_sha256(c)
-        row, rejected_row = live.get(_row_of(payload)), rejected.get(_row_of(payload))
-        if row is not None and _unchanged(payload, row, exported_sha256):
-            n.update(await _left_as_is(client, org, args, c, payload, row, waiting))
-            continue
-        if rejected_row is not None and _holds_text(payload, rejected_row, exported_sha256):
-            # The target judged this text: sending it again would undo that.
-            n["rejected"] += 1
-            print(f"  skipped {c.path}: rejected at the target")
-            continue
-        held = row if row is not None else rejected_row
-        if held is not None and _moved_on(held, c):
-            n["moved_on"] += 1
+@dataclass(slots=True)
+class _Writes:
+    """The concept writes of one import: the target, what the run read of it, and what the
+    writes share."""
+
+    client: _Client
+    org: str
+    args: argparse.Namespace
+    live: dict[Row, dict[str, Any]]
+    rejected: dict[Row, dict[str, Any]]
+    # Rows the target holds that the run writes as it writes a new one (`_live_rows`).
+    hidden: set[Row]
+    # The keys of the writes stored as proposals, and of the proposals left as they are.
+    waiting: list[str]
+    n: Counter[str] = field(default_factory=Counter)
+    # Whether the target answered a memory.set of this run (`_send_batches`).
+    answered: bool = False
+    # The most concepts the next batch holds (`_send_batch`).
+    batch: int = _SET_BATCH
+
+
+async def _import_concepts(run: _Writes, planned: list[_Planned]) -> Counter[str]:
+    """memory.set per changed concept, and memory.bulk_set in batches for the new ones both
+    ops store alike (`_batched_rows`); conflict detection, blacklist and audit apply to
+    both, and `--verify` re-attests human-verified concepts as the caller. In each group
+    of the write order (`_write_rank`) the batches go first, then the concepts written one
+    at a time, in the bundle's order.
+
+    A write the server stored as a proposal is counted apart from the written ones and its
+    key joins `waiting`, as does the key of a pending proposal that already holds the
+    concept. A changed concept whose row is a pending proposal is written as one
+    (`_set_body`). A concept whose `rejected` row holds its text is not sent, whatever else
+    of it changed: the target binds a rejection to the text it judged, and the concept is
+    counted apart. Nor is one whose row, live or rejected, changed in Loom since the
+    export (`_moved_on`)."""
+    rank = _write_rank(planned)
+    order = sorted(planned, key=rank)
+    batched = await _batched_rows(run, order, rank)
+    for _, group in itertools.groupby(order, key=rank):
+        concepts = list(group)
+        settled = await _send_batches(run, [i for i in concepts if _row_of(i[1]) in batched])
+        for c, payload in concepts:
+            if _row_of(payload) not in settled:
+                await _write(run, c, payload)
+    return run.n
+
+
+async def _write(run: _Writes, c: okf.Concept, payload: dict[str, Any]) -> None:
+    """One concept on its own: left as it is, skipped, planned by a dry run, or sent with
+    memory.set and counted by the answer."""
+    client, org, args, n = run.client, run.org, run.args, run.n
+    exported_sha256 = _exported_sha256(c)
+    row, rejected_row = run.live.get(_row_of(payload)), run.rejected.get(_row_of(payload))
+    if row is not None and _unchanged(payload, row, exported_sha256):
+        n.update(await _left_as_is(client, org, args, c, payload, row, run.waiting))
+        return
+    if rejected_row is not None and _holds_text(payload, rejected_row, exported_sha256):
+        # The target judged this text: sending it again would undo that.
+        n["rejected"] += 1
+        print(f"  skipped {c.path}: rejected at the target")
+        return
+    held = row if row is not None else rejected_row
+    if held is not None and _moved_on(held, c):
+        n["moved_on"] += 1
+        print(
+            f"  ✗ {c.path}: changed in Loom since the export, not written: "
+            f"{_moved_on_remedy(held)}",
+            file=sys.stderr,
+        )
+        return
+    if args.dry_run:
+        attested_by = okf.human_verified_actor(c) if args.verify else ""
+        _plan(c, _set_body(payload, row), run.waiting, attested_by)
+        n["written"] += 1
+        return
+    try:
+        body = _set_body(payload, row)
+        res = await _send(client, body, over_rejected=rejected_row is not None)
+    except RuntimeError as e:
+        if (
+            row is not None
+            and isinstance(e, _OpRefused)
+            and e.code == "PINNED_CONFLICT"
+            and _holds_text_and_pin(payload, row, exported_sha256)
+        ):
+            # Only metadata differs, and the pin refuses it on every run: a scheduled copy
+            # that has the text must not fail each time.
             print(
-                f"  ✗ {c.path}: changed in Loom since the export, not written: "
-                f"{_moved_on_remedy(held)}",
+                f"  skipped {c.path}: a pinned memory refuses the change to its metadata; "
+                "its text is already there"
+            )
+            n.update(await _left_as_is(client, org, args, c, payload, row, run.waiting))
+        else:
+            n.update(_refusal_counts(e, c))
+        return
+    run.answered = True
+    await _count_stored(run, c, payload, res)
+
+
+async def _count_stored(
+    run: _Writes, c: okf.Concept, payload: dict[str, Any], res: dict[str, Any]
+) -> None:
+    """Count a concept by the target's answer to its write: memory.set's, or what a batch
+    answered for its entry, in memory.set's fields (`_batch_answers`)."""
+    n, verdict = run.n, res.get("conflict_verdict")
+    if verdict == "merge":
+        # Folded into another key's row, so nothing lands at this key and the next run
+        # sends it again.
+        n["merged"] += 1
+        if payload.get("pinned"):
+            print(
+                f"  ! {c.path}: merged into {res.get('merged_into_key') or 'another key'}; "
+                "its pin was not written",
                 file=sys.stderr,
             )
-            continue
-        if args.dry_run:
-            _plan(c, _set_body(payload, row), waiting, bundle_actor if args.verify else "")
-            n["written"] += 1
-            continue
-        try:
-            body = _set_body(payload, row)
-            res = await _send(client, body, over_rejected=rejected_row is not None)
-        except RuntimeError as e:
-            if (
-                row is not None
-                and isinstance(e, _OpRefused)
-                and e.code == "PINNED_CONFLICT"
-                and _holds_text_and_pin(payload, row, exported_sha256)
-            ):
-                # Only metadata differs, and the pin refuses it on every run: a scheduled copy
-                # that has the text must not fail each time.
-                print(
-                    f"  skipped {c.path}: a pinned memory refuses the change to its metadata; "
-                    "its text is already there"
-                )
-                n.update(await _left_as_is(client, org, args, c, payload, row, waiting))
-            else:
-                n.update(_refusal_counts(e, c))
-            continue
-        verdict = res.get("conflict_verdict")
-        if verdict == "merge":
-            # Folded into another key's row, so nothing lands at this key and the next run
-            # sends it again.
-            n["merged"] += 1
-            if payload.get("pinned"):
-                print(
-                    f"  ! {c.path}: merged into {res.get('merged_into_key') or 'another key'}; "
-                    "its pin was not written",
-                    file=sys.stderr,
-                )
-            continue
-        if stored_as_proposal(res):
-            # Stored, and served to nobody until a review accepts it.
-            n["proposed"] += 1
-            waiting.append(payload["memory_key"])
+        return
+    if stored_as_proposal(res):
+        # Stored, and served to nobody until a review accepts it.
+        n["proposed"] += 1
+        run.waiting.append(payload["memory_key"])
+    else:
+        n["written"] += 1
+        if verdict == "duplicate":
+            _name_idle_pin(c, payload)
+    # The judge runs after the write unless asked to wait: its conflicts arrive as pending.
+    if verdict in ("conflict", "pending"):
+        n[verdict] += 1
+    if run.args.verify and okf.human_verified_actor(c):
+        n[await _verify(run.client, run.org, run.args, payload, c)] += 1
+
+
+def _bulk_eligible(payload: dict[str, Any], rank: _Rank) -> bool:
+    """Whether memory.bulk_set stores, for a concept the target holds no row of, the row
+    memory.set would. An entry has no source resource. A pin, a source duplicate and a
+    text that would take a pin's place are written in their order, one at a time. A batch
+    writes no chunks of a long value, embeds the JSON of a procedure where memory.set
+    embeds its text, and drops an entity of one character."""
+    retype = retype_for(payload["memory_type"], payload["value"])
+    stored_type = retype.memory_type if retype else payload["memory_type"]
+    return (
+        payload.keys() <= _BATCHED_FIELDS
+        and not any(rank[:2])
+        and stored_type != PROCEDURAL_TYPE
+        and not derives_set_chunks(payload["value"], stored_type, payload["memory_key"])
+        and all(len(e) > 1 for e in canonical_entities(payload.get("entities") or []))
+    )
+
+
+async def _batched_rows(
+    run: _Writes, planned: list[_Planned], rank: Callable[[_Planned], _Rank]
+) -> set[Row]:
+    """The target rows of the concepts this run writes in batches: those the target holds
+    no row of (live, proposed, rejected or expired) that both ops store alike
+    (`_bulk_eligible`), whose text no other concept of the bundle shares, and whose type
+    has no retention in the namespace (`_retained_types`). A batch does not compare its
+    entries with each other, so two concepts with one text would both land, and which of
+    them a single write merges into the other would depend on the route each took. None in
+    a dry run, which plans each concept."""
+    if run.args.dry_run:
+        return set()
+    texts = Counter(_merge_text(p) for _, p in planned)
+    held = run.live.keys() | run.rejected.keys() | run.hidden
+    new = [
+        p
+        for c, p in planned
+        if _row_of(p) not in held and _bulk_eligible(p, rank((c, p))) and texts[_merge_text(p)] == 1
+    ]
+    if not new:
+        return set()
+    retained = await _retained_types(run.client, run.org, run.args.namespace)
+    if retained is None:
+        return set()
+    return {_row_of(p) for p in new if p["memory_type"] not in retained}
+
+
+async def _retained_types(client: _Client, org: str, namespace: str) -> set[str] | None:
+    """The memory types the target namespace keeps for a number of days: memory.set gives
+    a new row of one its expiry, and a batch gives it none. None when the namespace's
+    types were not read, by the run or by the target, which then answers none and says so
+    in `degraded`: the run writes each concept on its own."""
+    try:
+        got = await client.post("namespace.get", {"org": org, "namespace": namespace})
+    except RuntimeError as e:
+        got, unread = {}, str(e)
+    else:
+        notes = [str(d) for d in got.get("degraded") or []]
+        unread = "; ".join(d for d in notes if "type_registry_unread" in d)
+    if unread:
+        print(
+            f"  ! the types of namespace {namespace} were not read, so each new concept is "
+            f"written on its own: {unread}",
+            file=sys.stderr,
+        )
+        return None
+    return {
+        str(t.get("memory_type") or "")
+        for t in got.get("tag_registry") or []
+        if isinstance(t, dict) and int(t.get("retention_days") or 0) > 0
+    }
+
+
+async def _send_batches(run: _Writes, concepts: list[_Planned]) -> set[Row]:
+    """Write `concepts`, the batched ones of one group of the write order, with
+    memory.bulk_set: one identity a batch, each in the bundle's order. The rows it
+    returns need no write after it; any other is then written on its own.
+
+    No batch goes before the target answered a memory.set of this run: until then each
+    concept is sent with memory.set. Only memory.set computes the label of a write, from
+    what the run of its token read, and refuses a write whose label the target's readers
+    may not hold (`docs/architecture/labels.md`). That label is one for every concept of a
+    run, so a run whose memory.set was stored sends the rest in batches."""
+    settled: set[Row] = set()
+    by_writer: dict[tuple[str, ...], list[_Planned]] = {}
+    for c, payload in concepts:
+        by_writer.setdefault(_row_of(payload)[:3], []).append((c, payload))
+    for todo in by_writer.values():
+        while todo:
+            if not run.answered:
+                c, payload = todo.pop(0)
+                await _write(run, c, payload)
+                settled.add(_row_of(payload))
+                continue
+            batch, todo = todo[: run.batch], todo[run.batch :]
+            settled |= await _send_batch(run, batch)
+    return settled
+
+
+async def _send_batch(run: _Writes, batch: list[_Planned]) -> set[Row]:
+    """One memory.bulk_set of `batch`, concepts of one identity, and the rows it settled.
+
+    An entry the target stored or merged is counted as memory.set's answer is. One it did
+    neither with (a refusal of that entry alone, such as a blacklisted text) and every
+    concept of a batch the target refused with a 4xx (a text deleted there refuses the whole
+    call) are left to a write of their own, so `_refusal_counts` words every refusal. A
+    batch with no answer, a 5xx, a 408 or 429 (the target is busy: as many single writes
+    would add to its load) or an answer that does not name each entry counts its concepts
+    as failed and sends none again: the next run writes what did not land."""
+    body = {
+        **{k: batch[0][1][k] for k in _IDENTITY},
+        "entries": [_bulk_entry(p) for _, p in batch],
+        # memory.set links no value update; a batch does, by the target's setting, unless
+        # the call says otherwise.
+        "detect_updates": False,
+    }
+    try:
+        out = await run.client.post("memory.bulk_set", body)
+        answers = _batch_answers(out, batch)
+    except RuntimeError as e:
+        if isinstance(e, _OpRefused) and 400 <= e.status < 500 and e.status not in (408, 429):
+            return set()
+        run.n["failed"] += len(batch)
+        print(
+            f"  ✗ {len(batch)} new concepts, {batch[0][0].path} to {batch[-1][0].path}: {e}",
+            file=sys.stderr,
+        )
+        return {_row_of(p) for _, p in batch}
+    settled: set[Row] = set()
+    for (c, payload), res in zip(batch, answers, strict=True):
+        if res is not None:
+            settled.add(_row_of(payload))
+            await _count_stored(run, c, payload, res)
+    unchecked = int(out.get("unchecked") or 0)
+    if unchecked > 0:
+        # The target compares fewer entries of a call with its stored rows than this batch
+        # held: the rest were stored unchecked. Later batches hold what it compares.
+        run.batch = max(1, min(run.batch, len(batch) - unchecked))
+        print(
+            f"  ! {unchecked} new concepts were stored without a conflict check: the target "
+            f"checks fewer entries of a batch; later batches hold {run.batch}",
+            file=sys.stderr,
+        )
+    return settled
+
+
+def _bulk_entry(payload: dict[str, Any]) -> dict[str, Any]:
+    """The memory.bulk_set entry of a new concept's memory.set payload: the payload without
+    the identity the call carries, with the files memory.set would store. A batch stores
+    `files` as sent, where memory.set stores the files the text names for a write that
+    sends none."""
+    entry = {k: v for k, v in payload.items() if k not in _IDENTITY}
+    entry["files"] = files_for_set(
+        payload.get("files"), payload["value"], json.dumps(payload["value"]), None
+    )
+    return entry
+
+
+def _batch_answers(out: dict[str, Any], batch: list[_Planned]) -> list[dict[str, Any] | None]:
+    """What memory.set would answer for each entry of `batch`, read from a memory.bulk_set
+    answer: the verdict of an entry the target stored (`version` above 0), with the
+    `proposed` status when the answer lists its key among the proposals (a target without
+    a review rule lists none); a `merge` verdict for one folded into another key's row, by
+    its text or as a near duplicate; None for an entry the target neither stored nor
+    merged."""
+    written = out.get("written") or []
+    keys = [p["memory_key"] for _, p in batch]
+    if [r.get("memory_key") if isinstance(r, dict) else None for r in written] != keys:
+        raise RuntimeError("memory.bulk_set → an answer that does not name each entry in order")
+    proposed = set(out.get("proposed") or [])
+    folded = out.get("identity_duplicates") or {}
+    answers: list[dict[str, Any] | None] = []
+    for r in written:
+        key, verdict = r["memory_key"], str(r.get("conflict_verdict") or "")
+        if int(r.get("version") or 0) > 0:
+            status = "proposed" if key in proposed else ""
+            answers.append({"conflict_verdict": verdict, "status": status})
+        elif verdict == "merge" or key in folded:
+            answers.append({"conflict_verdict": "merge"})
         else:
-            n["written"] += 1
-            if verdict == "duplicate":
-                _name_idle_pin(c, payload)
-        # The judge runs after the write unless asked to wait: its conflicts arrive as pending.
-        if verdict in ("conflict", "pending"):
-            n[verdict] += 1
-        if args.verify and bundle_actor:
-            n[await _verify(client, org, args, payload, c)] += 1
-    return n
+            answers.append(None)
+    return answers
 
 
 async def _left_as_is(
@@ -2238,7 +2497,7 @@ def _import_bundle(args: argparse.Namespace, root: Path, *, in_folder: bool) -> 
         async with _Client(args, token) as client:
             live_edges: set[tuple[str, str, str]] = set()
             try:
-                live, rejected = await _live_rows(
+                live, rejected, hidden = await _live_rows(
                     client, org, args, keep, with_files=any("files" in p for _, p in planned)
                 )
                 if links and not args.no_links:
@@ -2259,7 +2518,11 @@ def _import_bundle(args: argparse.Namespace, root: Path, *, in_folder: bool) -> 
                     ends = {row[3] for row in keep} | pruned_keys
                     marked = _links_marked_complete(files)
                     n.update(await _prune_links(client, org, args, ends, links, marked=marked))
-            n.update(await _import_concepts(client, org, args, planned, live, rejected, waiting))
+            n.update(
+                await _import_concepts(
+                    _Writes(client, org, args, live, rejected, hidden, waiting), planned
+                )
+            )
             if not args.no_links:
                 n.update(await _import_links(client, org, args, links, unresolved, live_edges))
             if (ev_chunks or ev_digests) and not args.dry_run:

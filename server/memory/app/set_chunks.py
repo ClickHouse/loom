@@ -36,7 +36,11 @@ from server.core.datetimes import naive_utc_now
 from server.embedding.documents import document_vector, document_vectors
 from server.memory.app.chunk_projection import chunk_text_with_ranges, chunk_text_with_truncation
 from server.memory.app.sensitive_passages import embed_chunks_of
-from server.memory.domain.set_chunk_session import SESSION_PREFIX, set_chunk_session_id
+from server.memory.domain.set_chunk_session import (
+    SESSION_PREFIX,
+    derives_set_chunks,
+    set_chunk_session_id,
+)
 
 log = logging.getLogger(__name__)
 
@@ -369,27 +373,10 @@ def plan_set_chunks(
 
 def _chunked_text(value: Any, memory_type: str, memory_key: str, limit: int | None) -> str:
     """The human text of a value that is chunked, or "" when the row's own excerpt holds all
-    of it or the type is not searchable."""
-    from server.memory.domain.embed_text import procedural_text_source
-    from server.memory.domain.import_keys import is_import_key
-    from server.memory.domain.memory_types import is_searchable_type
-
-    if limit is None:
-        # The handler's excerpt limit: what the row's own vector already covers.
-        from server.memory.domain.excerpt import EXCERPT_LIMIT
-
-        limit = EXCERPT_LIMIT
-    if not is_searchable_type(memory_type):
+    of it or the type is not searchable (`derives_set_chunks`)."""
+    if not derives_set_chunks(value, memory_type, memory_key, limit):
         return ""
-    # Measured on the stored JSON, where a non-ASCII character takes six: never shorter
-    # than the text the excerpt is cut from (`build_excerpt` reads those escapes back), so
-    # every value the excerpt clips is chunked, and a value's chunk identities, which
-    # search checks a chunk against, do not depend on its excerpt. The excerpt keeps room
-    # for the key suffix `build_excerpt` adds.
-    if memory_key and not is_import_key(memory_key):
-        limit -= len(f" (#{memory_key})")
-    embedded = procedural_text_source(memory_type, value) or json.dumps(value)
-    return human_text(value, memory_type) if len(embedded) > limit else ""
+    return human_text(value, memory_type)
 
 
 def _chunk_sha(chunk: str) -> str:

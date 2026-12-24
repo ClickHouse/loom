@@ -30,6 +30,7 @@ from server.memory.app import stack as _stack_mod
 from server.memory.app import write as write_mod
 from server.memory.domain.conflicts import ConflictResult
 from server.memory.domain.excerpt import EXCERPT_LIMIT
+from server.memory.domain.set_chunk_session import derives_set_chunks
 from server.memory.store import MemoryRow
 from server.memory.store.rows import build_memory_version_row, identity_key
 from server.settings import settings
@@ -1041,3 +1042,26 @@ async def test_a_failed_relations_step_is_raised_once_the_chunks_are_in(
         await _after_write("", ch=ch)
     assert follows == []
     assert any(r["tombstoned_at"] is None for r in ch.rows_for("loom.memory_chunks"))
+
+
+def test_the_test_of_a_chunked_value_agrees_with_the_chunks_planned() -> None:
+    """Fails when `derives_set_chunks`, which a client reads to send a long value with
+    memory.set, says no for a value memory.set chunks, or yes for one it does not."""
+    key = "decision:" + "0123456789abcdef"
+    statement = ("Spill to disk. Decided sorted runs because they merge. " * 25)[:1178]
+    procedure = {"situation": "the queue stalls", "steps": ["drain the queue. " * 100]}
+    cases = [
+        ("a" * (EXCERPT_LIMIT - 20), "semantic", "lesson", False),  # the excerpt holds it
+        ("a" * EXCERPT_LIMIT, "semantic", "lesson", True),
+        (statement, "decision", key, True),  # the key suffix takes the excerpt's room
+        (statement, "decision", "", False),
+        ("a" * 5000, "episodic", "lesson", False),  # not a searchable type
+        (procedure, "procedural", "runbook", True),  # measured on the procedure's text
+        ({**procedure, "steps": ["drain"], "trace": ["x" * 3000]}, "procedural", "runbook", False),
+    ]
+    for value, memory_type, memory_key, chunked in cases:
+        planned, _ = sc.plan_set_chunks(value, memory_type, memory_key)
+        assert derives_set_chunks(value, memory_type, memory_key) is chunked is bool(planned)
+    # A caller's own limit decides in place of the excerpt's.
+    assert derives_set_chunks("a" * 100, "semantic", "", limit=50)
+    assert not derives_set_chunks("a" * 100, "semantic", "", limit=200)

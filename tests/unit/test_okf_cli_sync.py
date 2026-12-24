@@ -20,12 +20,15 @@ from server.auth import machines
 from server.cli import okf as cli_okf
 from server.core.errors import AuthInsufficientError, LoomServerError, OverloadedError
 from server.core.hashing import sha256_value
+from server.memory.api.models_bulk import MemoryBulkSetInput
 from server.memory.api.models_crud import MemoryGetOutput, _MemoryListEntry
-from server.memory.app import pin_guard
+from server.memory.app import pin_guard, set_chunks
+from server.memory.app.projections import entity_list
 from server.memory.domain import okf_bundle as okf
 from server.memory.domain import okf_evidence as okf_ev
 from server.memory.domain import okf_lint
 from server.memory.domain.edge_relations import canonical_edge
+from server.memory.domain.embed_text import procedural_text_source
 from server.memory.domain.files import files_for_set
 from server.memory.domain.graph_quality import canonical_entities
 from server.memory.domain.procedural_contract import RETYPE_TAG, retype_for
@@ -99,12 +102,19 @@ _STEPS = {"situation": "the queue stalls", "steps": ["drain the queue", "restart
 def _refusal(op: str, status: int, error: LoomServerError) -> cli_okf._OpRefused:
     """What the client raises for the server's `error`, answered with `status`."""
     raw = json.dumps({"detail": error.to_detail()}).encode()
-    return cli_okf._OpRefused(f"{op} → {cli_okf.error_line(status, '', raw)}", raw)
+    return cli_okf._OpRefused(f"{op} → {cli_okf.error_line(status, '', raw)}", raw, status)
 
 
 def _forgotten(op: str) -> cli_okf._OpRefused:
     """What the client raises for the server's refusal of a text deleted there."""
     return _refusal(op, 422, refusals._refused())
+
+
+def _blacklisted(op: str) -> cli_okf._OpRefused:
+    """What the client raises for the server's refusal of a text on its blacklist."""
+    detail = {"code": "BLACKLISTED", "message": "value matches a blacklist pattern"}
+    raw = json.dumps({"detail": detail}).encode()
+    return cli_okf._OpRefused(f"{op} → {cli_okf.error_line(422, '', raw)}", raw, 422)
 
 
 def _no_such_field(op: str, key: str) -> cli_okf._OpRefused:
@@ -117,7 +127,7 @@ def _no_such_field(op: str, key: str) -> cli_okf._OpRefused:
     detail = arg_check.refusal(declared, block)
     assert detail is not None
     raw = json.dumps({"detail": detail}).encode()
-    return cli_okf._OpRefused(f"{op} → {cli_okf.error_line(422, '', raw)}", raw)
+    return cli_okf._OpRefused(f"{op} → {cli_okf.error_line(422, '', raw)}", raw, 422)
 
 
 class _FakeLoom:
@@ -163,6 +173,18 @@ class _FakeLoom:
         self.drops_refused_evidence = True
         # The (session_id, chunk_index) of each chunk memory.import_evidence wrote.
         self.evidence_written: list[tuple[str, int]] = []
+        # The namespace's types, as namespace.get serves them, and what else it answers.
+        self.tag_registry: list[dict[str, Any]] = []
+        self.namespace_note: dict[str, Any] = {}
+        # What memory.bulk_set answers for an entry by its key, storing nothing: a verdict
+        # (`merge`, `blacklisted`), or in `folded` the key of the row that holds its text.
+        # A `conflict` verdict is answered for a stored entry.
+        self.batch_verdicts: dict[str, str] = {}
+        self.folded: dict[str, str] = {}
+        # The texts on the blacklist: memory.set refuses one, a batch stores no entry of one.
+        self.blacklist: set[str] = set()
+        # The entries of one memory.bulk_set that are compared with the stored rows.
+        self.batch_checked = 200
 
     @property
     def edges(self) -> list[dict[str, str]]:
@@ -276,59 +298,18 @@ class _FakeLoom:
         if op == "memory.set":
             if isinstance(body["value"], str) and body["value"] in self.refused:
                 raise _forgotten(op)
-            # A target that labels the value adds its tag, as memory.set does.
-            labels = (
-                ["sensitivity:medium"]
-                if "@" in str(body["value"]) and "sensitivity:medium" not in body["tags"]
-                else []
-            )
-            # A procedural write of a value that is no procedure is stored under another
-            # type with a tag that says so, and the tags the server owns stay the row's own.
-            retype = retype_for(body["memory_type"], body["value"])
-            head = self.rows.get((body["agent"], body["session_id"], body["memory_key"])) or {}
-            sent = [*body["tags"], *(retype.tags if retype else [])]
-            status = "proposed" if self.reviewed or body.get("proposed") else "active"
-            # A proposal's row requires a review, which only a review's decision clears.
-            review = {"status": status, "requires_review": status == "proposed"}
-            if head:
-                # The server's check at its commit: no write but a review's serves a
-                # pending or rejected proposal, or drops its review state (403).
-                try:
-                    enforce_review([{**head, **review}], {"head": head})
-                except AuthInsufficientError as e:
-                    raise _refusal(op, 403, e) from None
-            self.put(
-                body["agent"],
-                body["memory_key"],
-                body["session_id"],
-                user_id=body["user_id"],
-                memory_type=retype.memory_type if retype else body["memory_type"],
-                confidence=body["confidence"],
-                source_trace=body["source_trace"],
-                value=body["value"],
-                valid_at=body.get("valid_at"),
-                valid_to=body.get("valid_to"),
-                tags=[*carry_state(sent, head.get("tags") or []), *labels],
-                **review,
-                actor=self.actor,
-                entities=canonical_entities(body.get("entities") or []),
-                pinned=body.get("pinned", False),
-                files=files_for_set(body.get("files"), body["value"], str(body["value"]), None),
-                # Stored as sent: a write without one leaves the row without a source.
-                source_resource_id=body.get("source_resource_id", ""),
-                content_sha256=sha256_value(body["value"]),
-                # The target labels a value it reads as a secret high, as memory.set does.
-                sensitivity="high" if "test-secret" in str(body["value"]) else "",
-                # The server derives `imported` from an okf: trace when none is declared.
-                source_class=body.get("source_class")
-                or ("imported" if body["source_trace"].startswith("okf:") else "asserted"),
-                verification="none",
-            )
+            if isinstance(body["value"], str) and body["value"] in self.blacklist:
+                raise _blacklisted(op)
+            status = self._store(op, body)
             if body.get("proposed"):
                 return {"status": "proposed"}  # the rule is not read, so it adds no advisory
-            if self.reviewed:
+            if status == "proposed":
                 return {"status": "proposed", "advisories": [SET_ADVISORY]}
             return {"status": "active"}
+        if op == "memory.bulk_set":
+            return self._bulk_set(body)
+        if op == "namespace.get":
+            return {"found": True, "tag_registry": self.tag_registry, **self.namespace_note}
         if op == "memory.link":
             edge = canonical_edge(body["from_key"], body["to_key"], body["relation"])
             row = (edge.from_key, edge.to_key, edge.relation, self.author)
@@ -372,6 +353,107 @@ class _FakeLoom:
             return {"tombstoned": True}
         raise AssertionError(op)
 
+    def _store(self, op: str, body: dict[str, Any]) -> str:
+        """Store the row of a memory.set `body`, or of a memory.bulk_set entry under its
+        call's identity, and return its status. A batch stores what it does not derive:
+        the files as sent, no entity of one character, no expiry from the type's retention,
+        no chunks of a long value, and the JSON of a procedure as its embedded text."""
+        batch = op == "memory.bulk_set"
+        # A target that labels the value adds its tag, as memory.set does.
+        labels = (
+            ["sensitivity:medium"]
+            if "@" in str(body["value"]) and "sensitivity:medium" not in body["tags"]
+            else []
+        )
+        # A procedural write of a value that is no procedure is stored under another
+        # type with a tag that says so, and the tags the server owns stay the row's own.
+        retype = retype_for(body["memory_type"], body["value"])
+        memory_type = retype.memory_type if retype else body["memory_type"]
+        head = self.rows.get((body["agent"], body["session_id"], body["memory_key"])) or {}
+        sent = [*body["tags"], *(retype.tags if retype else [])]
+        status = "proposed" if self.reviewed or body.get("proposed") else "active"
+        # A proposal's row requires a review, which only a review's decision clears.
+        review = {"status": status, "requires_review": status == "proposed"}
+        if head:
+            # The server's check at its commit: no write but a review's serves a
+            # pending or rejected proposal, or drops its review state (403).
+            try:
+                enforce_review([{**head, **review}], {"head": head})
+            except AuthInsufficientError as e:
+                raise _refusal(op, 403, e) from None
+        entities = body.get("entities") or []
+        retained = {t["memory_type"] for t in self.tag_registry if t.get("retention_days")}
+        self.put(
+            body["agent"],
+            body["memory_key"],
+            body["session_id"],
+            user_id=body["user_id"],
+            memory_type=memory_type,
+            confidence=body["confidence"],
+            source_trace=body["source_trace"],
+            value=body["value"],
+            valid_at=body.get("valid_at"),
+            valid_to=body.get("valid_to"),
+            tags=[*carry_state(sent, head.get("tags") or []), *labels],
+            **review,
+            actor=self.actor,
+            entities=entity_list(entities) if batch else canonical_entities(entities),
+            pinned=body.get("pinned", False),
+            files=list(body.get("files") or [])
+            if batch
+            else files_for_set(body.get("files"), body["value"], str(body["value"]), None),
+            # Stored as sent: a write without one leaves the row without a source.
+            source_resource_id=body.get("source_resource_id", ""),
+            content_sha256=sha256_value(body["value"]),
+            # The target labels a value it reads as a secret high, as memory.set does.
+            sensitivity="high" if "test-secret" in str(body["value"]) else "",
+            # The server derives `imported` from an okf: trace when none is declared.
+            source_class=body.get("source_class")
+            or ("imported" if body["source_trace"].startswith("okf:") else "asserted"),
+            verification="none",
+            # What only memory.set derives: the expiry of a type the namespace keeps for a
+            # number of days, the chunks of a long value and a procedure's text.
+            expires=not batch and body["memory_type"] in retained,
+            chunks=0
+            if batch
+            else len(set_chunks.plan_set_chunks(body["value"], memory_type, body["memory_key"])[0]),
+            embedded=(not batch and procedural_text_source(memory_type, body["value"]))
+            or json.dumps(body["value"]),
+        )
+        return status
+
+    def _bulk_set(self, body: dict[str, Any]) -> dict[str, Any]:
+        """memory.bulk_set: one result for each entry in order. A text deleted here refuses
+        the whole call; an entry with a verdict of its own stores nothing; the entries past
+        `batch_checked` are stored and counted as unchecked."""
+        MemoryBulkSetInput.model_validate(body)  # the server refuses a body its model does not
+        entries = body["entries"]
+        if any(isinstance(e["value"], str) and e["value"] in self.refused for e in entries):
+            raise _forgotten("memory.bulk_set")
+        identity = {k: body[k] for k in ("org", "namespace", "agent", "user_id", "session_id")}
+        out: dict[str, Any] = {"written": [], "merged": [], "identity_duplicates": {}}
+        if self.reviewed:
+            out["proposed"] = []  # a server without the review rule answers no such list
+        for e in entries:
+            key = e["memory_key"]
+            verdict = self.batch_verdicts.get(key, "")
+            if isinstance(e["value"], str) and e["value"] in self.blacklist:
+                verdict = "blacklisted"
+            result = {"memory_key": key, "version": 0, "conflict_verdict": verdict}
+            if key in self.folded:
+                out["identity_duplicates"][key] = self.folded[key]
+                out["merged"].append(key)
+                result["conflict_verdict"] = ""
+            elif verdict == "merge":
+                out["merged"].append(key)
+            elif verdict in ("", "conflict"):
+                if self._store("memory.bulk_set", {**identity, **e}) == "proposed":
+                    out["proposed"].append(key)
+                result["version"] = self.version
+            out["written"].append(result)
+        out["unchecked"] = max(0, len(entries) - self.batch_checked)
+        return out
+
     async def __aenter__(self) -> _FakeLoom:
         return self
 
@@ -386,7 +468,7 @@ class _FakeLoom:
         return [
             op
             for op, _ in self.calls
-            if op in ("memory.set", "memory.link", "memory.delete_version")
+            if op in ("memory.set", "memory.bulk_set", "memory.link", "memory.delete_version")
         ]
 
 
@@ -412,7 +494,7 @@ class _Deployment:
         rows = [{"namespace": ns, "kind": "memory"} for ns in sorted(self.by_namespace)]
         if op == "namespace.list":
             if self.listing_refused:
-                raise cli_okf._OpRefused("namespace.list → HTTP 503", b'{"detail": {}}')
+                raise cli_okf._OpRefused("namespace.list → HTTP 503", b'{"detail": {}}', 503)
             code = {
                 "member": "AUTH_INSUFFICIENT",
                 "delegated": "AUTH_INSUFFICIENT",  # _check_creator refuses first
@@ -420,7 +502,7 @@ class _Deployment:
             }.get(self.caller)
             if code:
                 refusal = json.dumps({"detail": {"code": code}}).encode()
-                raise cli_okf._OpRefused(f"namespace.list → {code}", refusal)
+                raise cli_okf._OpRefused(f"namespace.list → {code}", refusal, 403)
             if any("restricted_unread" in n for n in self.notes):
                 return {"rows": [], "degraded": self.notes}  # with the restricted set unread
             listed = [*rows, {"namespace": "code-x", "kind": "code"}]
@@ -2473,7 +2555,7 @@ def test_only_a_refused_withdraw_version_reads_as_an_older_target(detail: dict[s
     """Fails when a refusal that is not the 422 `UNKNOWN_ARGUMENT` naming
     `withdraw_version` loses the server's own line to the older-target one."""
     raw = json.dumps({"detail": detail}).encode()
-    refused = cli_okf._OpRefused("memory.delete_version → HTTP 422", raw)
+    refused = cli_okf._OpRefused("memory.delete_version → HTTP 422", raw, 422)
     assert cli_okf._not_withdrawn(refused) == ""
     assert cli_okf._not_withdrawn(RuntimeError("memory.delete_version → no answer")) == ""
 
@@ -2725,7 +2807,7 @@ def _pin_refuses_every_set(loom: _FakeLoom, monkeypatch: pytest.MonkeyPatch) -> 
     async def refuses(op: str, body: dict[str, Any]) -> dict[str, Any]:
         if op == "memory.set":
             raw = json.dumps({"detail": pin_guard.pinned_refusal("a", "").detail}).encode()
-            raise cli_okf._OpRefused(f"{op} → HTTP 409 PINNED_CONFLICT", raw)
+            raise cli_okf._OpRefused(f"{op} → HTTP 409 PINNED_CONFLICT", raw, 409)
         return await serve(op, body)
 
     monkeypatch.setattr(loom, "post", refuses)
@@ -3860,3 +3942,354 @@ def test_an_export_marks_its_links_complete_only_when_it_read_every_one(
     loom.edge_page = {}
     capped = _export(tmp_path / "capped", "--limit", "1", links=True)
     assert "complete" not in capped and "links_complete" not in capped
+
+
+# ------------------------------------------------------------------
+# new concepts in batches
+# ------------------------------------------------------------------
+
+
+def _new(count: int, **over: Any) -> list[dict[str, Any]]:
+    """`count` concepts with a text each, in the order a bundle holds them."""
+    return [_entry(f"k{i:03d}", **over) for i in range(count)]
+
+
+def _batches(loom: _FakeLoom) -> list[list[str]]:
+    """The keys of each memory.bulk_set sent, in the order of its entries."""
+    return [
+        [e["memory_key"] for e in b["entries"]] for op, b in loom.calls if op == "memory.bulk_set"
+    ]
+
+
+def _set_keys(loom: _FakeLoom) -> list[str]:
+    return [key for key, _ in _sets(loom)]
+
+
+def _stored(loom: _FakeLoom) -> dict[tuple[str, str, str], dict[str, Any]]:
+    """The rows a fake holds, without the version a write order gives them."""
+    return {k: {f: v for f, v in r.items() if f != "version"} for k, r in loom.rows.items()}
+
+
+def test_new_concepts_go_in_batches_of_200_after_one_memory_set(
+    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a first import sends a memory.set per concept, a batch past 200
+    entries, a batch before the target answered one memory.set, an entry out of the
+    bundle's order, or a second run that writes or reads the namespace's types."""
+    root = _bundle(tmp_path / "b", _new(450))
+    assert _run(root) == 0
+    keys = [f"k{i:03d}" for i in range(450)]
+    assert _set_keys(loom) == ["k000"]
+    assert _batches(loom) == [keys[1:201], keys[201:401], keys[401:]]
+    ops = [op for op, _ in loom.calls]
+    assert ops.count("namespace.get") == 1
+    assert ops.index("memory.set") < ops.index("memory.bulk_set")
+    for op, body in loom.calls:
+        if op == "memory.bulk_set":
+            sent = {k: v for k, v in body.items() if k != "entries"}
+            assert sent == {
+                "org": "acme",
+                "namespace": "dst",
+                "agent": "okf-sync",
+                "user_id": "-",
+                "session_id": "-",
+                "detect_updates": False,
+            }
+    assert len(loom.rows) == 450
+    assert "450 rows from the bundle into acme/dst: 450 written, 0 unchanged, 0 failed" in (
+        capsys.readouterr().out
+    )
+
+    loom.calls.clear()
+    assert _run(root) == 0
+    assert loom.writes() == [] and "namespace.get" not in [op for op, _ in loom.calls]
+    assert "0 written, 450 unchanged, 0 failed" in capsys.readouterr().out
+
+
+_LONG = "The merge queue stalls when a part is detached during a fetch. " * 30
+_ONE_TEXT = "Two keys hold this one sentence."
+
+
+@pytest.mark.parametrize(
+    ("single", "registry"),
+    [
+        pytest.param([_entry("x", source_resource_id="doc://runbook")], [], id="source"),
+        pytest.param([_entry("x", pinned=True)], [], id="pin"),
+        pytest.param([_entry("x", status="duplicate")], [], id="source-duplicate"),
+        pytest.param([_entry("x", value=_LONG)], [], id="long-value"),
+        pytest.param(
+            [_entry("x", value=_ONE_TEXT), _entry("y", value=_ONE_TEXT)], [], id="repeated-text"
+        ),
+        pytest.param([_entry("x", memory_type="procedural", value=_STEPS)], [], id="procedure"),
+        pytest.param([_entry("x", entities=["C", "MergeTree"])], [], id="short-entity"),
+        pytest.param(
+            [_entry("x", memory_type="preference")],
+            [{"memory_type": "preference", "retention_days": 30}],
+            id="retained-type",
+        ),
+    ],
+)
+def test_a_concept_the_two_ops_store_differently_is_written_by_memory_set(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    single: list[dict[str, Any]],
+    registry: list[dict[str, Any]],
+) -> None:
+    """Fails when a concept memory.bulk_set would store another row for than memory.set
+    goes into a batch: the rows of the import then differ from those an import that sends
+    every concept with memory.set stores."""
+    names_a_file = _entry("k9", value="The retry loop in src/retry.py gives up after 3 tries.")
+    entries = [*_new(3), names_a_file, *single]
+    stored = []
+    for route in ("batched", "set-only"):
+        fake = _FakeLoom()
+        fake.tag_registry = registry
+        with monkeypatch.context() as m:
+            m.setattr(cli_okf, "_Client", lambda *_a, fake=fake: fake)
+            if route == "set-only":
+                m.setattr(cli_okf, "_bulk_eligible", lambda *_a: False)
+            assert _run(_bundle(tmp_path / route, entries)) == 0
+        stored.append((_set_keys(fake), _batches(fake), _stored(fake)))
+    (sets, batches, rows), (only_sets, no_batches, only_rows) = stored
+    kept = {e["memory_key"] for e in single}
+    assert kept <= set(sets) and not kept & {key for batch in batches for key in batch}
+    assert batches == [["k001", "k002", "k9"]] and no_batches == []
+    assert len(only_sets) == len(entries) and rows == only_rows
+    assert rows[("okf-sync", "-", "k9")]["files"] == ["src/retry.py"]
+
+
+def test_a_concept_whose_row_the_target_holds_is_written_by_memory_set(
+    tmp_path: Path, loom: _FakeLoom, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a changed text, changed metadata, a changed concept over a pending
+    proposal or a rejected row, or a concept whose row expired goes into a batch."""
+    monkeypatch.setattr(cli_okf, "_now", lambda: _CLOCK)
+    loom.reviewed = True
+    assert _run(_bundle(tmp_path / "p", [_entry("proposed"), _entry("rejected")])) == 0
+    loom.decide("rejected", "reject")
+    loom.reviewed = False
+    kept = [_entry("text"), _entry("tags"), _entry("expired")]
+    assert _run(_bundle(tmp_path / "1", [*kept, _entry("proposed"), _entry("rejected")])) == 0
+    loom.rows[("okf-sync", "-", "expired")]["expires_at"] = "2026-09-01T11:59:59"
+    loom.calls.clear()
+
+    changed = [
+        _entry("text", value="The text changed."),
+        _entry("tags", tags=["lesson", "storage"]),
+        _entry("expired"),
+        _entry("proposed", value="The proposal changed."),
+        _entry("rejected", value="The rejected text changed."),
+    ]
+    assert _run(_bundle(tmp_path / "2", [*changed, *_new(3)])) == 0
+    # The write over the rejected proposal is refused and sent again as a proposal.
+    assert sorted(set(_set_keys(loom))) == [
+        "expired",
+        "k000",
+        "proposed",
+        "rejected",
+        "tags",
+        "text",
+    ]
+    assert _batches(loom) == [["k001", "k002"]]
+
+
+def test_each_identity_gets_batches_of_its_own(tmp_path: Path, loom: _FakeLoom) -> None:
+    """Fails when concepts of two writers share a memory.bulk_set, whose identity is the
+    call's: one of them would be stored under the other's agent."""
+    entries = [
+        *[_entry(f"a{i}", agent="writer-a") for i in range(3)],
+        *[_entry(f"b{i}", agent="writer-b") for i in range(2)],
+    ]
+    assert _run(_bundle(tmp_path / "b", entries), agent=None) == 0
+    assert _set_keys(loom) == ["a0"]
+    sent = [
+        (b["agent"], [e["memory_key"] for e in b["entries"]])
+        for op, b in loom.calls
+        if op == "memory.bulk_set"
+    ]
+    assert sent == [("writer-a", ["a1", "a2"]), ("writer-b", ["b0", "b1"])]
+    assert {(a, k) for a, _s, k in loom.rows} == {
+        *[("writer-a", f"a{i}") for i in range(3)],
+        *[("writer-b", f"b{i}") for i in range(2)],
+    }
+
+
+def test_batches_go_before_the_single_writes_of_their_group_and_pins_after_both(
+    tmp_path: Path, loom: _FakeLoom
+) -> None:
+    """Fails when a group's batches are sent after its single writes, or when a batch
+    of concepts that do not pin is sent after a pin."""
+    assert _run(_bundle(tmp_path / "1", [_entry("a")])) == 0
+    loom.calls.clear()
+    entries = [_entry("a", value="The text changed."), *_new(3), _entry("z", pinned=True)]
+    assert _run(_bundle(tmp_path / "2", entries)) == 0
+    sent = [
+        (op, b.get("memory_key") or [e["memory_key"] for e in b["entries"]])
+        for op, b in loom.calls
+        if op in ("memory.set", "memory.bulk_set")
+    ]
+    assert sent == [
+        ("memory.set", "k000"),  # the first new concept, before any batch
+        ("memory.bulk_set", ["k001", "k002"]),
+        ("memory.set", "a"),
+        ("memory.set", "z"),
+    ]
+
+
+def test_each_result_of_a_batch_is_counted_as_the_answer_of_a_memory_set(
+    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an entry the target merged, folded into the row that holds its text or
+    flagged conflicted is counted as plainly written, and when an entry it stored nothing
+    for is not sent again on its own, where memory.set words the refusal."""
+    loom.batch_verdicts = {"k002": "merge", "k003": "conflict"}
+    loom.folded = {"k004": "k001"}
+    loom.blacklist = {_entry("k005")["value"]}
+    assert _run(_bundle(tmp_path / "b", _new(7))) == 1
+    assert _batches(loom) == [[f"k00{i}" for i in range(1, 7)]]
+    assert _set_keys(loom) == ["k000", "k005"]  # the first, then the entry not stored
+    assert sorted(k for _a, _s, k in loom.rows) == ["k000", "k001", "k003", "k006"]
+    out, err = capsys.readouterr()
+    assert "7 rows from the bundle into acme/dst: 4 written, 0 unchanged, 1 failed" in out
+    assert "2 merged into another key" in out and "(1 flagged conflicted, " in out
+    assert "✗ semantic/k005.md: memory.set → HTTP 422 BLACKLISTED" in err
+
+
+def test_a_batch_under_a_review_rule_is_counted_as_proposals(
+    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the entries a batch's answer lists as proposals are counted as written,
+    or their keys are not named among the writes that wait for an administrator."""
+    loom.reviewed = True
+    assert _run(_bundle(tmp_path / "b", _new(4))) == 0
+    assert _batches(loom) == [["k001", "k002", "k003"]]
+    assert {r["status"] for r in loom.rows.values()} == {"proposed"}
+    out = capsys.readouterr().out
+    assert "0 written, 4 stored as proposals, 0 unchanged, 0 failed" in out
+    assert "4 writes are stored as proposals" in out
+    assert all(f"\n  k00{i}\n" in out for i in range(4))
+
+
+def test_a_batch_that_holds_a_deleted_text_is_sent_again_one_concept_at_a_time(
+    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the 422 a text deleted at the target answers a whole batch with fails
+    the batch's other concepts, or counts the refused concept as failed."""
+    loom.refused = {_entry("k003")["value"]}
+    assert _run(_bundle(tmp_path / "b", _new(6))) == 0
+    assert _batches(loom) == [[f"k00{i}" for i in range(1, 6)]]
+    assert _set_keys(loom) == [f"k00{i}" for i in range(6)]
+    assert sorted(k for _a, _s, k in loom.rows) == ["k000", "k001", "k002", "k004", "k005"]
+    out = capsys.readouterr().out
+    assert "  skipped semantic/k003.md: refused by a previous deletion" in out
+    assert "5 written, 0 unchanged, 0 failed, 1 refused by a previous deletion" in out
+
+
+def _unanswered(op: str) -> RuntimeError:
+    return RuntimeError(f"{op} → no answer (ReadTimeout: )")
+
+
+def _unavailable(op: str) -> RuntimeError:
+    return _refusal(op, 503, OverloadedError("busy"))
+
+
+def _busy(op: str) -> RuntimeError:
+    """The request pool's refusal of a batch op, still answered after the one resend."""
+    detail = {"code": "SERVER_BUSY", "message": "busy", "criticality": "batch", "retry_after_s": 1}
+    raw = json.dumps({"detail": detail}).encode()
+    return cli_okf._OpRefused(f"{op} → {cli_okf.error_line(429, '', raw)}", raw, 429)
+
+
+@pytest.mark.parametrize("failure", [_unanswered, _unavailable, _busy, None])
+def test_a_batch_without_an_answer_counts_its_concepts_failed_and_sends_none_again(
+    tmp_path: Path,
+    loom: _FakeLoom,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    failure: Any,
+) -> None:
+    """Fails when a batch with no answer, a 5xx, a 429 of a busy target or an answer that
+    does not name each entry is sent again as single writes (a target that is failing or
+    busy would get 200 more calls), or when its concepts are not counted as failed."""
+    serve = loom.post
+
+    async def post(op: str, body: dict[str, Any]) -> dict[str, Any]:
+        if op != "memory.bulk_set":
+            return await serve(op, body)
+        loom.calls.append((op, body))
+        if failure is not None:
+            raise failure(op)
+        return {"written": [{"memory_key": "k001", "version": 1}]}  # of four entries
+
+    monkeypatch.setattr(loom, "post", post)
+    assert _run(_bundle(tmp_path / "b", _new(5))) == 1
+    assert _set_keys(loom) == ["k000"] and len(_batches(loom)) == 1
+    out, err = capsys.readouterr()
+    assert "1 written, 0 unchanged, 4 failed" in out
+    assert err.count("✗") == 1
+    assert "✗ 4 new concepts, semantic/k001.md to semantic/k004.md: memory.bulk_set → " in err
+
+
+def test_entries_the_target_did_not_check_shrink_the_next_batches(
+    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the batches after one the target checked only in part still hold more
+    entries than it checks, or the run does not say how many it stored unchecked."""
+    loom.batch_checked = 150
+    assert _run(_bundle(tmp_path / "b", _new(450))) == 0
+    assert [len(batch) for batch in _batches(loom)] == [200, 150, 99]
+    err = capsys.readouterr().err
+    assert err.count("stored without a conflict check") == 1
+    assert "! 50 new concepts were stored without a conflict check" in err
+    assert "later batches hold 150" in err
+
+
+def test_a_dry_run_plans_each_new_concept_and_sends_nothing(
+    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a dry run sends a batch, a memory.set or the read of the namespace's
+    types, or stops printing a line for each concept it would write."""
+    assert _run(_bundle(tmp_path / "b", _new(5)), "--dry-run") == 0
+    assert loom.writes() == [] and "namespace.get" not in [op for op, _ in loom.calls]
+    out = capsys.readouterr().out
+    assert all(f"  semantic/k00{i}.md → semantic:k00{i} " in out for i in range(5))
+    assert "dry run: 5 of 5 rows (0 unchanged)" in out
+
+
+@pytest.mark.parametrize("unread", ["refused", "in part"])
+def test_a_run_that_cannot_read_the_namespaces_types_sends_no_batch(
+    tmp_path: Path,
+    loom: _FakeLoom,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    unread: str,
+) -> None:
+    """Fails when a run that does not know which types the namespace keeps for a number
+    of days sends a batch (a row of such a type would get no expiry), or fails the run."""
+    if unread == "refused":
+        _failing(loom, monkeypatch, "namespace.get")
+    else:
+        loom.namespace_note = {"degraded": ["namespace: type_registry_unread (timeout)"]}
+    assert _run(_bundle(tmp_path / "b", _new(4))) == 0
+    assert _batches(loom) == [] and _set_keys(loom) == [f"k00{i}" for i in range(4)]
+    out, err = capsys.readouterr()
+    assert "4 written, 0 unchanged, 0 failed" in out
+    assert "the types of namespace dst were not read, so each new concept is written" in err
+
+
+def test_no_batch_is_sent_before_the_target_answers_a_memory_set(
+    tmp_path: Path, loom: _FakeLoom, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a run whose every memory.set the target refuses stores a concept
+    through a batch, or when a run stops batching after one refused memory.set."""
+    loom.refused = {_entry("k000")["value"]}
+    assert _run(_bundle(tmp_path / "1", _new(5))) == 0
+    assert _set_keys(loom) == ["k000", "k001"]  # the second is the first one answered
+    assert _batches(loom) == [["k002", "k003", "k004"]]
+
+    refusing = _FakeLoom()
+    monkeypatch.setattr(cli_okf, "_Client", lambda *_a: refusing)
+    _failing(refusing, monkeypatch, "memory.set")
+    assert _run(_bundle(tmp_path / "2", _new(5))) == 1
+    assert _batches(refusing) == [] and refusing.rows == {}
+    assert _set_keys(refusing) == [f"k00{i}" for i in range(5)]

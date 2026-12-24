@@ -149,8 +149,10 @@ import to stable keys and memory types, then [preview the import in an empty tes
 ## Import
 
 `loom import DIR --namespace NS` lints first and refuses a bundle with critical findings
-unless `--force-import` (`--no-lint` skips the gate). It then writes each concept through
-`memory.set`, subject to conflict detection, the blacklist and the audit log. Without
+unless `--force-import` (`--no-lint` skips the gate). It then writes each changed concept
+through `memory.set`, and the concepts the target holds no row of
+[in batches](#new-concepts-in-batches) through `memory.bulk_set`, both subject to conflict
+detection, the blacklist and the audit log. Without
 `--agent`, each row comes back under the agent, user and session the concept records
 (`loom.agent`, `loom.user_id`, `loom.session_id`; `okf-import` for a concept that names
 no agent). With `--agent`, every row is written under that agent, and under `--user-id`
@@ -368,6 +370,59 @@ upgraded target prunes the copies ([guards](../../operations/okf-sync.md#guards)
 `--dry-run` sends no delete, so it does not show this refusal.
 [Copying a namespace to another Loom](../../operations/okf-sync.md) runs export and
 import on a schedule.
+
+### New concepts in batches
+
+A concept the target holds no row of is written with others like it, 200 to a
+`memory.bulk_set`, each batch under one agent, user and session: a first import of a
+large bundle sends one write request for 200 concepts in place of one for each. In each
+group of the write order (the concepts that do not pin, the pins, those written after the
+pins), the batches go before the concepts written on their own.
+
+Only a concept that `memory.bulk_set` stores as `memory.set` would goes into a batch.
+These are written on their own, with `memory.set`:
+
+- a concept whose key the target holds a row of: live, a pending proposal, rejected or
+  expired;
+- a concept that names a source (`sources:`), that pins, that is a duplicate at the
+  source, or that holds the text of a pinned concept under another key;
+- a concept whose text another concept of the bundle holds too: a batch does not compare
+  its entries with each other;
+- a value long enough that `memory.set` splits it into
+  [verbatim chunks](../memory/writing.md#keys-and-values), which a batch does not write;
+- a procedure (a `procedural` concept whose value is a procedure body), which `memory.set`
+  embeds by its text and a batch by its JSON;
+- a concept with an entity of one character, which a batch drops;
+- a concept of a memory type the namespace keeps for a number of days
+  ([`retention_days`](../memory/retention-and-erasure.md#configured-retention) on the
+  type): `memory.set` gives the row its expiry and a batch gives it none. The run reads the
+  namespace's types with `namespace.get` before its first batch. When that read fails or
+  is answered in part, the run says so on standard error and writes every concept on its
+  own;
+- the first new concept of a run, and each one after it until the target answers one.
+  `memory.set` computes [a write's label](../../architecture/labels.md#computing-a-writes-label)
+  from what the run's token read and refuses a write its target's readers may not hold; a
+  batch computes none. So no batch goes before the target answered a `memory.set` of the
+  run.
+
+A batch differs from as many `memory.set` calls in three ways. Two new concepts whose
+texts are close but not equal, sent in one batch, both land: neither is judged against
+the other, where a `memory.set` of the second would have been judged against the first.
+No batched concept is counted as awaiting a conflict verdict. And the audit log holds one
+row for the batch, which names its keys, in place of one row for each concept.
+
+An entry the target stores nothing for (a blacklisted text, a text close to a pinned row,
+a text a required suite holds) is sent again on its own. So is every concept of a batch
+the target refuses with a 4xx, as it does when one entry holds a
+[text deleted there](#a-text-deleted-at-the-target). Each is then counted and named as
+any other concept is. A batch the target does not answer, answers with a 5xx or turns
+away as busy (408 or 429) counts its concepts as failed and names the first and the last
+of them on one line, and the run exits 1; it sends none of them again, and the next run
+writes those that did not land.
+When the target compares fewer entries of a batch with its stored rows than the batch
+held (`LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES` below 200), the run says how many it stored
+unchecked and sends smaller batches from then on. `--dry-run` plans each concept and
+sends no batch.
 
 ### A copy rejected at the target
 
