@@ -6,7 +6,7 @@ and asks, for each, a helper that takes one namespace (the gate, its classificat
 trunk) derives them again per entry: the entries squared, on the event loop, and no
 other request is answered until it ends. A read that asks each of a namespace's memories
 for the trunk its tag names derives them per memory, and a label scope that asks the gate
-about each namespace its label sets name derives them per namespace.
+about each namespace its removals and label sets name derives them per namespace.
 
 The entries here go through the real configuration parse and the real gate: two orgs,
 repositories of several branches whose trunk is neither first nor last, a branch added

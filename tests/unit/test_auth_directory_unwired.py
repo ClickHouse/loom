@@ -39,13 +39,6 @@ def test_an_unwired_lookup_raises_the_unavailable_class(unwired: None) -> None:
         directory.directory()
 
 
-def test_a_block_of_one_derivation_opens_unwired(unwired: None) -> None:
-    """Fails when a caller about to ask the gate about many namespaces cannot open the
-    block in a process with no directory: each lookup inside raises as it does outside."""
-    with directory.code_entries_once(), pytest.raises(directory.ClassificationUnavailable):
-        directory.directory()
-
-
 @pytest.mark.asyncio
 async def test_the_authorization_gate_refuses(
     unwired: None, monkeypatch: pytest.MonkeyPatch
@@ -55,6 +48,21 @@ async def test_the_authorization_gate_refuses(
 
     monkeypatch.setattr(authz, "grant_role_for", _grant)
     with pytest.raises(PermissionError, match="cannot access"):
+        await authz.check_authorized(_auth(), Role.VIEWER, org=ORG, namespace=NS)
+
+
+@pytest.mark.asyncio
+async def test_the_code_entries_block_opens_without_a_directory(
+    unwired: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a caller about to ask the gate about many namespaces cannot open the
+    block in a process with no directory, or when a check inside it does not refuse."""
+
+    async def _grant(org: str, ns: str, subject: str) -> Role:
+        return Role.ADMIN
+
+    monkeypatch.setattr(authz, "grant_role_for", _grant)
+    with directory.code_entries_once(), pytest.raises(PermissionError, match="cannot access"):
         await authz.check_authorized(_auth(), Role.VIEWER, org=ORG, namespace=NS)
 
 

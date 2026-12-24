@@ -205,16 +205,16 @@ def repositories_read_once(namespaces: Sequence[str] | None = None) -> Iterator[
         _repositories.reset(token)
 
 
-def code_entries_once() -> AbstractContextManager[None]:
-    """`NamespaceDirectory.code_entries_once` of the wired directory, for a caller about to
-    ask the gate about many namespaces; nothing without one."""
-    return nullcontext() if _directory is None else _directory.code_entries_once()
-
-
 def repositories_read() -> dict[str, frozenset[str]] | None:
     """The repositories read inside `repositories_read_once`, by org, for the directory
     to fill and answer from; None outside it."""
     return _repositories.get()
+
+
+def code_entries_once() -> AbstractContextManager[None]:
+    """`NamespaceDirectory.code_entries_once` of the wired directory, for a caller about to
+    ask the gate about many namespaces; nothing without one."""
+    return nullcontext() if _directory is None else _directory.code_entries_once()
 
 
 __all__ = [
