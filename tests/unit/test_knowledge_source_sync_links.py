@@ -122,7 +122,7 @@ def test_a_turn_records_its_tally() -> None:
     tally.add(WriteCounts(written=2, refused={"self_link": 1, "relation_unknown": 1}))
     detail: dict[str, Any] = {}
     source_sync._record_turn(
-        detail, source_sync.TurnResult(links=tally), "2026-01-02T00:00:00+00:00"
+        detail, source_sync.TurnResult(links=tally), "2026-01-02T00:00:00+00:00", transcribing=False
     )
     shown = sync_of(json.dumps(detail))
     assert {k: v for k, v in shown.items() if k.startswith("links_")} == {

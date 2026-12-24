@@ -302,6 +302,12 @@ settings:
   # unrecorded and the view stays stopped until a retry. [restart]
   # migrate_view_drain_timeout_s: 900
 
+  # Seconds `loom doctor --rollback-to` waits for each of its scans: the bot writers'
+  # reads of the request ledger and the audit rows, and the labelled state's read of
+  # every row of each labelled table. Past it the line fails; raise it where a scan runs
+  # longer. [restart]
+  # doctor_rollback_scan_timeout_s: 600.0
+
   # --- vector search ---
 
   # Send `vector_search_use_quantized_codes = 1` on vector-ranked reads whose column has

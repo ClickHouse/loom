@@ -144,6 +144,7 @@ function ProbeResult({
   subject,
   connected = false,
   slack = false,
+  transcribe = false,
   before,
   children,
 }: {
@@ -153,6 +154,8 @@ function ProbeResult({
   connected?: boolean;
   /** A slack source's probe: its channels, never documents. */
   slack?: boolean;
+  /** A recording source that transcribes a meeting with no transcript from its audio. */
+  transcribe?: boolean;
   /** What the review says ahead of the probe: where the copies go and through which account. */
   before?: ReactNode;
   children?: ReactNode;
@@ -190,7 +193,7 @@ function ProbeResult({
       )}
       {!connected && missingScopeLine(probe) && <p className="text-xs text-text-muted">{missingScopeLine(probe)}</p>}
       {!connected &&
-        missingScopesLines(probe).map((line) => (
+        missingScopesLines(probe, transcribe).map((line) => (
           <p key={line} className="text-xs text-text-muted">
             {line}
           </p>
@@ -854,6 +857,7 @@ function SourceRegistration({
         <ProbeResult
           connected={connected}
           slack={slack}
+          transcribe={form.kind === "recording" && form.recordingTranscribe}
           probe={slack ? { ...checked.probe, channels: checked.channels } : checked.probe}
           subject={
             slack
