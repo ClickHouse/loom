@@ -165,7 +165,6 @@
 06698a0fc8e4	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 067043f1b9be	SELECT count() AS n FROM loom.code_test_facets WHERE org = {org:String} AND namespace = {ns:String}
 06727de43669	SELECT c.category_id AS category_id, count() AS rows FROM (SELECT memory_key, category_id FROM loom.memory_categories FINAL WHERE org = {org:String} AND namespace IN {lk_n:Array(String)} AND tombstone
-0677e87f9a57	SELECT memory_key, groupUniqArray(source_class) AS classes FROM loom.memory WHERE org = {org:String} AND namespace = {ns:String} AND memory_key IN {keys:Array(String)} GROUP BY memory_key
 067f506e1886	SELECT count() AS n FROM loom.entity_triple_rows WHERE org = {org:String} AND user_id = {uid:String} AND memory_id NOT IN (SELECT memory_id FROM loom.memory FINAL WHERE org = {org:String} AND memory_i
 068bdd2a0fb7	SELECT count() AS n FROM loom.memory_chunks WHERE org = {org:String} AND namespace IN {ns:Array(String)} AND tombstoned_at <= {cut:DateTime}
 06905942268f	DELETE FROM loom.memory_exposures WHERE (org = {org:String} AND user_id = {uid:String}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS lightweight_deletes_sync = ?
@@ -4081,6 +4080,7 @@
 9c790c63a662	SELECT memory_id, org, namespace, agent, user_id, session_id, memory_key, memory_type, if(length(toString(value_json)) > ?, ifNull(toString(accurateCastOrNull(value, ?)), toString(value_json)), value)
 9c9a722950da	SELECT count() AS n FROM loom.documents FINAL WHERE org = {org:String} AND namespace = {ns:String} AND has(tags, {tag:String}) AND superseded_at IS NULL AND (namespace, source_uri) IN ( SELECT namespa
 9c9c8fed9941	SELECT d_subject AS subject, {shown:String} AS relation, d_object AS object, total_co_occur AS co_occur, latest_seen AS last_seen, tier AS provenance_tier, via AS via_inverse, stored_forms AS stored_r
+9cb2e2a47c4b	SELECT memory_key, groupUniqArray(source_class) AS classes FROM loom.memory_versions PREWHERE org = {org:String} AND namespace = {ns:String} AND (agent, user_id, session_id, memory_key) IN ( SELECT ag
 9cc9b73a19ca	WITH ( SELECT groupArray((subject, relation, object, co_occur, last_seen, provenance_tier, facet_only, swapped, d_subject, d_object, total, latest, rn, bound, more)) FROM ( SELECT subject, relation, o
 9cc9feec7885	SELECT removal_id, kind, cause, state, source_name, item_type, item_time, hold_ids, pass_id, source_uri, toString(address_sha256) AS address_sha256, change_id, rule_id, toString(doc_id) AS doc_id, cha
 9ccc1f37d256	SELECT org, namespace, source_uri, chunk_idx, content, context, tags, doc_metadata, chunk_metadata, ingested_at, doc_superseded_at, embedding_model, embedding_dim FROM loom.chunks WHERE org = {org:Str
