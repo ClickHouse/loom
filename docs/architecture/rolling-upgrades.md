@@ -1662,14 +1662,27 @@ in ClickHouse as before.
     address a memory of that key and write nothing to the document's item; reload the
     page once the roll ends. After a rollback the document items stay stored and
     unlisted, and both erasure steps still cover them, since neither selects by kind.
+    A build that serves `stewardship.assign` without `dry_run` refuses the field with
+    422 `UNKNOWN_ARGUMENT` and stores nothing (rule 12), and one without that refusal
+    stores the assignment a dry run asks it to judge and answers without `dry_run`. So
+    a client sends `stewardship.assign` with `dry_run` only to a server whose
+    `ops.capabilities` lists the field, as `loom stewardship assign` without `--apply`
+    does: it sends nothing to any other server and exits 2, and when a replica of an
+    older build stores the assignment in its place, the SDKs raise their not-applied
+    error on that answer (`stewardship.assign` in `APPLIED_FIELDS`) and the command says
+    that a server of an older build made the assignment. A keyed `stewardship.assign`
+    resent to the other build under the same idempotency key answers 409
+    `IDEMPOTENT_CONFLICT` and writes nothing, because the key's hash is of the validated
+    input, which holds `dry_run` on N alone; `stewardship.get` says whether the first
+    send was stored.
     No row exists before the fleet is on N,
     so a roll forward leaves nothing for N-1's erasure to miss. After a rollback, an
     erasure N-1 runs leaves the namespace's rows, or the user as steward and actor on
     them; request it again once N serves alone
     ([stewardship](stewardship.md#rolling-upgrades), the
     [rollback note](../operations/upgrades.md#rollback)).
-    `tests/unit/test_stewardship_assign.py` checks the gate; the mixed-version gate does
-    not.
+    `tests/unit/test_stewardship_assign.py` checks the gate and
+    `tests/unit/test_cli_stewardship.py` the command; the mixed-version gate does not.
 
 88. **An unknown key inside `memory.apply`'s `target` or an action block** (no
     migration): N refuses it at validation with 422 `VALIDATION_FAILED` naming the
@@ -17993,7 +18006,35 @@ in ClickHouse as before.
      `tests/unit/test_catalog_admin.py` the card's; the mixed-version gate does not
      check this rule.
 
-765. **A personal agent token reads its creator's connected accounts live** (no
+765. **A `github` item's structured facts become links and aliases, and a profile keeps
+     backport rules** (`388_github_links_gate.sql`, no statement;
+     `kinds.github.GITHUB_LINKS_MIGRATION`). N's GitHub turn stores more metadata on
+     each document: a pull request's closed issues, commits and omitted commit count,
+     and an issue's duplicate targets and closing pull requests, each a `source_` key
+     N-1 keeps as stored and reads as plain metadata. A derive of a `github` item
+     applies the kind's default field rules, trust entries, `commit_references`
+     extractor and container rule, and runs the kind's own derive (commit `external_key`
+     aliases and backport links), only once `machines.fleet_at` says every live process
+     runs the gate migration; before that N derives as N-1 does, under the same class
+     digests (a stored `backports` key left out of them, as N-1 reads none), so neither
+     build retracts the other's `field:` or `extractor:` links or aliases. While the
+     fleet cannot be read N derives no `github` item under either answer, and its record
+     reads `pending`. Once the gate opens, the class digests of each `github` source
+     move, so its stored items derive again, as after a profile change.
+     `knowledge.source.update` and `knowledge.source.add` store a profile with
+     `backports` only then too (503 `OVERLOADED`, `retry_after_s` 30; a dry run is
+     answered while the fleet can be read): N-1 keeps the profile row's `backports` key
+     as a key it does not know but derives no backport link. The field `backports` of
+     the wire profile is additive: N-1 refuses it as an unknown field (422), and the
+     dashboard names it a key the server does not serve. A profile without backport
+     rules digests alike on both builds, since the key is left out while empty. Rolled
+     back to N-1: its derive retracts the default rules' links and the backport links at
+     each item's next derive, keeps the stored metadata, and N writes them again once
+     the fleet runs N. `tests/unit/test_backport_rules.py` and
+     `tests/unit/test_github_links.py` check the gate; the mixed-version gate does not
+     check this rule.
+
+766. **A personal agent token reads its creator's connected accounts live** (no
      migration; a token claim and a mint field). N's `POST /v1/me/personal_tokens.create`
      signs the optional Boolean `live_accounts` claim into a personal agent token unless
      the body sends `live_accounts: false`. N runs `connected` and `obo` legs, fresh reads

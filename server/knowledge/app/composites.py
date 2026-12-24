@@ -14,10 +14,11 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncIterator, Collection, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from typing import Any, Final
+from typing import Any, ClassVar, Final
 from urllib.parse import urlsplit
 
 import pydantic
+from pydantic_core import ErrorDetails
 
 from server.auth import authz, machines
 from server.core import ch, leases
@@ -29,7 +30,7 @@ from server.core.errors import (
     OverloadedError,
     ValidationError,
 )
-from server.core.listed_names import names_fit, quoted_name
+from server.core.listed_names import names_fit, quoted_name, shown_name
 from server.core.read_envelope import Applied
 from server.knowledge.api.models_catalog import CatalogCard, CompositeCardView
 from server.knowledge.api.models_composite import (
@@ -54,7 +55,7 @@ from server.knowledge.app.catalog import IndexLine
 from server.knowledge.domain import catalog_card, mark_notes
 from server.knowledge.domain import composites as dom
 from server.knowledge.store import composites as store
-from server.operations.arguments import IDENTITY_KEYS, unread_keys
+from server.operations.arguments import unread_keys
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -72,6 +73,8 @@ CARD_TYPE: Final = "composite"
 # The reason `applied` gives a caller other than a namespace admin who asked for pending
 # versions.
 ADMIN_ONLY: Final = "namespace_admin_only"
+# What a part's error adds when its place stops at a key no answer can repeat.
+_KEY_NOT_SHOWN: Final = " (at a key whose name is not shown)"
 
 
 def call_op(namespace: str, name: str) -> str:
@@ -83,9 +86,20 @@ def example(decl: dom.Declaration, namespace: str) -> dict[str, Any]:
     return {"op": call_op(namespace, decl.name), "params": dom.example_params(decl)}
 
 
-def _request_loc(kind: dom.PartKind, loc: Sequence[str | int]) -> str:
-    """Where an op's input refuses a part, from the part's request: `request.top_k`."""
-    return ".".join(["request", *map(str, dom.request_loc(kind, loc))])
+def _request_error(kind: dom.PartKind, err: ErrorDetails) -> FieldError:
+    """The op input's error as a part's, at its place in the part's request:
+    `request.top_k`. A key segment an answer cannot repeat (`shown_name`), such as a
+    caller's key under a closed model, ends the place at its parent, as such a top-level
+    key ends it at `request` (`_unread`), and the message says a name is not shown. A field
+    name always shows, so only a key the caller chose stops it."""
+    at = dom.request_loc(kind, err["loc"])
+    shown: list[str | int] = []
+    for segment in at:
+        if isinstance(segment, str) and shown_name(segment) is None:
+            break
+        shown.append(segment)
+    msg = str(err["msg"])[:200] + (_KEY_NOT_SHOWN if len(shown) < len(at) else "")
+    return FieldError(loc=".".join(["request", *map(str, shown)]), msg=msg)
 
 
 def _unread(op_name: str, model: type[pydantic.BaseModel], payload: Any) -> list[FieldError]:
@@ -93,10 +107,9 @@ def _unread(op_name: str, model: type[pydantic.BaseModel], payload: Any) -> list
     op's input model has no field for (`unread_keys`): the op would drop it, so a stored
     request holds none. A key a transport reads off a call (`TRANSPORT_KEYS`) is one too
     unless the op has a field for it: a part runs through no transport, so nothing would
-    read it. The identity keys pass: each call supplies them (`dom.RESERVED_FIELDS`). The
-    keys are named together or, when they cannot all be listed (`names_fit`), not at all,
-    in one error at `request`."""
-    unread = list(unread_keys(model, payload, skip=IDENTITY_KEYS))
+    read it. The keys are named together or, when they cannot all be listed (`names_fit`),
+    not at all, in one error at `request`."""
+    unread = list(unread_keys(model, payload, skip=frozenset()))
     if not names_fit(unread):
         told = f"The request holds keys {op_name} has no field for; their names are not shown"
         return [FieldError(loc="request", msg=told)]
@@ -124,7 +137,7 @@ def validate_part(org: str, namespace: str, decl: dom.Declaration, part: dom.Par
         op.input_model.model_validate(payload)
     except pydantic.ValidationError as e:
         errors = [
-            FieldError(loc=_request_loc(part.kind, err["loc"]), msg=str(err["msg"])[:200])
+            _request_error(part.kind, err)
             for err in e.errors(include_url=False, include_input=False)
             if not dom.column_bound(part, err["loc"])
         ]
@@ -446,24 +459,30 @@ async def handle_list(input: CompositeListInput) -> CompositeListOutput:
     return CompositeListOutput(composites=entries, applied=applied, truncated=truncated)
 
 
-def set_audit_subject(i: CompositeSetInput, o: CompositeSetOutput) -> dict[str, Any]:
+# The audit builders read the answer as the transport passes it, the dumped response body.
+def set_audit_subject(i: CompositeSetInput, response: dict[str, Any]) -> dict[str, Any]:
     """The name and the digest: never the description or a request, since the audit log
     outlives erasures and the digest names the version."""
     return {
         "name": i.name,
-        "digest": o.digest,
-        "state": o.state,
+        "digest": response.get("digest"),
+        "state": response.get("state"),
         "dry_run": i.dry_run,
         "parts": len(i.parts),
     }
 
 
-def approve_audit_subject(i: CompositeApproveInput, o: CompositeApproveOutput) -> dict[str, Any]:
-    return {"name": i.name, "digest": i.digest, "superseded": o.superseded, "changed": o.changed}
+def approve_audit_subject(i: CompositeApproveInput, response: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "name": i.name,
+        "digest": i.digest,
+        "superseded": response.get("superseded"),
+        "changed": response.get("changed"),
+    }
 
 
-def remove_audit_subject(i: CompositeRemoveInput, o: CompositeRemoveOutput) -> dict[str, Any]:
-    return {"name": i.name, "digest": i.digest, "removed": o.removed}
+def remove_audit_subject(i: CompositeRemoveInput, response: dict[str, Any]) -> dict[str, Any]:
+    return {"name": i.name, "digest": i.digest, "removed": response.get("removed")}
 
 
 # ---- the catalogue cards ----------------------------------------------------------------
@@ -518,6 +537,8 @@ async def _approved(
 class CompositeCards:
     """The catalogue's composite reads: a card per approved composite, and its index
     line."""
+
+    card_type: ClassVar[catalog_card.CardType] = CARD_TYPE
 
     async def cards(
         self, org: str, namespaces: Sequence[str], *, names: Collection[str] = ()
