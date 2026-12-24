@@ -959,9 +959,10 @@ read or write passes only when **all** hold:
 
 1. the token belongs to the namespace's org (`org="*"` does not count);
 2. the token names the namespace literally, in `namespaces` or `ns_roles`
-   (`namespaces=["*"]` does not count), or is your own sign-in (the dashboard's or
-   `loom login`'s), which counts as naming every restricted namespace of its org: a grant
-   you get after signing in reaches from that sign-in at once;
+   (`namespaces=["*"]` does not count), or is your own sign-in (the dashboard's,
+   `loom login`'s or an MCP client's you signed in to), which counts as naming every
+   restricted namespace of its org: a grant you get after signing in reaches from that
+   sign-in at once;
 3. the token's own role there reaches the op's role;
 4. a live **direct** grant for the token's own subject reaches it (a service account does
    not inherit its creator's grant).

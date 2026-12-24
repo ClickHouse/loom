@@ -12,13 +12,15 @@ from types import SimpleNamespace
 import pytest
 
 import server.auth.authz as authz
+import server.core.grant_cache as grant_cache
 import server.identity.app.namespace_classification as nc
 import server.identity.app.namespace_kinds as namespace_kinds
 from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import AuthInfo
 from server.code.app.repos import _unreadable_reason
 from server.core.errors import BackendUnavailableError
-from server.operations.base import Role
+from server.core.grant_cache import GrantMap
+from server.operations.base import Role, grant_rank
 
 ORG = "clickhouse"
 NS = "code-example-private"
@@ -61,6 +63,8 @@ def restricted(monkeypatch: pytest.MonkeyPatch):
         "serve": True,
         "deleted": frozenset(),  # the namespaces `namespace.delete` soft-deleted
         "kinds_unreadable": False,
+        "grant_reads": [],  # the namespaces the gate read a grant on past the cached map
+        "map_unreadable": False,
     }
 
     class _Cfg:
@@ -91,9 +95,21 @@ def restricted(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(namespace_kinds, "deleted", _deleted)
 
     async def _grant(org, ns, subject):
+        state["grant_reads"].append(ns)
         return state["grants"].get((org, ns, subject))
 
     monkeypatch.setattr(authz, "grant_role_for", _grant)
+
+    async def _grant_map(org, subject):
+        """The subject's cached map, from the grants (a None one reads as a row not live)."""
+        if state["map_unreadable"]:
+            raise BackendUnavailableError("grants could not be read")
+        held = {k: v for k, v in state["grants"].items() if k[0] == org and k[2] == subject}
+        return GrantMap(
+            ranks={k[1]: grant_rank(v.name.lower()) if v else 0 for k, v in held.items()}
+        )
+
+    monkeypatch.setattr(grant_cache, "grant_map", _grant_map)
 
     async def _creator(org, sa, **_kw):  # inheritance must never be consulted for NS
         return "alice@x"
@@ -266,7 +282,16 @@ def _cli_login(roles=(Role.WRITER,)) -> AuthInfo:
     )
 
 
-SIGN_INS = pytest.mark.parametrize("sign_in", [_dashboard, _cli_login], ids=["dashboard", "cli"])
+def _third_party(roles=(Role.WRITER,)) -> AuthInfo:
+    """A session of a client the person signed in to through OAuth (no `fps`)."""
+    return dataclasses.replace(
+        _flat(namespaces=("alice",), roles=roles), session_id="family-2", first_party=False
+    )
+
+
+SIGN_INS = pytest.mark.parametrize(
+    "sign_in", [_dashboard, _cli_login, _third_party], ids=["dashboard", "cli", "third_party"]
+)
 
 
 async def _gate_refuses(auth, role=Role.VIEWER) -> str:
@@ -324,7 +349,7 @@ NOT_SIGN_INS = {
     "scoped": dataclasses.replace(_dashboard(), ns_roles=(("alice", "writer"),)),
     "delegated": dataclasses.replace(_dashboard(), creator="alice@x", parents=("parent-jti",)),
     "impersonated": dataclasses.replace(_dashboard(), impersonated_by="gateway"),
-    "third_party": dataclasses.replace(_cli_login(), first_party=False),
+    "write_claim": dataclasses.replace(_cli_login(), write_namespaces=("alice",)),
 }
 
 
@@ -351,6 +376,51 @@ async def test_an_org_admin_sign_in_reads_and_writes_after_its_self_grant(restri
     restricted["grants"][(ORG, NS, "alice@x")] = Role.WRITER
     await authz._check_restricted(auth, Role.VIEWER, ORG, NS)
     await authz._check_restricted(auth, Role.WRITER, ORG, NS)
+    # Its sign-in reaches the namespace already: the grant's level refuses, which it raises.
+    restricted["grants"][(ORG, NS, "alice@x")] = Role.VIEWER
+    words = await _gate_refuses(auth, Role.WRITER)
+    assert authz._RAISE_GRANT in words and authz.ORG_ADMIN_GRANTS_ITSELF not in words
+
+
+@SIGN_INS
+@pytest.mark.asyncio
+async def test_a_sign_in_reads_no_grant_where_its_grant_map_holds_none(restricted, sign_in) -> None:
+    """A fan-out asks the gate about every restricted namespace of the org: the cached map
+    answers where the person holds no live grant, and only a held one is read again."""
+    others = [f"code-private-{i}" for i in range(5)]
+    restricted["directory"] = frozenset({NS, *others})
+    restricted["grants"][(ORG, others[0], "alice@x")] = None  # a row, not live
+    restricted["grants"][(ORG, NS, "alice@x")] = Role.VIEWER
+    verdicts = [await authz.restricted_verdict(sign_in(), Role.VIEWER, ORG, ns) for ns in others]
+    assert verdicts == [False] * 5 and restricted["grant_reads"] == []
+    assert await authz.restricted_verdict(sign_in(), Role.VIEWER, ORG, NS)
+    assert restricted["grant_reads"] == [NS]
+
+
+@pytest.mark.asyncio
+async def test_a_grant_the_live_read_no_longer_finds_refuses_a_sign_in(
+    restricted, monkeypatch
+) -> None:
+    restricted["grants"][(ORG, NS, "alice@x")] = Role.WRITER
+
+    async def _revoked(org, ns, subject):  # revoked after the map was read
+        return None
+
+    monkeypatch.setattr(authz, "grant_role_for", _revoked)
+    await _gate_refuses(_dashboard())
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_grant_map_refuses_a_sign_in_as_the_servers_failure(
+    restricted,
+) -> None:
+    restricted["grants"][(ORG, NS, "alice@x")] = Role.WRITER
+    restricted["map_unreadable"] = True
+    with pytest.raises(PermissionError) as refused:
+        await authz._check_restricted(_dashboard(), Role.VIEWER, ORG, NS)
+    assert getattr(refused.value, "unverified", False)
+    # A token that names it does not need the map to be named.
+    await authz._check_restricted(_flat(roles=(Role.WRITER,)), Role.VIEWER, ORG, NS)
 
 
 @pytest.mark.asyncio
@@ -383,5 +453,6 @@ async def test_an_unreadable_namespace_directory_refuses_a_sign_in_below_admin(
 def test_the_repository_listing_tells_a_minted_token_to_name_a_restricted_entry() -> None:
     entry = SimpleNamespace(org=ORG, namespace=NS)
     assert _unreadable_reason(_dashboard(), entry, True, "viewer") == "closed"
+    assert _unreadable_reason(_third_party(), entry, True, "viewer") == "closed"
     assert _unreadable_reason(NOT_SIGN_INS["minted"], entry, True, "viewer") == "token_scope"
     assert _unreadable_reason(_flat(), entry, True, "viewer") == "closed"

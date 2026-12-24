@@ -2993,15 +2993,15 @@ shows the same namespace.
   restricted namespace, or a repository, which an org admin's reach does not cover), the
   page above opens. Where a request is waiting, it says so. Otherwise it says Loom finds no
   namespace by that name that the role reaches, and that a restricted namespace or a
-  repository needs a grant, from one of its admins. A token of org `*` reaches no org this way: whoami answers `reads_org: false`. The
-  dashboard opens such a token's own space `*`, so its denied link's page says the token is
-  of no one org: it works across orgs over the API, and the dashboard opens one org at a
-  time. It names the next step: sign in, or use a token, of the org that holds the
-  namespace, or for a platform admin, open that org from Admin → Orgs (Open in dashboard).
-  When `namespace.get` cannot answer, the link opens and the server answers each read.
-  A URL without `?namespace=`, or a link that stays denied, reads `namespace.get` the same
-  way for a saved pick that no `namespace.list_mine` row names, a claim the list leaves out
-  included, and opens it when found live.
+  repository needs a grant, from one of its admins. A token of org `*` reaches no org this
+  way: whoami answers `reads_org: false`. The dashboard opens such a token's own space `*`,
+  so its denied link's page says the token is of no one org: it works across orgs over the
+  API, and the dashboard opens one org at a time. It names the next step: sign in, or use a
+  token, of the org that holds the namespace, or for a platform admin, open that org from
+  Admin → Orgs (Open in dashboard). When `namespace.get` cannot answer, the link opens and
+  the server answers each read. A URL without `?namespace=`, or a link that stays denied,
+  reads `namespace.get` the same way for a saved pick that no `namespace.list_mine` row
+  names, a claim the list leaves out included, and opens it when found live.
 - **A link whose `?namespace=` is a collection** opens that collection on the Documents page
   (`?collection=`), on the default namespace: the header never holds a collection.
 - **A URL without `?namespace=`** opens the default namespace: the saved pick while the

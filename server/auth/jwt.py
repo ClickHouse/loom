@@ -350,12 +350,18 @@ class AuthorizationClaims:
 
     @property
     def own_sign_in(self) -> bool:
-        """Whether this token is a person's own sign-in: the dashboard's (`cl`) or a session
-        of Loom's own sign-in (`first_party`: `loom login`, the dashboard), used by its
-        principal itself (`principal_own`). The restricted gate counts it as naming every
+        """Whether this token is a person's own sign-in: the dashboard's (`cl`) or a token
+        of a sign-in session (`sid`: `loom login`, the dashboard, or a client the person
+        signed in to through OAuth), with no `ns_roles` or `ns_write`, acting for no other
+        subject and made from no other token. The restricted gate counts it as naming every
         restricted namespace of its org, so the person's live grant decides there
-        (`authz._check_restricted`)."""
-        return self.principal_own and (self.sign_in_client == DASHBOARD_SIGN_IN or self.first_party)
+        (`authz._check_restricted`). A third-party client's session counts too: it reads
+        with the person's grants, and only the reach over other people's namespaces
+        (`principal_own`) stays out of it."""
+        derived = self.impersonated_by or self.creator or self.parents
+        return not (derived or self.ns_roles or self.write_namespaces) and (
+            self.sign_in_client == DASHBOARD_SIGN_IN or bool(self.session_id)
+        )
 
     def has_ns_roles(self) -> bool:
         """True when this token carries an authoritative per-namespace role map

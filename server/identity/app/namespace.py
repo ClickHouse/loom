@@ -2019,8 +2019,8 @@ def _guide_shown(row: dict[str, Any], role: str, hidden: set[str] | None) -> boo
     """Whether a directory row shows its guide's summary: a public row's to the
     org, a private code row's (listed to everyone) to a caller listed with a role
     there (`my_role`, a delegated token's as its gate admits it), and never a
-    restricted row's, whose reads take a token naming it. Unknown restrictions
-    (`hidden` None) show none."""
+    restricted row's, whose reads take a live grant and a token naming it or the
+    person's own sign-in. Unknown restrictions (`hidden` None) show none."""
     if hidden is None or str(row["namespace"]) in hidden:
         return False
     return row.get("visibility") == "public" or bool(role)

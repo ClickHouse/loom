@@ -1488,9 +1488,10 @@ exist:
 - The gate refuses a token whose claim does not cover it in the words a name that does
   not exist gets (`authz._unnamed_message`: the uncovered claim's, a scoped token's or a
   delegated token's). One whose claim covers it, by name or `*`, and a sign-in whose
-  person holds a grant there get the generic "cannot access". An org admin's own token of the org gets the generic words, then that
-  the namespace is restricted and that a role it gives itself with `grants.create` opens
-  it (`authz.ORG_ADMIN_GRANTS_ITSELF`).
+  person holds a grant there get the generic "cannot access". An org admin's own token of
+  the org gets the generic words, then that the namespace is restricted and that a role it
+  gives itself with `grants.create` opens it (`authz.ORG_ADMIN_GRANTS_ITSELF`), or, where
+  its sign-in holds a grant there below the op's role, that the grant can be raised.
 - The listings (`code.repos`, `namespace.browse`) leave it out unless it is a repository
   whose rule resolves to approval (`join_policy.listed_when_restricted`). `code.repos`
   also lists it to a caller who holds a grant or a request there, when its directory row
@@ -1669,16 +1670,24 @@ row attribute the bot carries unless it names it again or clears the flags
 
 A person's own sign-in reaches each restricted namespace of its org they hold a live direct
 grant on, without naming it (`AuthorizationClaims.own_sign_in`): the dashboard's token (its
-`cl` claim) or a session of Loom's own sign-in (`first_party`: `loom login`, the dashboard),
-used by its person, with no `ns_roles`, impersonation, creator or parents. The gate counts
-it as naming the namespace, and as writable there, since a sign-in carries no `ns_write`;
-its own role and the live direct grant, read on every request, then decide as for any token.
+`cl` claim) or a token of a sign-in session (`sid`: `loom login`, the dashboard, or a client
+the person signed in to through OAuth, such as an MCP client), with no `ns_roles`,
+`ns_write`, impersonation, creator or parents. The gate counts it as naming the namespace,
+and as writable there; its own role and the live direct grant then decide as for any token.
 So a grant made after the sign-in reaches from it at once, and a revoked one ends it. The
 sign-in itself names only the person's own namespaces, so no name on a 365-day token
-outlives a grant. A minted, scoped, delegated or impersonated token and a third-party
-client's session still have to name the namespace, and a third-party session names only the
-person's own. A sign-in whose person holds a grant there is refused in the generic "cannot
-access", one with none in the words a missing name gets.
+outlives a grant. A third-party client's session counts as Loom's own do, since it reads
+with the person's grants: what stays out of it is platform and org admin reach over other
+people's namespaces (`principal_own`). A minted, scoped, delegated or impersonated token
+still has to name the namespace. A sign-in whose person holds a grant there is refused in
+the generic "cannot access", one with none in the words a missing name gets.
+
+The gate reads where the person holds a live grant from their cached grant map
+(`grant_cache.grant_map`), so a fan-out or listing that asks it about every restricted
+namespace of the org reads no grant where they hold none; where the map holds a live one and
+the caller passed no map, it reads that grant again as for a token that names the namespace.
+While the grant map cannot be read, a sign-in is refused on every restricted namespace it
+does not name, as the server's failure.
 
 On a soft-deleted restricted namespace a sign-in counts only where the grant is `admin`: its
 admins decide whether it comes back, and its readers and writers reach it only through a

@@ -17094,19 +17094,19 @@ in ClickHouse as before.
 
 736. **A person's own sign-in reaches every restricted namespace they hold a live direct
      grant on** (no migration and no wire field; an authorization answer changes). On N the
-     restricted gate counts a person's own sign-in, the dashboard's or a session of Loom's
-     own sign-in used by its own principal (`AuthorizationClaims.own_sign_in`), as naming
-     each restricted namespace of its org, so the live direct grant decides on every
-     request, a grant made after the sign-in included, and on a soft-deleted namespace only
-     an admin grant counts. A sign-in on N names no restricted grant in its `namespaces`
-     claim, and neither does a third-party client's session, which now reaches a restricted
-     namespace only by a token that names it. N-1 names the person's restricted grants in
-     the claim at sign-in and refuses a restricted namespace the claim does not name, so
-     beside N a sign-in made on N would be refused on N-1's replicas. N is the first release
-     after 1.4, whose upgrade is a full stop, so no N-1 process serves beside it. A token
-     N-1 issued keeps the names it carries and reaches them on N while its grants live. A
-     rollback is the full stop's restore: a sign-in made on N reaches no restricted
-     namespace on N-1 until the person signs in again. No gate holds the rollout.
+     restricted gate counts a person's own sign-in, the dashboard's or a token of a sign-in
+     session, a third-party client's included, used as its person
+     (`AuthorizationClaims.own_sign_in`), as naming each restricted namespace of its org, so
+     the live direct grant decides on every request, a grant made after the sign-in
+     included, and on a soft-deleted namespace only an admin grant counts. A sign-in on N,
+     and a third-party client's session authorized on N, names no restricted grant in its
+     `namespaces` claim. N-1 names the person's restricted grants in the claim at sign-in
+     and refuses a restricted namespace the claim does not name, so beside N a sign-in made
+     on N would be refused on N-1's replicas. N is the first release after 1.4, whose
+     upgrade is a full stop, so no N-1 process serves beside it. A token N-1 issued keeps
+     the names it carries and reaches them on N while its grants live. A rollback is the
+     full stop's restore: a sign-in made on N reaches no restricted namespace on N-1 until
+     the person signs in again. No gate holds the rollout.
      `tests/unit/test_authz_restricted_namespace.py` and
      `tests/integration/test_sign_in_reaches_restricted.py` check N's side; the
      mixed-version gate does not check this rule.

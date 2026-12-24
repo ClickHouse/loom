@@ -379,9 +379,9 @@ class CodeRepoAddInput(BaseModel):
     # its name is taken back from a closed restricted one, and so is a repository added
     # by path, whatever is sent.
     join_policy: Literal["open", "approval"] = "open"
-    # `standard` or `restricted` (a reader needs an approved grant and a token that
-    # names the namespace). A name taken back from a soft-deleted restricted row stays
-    # `restricted`.
+    # `standard` or `restricted` (a reader needs an approved grant, and a token that names
+    # the namespace or the reader's own sign-in). A name taken back from a soft-deleted
+    # restricted row stays `restricted`.
     classification: Literal["standard", "restricted"] = "standard"
     access_token: str = Field(
         "",

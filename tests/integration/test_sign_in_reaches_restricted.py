@@ -1,9 +1,10 @@
 """A person's own sign-in reaches a restricted namespace on their live direct grant alone,
 whether the grant came before or after the sign-in, over real HTTP against a server that
-requires auth, on whichever store the run's authority names. The same sign-in reads and
-writes the namespace once granted, lists and searches it, and is refused again once the
-grant is revoked; a token the person minted that does not name it stays refused. On a
-soft-deleted restricted namespace a sign-in counts only where its grant is admin."""
+requires auth, on whichever store the run's authority names. A third-party client's OAuth
+session counts as a sign-in. The same sign-in reads and writes the namespace once granted,
+lists and searches it, and is refused again once the grant is revoked; a token the person
+minted that does not name it stays refused. On a soft-deleted restricted namespace a sign-in
+counts only where its grant is admin."""
 
 from __future__ import annotations
 
@@ -68,6 +69,11 @@ def _cli_login(sub: str) -> str:
     return _token(sub, [sub], sid=uuid.uuid4().hex, fps=True)
 
 
+def _third_party(sub: str) -> str:
+    """A session of a client the person signed in to through OAuth (no `fps`)."""
+    return _token(sub, [sub], sid=uuid.uuid4().hex)
+
+
 def _call(base: str, path: str, token: str, **body: Any) -> httpx.Response:
     return httpx.post(
         f"{base}/v1/{path}",
@@ -105,13 +111,14 @@ def test_a_sign_in_reaches_a_grant_made_after_it(base: str) -> None:
     ns, keeper = _restricted(base)
     nonce = f"zqsign{uuid.uuid4().hex[:10]}"
     _ok(base, "knowledge.add", keeper, namespace=ns, source_uri="doc/1", content=nonce)
-    signed_in, session, minted = _dashboard("mia"), _cli_login("mia"), _token("mia", ["mia"])
+    signed_in, minted = _dashboard("mia"), _token("mia", ["mia"])
+    sessions = (_cli_login("mia"), _third_party("mia"))
     key = {"namespace": ns, "agent": "a", "memory_key": "t/fact/1"}
     assert _call(base, "memory.get", signed_in, **key).status_code == 403
 
     _ok(base, "grants.create", keeper, namespace=ns, subject="mia", role="writer")
     assert _call(base, "memory.set", signed_in, **key, value="written").status_code == 200
-    for token in (signed_in, session):
+    for token in (signed_in, *sessions):
         assert _ok(base, "memory.get", token, **key)["found"] is True
     listed = _ok(base, "namespace.list_accessible", signed_in)["rows"]
     assert {"namespace": ns, "role": "writer"} in listed
@@ -129,7 +136,7 @@ def test_a_sign_in_reaches_a_grant_made_after_it(base: str) -> None:
     assert _call(base, "memory.get", minted, **key).status_code == 403
 
     assert _ok(base, "grants.revoke", keeper, namespace=ns, subject="mia")["revoked"]
-    for token in (signed_in, session):
+    for token in (signed_in, *sessions):
         assert _call(base, "memory.get", token, **key).status_code == 403
 
 
