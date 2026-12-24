@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field, replace
+from typing import Any
 
 import pytest
 
@@ -116,18 +117,89 @@ def test_an_acknowledged_write_missing_fails() -> None:
 
 
 def test_an_acknowledged_delete_reads_back_gone_or_tombstoned_and_live_fails() -> None:
-    """A delete answers no version: it is the key's last write by the time it was answered."""
+    """A delete answers its tombstone's version, the key's last."""
     world = _world()
-    world.writes.append(_set(3, "k-1", at=20.0, op="memory.delete", sentinel="", version=0))
+    world.writes.append(_set(3, "k-1", at=20.0, op="memory.delete", sentinel=""))
     world.readback[_ident("k-1")] = ReadBack(False)
-    world.snapshot.pg_heads[_ident("k-1")] = ("m-1", 100, True)
+    world.snapshot.pg_heads[_ident("k-1")] = ("m-1", 300, True)
     for replica in range(2):
-        world.snapshot.ch_heads[replica][_ident("k-1")] = ("m-1", 100, True)
+        world.snapshot.ch_heads[replica][_ident("k-1")] = ("m-1", 300, True)
     _passes(world)
-    world.readback[_ident("k-1")] = ReadBack(True, 100, "m-1", "tombstoned")
+    world.readback[_ident("k-1")] = ReadBack(True, 300, "m-1", "tombstoned")
     _passes(world)
-    world.readback[_ident("k-1")] = ReadBack(True, 100, "m-1", "active", ("fg:fg-a:1",))
+    world.readback[_ident("k-1")] = ReadBack(True, 300, "m-1", "active", ("fg:fg-a:1",))
     _fails(world, "I1", "request 3")
+
+
+def _pending(n: int, key: str, at: float) -> Write:
+    """A write answered 503 PUBLICATION_PENDING with `committed: true`: no version."""
+    return _set(
+        n,
+        key,
+        at=at,
+        answered=at + 60.0,
+        version=0,
+        memory_id="",
+        status=503,
+        code="PUBLICATION_PENDING",
+        committed=True,
+    )
+
+
+def test_a_pending_write_holds_its_key_at_a_version_it_never_answered() -> None:
+    """A versioned write, then a pending one: the head the pending write made is a later
+    version than any answered, and it must be the one read back."""
+    world = _world()
+    first = _set(3, "k-3", at=10.0, version=10_050_000_000)
+    pending = _pending(4, "k-3", at=20.0)
+    world.writes += [first, pending]
+    world.stored(first)
+    world.stored(pending, version=20_050_000_000)
+    _passes(world)
+    world.stored(first)
+    _fails(world, "I1", "request 4")
+
+
+def test_a_pending_write_still_open_may_follow_the_last_answered_version() -> None:
+    world = _world()
+    pending = _pending(3, "k-3", at=9.9)
+    last = _set(4, "k-3", at=10.0, version=10_050_000_000)
+    world.writes += [pending, last]
+    world.stored(last)
+    _passes(world)
+    world.stored(pending, version=10_100_000_000)
+    _passes(world)
+    world.readback[_ident("k-3")] = ReadBack(True, 10_200_000_000, "x", "", ("fg:fg-a:9",))
+    _fails(world, "I1", "request 4")
+
+
+def test_a_document_holds_any_revision_still_open_when_the_last_was_sent() -> None:
+    """A document answers no version: a pending revision sent first may commit last."""
+    world = _world()
+    uri = "https://docs.example.com/fg-a/ns-1/k-1"
+
+    def doc(n: int, sent: float, answered: float) -> Write:
+        return Write(n, "knowledge.upsert", A, NS, uri, f"fg:{A}:{n}", sent=sent, answered=answered)
+
+    slow, fast = doc(30, 10.0, 70.0), doc(31, 20.0, 20.2)
+    slow.status, slow.code, slow.committed = 503, "PUBLICATION_PENDING", True
+    world.writes += [slow, fast]
+    world.docs[(A, NS, uri)] = ReadBack(True, sentinels=(slow.sentinel,))
+    _passes(world)
+    world.docs[(A, NS, uri)] = ReadBack(True, sentinels=(fast.sentinel,))
+    _passes(world)
+    world.writes.append(doc(32, 80.0, 80.3))
+    _fails(world, "I1", "request 32")
+
+
+def test_a_turn_that_stored_nothing_is_no_write() -> None:
+    """conversation.append answers `stored: false` in a namespace that records none."""
+    world = _world()
+    turn = _set(20, "turn-20", op="conversation.append", version=0, memory_id="", stored=False)
+    world.writes.append(turn)
+    _passes(world)
+    turn.stored = True
+    _fails(world, "I1", "request 20")
 
 
 def test_a_version_gone_back_fails() -> None:
@@ -158,7 +230,7 @@ def test_a_duplicate_read_back_under_another_status_fails() -> None:
     _passes(world)
 
 
-def _bulk(world: World, request: int, keys: list[str], **kw: object) -> list[Write]:
+def _bulk(world: World, request: int, keys: list[str], **kw: Any) -> list[Write]:
     entries = []
     for i, key in enumerate(keys):
         n = request * 10 + i
@@ -274,6 +346,15 @@ def test_a_covered_sentinel_served_after_t_done_fails() -> None:
     _fails(world, "I2", "request 60")
 
 
+def test_a_covered_sentinel_served_from_a_row_outside_the_scope_is_a_copy() -> None:
+    """A document stored under no user holds a user's text; a user erasure leaves it."""
+    world = _world()
+    _erased(world)
+    doc = Hit(A, NS, "https://docs.example.com/fg-a/ns-1/k-9", 0, ("fg:fg-a:1",))
+    world.reads.append(Read(60, "knowledge.search", A, 130.0, 130.5, hits=(doc,)))
+    _passes(world)
+
+
 def test_residue_in_a_quiet_scope_fails() -> None:
     world = _world()
     _erased(world)
@@ -317,6 +398,15 @@ def _session(world: World, at: float) -> Write:
     scope = json.dumps({"namespace": NS, "session_id": "s-1"})
     _erased(world, id=51, scope_type="session", value=scope)
     return turn
+
+
+def test_a_session_turn_left_in_its_thread_fails() -> None:
+    """A conversation table names the session by `thread_id`."""
+    world = _world()
+    turn = _session(world, 50.0)
+    row = {"org": A, "namespace": NS, "agent": "fg", "user_id": "u-1", "thread_id": "s-1"}
+    world.snapshot.finds.append(Find("clickhouse", "loom.conversations", turn.sentinel, row))
+    _fails(world, "I2", "request 20")
 
 
 def test_a_session_turn_extracted_after_t_done_fails_and_before_t_send_is_reported() -> None:

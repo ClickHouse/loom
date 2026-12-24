@@ -10,6 +10,8 @@ import itertools
 import pytest
 
 from scripts.gates.testsupport.fault_gate import schedule
+from scripts.gates.testsupport.fault_gate.faults import stop_times
+from scripts.gates.testsupport.fault_gate.oracle import Write
 from server.settings import Settings, settings
 from server.workers import registry
 
@@ -73,6 +75,13 @@ def test_f1b_rebuilds_the_standby_before_its_reconcile() -> None:
     assert names.index("start_loom") == len(names) - 1
 
 
+def test_f3_keeps_its_sender_stopped_two_lane_ttls_from_its_stop() -> None:
+    """The stop waits for a held insert first, so the time counts from the stop."""
+    (f3,) = [p for p in schedule.timeline(7) if p.name == "F3"]
+    (step,) = [s for s in f3.steps if s.name == "cont_sender"]
+    assert step.at_s == 0 and step.args == {"stopped_s": 2 * schedule.LANE_TTL_S}
+
+
 def test_f4_turns_compaction_on_once_org_d_left_its_wait_never_on_a_time() -> None:
     (f4,) = [p for p in schedule.timeline(7) if p.name == "F4"]
     (step,) = [s for s in f4.steps if s.name == "restart_bc_reclaim"]
@@ -102,7 +111,7 @@ def gate_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     env = {**schedule.GATE_ENV, "LOOM_PG_DSN": "postgres://loom@127.0.0.1:1/loom"}
     for name, value in env.items():
         monkeypatch.setenv(name, value)
-    fresh = Settings(_env_file=None)  # type: ignore[call-arg]
+    fresh = Settings(_env_file=None)
     for name in type(settings).model_fields:
         if getattr(fresh, name) != getattr(settings, name):
             monkeypatch.setattr(settings, name, getattr(fresh, name))
@@ -122,7 +131,13 @@ def test_the_worker_rule_holds_every_pass_deadline_at_900_s(
     assert set(plan.lowered) | set(plan.off) == long
     assert {"instance_transfers", "erasure_reclaim"} <= long
     assert "instance_transfers" in plan.lowered and "erasure_reclaim" in plan.off
-    assert all(env.startswith("LOOM_") for env in plan.env())
+    # A lowered pass is a positive time: none is lowered below its budgets.
+    assert all(value > 0 for value in plan.settings.values() if value is not False)
+
+
+def test_setting_values_become_the_environment_a_server_reads() -> None:
+    env = schedule.setting_env({"erasure_reclaim_enabled": False, "x_max_pass_s": 700})
+    assert env == {"LOOM_ERASURE_RECLAIM_ENABLED": "false", "LOOM_X_MAX_PASS_S": "700"}
 
 
 def test_a_worker_with_no_switch_past_the_deadline_refuses_setup(
@@ -133,3 +148,20 @@ def test_a_worker_with_no_switch_past_the_deadline_refuses_setup(
     monkeypatch.setattr(schedule, "_within", lambda info, value: False)
     with pytest.raises(schedule.SetupRefused, match="instance_transfers"):
         schedule.worker_plan(registry, settings)
+
+
+def _write(n: int, sent: float, status: int) -> Write:
+    return Write(
+        n, "memory.set", "fg-a", "ns-1", "k-1", sent=sent, answered=sent + 0.5, status=status
+    )
+
+
+def test_stop_times_count_each_fault_within_its_own_window() -> None:
+    """A refusal counts for the fault that held when it was sent, a resumption for the
+    heal before the next fault opened."""
+    marks = [("F1", "open", 10.0), ("F1", "heal", 20.0), ("F2", "open", 30.0), ("F2", "heal", 40.0)]
+    writes = [_write(1, 21.0, 200), _write(2, 32.0, 0), _write(3, 41.0, 200)]
+    out = stop_times(marks, writes)
+    assert out["F1"]["stop_s"] == 0.0 and out["F2"]["stop_s"] == 9.0
+    out = stop_times(marks, [_write(1, 12.0, 503), _write(2, 41.0, 200)])
+    assert out["F1"] == {"stop_s": 0.0, "5xx": {"503": 1}}

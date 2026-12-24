@@ -5,7 +5,8 @@ name: Fault gate
 # replicas and three Keeper nodes, a router and three Loom servers, under one fixed
 # timeline of faults, judged on zero violations. The full timeline runs each night and on
 # dispatch. A pull request that changes the gate runs its self-check instead: setup, a short
-# workload, then one planted defect per check, each of which the oracle must name.
+# workload, then a planted violation of each invariant and of the store comparison, each of
+# which the oracle must name.
 on:
   schedule:
     - cron: "41 1 * * *"

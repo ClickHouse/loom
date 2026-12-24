@@ -7,7 +7,7 @@ facts     the worker plan that holds every pass deadline at 900 s, D once it app
           the window a cell attach waits for processes that ran with LOOM_CELL unset
 meetings  write the planned meeting transcripts as a recording source's sync pass does
 snapshot  read both stores for the gate's orgs (oracle.Snapshot as JSON)
-plant     the self-check's planted defects, one an invariant
+plant     the self-check's defects planted in the stores
 
 It writes nothing but `plant` and `meetings`, and reads the gate's orgs alone.
 """
@@ -18,7 +18,7 @@ import asyncio
 import json
 import sys
 from collections.abc import Iterable, Mapping
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +29,21 @@ from scripts.gates.testsupport.fault_gate import oracle, schedule
 
 # A row's time column, for a find written after an erasure completed.
 _TIME_COLUMNS = ("committed_at", "created_at", "updated_at", "written_at")
-_SCOPE_COLUMNS = ("org", "namespace", "agent", "user_id", "session_id", "source_uri")
+# The identity tuple, a document's address, and the other columns that name a session or its
+# namespace in a table a session saga empties (scopes.session_columns).
+_SCOPE_COLUMNS = (
+    "org",
+    "namespace",
+    "agent",
+    "user_id",
+    "session_id",
+    "source_uri",
+    "thread_id",
+    "asked_session",
+    "session_namespace",
+)
+# The memory key of the self-check's sealed plant.
+SEALED_PLANT = "planted-sealed"
 
 
 def facts(_: Mapping[str, Any]) -> dict[str, Any]:
@@ -113,15 +127,17 @@ class Scan:
 
 
 def _written_at(data: Mapping[str, Any]) -> float:
+    """A row's first time column as epoch seconds; a time with no zone is UTC, as both
+    stores keep it."""
     for column in _TIME_COLUMNS:
         value = data.get(column)
-        if isinstance(value, datetime):
-            return value.timestamp()
         if isinstance(value, str) and value:
             try:
-                return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+                value = datetime.fromisoformat(value.replace("Z", "+00:00"))
             except ValueError:
                 continue
+        if isinstance(value, datetime):
+            return (value if value.tzinfo else value.replace(tzinfo=UTC)).timestamp()
     return 0.0
 
 
@@ -229,19 +245,21 @@ def _ch(port: int) -> Any:
     )
 
 
-def _text_columns(client: Any, table: str) -> list[str]:
-    """The columns a sentinel or a scope can sit in: every column but numbers, dates and
-    vectors, which a scan as text would only make slow."""
+def _text_columns(client: Any, table: str) -> tuple[list[str], list[str]]:
+    """The columns a sentinel or a scope can sit in (every column but numbers, dates and
+    vectors, which a scan as text would only make slow), and the time columns that say when
+    a row was written."""
     db, name = table.split(".", 1)
     rows = client.query(
         "SELECT name, type FROM system.columns WHERE database = {db:String} AND table = {t:String}",
         parameters={"db": db, "t": name},
     ).result_rows
-    return [
+    text = [
         n
         for n, kind in rows
         if "String" in kind or "JSON" in kind or "Map(" in kind or "Enum" in kind or "UUID" in kind
     ]
+    return text, [n for n, _ in rows if n in _TIME_COLUMNS]
 
 
 def _ch_scan(port: int, replica: int, scan: Scan) -> None:
@@ -250,10 +268,10 @@ def _ch_scan(port: int, replica: int, scan: Scan) -> None:
     client = _ch(port)
     try:
         for table in sorted(t for t in content_tables() if not t.startswith("pg:")):
-            columns = _text_columns(client, table)
+            columns, times = _text_columns(client, table)
             if not columns:
                 continue
-            listed = ", ".join(f"`{c}`" for c in columns)
+            listed = ", ".join(f"`{c}`" for c in columns + times)
             row = f"formatRowNoNewline('JSONEachRow', {listed})"
             if "org" in columns:
                 sql = f"SELECT {row} FROM {table} WHERE org IN {{orgs:Array(String)}}"
@@ -499,18 +517,46 @@ def load(data: Mapping[str, Any]) -> oracle.Snapshot:
 
 
 async def plant(payload: Mapping[str, Any]) -> dict[str, Any]:
-    """Three defects the oracle must name: a Postgres head deleted (I1, and R for the
-    ClickHouse rows left without it), one key's ClickHouse rows deleted (R), and a covered
-    sentinel written back into an erased scope (I2)."""
+    """The defects the oracle must name, written behind Loom's back: a Postgres head moved
+    off its key (I1, and R for the ClickHouse rows left without it) into the erased scope,
+    its value the covered sentinel sealed under the memory's content key as a writer seals
+    it (I2 in a sealed table); the covered sentinel in loom.working_memory (I2 in a plain
+    Postgres table) and in ClickHouse's loom.memory (I2); and one key's ClickHouse rows
+    deleted (R)."""
+    from server.memory.domain import sealed_memory
     from server.settings import settings
 
     lost, unsent, scope = payload["lost"], payload["unsent"], payload["scope"]
+    head = "(org, namespace, agent, user_id, session_id, memory_key) = ($1, $2, $3, $4, $5, $6)"
     conn = await asyncpg.connect(settings.pg_dsn)
     try:
+        async with conn.transaction():
+            r = await conn.fetchrow(
+                f"SELECT t.row AS s, {sealed_memory.key_sql('t')} AS k"
+                f" FROM loom.memory_current t WHERE {head}",
+                *lost,
+            )
+            key = bytes(r["k"])
+            row = sealed_memory.open_row(_j(r["s"]), key) | {"value": scope["text"]}
+            await conn.execute(
+                "INSERT INTO loom.memory_current (org, namespace, agent, user_id, session_id,"
+                " memory_key, memory_id, version, seq, content_sha256, row)"
+                " SELECT org, namespace, agent, $7, session_id, $8, memory_id, version, seq,"
+                f" content_sha256, $9::jsonb FROM loom.memory_current WHERE {head}",
+                *lost,
+                scope["user_id"],
+                SEALED_PLANT,
+                json.dumps(sealed_memory.seal_row(row, key)),
+            )
+            await conn.execute(f"DELETE FROM loom.memory_current WHERE {head}", *lost)
         await conn.execute(
-            "DELETE FROM loom.memory_current WHERE (org, namespace, agent, user_id, session_id, "
-            "memory_key) = ($1, $2, $3, $4, $5, $6)",
-            *lost,
+            "INSERT INTO loom.working_memory (org, namespace, agent, user_id, session_id,"
+            " run_id, block_key, content, char_limit, created_at, updated_at, version)"
+            " VALUES ($1, $2, 'fg', $3, '-', '-', 'planted', $4, 16384, now(), now(), 1)",
+            scope["org"],
+            scope["namespace"],
+            scope["user_id"],
+            scope["text"],
         )
     finally:
         await conn.close()
@@ -551,7 +597,7 @@ async def plant(payload: Mapping[str, Any]) -> dict[str, Any]:
         )
     finally:
         client.close()
-    return {"planted": 3}
+    return {"planted": 5}
 
 
 COMMANDS = {"facts": facts, "meetings": meetings, "snapshot": snapshot, "plant": plant}

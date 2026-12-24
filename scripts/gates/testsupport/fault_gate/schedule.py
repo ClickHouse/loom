@@ -158,7 +158,7 @@ def timeline(seed: int) -> tuple[Phase, ...]:
                 Step("hold_publication_response", 0, opens="F3"),
                 Step("stop_sender", after="held"),
                 _erase(1, "F3"),
-                Step("cont_sender", 2 * LANE_TTL_S, closes="F3"),
+                Step("cont_sender", closes="F3", args={"stopped_s": 2 * LANE_TTL_S}),
             ),
         ),
         Phase(
@@ -305,15 +305,20 @@ def ops(seed: int, org: str, kind: str) -> Iterator[Op]:
     table = WRITE_OPS if kind == "write" else READ_OPS
     names = [name for name, _ in table]
     weights = [weight for _, weight in table]
-    namespaces = NAMESPACES + _extra(org, "namespace")
+    written = namespaces(org)
     users = USERS + _extra(org, "user_id")
     sessions = SESSIONS + _extra(org, "session")
     while True:
-        namespace = rng.choice(namespaces)
+        namespace = rng.choice(written)
         user = rng.choice(users)
         session = rng.choice(sessions)
         key = f"k-{rng.randrange(KEYS_PER_SCOPE)}"
         yield Op(rng.choices(names, weights)[0], org, namespace, user, session, key)
+
+
+def namespaces(org: str) -> tuple[str, ...]:
+    """The namespaces `org`'s writers write into."""
+    return NAMESPACES + _extra(org, "namespace")
 
 
 def _extra(org: str, scope_type: str) -> tuple[str, ...]:
@@ -330,14 +335,13 @@ class WorkerPlan:
     lowered: list[str] = field(default_factory=list)
     off: list[str] = field(default_factory=list)
 
-    def env(self) -> dict[str, str]:
-        return {f"LOOM_{k.upper()}": _env_value(v) for k, v in self.settings.items()}
 
-
-def _env_value(value: Any) -> str:
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    return str(value)
+def setting_env(values: Mapping[str, Any]) -> dict[str, str]:
+    """Setting values as the environment a server reads them from."""
+    return {
+        f"LOOM_{name.upper()}": ("true" if v else "false") if isinstance(v, bool) else str(v)
+        for name, v in values.items()
+    }
 
 
 class SetupRefused(RuntimeError):
@@ -364,7 +368,8 @@ def worker_plan(registry: Any, settings: Any) -> WorkerPlan:
             value = MAX_DEADLINE_S - row.max_pass_headroom - fetch_s
             current = getattr(settings, setting)
             value = int(value) if isinstance(current, int) else value
-            if _within(fields[setting], value):
+            # Past the headroom and fetch budgets nothing is left to lower it to.
+            if value > 0 and _within(fields[setting], value):
                 plan.settings[setting] = value
                 plan.lowered.append(row.name)
                 continue
@@ -381,13 +386,9 @@ def worker_plan(registry: Any, settings: Any) -> WorkerPlan:
 def _within(info: Any, value: float) -> bool:
     """Whether `value` meets the bounds a settings field declares."""
     for bound in info.metadata:
-        for name, holds in (
-            ("ge", lambda b: value >= b),
-            ("gt", lambda b: value > b),
-            ("le", lambda b: value <= b),
-            ("lt", lambda b: value < b),
-        ):
-            limit = getattr(bound, name, None)
-            if limit is not None and not holds(limit):
-                return False
+        ge, gt, le, lt = (getattr(bound, name, None) for name in ("ge", "gt", "le", "lt"))
+        if (ge is not None and value < ge) or (gt is not None and value <= gt):
+            return False
+        if (le is not None and value > le) or (lt is not None and value >= lt):
+            return False
     return True

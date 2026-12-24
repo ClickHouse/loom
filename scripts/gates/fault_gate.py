@@ -3,12 +3,13 @@ of faults (schedule.py), judged by the oracle (oracle.py) on zero violations.
 
     python -m scripts.gates.fault_gate --profile postgres --out <dir> [--seed N] [--self-check]
 
---self-check runs setup, a short workload and one quiet erasure, then plants a defect for
-each check (child.py `plant`) and passes only when the oracle names each of them and nothing
-else: it shows the gate can fail, for a pull request that changes the gate. The full run
-takes about three hours (schedule.JOB_TIMEOUT_MIN). The artifact directory holds the
-ledger, the timeline, the phase times, the logs and the report (report.json); the exit
-code is 0 on a pass, 1 on a violation or an overrun, 2 when setup failed.
+--self-check runs setup, a short workload and quiet erasures, then plants violations of the
+three invariants and of the store comparison (child.py `plant`, and a read handed another
+org's text) and passes only when the oracle names each of them and nothing else: it shows
+the gate can fail, for a pull request that changes the gate. The full run takes about three
+hours (schedule.JOB_TIMEOUT_MIN). The artifact directory holds the ledger, the timeline, the
+phase times, the logs and the report (report.json); the exit code is 0 on a pass, 1 on a
+violation or an overrun, 2 when setup or the harness failed.
 """
 
 from __future__ import annotations
@@ -21,9 +22,11 @@ import secrets
 import subprocess
 import sys
 import time
+import traceback
 from pathlib import Path
 
-from scripts.gates.testsupport.fault_gate import census, schedule
+from scripts.gates.testsupport.fault_gate import census, oracle, schedule
+from scripts.gates.testsupport.fault_gate.child import SEALED_PLANT
 from scripts.gates.testsupport.fault_gate.deployment import (
     CH_PORTS,
     PEAK_GB,
@@ -32,7 +35,7 @@ from scripts.gates.testsupport.fault_gate.deployment import (
     GateError,
 )
 from scripts.gates.testsupport.fault_gate.faults import Runner, stop_times, write_artifact
-from scripts.gates.testsupport.fault_gate.workload import Workload
+from scripts.gates.testsupport.fault_gate.workload import AGENT, Workload
 
 
 def _sha() -> str:
@@ -42,7 +45,8 @@ def _sha() -> str:
 
 
 async def _orgs(runner: Runner) -> None:
-    """fg-admin, then the four workload orgs, placed on the cell by org.create."""
+    """fg-admin, then the four workload orgs, placed on the cell by org.create, each
+    recording the conversations of every namespace its writers write into."""
     url = runner.d.servers["A"].url
     for org in (schedule.ADMIN_ORG, *schedule.ORGS):
         a = await runner.wl.client.call(
@@ -50,6 +54,12 @@ async def _orgs(runner: Runner) -> None:
         )
         if a.status != 200:
             raise GateError(f"org.create {org} answered {a.status} {a.code}")
+    for org in schedule.ORGS:
+        for namespace in schedule.namespaces(org):
+            body = {"org": org, "namespace": namespace, "enabled": True}
+            a = await runner.wl.client.call(url, "conversation.set_logging", body, org=org)
+            if a.status != 200:
+                raise GateError(f"conversation.set_logging {org}/{namespace} answered {a.status}")
 
 
 async def _run(runner: Runner, phases: tuple[schedule.Phase, ...]) -> None:
@@ -78,9 +88,15 @@ def _self_check_phases() -> tuple[schedule.Phase, ...]:
     )
 
 
+def _req(w: oracle.Write) -> str:
+    """How a violation names a write's request, its id ended so that request 1 is not
+    request 12."""
+    return f"request {w.request or w.id} ("
+
+
 async def _self_check(runner: Runner) -> list[str]:
-    """Plant one defect per check and return what the oracle should have named but did not,
-    and every violation it named that no plant explains."""
+    """Plant a violation of each check and return what the oracle should have named but
+    did not, and every violation it named that no plant explains."""
     await _run(runner, _self_check_phases())
     wl = runner.wl
     erased = next(e for e in wl.ledger.erasures if e.scope_type == "user_id")
@@ -89,10 +105,16 @@ async def _self_check(runner: Runner) -> list[str]:
         for w in wl.ledger.writes
         if w.op == "memory.bulk_set" and w.acknowledged() and w.version and not erased.holds(w)
     ]
+    # The lost head moves into the erased scope, so it is of the erased org.
+    lost = next((w for w in keyed if w.org == erased.org), None)
     covered = next((w for w in wl.ledger.writes if w.sentinel and erased.covers(w)), None)
-    if len(keyed) < 2 or covered is None:
+    foreign = next(
+        (w for w in wl.ledger.writes if w.org != erased.org and w.sentinel and w.acknowledged()),
+        None,
+    )
+    if lost is None or keyed[-1] is lost or covered is None or foreign is None:
         return ["the short workload wrote too little to plant in"]
-    lost, unsent = keyed[0], keyed[-1]
+    unsent = keyed[-1]
     planted = {
         "lost": list(lost.ident()),
         "unsent": list(unsent.ident()),
@@ -105,26 +127,45 @@ async def _self_check(runner: Runner) -> list[str]:
         "ch_ports": list(CH_PORTS),
     }
     await asyncio.to_thread(runner.d.child, "plant", planted)
+    # Another org's text, read back by a reader of the erased org.
+    namespace = schedule.NAMESPACES[1]
+    body = {
+        "org": erased.org,
+        "namespace": namespace,
+        "agent": AGENT,
+        "memory_key": "planted-foreign",
+        "value": f"{foreign.sentinel} planted",
+    }
+    a = await wl.client.call(runner.d.servers["A"].url, "memory.set", body, org=erased.org)
+    if a.status != 200:
+        return [f"the cross-org plant answered {a.status} {a.code}"]
+    await wl.read(schedule.Op("memory.get", erased.org, namespace, "-", "-", "planted-foreign"))
+    leak = wl.ledger.reads[-1]
     runner.phase = "self-check"
     await runner.oracle()
     found = runner.report["oracles"][-1]["violations"]
-    expected = {
-        "I1": f"request {lost.request}",
-        "R": "/".join(unsent.ident()),
-        "I2": "covered sentinel in ch",
-    }
+    expected = [
+        ("I1", _req(lost)),
+        ("R", f" {'/'.join(unsent.ident())}: "),
+        ("I2", "covered sentinel in ch"),
+        ("I2", "covered sentinel in pg:pg:loom.memory_current"),
+        ("I2", "covered sentinel in pg:pg:loom.working_memory"),
+        ("I3", f"request {leak.id} ("),
+    ]
     missing = [
         f"{inv}: {ref}"
-        for inv, ref in expected.items()
-        if not any(v.startswith(inv) and ref in v for v in found)
+        for inv, ref in expected
+        if not any(v.startswith(f"{inv} ") and ref in v for v in found)
     ]
-    lost_key, unsent_key = "/".join(lost.ident()), "/".join(unsent.ident())
     explained = (
-        lost_key,
-        unsent_key,
-        f"request {lost.request}",
-        "planted",
-        covered.sentinel,
+        f" {'/'.join(lost.ident())}: ",
+        f" {'/'.join(unsent.ident())}: ",
+        _req(lost),
+        _req(unsent),
+        _req(covered),
+        f"request {leak.id} (",
+        f"/{SEALED_PLANT}: ",
+        "/planted: ",
         f"I2 {erased.id}: ",
     )
     stray = [v for v in found if not any(x in v for x in explained)]
@@ -182,6 +223,12 @@ async def _main(
         if runner is not None:
             runner.report["error"] = str(e)
         code = 2
+    except Exception as e:  # noqa: BLE001 — a broken harness exits 2, never as a violation's 1
+        traceback.print_exc()
+        print(f"fault gate: harness error: {type(e).__name__}: {e}", file=sys.stderr)
+        if runner is not None:
+            runner.report["error"] = f"harness: {type(e).__name__}: {e}"
+        code = 2
     finally:
         if wl is not None:
             await wl.stop()
@@ -207,7 +254,9 @@ def main() -> int:
     p.add_argument("--seed", type=int, help="The workload's seed (default: random, recorded)")
     p.add_argument("--run-id", default="", help="The id every container and process carries")
     p.add_argument(
-        "--self-check", action="store_true", help="Plant one defect per check and expect each named"
+        "--self-check",
+        action="store_true",
+        help="Plant a violation of each check, expect each named",
     )
     args = p.parse_args()
     out = Path(args.out).resolve()

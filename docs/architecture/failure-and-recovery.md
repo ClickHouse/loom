@@ -1693,8 +1693,8 @@ already cover it and the gate's cases. `tests/unit/test_fault_gate_census.py` fa
 anchor no longer exists, a row has no case, or an unlogged Postgres table, a delivery table
 or an erasure scope type has no row, so a change that adds a mechanism adds its row and its
 case. The full timeline runs each night and on dispatch, about three hours; a pull request
-that changes the gate runs `--self-check`, which plants one defect per check and passes only
-when the gate names each of them.
+that changes the gate runs `--self-check`, which plants a violation of each invariant and of
+the store comparison and passes only when the gate names each of them and nothing else.
 
 ## Invariants
 

@@ -1,6 +1,6 @@
 """The fault gate's oracle: the three invariants and the two-store reconciliation, judged
 from the ledger the workload kept, the reads after a quiesce and a snapshot of the stores.
-Pure: no I/O; `snapshot.py` reads the stores and the gate reads through Loom.
+Pure: no I/O; child.py `snapshot` reads the stores and the gate reads through Loom.
 
 I1 no lost acknowledged write: after a quiesce what an acknowledged write stored reads back,
 unless a later acknowledged write or delete, a covering erasure or org D's deletion removed
@@ -21,6 +21,8 @@ import re
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+
+from server.erasure.domain.scopes import SESSION_NAMESPACE_COLUMNS, session_columns
 
 SENTINEL = re.compile(r"fg:(fg-[a-z]+):(\d+)")
 # A key of loom.memory and loom.memory_current: org, namespace, agent, user_id, session_id,
@@ -73,11 +75,18 @@ class Write:
     lists: tuple[str, ...] = ()
     request: int = 0
     speaker: str = ""
+    # False when a 2xx answer said nothing was stored (a turn while its namespace records no
+    # conversations): no write.
+    stored: bool = True
 
     def acknowledged(self) -> bool:
-        return 200 <= self.status < 300 or (
-            self.status == 503 and self.code == "PUBLICATION_PENDING" and self.committed is True
-        )
+        return self.stored and (200 <= self.status < 300 or self.pending())
+
+    def pending(self) -> bool:
+        """Committed, its publication left to the delivery worker: an acknowledged write
+        whose answer names no version. The version was drawn between its send and its
+        answer."""
+        return self.status == 503 and self.code == "PUBLICATION_PENDING" and self.committed is True
 
     def unknown(self) -> bool:
         if self.acknowledged():
@@ -102,7 +111,7 @@ class Write:
             return False
         if self.verdict in NOT_STORED or "merged" in self.lists:
             return False
-        return self.version > 0 and not self.merged_into
+        return (self.version > 0 or self.pending()) and not self.merged_into
 
 
 @dataclass
@@ -121,6 +130,17 @@ class Hit:
 
     def ident(self) -> Ident:
         return (self.org, self.namespace, self.agent, self.user_id, self.session_id, self.key)
+
+    def row(self) -> dict[str, str]:
+        """The hit's scope columns, as a stored row holds them."""
+        return {
+            "org": self.org,
+            "namespace": self.namespace,
+            "agent": self.agent,
+            "user_id": self.user_id,
+            "session_id": self.session_id,
+            "source_uri": self.key,
+        }
 
 
 @dataclass
@@ -186,7 +206,13 @@ class Erasure:
     def holds_row(self, row: Mapping[str, str], table: str, census: Iterable[str]) -> bool:
         """Whether a stored row lies in this erasure's scope: a row of a census table the
         scope selects."""
-        if row.get("org") != self.org or table not in set(census):
+        return table in set(census) and self.selects(row, table)
+
+    def selects(self, row: Mapping[str, str], table: str = "") -> bool:
+        """Whether the scope selects `row` of `table` by its scope columns. A session is
+        named by the columns `scopes.session_columns` gives the table, so a row of no table
+        is in no session."""
+        if row.get("org") != self.org:
             return False
         if self.scope_type == "user_id":
             return row.get("user_id") == self.value
@@ -194,7 +220,10 @@ class Erasure:
             return row.get("namespace") in self.namespaces()
         if self.scope_type == "session":
             namespace, session = self.session()
-            return (row.get("namespace"), row.get("session_id")) == (namespace, session)
+            name = table.removeprefix("pg:")
+            if row.get(SESSION_NAMESPACE_COLUMNS.get(name, "namespace")) != namespace:
+                return False
+            return any(row.get(column) == session for column in session_columns(name))
         if self.scope_type == "speaker":
             return row.get("source_uri") in self.meetings
         return False
@@ -236,7 +265,7 @@ class VectorRow:
 
 @dataclass
 class Snapshot:
-    """What the stores hold for the gate's orgs after a quiesce (snapshot.py)."""
+    """What the stores hold for the gate's orgs after a quiesce (child.py `snapshot`)."""
 
     pg_heads: dict[Ident, tuple[str, int, bool]] = field(default_factory=dict)
     # Per replica: key -> (memory_id, version, tombstoned).
@@ -299,8 +328,15 @@ def _shielded(w: Write, erasures: Sequence[Erasure], deleted: set[str]) -> bool:
     return w.org in deleted or any(e.covers(w) or e.overlaps(w) for e in erasures)
 
 
-def _later_unknowns(ws: Sequence[Write], after: Write) -> set[str]:
-    return {u.sentinel for u in ws if u.unknown() and u.sent >= after.sent - 1.0 and u.sentinel}
+def open_after(ws: Sequence[Write], after: Write) -> list[Write]:
+    """The writes of one key whose outcome or version is not known (an unknown outcome, or a
+    pending write) that were still open when `after` was sent, so may hold the key after
+    it."""
+    return [
+        u
+        for u in ws
+        if u is not after and (u.unknown() or u.pending()) and u.answered >= after.sent - 1.0
+    ]
 
 
 def invariant_1(
@@ -338,25 +374,25 @@ def _memory_key(
     deleted: set[str],
     report: Report,
 ) -> None:
-    acks = sorted((w for w in ws if w.acknowledged() and w.stored_at_key()), key=_order)
+    acks = sorted((w for w in ws if w.acknowledged() and w.stored_at_key()), key=order)
     if not acks:
         return
     last = acks[-1]
     if _shielded(last, erasures, deleted):
         return
     rb = readback.get(ident, ReadBack(found=False))
-    unknown = _later_unknowns(ws, last)
-    if rb.found and set(rb.sentinels) & unknown:
-        return  # a later write of unknown outcome landed
+    if rb.found and set(rb.sentinels) & {u.sentinel for u in open_after(ws, last)}:
+        return  # a later write whose outcome or version is not known landed
     if last.op == "memory.delete":
         if rb.found and rb.status != "tombstoned":
             report.add("I1", _req(last), f"deleted key reads back at version {rb.version}")
         return
     if not rb.found:
-        report.add("I1", _req(last), f"acknowledged write at version {last.version} missing")
-    elif rb.version < last.version:
+        at = f"at version {last.version}" if last.version else "(publication pending)"
+        report.add("I1", _req(last), f"acknowledged write {at} missing")
+    elif not last.pending() and rb.version < last.version:
         report.add("I1", _req(last), f"version gone back: {rb.version} < {last.version}")
-    elif rb.version > last.version:
+    elif not last.pending() and rb.version > last.version:
         report.add("I1", _req(last), f"unexplained later version {rb.version}")
     elif last.sentinel and last.sentinel not in rb.sentinels:
         report.add("I1", _req(last), "the stored version does not hold its text")
@@ -364,10 +400,11 @@ def _memory_key(
         report.add("I1", _req(last), f"stored {last.row_status}, read back as {rb.status!r}")
 
 
-def _order(w: Write) -> float:
-    """A write's place among its key's: its version, a nanosecond, or for a delete, which
-    answers none, the time it was answered."""
-    return float(w.version) if w.version else w.answered * 1e9
+def order(w: Write) -> float:
+    """A write's place among its key's: its version, the server's wall clock in
+    nanoseconds, or for a write that answered none (a pending one), its send, the earliest
+    its version can be."""
+    return float(w.version) if w.version else w.sent * 1e9
 
 
 def _overwritten(ident: Ident, w: Write, writes: Sequence[Write]) -> bool:
@@ -458,14 +495,19 @@ def _documents(
                 if w.sentinel not in rb.sentinels:
                     report.add("I1", _req(w), f"meeting line of {w.speaker} missing")
             continue
-        acks = sorted((w for w in ws if w.acknowledged()), key=lambda w: (w.version, w.answered))
-        if not acks or _shielded(acks[-1], erasures, deleted):
+        acks = [w for w in ws if w.acknowledged()]
+        if not acks:
             continue
-        last = acks[-1]
-        if rb.found and set(rb.sentinels) & _later_unknowns(ws, last):
+        # A document answers no version, so each acknowledged revision still open when the
+        # last one was sent may be the one it holds.
+        newest = max(w.sent for w in acks)
+        last = [w for w in acks if w.answered >= newest]
+        if any(_shielded(w, erasures, deleted) for w in last):
             continue
-        if not rb.found or last.sentinel not in rb.sentinels:
-            report.add("I1", _req(last), "acknowledged document revision not read back")
+        held = {w.sentinel for w in last} | {u.sentinel for w in last for u in open_after(ws, w)}
+        if not rb.found or not set(rb.sentinels) & held:
+            latest = max(last, key=lambda w: w.sent)
+            report.add("I1", _req(latest), "acknowledged document revision not read back")
 
 
 def _expected(
@@ -476,7 +518,7 @@ def _expected(
         for w in writes_by_ident.get(ident, ())
         if w.acknowledged() and w.stored_at_key() and w.answered < before
     ]
-    return max(acks, key=lambda w: w.version, default=None)
+    return max(acks, key=order, default=None)
 
 
 def during_reads(
@@ -517,9 +559,11 @@ def _covered_after_done(
         if e.t_done is None or r.sent <= e.t_done:
             continue
         for hit in r.hits:
+            if not e.selects(hit.row()):
+                continue  # a copy outside the scope, which the erasure leaves
             for s in hit.sentinels:
                 w = by_sentinel.get(s)
-                if w is not None and e.covers(w) and hit.org == e.org:
+                if w is not None and e.covers(w):
                     report.add("I2", ref, f"served {s} after erasure {e.id} completed")
 
 
@@ -624,11 +668,11 @@ def reconcile(snapshot: Snapshot, ledger_keys: set[Ident], report: Report) -> No
             if doc is None or doc[0] != version or doc[1] <= 0:
                 report.add("R", _key(ident), f"search document on replica {i + 1}: {doc}")
     for i, ch_docs in enumerate(snapshot.ch_docs):
-        for doc, version in snapshot.pg_docs.items():
-            if ch_docs.get(doc) != version:
-                report.add("R", "/".join(doc), f"document on replica {i + 1}: {ch_docs.get(doc)}")
-        for doc in ch_docs.keys() - snapshot.pg_docs.keys():
-            report.add("R", "/".join(doc), f"replica {i + 1} holds a document with no head")
+        for uri, version in snapshot.pg_docs.items():
+            if ch_docs.get(uri) != version:
+                report.add("R", "/".join(uri), f"document on replica {i + 1}: {ch_docs.get(uri)}")
+        for uri in ch_docs.keys() - snapshot.pg_docs.keys():
+            report.add("R", "/".join(uri), f"replica {i + 1} holds a document with no head")
     for line in snapshot.mirror_mismatches:
         report.add("R", "mirror", line)
 

@@ -23,8 +23,10 @@ from scripts.gates.testsupport.fault_gate.deployment import (
     Deployment,
     GateError,
     answers,
+    wait_for,
 )
 from scripts.gates.testsupport.fault_gate.workload import Workload
+from server.erasure.store import org_deletions
 
 T = TypeVar("T")
 # The guard text every publication insert carries (server/core/ch.py, start_guard).
@@ -52,12 +54,20 @@ class Runner:
         self.marks: list[tuple[str, str, float]] = []
         self.deleted: set[str] = set()
         self.background: list[asyncio.Task[Any]] = []
-        self.killed = ""
-        self.stopped = ""
-        self.f4_start = 0.0
-        self.point = ""
         self.violations: list[oracle.Violation] = []
         self.sender: Any = None
+        self.phase = ""
+        # What one step leaves for a later one of its fault.
+        self.t_kill = 0.0  # F1: the primary's kill
+        self.point = ""  # F1b: the promoted node's replay point
+        self.drops = 0  # F2: the responses dropped before the drop mode
+        self.stopped = ""  # F3: the stopped sender
+        self.stopped_at = 0.0
+        self.killed = ""  # F5 and F4: the killed lease holder
+        self.holder = ""  # F6: the delayed holder and its term
+        self.term = 0
+        self.killed_target = ""  # F4: the server running the erasures
+        self.reclaim_from = 0.0
 
     async def blocking(self, call: Callable[..., T], *args: Any) -> T:
         return await asyncio.to_thread(call, *args)
@@ -108,12 +118,13 @@ class Runner:
             await asyncio.sleep(0.2)
 
     async def until_replica_answers(self) -> None:
-        await self.blocking(lambda: _wait(lambda: answers(CH_PORTS[1]), 300, "ch-2 back"))
+        await self.blocking(lambda: wait_for(lambda: answers(CH_PORTS[1]), 300, "ch-2 back"))
 
     async def until_org_d_left_wait(self) -> None:
         sql = f"SELECT step FROM loom.org_deletions WHERE org = '{schedule.ORGS[3]}'"
         end = time.monotonic() + 1800
-        while (step := await self.blocking(self.d.psql, self.d.primary, sql)) in ("", "wait"):
+        waiting = ("", org_deletions.WAIT)  # no record yet, or in its stop wait
+        while (step := await self.blocking(self.d.psql, self.d.primary, sql)) in waiting:
             if time.monotonic() > end:
                 raise GateError(f"F4: org D's deletion still at {step or 'no row'} after 30 min")
             await asyncio.sleep(10)
@@ -221,13 +232,13 @@ class Runner:
         self.fact(f"held_{int(delay_s)}s", sum(p.delayed for p in self._ch_proxies()))
 
     async def drop_delivery_insert(self) -> None:
-        self._drops = sum(p.drops for p in self._ch_proxies())
+        self.drops = sum(p.drops for p in self._ch_proxies())
         for p in self._ch_proxies():
             self.d.proxies.set(p, "drop_response", match=PUBLICATION)
 
     async def wait_dropped(self) -> None:
         for _ in range(600):  # a minute at most
-            if sum(p.drops for p in self._ch_proxies()) != self._drops:
+            if sum(p.drops for p in self._ch_proxies()) != self.drops:
                 break
             await asyncio.sleep(0.1)
         await self.ch_pass()
@@ -271,9 +282,12 @@ class Runner:
         proc = self.d.servers[sender].proc
         assert proc is not None
         proc.signal(signal.SIGSTOP)
+        self.stopped_at = time.monotonic()
         self.fact("sender", sender)
 
-    async def cont_sender(self) -> None:
+    async def cont_sender(self, stopped_s: float) -> None:
+        """The sender resumed `stopped_s` after it stopped, past its lane slot's TTL."""
+        await asyncio.sleep(max(0.0, self.stopped_at + stopped_s - time.monotonic()))
         proc = self.d.servers[self.stopped].proc
         assert proc is not None
         proc.signal(signal.SIGCONT)
@@ -405,7 +419,7 @@ class Runner:
         for replica in (1, 2):
             await self.blocking(self.d.start_replica, replica)
         await self.blocking(
-            lambda: _wait(lambda: all(answers(p) for p in CH_PORTS), 300, "both replicas")
+            lambda: wait_for(lambda: all(answers(p) for p in CH_PORTS), 300, "both replicas")
         )
 
     # -- the leakage file -------------------------------------------------------------------
@@ -460,14 +474,13 @@ class Runner:
     # -- F4: concurrent erasure, last -------------------------------------------------------
 
     async def registry_required(self) -> None:
-        self.f4_start = time.time()
         await self.blocking(lambda: self.d.loom("settings", "set", "org_registry_required", "true"))
         sql = (
             "SELECT count(*) FROM loom.org_registry_state"
             " WHERE required_at IS NOT NULL AND backfilled_at IS NOT NULL"
         )
         await self.blocking(
-            lambda: _wait(
+            lambda: wait_for(
                 lambda: self.d.psql(self.d.primary, sql) not in ("", "0"),
                 600,
                 "the required registry",
@@ -476,7 +489,7 @@ class Runner:
 
     async def wait_holder(self) -> None:
         await self.blocking(
-            lambda: _wait(lambda: bool(self.d.holder()), 300, "a workers-lease holder")
+            lambda: wait_for(lambda: bool(self.d.holder()), 300, "a workers-lease holder")
         )
 
     async def suspend_and_delete_d(self) -> None:
@@ -551,8 +564,10 @@ class Runner:
                 " AND status IN ('ok', 'idle')"
                 f" AND pass_finished > toDateTime({int(self.reclaim_from)})",
             )
-            if not pending and step == "deleted" and owed == "0" and passes:
+            if not pending and step == org_deletions.DONE and owed == "0" and passes:
                 break
+            if step in (org_deletions.STUCK, org_deletions.CANCELLED):
+                raise GateError(f"F4: org D's deletion ended {step}")
             if time.monotonic() > end:
                 raise GateError(
                     f"F4 not done: {len(pending)} erasures open, org D at {step}, "
@@ -599,6 +614,8 @@ class Runner:
                 self.violations.append(
                     oracle.Violation("setup", self.phase, f"erasure: {t.exception()!r}")
                 )
+        # Each finished task reported once; a later quiesce reports only its own.
+        self.background = [t for t in self.background if not t.done()]
         self.fact("drain_s", round(time.monotonic() - start, 1))
 
     async def oracle(self) -> None:
@@ -654,14 +671,6 @@ class Runner:
         )
 
 
-def _wait(check: Callable[[], bool], timeout: float, what: str) -> None:
-    end = time.monotonic() + timeout
-    while not check():
-        if time.monotonic() > end:
-            raise GateError(f"{what}: not within {timeout:.0f} s")
-        time.sleep(1)
-
-
 def _web_worker(pid: int) -> bool:
     try:
         return b"spawn_main" in Path(f"/proc/{pid}/cmdline").read_bytes()
@@ -670,28 +679,24 @@ def _web_worker(pid: int) -> bool:
 
 
 def stop_times(marks: list[tuple[str, str, float]], writes: list[oracle.Write]) -> dict[str, Any]:
-    """Per fault: the stop time (the first refused write after it opened to the first
-    acknowledged one after its heal) and the 5xx answers by code inside it."""
+    """Per fault: the stop time (the first write refused while it held to the first one
+    acknowledged after its heal, before the next fault opened) and the 5xx answers by code
+    while it held."""
     out: dict[str, Any] = {}
     opened = {f: t for f, kind, t in marks if kind == "open"}
     for fault, kind, healed in marks:
         if kind != "heal" or fault not in opened:
             continue
         start = opened[fault]
-        refused = [
-            w.answered
-            for w in writes
-            if start <= w.sent
-            and not w.acknowledged()
-            and w.status >= 500
-            or (start <= w.sent and w.status == 0)
-        ]
-        resumed = [w.answered for w in writes if w.sent >= healed and w.acknowledged()]
+        until = min((t for _, k, t in marks if k == "open" and t > healed), default=float("inf"))
+        held = [w for w in writes if start <= w.sent <= healed]
+        refused = [w.answered for w in held if w.unknown()]
+        resumed = [w.answered for w in writes if healed <= w.sent < until and w.acknowledged()]
         codes: dict[str, int] = {}
-        for w in writes:
-            if start <= w.sent <= healed and w.status >= 500:
+        for w in held:
+            if w.status >= 500:
                 codes[w.code or str(w.status)] = codes.get(w.code or str(w.status), 0) + 1
-        stop = (min(resumed) - min(refused)) if refused and resumed else 0.0
+        stop = max(0.0, min(resumed) - min(refused)) if refused and resumed else 0.0
         out[fault] = {"stop_s": round(stop, 1), "5xx": codes}
     return out
 

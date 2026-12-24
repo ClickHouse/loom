@@ -136,7 +136,7 @@ async def test_a_held_request_keeps_its_place_on_its_connection() -> None:
     proxy = await _proxy(upstream)
     try:
         proxy.match, proxy.delay_s, proxy.mode = b"INSERT", 0.4, "delay"
-        r, w = await asyncio.open_connection("127.0.0.1", proxy.port)
+        _, w = await asyncio.open_connection("127.0.0.1", proxy.port)
         w.write(b"INSERT first")
         await w.drain()
         await asyncio.sleep(0.05)

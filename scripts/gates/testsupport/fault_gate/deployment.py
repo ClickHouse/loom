@@ -34,6 +34,7 @@ from scripts.gates.testsupport.fault_gate import schedule
 from scripts.gates.testsupport.fault_gate.embedder import StubEmbedder
 from server.cli.cell import new_credential
 from tests.integration._fault_proxy import FaultProxy
+from tests.integration._replica_shapes import BOOT_S, CREATE_DATABASE
 
 T = TypeVar("T")
 ROOT = Path(__file__).resolve().parents[4]
@@ -43,14 +44,8 @@ CH_PORTS = (28123, 28124)
 CH_USER = PG_USER = "loom"
 CH_PASSWORD = PG_PASSWORD = "loomdev"
 CELL = "fg"
-# A migrating boot of a replicated deployment runs every migration through Keeper.
-BOOT_S = 900.0
 # An ubuntu-latest runner has 16 GB: the run fails past this, sampled throughout.
 PEAK_GB = 12.0
-_CREATE_DB = (
-    "CREATE DATABASE IF NOT EXISTS {db} ENGINE = Replicated('/loom/databases/{db}',"
-    " '{{shard}}', '{{replica}}') SETTINGS collection_name = 'replicas'"
-)
 
 
 class GateError(RuntimeError):
@@ -422,9 +417,6 @@ class Deployment:
         wait_for(lambda: self.psql(self.primary, sync) == "sync", 600, "the new standby", 0.5)
         return time.monotonic() - start
 
-    def replay_point(self) -> str:
-        return self.psql(self.primary, "SELECT pg_last_xact_replay_timestamp()")
-
     # -- ClickHouse -------------------------------------------------------------------------
 
     def compose(self, *args: str, timeout: float = 300) -> None:
@@ -466,7 +458,7 @@ class Deployment:
         self.compose("up", "-d", "--wait", timeout=600)
         for replica in (1, 2):
             for db in ("loom", "loom_telemetry"):
-                self.ch_command(replica, _CREATE_DB.format(db=db))
+                self.ch_command(replica, CREATE_DATABASE.format(db=db))
         self.run(["docker", "network", "create", self.sql_net])
         self.run(["docker", "network", "connect", "--alias", "primary", self.sql_net, self.primary])
         for replica in (1, 2):
@@ -565,7 +557,7 @@ class Deployment:
             s.ch = self.proxies.add(f"{s.name}:ch", "127.0.0.1", CH_PORTS[s.ch_replica - 1])
         self.router_pg = self.proxies.add("router:pg", self.pg_ip, 5432)
         self.facts = self.child("facts", {})
-        self.plan_env = {f"LOOM_{k.upper()}": _env(v) for k, v in self.facts["settings"].items()}
+        self.plan_env = schedule.setting_env(self.facts["settings"])
         if self.facts["d_s"] > schedule.MAX_DEADLINE_S:
             raise GateError(f"the org stop wait's D is {self.facts['d_s']:.0f} s past 900 s")
         boot = time.monotonic()
@@ -713,9 +705,3 @@ def _used_gb() -> float:
         for line in Path("/proc/meminfo").read_text().splitlines()
     )
     return (info["MemTotal"] - info["MemAvailable"]) / 1048576
-
-
-def _env(value: Any) -> str:
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    return str(value)

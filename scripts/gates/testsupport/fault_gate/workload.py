@@ -59,7 +59,10 @@ class Tokens:
 
     def __init__(self) -> None:
         from server.auth import keyring
+        from server.settings import settings
 
+        # The servers verify under the gate's secret, not the one this process started with.
+        settings.jwt_secret = schedule.GATE_ENV["LOOM_JWT_SECRET"]
         keyring.sign_with_root_only()
         self._cache: dict[tuple[str, str], tuple[float, str]] = {}
 
@@ -145,6 +148,15 @@ class Ledger:
                 out.write(json.dumps({"kind": "other", **other}, default=str) + "\n")
 
 
+# The writes a search finds, and the search that finds each.
+_SEARCHED = {
+    "memory.set": "memory.search",
+    "memory.update_by_id": "memory.search",
+    "memory.bulk_set": "memory.search",
+    "knowledge.upsert": "knowledge.search",
+}
+
+
 def _sentinels(data: Any) -> tuple[str, ...]:
     return tuple(sorted(oracle.sentinels(json.dumps(data, default=str)))) if data else ()
 
@@ -187,6 +199,8 @@ class Workload:
         self._in_flight: dict[int, Write] = {}
         self._memory_ids: dict[Ident, str] = {}
         self._acked: dict[str, list[Write]] = defaultdict(list)
+        # Erasure id -> the writes it covers that a search can return, found once.
+        self._covered: dict[int, list[Write]] = {}
 
     # -- requests ---------------------------------------------------------------------------
 
@@ -234,7 +248,9 @@ class Workload:
             body |= self._ident(op) | {"memory_key": op.key}
             w.sentinel = ""
         elif op.op == "knowledge.upsert":
+            # A document is stored under no user or session, as the body names none.
             w.key = f"https://docs.example.com/{op.org}/{op.namespace}/{op.key}"
+            w.user_id = w.session_id = "-"
             body |= {
                 "namespace": op.namespace,
                 "source_uri": w.key,
@@ -264,6 +280,8 @@ class Workload:
             w.verdict = str(a.body.get("conflict_verdict") or "")
             w.merged_into = str(a.body.get("merged_into_key") or "")
             w.duplicate_of = str(a.body.get("duplicate_of") or "")
+            if op.op == "conversation.append":
+                w.stored = a.body.get("stored") is not False
             if w.memory_id and w.version:
                 self._memory_ids[ident] = w.memory_id
         self._record(w, a)
@@ -594,12 +612,17 @@ class Workload:
             for e in list(self.ledger.erasures):
                 if e.t_done is None or e.scope_type == "speaker":
                     continue
-                covered = [w for w in self.ledger.writes if w.sentinel and e.covers(w)]
+                if e.id not in self._covered:
+                    # Final once t_done is set: a covered write was answered before t_send.
+                    self._covered[e.id] = [
+                        w for w in self.ledger.writes if w.op in _SEARCHED and e.covers(w)
+                    ]
+                covered = self._covered[e.id]
                 if not covered:
                     continue
                 w = self.rng.choice(covered)
                 op = schedule.Op(
-                    "memory.search", e.org, w.namespace, w.user_id, w.session_id, w.key
+                    _SEARCHED[w.op], e.org, w.namespace, w.user_id, w.session_id, w.key
                 )
                 await self.read(op, query=w.sentinel)
 
@@ -850,20 +873,27 @@ class Workload:
     async def visibility(self, faults: Iterable[float], deleted: set[str]) -> list[str]:
         """Search visibility, sampled: 1,000 seeded keys and up to 1,000 writes acknowledged
         within 60 s of a fault's start or heal, each found by a keyed search within 60 s."""
-        latest: dict[Ident, Write] = {}
+        by_ident: dict[Ident, list[Write]] = defaultdict(list)
         for w in self.ledger.writes:
-            if w.op in oracle.MEMORY_WRITES and w.acknowledged():
-                if w.ident() not in latest or w.sent > latest[w.ident()].sent:
-                    latest[w.ident()] = w
-        live = [
-            w
-            for w in latest.values()
-            if w.op == "memory.set"
-            and w.org not in deleted
-            and w.stored_at_key()
-            and w.sentinel
-            and not any(e.covers(w) or e.overlaps(w) for e in self.ledger.erasures)
-        ]
+            if w.op in oracle.MEMORY_WRITES:
+                by_ident[w.ident()].append(w)
+        live = []
+        for ws in by_ident.values():
+            acks = [w for w in ws if w.acknowledged()]
+            if not acks:
+                continue
+            w = max(acks, key=oracle.order)
+            # A later write whose outcome or version is not known may hold the key instead.
+            if oracle.open_after(ws, w):
+                continue
+            if (
+                w.op == "memory.set"
+                and w.org not in deleted
+                and w.stored_at_key()
+                and w.sentinel
+                and not any(e.covers(w) or e.overlaps(w) for e in self.ledger.erasures)
+            ):
+                live.append(w)
         rng = random.Random(self.seed)
         sample = rng.sample(live, min(1000, len(live)))
         marks = list(faults)

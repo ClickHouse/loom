@@ -39,8 +39,6 @@ def vector(text: str, ngram: FakeNGramEmbedder) -> list[float]:
 class StubEmbedder:
     def __init__(self) -> None:
         self.mode = "ok"
-        self.calls = 0
-        self.refused = 0
         ngram = FakeNGramEmbedder(dim=DIM)
         stub = self
 
@@ -49,9 +47,7 @@ class StubEmbedder:
                 body: dict[str, Any] = json.loads(
                     self.rfile.read(int(self.headers["Content-Length"]))
                 )
-                stub.calls += 1
                 if stub.mode == "down":
-                    stub.refused += 1
                     self._answer(503, {"error": {"message": "the gate holds the embedder down"}})
                     return
                 if stub.mode == "slow":
