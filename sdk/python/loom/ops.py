@@ -586,6 +586,8 @@ OpName = Literal[
     "session.brief_get",
     "session.brief_list",
     "session.brief_save",
+    "session.list",
+    "session.receipt",
     "skill.check",
     "skill.decide",
     "skill.delete",
@@ -1181,6 +1183,8 @@ OP_NAMES: tuple[str, ...] = (
     "session.brief_get",
     "session.brief_list",
     "session.brief_save",
+    "session.list",
+    "session.receipt",
     "skill.check",
     "skill.decide",
     "skill.delete",
@@ -7641,6 +7645,30 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
     ),
+    "session.list": OpSpec(
+        "session.list",
+        "SessionListInput",
+        "SessionListBody",
+        "SessionListOutput",
+        True,
+        "viewer",
+        "experimental",
+        300,
+        False,
+        True,
+    ),
+    "session.receipt": OpSpec(
+        "session.receipt",
+        "SessionReceiptInput",
+        "SessionReceiptBody",
+        "SessionReceiptOutput",
+        True,
+        "viewer",
+        "experimental",
+        800,
+        False,
+        True,
+    ),
     "skill.check": OpSpec(
         "skill.check",
         "SkillCheckInput",
@@ -8785,6 +8813,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "derived_from_run": "label_checked",
         "labels": "label_checked",
         "only_for": "",
+        "private": "",
         "stage": "",
         "audience": "audience",
     },
@@ -8794,6 +8823,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "derived_from_run": "label_checked",
         "labels": "label_checked",
         "only_for": "",
+        "private": "",
         "stage": "",
         "audience": "audience",
     },
@@ -9091,6 +9121,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "run.revision_runs": {"reply_offset": ""},
     "session.brief_get": {"reply_offset": "", "audience": "audience"},
     "session.brief_save": {"audience": "audience"},
+    "session.list": {"reply_offset": ""},
+    "session.receipt": {"reply_offset": "", "audience": "audience"},
     "skill.check": {"audience": "audience"},
     "skill.fork": {"audience": "audience"},
     "skill.get": {"reply_offset": "", "audience": "audience"},
@@ -23641,6 +23673,7 @@ GraphEdge = TypedDict(
         "attributes": NotRequired[dict[str, str]],
         "validity": NotRequired["Validity"],
         "hop": Required[int],
+        "entity": NotRequired[Optional["EntityResolution"]],
     },
     total=False,
 )
@@ -23654,6 +23687,15 @@ Validity = TypedDict(
     },
     total=False,
 )
+
+
+class EntityResolution(TypedDict, total=False):
+    "How a link to an entity address resolves for the caller."
+
+    targets: NotRequired[list[str]]
+    strength: NotRequired[Optional[Literal["strong", "lead"]]]
+    outcome: Required[Literal["exact", "verified", "suggested", "tied", "unresolved"]]
+    rule: NotRequired[Optional[str]]
 
 
 class GraphCut(TypedDict, total=False):
@@ -27133,6 +27175,7 @@ class KnowledgeSourceSync(TypedDict, total=False):
     checks_held: NotRequired[list["DocumentChecksHeld"]]
     checks_held_total: NotRequired[int]
     repositories: NotRequired[list["KnowledgeSourceRepositoryState"]]
+    traversal: NotRequired[Optional["KnowledgeSourceTraversal"]]
     held_now: NotRequired[Optional[int]]
     dependency_hold: NotRequired[Optional["DependencyHoldOut"]]
     disabled: NotRequired[Optional["KnowledgeSourceDisabled"]]
@@ -27181,6 +27224,22 @@ class KnowledgeSourceRepositoryState(TypedDict, total=False):
     last_synced_at: NotRequired[str]
     stamp: NotRequired[str]
     documents: NotRequired[int]
+
+
+class KnowledgeSourceTraversal(TypedDict, total=False):
+    "A notion source's reading of its workspace, as its sync passes left it: ids-free"
+
+    generation: NotRequired[int]
+    phase: NotRequired[Literal["listing", "retiring", "done"]]
+    started_at: NotRequired[str]
+    done_at: NotRequired[str]
+    queue: NotRequired[int]
+    checkpoint_at: NotRequired[str]
+    incomplete: NotRequired[bool]
+    search_incomplete: NotRequired[int]
+    partitioned_queries: NotRequired[int]
+    excluded: NotRequired[int]
+    ancestry_unknown: NotRequired[int]
 
 
 class DependencyHoldOut(TypedDict, total=False):
@@ -37026,6 +37085,7 @@ class MemorySetFromMessagesOutput(TypedDict, total=False):
     premise_facts: NotRequired[int]
     learning_candidates: NotRequired[int]
     adopted: NotRequired[int]
+    dropped_private: NotRequired[int]
     ignored_args: NotRequired[list[str]]
     segmenter: NotRequired[str]
     cached_tokens_in: NotRequired[int]
@@ -43867,6 +43927,172 @@ class SessionBriefStats(TypedDict, total=False):
     tokens_in: NotRequired[int]
     tokens_out: NotRequired[int]
     llm_model: NotRequired[str]
+
+
+class SessionListInput(TypedDict, total=False):
+    "The coding sessions you may see, latest activity first: your own, or with a namespace"
+
+    reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
+    org: Required[str]
+    namespace: NotRequired[str]
+    repo: NotRequired[str]
+    branch: NotRequired[str]
+    limit: NotRequired[int]
+    cursor: NotRequired[str]
+
+
+class SessionListBody(TypedDict, total=False):
+    "The coding sessions you may see, latest activity first: your own, or with a namespace"
+
+    reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    repo: NotRequired[str]
+    branch: NotRequired[str]
+    limit: NotRequired[int]
+    cursor: NotRequired[str]
+
+
+class SessionListOutput(TypedDict, total=False):
+    sessions: Required[list["SessionListRow"]]
+    next_cursor: NotRequired[str]
+
+
+class SessionListRow(TypedDict, total=False):
+    session_id: Required[str]
+    client: Required[str]
+    own: Required[bool]
+    first_ts: Required[str]  # date-time as ISO-8601 text
+    last_ts: Required[str]  # date-time as ISO-8601 text
+    repo: Required[str]
+    branch: Required[str]
+    memories_served: Required[int]
+
+
+class SessionReceiptInput(TypedDict, total=False):
+    "What one coding session cost and what memory it was served: every session in a"
+
+    audience: NotRequired[Optional[str]]
+    reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
+    org: Required[str]
+    session_id: NotRequired[str]
+    run_id: NotRequired[str]
+    since_hours: NotRequired[int]
+    include: NotRequired[list[Literal["cost", "reads"]]]
+    limit: NotRequired[int]
+    cursor: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class SessionReceiptBody(TypedDict, total=False):
+    "What one coding session cost and what memory it was served: every session in a"
+
+    audience: NotRequired[Optional[str]]
+    reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
+    org: NotRequired[str]
+    session_id: NotRequired[str]
+    run_id: NotRequired[str]
+    since_hours: NotRequired[int]
+    include: NotRequired[list[Literal["cost", "reads"]]]
+    limit: NotRequired[int]
+    cursor: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class SessionReceiptOutput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    session_id: Required[str]
+    client: Required[str]
+    repo: Required[str]
+    branch: Required[str]
+    first_ts: Required[Optional[str]]
+    last_ts: Required[Optional[str]]
+    own: Required[bool]
+    running: Required[bool]
+    empty_reason: Required[str]
+    cost: Required[Optional["SessionCost"]]
+    reads: Required[Optional[list["MemoryRead"]]]
+    totals: Required[Optional["ReadTotals"]]
+    silent: Required["Silent"]
+    silent_known: Required[bool]
+    coverage: Required[Optional["ReceiptCoverage"]]
+    next_cursor: NotRequired[str]
+
+
+class SessionCost(TypedDict, total=False):
+    agent_model: Required[Optional["CostLine"]]
+    loom_requests: Required["CostLine"]
+    loom_background: Required["CostLine"]
+    total: Required[Optional["CostLine"]]
+    partial: Required[list[str]]
+    shared_work_note: Required[str]
+
+
+class CostLine(TypedDict, total=False):
+    usd: Required[float]
+    input_tokens: Required[int]
+    output_tokens: Required[int]
+    embedding_tokens: Required[int]
+    estimated: Required[bool]
+    unpriced_calls: Required[int]
+
+
+class MemoryRead(TypedDict, total=False):
+    ts: Required[str]  # date-time as ISO-8601 text
+    request_id: Required[str]
+    trigger: Required[str]
+    cause: Required[str]
+    operation: Required[str]
+    items: Required[list["ServedMemory"]]
+
+
+class ServedMemory(TypedDict, total=False):
+    namespace: Required[str]
+    memory_key: Required[str]
+    version: Required[str]
+    since: Required[str]
+    pinned: Required[bool]
+    verified: Required[bool]
+    used: Required[bool]
+    likely_used: Required[bool]
+    misled: Required[bool]
+
+
+class ReadTotals(TypedDict, total=False):
+    "Counts over every page: used, likely_used, misled and no_signal add up to memories."
+
+    reads: Required[int]
+    memories: Required[int]
+    used: Required[int]
+    likely_used: Required[int]
+    misled: Required[int]
+    no_signal: Required[int]
+
+
+class Silent(TypedDict, total=False):
+    "How often the client considered a recall and made none."
+
+    total: Required[int]
+    by_reason: Required[dict[str, int]]
+
+
+class ReceiptCoverage(TypedDict, total=False):
+    receipts_on: Required[bool]
+    kept_since: Required[Optional[str]]
+    truncated: Required[bool]
+    starts_before: Required[bool]
 
 
 class SkillCheckInput(TypedDict, total=False):
