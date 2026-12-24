@@ -7,12 +7,14 @@ with reason `unknown_field`, never a silent drop), stores the set on the respons
 private `_projection`, and the model's wrap serializer keeps only those keys plus the ones
 every reader relies on (`found` / `unchanged`, the memory's `source_class`, and
 `resolved_from`, `next`, `searched`, `audience` and what marks a private note when set, on
-a get row; `memory_key`, `sensitivity`, `said_by`, `stage`, `kind_state`,
-`instruction_refs`, `protected`, the scope fields, what marks a private note, the code state
-and a copied row's `source_class` on a list entry; the address, what says which answer it
-is, the span, the class and `audience` on a document read). The class is what the prompt
-fence reads to tell copied text (`prompt_fence.fence_untrusted`). Unset,
-`_projection` is None and the payload is byte-identical to what every existing client sees.
+a get row, and with a time field also `verdict`, `coverage`, `withheld` and `since`;
+`memory_key`, `sensitivity`, `said_by`, `stage`, `kind_state`, `instruction_refs`,
+`protected`, `expired`, the scope fields, what marks a private note, the code state and a
+copied row's `source_class` on a list entry, and on a list at another time also `verdict`,
+`withheld`, `since` and `source_class`; the address, what says which answer it is, the
+span, the class and `audience` on a document read). The class is what the prompt fence
+reads to tell copied text (`prompt_fence.fence_untrusted`). Unset, `_projection` is None
+and the payload is byte-identical to what every existing client sees.
 The search ops' `fields` names hit fields, which the transport projects once the receipts of
 the whole hits are committed (`server.transport.reply_shaping`).
 """

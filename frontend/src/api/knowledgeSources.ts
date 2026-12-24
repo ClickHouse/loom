@@ -36,6 +36,7 @@ import type {
   UpstreamDisabled,
   WouldDelete,
 } from "../lib/knowledgeSources";
+import type { ImportArchiveBody, ImportArchiveResult } from "../lib/archiveImport";
 import type { RuleInput } from "../lib/sourceRules";
 import type { RungView, SourceCardSummary } from "./catalog";
 import { sourceAddBody } from "../lib/knowledgeSources";
@@ -491,6 +492,14 @@ export interface SetRetentionResult {
  *  failed confirm may have opened its pending change. */
 export function setSourceRetention(id: Ns, name: string, body: SetRetentionBody): Promise<SetRetentionResult> {
   return post("/v1/knowledge.source.set_retention", { ...body, org: id.org, namespace: id.namespace, name });
+}
+
+/** Stops a chat source's archive import job, or counts what an undo of an ended one
+ *  removes and then starts that undo (namespace admins). Not idempotent: a failed undo
+ *  confirm may have queued the undo. The import's own preview and confirm are the command
+ *  line's, which uploaded the export. */
+export function importArchive(id: Ns, name: string, body: ImportArchiveBody): Promise<ImportArchiveResult> {
+  return post("/v1/knowledge.source.import_archive", { ...body, org: id.org, namespace: id.namespace, name });
 }
 
 /** A change of a source's exclusion rules. A rule that deletes stored items, and any

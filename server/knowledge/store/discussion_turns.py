@@ -10,8 +10,8 @@ authority.
 A recording source's link switch rewrites its maps' link: a new version of each row
 with the link blanked or set, copied whole from the newest version (`blank_links`,
 `set_link`). The copy filters on key columns in an inner query, since the replaced
-column's alias would shadow the stored one, and the caller reads the rows back:
-an `INSERT … SELECT` reports no written rows.
+column's alias would shadow the stored one, and the caller reads the rows back: only a
+read shows what the newest version of each map holds.
 
 A source's transcripts an older build wrote have no map for their revision: the
 backfill finds them (`pending_documents`, an anti join of the source's live transcripts
