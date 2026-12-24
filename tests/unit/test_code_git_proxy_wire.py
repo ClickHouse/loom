@@ -462,12 +462,13 @@ async def test_git_asks_for_the_host_and_port_read_from_an_https_remote(
     "remote", ["HTTPS://ci@git.example/acme/api.git", " https://ci@git.example/acme/api.git"]
 )
 async def test_a_job_refuses_user_info_with_an_upper_case_scheme_or_leading_space(
-    remote: str, tmp_path: Path
+    remote: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     assert _refusal(remote) == UNREAD_REMOTE_REFUSAL
 
     # Git looks up the helper by the scheme as written. On a case-insensitive
     # filesystem git-remote-HTTPS can name the installed git-remote-https.
+    monkeypatch.delenv("GIT_EXEC_PATH", raising=False)  # ls-remote runs without this override
     helpers = os.pathsep.join((git(tmp_path, "--exec-path").strip(), os.environ.get("PATH", "")))
     connects = remote.startswith("HTTPS://") and shutil.which("git-remote-HTTPS", path=helpers)
     expected = {"CONNECT git.example:443 HTTP/1.1"} if connects else set()
