@@ -20,6 +20,7 @@ from server.code.domain.anchor_state import definition_state, fingerprint
 from server.code.domain.extract.lang_detect import detect_by_extension
 from server.code.domain.extract.lang_go import go_dir_scope
 from server.code.domain.extract.lang_rust import module_scope_rust
+from server.code.domain.extract.name_scope import TOP_LEVEL_SCOPE
 from server.code.domain.extract.treesitter import lang_for_path
 from server.code.domain.markdown_code import TICKED
 from server.code.domain.python_names import import_forms
@@ -37,6 +38,8 @@ _EMPTY_CALL = re.compile(r"\b[A-Za-z_]\w{3,}(?=\(\))")
 _CAMEL = re.compile(r"\b(?:[a-z]+[A-Z]|[A-Z][a-z0-9]+[A-Z])[A-Za-z0-9]*\b")
 _SNAKE = re.compile(r"\b[a-z][a-z0-9]*_[a-z0-9_]{2,}\b")
 _MIN_BARE = 4
+# The names a top-level file's module can give the top level (`_top_level_local`)
+_TOP_LEVEL_NAMES = frozenset({TOP_LEVEL_SCOPE, "root"})
 
 
 class Shape(NamedTuple):
@@ -397,11 +400,26 @@ def local_name(qualified_name: str, path: str) -> str:
     q = qualified_name.replace("::", ".")
     stem = path[: path.rfind(".")] if "." in file else path
     directory = path.rsplit("/", 1)[0] if "/" in path else ""
+    if not directory and (own := _top_level_local(qualified_name, stem)):
+        return own
     for prefix in (stem, directory):
         p = prefix.replace("/", ".")
         if p and q.startswith(p + "."):
             return q[len(p) + 1 :]
     return q
+
+
+def _top_level_local(qualified_name: str, stem: str) -> str:
+    """The local name of a top-level file's definition in a lane that scopes by file, whose
+    module is the top level's name and the file's stem (`/.app::run` of `app.rb` is `run`,
+    `lane_units.dotted_scope`); '' for another shape. A link keeps the name it was last read
+    under, which a build that names the top level `root` may have written (`root.app::run`),
+    and finds its definition again by the local name both give."""
+    scope, sep, rest = qualified_name.partition("::")
+    top, dot, own = scope.partition(".")
+    if sep and dot and top in _TOP_LEVEL_NAMES and own == stem:
+        return rest.replace("::", ".")
+    return ""
 
 
 def cited_names(found: Sequence[Mention]) -> list[str]:
