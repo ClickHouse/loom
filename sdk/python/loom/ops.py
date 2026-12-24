@@ -9239,8 +9239,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.bulk_set": {"audience": "audience"},
     "memory.chain": {"audience": "audience"},
     "memory.change_requests": {"reply_offset": "", "audience": "audience"},
-    "memory.changes": {"reply_offset": ""},
-    "memory.clean_up": {"reply_offset": ""},
+    "memory.changes": {"reply_offset": "", "audience": "audience"},
+    "memory.clean_up": {"reply_offset": "", "audience": "audience"},
     "memory.consolidate": {"audience": "audience"},
     "memory.copy_rule.list": {"reply_offset": ""},
     "memory.definitions.disputes": {"reply_offset": "", "audience": "audience"},
@@ -27675,6 +27675,8 @@ class KnowledgeSourceAddOutput(TypedDict, total=False):
     recording_links: NotRequired[bool]
     card: NotRequired[Optional["SourceCardSummary"]]
     profile: NotRequired[Optional["ProfileAnswer"]]
+    transcription: NotRequired[Optional["KnowledgeSourceTranscription"]]
+    transcription_unread: NotRequired[bool]
 
 
 class KnowledgeSourceCrawlProof(TypedDict, total=False):
@@ -27771,6 +27773,25 @@ class ProfileAnswer(TypedDict, total=False):
     changed: Required[bool]
 
 
+class KnowledgeSourceTranscription(TypedDict, total=False):
+    "What transcribing a source's audio and video would take, projected from a listing"
+
+    audio_hours_per_window: NotRequired[Optional[float]]
+    window_days: NotRequired[Optional[int]]
+    daily_quota_hours: Required[float]
+    fits: Required[bool]
+    files_counted: NotRequired[int]
+    estimated: NotRequired[bool]
+    cut: NotRequired[bool]
+    backfill_hours: Required[float]
+    backfill_days: NotRequired[Optional[int]]
+    backfill_days_at_quota: NotRequired[Optional[int]]
+    cost_usd_per_window: NotRequired[Optional[float]]
+    backfill_cost_usd: NotRequired[Optional[float]]
+    route: Required[Literal["local", "remote", "none", "unpriced", "unread"]]
+    meeting_transcripts: NotRequired[bool]
+
+
 class KnowledgeSourceCheckInput(TypedDict, total=False):
     "Probe a registered document source with its stored credential or its owner's"
 
@@ -27810,6 +27831,8 @@ class KnowledgeSourceCheckOutput(TypedDict, total=False):
     users_estimated: NotRequired[bool]
     repositories: NotRequired[list["KnowledgeSourceRepository"]]
     checks: NotRequired[list["KnowledgeSourceCheck"]]
+    transcription: NotRequired[Optional["KnowledgeSourceTranscription"]]
+    transcription_unread: NotRequired[bool]
 
 
 class KnowledgeSourceExcludeInput(TypedDict, total=False):
@@ -28141,6 +28164,7 @@ class KnowledgeSourceSync(TypedDict, total=False):
     revoked_purge_at: NotRequired[str]
     rolling_since: NotRequired[str]
     rederived_total: NotRequired[int]
+    rederive_queued: NotRequired[int]
     max_derived_age_s: NotRequired[int]
     purged_unrederived: NotRequired[int]
     window_phase: NotRequired[Optional[Literal["backfill", "full", "incremental"]]]
@@ -33554,6 +33578,7 @@ class ChangeSuggestion(TypedDict, total=False):
 class MemoryChangesInput(TypedDict, total=False):
     "List the keys of a namespace that changed between two record times and how each"
 
+    audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
     reply_offset: NotRequired[Optional[int]]
     reply_item_offset: NotRequired[Optional[int]]
@@ -33574,6 +33599,7 @@ class MemoryChangesInput(TypedDict, total=False):
 class MemoryChangesBody(TypedDict, total=False):
     "List the keys of a namespace that changed between two record times and how each"
 
+    audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
     reply_offset: NotRequired[Optional[int]]
     reply_item_offset: NotRequired[Optional[int]]
@@ -33592,6 +33618,7 @@ class MemoryChangesBody(TypedDict, total=False):
 
 
 class MemoryChangesOutput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
     since: Required[str]  # date-time as ISO-8601 text
     until: Required[str]  # date-time as ISO-8601 text
     changes: Required[list["MemoryChange"]]
@@ -33626,6 +33653,7 @@ class MemoryChange(TypedDict, total=False):
 class MemoryCleanUpInput(TypedDict, total=False):
     "The memories of a namespace to consider removing, and why; it changes nothing."
 
+    audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
     reply_offset: NotRequired[Optional[int]]
     reply_item_offset: NotRequired[Optional[int]]
@@ -33635,11 +33663,13 @@ class MemoryCleanUpInput(TypedDict, total=False):
     group: NotRequired[Optional[Literal["misleading", "unused", "not_served"]]]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryCleanUpBody(TypedDict, total=False):
     "The memories of a namespace to consider removing, and why; it changes nothing."
 
+    audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
     reply_offset: NotRequired[Optional[int]]
     reply_item_offset: NotRequired[Optional[int]]
@@ -33649,9 +33679,11 @@ class MemoryCleanUpBody(TypedDict, total=False):
     group: NotRequired[Optional[Literal["misleading", "unused", "not_served"]]]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryCleanUpOutput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
     groups: NotRequired[list["CleanUpGroup"]]
     rows: NotRequired[list["CleanUpRow"]]
     next_cursor: NotRequired[Optional[str]]
@@ -33679,6 +33711,7 @@ class CleanUpRow(TypedDict, total=False):
     served_days: NotRequired[int]
     last_served_on: NotRequired[str]
     source_ref: NotRequired[str]
+    source_class: NotRequired[str]
 
 
 class MemoryClearInput(TypedDict, total=False):

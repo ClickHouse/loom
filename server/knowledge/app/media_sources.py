@@ -461,6 +461,7 @@ async def _head_revision(src: KnowledgeSource, ref: MediaSourceRef) -> str | Non
     address, where the source's copies live: a mirrored source's suffixed address in its
     mirror, so it is always the source's own. None with no live copy there; '' when the
     copy's metadata names none, which each adapter reads as its kind's copies need."""
+    # not served: only the copy's revision is returned, to decide whether the transcript is written
     with sequential_reads():
         head = await documents.get_one(src.org, home(src)[0], ref.address)
     if head is None:
@@ -639,6 +640,7 @@ async def queue_item(
     route: MediaCapabilities,
     f: dict[str, Any],
     turn: TurnResult,
+    rederive: bool = False,
 ) -> str:
     """A sync turn's outcome for a listed media item it would fetch, which `route` takes
     (the transcriber's route the caller read for `fmt` and `media_type`): `queued`,
@@ -655,13 +657,14 @@ async def queue_item(
     is given up again (`_given_up_for_good`): its wait entry outlives the job, which
     expires. Anything else (no job, one that ended ready, one of another revision, open
     or not) is submitted, or `skipped` when the fleet gate refuses it, counted in
-    `turn.skipped`."""
+    `turn.skipped`. `rederive`: the item's copy is due before its rolling window ends; a
+    job submitted for it counts in `turn.rederive_queued`."""
     from server.knowledge.app import source_sync  # it imports this module
 
     uri = media.job_uri(src.source_id, ref.address)
     jobs = await _jobs(src, turn, home(src)[0], uri)
     latest = jobs.get(uri)
-    if latest is not None and (record := _at(latest, ref)) is not None:
+    if latest is not None and (record := _at(latest, ref.revision)) is not None:
         if latest["state"] in OPEN_STATES:
             return "queued"  # its job writes the copy
         if latest["error_code"] == "superseded":
@@ -686,6 +689,8 @@ async def queue_item(
     if job_id is None:
         turn.skipped += 1
         return "skipped"
+    if rederive:
+        turn.rederive_queued += 1
     now = datetime.now(UTC).replace(tzinfo=None)
     jobs[uri] = {
         "state": "pending",
@@ -768,15 +773,29 @@ def _given_up_for_good(f: Mapping[str, Any], turn: TurnResult) -> str:
     return reason if same and media.terminal_reason(reason) else ""
 
 
-def _at(latest: Mapping[str, Any], ref: MediaSourceRef) -> media.MediaJob | None:
-    """A job's media record when it names `ref`'s revision; None for one of another
+async def job_open(src: KnowledgeSource, turn: TurnResult, address: str, revision: str) -> bool:
+    """Whether the item at `address` has a job of `revision` still open (`_jobs`, read in
+    pages once a turn), such as one the daily quota holds: that job writes its copy, so a
+    turn that reached the item would submit nothing. False, with nothing read, for a
+    source that transcribes nothing."""
+    if not transcribes(src):
+        return False
+    uri = media.job_uri(src.source_id, address)
+    latest = (await _jobs(src, turn, home(src)[0], uri)).get(uri)
+    return (
+        latest is not None and latest["state"] in OPEN_STATES and _at(latest, revision) is not None
+    )
+
+
+def _at(latest: Mapping[str, Any], revision: str) -> media.MediaJob | None:
+    """A job's media record when it names the item's `revision`; None for one of another
     revision, or an unreadable one, which names none."""
     try:
         record = media.MediaJob.of(str(latest.get("media") or "{}"))
     except ValueError:
         return None
     found = record.source
-    return record if found is not None and found.revision == ref.revision else None
+    return record if found is not None and found.revision == revision else None
 
 
 __all__ = [
@@ -794,6 +813,7 @@ __all__ = [
     "charged_to",
     "count_pending",
     "deferred_of",
+    "job_open",
     "media_source_of",
     "opened",
     "queue_item",

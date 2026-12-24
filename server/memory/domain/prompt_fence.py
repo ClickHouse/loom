@@ -285,10 +285,12 @@ _DECISION_TEXT: Final = frozenset(
 # row and the outcome an erasure preview's decisions quote, and of a question's answer a
 # copied decision settled or wrote (`QuestionAnswer`: its label, note and decision maker;
 # its `text` is one of `UNTRUSTED_TEXT_FIELDS`); the start of a copied row's text a chain
-# shows (`ChainRow.excerpt`, under `rows`); and of a copied memory, a model's correction of
-# its claim for the code a link names (`CodeLink.suggestion`, under `code` and a file
-# read's `code_moved`) and a decision's text before and after a review corrected it
-# (`ReviewEntry.before`, `.after`). The entries after `answer` say what each fences.
+# shows (`ChainRow.excerpt`, under `rows`), and the trace a clean-up row names of a copied
+# memory (`CleanUpRow.source_ref`, under `rows`); and of a copied memory, a model's
+# correction of its claim for the code a link names (`CodeLink.suggestion`, under `code`
+# and a file read's `code_moved`) and a decision's text before and after a review
+# corrected it (`ReviewEntry.before`, `.after`). The entries after `answer` say what each
+# fences.
 # Not every `name`, `revision` or `excerpt`: a source's, a coverage note's or a code
 # place's name is Loom's, and so is a document's revision number and a code chunk's
 # excerpt.
@@ -305,7 +307,7 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "decisions": _DECISION_TEXT,
     "precedents": _DECISION_TEXT,
     "seed_decision": _DECISION_TEXT,
-    "rows": frozenset({"scenario", "outcome", "excerpt"}),
+    "rows": frozenset({"scenario", "outcome", "excerpt", "source_ref"}),
     "code": frozenset({"suggestion"}),
     "code_moved": frozenset({"suggestion"}),
     "reviews": frozenset({"before", "after"}),
