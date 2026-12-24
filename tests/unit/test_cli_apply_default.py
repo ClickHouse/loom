@@ -196,13 +196,26 @@ class _DescribeResetStore:
         ]
 
     async def insert_rows(self, table: str, out: list[dict[str, object]]) -> None:
+        # ReplacingMergeTree FINAL semantics: the highest version of a key is
+        # the row reads return, whichever write landed last.
         self.written.extend(out)
         for row in out:
-            self.rows = [r for r in self.rows if r["chunk_id"] != row["chunk_id"]] + [row]
+            newer = [
+                r
+                for r in self.rows
+                if r["chunk_id"] == row["chunk_id"]
+                and int(r["version"] or 0) > int(row["version"] or 0)
+            ]
+            self.rows = [r for r in self.rows if r["chunk_id"] != row["chunk_id"]] + (
+                newer or [row]
+            )
 
 
 def _run_describe_reset(
-    monkeypatch: pytest.MonkeyPatch, store: _DescribeResetStore, argv: list[str]
+    monkeypatch: pytest.MonkeyPatch,
+    store: _DescribeResetStore,
+    argv: list[str],
+    embedder: object | None = None,
 ) -> int:
     import asyncio
 
@@ -232,7 +245,10 @@ def _run_describe_reset(
     # An org-declaring run checks its deployment first; this fake ClickHouse records none.
     monkeypatch.setattr("server.core.pg_profile.check_configured", AsyncMock(return_value=None))
     monkeypatch.setattr("server.code.store.index.CodeRepo", _Repo)
-    monkeypatch.setattr("server.embedding.embedder.get_embedder", lambda: _DescribeResetEmbedder())
+    monkeypatch.setattr(
+        "server.embedding.embedder.get_embedder",
+        lambda: embedder if embedder is not None else _DescribeResetEmbedder(),
+    )
     args = _parser().parse_args(argv)
     return asyncio.run(code_maintenance._describe_reset(args))
 
@@ -317,3 +333,32 @@ def test_describe_reset_apply_resets_only_fake_rows(
     )
     assert "no live chunks with a fake description matched" in capsys.readouterr().out
     assert len(store.written) == 1
+
+
+def test_describe_reset_tombstone_during_embedding_stays_absent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ingestion tombstones the selected chunk while the reset's embedding
+    call is in flight; the reset write must not make it searchable again."""
+    from server.code.store.index.base import CodeRepoBase
+
+    live = _describe_reset_row(chunk_id="gone")
+    store = _DescribeResetStore([live])
+
+    class _TombstoningEmbedder(_DescribeResetEmbedder):
+        async def embed(self, text: str) -> list[float]:
+            tombstone = CodeRepoBase.tombstone_of("code_chunks", live)
+            await store.insert_rows("code_chunks", [tombstone])
+            return await super().embed(text)
+
+    assert (
+        _run_describe_reset(
+            monkeypatch,
+            store,
+            ["code", "describe-reset", "--org", "o", "--namespace", "n", "--apply"],
+            embedder=_TombstoningEmbedder(),
+        )
+        == 0
+    )
+    (final,) = [r for r in store.rows if r["chunk_id"] == "gone"]
+    assert final["tombstoned_at"] is not None
