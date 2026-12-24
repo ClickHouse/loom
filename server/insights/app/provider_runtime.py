@@ -36,7 +36,8 @@ _environment_settings: dict[str, Any] | None = None
 # when read (`refused_configuration`): /v1/health names its hosts to a platform admin alone.
 _refused: ProviderSetupInput | None = None
 # The refusal this process last logged, so a pass logs a refusal only when its reason
-# changes, as a live setting can change it. Only the log reads it; no answer does.
+# changes, as a live setting can change it. It decides only whether a refusal is logged;
+# no answer reads it.
 _refusal_logged = ""
 _maintenance_config_id: str | None = None
 # Whether the committed configuration is held unopened, sealed under a sealing root this
