@@ -3662,10 +3662,6 @@ async def _retire_overtaken(
         raise documents_repo.OlderNotRetired(e) from e
 
 
-# `_Bulk.now` before the call's entries are embedded, which stamps it.
-_NOT_YET = datetime.min
-
-
 @dataclass
 class _Bulk:
     """One `knowledge.bulk_add` call as it stands before its sources' claims. Under them
@@ -3676,7 +3672,6 @@ class _Bulk:
     input: KnowledgeBulkAddInput
     stamp: dict[str, str]
     embedder: Embedder
-    now: datetime
     # Each source's newest row read before the claims.
     priors: dict[str, DocumentRow]
     plans: dict[str, _Plan]
@@ -3694,6 +3689,15 @@ class _Bulk:
     writer_kind: str | None = None
     # A source worker's batch (`store_source_batch`); None for knowledge.bulk_add.
     source: SourceBatch | None = None
+    # When the call's entries were embedded; None before.
+    embedded_at: datetime | None = None
+
+    @property
+    def now(self) -> datetime:
+        """The time that stamps the call's versions: when its entries were embedded, as a
+        single write stamps its version once embedded."""
+        assert self.embedded_at is not None, "a bulk write's time is read before its embedding"
+        return self.embedded_at
 
     @property
     def route(self) -> str:
@@ -4056,18 +4060,9 @@ async def _entry_windows(
 
 
 async def _embed_entries(
-    org: str,
-    namespace: str,
+    b: _Bulk,
     entries: list[_KnowledgeBulkEntry],
-    embedder: Embedder,
-    priors: Mapping[str, DocumentRow],
-    plans: Mapping[str, _Plan],
-    carried: Mapping[str, TurnMap],
-    screens: Mapping[str, screening.Screened],
-    *,
     windows: Sequence[_Windows] | None = None,
-    path: ReusePath = "bulk_add",
-    length_answer: bool = False,
 ) -> list[tuple[_KnowledgeBulkEntry, _Embedded]]:
     """Every entry chunked before any is embedded, so one past the chunk cap refuses the
     batch, then every entry's windows embedded in one call before any version is stamped,
@@ -4076,16 +4071,17 @@ async def _embed_entries(
     holds none, and reading it would still cost a granule. In a mirror, the copies the
     other sources keep of every entry's item are read too. An entry that sends its head's
     text keeps its hidden passages apart (`_marks`) and its windows snap to the head's
-    turns (`carried`, by source_uri), and it is windowed by the original it carries
-    (`_bulk_version`). The screen's hidden spans join each entry's marks (`screens`, by
+    turns (`b.carried`, by source_uri), and it is windowed by the original it carries
+    (`_bulk_version`). The screen's hidden spans join each entry's marks (`b.screens`, by
     source_uri), and a chunk that holds a held value's placeholder is not embedded. An
-    entry whose row keeps the sync as its author (`plans`) takes its source profile's
+    entry whose row keeps the sync as its author (`b.plans`) takes its source profile's
     key outputs (`_keyed`).
 
-    A source worker's batch sends the `windows` it cut each entry into, entry by entry
-    (`_entry_windows`), its write `path` and `length_answer`: its embedding call's length
-    answer, Loom's or the provider's (`length_refusal`), is raised as
+    A source worker's batch (`b.source`) sends the `windows` it cut each entry into,
+    entry by entry (`_entry_windows`), and embeds as its own write path: its embedding
+    call's length answer, Loom's or the provider's (`length_refusal`), is raised as
     EmbedderInputTooLarge, whichever window it was, the one place the batch reads one."""
+    org, namespace, embedder, priors = b.input.org, b.input.namespace, b.embedder, b.priors
     if windows is None:
         windows = [
             await _entry_windows(
@@ -4095,9 +4091,9 @@ async def _embed_entries(
                 entry,
                 embedder,
                 priors.get(entry.source_uri),
-                plans[entry.source_uri],
-                carried.get(entry.source_uri),
-                screens.get(entry.source_uri),
+                b.plans[entry.source_uri],
+                b.carried.get(entry.source_uri),
+                b.screens.get(entry.source_uri),
             )
             for i, entry in enumerate(entries)
         ]
@@ -4105,6 +4101,7 @@ async def _embed_entries(
     held = [w.held for w in windows]
     keys = [w.keys_digest for w in windows]
     live = [e.source_uri for e in entries if _live_id(priors.get(e.source_uri))]
+    path: ReusePath = "bulk_add" if b.source is None else "worker_put_batch"
     sent = [
         text
         for chunks, skip in zip(cut, held, strict=True)
@@ -4123,7 +4120,7 @@ async def _embed_entries(
                 path=path,
             )
         except Exception as e:  # re-raised: a batch's length answer under its own type
-            if not length_answer or not length_refusal(e):
+            if b.source is None or not length_refusal(e):
                 raise
             raise EmbedderInputTooLarge(
                 "the embedder refused a window of this batch as too long"
@@ -4597,21 +4594,7 @@ async def _bulk_write(
             }
     # A worker's item states no author kind, as its put's write (`handle_knowledge_upsert`).
     kind = await writer_author_kind(stamp, "" if source is not None else None)
-    b = _Bulk(
-        input,
-        stamp,
-        embedder,
-        _NOT_YET,
-        priors,
-        {},
-        NO_NEW_TEXT,
-        {},
-        links,
-        {},
-        screens,
-        kind,
-        source,
-    )
+    b = _Bulk(input, stamp, embedder, priors, {}, NO_NEW_TEXT, {}, links, {}, screens, kind, source)
     # Every entry is checked before any is chunked or embedded: a refusal writes nothing.
     # The review's refusals come first, as for a single write, and refuse only their entry;
     # the entries it holds as drafts are not embedded.
@@ -4619,20 +4602,8 @@ async def _bulk_write(
         writing, held, windows = await _source_checks(b)
     else:
         (writing, held), windows = await _bulk_checks(b), None
-    embedded = await _embed_entries(
-        org,
-        ns,
-        writing,
-        embedder,
-        priors,
-        b.plans,
-        b.carried,
-        screens,
-        windows=windows,
-        path="worker_put_batch" if source is not None else "bulk_add",
-        length_answer=source is not None,
-    )
-    b.now = datetime.now(UTC).replace(tzinfo=None)  # once embedded, as a single write's
+    embedded = await _embed_entries(b, writing, windows)
+    b.embedded_at = datetime.now(UTC).replace(tzinfo=None)
     rebuilding = [e for e in input.entries if _rebuilds_entry(b, e.source_uri)]
     stored: list[_BulkStored] = []
     if writing or rebuilding or held:

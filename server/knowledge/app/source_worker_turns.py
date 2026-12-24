@@ -2188,32 +2188,15 @@ async def _put(turn: Turn, input: KnowledgeSourceWorkerPutInput) -> KnowledgeSou
     now = utc_now()
     declared = write_labels.source_entry_declaration(turn.src, input)
     try:
-        turn, permissions, home = await _write_home(turn, input, now)
+        turn, permissions, home = await upload_home(turn, input, now)
     except AccessRefused as e:
-        if e.reason == "namespace_source":
-            raise ValidationError(
-                "access: this source is read by every reader of its namespace; send no access list",
-                field="access",
-                reason="namespace_source",
-            ) from None
         # Logged nowhere: the counter carries it, with no source or address.
         metrics.record_access_withheld(e.reason, 1)
         return KnowledgeSourceWorkerPutOutput(status="access_missing", reason=e.reason)
-    try:
-        text = observations.inflate(
-            input.payload, input.payload_encoding, limit=MAX_LIVE_TEXT_BYTES
-        )
-    except observations.PayloadTooLarge:
+    text = upload_text(input)
+    if text is None:
         return KnowledgeSourceWorkerPutOutput(status="too_large")
-    except observations.PayloadRefused as e:
-        raise ValidationError(e.rule) from None
-    if sha256_text(text) != input.text_sha256:
-        raise ValidationError("text_sha256: not the SHA-256 of the payload's text")
-    if permissions is not None and not access_list.fresh(
-        permissions, bound_s=turn.bound_s, now=now
-    ):
-        # A whole upload sent with a list already past the source's bound: the worker
-        # reads lists too seldom, and a copy stored with it is shown to no reader.
+    if list_past_bound(turn, permissions, now):
         # Counted here, with no source or address, as the write's private scope drops
         # every public metric.
         metrics.record_access_withheld("acl_stale", 1)
@@ -2244,22 +2227,57 @@ async def upload_label(
     return label
 
 
-async def _write_home(
-    turn: Turn, input: KnowledgeSourceWorkerPutInput, now: datetime
+async def upload_home(
+    turn: Turn, upload: KnowledgeSourceWorkerDocument, now: datetime
 ) -> tuple[Turn, access_list.AccessList | None, str]:
     """The turn an upload is stored under, the access list it stores (None for a
-    namespace source's) and where its copy lands, before any payload is read.
-    AccessRefused for a list sent to a namespace source, and for a mirrored source's
-    upload whose list is absent, too long or read ahead of the server's clock. A mirrored
-    source's first upload with a list makes its namespace's mirror, under the turn proved
-    again."""
-    permissions = await upload_permissions(turn, input, now)
-    turn = await with_mirror(turn, permissions is not None)
-    home, _tag = domain.write_home(turn.src, permissions)
+    namespace source's) and where its copy lands, before any payload is read. A list
+    sent to a namespace source is invalid input. AccessRefused, whose reason the upload's
+    `access_missing` answer names, for a mirrored source's upload whose list is absent,
+    too long or read ahead of the server's clock. A mirrored source's first upload with a
+    list makes its namespace's mirror, under the turn proved again."""
+    try:
+        permissions = await _upload_permissions(turn, upload, now)
+        turn = await with_mirror(turn, permissions is not None)
+        home, _tag = domain.write_home(turn.src, permissions)
+    except AccessRefused as e:
+        if e.reason == "namespace_source":
+            raise ValidationError(
+                "access: this source is read by every reader of its namespace; send no access list",
+                field="access",
+                reason="namespace_source",
+            ) from None
+        raise
     return turn, permissions, home
 
 
-async def upload_permissions(
+def upload_text(upload: KnowledgeSourceWorkerDocument) -> str | None:
+    """The text of a text type's upload, inflated as sent: None past the bound a copy may
+    have (`too_large`), invalid input for a payload that cannot be read or whose text is
+    not the one `text_sha256` names. No message echoes the payload."""
+    try:
+        text = observations.inflate(
+            upload.payload, upload.payload_encoding, limit=MAX_LIVE_TEXT_BYTES
+        )
+    except observations.PayloadTooLarge:
+        return None
+    except observations.PayloadRefused as e:
+        raise ValidationError(e.rule) from None
+    if sha256_text(text) != upload.text_sha256:
+        raise ValidationError("text_sha256: not the SHA-256 of the payload's text")
+    return text
+
+
+def list_past_bound(turn: Turn, permissions: access_list.AccessList | None, now: datetime) -> bool:
+    """Whether a whole upload's list is already past the source's bound: the worker reads
+    lists too seldom, and a copy stored with it is shown to no reader. Counted
+    `acl_stale`; the copy is still stored."""
+    return permissions is not None and not access_list.fresh(
+        permissions, bound_s=turn.bound_s, now=now
+    )
+
+
+async def _upload_permissions(
     turn: Turn, upload: KnowledgeSourceWorkerDocument, now: datetime
 ) -> access_list.AccessList | None:
     """The access list an upload stores, None for none: AccessRefused for a list sent to

@@ -3521,8 +3521,8 @@ async def documents_at(
             "JSONExtractString(metadata, 'source_bytes_sha256') AS bytes_sha256, "
             f"content_sha256, {has_live_chunks} AS searchable, access_json "
             f"FROM loom.documents FINAL WHERE {scope} AND superseded_at IS NULL "
-            "LIMIT 1 BY source_uri",
-            params={"org": org, "ns": namespace},
+            "LIMIT 1 BY source_uri LIMIT {n:UInt32}",
+            params={"org": org, "ns": namespace, "n": len(wanted)},
             external_data=listed,
         )
     return {

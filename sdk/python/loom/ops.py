@@ -30140,7 +30140,7 @@ class KnowledgeSourceWorkerPutOutput(TypedDict, total=False):
 
 
 class KnowledgeSourceWorkerPutBatchInput(TypedDict, total=False):
-    "Upload 1-500 documents of a claimed source in one call, each as a put uploads one."
+    "Upload 1-500 documents of a claimed source in one call, each decided as a put"
 
     org: Required[str]
     namespace: Required[str]
@@ -30170,7 +30170,7 @@ class KnowledgeSourceWorkerBatchEntry(TypedDict, total=False):
 
 
 class KnowledgeSourceWorkerPutBatchBody(TypedDict, total=False):
-    "Upload 1-500 documents of a claimed source in one call, each as a put uploads one."
+    "Upload 1-500 documents of a claimed source in one call, each decided as a put"
 
     org: NotRequired[str]
     namespace: NotRequired[str]

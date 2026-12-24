@@ -2643,7 +2643,7 @@ Upload one document of a claimed source: its text becomes the source's copy of `
 
 ## `knowledge.source.worker.put_batch`
 
-Upload 1-500 documents of a claimed source in one call, each as a put uploads one.
+Upload 1-500 documents of a claimed source in one call, each decided as a put decides one.
 
 `POST /v1/knowledge.source.worker.put_batch` · MCP `loom_knowledge_source_worker_put_batch` · role `writer` · idempotent · not listed under the MCP `all` toolset · experimental
 

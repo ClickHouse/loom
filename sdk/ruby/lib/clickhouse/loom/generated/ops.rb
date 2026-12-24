@@ -3002,7 +3002,7 @@ module ClickHouse
         end
 
         # `knowledge.source.worker.put_batch` (writer, Idempotency-Key, experimental).
-        # Upload 1-500 documents of a claimed source in one call, each as a put uploads one.
+        # Upload 1-500 documents of a claimed source in one call, each decided as a put
         # Required: org, namespace, name, claim, entries.
         def source_worker_put_batch(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.worker.put_batch", body, fields, request_options)

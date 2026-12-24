@@ -1776,8 +1776,10 @@ or `over_budget`, and 409 `SOURCE_ADDRESS_TAKEN` when a document the source does
 own is at the document's address. A worker whose claim lists `put_batch` in
 `server_features` can upload up to 500 documents in one call with
 `knowledge.source.worker.put_batch` (experimental), and send a document type the
-deployment's extractor converts, such as a PDF, as its bytes. Each entry answers what
-its `put` would answer, each is written whole or not at all, and the call stops at the
+deployment's extractor converts, such as a PDF, as its bytes. Each entry is decided as
+its `put` would be, except that a new revision of a copy's text, or a list due a
+refresh, is written whole and answers `stored` where `put` rewrites the row alone and
+answers `unchanged`. Each entry is written whole or not at all, and the call stops at the
 first entry that fails: that entry answers `failed` with its error code and every later
 one `not_attempted`. A call sent again with its idempotency key answers what the first
 answered and writes nothing

@@ -918,6 +918,10 @@ class KnowledgeSourceWorkerPutOutput(BaseModel):
 
 
 BATCH_ENTRIES_MAX = 500  # not a setting: the put_batch op's wire contract
+# Bytes of text, inflated or extracted, the entries of one put_batch hold at most: eight
+# texts at the live bound. A gzip payload inflates far past its size, and a call holds
+# every text until its one write.
+BATCH_TEXT_BYTES_MAX = 32_000_000  # not a setting: the put_batch op's wire contract
 # Documents of a type the extractor converts that one put_batch carries at most: bounds
 # the extraction one call waits for.
 BINARY_ENTRIES_MAX = 4  # not a setting: the put_batch op's wire contract
@@ -978,22 +982,26 @@ class KnowledgeSourceWorkerBatchEntry(KnowledgeSourceWorkerDocument):
 
 
 class KnowledgeSourceWorkerPutBatchInput(_TurnCall):
-    """Upload 1-500 documents of a claimed source in one call, each as a put uploads one.
-    The entries are taken in order, each written whole or not at all, and the call stops
-    at the first entry that fails: `results` holds one status per entry, in order. The
-    statuses are put's (`stored`, `unchanged`, `too_large`, `over_cap`, `over_budget`,
-    `access_missing`), `no_extractor` (no extractor of the deployment converts the
-    document type) and `extraction_failed` (with the extractor's code as `reason`) for a
-    document type, `failed` for the entry that stopped the batch, with `error_code` (the
-    code a put of it alone would answer, `BATCH_SPLIT` when the embedder refused a window
-    of several entries as too long: send them in smaller batches, and
+    """Upload 1-500 documents of a claimed source in one call, each decided as a put
+    decides one. The entries are taken in order, each written whole or not at all, and the
+    call stops at the first entry that fails: `results` holds one status per entry, in
+    order. The statuses are put's (`stored`, `unchanged`, `too_large`, `over_cap`,
+    `over_budget`, `access_missing`), `no_extractor` (no extractor of the deployment
+    converts the document type) and `extraction_failed` (with the extractor's code as
+    `reason`) for a document type, `failed` for the entry that stopped the batch, with
+    `error_code` (the code a put of it alone would be refused with; `BATCH_SPLIT` when the
+    embedder refused a window of several entries as too long, or when the texts of the
+    entries up to it pass 32,000,000 bytes: send it and the rest in smaller batches; and
     `EXTRACTOR_UNAVAILABLE` or `PROVIDER_UNAVAILABLE` with `retry_after_s`), and
-    `not_attempted` for every entry after it, which nothing wrote. A document type whose
-    stored copy holds the same bytes, revision and title answers `unchanged` and is not
-    extracted. Send each call with an Idempotency-Key (`_idempotency_key` over MCP) that
-    names this batch of this turn: a call sent again with its key answers what the first
-    answered and writes nothing. 409 CLAIM_LOST when the claim is not current before any
-    entry is answered, and for any caller but the source's worker subject."""
+    `not_attempted` for every entry after it, which nothing wrote. A copy that holds the
+    entry's text under another revision, or a list due a refresh, is written whole and
+    answers `stored`, where a put rewrites its row alone and answers `unchanged`. A
+    document type whose stored copy holds the same bytes, revision and title answers
+    `unchanged` and is not extracted. Send each call with an Idempotency-Key
+    (`_idempotency_key` over MCP) that names this batch of this turn: a call sent again
+    with its key answers what the first answered and writes nothing. 409 CLAIM_LOST when
+    the claim is not current before any entry is answered, and for any caller but the
+    source's worker subject."""
 
     model_config = _PRIVATE
 
