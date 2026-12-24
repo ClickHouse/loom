@@ -136,6 +136,7 @@ from server.observability.event_args import (
     RESULT_PREFIX,
     TEXT_KEYS,
     UNPLACED_ROW_KEYS,
+    WITHHELD_KEY,
 )
 from server.settings import settings
 
@@ -250,13 +251,13 @@ async def delete_working_memory_by_user(
 # `TEXT_KEYS` leaves this list, and an entry derived from an answer or the request's work,
 # or one the ledger adds itself, is kept unless one of the sets names it.
 _ARGS_KEPT = frozenset({"source_id"})
-# What the ledger writes itself: the digest of the call's arguments, the first line of a
-# failed call's message, and the cause its client declared for a recall, a command or the
-# end of a path.
-_ARGS_LEDGER = frozenset({"_sha256", "error", "recall_cause"})
+# What the ledger writes itself: the digest of the call's arguments, the length of each
+# text it withheld, the first line of a failed call's message, and the cause its client
+# declared for a recall, a command or the end of a path.
+_ARGS_LEDGER = frozenset({"_sha256", WITHHELD_KEY, "error", "recall_cause"})
 # The entries derived from the request's work or from an answer that hold document
-# addresses or set names.
-_ARGS_WORK = frozenset({"marked_sections", "document_sections", "doc_sets"})
+# addresses or set names, and the hash an answer held of a stored text.
+_ARGS_WORK = frozenset({"marked_sections", "document_sections", "doc_sets", "content_sha256"})
 # The names `UNPLACED_ROW_KEYS` keeps that some op fills with a text, a key or names: what
 # was decided or a task's result, the key of a memory, a word its writer chose, member
 # names, the keys of proposals, a commit or the namespaces of a service, the agent of a

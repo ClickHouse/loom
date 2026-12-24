@@ -1,7 +1,8 @@
 """What a user erasure writes over the `args` map of a request ledger row: `<erased>` over
 every entry that names or digests what the call addressed, on the request side and the
-result side, and nothing over an entry under the name of a count, a flag or a mode that no
-op fills with a text, a key or names, or under `source_id`."""
+result side, over the length of each text the ledger withheld and over the hash an answer
+held of a stored text, and nothing over an entry under the name of a count, a flag or a
+mode that no op fills with a text, a key or names, or under `source_id`."""
 
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ from server.core.errors import ValidationError
 from server.core.request_work import RequestWork
 from server.erasure.domain.scopes import ERASED
 from server.erasure.store import steps_memory as memory_steps
+from server.insights.store.mentor import _SET_VALUE_CHARS
 from server.memory.api.models_crud import MemorySetOutput
 from server.observability.event_args import (
     COUNTED_KEYS,
@@ -26,9 +28,11 @@ from server.observability.event_args import (
     RESULT_PREFIX,
     TEXT_KEYS,
     UNPLACED_ROW_KEYS,
+    WITHHELD_KEY,
     project_args,
     project_result,
     request_work_columns,
+    text_digest,
 )
 from server.observability.ledger import _error_args
 from server.operations import content
@@ -54,6 +58,9 @@ _DECIDED, _KIND, _ROLE, _MEMBER = (
 _COMMIT = "0123456789abcdef0123456789abcdef01234567"
 _SOURCE = "made-up-source"
 _SCOPE, _CAUSE = "agent:u1", "made-up command"
+# A skill, and the hash of the revision a fetch of it is answered.
+_SKILL = "made-up-skill"
+_FETCHED = hashlib.sha256(b"made-up skill text").hexdigest()
 # What the calls send and are answered, the tags as one entry of a row holds them.
 _SENT = (
     _KEY,
@@ -70,6 +77,8 @@ _SENT = (
     _COMMIT,
     _SCOPE,
     _CAUSE,
+    _SKILL,
+    _FETCHED,
 )
 
 _CALLS: dict[str, dict[str, Any]] = {
@@ -78,6 +87,7 @@ _CALLS: dict[str, dict[str, Any]] = {
     "memory.search": {"query": _QUERY, "top_k": 5},
     "memory.list": {"prefix": _PREFIX},
     "knowledge.get": {"source_uri": _ADDRESS, "source_id": _SOURCE},
+    "skill.get": {"name": _SKILL},
     # Names of a count, a flag or a mode that these ops fill with a text, a key or names.
     "decision.record": {"scenario": _QUERY, "reasoning": _VALUE, "outcome": _DECIDED},
     "task.create": {"inbox": "made-up-inbox", "kind": _KIND, "title": _VALUE},
@@ -104,6 +114,7 @@ _ANSWERS: dict[str, Any] = {
         namespace="team",
         memory_key=_KEY,
     ),
+    "skill.get": {"found": True, "name": _SKILL, "content_sha256": _FETCHED},
     "memory.ask": {"premise_conflict": _KEY},
     "live.source.set_spec": {"removed": [_MEMBER]},
     "memory.bulk_set": {"proposed": [_KEY]},
@@ -115,6 +126,27 @@ _PRIVATE = "knowledge.get"
 # The row of a recall: the ledger adds what started it, a fixed word, and the cause its
 # client declared.
 _RECALL = "memory.search"
+# The maps of two rows an earlier build wrote, which the ledger keeps beside this build's:
+# a text as its digest and length where this build withholds it, the hash of the stored
+# value in the answer of a write, and what was decided as sent.
+_EARLIER = "earlier/"
+_EARLIER_ARGS: dict[str, dict[str, str]] = {
+    "memory.set": {
+        "_sha256": hashlib.sha256(b"made-up arguments of a set").hexdigest()[:16],
+        "memory_key": _KEY,
+        "tags": "a,b",
+        "value": text_digest(_VALUE),
+        "out_content_sha256": hashlib.sha256(_VALUE.encode()).hexdigest(),
+        "out_duplicate_of": "",
+        "out_memory_key": _KEY,
+        "out_status": "active",
+    },
+    "decision.record": {
+        "_sha256": hashlib.sha256(b"made-up arguments of a record").hexdigest()[:16],
+        "reasoning": text_digest(_VALUE),
+        "outcome": _DECIDED,
+    },
+}
 
 
 def _args(op: str, user_id: str) -> dict[str, str]:
@@ -134,18 +166,22 @@ def _args(op: str, user_id: str) -> dict[str, str]:
     return args
 
 
-def _row(op: str, *, org: str = "org-a", user_id: str = "u1") -> dict[str, Any]:
+def _row(
+    op: str, *, org: str = "org-a", user_id: str = "u1", earlier: bool = False
+) -> dict[str, Any]:
+    """The row of one call of `op`: with the map this build's projections write, or the map
+    of `_EARLIER_ARGS`."""
     return event_row(
         org=org,
         namespace="team",
         agent="api",
         user_id=user_id,
         operation=op,
-        request_id=f"{org}/{user_id}/{op}",
+        request_id=f"{org}/{user_id}/{_EARLIER if earlier else ''}{op}",
         memory_key=_CALLS[op].get("memory_key", ""),
         success=op != _REFUSED,
         error_code=_REFUSAL.code if op == _REFUSED else "",
-        args=_args(op, user_id),
+        args=_EARLIER_ARGS[op] if earlier else _args(op, user_id),
     )
 
 
@@ -163,12 +199,14 @@ async def test_a_user_erasure_rewrites_what_each_row_addressed(
 ) -> None:
     """Fails when a row a user erasure selects keeps, in any column, a key, a prefix, an
     address, a tag, an id, a decided outcome, a chosen kind or role, a member name, a
-    commit, the agent of a scope or the cause of a recall its call sent or was answered,
-    or a SHA-256 of one; when the message of its failed call stays; when a count, a flag,
-    a status, an error class, an error code, what started a recall or the entry under
-    `source_id` of that row is rewritten or an empty entry is filled; or when a row of
-    another user or another org changes."""
-    rows = [_row(op) for op in _CALLS]
+    commit, the agent of a scope, the cause of a recall or the name of a skill its call
+    sent or was answered, a SHA-256 of one, the hash of the revision a fetch was answered
+    or the length of a text the ledger withheld, in a row this build writes or one an
+    earlier build wrote; when the message of its failed call stays; when the mentor reads
+    a length for a rewritten set; when a count, a flag, a status, an error class, an error
+    code, what started a recall or the entry under `source_id` of that row is rewritten
+    or an empty entry is filled; or when a row of another user or another org changes."""
+    rows = [_row(op) for op in _CALLS] + [_row(op, earlier=True) for op in _EARLIER_ARGS]
     others = [_row("memory.set", user_id="u2"), _row("memory.set", org="org-b")]
     kept = KeptCH(tmp_path, ddl("agent_events"), ddl("agent_events_private"))
     public = [r for r in rows if r["operation"] != _PRIVATE]
@@ -182,7 +220,9 @@ async def test_a_user_erasure_rewrites_what_each_row_addressed(
     sent = before["org-a/u1/memory.set"]["args"]
     assert sent["memory_key"] == sent["out_memory_key"] == _KEY and sent["tags"] == "a,b"
     assert sent["out_duplicate_of"] == "" and sent["out_status"] == "active"
-    assert before["org-a/u1/decision.record"]["args"]["outcome"] == _DECIDED
+    # A withheld text leaves its length, and no entry of its own.
+    assert sent[WITHHELD_KEY] == f"value={len(_VALUE)}" and "value" not in sent
+    assert before["org-a/u1/skill.get"]["args"]["out_content_sha256"] == _FETCHED
     assert before["org-a/u1/memory.ask"]["args"]["out_premise_conflict"] == _KEY
     assert _ADDRESS in before[f"org-a/u1/{_REFUSED}"]["args"]["error"]
     assert before[f"org-a/u1/{_REFUSED}"]["error_code"] == _REFUSAL.code != ""
@@ -198,11 +238,10 @@ async def test_a_user_erasure_rewrites_what_each_row_addressed(
     erased = {
         "memory.set": {
             "_sha256": ERASED,
+            WITHHELD_KEY: ERASED,
             "memory_key": ERASED,
             "tags": ERASED,
-            "value": ERASED,
             "out_conflict_verdict": "",
-            "out_content_sha256": ERASED,
             "out_dry_run": "false",
             "out_duplicate_of": "",
             "out_memory_id": ERASED,
@@ -234,7 +273,16 @@ async def test_a_user_erasure_rewrites_what_each_row_addressed(
             "out_ch_elapsed_ms": "0.0",
             "out_marked_sections": ERASED,
         },
-        "decision.record": {"_sha256": ERASED, "reasoning": ERASED, "outcome": ERASED},
+        # The hash of the revision the fetch was answered.
+        "skill.get": {
+            "_sha256": ERASED,
+            "name": ERASED,
+            "out_found": "true",
+            "out_name": ERASED,
+            "out_content_sha256": ERASED,
+        },
+        # Every text of the call is withheld: the row holds their lengths alone.
+        "decision.record": {WITHHELD_KEY: ERASED},
         "task.create": {"_sha256": ERASED, "kind": ERASED, "title": ERASED},
         "run.begin": {"_sha256": ERASED, "goal": ERASED, "role": ERASED},
         "code.changed_paths": {"_sha256": ERASED, "as_of": ERASED},
@@ -242,28 +290,51 @@ async def test_a_user_erasure_rewrites_what_each_row_addressed(
         "live.source.set_spec": {"_sha256": ERASED, "name": ERASED, "out_removed": ERASED},
         "memory.bulk_set": {"_sha256": ERASED, "items": "1", "out_proposed": ERASED},
         "knowledge.vector_search_set": {"_sha256": ERASED, "scope": ERASED},
-        _REFUSED: {"_sha256": ERASED, "error_class": "ValidationError", "error": ERASED},
+        _REFUSED: {WITHHELD_KEY: ERASED, "error_class": "ValidationError", "error": ERASED},
+        _EARLIER + "memory.set": {
+            "_sha256": ERASED,
+            "memory_key": ERASED,
+            "tags": ERASED,
+            "value": ERASED,
+            "out_content_sha256": ERASED,
+            "out_duplicate_of": "",
+            "out_memory_key": ERASED,
+            "out_status": "active",
+        },
+        _EARLIER + "decision.record": {"_sha256": ERASED, "reasoning": ERASED, "outcome": ERASED},
     }
-    assert erased.keys() == _CALLS.keys()
-    for op, expected in erased.items():
-        row, written = after[f"org-a/u1/{op}"], before[f"org-a/u1/{op}"]
+    assert erased.keys() == {*_CALLS, *(_EARLIER + op for op in _EARLIER_ARGS)}
+    for name, expected in erased.items():
+        op = name.removeprefix(_EARLIER)
+        row, written = after[f"org-a/u1/{name}"], before[f"org-a/u1/{name}"]
         # The map keeps its keys: only values are rewritten.
-        assert row["args"].keys() == written["args"].keys(), op
-        assert row["args"] == expected, op
-        assert row["user_id"] == ERASED, op
-        assert row["memory_key"] == (ERASED if "memory_key" in _CALLS[op] else ""), op
+        assert row["args"].keys() == written["args"].keys(), name
+        assert row["args"] == expected, name
+        assert row["user_id"] == ERASED, name
+        assert row["memory_key"] == (ERASED if "memory_key" in _CALLS[op] else ""), name
         # Every other column, the cost columns among them, is as written.
         rewritten = ("args", "user_id", "memory_key")
         assert {k: v for k, v in row.items() if k not in rewritten} == {
             k: v for k, v in written.items() if k not in rewritten
-        }, op
+        }, name
         stored = json.dumps(row, default=str)
         for value in _SENT:
             digest = hashlib.sha256(value.encode()).hexdigest()
             for found in (value, digest, digest[:16]):
-                assert found not in stored, (op, found)
+                assert found not in stored, (name, found)
     # The column that holds a failed call's code is none the step names.
     assert after[f"org-a/u1/{_REFUSED}"]["error_code"] == _REFUSAL.code
+    # The mentor reads no length of a rewritten set, in either row form, and reads the
+    # length of the set of the user who stays.
+    lengths = await kept.query_all(
+        f"SELECT request_id, {_SET_VALUE_CHARS} AS chars FROM loom.agent_events "
+        "WHERE org = 'org-a' AND operation = 'memory.set' ORDER BY request_id"
+    )
+    assert [(r["request_id"], int(r["chars"])) for r in lengths] == [
+        (f"org-a/u1/{_EARLIER}memory.set", 0),
+        ("org-a/u1/memory.set", 0),
+        ("org-a/u2/memory.set", len(_VALUE)),
+    ]
     for request_id in ("org-a/u2/memory.set", "org-b/u1/memory.set"):
         assert after[request_id] == before[request_id], request_id
 
@@ -278,6 +349,7 @@ def test_the_scrub_list_follows_the_classification() -> None:
     assert len(listed) == len(memory_steps.ARGS_SCRUB_KEYS)
     for name in (
         "_sha256",
+        WITHHELD_KEY,
         "value",
         "query",
         "source_uri",

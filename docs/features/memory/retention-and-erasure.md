@@ -862,13 +862,15 @@ flowchart TD
   `audience` that name them, the `memory_key` column, and every entry of `args` that is
   not empty and holds a key, an id, an address, a tag or another name of what the call
   addressed, the cause its client declared for a recall, the first line of a failed
-  call's message (`error`), the digest of the call's arguments, or the digest and length
-  of a text it sent, on the request side and the result side (`out_…`). The entries
-  under `outcome`, `premise_conflict`, `kind`, `role`, `removed`, `proposed`, `as_of` and
-  `scope` are rewritten too, on every op: under one of them some op holds what was
-  decided, the key of a memory, a word its writer chose, member names, the keys of
-  proposals, a commit or the agent of a scope. The entries under the names of the other
-  counts, flags, modes and measurements and under `source_id` stay as written.
+  call's message (`error`), the digest of the call's arguments, the digest and length of
+  a text it sent, or the length alone where the ledger withheld the text (`_withheld`),
+  or the hash an answer held of a stored text (`out_content_sha256`), on the request side
+  and the result side (`out_…`). The entries under `outcome`, `premise_conflict`, `kind`,
+  `role`, `removed`, `proposed`, `as_of` and `scope` are rewritten too, on every op: under
+  one of them some op holds what was decided, the key of a memory, a word its writer
+  chose, member names, the keys of proposals, a commit or the agent of a scope. The
+  entries under the names of the other counts, flags, modes and measurements and under
+  `source_id` stay as written.
   `knowledge.reads` counts a `knowledge.get` call on a rewritten row under no document,
   and a history rule's `args_equal` on a rewritten entry does not match the row.
 - **Mentor profiles.** Each server process keeps an agent's
