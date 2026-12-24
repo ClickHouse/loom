@@ -114,13 +114,6 @@ def tracker_source(org: str, namespace: str) -> store_source.TrackerSource:
     return store_source.TrackerSource(org, namespace)
 
 
-async def reads_loom(org: str, namespace: str) -> bool:
-    """Whether a tracker namespace is a binding on Loom's store, as its reads' admission
-    sees it (`TrackerSource.reads_loom`): a binding another process registered counts once
-    the refresh admission makes holds it. Reads no row."""
-    return await store_source.TrackerSource(org, namespace).reads_loom()
-
-
 async def nearest_items(
     org: str,
     namespace: str,
@@ -148,4 +141,4 @@ async def nearest_items(
     )
 
 
-__all__ = ["nearest_items", "reads_loom", "tracker_source"]
+__all__ = ["nearest_items", "tracker_source"]

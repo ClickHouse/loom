@@ -11,7 +11,8 @@ the links a code host states between them:
 - strong `fixes` links from change request `n` to issue `n - 40` (41-60), a
   `duplicate_of` link from issue 3 to issue 1, a `backport_of` link from 63 to 43, and a
   lead `duplicate_of` link from issue 5 to issue 1, which is no edge;
-- issue 9 moved: change request 49 fixes it at its earlier address, which an alias names;
+- issue 9 moved: change request 49 fixes it at its earlier address, which an alias names
+  (`moved_rows` builds the rows of another move);
 - issue 11's text is hidden;
 - issue 200 stored in a third read namespace `c`, which states it duplicates issue 2;
 - issue 300 stored in `a`'s derived shadow under label set `SHADOW_SET`.
@@ -235,15 +236,39 @@ def _aware(row: dict[str, Any]) -> list[Any]:
     ]
 
 
-def load(ch_client: Any, corpus: Corpus) -> None:
-    """Insert every row of `corpus` with a synchronous client, one insert per table."""
-    for table, table_rows in rows(corpus).items():
+def moved_rows(corpus: Corpus, n: int, to: int) -> Mapping[str, Sequence[dict[str, Any]]]:
+    """The rows of issue `n`'s move to number `to` in its own namespace and repository: the
+    earlier address superseded, the item at the new one with the same host id, and a
+    `moved` alias from the earlier address, by table."""
+    at = AT.replace(tzinfo=None)
+    earlier = {**_document(corpus, n), "version": 2, "superseded_at": at}
+    moved = {**_document(corpus, n), "source_uri": address(to), "title": f"#{to} {title(n)}"}
+    alias = alias_row(
+        ItemRef(corpus.org, corpus.namespace_of(n), address(to), 1),
+        _WRITER,
+        alias_address=address(n),
+        canonical_address=address(to),
+        reason=AliasReason.MOVED,
+        asserted_at=at,
+        version=2,
+    )
+    return {"loom.documents": [earlier, moved], "loom.address_aliases": [alias]}
+
+
+def insert(ch_client: Any, tables: Mapping[str, Sequence[dict[str, Any]]]) -> None:
+    """Insert the rows of `tables` with a synchronous client, one insert per table."""
+    for table, table_rows in tables.items():
         ch_client.insert(
             table,
             [_aware(r) for r in table_rows],
             column_names=list(table_rows[0]),
             settings={"optimize_on_insert": 0},
         )
+
+
+def load(ch_client: Any, corpus: Corpus) -> None:
+    """Insert every row of `corpus`."""
+    insert(ch_client, rows(corpus))
 
 
 @pytest.fixture
@@ -279,7 +304,9 @@ __all__ = [
     "Corpus",
     "address",
     "host_id",
+    "insert",
     "load",
+    "moved_rows",
     "numbers",
     "ref",
     "repo_of",

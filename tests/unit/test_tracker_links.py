@@ -545,6 +545,9 @@ class _Source:
     def repos(self):
         return [REPO]
 
+    async def reads_loom(self) -> bool:
+        return self.on_loom
+
     async def pr_token_stats(self, org, ns):
         self.calls.append(("vocab", None))
         return {"n": 30000, "df": _stats().df, "avg_title_len": 8.0, "avg_body_len": 900.0}
@@ -725,13 +728,8 @@ def test_worker_is_registered_with_its_own_deadline(monkeypatch) -> None:
 def links_wired(monkeypatch):
     repo = _Repo()
     holder: dict[str, Any] = {"src": _Source([], {})}
-
-    async def reads_loom(org: str, ns: str) -> bool:
-        return holder["src"].on_loom
-
     monkeypatch.setattr(qr, "TrackerLinksRepo", lambda: repo)
     monkeypatch.setattr(tsrc, "tracker_source", lambda org, ns: holder["src"])
-    monkeypatch.setattr(tsrc, "reads_loom", reads_loom)
     return repo, holder
 
 

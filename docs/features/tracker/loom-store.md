@@ -94,12 +94,15 @@ The answer carries the spec the binding stores, with every default written out:
   ```
 
 `tracker.source.add` refuses a spec with more read namespaces than
-`knowledge_search_max_namespaces`, a mirror or derived namespace, a namespace the caller
-does not administer, a kind that is no source kind or keeps no numbered items (only
-`github` item addresses end in a number), an address outside its kind's, and a relation no
-read namespace registers. The add waits until every
-replica runs a build that reads such bindings, and answers 503 `rollout_incomplete` until
-then.
+`knowledge_search_max_namespaces`, a mirror or derived namespace, a kind that is no source
+kind or keeps no numbered items (only `github` item addresses end in a number), an address
+outside its kind's, and a relation no read namespace registers, each with `BAD_STORE_SPEC`.
+A namespace the caller does not administer answers 403 `AUTH_INSUFFICIENT`, in the words a
+namespace that does not exist gets. A spec of the wrong shape, such as a template that does
+not end with `{number}`, a namespace named twice, an unknown column or table, or two edge
+types of one relation, answers `VALIDATION_FAILED`. The add waits until every replica runs
+a build that reads such bindings, and answers 503 `rollout_incomplete` until then
+([upgrades](../../operations/upgrades.md#tracker-bindings-on-looms-store)).
 
 ## Item ids
 
@@ -123,7 +126,9 @@ read:
 A read namespace whose grant could not be verified refuses the read, and so does a
 directory or label state that cannot be read. A namespace the directory classifies
 restricted gives private rows, which a standard tracker namespace does not serve.
-Background workers never read a binding on Loom's store: it has no caller.
+Background workers never read a binding on Loom's store: it has no caller. So the link
+candidates and the embedding workers skip it, and the nightly backport report and the
+weekly risk fit leave out a code namespace bound to it.
 
 A run's record of its reads counts a reply as served from every read namespace and
 readable shadow the caller's scope reads, with every label a row of it may carry, so a

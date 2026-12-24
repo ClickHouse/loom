@@ -6,12 +6,12 @@ The binding is added with `tracker.source.add` and only `store_spec.read_namespa
 a release table, with no external database. `tracker.item`, `.links`, `.release` and
 `.answer` then answer from the store: items with their facets, the strong links between
 them in contract form (a moved item's link followed through its alias, a lead link no
-edge), and release blockers from a facet. What each caller reads is its own reach: a
-namespace it does not view, or that a narrowed audience does not read, gives no item and
-no edge, a restricted read namespace's items reach only a restricted tracker namespace
-whose audience names their repository, a derived shadow's item only a reader whose label
-scope holds its set, and another org's caller reads the binding as a namespace nobody
-configured.
+edge), and release blockers from a facet; a moved item keeps its id. What each caller
+reads is its own reach: a namespace it does not view, or that a narrowed audience does not
+read, gives no item and no edge, a restricted read namespace's items reach only a
+restricted tracker namespace whose audience names their repository, a derived shadow's
+item only a reader whose label scope holds its set, and another org's caller reads the
+binding as a namespace nobody configured.
 """
 
 from __future__ import annotations
@@ -219,6 +219,27 @@ async def test_ops_answer_from_the_store_without_external_registration(bound: Bo
         TrackerAnswerInput(org=org, namespace=ns, anchors={"numbers": [2]})
     )
     assert tsc.title(2) in answer.model_dump_json()
+
+
+async def test_a_moved_issue_keeps_its_id(bound: Bound, ch_client: Any) -> None:
+    """An item's id is its host id's, so the issue the host moves keeps it: read at its new
+    address it has the id it had before, nothing reads at the earlier one, and the change
+    request that fixes it at the earlier address reaches it through the `moved` alias."""
+    from server.tracker.domain.item_ids import item_id
+    from server.tracker.store.source import TrackerSource
+
+    org, ns = bound.corpus.org, bound.public
+    issue, to, fix = 7, 207, 47
+
+    async def ids(n: int) -> list[str]:
+        return [str(r["id"]) for r in await TrackerSource(org, ns)._item_rows("ids", [tsc.ref(n)])]
+
+    before = await ids(issue)
+    assert before == [str(item_id("issue", tsc.host_id(issue)))]
+    tsc.insert(ch_client, tsc.moved_rows(bound.corpus, issue, to))
+    assert await ids(to) == before and await ids(issue) == []
+    out = await _items(org, ns, [to])
+    assert [i["tracker"]["fixed_by"] for i in out.items] == [[fix]]
 
 
 async def test_the_edges_are_the_strong_links_in_contract_form(bound: Bound) -> None:

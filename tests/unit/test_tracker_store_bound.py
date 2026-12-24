@@ -251,7 +251,7 @@ async def test_a_binding_another_process_registered_is_read_as_one(
     from server.tracker.api.models import TrackerSimilarInput
     from server.tracker.app import registry_sources
     from server.tracker.app.similar import handle_tracker_similar
-    from server.tracker.app.source import reads_loom
+    from server.tracker.app.source import tracker_source
 
     tl.bind(monkeypatch, tl.loom_row(spec=SPEC))
     tl.reach(monkeypatch, {"team": True})
@@ -271,7 +271,7 @@ async def test_a_binding_another_process_registered_is_read_as_one(
         assert out.legs and set(out.legs.values()) == {"not_computed"}
         assert gate.statements == [] and gate.edge_calls == []
         registry_sources.reset_for_tests()
-        assert await reads_loom(tl.ORG, tl.NAMESPACE)
+        assert await tracker_source(tl.ORG, tl.NAMESPACE).reads_loom()
     finally:
         registry_sources.reset_for_tests()
 

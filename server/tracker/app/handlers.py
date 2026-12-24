@@ -421,8 +421,9 @@ async def handle_tracker_links(input: TrackerLinksInput) -> TrackerLinksOutput:
         raise ValidationError("issue_number or pr_number is required")
     repo = TrackerLinksRepo()
     org, ns = input.org, input.namespace
+    src = tsource.tracker_source(org, ns)
     # the links worker computes no candidates over Loom's store: it answers `not_computed`
-    computed = not await tsource.reads_loom(org, ns)
+    computed = not await src.reads_loom()
     rows: list[LinkCandidate] = []
     if computed:
         rows = await (
@@ -433,7 +434,7 @@ async def handle_tracker_links(input: TrackerLinksInput) -> TrackerLinksOutput:
     items = [lk.as_item(r) for r in rows]
     record: dict[str, Any] = {"status": "skipped", "numbers": []}
     if input.include_record:
-        record = await links_record(tsource.tracker_source(org, ns), org, ns, issue=issue, pr=pr)
+        record = await links_record(src, org, ns, issue=issue, pr=pr)
         confirmed = set(record["numbers"])
         for it in items:
             other = it["pr_number"] if issue else it["issue_number"]

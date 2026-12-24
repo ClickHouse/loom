@@ -276,11 +276,11 @@ async def tracker_on_loom_store(org: str, ns: str) -> bool:
     answers each caller from its own reach, so nothing built for every reader of `ns`
     holds its rows. Reads no tracker row."""
     from server.tracker.app.binding import refresh_overrides, tracker_namespace_for
-    from server.tracker.app.source import reads_loom
+    from server.tracker.app.source import tracker_source
 
     await refresh_overrides()
     tracker_ns = tracker_namespace_for(org, ns)
-    return bool(tracker_ns) and await reads_loom(org, tracker_ns)
+    return bool(tracker_ns) and await tracker_source(org, tracker_ns).reads_loom()
 
 
 async def _tracker_lines(

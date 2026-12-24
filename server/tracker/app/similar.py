@@ -119,14 +119,14 @@ async def similar_in_namespace(
     from server.tracker.domain import similar as sim
 
     legs_on = set(input.legs) or set(_SIMILAR_LEGS)
-    if await tsource.reads_loom(input.org, input.namespace):
+    src = tsource.tracker_source(input.org, input.namespace)
+    if await src.reads_loom():
         # No worker indexes a binding on Loom's store, and its text legs would scan every
         # body of the binding: it finds no items, and nothing is read.
         return TrackerSimilarOutput(
             query={"number": int(input.issue_number), "known": False},
             legs={leg: "not_computed" for leg in _SIMILAR_LEGS if leg in legs_on},
         )
-    src = tsource.tracker_source(input.org, input.namespace)
     kinds = list(dict.fromkeys(input.kinds)) or ["issue", "pr"]
     try:
         q, stats, item = await _similar_query(src, input, sim)

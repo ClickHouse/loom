@@ -2680,8 +2680,9 @@ def test_a_binding_on_loom_over_another_tenants_namespace_answers_as_over_a_miss
         return r.status_code, json.loads(r.text.replace(read, "NS"))
 
     status, answer = shown(seed.ns_a)
-    # the admin check answers, not a refusal both bodies meet before it
+    # the read-namespace admin check answers, not a refusal both bodies meet before it
     assert (status, answer["detail"]["code"]) == (403, "AUTH_INSUFFICIENT"), answer
+    assert "does not administer read namespace 'NS'" in answer["detail"]["message"], answer
     assert (status, answer) == shown(nobody)
 
 
