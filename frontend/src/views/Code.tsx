@@ -1433,6 +1433,16 @@ export function AddRepositoryDialog({
   useLayoutEffect(() => {
     if (searchFocus && !searchRemote.current) searchField.current?.focus();
   }, [searchFocus]);
+  // The value whose add was refused until its new name is confirmed (`CONFIRM_REQUIRED`: the
+  // org indexes its remote under another name), and the name typed for it. The field takes
+  // the focus as the token field does: the refusal disables the Add button that was pressed.
+  const [unconfirmedRepo, setUnconfirmedRepo] = useState<string | null>(null);
+  const [confirmName, setConfirmName] = useState("");
+  const confirmField = useRef<HTMLInputElement>(null);
+  const [confirmFocus, setConfirmFocus] = useState(0);
+  useLayoutEffect(() => {
+    if (confirmFocus) confirmField.current?.focus();
+  }, [confirmFocus]);
   // Branches are chosen from what the remote shows, not typed.
   const [remote, setRemote] = useState<CodeRepoRemoteBranches | null>(null);
   // The branch lookups in flight, each with the value it asks. The end of one takes only
@@ -1459,6 +1469,8 @@ export function AddRepositoryDialog({
     setTokenWanted(false);
     setRefusedRepo(null);
     setToken("");
+    setUnconfirmedRepo(null);
+    setConfirmName("");
     setRemote(null);
     setLooking([]);
     setPicked(new Set());
@@ -1500,6 +1512,7 @@ export function AddRepositoryDialog({
    *  path has no remote that could ask: its refusal is shown in the server's words. */
   const wantsToken = (err: unknown) =>
     !isPath && err instanceof ApiError && err.code === "REMOTE_REFUSED" && !token.trim();
+  const unconfirmed = unconfirmedRepo === cleanRepo;
   const indexedSet = new Set((remote?.indexed ?? []).map((x) => x.branch));
   const chosen = remote ? [...picked].filter((b) => !indexedSet.has(b)) : [];
   const primary = remote
@@ -1520,6 +1533,7 @@ export function AddRepositoryDialog({
     repoValid &&
     !nameRefused &&
     (!refused || token.trim().length > 0) &&
+    (!unconfirmed || confirmName.trim().length > 0) &&
     (remote ? chosen.length > 0 && !overCap : true);
   /** Ask the remote which branches exist (the first 60 matching `q`; default and
    *  indexed always ride); a refusal becomes the token step. A search the shown page
@@ -1614,6 +1628,7 @@ export function AddRepositoryDialog({
         branches: others,
         // Sent only when filled: an add with no name is taken by every server.
         ...(cleanName ? { name: cleanName } : {}),
+        ...(unconfirmed ? { confirm: confirmName.trim() } : {}),
       });
       const n = 1 + (out.also?.length ?? 0);
       const skipped = out.skipped?.length
@@ -1652,6 +1667,11 @@ export function AddRepositoryDialog({
         setRefusedRepo(asked);
         setTokenFocus((n) => n + 1);
       } else {
+        if (err instanceof ApiError && err.code === "CONFIRM_REQUIRED") {
+          if (!unconfirmed) setConfirmName("");
+          setUnconfirmedRepo(asked);
+          setConfirmFocus((n) => n + 1);
+        }
         setError(humanizeError(err));
       }
     } finally {
@@ -2041,6 +2061,23 @@ export function AddRepositoryDialog({
           )}
 
           {error && <Alert role="alert" state="danger" text={error} />}
+          {unconfirmed && (
+            <div>
+              <TextField
+                ref={confirmField}
+                id="add-confirm"
+                label="New name, to confirm"
+                value={confirmName}
+                onChange={(v) => setConfirmName(v)}
+                autoComplete="off"
+                aria-describedby="add-confirm-hint"
+              />
+              <div id="add-confirm-hint" className="text-xs text-text-muted mt-1">
+                This remote is indexed here under another name. To add it as a repository of its own, type the name it
+                gets: owner/name, without the host.
+              </div>
+            </div>
+          )}
         </div>
 
         <ModalFooter>
@@ -2099,16 +2136,30 @@ export function AddBranchDialog({
   onSandboxRefused?: () => void;
 }) {
   const [branch, setBranch] = useState("");
+  const [chosen, setChosen] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     if (group) {
       setBranch("");
+      setChosen(null);
       setError(null);
     }
   }, [group]);
-  const src = group?.branches.find((b) => b.my_role === "admin") ?? group?.primary ?? null;
-  const taken = new Set((group?.branches ?? []).map((b) => b.branch));
+  // A card holds every entry of one name, which can come from several remotes (`repo_key`,
+  // "" on a row the caller may not read). The branch is fetched from the remote of the entry
+  // it is added from, so with more than one to add from the maintainer chooses, and only
+  // that remote's branches are already indexed.
+  const branches = group?.branches ?? [];
+  const sources = branches.filter(
+    (b, i, all) =>
+      b.my_role === "admin" && all.findIndex((x) => x.my_role === "admin" && x.repo_key === b.repo_key) === i,
+  );
+  const several = sources.length > 1 || new Set(branches.map((b) => b.repo_key).filter(Boolean)).size > 1;
+  const src =
+    sources.length > 1 ? (sources.find((b) => b.namespace === chosen) ?? null) : (sources[0] ?? group?.primary ?? null);
+  const indexed = several ? branches.filter((b) => b.repo_key === src?.repo_key) : branches;
+  const taken = new Set(indexed.map((b) => b.branch));
   const valid = !!src && branch.trim().length > 0 && !taken.has(branch.trim());
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -2135,8 +2186,32 @@ export function AddBranchDialog({
       description={src ? branchTakes(src) : undefined}
       className="max-w-[440px] w-full"
     >
-      {group && src && (
+      {group && (
         <form onSubmit={submit}>
+          {several && (
+            <div className="mb-3">
+              <Select
+                id="add-branch-remote"
+                label="Remote"
+                value={src?.namespace}
+                placeholder="Choose a remote"
+                onSelect={(value) => {
+                  setChosen(value);
+                  setError(null);
+                }}
+                triggerProps={{ "aria-describedby": "add-branch-remote-hint" }}
+              >
+                {sources.map((b) => (
+                  <Select.Item key={b.namespace} value={b.namespace}>
+                    {b.repo_key || b.namespace}
+                  </Select.Item>
+                ))}
+              </Select>
+              <div id="add-branch-remote-hint" className="text-xs text-text-muted mt-1">
+                {group.repo} holds branches of more than one remote. The branch is fetched from this one.
+              </div>
+            </div>
+          )}
           <TextField
             id="add-branch-name"
             label="Branch"
@@ -2146,9 +2221,11 @@ export function AddBranchDialog({
             autoFocus
             {...fieldError("add-branch-name-error", error)}
           />
-          <div className="text-xs text-text-muted mt-1">
-            Already indexed: {group.branches.map((b) => b.branch).join(", ")}
-          </div>
+          {indexed.length > 0 && (
+            <div className="text-xs text-text-muted mt-1">
+              Already indexed: {indexed.map((b) => b.branch).join(", ")}
+            </div>
+          )}
           <ModalFooter>
             <Button type="secondary" htmlType="button" onClick={() => onOpenChange(false)}>
               Cancel

@@ -1079,6 +1079,7 @@ async def _add_extra_branches(
                     name_stem=input.name,
                 ),
                 by_path=by_path,
+                directories={"git_dir": git_dir} if git_dir else None,
                 confirm=input.confirm,
             )
         except ValidationError as e:  # taken meanwhile, before any write: its own sentence

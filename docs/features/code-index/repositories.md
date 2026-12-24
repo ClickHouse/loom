@@ -484,6 +484,10 @@ that remote, with a mirror of its own:
   add does ([A repository's name](#a-repositorys-name)): `CONFIRM_REQUIRED`, until
   `confirm` equals the name of the repository the branch joins.
 
+The dashboard shows both remotes' branches on one card. Its **Add branch** then asks which
+remote the branch comes from, among those with an index you maintain, and adds it from that
+index.
+
 The branch behaves as the equivalent operator entry does. A trunk is chosen among the
 entries of one remote, so the branch takes none of the readers of the index's trunk (a
 branch on the other remote's `main` or `master` is that remote's trunk): it starts with
@@ -512,7 +516,8 @@ An add that gives a remote a second name in the org asks first: it is refused wi
 `CONFIRM_REQUIRED`, and the same call with `confirm` equal to the new name goes through. It
 asks both ways round, so an add without `repo_name` asks too where the remote is indexed
 only under a name of its own. The refusal does not say what the other name is, since the
-caller may not be allowed to read that index. An add under a name the remote already has
+caller may not be allowed to read that index. The dashboard's **Add repository** then asks
+for the new name and sends it with the same add. An add under a name the remote already has
 asks nothing, and neither does an entry of the configuration. What two names over one
 remote have apart and in common:
 
@@ -564,8 +569,8 @@ store, wait for an upgrade to end: while a process of a build without these colu
 the call answers 503 `rollout_incomplete` and stores nothing.
 
 An update does not change the remote, the branch, the paths and excludes, `embed_exclude`,
-the compiler tiers (`scip_producer`, `scip_extra_producers`, `scip_ts_projects`), the
-contrib and ignore-file rules or the embedding model: naming one is refused
+the compiler tiers (`scip_producer`, `scip_extra_producers`, `scip_ts_projects`) or the
+contrib and ignore-file rules: naming one is refused
 (`REMOVE_AND_ADD`); remove the repository and add it again.
 An operator's entry is refused (`REPO_FROM_CONFIG`): it changes in the configuration.
 An entry another Loom instance indexes takes no `access_token` (`INDEXED_ELSEWHERE`):

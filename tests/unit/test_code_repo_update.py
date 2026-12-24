@@ -497,6 +497,44 @@ async def test_two_adds_at_once_never_both_take_one_named_checkout(
     assert [r["namespace"] for r in _registered(plane)] == ["code-second"]
 
 
+async def test_another_branch_of_an_add_holds_the_mirror_the_add_named(
+    plane: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The reviewer's repro: acme/first on `main` with `dev` beside it names a mirror, and
+    during the probe of `dev` its `main` entry is retired and acme/second takes the mirror.
+    Fails where `dev` registers on it all the same, so one mirror serves two repositories."""
+    from tests.unit.principals import acting_as
+
+    mirror = f"{ROOT}/shared.git"
+    probe = reg.remote_has_branch
+    raced: list[str] = []
+
+    async def _second_meanwhile(repo: str, branch: str, token: str, **kw: Any) -> str:
+        if (repo, branch) == ("acme/first", "dev") and not raced:
+            raced.append(repo)
+            _registered(plane)[0].update({"active": False, "github_token_enc": ""})
+            await admin.handle_code_repo_add(
+                CodeRepoAddInput(org=ORG, repo="acme/second", branch="dev", git_dir=mirror)
+            )
+        return await probe(repo, branch, token, **kw)
+
+    monkeypatch.setattr(reg, "remote_has_branch", _second_meanwhile)
+    with acting_as(_platform_admin()):
+        out = await admin.handle_code_repo_add(
+            CodeRepoAddInput(
+                org=ORG, repo="acme/first", branch="main", branches=["dev"], git_dir=mirror
+            )
+        )
+    assert raced and out.also == []
+    assert [(s["branch"], s["reason"]) for s in out.skipped] == [
+        ("dev", "git_dir: another index here uses that directory")
+    ]
+    await reg.refresh_db_repos(force=True)
+    held = [c.namespace for c in reg.registry_repos() if c.git_dir == mirror]
+    assert held == ["code-second-dev"]
+
+
 async def test_only_a_platform_admin_names_a_directory(plane: Any) -> None:  # noqa: F811
     from tests.unit.principals import acting_as
 
