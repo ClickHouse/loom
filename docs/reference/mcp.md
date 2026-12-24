@@ -747,7 +747,8 @@ or with `loom erasure`. No other call over MCP starts one: `collection.delete`,
 hidden, and `conversation.delete` erases the raw turns of the one session it deletes
 (`tests/unit/test_mcp_starts_no_wide_erasure.py`).
 `namespace.register` stays callable, and gives `kind` `bench`, the kind the `namespace_gc`
-worker erases once idle, to a new name only, as over HTTP
+worker erases once idle, to a new name only, and to one that already holds rows only under
+a bench prefix, as over HTTP
 ([throwaway namespaces](../features/namespaces-and-sharing.md#throwaway-namespaces)).
 A namespace-wide view can be hidden
 while a variant bounded to the caller stays on MCP: `namespace.list` is hidden and

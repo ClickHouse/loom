@@ -159,9 +159,10 @@ class NamespaceRegisterInput(BaseModel):
     # default named here, so a re-register that sends only what it changes resets nothing.
     description: str | None = None  # A fresh row takes ''.
     # None keeps a registered namespace's kind, and a new name takes `bench` for a bench
-    # `traffic_class` or prefix, else `memory`; `bench` is given to a new name only, and a
-    # registered namespace of another kind refuses it with 422. A call that sends
-    # settings alone never changes what a namespace is.
+    # `traffic_class` or prefix, else `memory`; a registered namespace of another kind and a
+    # name that holds rows outside the prefixes refuse `bench` with 422. A bench
+    # `traffic_class` sent with no kind to a name that holds rows leaves the kind to its
+    # name. A call that sends settings alone never changes what a namespace is.
     kind: NamespaceKindStr | None = None
     # Labels on the namespace: omitted or null keeps the stored ones, a list sent replaces
     # them whole and `[]` clears them. The `auto-registered` marker stays the row's.
@@ -174,8 +175,9 @@ class NamespaceRegisterInput(BaseModel):
     # The class requests into this namespace run as when the
     # token carries no `traffic_class` claim. Stored on the row as the tag
     # `traffic_class:<value>` (the onboarding kit's spelling); a bench class
-    # with no explicit `kind` registers a new namespace as `kind = bench` and
-    # leaves a registered namespace's kind.
+    # with no explicit `kind` registers a new namespace that holds no rows as
+    # `kind = bench`, and leaves the kind of a registered namespace and of a
+    # name that holds rows.
     traffic_class: TrafficClassStr | None = None
     active: bool | None = None  # fresh: True; True reactivates a soft-deleted row
     # None = preserve the current value (a privacy toggle must not be silently
