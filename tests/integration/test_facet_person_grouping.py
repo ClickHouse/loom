@@ -4,12 +4,13 @@ application in this process over HTTP with sign-in required: `namespace.register
 and a `knowledge.query` facets plan that groups by one, are then refused with
 `person_grouping_denied`, and a `search.query` that counts one answers the refusal as its
 knowledge section's error and serves its memory section, each leaving an audit row that
-`audit.list` shows with the op and the fields and no person; a filter by one person, the counts of another field and a
-`count_distinct` over the person field are still served; and setting `allow` again serves
-the person counts. A collection's admin sets `deny` through `collection.settings_set` and
-`collection.list` reads it back; a viewer setting the field gets the op's refusal; and a
-search over two namespaces, one denying, names only that one. Under the Postgres
-authority the setting is written to and read from the registry's head.
+`audit.list` shows with the op and the fields and no person; a filter by one person, the
+counts of another field and a `count_distinct` over the person field are still served;
+and setting `allow` again serves the person counts. A collection's admin sets `deny`
+through `collection.settings_set` and `collection.list` reads it back; a viewer setting
+the field gets the op's refusal; and a search over two namespaces, one denying, names only
+that one. Under the Postgres authority the setting is written to and read from the
+registry's head.
 
 A defect these fail on: a policy read the store refuses, a stored `deny` the read does not
 see, a count or group-by over a person field served where it is denied, a refusal of a

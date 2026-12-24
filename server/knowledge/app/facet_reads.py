@@ -546,6 +546,9 @@ async def resolve(
         return FacetAsk()
     known = None if selects_nothing else await declared(org, namespaces, sources=sources)
     counted = count_fields(fields, known) if fields else ()
+    filters = predicates(facets, known) if facets and known is not None else ()
+    # The filters are checked first: only an otherwise valid request is refused for person
+    # grouping and leaves its audit rows.
     if known is not None:
         await refuse_person_grouping(org, namespaces, counted, known)
     ceiling = settings.knowledge_facet_count_max_values
@@ -560,7 +563,7 @@ async def resolve(
             ),
         )
     return FacetAsk(
-        filters=predicates(facets, known) if facets and known is not None else (),
+        filters=filters,
         count_fields=counted,
         count_values=min(values or ceiling, ceiling),
         applied=applied,

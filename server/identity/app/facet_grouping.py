@@ -16,7 +16,6 @@ from server.core.errors import OverloadedError
 from server.core.logging_config import log_value
 from server.identity.domain.facet_grouping import (
     ALLOW,
-    COLUMN,
     FACET_GROUPING_MIGRATION,
     GroupingPolicy,
     denies,
@@ -30,9 +29,10 @@ log = logging.getLogger(__name__)
 POLICY_UNREAD: Final = "the person grouping setting could not be read; nothing was counted"
 
 
-def stored(row: Mapping[str, Any] | None) -> GroupingPolicy:
-    """The policy a registry row holds, as served; `allow` for no row."""
-    return served((row or {}).get(COLUMN, ALLOW))
+def policy_of(row: Mapping[str, Any] | None) -> GroupingPolicy:
+    """The policy a registry row holds as the reads serve it (`served`): `deny` for a
+    stored value this build does not know, `allow` for no row."""
+    return served((row or {}).get("facet_person_grouping", ALLOW))
 
 
 async def admit(sent: str | None, existing: Mapping[str, Any] | None, ch: CHClient) -> bool:
@@ -42,7 +42,7 @@ async def admit(sent: str | None, existing: Mapping[str, Any] | None, ch: CHClie
     again. Nothing is read for a call that sends none or the stored value. A change notes
     the `person_grouping` shape, which `namespace.register` prices; `collection.settings_set`
     declares no such shape and keeps its base budget."""
-    if sent is None or sent == stored(existing):
+    if sent is None or sent == policy_of(existing):
         return False
     await machines.require_fleet(ch, FACET_GROUPING_MIGRATION)
     note_budget_shape("person_grouping")

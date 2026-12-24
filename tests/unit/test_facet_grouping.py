@@ -6,8 +6,9 @@ gate names another migration, a change is stored before every replica runs the
 migration, a call that changes nothing reads the fleet, an unread policy serves the
 grouping, a stored value other than `allow` reads as allowed, a refusal writes no audit
 row for a denying namespace or writes a person value in one, a filter by one person or a
-count over another field reads the policy, or a count over a person field is served
-where a namespace denies it."""
+count over another field reads the policy, a request with an unknown filter is refused
+for person grouping, or a count over a person field is served where a namespace denies
+it."""
 
 from __future__ import annotations
 
@@ -58,10 +59,11 @@ def test_only_allow_reads_as_allowed(stored: str, denied: bool) -> None:
     assert served(stored) == ("deny" if denied else "allow")
 
 
-def test_a_namespace_with_no_row_or_no_column_reads_allow() -> None:
-    assert facet_grouping.stored(None) == "allow"
-    assert facet_grouping.stored({"namespace": "eng"}) == "allow"
-    assert facet_grouping.stored({"facet_person_grouping": "deny"}) == "deny"
+def test_a_row_reads_as_served_and_no_row_or_no_column_reads_allow() -> None:
+    assert facet_grouping.policy_of(None) == "allow"
+    assert facet_grouping.policy_of({"namespace": "eng"}) == "allow"
+    assert facet_grouping.policy_of({"facet_person_grouping": "deny"}) == "deny"
+    assert facet_grouping.policy_of({"facet_person_grouping": "other"}) == "deny"
 
 
 async def test_a_change_waits_for_every_replica_and_a_kept_value_reads_nothing(
@@ -203,6 +205,12 @@ async def test_a_search_filters_by_one_person_and_refuses_counting_them(
     assert policy.reads == [["eng"]]
     ((_, row),) = policy.rows
     assert "u-7f3a" not in str(row["subject"])
+
+    # A filter on an undeclared field is refused first: no policy read, no audit row.
+    with pytest.raises(ValidationError) as unknown:
+        await facet_reads.resolve("acme", ["eng"], {"team": "core"}, ["assignee"], None)
+    assert unknown.value.extra["reason"] == "unknown_facet"
+    assert (len(policy.reads), len(policy.rows)) == (1, 1)
 
 
 async def test_register_stores_a_change_on_a_ready_fleet_committed_and_audited(

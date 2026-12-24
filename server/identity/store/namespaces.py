@@ -128,7 +128,7 @@ async def directory_columns(
     ch: _CHClient | None = None,
 ) -> dict[str, dict[str, Any]]:
     """{namespace: its `columns`} of each of `namespaces` that has a directory row, from the
-    registry's head under the Postgres authority. `columns` names `namespace` first;
+    registry's head under the Postgres authority. `columns` includes `namespace`;
     `settings` go with the ClickHouse read."""
     names = sorted(set(namespaces))
     if not names:

@@ -14,7 +14,6 @@ from typing import Final, Literal
 # `namespace.register` writes the row without the column, which reads `allow` again, so a
 # change is written only once every live replica runs it.
 FACET_GROUPING_MIGRATION: Final = 388
-COLUMN: Final = "facet_person_grouping"
 ALLOW: Final = "allow"
 
 GroupingPolicy = Literal["allow", "deny"]

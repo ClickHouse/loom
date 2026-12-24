@@ -263,7 +263,8 @@ a person field are refused with 422 `VALIDATION_FAILED`, reason
 it (`denied_in`). In `search.query` the knowledge section answers that refusal as its
 error, and the other sections are served. Each denying namespace gets an audit row
 `knowledge.person_grouping_refused` naming the operation and the fields, never a
-person. A filter on one person (`facets: {"assignee": "<address>"}`), an aggregate over
+person; a request with another fault, such as an unknown facet field, gets that refusal
+and leaves no row. A filter on one person (`facets: {"assignee": "<address>"}`), an aggregate over
 the field and counts over every other field still work. A count or group-by over a
 person field whose namespaces' setting cannot be read answers 503 `OVERLOADED`
 (`retry_after_s` 1).

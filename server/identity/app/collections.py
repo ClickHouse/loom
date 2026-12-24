@@ -50,7 +50,6 @@ from server.identity.app.namespace import (
     resolve_subject,
 )
 from server.identity.domain import collection_names
-from server.identity.domain.facet_grouping import COLUMN as GROUPING_COLUMN
 from server.identity.store import collections as collections_repo
 from server.identity.store import grants as grants_repo
 from server.identity.store import namespaces as namespaces_repo
@@ -519,7 +518,7 @@ async def _page_rules(org: str, namespaces: list[str]) -> dict[str, DocumentRule
 
 
 # The directory columns of a page's settings: the archive and the person grouping.
-_PAGE_SETTINGS = (*namespaces_repo.LIFECYCLE_COLUMNS, GROUPING_COLUMN)
+_PAGE_SETTINGS = (*namespaces_repo.LIFECYCLE_COLUMNS, "facet_person_grouping")
 
 
 async def _page_settings(org: str, namespaces: list[str]) -> dict[str, dict[str, Any]]:
@@ -535,7 +534,7 @@ async def _page_settings(org: str, namespaces: list[str]) -> dict[str, dict[str,
         degradations.partial("collection.list", "lifecycle_unread", e)
         return {}
     return {
-        ns: {**lifecycle, GROUPING_COLUMN: facet_grouping.stored(rows[ns])}
+        ns: {**lifecycle, "facet_person_grouping": facet_grouping.policy_of(rows[ns])}
         for ns, lifecycle in lifecycles.items()
     }
 

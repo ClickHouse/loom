@@ -57,7 +57,7 @@ async def handle_collection_settings_set(
         opt_out = await attribution_settings.plan(input, row, ch, actor=writer_actor())
         if input.dry_run or (opt_out is not None and not opt_out.confirmed):
             return await _answer(input, row, False, opt_out)
-        grouped_was = facet_grouping.stored(row)
+        grouped_was = facet_grouping.policy_of(row)
         regrouped = await facet_grouping.admit(grouping, row, ch)
         held = namespace_lifecycle.stored(row)
         changed = regrouped or any(held[key] != value for key, value in patch.items())
