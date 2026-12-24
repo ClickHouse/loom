@@ -185,6 +185,16 @@ async def _reuse_precedent(
     return None
 
 
+def _answer_class(run: _AskRun, reader: _AskReader, ans: _AskAnswer, block: AskBlock) -> str:
+    """The class a synthesized answer is served under (`answer_class`): that of the pool's
+    rows, the rows its bridge entities were read from and the knowledge passages, or
+    `imported` when a synthesis read session turns: the order window's, the not-recorded
+    second reading's or the deep pass's."""
+    turns = bool(reader.order_turns_text) or ans.when_turns_used > 0 or ans.answered_depth == "raw"
+    rows = [*run.ranked, *run.memories, *run.followed_from]
+    return answer_class(rows, block.passages, turns=turns)
+
+
 def _synthesized_result(
     run: _AskRun,
     reader: _AskReader,
@@ -201,7 +211,7 @@ def _synthesized_result(
     _pool_facts, _pool_chunks = pool_composition(run.memories)
     return MemoryAskResult(
         answer=ans.answer,
-        source_class=answer_class([*run.ranked, *run.memories, *run.followed_from], block.passages),
+        source_class=_answer_class(run, reader, ans, block),
         source="synthesized",
         pool_facts=_pool_facts,
         pool_chunks=_pool_chunks,

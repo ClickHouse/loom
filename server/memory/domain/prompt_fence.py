@@ -624,7 +624,9 @@ def unfenced_exact(text: str, label: str) -> str:
     """`text` read out of the one block `fence_untrusted` writes around a field of
     `UNTRUSTED_EXACT_FIELDS` named `label`, which holds it exactly as written, so an
     answer sent back as a fenced reply served it reads as it was answered; any other
-    `text` as it is."""
+    `text` as it is. A caller strips before it checks the text against the HMAC its
+    answer carried (`memory.consolidate_apply`'s cluster hash), so a strip yields only the
+    text the server answered or one the check refuses."""
     head = DATA_FENCE_OPEN.match(text)
     if (
         head is None

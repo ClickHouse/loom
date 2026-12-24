@@ -159,11 +159,14 @@ class MemoryAskResult:
     count_recomputed: bool = False
 
 
-def answer_class(rows: Iterable[Any], passages: Iterable[Any] = ()) -> str:
+def answer_class(rows: Iterable[Any], passages: Iterable[Any] = (), *, turns: bool = False) -> str:
     """The class an answer built from `rows` (memory hits), the other claims of the
     definitions among them and the knowledge `passages` is served under: the copied class
     of the strictest of them (`provenance.copied_of`), a row that names no class counted
-    as copied."""
+    as copied, as a chunk, a summary or a code hit does. Session `turns` the answer read
+    name no class, so an answer that read any is `imported`."""
+    if turns:
+        return "imported"
     listed = list(rows)
     held = [*listed, *(claim for m in listed for claim in other_claims(m)), *passages]
     return provenance.copied_of(str(getattr(r, "source_class", "") or "") for r in held)

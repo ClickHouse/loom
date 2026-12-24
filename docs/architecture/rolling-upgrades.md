@@ -19256,8 +19256,9 @@ in ClickHouse as before.
      results; N-1 serves them unfenced, and over HTTP both serve them as stored. N's merge
      prompt and the prompts of `memory.ask`'s judges fence each memory they send, and N
      refuses a merge whose reply quotes the memory fence, which N-1 writes. N stores a
-     merged summary under the copied class of its members, else `derived`; N-1 stores
-     `derived`, and both builds read either. A copied cluster's summary that N served
+     merged summary and its search document under the copied class of its members, else
+     `derived`; N-1 stores `derived` on the summary and no class on its search document,
+     and both builds read either. A copied cluster's summary that N served
      fenced and a client sends back to `memory.consolidate_apply` is applied by N and
      skipped as `changed` by N-1, so such a cluster is applied again once every server is
      on N. A rollback needs no step: a summary N stored as copied stays copied, and N-1

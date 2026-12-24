@@ -203,6 +203,145 @@ async def test_an_answer_names_the_strictest_class_of_the_rows_it_was_built_from
     assert (await _run(allow_synthesis=False)).source_class == ""
 
 
+async def test_an_answer_whose_pool_holds_a_chunk_names_imported(ask_env) -> None:
+    # A chunk, a summary and a code hit name no class: the answer is served as copied.
+    row, chunk = _hit("m1", excerpt="favorite color is blue"), _hit("c1", excerpt="blue, it said")
+    row.source_class, row.verified = "asserted", True
+    chunk.source, chunk.memory_type = "chunk", "chunk"
+    ask_env.search_output = _search_output([row, chunk])
+    out = await _run()
+    assert (out.source, out.source_class) == ("synthesized", "imported")
+
+
+@pytest.mark.parametrize("reading", ["order_window", "not_recorded"])
+async def test_an_answer_that_read_session_turns_names_imported(
+    ask_env, monkeypatch: pytest.MonkeyPatch, reading: str
+) -> None:
+    """A turn names no class, so an answer a synthesis wrote over turns is served as
+    copied though every row of its pool was written in Loom: the turns of an ordering
+    question's time window, and the dated turns read again for an answer that says the
+    memories do not record the fact."""
+    from server.memory.app.ask import cascade
+
+    hits = [_hit("m0", excerpt="favorite color is blue"), _hit("m1", excerpt="food is sushi")]
+    for hit in hits:
+        hit.source_class, hit.verified = "asserted", True
+    ask_env.search_output = _search_output(hits)
+    assert (await _run()).source_class == ""
+    if reading == "order_window":
+
+        async def order_window(*_a: Any, **_k: Any) -> tuple[str, str]:
+            return "[2026-01-02] user: I went to the jazz concert.", "turns of the window"
+
+        monkeypatch.setattr(cascade, "_order_window_turns", order_window)
+    else:
+
+        async def second_reading(*_a: Any, **_k: Any) -> tuple[str, int]:
+            return "It was blue [m0].", 2
+
+        monkeypatch.setattr(cascade, "_not_recorded_second", second_reading)
+    out = await _run()
+    assert (out.source, out.source_class) == ("synthesized", "imported")
+
+
+def _claim(source_class: str) -> Any:
+    from server.memory.domain.use_guidance import OtherClaim
+
+    return OtherClaim(
+        memory_key="definition/sla-2",
+        memory_id="d2",
+        version=1,
+        content_sha256="a" * 64,
+        actor="agent:a",
+        term="SLA",
+        applies_to={},
+        body="Ninety-nine percent.",
+        source_class=source_class,
+    )
+
+
+def _classed(source_class: str, **over: Any) -> Any:
+    fields = {"memory_key": "m", "memory_type": "semantic", "source_class": source_class}
+    return SimpleNamespace(**(fields | over))
+
+
+@pytest.mark.parametrize(
+    "copied",
+    ["ranked", "memories", "followed_from", "passages", "other_claims", "order", "nr", "deep"],
+)
+def test_the_answer_class_reads_every_input_a_synthesis_read(copied: str) -> None:
+    """Each input the synthesis reads moves the class alone, so dropping one fails: the
+    ranked rows, the window, the pool the bridge entities came from, the knowledge
+    passages, a disputed definition's other claims, and the turns of the order window,
+    the not-recorded second reading and the deep pass."""
+    from server.memory.app.ask.context_blocks import AskBlock
+    from server.memory.app.ask.pipeline import _answer_class
+    from server.memory.domain.use_guidance import DefinitionDisputeDetail
+
+    def rows(name: str) -> list[Any]:
+        return [_classed("external" if copied == name else "asserted")]
+
+    claim = _claim("external" if copied == "other_claims" else "asserted")
+    detail = DefinitionDisputeDetail(
+        state="confirmed", names=["sla"], applies_to={}, others=[claim], incomplete=False
+    )
+    definition = _classed(
+        "asserted",
+        memory_type="definition",
+        use_guidance=SimpleNamespace(definition_dispute=detail),
+    )
+    definition.memory_key = "definition/sla"
+    run = SimpleNamespace(
+        ranked=[*rows("ranked"), definition],
+        memories=rows("memories"),
+        followed_from=rows("followed_from"),
+    )
+    reader = SimpleNamespace(order_turns_text="turns" if copied == "order" else "")
+    ans = SimpleNamespace(
+        when_turns_used=2 if copied == "nr" else 0,
+        answered_depth="raw" if copied == "deep" else "excerpt",
+    )
+    block = AskBlock(passages=tuple(rows("passages")))
+    turns = copied in ("order", "nr", "deep")
+    assert _answer_class(run, reader, ans, block) == ("imported" if turns else "external")
+    every = SimpleNamespace(ranked=[_classed("asserted")], memories=[], followed_from=[])
+    assert _answer_class(every, SimpleNamespace(order_turns_text=""), ans, AskBlock()) == (
+        "imported" if copied in ("nr", "deep") else ""
+    )
+
+
+async def test_a_past_time_answer_names_the_class_of_the_hits_it_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A hit served without its text was not read: it moves no class.
+    import server.memory.app.ask.handler as handler
+    import server.memory.app.ask.synthesis as synthesis
+    from server.core.past_time import Instants
+    from server.memory.app.ask import past_time
+
+    read, withheld = _hit("m0", excerpt="blue"), _hit("m1", excerpt="")
+    read.source_class, withheld.source_class, withheld.withheld = "asserted", "imported", "refused"
+    found = SimpleNamespace(results=[read, withheld], abstain_reason="", coverage=None)
+
+    async def search_at(*_a: Any, **_k: Any) -> Any:
+        return found
+
+    async def clients(*_a: Any, **_k: Any) -> tuple[Any, ...]:
+        return _FakeLLM(""), None, None, None, False, 0.0
+
+    async def synthesize(*_a: Any, **_k: Any) -> str:
+        return "Blue [m0]."
+
+    monkeypatch.setattr(past_time, "search_at", search_at)
+    monkeypatch.setattr(handler, "_ask_clients", clients)
+    monkeypatch.setattr(synthesis, "_synthesize", synthesize)
+    instants = Instants(clock="record", record_ns=1_767_571_200_000_000_000)
+    out = await past_time.ask_at(_input(), instants)
+    assert (out.source, out.source_class) == ("synthesized", "")
+    read.source_class = "external"
+    assert (await past_time.ask_at(_input(), instants)).source_class == "external"
+
+
 async def test_synthesis_without_markers_cites_all_grounding(ask_env) -> None:
     ask_env.llm = _FakeLLM("Blue, and sushi.")  # no [key] markers emitted
     ask_env.search_output = _search_output(

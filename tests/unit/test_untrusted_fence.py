@@ -807,6 +807,9 @@ def test_an_answer_built_from_a_copied_record_is_fenced_on_ask_and_brief(source_
         entity_followed=["Acme"],
         retrieval_query="when do we deploy",
         decomposed=["when do we deploy"],
+        # words cut from the retrieved memories' keys, fenced by name as a document's
+        # facet values are, so with the answer
+        facets=["deploy"],
         results=[hit],
     ).model_dump(mode="json")
     fenced, count = fence_untrusted(answer, NONCE)
@@ -815,8 +818,9 @@ def test_an_answer_built_from_a_copied_record_is_fenced_on_ask_and_brief(source_
         "consistency_note": _fenced("consistency_note", answer["consistency_note"]),
         "premise_note": _fenced("premise_note", answer["premise_note"]),
         "entity_followed": [_fenced("entity_followed", "Acme")],
+        "facets": [_fenced("facets", "deploy")],
     }
-    assert count == 4
+    assert count == 5
     ours = answer | {"source_class": ""}
     assert fence_untrusted(ours, NONCE) == (ours, 0)
     brief = MemoryBriefOutput(
@@ -2613,12 +2617,13 @@ UNFENCED_COPIED: dict[str, str] = {
 # Each content field of a `memory.*` answer typed as an open object whose builder names the
 # class of the records its text was read from under the object's own `source_class` key,
 # which the census, reading the declared fields of an answer's models, cannot see. The fence
-# reads that key as it reads any record's; a case below holds each.
+# reads that key as it reads any record's; each reason names the case of this file that
+# holds the fence of its text, which the census checks is here.
 CLASSED_BY_KEY: dict[str, str] = {
     f"{_M}.models_search:MemorySearchOutput.derived_aggregate": (
         "the copied class of the memories whose derived facts it counts "
         "(`retrieval.derived.fetch_derived_aggregate`), its items' objects and units fenced "
-        "under `items`"
+        "under `items` (`test_a_search_s_derived_aggregate_fences_the_items_of_copied_facts`)"
     ),
 }
 
@@ -2693,7 +2698,8 @@ def test_every_record_of_a_read_that_serves_copied_text_names_its_class() -> Non
     """Fails when a content field of a `CLASSED_READS` or `memory.*` answer sits on a
     record that names no class, so the fence cannot reach it, and is in none of `NO_CLASS`,
     `UNFENCED_COPIED` and `CLASSED_BY_KEY` with its reason, or when an entry of one is held
-    by a record that names its class now, is fenced whatever the class, or is gone."""
+    by a record that names its class now, is fenced whatever the class, or is gone, or an
+    entry of `CLASSED_BY_KEY` names no case of this file."""
     unclassed = _unclassed_content()
     lists = (NO_CLASS, UNFENCED_COPIED, CLASSED_BY_KEY)
     named = set().union(*(listed.keys() for listed in lists))
@@ -2701,6 +2707,10 @@ def test_every_record_of_a_read_that_serves_copied_text_names_its_class() -> Non
     assert sorted(named - unclassed.keys()) == []
     assert [sorted(a.keys() & b.keys()) for a, b in itertools.combinations(lists, 2)] == [[]] * 3
     assert all(all(listed.values()) for listed in lists)
+    cases = {k: re.findall(r"`(test_\w+)`", why) for k, why in CLASSED_BY_KEY.items()}
+    assert [
+        k for k, named in cases.items() if not named or not all(n in globals() for n in named)
+    ] == []
 
 
 # The provenance page's item that names each read serving copied text unfenced.

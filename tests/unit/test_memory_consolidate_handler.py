@@ -831,6 +831,9 @@ async def test_a_merge_of_a_copied_memory_takes_its_class_and_fences_it_in_the_p
     mem_rows = [r for t, rows in ch.inserts if t == "loom.memory" for r in rows]
     (canonical,) = [r for r in mem_rows if r.get("tombstoned_at") is None]
     assert (canonical["source_class"], canonical["value"]) == (stored, "Bowie eats Acana kibble.")
+    # search and ask read the class off the summary's search document
+    emb_rows = [r for t, rows in ch.inserts if t == "loom.memory_embeddings" for r in rows]
+    assert [r["source_class"] for r in emb_rows] == [stored]
     (system, user), *_ = llm.prompts
     assert system.endswith(FENCE_NOTE)
     fenced = re.search(r"<<memory dog_name (\w+)>>\n(.*?)\n<</memory \1>>", user, re.S)
@@ -859,6 +862,8 @@ async def test_a_merge_of_memories_written_in_loom_names_no_class(
     assert merged.source_class == ""
     mem_rows = [r for t, rows in ch.inserts if t == "loom.memory" for r in rows]
     assert [r["source_class"] for r in mem_rows if r.get("tombstoned_at") is None] == ["derived"]
+    emb_rows = [r for t, rows in ch.inserts if t == "loom.memory_embeddings" for r in rows]
+    assert [r["source_class"] for r in emb_rows] == ["derived"]
 
 
 @pytest.mark.asyncio
