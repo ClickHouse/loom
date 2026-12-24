@@ -44,7 +44,8 @@ async def _served_agent(input: MemoryGetInput = _INPUT) -> str | None:
 
 def _reads(monkeypatch: pytest.MonkeyPatch, answers: dict[str, Any]) -> list[str]:
     """`memory_repo.get_by_key` answering each lookup by its agent (`*` for the any-agent
-    form): a row, None, or an exception it raises. Returns the agents read, in order."""
+    form): a row or None after a yield, or an exception it raises at once, so a failed
+    lookup ends before the other answers. Returns the agents read, in order."""
     read: list[str] = []
 
     async def get_by_key(identity: Any, key: str, **kw: Any) -> Any:
@@ -52,6 +53,7 @@ def _reads(monkeypatch: pytest.MonkeyPatch, answers: dict[str, Any]) -> list[str
         answer = answers[identity.agent]
         if isinstance(answer, Exception):
             raise answer
+        await asyncio.sleep(0)
         return answer
 
     monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
@@ -247,9 +249,9 @@ async def test_a_failed_any_agent_read_fails_only_a_get_whose_own_row_is_missing
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     down = ConnectionError("clickhouse down")
-    _reads(monkeypatch, {"claude-code": _row("claude-code"), "*": down})
+    read = _reads(monkeypatch, {"claude-code": _row("claude-code"), "*": down})
     served = await _served_agent()
-    assert served == "claude-code"
+    assert (served, read) == ("claude-code", ["claude-code", "*"])
 
     _reads(monkeypatch, {"claude-code": None, "*": down})
     with pytest.raises(ConnectionError):
@@ -341,7 +343,7 @@ async def test_an_any_agent_read_that_fails_after_the_answer_leaves_no_unretriev
     try:
         served = await _served_agent()
         release.set()
-        await asyncio.wait(leftover)  # its done callbacks, `retrieve_task` first, have run
+        await asyncio.wait(leftover)  # its done callbacks, `retrieve_task` among them, run
         leftover.clear()
         gc.collect()  # a task whose error nobody retrieved reports it when collected
     finally:
@@ -391,6 +393,7 @@ async def test_only_the_op_reads_the_fallback_at_once(monkeypatch: pytest.Monkey
     monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
     held = _INPUT.model_copy(update={"if_version": 3})  # the get answers unchanged at once
     assert (await hm.handle_memory_get(held)).unchanged
+    await asyncio.sleep(0)  # a lookup started beside the own read would have run
     assert read == ["claude-code"]
     read.clear()
     assert (await hm.handle_memory_get_op(held)).unchanged
