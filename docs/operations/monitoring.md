@@ -69,11 +69,16 @@ curl -s 'http://localhost:7777/v1/health?include=workers' | jq '.workers_leader'
   starting replica until the migrations pass.
 - **`readiness`** is the answer `/v1/health/ready` gives, with each check's reason. A
   check listed with `required: false` is reported and takes no replica out of rotation.
-  `keeper` is one: it reads one KeeperMap key, at most every 5 s in each process, since
-  `SELECT 1` needs no ClickHouse Keeper and the status stays 200 when the Keeper is
-  lost. Past those 5 s a probe still shows the check's last answer while one read
-  replaces it. It waits for the read only when there is no answer yet or the last one is
-  more than 60 s past its 5 s, so it shows no older answer. Any failure of that read
+  Past its cache time a probe still shows such a check's last answer while one read
+  replaces it. It waits for the read, within `LOOM_READINESS_CHECK_TIMEOUT_S`, only when
+  there is no answer yet or the last one is more than 60 s past that time, so it shows no
+  older answer. Each web process keeps its own answers and takes its share of the
+  probes, so one that a prober reaches less often than that waits at each of its probes.
+  A check's statements carry the query tag `readiness.<name>`, whichever probe or op
+  started them.
+  `keeper` is one such check: it reads one KeeperMap key, at most every 5 s in each
+  process, since `SELECT 1` needs no ClickHouse Keeper and the status stays 200 when the
+  Keeper is lost. Any failure of that read
   fails it, so it also fails while ClickHouse does not answer, when `ch_ok` is false as
   well; its `reason` names the error's kind, or the bound the read ran past. While it
   fails,

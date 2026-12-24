@@ -10,12 +10,13 @@ longer than `readiness_check_timeout_s` fails. A probe that finds a required che
 cached answer lapsed waits for that check, so a prober's own timeout must exceed that
 bound.
 
-`required=False` checks are reported but never make the process unready, by their
-answer or, under a prober, by their wait: past its TTL such a check's last answer still
-answers the probe while one read of the process replaces it, so a read that does not
-answer holds no probe. A probe waits for that read only when there is no answer yet
-(the first probe of a process) or the last one is `REPORTED_LAG_S` past its TTL (a
-process nothing probed for that long), so it never shows an older one.
+`required=False` checks are reported and never make the process unready by their
+answer. Under a prober they seldom hold a probe either: past its TTL such a check's last
+answer still answers the probe while one read of the process replaces it, so a read that
+does not answer holds no such probe. A probe waits for that read, within the check's
+bound, only when there is no answer yet (the first probe of a process) or the last one
+is `REPORTED_LAG_S` past its TTL, so it never shows an older one. The answers are per
+process: one a prober reaches less often than that waits at each of its probes.
 
 Every check runs under the query tag `readiness.<name>`, whichever probe or op started
 it.
@@ -57,9 +58,12 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 
-# How far past its TTL a reported check's last answer still answers a probe. The probe
-# intervals in use (5 s to 30 s) fit inside it, so a steady prober never waits.
-# not a setting: a prober slower than this only waits for each read, within its bound
+# How far past its TTL a reported check's last answer still answers a probe. Each web
+# process keeps its own answers and takes its share of its container's probes, so the gap
+# one process sees is the prober's period times the processes: under this for two
+# processes probed every 5 s or 10 s, and about 80 s, past it, for eight probed every
+# 10 s, where most probes wait for the read as they do for a required check's.
+# not a setting: a process probed less often only waits for each read, within its bound
 REPORTED_LAG_S: Final = 60.0
 
 
@@ -77,7 +81,7 @@ def result(ok: bool, why_not: str) -> CheckResult:
 Check = Callable[[], CheckResult | Awaitable[CheckResult]]
 
 
-@dataclass
+@dataclass(eq=False)  # a registration is itself: its read is kept under it
 class _Entry:
     name: str
     check: Check
@@ -91,8 +95,9 @@ class _Entry:
 
 
 _CHECKS: dict[str, _Entry] = {}
-# The read of each reported check with a TTL, by name, while it runs (`_reported`).
-_reads: SingleFlight[str, CheckResult] = SingleFlight()
+# The read of each reported check with a TTL while it runs (`_reported`), by its
+# registration: a check registered again under the name never joins the earlier one's.
+_reads: SingleFlight[_Entry, CheckResult] = SingleFlight()
 _draining = False
 
 
@@ -166,7 +171,7 @@ async def _reported(entry: _Entry) -> CheckResult:
     age = time.monotonic() - entry.at
     if entry.last is not None and age < entry.ttl_s:
         return entry.last
-    read = _reads.start(entry.name, lambda: _read(entry), context=Context())
+    read = _reads.start(entry, lambda: _read(entry), context=Context())
     if entry.last is None or age >= entry.ttl_s + REPORTED_LAG_S:
         # Shielded: a probe that stops waiting leaves the read to the others.
         return await asyncio.shield(read)

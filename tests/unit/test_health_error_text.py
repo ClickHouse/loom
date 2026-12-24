@@ -66,39 +66,31 @@ def test_the_pings_wait_covers_what_the_statement_deadline_does_not(
 
 
 class _SlowDriver:
-    """A driver whose statements answer after `seconds`, counting those in flight."""
+    """A driver whose statements answer after `seconds`."""
 
     def __init__(self, seconds: float) -> None:
         self.seconds = seconds
-        self.in_flight = 0
-        self.most_in_flight = 0
 
     async def query(self, sql: str, parameters: Any = None, settings: Any = None) -> Any:
-        self.in_flight += 1
-        self.most_in_flight = max(self.most_in_flight, self.in_flight)
-        try:
-            await asyncio.sleep(self.seconds)
-        finally:
-            self.in_flight -= 1
+        await asyncio.sleep(self.seconds)
         return SimpleNamespace(column_names=("one",), result_rows=[(1,)])
 
     async def close(self) -> None:
         return None
 
 
-def _slow_store(monkeypatch: pytest.MonkeyPatch, bound: float) -> tuple[Any, _SlowDriver]:
-    """(the ClickHouse client, its driver): every statement outlasts `bound`, which is set
-    as a readiness check's bound, and no readiness check is registered."""
+def _store(monkeypatch: pytest.MonkeyPatch, driver: Any, bound: float) -> Any:
+    """The ClickHouse client over `driver`, with `bound` as a readiness check's bound and
+    no readiness check registered."""
     import server.core.ch as ch_mod
     from server.core import readiness
 
-    driver = _SlowDriver(seconds=bound * 25)
     ch = ch_mod.CHClient()
     ch._client = driver
     monkeypatch.setattr(ch_mod, "get_client", lambda: ch)
     monkeypatch.setattr(settings, "readiness_check_timeout_s", bound)
     monkeypatch.setattr(readiness, "_CHECKS", {})
-    return ch, driver
+    return ch
 
 
 def _get_health() -> Any:
@@ -113,7 +105,7 @@ def _get_health() -> Any:
 def test_a_ping_slower_than_the_bound_answers_503(monkeypatch: pytest.MonkeyPatch) -> None:
     """A store that stops answering fails the ping at a readiness check's bound, long
     before the read deadline, so a monitor sees the outage while it lasts."""
-    _slow_store(monkeypatch, bound=0.05)
+    _store(monkeypatch, _SlowDriver(seconds=1.25), bound=0.05)
 
     answer = _get_health()
 
@@ -155,9 +147,8 @@ def test_the_ping_and_a_check_that_reads_the_store_wait_side_by_side(
     first statement then never answers and is cut at the bound."""
     from server.core import readiness
 
-    ch, _ = _slow_store(monkeypatch, bound=5.0)  # only statements sent in turn wait it out
     driver = _AnswersTogether()
-    ch._client = driver
+    ch = _store(monkeypatch, driver, bound=5.0)  # only statements sent in turn wait it out
     readiness.register("keeper", boot._keeper_check(ch), required=False, ttl_s=5.0)
 
     answer = _get_health()

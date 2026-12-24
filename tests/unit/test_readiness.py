@@ -450,7 +450,7 @@ async def test_a_reported_check_holds_no_probe_once_it_has_answered(monkeypatch)
     await asyncio.sleep(0)
     assert calls == 2  # one read behind the probes
 
-    read = readiness._reads.running("keeper")
+    read = readiness._reads.running(readiness._CHECKS["keeper"])
     assert read is not None
     release.set()
     await read
@@ -485,6 +485,105 @@ async def test_a_reported_answer_far_past_its_ttl_is_not_shown(monkeypatch) -> N
     await asyncio.sleep(0)
     assert (await readiness.evaluate()).checks["keeper"] == CheckResult(True)
     assert answers == []
+
+
+async def _turns(until: Any) -> None:
+    """Loop turns until `until()` holds, then the few more a second waiter needs."""
+    for _ in range(50):
+        if until():
+            break
+        await asyncio.sleep(0)
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+async def test_first_probes_share_one_read_and_one_that_gives_up_leaves_it(monkeypatch) -> None:
+    """The first probes of a process wait for one read between them, and a probe that
+    stops waiting leaves that read to the others. Fails when each probe starts its own
+    read, or when a probe that is cancelled takes the read down with it."""
+    monkeypatch.setattr(settings, "readiness_check_timeout_s", 600.0)  # the parked read is not cut
+    release = asyncio.Event()
+    calls = 0
+
+    async def check() -> CheckResult:
+        nonlocal calls
+        calls += 1
+        await release.wait()
+        return CheckResult(True)
+
+    readiness.register("keeper", check, required=False, ttl_s=5.0)
+    gives_up = asyncio.create_task(readiness.evaluate())
+    stays = asyncio.create_task(readiness.evaluate())
+    await _turns(lambda: calls)
+    assert calls == 1 and not gives_up.done() and not stays.done()
+
+    gives_up.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await gives_up
+    release.set()
+    answer = await asyncio.wait_for(stays, timeout=1.0)
+    assert answer.checks["keeper"] == CheckResult(True)
+    assert calls == 1
+
+
+@pytest.mark.asyncio
+async def test_a_check_registered_again_does_not_join_the_earlier_ones_read(monkeypatch) -> None:
+    """A read belongs to the registration that started it. Fails when the first probe of
+    a check registered under the same name waits for the earlier check's read and shows
+    its answer."""
+    monkeypatch.setattr(settings, "readiness_check_timeout_s", 600.0)  # the parked read is not cut
+    release = asyncio.Event()
+    parked = False
+
+    async def earlier() -> CheckResult:
+        nonlocal parked
+        parked = True
+        await release.wait()
+        return CheckResult(False, "earlier")
+
+    async def later() -> CheckResult:
+        return CheckResult(True)
+
+    readiness.register("keeper", earlier, required=False, ttl_s=5.0)
+    first = asyncio.create_task(readiness.evaluate())
+    await _turns(lambda: parked)
+    readiness.register("keeper", later, required=False, ttl_s=5.0)
+
+    answer = await asyncio.wait_for(readiness.evaluate(), timeout=1.0)
+    assert answer.checks["keeper"] == CheckResult(True)
+    release.set()
+    assert (await first).checks["keeper"] == CheckResult(False, "earlier")
+
+
+def test_the_lite_health_reads_outlast_a_checks_bound(monkeypatch) -> None:
+    """Loom Lite's launcher and SDK read the health routes of a server whose answer may
+    take a check's bound. Fails when one of them gives up at or under the default bound:
+    a store that answers slowly would then read as no server."""
+    import urllib.request
+
+    from loom import lite as sdk_lite
+
+    from server.cli import lite
+
+    waits: list[float] = []
+
+    def launcher_get(url: str, *, timeout: float) -> tuple[int, None]:
+        waits.append(timeout)
+        return 200, None
+
+    def sdk_open(url: str, *, timeout: float) -> Any:
+        waits.append(timeout)
+        raise OSError("nothing answers")
+
+    monkeypatch.setattr(lite, "_http_get_json", launcher_get)
+    monkeypatch.setattr(urllib.request, "urlopen", sdk_open)
+    lite._running("http://127.0.0.1:9")
+    lite._readiness("http://127.0.0.1:9")
+    sdk_lite._get("http://127.0.0.1:9/v1/health")
+
+    bound = type(settings).model_fields["readiness_check_timeout_s"].default
+    assert len(waits) == 3 and all(wait > bound for wait in waits)
 
 
 @pytest.mark.asyncio
