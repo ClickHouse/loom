@@ -16,6 +16,7 @@ import { BusyButton } from "../../components/ui/BusyButton";
 import { Chip } from "../../components/ui/Chip";
 import { ListTime } from "../../components/ui/ListTime";
 import { MetaList, MetaRow } from "../../components/ui/Meta";
+import { TIER_LABEL, tierLine } from "../../lib/environmentTiers";
 import { refusalLine } from "../../lib/errorWords";
 import { useMounted } from "../../lib/hooks";
 import { rateWords } from "../../lib/knowledgeSources";
@@ -93,6 +94,14 @@ export function LiveSourceDetail({
       <MetaList>
         <MetaRow label="Engine">{row.engine}</MetaRow>
         <MetaRow label="State">{stateLine(row, admin)}</MetaRow>
+        {row.tier_check && row.tier_check.state !== "mismatch" && (
+          <MetaRow label={TIER_LABEL}>
+            {tierLine(row.tier_check, "registration") || ABSENT}
+            {row.tier_check.override?.reason && (
+              <span className="block text-xs text-text-muted">{`Override reason: ${row.tier_check.override.reason}`}</span>
+            )}
+          </MetaRow>
+        )}
         <MetaRow label="Last passing check">
           {row.check_ok_at ? <ListTime time={row.check_ok_at} quiet /> : ABSENT}
         </MetaRow>

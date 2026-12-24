@@ -45,6 +45,9 @@ export const TIER_OPTIONS: readonly { value: string; label: string }[] = [
 ];
 export const TIER_HINT =
   "A source of another tier than this deployment's syncs only with a namespace admin's override reason, recorded with who gave it and when.";
+/** The tier select's line on a live source, which a mismatch stops serving. */
+export const LIVE_TIER_HINT =
+  "A live source of another tier than this deployment's serves calls only with a namespace admin's override reason, recorded with who gave it and when.";
 export const TIER_REASON_LABEL = "Override reason (when the tiers differ)";
 export const TIER_REASON_HINT =
   "Only a namespace admin gives it. Used only when this tier differs from the deployment's; kept with the source and shown to the namespace's admins.";

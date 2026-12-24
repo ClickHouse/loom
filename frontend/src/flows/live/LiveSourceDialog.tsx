@@ -5,7 +5,9 @@
  * registers nothing when an item fails: the dialog then lists the items, the server's
  * sentences as they are, and keeps every field but the credential. The credential lives in
  * this dialog's state alone and is cleared as it is sent; it never reaches the address,
- * storage or an error line.
+ * storage or an error line. A tier other than the deployment's asks for an override reason
+ * once the deployment's tier is known: from the source's tier check, or from the server's
+ * refusal of a save without one.
  */
 import { useId, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
@@ -27,6 +29,7 @@ import { BusyButton } from "../../components/ui/BusyButton";
 import { fieldError } from "../../components/ui/fieldError";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { Summary } from "../../components/ui/Summary";
+import { LIVE_TIER_HINT, tierNeedsReason, tierRefusal } from "../../lib/environmentTiers";
 import { refusalLine } from "../../lib/errorWords";
 import { useMounted } from "../../lib/hooks";
 import {
@@ -61,12 +64,14 @@ import {
   ROTATE_LOGIN_LINE,
   tableShape,
   takesClickHouseFields,
+  tierReasonField,
   unanswered,
   VALUE_COLUMNS_LINE,
   withEngine,
   type LiveSourceForm,
 } from "../../lib/liveSources";
 import { CheckItems } from "../../views/live/LiveParts";
+import { TierField } from "../TierField";
 
 type Ns = { org: string; namespace: string };
 
@@ -96,6 +101,9 @@ export function LiveSourceDialog({ id, mode, row, reload, onClose, onSaved }: Li
   const [checks, setChecks] = useState<LiveCheckItem[] | null>(null);
   const [credentialError, setCredentialError] = useState<string | null>(null);
   const [shown, setShown] = useState(false);
+  // The deployment's tier, as the source's tier check or a tier refusal named it: a tier
+  // that differs from it asks for an override reason. "" while not known, or none is set.
+  const [deploymentTier, setDeploymentTier] = useState(row?.tier_check?.deployment_tier ?? "");
   const set = <K extends keyof LiveSourceForm>(key: K, value: LiveSourceForm[K]) =>
     setForm((f) => ({ ...f, [key]: value }));
   const setObject = (i: number, patch: Partial<LiveSourceForm["objects"][number]>) =>
@@ -122,7 +130,9 @@ export function LiveSourceDialog({ id, mode, row, reload, onClose, onSaved }: Li
   // for none; a mapped one's source worker holds every upstream credential.
   const showsLogin = !mapped && (!promql || form.promql.auth === "basic");
   const showsCredential = !mapped && (!promql || form.promql.auth !== "none");
-  const changes = mode === "edit" && row ? changedFields(row, form) : null;
+  const override = mode === "edit" ? row?.tier_check?.override : null;
+  const reason = tierReasonField(form, tierNeedsReason(form.tier, deploymentTier, override));
+  const changes = mode === "edit" && row ? { ...changedFields(row, form), ...reason } : null;
   const unchanged = changes !== null && Object.keys(changes).length === 0;
   const defaults = ENGINE_DEFAULTS[form.engine] ?? {};
   const clickhouseFields = takesClickHouseFields(form.engine);
@@ -140,8 +150,8 @@ export function LiveSourceDialog({ id, mode, row, reload, onClose, onSaved }: Li
         ...(typed !== (row.login ?? "") ? { login: typed } : {}),
       });
     }
-    if (mode === "edit" && row) return addLiveSource({ ...id, name: row.name, ...changedFields(row, form) });
-    return addLiveSource({ ...id, ...addBody(form) });
+    if (mode === "edit" && row) return addLiveSource({ ...id, name: row.name, ...changes });
+    return addLiveSource({ ...id, ...addBody(form), ...reason });
   };
 
   const submit = async () => {
@@ -176,6 +186,12 @@ export function LiveSourceDialog({ id, mode, row, reload, onClose, onSaved }: Li
         setError(mode === "rotate" ? OLD_CREDENTIAL_KEPT : NOTHING_REGISTERED);
       } else if (refusalReason(e) === "credential_required") {
         setCredentialError(refusalLine(e));
+      } else if (tierRefusal(e)) {
+        // A tier that differs from the deployment's: the alert names both tiers, and the
+        // tier field now asks for the override reason.
+        const tiers = tierRefusal(e);
+        setDeploymentTier(tiers?.deploymentTier ?? "");
+        setError(tiers?.text ?? refusalLine(e));
       } else {
         setError(refusalLine(e));
       }
@@ -489,6 +505,18 @@ export function LiveSourceDialog({ id, mode, row, reload, onClose, onSaved }: Li
                   </div>
                 </fieldset>
               )}
+              <TierField
+                id={`${ids}-tier`}
+                value={form.tier}
+                onValue={(v) => set("tier", v)}
+                reason={form.tierReason}
+                onReason={(v) => set("tierReason", v)}
+                admin
+                namespace={id.namespace}
+                deploymentTier={deploymentTier}
+                override={override}
+                hint={LIVE_TIER_HINT}
+              />
               <details className="rounded-lg border border-border">
                 <Summary className="px-3 py-2.5 text-sm">Advanced</Summary>
                 <div className="space-y-3 px-3 pb-3">

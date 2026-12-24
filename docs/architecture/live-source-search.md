@@ -94,8 +94,10 @@ hits and time:
 - `cut_off` with `deadline`: its leg ran out of time, or its hits could not be renewed in
   time;
 - `unavailable`: the search failed (`upstream_error`, no cause given), its breaker is open
-  (`breaker_open`), its hits failed their renewal, or the caller's access could not be
-  verified (`reach_unverified`);
+  (`breaker_open`), its hits failed their renewal, the caller's access could not be
+  verified (`reach_unverified`), or it is a live source held for its environment tier
+  (`tier_mismatch`: its tier differs from the deployment's with no override for the pair,
+  [environment tiers](security.md#environment-tiers)), whose leg asks nothing upstream;
 - `rate_limited`: its upstream, or its credential's budget, refused the call;
   `retry_after_s` gives the seconds until the budget lets the next call out, and the
   answer's `degraded` lists `knowledge: live_rate_limited`;

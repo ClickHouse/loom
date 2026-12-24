@@ -4927,7 +4927,9 @@ CREATE TABLE IF NOT EXISTS loom.live_sources
     `actor` String DEFAULT '',
     `source_class` LowCardinality(String) DEFAULT 'asserted',
     `created_at` DateTime64(3) DEFAULT now64(3),
-    `updated_at` DateTime64(3) DEFAULT now64(3)
+    `updated_at` DateTime64(3) DEFAULT now64(3),
+    `tier` LowCardinality(String) DEFAULT '',
+    `tier_override` String DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, source_name)

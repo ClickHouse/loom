@@ -1,6 +1,7 @@
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { addLiveSource, rotateLiveSource, type LiveSourceRow } from "../../api/live";
+import { LIVE_TIER_HINT, TIER_LABEL, TIER_REASON_LABEL, type TierCheck } from "../../lib/environmentTiers";
 import { ApiError } from "../../lib/errors";
 import { ROLLOUT_LINE } from "../../lib/errorWords";
 import {
@@ -396,6 +397,63 @@ describe("editing a live source", () => {
       required_filters: { "analytics.events": "day" },
       value_columns: ["analytics.events.level"],
     });
+  });
+});
+
+describe("a live source's environment tier", () => {
+  const HELD: TierCheck = { state: "mismatch", tier: "production", deployment_tier: "staging" };
+  const reasonField = () => screen.queryByLabelText(TIER_REASON_LABEL);
+
+  // Fails when a tier refusal hides either tier, or the save after it does not send the
+  // typed reason with the tier.
+  it("names both tiers when the server refuses the tier, then sends the typed reason", async () => {
+    add.mockRejectedValueOnce(
+      refusal("tier_mismatch", "the server's own words", { tier: "production", deployment_tier: "staging" }),
+    );
+    add.mockResolvedValueOnce(liveRow());
+    const { onSaved } = dialog();
+    expect(screen.getByText(LIVE_TIER_HINT)).toBeInTheDocument();
+    fillAdd();
+    await choose(TIER_LABEL, "production");
+    // The deployment's tier is not known yet: nothing asks for a reason.
+    expect(reasonField()).toBeNull();
+    submit("Add");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This source's tier is production and this deployment's tier is staging.",
+    );
+    expect(screen.queryByText("the server's own words")).toBeNull();
+    expect(body(add)).toMatchObject({ tier: "production" });
+    expect(body(add)).not.toHaveProperty("tier_override_reason");
+    type(TIER_REASON_LABEL, "  a read-only replica for load tests  ");
+    type("Credential", "s3cret-value");
+    submit("Add");
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith("events"));
+    expect(body(add)).toMatchObject({ tier: "production", tier_override_reason: "a read-only replica for load tests" });
+  });
+
+  // Fails when a source held for its tier cannot record a reason without a change of tier,
+  // or when that save sends its tier again.
+  it("records a held source's override reason and sends nothing else", async () => {
+    add.mockResolvedValue(liveRow());
+    dialog({ mode: "edit", row: liveRow({ tier: "production", tier_check: HELD }) });
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    type(TIER_REASON_LABEL, "a read-only replica");
+    submit("Save");
+    await waitFor(() => expect(add).toHaveBeenCalled());
+    expect(body(add)).toEqual({ ...ID, name: "events", tier_override_reason: "a read-only replica" });
+  });
+
+  // Fails when a source set back to the deployment's tier sends a reason, or a tier other
+  // than the empty one that takes the deployment's.
+  it("sends the deployment's tier as an empty tier and no reason", async () => {
+    add.mockResolvedValue(liveRow());
+    dialog({ mode: "edit", row: liveRow({ tier: "production", tier_check: HELD }) });
+    type(TIER_REASON_LABEL, "left from the other tier");
+    await choose(TIER_LABEL, "inherit");
+    expect(reasonField()).toBeNull();
+    submit("Save");
+    await waitFor(() => expect(add).toHaveBeenCalled());
+    expect(body(add)).toEqual({ ...ID, name: "events", tier: "" });
   });
 });
 

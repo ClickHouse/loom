@@ -17515,6 +17515,10 @@ export interface LiveSourceAddInput {
   account_profile_digest?: string | null;
   /** The values of a mapped operation's placement column whose rows the source returns; with none declared, an operation with a placement column returns no rows. */
   placement_values?: string[] | null;
+  /** The source's environment tier: production, staging or development, or '' to take the deployment's. Left out, a first add takes the deployment's and a re-add kee */
+  tier?: "" | "production" | "staging" | "development" | null;
+  /** Why a source of another tier than this deployment's belongs here, 1-500 characters, recorded with who gave it and when and shown to namespace admins; used only  */
+  tier_override_reason?: string | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -17652,6 +17656,8 @@ export interface LiveSourceRow {
   pending_spec?: string;
   operations?: LiveOperationCard[];
   ad_hoc_sql?: boolean;
+  tier?: string | null;
+  tier_check?: TierCheckView | null;
   checks?: LiveCheckItem[] | null;
   host?: string | null;
   login?: string | null;
@@ -31047,7 +31053,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "learnings.quality", group: "learnings", method: "quality", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "learnings.review", group: "learnings", method: "review", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "live.query", group: "live", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true, clientTimeoutMs: 130000, appliedFields: {"audience": "audience"} },
-  { name: "live.source.add", group: "live", method: "sourceAdd", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 45000, audit: true, readOnly: false, clientTimeoutMs: 60000, appliedFields: {"audience": "audience"} },
+  { name: "live.source.add", group: "live", method: "sourceAdd", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 45000, audit: true, readOnly: false, clientTimeoutMs: 60000, appliedFields: {"tier": "tier_check", "tier_override_reason": "tier_check", "audience": "audience"} },
   { name: "live.source.approve", group: "live", method: "sourceApprove", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 65000, audit: true, readOnly: false, clientTimeoutMs: 90000, appliedFields: {"audience": "audience"} },
   { name: "live.source.check", group: "live", method: "sourceCheck", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 45000, audit: true, readOnly: false, clientTimeoutMs: 60000, appliedFields: {"audience": "audience"} },
   { name: "live.source.list", group: "live", method: "sourceList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },

@@ -19,6 +19,7 @@ import type {
   LiveSpecDiff,
   PromqlOptions,
 } from "../api/live";
+import { INHERIT, sentTier, tierLine, tierValue } from "./environmentTiers";
 import { ApiError, isLostConnection } from "./errors";
 import { breakerCell } from "./sourceHealthWords";
 import { listTimeTitle } from "./format";
@@ -116,10 +117,12 @@ export function reapproving(row: Pick<LiveSourceRow, "pending_spec" | "active_sp
   return row.pending_spec !== "" && row.pending_spec === row.active_spec;
 }
 
-/** Whether the source serves live calls now, from `serving`, the rule the broker applies
- *  to every call. A namespace admin reads how to fix it; anyone else, who sees no checks,
- *  reads who can. */
+/** Whether the source serves live calls now, from its tier check and `serving`, the rules
+ *  the broker applies to every call. A namespace admin reads how to fix it; anyone else,
+ *  who sees no checks, reads who can. */
 export function stateLine(row: LiveSourceRow, admin: boolean): string {
+  // A source held for its tier serves nothing whatever its checks say.
+  if (row.tier_check?.state === "mismatch") return tierLine(row.tier_check, "registration");
   switch (row.serving) {
     case "ready":
       return "Ready";
@@ -630,6 +633,10 @@ export interface LiveSourceForm {
   profileDigest: string;
   accountProfileDigest: string;
   placementValues: string;
+  /** `INHERIT` or a tier of its own. */
+  tier: string;
+  /** The override reason, sent only while the tier field asks for one. */
+  tierReason: string;
 }
 
 export function emptyForm(engine = "clickhouse"): LiveSourceForm {
@@ -654,6 +661,8 @@ export function emptyForm(engine = "clickhouse"): LiveSourceForm {
     profileDigest: "",
     accountProfileDigest: "",
     placementValues: "",
+    tier: INHERIT,
+    tierReason: "",
   };
 }
 
@@ -707,6 +716,8 @@ export function formOf(row: LiveSourceRow): LiveSourceForm {
     profileDigest: row.profile_digest ?? "",
     accountProfileDigest: row.account_profile_digest ?? "",
     placementValues: (row.placement_values ?? []).join("\n"),
+    tier: tierValue(row.tier),
+    tierReason: "",
   };
 }
 
@@ -827,6 +838,7 @@ export function changedFields(row: LiveSourceRow, form: LiveSourceForm): Partial
     if (!applies(key)) continue;
     if (!same(sent[key], stored[key])) Object.assign(out, { [key]: sent[key] });
   }
+  if (form.tier !== tierValue(row.tier)) out.tier = sentTier(form.tier);
   if (row.engine === "mapped") return out;
   if (!row.ad_hoc_sql_off && form.adHocSql !== (row.ad_hoc_sql_stored ?? false)) out.ad_hoc_sql = form.adHocSql;
   if (form.credential) out.credential = form.credential;
@@ -848,6 +860,7 @@ export function addBody(form: LiveSourceForm): Omit<LiveSourceAddBody, "org" | "
     if (f.account_profile_digest) body.account_profile_digest = f.account_profile_digest;
     if (f.placement_values?.length) body.placement_values = f.placement_values;
     if (!same(f.limits, LIMIT_DEFAULTS)) body.limits = f.limits;
+    if (form.tier !== INHERIT) body.tier = form.tier;
     return body;
   }
   if (form.engine === "promql") {
@@ -864,6 +877,7 @@ export function addBody(form: LiveSourceForm): Omit<LiveSourceAddBody, "org" | "
     if (p.auth !== "none" && form.credential) body.credential = form.credential;
     if (!same(f.limits, LIMIT_DEFAULTS)) body.limits = f.limits;
     if (f.ad_hoc_sql) body.ad_hoc_sql = true;
+    if (form.tier !== INHERIT) body.tier = form.tier;
     return body;
   }
   const body: Omit<LiveSourceAddBody, "org" | "namespace"> = {
@@ -884,7 +898,16 @@ export function addBody(form: LiveSourceForm): Omit<LiveSourceAddBody, "org" | "
   if (f.value_columns?.length) body.value_columns = f.value_columns;
   if (!same(f.limits, LIMIT_DEFAULTS)) body.limits = f.limits;
   if (f.ad_hoc_sql) body.ad_hoc_sql = true;
+  if (form.tier !== INHERIT) body.tier = form.tier;
   return body;
+}
+
+/** The override reason a save sends: the typed one, trimmed, while the tier field asks for
+ *  one (`tierNeedsReason`); nothing otherwise, so a reason left from another tier is not
+ *  sent. */
+export function tierReasonField(form: LiveSourceForm, asked: boolean): Pick<LiveSourceAddBody, "tier_override_reason"> {
+  const reason = form.tierReason.trim();
+  return asked && reason ? { tier_override_reason: reason } : {};
 }
 
 /** What is wrong with a typed Port, or null: an empty one takes the engine's default, and

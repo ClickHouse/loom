@@ -611,6 +611,81 @@ def test_list_prints_each_source_its_connection_its_operations_and_its_pending_s
     assert _source(capsys, "list")[1] == "No live sources.\n"
 
 
+def test_add_sends_the_tier_and_the_reason_and_inherit_as_an_empty_tier(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `inherit` is sent as a tier name, or an answer that shows the tier check
+    reads as one a server a release behind gave."""
+    checked = _row(tier_check={"state": "unchecked", "tier": "", "deployment_tier": ""})
+    server = wired(ScriptedServer(live_source_add=[checked, checked, _row()]))
+    assert _source(capsys, "add", "--tier", "inherit")[0] == 0
+    reason = ("--tier-override-reason", "a read-only replica")
+    assert _source(capsys, "add", "--tier", "production", *reason)[0] == 0
+    # A server a release behind answers no tier check: the tier was not stored.
+    code, _, err = _source(capsys, "add", "--tier", "staging")
+    assert code == 1 and "tier" in err
+    assert _sent(server, "live.source.add") == [
+        {"name": "events", "tier": ""},
+        {"name": "events", "tier": "production", "tier_override_reason": "a read-only replica"},
+        {"name": "events", "tier": "staging"},
+    ]
+
+
+def test_an_add_refused_for_its_tier_says_how_to_add_it_anyway(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    detail = {
+        "code": "VALIDATION_FAILED",
+        "message": "live source 'events' has tier 'production' and this deployment's tier is "
+        "'staging'.",
+        "reason": "tier_mismatch",
+        "tier": "production",
+        "deployment_tier": "staging",
+    }
+    wired(ScriptedServer(live_source_add=[(422, {"detail": detail})]))
+    code, out, err = _source(capsys, "add", "--tier", "production")
+    assert (code, out) == (1, "")
+    assert err.splitlines()[-1] == f"loom live source add: {cli_live.TIER_OVERRIDE_HINT}"
+
+
+def test_list_prints_each_tier_and_a_tier_line_with_the_commands_that_set_it(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a source held for its tier lists as serving, or its line's commands do
+    not parse back to an add that sets the tier."""
+    monkeypatch.setattr("loom.cli_live._age", lambda at: "3h")
+    held = {"state": "mismatch", "tier": "production", "deployment_tier": "staging"}
+    overridden = {"state": "override", "tier": "production", "deployment_tier": "staging"}
+    rows = [
+        _row(check_ok_at="2026-12-01T10:00:00Z", tier="production", tier_check=held),
+        _row(name="other", tier="production", tier_check=overridden),
+        _row(name="plain"),
+    ]
+    wired(ScriptedServer(live_source_list=[{"sources": rows}]))
+    code, out, _ = _source(capsys, "list")
+    assert code == 0
+    lines = out.splitlines()
+    assert lines[:3] == [
+        "events  clickhouse  ready  last passing check 3h ago  tier production (not serving)",
+        "other  clickhouse  ready  last passing check -  tier production (override)",
+        "plain  clickhouse  ready  last passing check -",
+    ]
+    [line] = lines[3:]
+    assert line.startswith(
+        "TIER events: tier production does not match this staging deployment; not serving."
+    )
+    inherit, override = re.findall(r"`([^`]+)`", line)
+    for command, tier in ((inherit, "inherit"), (override, "production")):
+        args = parsed(command)
+        assert (args.source_cmd, args.namespace, args.name, args.tier) == (
+            "add",
+            "analytics",
+            "events",
+            tier,
+        )
+    assert parsed(override).tier_override_reason == "<why>"
+
+
 # ---- loom live query ----
 
 

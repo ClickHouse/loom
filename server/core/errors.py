@@ -165,7 +165,10 @@ class ValidationError(LoomServerError):
     it with `reason` `tier_mismatch`, `tier` and `deployment_tier` for a source of another
     environment tier than the deployment's sent with no override reason: a namespace admin
     adds it with `tier_override_reason`, or the source takes the deployment's tier;
-    nothing was written. A tier change (`knowledge.source.update` with `tier` or
+    nothing was written. `live.source.add` answers the same for a live source, and
+    `live.source.rotate`, `.approve` and `.check` for one held for its tier, which a
+    re-add that sets its tier or records an override reason resolves first; nothing was
+    written. A tier change (`knowledge.source.update` with `tier` or
     `tier_override_reason`) sent beside another change answers `tier_alone`, with `fields`
     naming the others. `knowledge.source.update` answers it with `reason`
     `reads_as_person` and `targets` for a `reads_as` mapping that adds a person, a
@@ -2165,7 +2168,8 @@ class OverloadedError(LoomServerError):
     assignment or its preview, a table source's that sets `owner_webhook` or `derived`, a
     `webhook.register` with `source.erasure_notice`, a source's environment tier (a
     `knowledge.source.add` that stores a `tier`, and every `knowledge.source.update` with
-    `tier` or `tier_override_reason`), a
+    `tier` or `tier_override_reason`), a live source's environment tier or override (a
+    `live.source.add` that changes either), a
     `knowledge.ingest` of an audio or video upload, an explicit declaration of an item's
     links or aliases before every live replica runs the link writers, a `grants.create`
     that lists `field_classes`, a source profile whose facet rule gains a `field_class` or

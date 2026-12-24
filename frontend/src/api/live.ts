@@ -6,6 +6,7 @@
 // logs nothing; nothing here keeps a credential.
 import { longSignal, post } from "../api";
 import type { Identity, RequestOpts } from "../api";
+import type { TierCheck } from "../lib/environmentTiers";
 import { ApiError } from "../lib/errors";
 import type { KnowledgeSourceRate } from "../lib/knowledgeSources";
 
@@ -215,6 +216,12 @@ export interface LiveSourceRow {
   active_spec: string;
   pending_spec: string;
   operations: LiveOperationRow[];
+  /** The source's environment tier as stored; left out when it has none. */
+  tier?: string | null;
+  /** Its tier against the deployment's, the override's reason a namespace admin's alone;
+   *  left out for a source with no tier on a deployment with none, and by a server a
+   *  release behind. A `mismatch` serves no call. */
+  tier_check?: TierCheck | null;
   ad_hoc_sql: boolean;
   checks?: LiveCheckItem[] | null;
   host?: string | null;
@@ -276,6 +283,11 @@ export interface LiveSourceAddBody extends Ns {
   profile_digest?: string;
   account_profile_digest?: string | null;
   placement_values?: string[];
+  /** The source's environment tier, "" for the deployment's; unsent keeps the stored one. */
+  tier?: string;
+  /** A namespace admin's reason a source of another tier than the deployment's belongs
+   *  here; read only when the tiers differ. */
+  tier_override_reason?: string;
 }
 
 export interface LiveSourceRotateBody extends Ns {

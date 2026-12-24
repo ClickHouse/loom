@@ -28,6 +28,7 @@ import {
   probeLabel,
   probeState,
   stateLine,
+  tierReasonField,
   unanswered,
   withEngine,
 } from "./liveSources";
@@ -63,6 +64,47 @@ describe("stateLine", () => {
       "Waiting for an approved spec",
     );
     expect(stateLine(liveRow({ serving: "ready" }), false)).toBe("Ready");
+  });
+
+  // Fails when a source held for its tier reads Ready, which the broker never serves, or
+  // its line leaves out either tier.
+  it("says a source held for its tier is not serving, whatever its checks say", () => {
+    const held = liveRow({
+      serving: "ready",
+      tier: "production",
+      tier_check: { state: "mismatch", tier: "production", deployment_tier: "staging" },
+    });
+    for (const admin of [true, false])
+      expect(stateLine(held, admin)).toBe(
+        "Not serving: tier production does not match this staging deployment. Set the tier, or have a namespace admin record an override reason.",
+      );
+    const matched = liveRow({ tier_check: { state: "inherited", tier: "staging", deployment_tier: "staging" } });
+    expect(stateLine(matched, false)).toBe("Ready");
+  });
+});
+
+describe("the tier fields", () => {
+  // Fails when an Edit sends a tier it did not change, or sends the deployment's as
+  // anything but "", or a first add sends a tier it was not given.
+  it("sends a tier only when it changed, the deployment's as an empty tier", () => {
+    const tiered = liveRow({ tier: "production" });
+    expect(changedFields(tiered, formOf(tiered))).toEqual({});
+    expect(changedFields(tiered, { ...formOf(tiered), tier: "inherit" })).toEqual({ tier: "" });
+    expect(changedFields(liveRow(), { ...formOf(liveRow()), tier: "staging" })).toEqual({ tier: "staging" });
+    const form = { ...emptyForm(), name: "events", host: "db.example.com", login: "reader" };
+    expect(addBody(form)).not.toHaveProperty("tier");
+    expect(addBody({ ...form, tier: "development" })).toMatchObject({ tier: "development" });
+    expect(addBody({ ...emptyForm("promql"), name: "m", host: "m.example.com", tier: "staging" })).toMatchObject({
+      tier: "staging",
+    });
+  });
+
+  // Fails when a reason left from another tier is sent, or a blank one is.
+  it("sends the trimmed reason only while the field asks for one", () => {
+    const form = { ...emptyForm(), tierReason: "  why  " };
+    expect(tierReasonField(form, true)).toEqual({ tier_override_reason: "why" });
+    expect(tierReasonField(form, false)).toEqual({});
+    expect(tierReasonField({ ...form, tierReason: "   " }, true)).toEqual({});
   });
 });
 

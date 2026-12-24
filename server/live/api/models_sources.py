@@ -22,6 +22,7 @@ from pydantic import (
 )
 
 from server.core.content_tag import CONTENT
+from server.core.environment_tier import REASON_CHARS, TierCheckView
 from server.core.input_bounds import ClosedModel
 from server.core.read_envelope import AudienceEcho, AudienceInput
 
@@ -328,8 +329,26 @@ class LiveSourceAddInput(PerItemInput, AudienceInput):
         "source returns; with none declared, an operation with a placement column returns "
         "no rows.",
     )
+    tier: Literal["", "production", "staging", "development"] | None = Field(
+        default=None,
+        description="The source's environment tier: production, staging or development, or "
+        "'' to take the deployment's. Left out, a first add takes the deployment's and a "
+        "re-add keeps the stored one. A tier other than the deployment's is refused (422 "
+        "tier_mismatch) without tier_override_reason.",
+    )
+    tier_override_reason: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=REASON_CHARS,
+        description="Why a source of another tier than this deployment's belongs here, "
+        f"1-{REASON_CHARS} characters, recorded with who gave it and when and shown to "
+        "namespace admins; used only when the tiers differ.",
+    )
     # Not on the wire: the ad hoc switch the add stored (0, 30 or 40), for its audit row.
     _ad_hoc_stored: int | None = PrivateAttr(default=None)
+    # Not on the wire: the tier the add stored, its check and the override it granted
+    # (`registration_tiers.audit`), for its audit row.
+    _tier_audit: dict[str, Any] = PrivateAttr(default_factory=dict)
 
     @field_validator("required_filters")
     @classmethod
@@ -511,6 +530,15 @@ class LiveSourceRow(ProjectedRow, AudienceEcho):
     # Whether a reader may send the source ad hoc SQL now: the deployment's switch and the
     # source's are both on.
     ad_hoc_sql: bool = False
+    # The source's environment tier as stored (production, staging or development); left
+    # out when it takes the deployment's.
+    tier: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    # The source's tier against this deployment's: unchecked (the deployment sets no
+    # tier), inherited, match, override (a namespace admin recorded an override for this
+    # pair of tiers, its reason shown to namespace admins only) or mismatch (the source
+    # serves no call: each reads unavailable with reason tier_mismatch). Left out of a list
+    # row with no tier on a deployment with none.
+    tier_check: TierCheckView | None = Field(default=None, exclude_if=lambda value: value is None)
     # The rest is shown to namespace admins only, and null for every other reader.
     checks: list[LiveCheckItem] | None = None
     host: str | None = None

@@ -75,7 +75,7 @@ from server.core.errors import (
 )
 from server.core.read_envelope import NextCall
 from server.core.ttl_cache import MISS, TtlCache
-from server.live.app import broker, checklist, column_types, registrations
+from server.live.app import broker, checklist, column_types, registration_tiers, registrations
 from server.live.app.reach import LiveReach
 from server.live.domain import cards as schema_cards
 from server.live.domain import checks, outcomes, probes, schema_text
@@ -618,7 +618,7 @@ async def run_cards(org: str, ns: str, name: str) -> bool:
     up to OWED_WAITS times in a row. A run ends at a step with nothing left, at one that
     did nothing (only cards a hold keeps are left), when a card's publication outlasts
     those waits, or after CARDS_RUN_STEPS steps; the next change resumes it. A refused or
-    removed registration is left as it is."""
+    removed registration, or one held for its environment tier, is left as it is."""
     values: dict[str, dict[str, ColumnValues]] | None = None
     last_head: tuple[Any, ...] | None = None
     refused: set[str] = set()
@@ -635,7 +635,12 @@ async def run_cards(org: str, ns: str, name: str) -> bool:
                 return False
             # Read under the claim: a step never writes from a stale head.
             row = await registrations.row(org, ns, name, fresh=True)
-            if row is None or row.deleted or row.check_state not in ("pending", "ready"):
+            if (
+                row is None
+                or row.deleted
+                or row.check_state not in ("pending", "ready")
+                or registration_tiers.held(row)
+            ):
                 return True
             head = _head_key(row)
             if last_head is not None and head != last_head:

@@ -173,6 +173,8 @@ class Store:
             "source_class": "asserted",
             "created_at": _T,
             "updated_at": _T,
+            "tier": "",
+            "tier_override": "",
         } | changes
         self.rows.append(row)
         registrations.invalidate(row["org"], row["namespace"], row["source_name"])
@@ -505,6 +507,8 @@ async def test_first_add_stores_every_field(store: Store) -> None:
         "session_id": "-",
         "actor": "explicit",
         "source_class": "asserted",
+        "tier": "",
+        "tier_override": "",
     }
     uuid.UUID(row["source_id"])
     assert row["created_at"] == row["updated_at"] == row["checked_at"] == row["check_ok_at"]

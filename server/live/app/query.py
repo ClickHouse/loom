@@ -79,7 +79,7 @@ from server.live.api.models import (
     ReducePlan,
 )
 from server.live.api.models_sources import RESERVED_NAMES
-from server.live.app import broker, engines, handles, registrations
+from server.live.app import broker, engines, handles, registration_tiers, registrations
 from server.live.app import sources as source_handlers
 from server.live.app.handles import (
     HandleExpired,
@@ -326,6 +326,20 @@ def _registration_refused(
     )
 
 
+def _tier_held(call_id: str, op: str, source: LiveCallSource, **extra: Any) -> LiveCallResult:
+    """The answer of a call on a source held for its environment tier, as the broker's
+    classify step answers its legs."""
+    return LiveCallResult(
+        id=call_id,
+        op=op,
+        source=source,
+        status="unavailable",
+        reason="tier_mismatch",
+        rewrite={"text": outcomes.TIER_MISMATCH.format(name=source.name)},
+        **extra,
+    )
+
+
 def _bind_refusal(
     call_id: str,
     call: LiveCallIn,
@@ -492,8 +506,8 @@ async def _adhoc_source(
 ) -> _AdhocSource | LiveCallResult:
     """The live source of an ad hoc call that sends `text_field`, or its answer with
     nothing sent: a source the caller cannot read answered as a missing operation, one
-    whose engine takes other text (`param_invalid`), and one that is not ready, the last
-    two carrying `adhoc`."""
+    whose engine takes other text (`param_invalid`), one held for its environment tier
+    (`tier_mismatch`) and one that is not ready, the last three carrying `adhoc`."""
     address = call.address
     parsed = parse_source(address)
     if parsed is None or (reach.org != org and not reach.unreadable):
@@ -513,6 +527,8 @@ async def _adhoc_source(
         text = outcomes.engine_text(text_field, reg.engine, adapter.adhoc_field)
         rewrite = {"param": text_field, "schema": None, "value": None, "text": text}
         return _refused(call_id, address, source, "param_invalid", rewrite, **adhoc)
+    if registration_tiers.held(reg):
+        return _tier_held(call_id, address, source, **adhoc)
     if registrations.serving_state(reg, utc_now())[0] != "ready":
         return _registration_refused(call_id, address, source, **adhoc)
     runner = adapter.adhoc_runner if adapter is not None else None
@@ -1585,6 +1601,8 @@ def _rewrite(name: str, r: LegResult) -> dict[str, Any] | None:
         return {"text": outcomes.BREAKER_OPEN.format(name=name, retry_after_s=wait)}
     if r.reason == "registration_refused":
         return {"text": outcomes.REGISTRATION_REFUSED.format(name=name)}
+    if r.reason == "tier_mismatch":
+        return {"text": outcomes.TIER_MISMATCH.format(name=name)}
     if r.reason == "credential":
         return {"text": outcomes.CREDENTIAL_UNREADABLE.format(name=name)}
     return None

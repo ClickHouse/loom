@@ -1370,8 +1370,9 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # Connection metadata and sealed credentials, no query text; removed so the source
     # cannot draft again into the erased namespace.
     "query_history_sources.delete": ("loom.query_history_sources",),
-    # Connection settings, a sealed credential and the target's schema description; no
-    # memory content. Removed so an erased namespace cannot be read again.
+    # Connection settings, a sealed credential, the target's schema description and a
+    # tier override (`tier_override`: an admin's free-text reason and actor id); no memory
+    # content. Removed so an erased namespace cannot be read again.
     "live_sources.delete": ("loom.live_sources",),
     # A namespace's composite reads: an admin's descriptions and declarations, no memory
     # value and no person. Every version is deleted, so an approved one stops serving its

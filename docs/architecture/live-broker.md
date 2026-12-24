@@ -19,7 +19,10 @@ monotonic deadline and the caller's reach:
    (`not_found` otherwise); the reach could be read (`unavailable: reach_unverified`
    otherwise); a leg that reads a person's account runs only for whom its credential
    mode allows (`skipped: owner` or `skipped: identity` otherwise,
-   [below](#whom-a-leg-runs-as)); the registration serves
+   [below](#whom-a-leg-runs-as)); the registration's environment tier matches the
+   deployment's or an override covers the pair (`unavailable: tier_mismatch` otherwise,
+   [environment tiers](security.md#environment-tiers)), asked before its check's age,
+   which a held registration's checks stop renewing; the registration serves
    (`unavailable: registration_refused` otherwise, [below](#checks-and-their-age)). A
    registration of another org reads `not_found`.
 2. **Start together.** The admitted legs are started in one event-loop turn.
@@ -1090,7 +1093,11 @@ a failed read or delivery lost goes out on a later run. Under `enforce`, a proce
 has not read the approved live hosts yet runs no re-check: item 1 would refuse a host
 only they list, and the refused state would stand until the next run, so the pass checks
 nothing and `live.source.check` answers `BACKEND_UNAVAILABLE` with a 30 s wait
-([approved live hosts](security.md#approved-live-hosts)).
+([approved live hosts](security.md#approved-live-hosts)). A registration held for its
+environment tier is not run: the check reaches the target the hold keeps Loom from, so
+it writes nothing and `live.source.check` refuses it with 422 `tier_mismatch`. Its
+passing check then ages, so a registration held past `live_registration_check_max_age_s`
+lists `stale`, and serves again after the first check that passes once the tiers agree.
 
 `registrations.serving_state` is the one rule for whether a registration serves, read by
 the broker's classify step and by `live.source.list` (`serving`, `check_expires_at`): a

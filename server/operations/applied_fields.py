@@ -245,6 +245,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "tier": "tier_check",
         "tier_override_reason": "tier_check",
     },
+    # A server that checks a live source's tier answers `tier_check` on every add; one a
+    # release behind stores the source with no tier and names both fields in
+    # `ignored_args`.
+    "live.source.add": {"tier": "tier_check", "tier_override_reason": "tier_check"},
     # A server a release behind answers the sources of every state and kind, with an
     # unfiltered `next`, and names `states` and `kinds` in `ignored_args`.
     "knowledge.source.list_org": {"kinds": "", "states": ""},

@@ -7488,11 +7488,11 @@ settings:
   # /v1/health. Empty in a source run. [restart]
   # build_commit: ""
 
-  # This deployment's environment tier. A document source of another tier needs a
-  # namespace admin's override reason to be added, and does not sync while its tier and
-  # this one differ without an override for the pair. '' runs no check, which each
-  # source's tier_check reports (docs/architecture/security.md#environment-tiers).
-  # [live]
+  # This deployment's environment tier. A document source or a live source of another
+  # tier needs a namespace admin's override reason to be added; a document source does
+  # not sync, and a live source serves no call, while its tier and this one differ
+  # without an override for the pair. '' runs no check, which each source's tier_check
+  # reports (docs/architecture/security.md#environment-tiers). [live]
   # environment_tier: ""
 
   # Flush cadence of the loom.events queue (budget violations); also the visibility

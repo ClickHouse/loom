@@ -16522,6 +16522,8 @@ type LiveSourceAddInput struct {
 	ProfileDigest        Optional[string]            `json:"profile_digest,omitempty"`
 	AccountProfileDigest Optional[string]            `json:"account_profile_digest,omitempty"`
 	PlacementValues      Optional[[]string]          `json:"placement_values,omitempty"`
+	Tier                 Optional[string]            `json:"tier,omitempty"`
+	TierOverrideReason   Optional[string]            `json:"tier_override_reason,omitempty"`
 	IncludePerItem       json.RawMessage             `json:"include_per_item,omitempty"`
 }
 
@@ -16648,6 +16650,8 @@ type LiveSourceRow struct {
 	PendingSpec          *string                       `json:"pending_spec,omitempty"`
 	Operations           *[]LiveOperationCard          `json:"operations,omitempty"`
 	AdHocSQL             *bool                         `json:"ad_hoc_sql,omitempty"`
+	Tier                 Optional[string]              `json:"tier,omitempty"`
+	TierCheck            Optional[TierCheckView]       `json:"tier_check,omitempty"`
 	Checks               Optional[[]LiveCheckItem]     `json:"checks,omitempty"`
 	Host                 Optional[string]              `json:"host,omitempty"`
 	Login                Optional[string]              `json:"login,omitempty"`
@@ -16700,6 +16704,8 @@ type LiveSourceRowHTTPResponse struct {
 	PendingSpec          *string                       `json:"pending_spec,omitempty"`
 	Operations           *[]LiveOperationCard          `json:"operations,omitempty"`
 	AdHocSQL             *bool                         `json:"ad_hoc_sql,omitempty"`
+	Tier                 Optional[string]              `json:"tier,omitempty"`
+	TierCheck            Optional[TierCheckView]       `json:"tier_check,omitempty"`
 	Checks               Optional[[]LiveCheckItem]     `json:"checks,omitempty"`
 	Host                 Optional[string]              `json:"host,omitempty"`
 	Login                Optional[string]              `json:"login,omitempty"`

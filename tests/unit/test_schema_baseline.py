@@ -528,6 +528,7 @@ def test_the_journal_files() -> None:
         "426_knowledge_source_passes.sql",
         "427_label_item_sets.sql",
         "428_entity_catalog_gate.sql",
+        "429_live_source_tier.sql",
     ]
 
 
