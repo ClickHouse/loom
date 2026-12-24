@@ -72,7 +72,7 @@ from server.memory.domain.memory_types import (
     KEY_IDENTIFIED_TYPES,
     judged_alone,
 )
-from server.memory.domain.provenance import is_import_trace
+from server.memory.domain.provenance import is_okf_trace
 from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.memory.domain.vector_index import state_spec
 from server.memory.store import conflicts as _conflicts_repo
@@ -937,7 +937,7 @@ async def type_config_for(cfg_task: Any, ident: Any, memory_type: str) -> Any:
 async def auto_reinforce_peer(ident: Any, peer_id: str, *, ch: Any, cfg: Any = None) -> None:
     """The `merge` verdict's evidence bump on the restated row: under the
     type's conflict policy, else the namespace's (`auto_reinforce` default),
-    one `evidence` usage event on the peer. An import's write (`is_import_trace`)
+    one `evidence` usage event on the peer. An OKF import's write (`is_okf_trace`)
     records it only while its agent has none on the peer: the import sends a merged
     concept again on every run. Fail-open; never raises. `ident` carries org /
     namespace / memory_type / agent / source_trace; `cfg` a `WriteConfig` whose type
@@ -955,7 +955,7 @@ async def auto_reinforce_peer(ident: Any, peer_id: str, *, ch: Any, cfg: Any = N
             policy = await namespace_conflict_policy(ident.org, ident.namespace, ch=ch)
         if policy != DEFAULT_CONFLICT_POLICY or not peer_id:
             return
-        if is_import_trace(ident.source_trace) and await usage_store.evidence_recorded_by(
+        if is_okf_trace(ident.source_trace) and await usage_store.evidence_recorded_by(
             ident.org, ident.namespace, [peer_id], ident.agent, ch=ch
         ):
             return

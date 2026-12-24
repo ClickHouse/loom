@@ -7,10 +7,12 @@ every entry must be an import's. Any other write records as before and sends no 
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
 
+from server.cli import okf
 from server.memory.api.models_bulk import MemoryBulkSetInput
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.app import bulk_set, conflicts
@@ -18,9 +20,10 @@ from server.memory.app.bulk_rows import _BulkWriteState
 from server.memory.app.bulk_verdicts import BulkVerdictPlan
 from server.memory.app.namespace_types import TypeConfig
 from server.memory.domain.conflicts import WriteConfig
-from server.memory.domain.delete_marks import MOVE_MARK, SET_ASIDE_TRACE
-from server.memory.domain.provenance import OKF_TRACE_PREFIX, class_from_trace, is_import_trace
+from server.memory.domain.delete_marks import move_trace, set_aside_trace
+from server.memory.domain.provenance import OKF_TRACE_PREFIX, class_from_trace, is_okf_trace
 from server.memory.store import usage
+from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
 
 ORG, NS = "acme", "team"
@@ -41,12 +44,14 @@ _CFG = WriteConfig(
 def ledger(monkeypatch: pytest.MonkeyPatch) -> RecordingCH:
     """The usage ledger with no flusher: a recorded event stays in the buffer until the
     test flushes it, and the read is answered from the rows the flushes inserted, by the
-    statement's own parameters."""
+    statement's own parameters and, when it states the usage window, inside it (an
+    event's credit time is its `ts`)."""
     monkeypatch.setattr(usage, "_ensure_usage_flusher_started", lambda: None)
     ch = RecordingCH()
 
-    def stored(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    def stored(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         scope = (params["org"], params["ns"], params["agent"])
+        start = params["usage_from"] if usage.USAGE_WINDOW in sql else datetime.min
         hit = {
             e["memory_id"]
             for e in ch.inserted("memory_usage_events")
@@ -54,6 +59,7 @@ def ledger(monkeypatch: pytest.MonkeyPatch) -> RecordingCH:
             and (e["org"], e["namespace"], e["agent"]) == scope
             and e["event_type"] == "evidence"
             and not e["actor"]
+            and e["ts"] >= start
         }
         return [{"mid": mid} for mid in sorted(hit)][: params["lim"]]
 
@@ -139,6 +145,30 @@ async def test_each_row_an_import_merges_into_is_reinforced_once(ledger: Recordi
         await _merge(ledger, OKF)
         await _merge(ledger, "okf:concepts/rollback.md", peer=OTHER)
     assert _evidence(ledger) == [(PEER, IMPORT_AGENT), (OTHER, IMPORT_AGENT)]
+
+
+async def test_an_event_that_left_the_usage_window_does_not_hold_the_next_merge_back(
+    ledger: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With a retention on the events table, readers count its last N - 1 days: once is
+    once per window."""
+    monkeypatch.setattr(settings, "retention_memory_usage_events_days", 31)
+    clock = [datetime(2026, 6, 1, 12, 0, 0)]
+    monkeypatch.setattr(usage, "naive_utc_now", lambda: clock[0])
+    await _merge(ledger, OKF)
+    await _flush(ledger)
+    clock[0] += timedelta(days=30)  # the first event's last instant inside the window
+    await _merge(ledger, OKF)
+    assert _evidence(ledger) == [(PEER, IMPORT_AGENT)]
+    clock[0] += timedelta(seconds=1)
+    await _merge(ledger, OKF)
+    await _flush(ledger)
+    await _merge(ledger, OKF)
+    assert _evidence(ledger) == [(PEER, IMPORT_AGENT)] * 2
+    assert [e["ts"] for e in ledger.inserted("memory_usage_events")] == [
+        datetime(2026, 6, 1, 12, 0, 0),
+        datetime(2026, 7, 1, 12, 0, 1),
+    ]
 
 
 async def test_a_failed_read_records_nothing_and_the_write_stands(
@@ -330,8 +360,8 @@ async def test_a_buffered_event_of_another_kind_or_scope_answers_nothing(
         (OKF, True),
         (OKF_TRACE_PREFIX, True),
         # A set-aside copy and a moved copy stay copies.
-        (SET_ASIDE_TRACE + OKF, True),
-        (OKF + MOVE_MARK + '{"memory_id": "m", "memory_key": "k"}', True),
+        (set_aside_trace(OKF), True),
+        (move_trace(OKF, "m", "k"), True),
         ("", False),
         (None, False),
         ("conversation:okf:c1", False),
@@ -341,9 +371,9 @@ async def test_a_buffered_event_of_another_kind_or_scope_answers_nothing(
     ],
 )
 def test_an_imports_trace_starts_with_the_okf_prefix(trace: str | None, imports: bool) -> None:
-    assert is_import_trace(trace) is imports
+    assert is_okf_trace(trace) is imports
 
 
-def test_the_prefix_is_the_one_the_source_class_reads() -> None:
-    assert OKF_TRACE_PREFIX == "okf:"
+def test_the_prefix_is_the_one_the_import_writes_and_the_source_class_reads() -> None:
+    assert okf._TRACE_PREFIX == OKF_TRACE_PREFIX
     assert class_from_trace(OKF) == "imported"

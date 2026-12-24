@@ -314,9 +314,10 @@ def class_from_trace(source_trace: str) -> str:
     return "imported" if _states_memory(s) else ""
 
 
-def is_import_trace(source_trace: str | None) -> bool:
+def is_okf_trace(source_trace: str | None) -> bool:
     """Whether `source_trace` is an OKF import's: its body starts with `OKF_TRACE_PREFIX`,
-    behind a set-aside prefix and before a move marker."""
+    behind a set-aside prefix and before a move marker. The trace of another import, such
+    as a curated document's, is not one."""
     return trace_body(source_trace).startswith(OKF_TRACE_PREFIX)
 
 

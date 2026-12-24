@@ -278,10 +278,10 @@ run sends and that the next run's reads still do not show that way is sent again
 them:
 
 - a concept the target merges into another key, which is sent again on every run (counted
-  as merged) and reinforces that row once: the first merge records one `evidence` event on
-  the row under the import's agent, and a later run under that agent records none
-  ([limits](#limits)); that row takes no pin from a pinned concept, and each run names the
-  file and the key on standard error;
+  as merged) and reinforces that row once: the merge records one `evidence` event on the
+  row under the import's agent while that agent has none there, and a later run under that
+  agent records none ([limits](#limits)); that row takes no pin from a pinned concept, and
+  each run names the file and the key on standard error;
 - a duplicate at the source that a pinned row at the target refuses, which is sent again on
   every run (counted as merged);
 - a concept whose changed metadata a pinned row at the target refuses, which is sent again
@@ -735,8 +735,9 @@ uv run --project .okf-lint-loom --frozen --python 3.12 loom lint <OKF_ROOT> --js
 - **A merged concept reinforces its row once per agent.** The target records the merge's
   `evidence` event only while the agent the concept is written under has none on the row,
   so concepts imported under two agents (two `--agent` values, or no `--agent` and two
-  writers at the source) reinforce one row twice. Two runs that send the concept within a
-  second of each other can both record it, and with
+  writers at the source) reinforce one row twice. An `evidence` event one of that agent's
+  other writes recorded on the row counts too; the merge then records none. Two writes
+  that merge into the row within a second of each other can both record it, and with
   `LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS` set a run records it again once the earlier
   event has left the [usage window](../memory/retention-and-erasure.md#the-usage-ledger).
 - **High-sensitivity rows stay home** unless you pass `--include-high`: a row is high by
