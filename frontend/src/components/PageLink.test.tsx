@@ -1,6 +1,7 @@
 import { cleanup, render, screen } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { readBackLabel } from "../lib/place";
 import { useStore } from "../lib/state";
 import { PageLink, referencePage } from "./PageLink";
 
@@ -35,6 +36,16 @@ describe("a link to a page of the dashboard", () => {
     });
     for (const ref of ["gap:g-1", "reflection:r-1", "memory:m", "run:", "report:", "run", ""])
       expect(referencePage(ref)).toBeNull();
+  });
+
+  it("names what a plain click leaves, for the way back", async () => {
+    render(
+      <PageLink view="code" query={{ session: "s-1" }} namespace="team" back="Usage">
+        s-1
+      </PageLink>,
+    );
+    await userEvent.click(screen.getByRole("link", { name: "s-1" }));
+    expect(readBackLabel()).toBe("Usage");
   });
 
   // Fails when the label is not the link's accessible name, when the link's address is not

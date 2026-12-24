@@ -19,6 +19,29 @@ export const CODE_STATE: Record<CodeLink["state"], CodeBadge> = {
 /** The states of code that is not what the memory was written against, the worst last. */
 const STALE: readonly CodeLink["state"][] = ["changed", "unresolved", "missing"];
 
+/** The most links the server keeps of one memory (`_MAX_LINKS` in
+ *  server/memory/app/code_links.py): a list that long can be cut. */
+const LINKS_KEPT = 32;
+
+/** Whether search leaves out a memory it would serve otherwise because of its code, as the
+ *  server decides it (`code_change.hidden` in server/memory/domain/code_change.py): every link
+ *  is missing, none was cut, and neither a person's hold nor the namespace's
+ *  `code_change_policy` keeps it. Any policy but `flag` hides, "" (the default) too. A mark
+ *  somebody cleared counts as current. */
+export function hiddenForCode(detail: MemoryDetail, policy = ""): boolean {
+  const links = detail.code ?? [];
+  const served = !detail.status || detail.status === "active" || detail.status === "conflicted";
+  const held = detail.pinned || !!detail.lock_mode || detail.verification === "human";
+  return (
+    policy !== "flag" &&
+    served &&
+    !held &&
+    links.length > 0 &&
+    links.length < LINKS_KEPT &&
+    links.every((l) => l.state === "missing" && !l.confirmed)
+  );
+}
+
 /** A memory card's badge for its worst code state. Null for code that is current or only
  *  moved, for a memory with no linked code, and for a word this page does not know. */
 export function codeBadge(state: string | undefined): CodeBadge | null {
