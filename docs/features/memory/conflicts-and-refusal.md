@@ -271,9 +271,10 @@ it. To protect it, a person opens it in the dashboard and presses Verify."
 A person who administers the namespace turns it on and off under **Protected memories** in
 the namespace's [settings](../dashboard.md), or on their own call, with
 `loom namespace set <namespace> memory_protection=people --apply` or
-`namespace.register`; MCP refuses the field. `people` needs a server that requires sign-in
-(422, `reason: "signed_out"`), and every replica on a build that keeps it (503,
-`reason: "rollout_incomplete"`, until then; `namespace.get` answers
+`namespace.register`; MCP refuses the field. The `loom` command asks at the terminal before
+it sends the change, and without a terminal sends nothing and exits 2. `people` needs a
+server that requires sign-in (422, `reason: "signed_out"`), and every replica on a build
+that keeps it (503, `reason: "rollout_incomplete"`, until then; `namespace.get` answers
 `memory_protection_ready`). `off` waits for neither. The change leaves an audit row
 `namespace.memory_protection` with the two values. `namespace.get` with
 `protected_counts: true` tells an administrator how many memories `people` covers: those a
@@ -285,14 +286,23 @@ again once sign-in is required. After a rollback to a build that does not keep t
 check it and set it again
 ([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)).
 
-An agent with a shell and a person's login acts as that person.
+An agent with a shell and a person's login acts as that person. The question the `loom`
+command asks before a person's act stops a call sent without a terminal; it authorizes
+nothing.
 
 ### Asking for a change
 
 An agent refused on a pinned (409 `PINNED_CONFLICT`) or protected (423 `LOCKED`) memory
 gets a `next` with the refusal: a `memory.suggest_change` call that is complete as it
 stands. Sending it unchanged, over HTTP or MCP, files the request. The memory keeps its
-text, its pin and its protection until a person decides.
+text, its pin and its protection until a person decides. `loom call` prints it under the
+refusal as a command to run:
+
+```text
+loom call: [LOCKED] `deploy/freeze` is protected and was not changed: ...
+  reason: memory_protected
+  to suggest the change instead: loom call memory.suggest_change --data '{"org": "acme", "namespace": "support", "memory_id": "...", "action": "text", "if_version": "...", "value": "No deploys on Fridays."}'
+```
 
 - **What it asks.** `next` names the memory, the refused `action` (`text`, `delete`,
   `retire`, `move`, `unpin`, `unverify`, `lower`, `reject` or `expire`), the new text for
@@ -330,8 +340,9 @@ for**, where a person accepts or rejects each
 ([the Review queue](../dashboard.md#the-review-queue)).
 
 `memory.change_request_decide` is a person's own HTTP call with the writer role; an agent's
-answers 403, and MCP does not serve it. It takes the change's `fingerprint` and the
-memory's `current.version_text`:
+answers 403, and MCP does not serve it. `loom call memory.change_request_decide` asks at
+the terminal before it sends the decision, and without a terminal sends nothing and exits 2.
+The op takes the change's `fingerprint` and the memory's `current.version_text`:
 
 - `accept` writes the suggested text as that person's revision and keeps the pin and the
   protection. It takes `text` alone, and not one that is withheld: any other change is made

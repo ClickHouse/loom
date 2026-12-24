@@ -601,7 +601,7 @@ def _run_token(args: argparse.Namespace) -> int:
     except AuthInsufficient as e:
         if e.detail.get("reason") != "sign_in_required":
             raise
-        cli_output.report(_typed(args), e)
+        cli_output.report(_typed(args), e, args)
         # The sign-in at the run's `--server` and `--profile`, the session this mint reads.
         print(
             "loom token create: --personal needs a signed-in session, not a token from "
@@ -1306,7 +1306,7 @@ def _run(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
         else:
-            cli_output.report(_typed(args), e)
+            cli_output.report(_typed(args), e, args)
             request_id = getattr(e, "request_id", "")
             if request_id and getattr(args, "show_request_id", False):
                 # A failure is the call a report most needs to name.

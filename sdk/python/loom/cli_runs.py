@@ -58,8 +58,10 @@ whose run it is, its client, branch and worktree, and on your own run who sees i
 status, agent, session, user, start and close, environment, model and consumer; its
 summary, checks, requirements, commits and pull requests, the files and symbols it
 changed, the decisions recorded under it and the questions it asked; then its grade, the
-memories it used and wrote, its turns, cost and budget, its metadata, and its
-request, expected outcome and response. A part the server does not answer is left out.
+memories it used, those that misled it and those it likely used when there are any, your
+own private notes among them marked `(private)`, the memories it wrote, its turns, cost
+and budget, its metadata, and its request, expected outcome and response. A part the
+server does not answer is left out.
 With `--served` it also prints what the run was served, by kind, as `run.reliance` lists
 it: each item's key and state. `loom history run` prints the revisions and the text a
 run was served and what one request served, and with `--fail-incomplete` exits 3 on an
@@ -147,6 +149,7 @@ from loom.cli_run_words import (
 )
 from loom.questions import OPEN_STATUSES
 from loom.run import _require_coverage
+from loom.session_words import OUTCOME_WORDS
 
 LIST_OP = "run.list"
 GET_OP = "run.get"
@@ -589,13 +592,31 @@ def _grade_lines(run: Mapping[str, Any]) -> list[str]:
     return [_fact("grade", f"{run['grade']}{by}{at}"), *_facts(run, stated)]
 
 
+# The field of a run that lists the keys of each signal, in the order `show` prints them.
+_SIGNAL_FIELDS = (("used", "memories_used"), ("misled", "misled"), ("likely_used", "likely_used"))
+
+
+def _signal_lines(run: Mapping[str, Any]) -> list[str]:
+    """The memories the run used, then those that misled it and those it likely used when
+    there are any. The caller's own private notes, which those lists leave out, end the line
+    of their signal, each marked."""
+    lines = []
+    for signal, field in _SIGNAL_FIELDS:
+        notes = [n for n in _rows(run, "private_signals") if n.get("signal") == signal]
+        keys = [*(run.get(field) or []), *(f"{n.get('memory_key')} (private)" for n in notes)]
+        if keys or signal == "used":
+            lines.append(_fact(OUTCOME_WORDS[signal], _keys(keys)))
+    return lines
+
+
 def _figure_lines(answer: Mapping[str, Any], run: Mapping[str, Any]) -> list[str]:
-    """What the run used and wrote, how many keys its recorded searches returned or its close
-    listed as served, what it observed, then its turns, cost, time and budget. Turns and cost
-    are a session's: a run that names none has neither."""
+    """The memories the run used, those that misled it and those it wrote, how many keys its
+    recorded searches returned or its close listed as served, what it observed, then its
+    turns, cost, time and budget. Turns and cost are a session's: a run that names none has
+    neither."""
     keys = int(_number(answer.get("recalled", -1)))
     lines = [
-        _fact("used", _keys(run.get("memories_used"))),
+        *_signal_lines(run),
         _fact("wrote", _keys(run.get("memories_written"))),
         _fact("recall history", "not recorded" if keys < 0 else _plural(keys, "key")),
         _fact("observations", _number(answer.get("observations"))),
