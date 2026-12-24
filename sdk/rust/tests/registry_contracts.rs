@@ -1029,6 +1029,11 @@ fn memory_instructions_plan() {
         "memory.instructions_plan:refused"
     );
     assert_eq!(
+        encoded["copied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.instructions_plan:copied"
+    );
+    assert_eq!(
         encoded["reason"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.instructions_plan:reason"
@@ -3552,6 +3557,16 @@ fn memory_import_evidence() {
         encoded["forgotten_digests"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.import_evidence:forgotten_digests"
+    );
+    assert_eq!(
+        encoded["copied_chunks"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.import_evidence:copied_chunks"
+    );
+    assert_eq!(
+        encoded["copied_digests"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.import_evidence:copied_digests"
     );
 }
 #[test]

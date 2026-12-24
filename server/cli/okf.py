@@ -520,6 +520,7 @@ async def _fetch_evidence(
                     line_end=int(c.get("line_end") or 0),
                     created_at=str(c.get("created_at") or ""),
                     source_url=str(c.get("source_url") or ""),
+                    source_class=str(c.get("source_class") or ""),
                 )
             )
         cursor = str(resp.get("next_cursor") or "")
@@ -546,6 +547,7 @@ async def _fetch_evidence(
             derived_from=[str(k) for k in (d.get("derived_from") or [])],
             valid_at=str(d.get("valid_at") or ""),
             created_at=str(d.get("created_at") or ""),
+            source_class=str(d.get("source_class") or ""),
         )
         for d in (resp.get("digests") or [])
     ]
@@ -1242,6 +1244,7 @@ async def _import_evidence(
             "created_at": c.created_at,
             # Not the file's `source_url`: the copy would read as a chunk this Loom wrote.
             "source_url": f"{OKF_TRACE_PREFIX}{c.file}",
+            "source_class": c.source_class,
         }
 
     def _digest(d: okf_ev.DigestRecord) -> dict[str, Any]:
@@ -1254,6 +1257,7 @@ async def _import_evidence(
             "derived_from": d.derived_from,
             "valid_at": d.valid_at,
             "created_at": d.created_at,
+            "source_class": d.source_class,
         }
 
     payload_base = {

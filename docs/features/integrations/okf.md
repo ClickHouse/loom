@@ -368,6 +368,12 @@ keep the value the chunk had where it was written, and an export of the importin
 writes the mark in the chunk's file. Every import writes every chunk of its bundle, so a
 bundle that comes back to the namespace it was exported from marks that namespace's own
 chunks too: pass `--no-evidence` to leave them as they were written.
+An evidence or digest file whose text was copied from outside Loom names that class in its
+`loom:` block (`source_class: imported`), as the export read it from the memories the chunk
+or digest is linked to ([provenance](../provenance.md#copied-text-reaching-a-model)), and
+the import sends it back. The importing server leaves out a chunk or digest that names a
+class where its own memories would read the text as written in Loom, and counts it as
+skipped.
 A chunk or digest whose text reads as high (a credential, card number, SSN or stated
 PIN), or a chunk that holds part of one cut at a chunk boundary, is written without a
 vector and is not searchable

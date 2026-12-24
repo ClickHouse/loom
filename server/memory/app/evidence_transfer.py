@@ -6,7 +6,10 @@ namespace without embeddings.
 Import re-embeds with the server's embedder and inserts the rows under the
 importing identity, so the chunk leg — which filters on `embedding_model` —
 sees them on the next search. Same row shapes as the extraction pipeline's
-own writers (`write_memory_chunks`, `_insert_session_summary`)."""
+own writers (`write_memory_chunks`, `_insert_session_summary`).
+Each exported item names the class of its text (`okf_evidence.evidence_class`), and the
+bundle carries no fence marker; an import leaves out an item that names a copied class
+where the namespace would read its text as Loom's own."""
 
 from __future__ import annotations
 
@@ -36,7 +39,12 @@ from server.memory.api.models_evidence_transfer import (
 )
 from server.memory.app.provenance import writer_actor
 from server.memory.app.sensitive_passages import embed_plain
-from server.memory.domain.okf_evidence import evidence_is_high, evidence_keys
+from server.memory.domain.okf_evidence import (
+    COPIED_EVIDENCE,
+    evidence_class,
+    evidence_is_high,
+    evidence_keys,
+)
 from server.memory.domain.sensitivity import joined_overlaps_high
 from server.observability import audit as _audit
 from server.observability import degradations
@@ -119,6 +127,8 @@ async def _export_edges(input: MemoryExportEvidenceInput) -> MemoryExportEvidenc
             confidence=float(r.get("confidence") or 1.0),
             explanation=str(r.get("explanation") or ""),
             created_at=_iso(r.get("created_at")),
+            # The table keeps no class of the text a link's writer gave it.
+            source_class=COPIED_EVIDENCE,
         )
         for r in rows
     ]
@@ -171,7 +181,7 @@ async def handle_memory_export_evidence(
             )
             for r in rows[: input.limit]
         ]
-        kept = await _without_held_evidence(input, digests)
+        kept = await _exported(input, digests)
         return MemoryExportEvidenceOutput(
             digests=kept, has_more=len(rows) > input.limit, held_high=len(digests) - len(kept)
         )
@@ -221,29 +231,36 @@ async def handle_memory_export_evidence(
     next_cursor = _encode_cursor(chunks[-1].session_id, chunks[-1].chunk_index) if has_more else ""
     # A chunk stored without a vector holds a high shape, or the head or tail of one cut at
     # a chunk boundary, which its own text does not show.
-    kept = await _without_held_evidence(
-        input, chunks, [int(r.get("embedding_dim") or 0) == 0 for r in rows]
-    )
+    kept = await _exported(input, chunks, [int(r.get("embedding_dim") or 0) == 0 for r in rows])
     return MemoryExportEvidenceOutput(
         chunks=kept, has_more=has_more, next_cursor=next_cursor, held_high=len(chunks) - len(kept)
     )
 
 
-async def _without_held_evidence(
+def _trace(item: Any) -> str:
+    """The source trace an item's class reads: a chunk's `source_url`; a digest has none."""
+    return item.source_url if isinstance(item, EvidenceChunk) else ""
+
+
+async def _exported(
     input: MemoryExportEvidenceInput, items: list[Any], stored_held: list[bool] | None = None
 ) -> list[Any]:
-    """The `items` that are exported: all but those `okf_evidence.evidence_is_high` keeps
-    back, given which of their linked keys were ever 'high', and those `stored_held` marks
-    (a chunk stored without a vector). With `include_high` every item is exported, and each
-    one that would have been kept back is audited as a key read of a 'high' row is."""
+    """The `items` that are exported, each naming its class (`okf_evidence.evidence_class`):
+    all but those `okf_evidence.evidence_is_high` keeps back, given which of their linked
+    keys were ever 'high', and those `stored_held` marks (a chunk stored without a vector),
+    from one read of their linked keys (`evidence_marks`). With `include_high` every item is
+    exported, and each one that would have been kept back is audited as a key read of a
+    'high' row is."""
     if not items:
         return items
     import server.memory.store as memory_repo
 
     linked = [k for item in items for k in evidence_keys(item) if k]
-    high = await memory_repo.high_keys(input.org, input.namespace, linked)
+    marks = await memory_repo.evidence_marks(input.org, input.namespace, linked)
+    for item in items:
+        item.source_class = evidence_class(item, marks.own, _trace(item))
     marked = stored_held or [False] * len(items)
-    held = [h or evidence_is_high(item, high) for item, h in zip(items, marked, strict=True)]
+    held = [h or evidence_is_high(item, marks.high) for item, h in zip(items, marked, strict=True)]
     if not input.include_high:
         return [item for item, h in zip(items, held, strict=True) if not h]
     await _audit.emit_many(
@@ -392,24 +409,65 @@ async def _held_by_either(
     return [(c, held or held_after) for (c, held), held_after in zip(chunks, again, strict=True)]
 
 
+async def _own_keys(input: MemoryImportEvidenceInput) -> set[str]:
+    """Of the keys the call's items that name a class of copied text are linked to, those
+    every version of which holds Loom's own class in the namespace (`evidence_marks`):
+    one read, and none when no item names a class."""
+    import server.memory.store as memory_repo
+
+    items: list[EvidenceChunk | EvidenceDigest] = [*input.chunks, *input.digests]
+    named = [x for x in items if x.source_class]
+    linked = [k for x in named for k in evidence_keys(x) if k]
+    if not linked:
+        return set()
+    return (await memory_repo.evidence_marks(input.org, input.namespace, linked)).own
+
+
+def _copied_as_own(item: EvidenceChunk | EvidenceDigest, own: set[str], trace: str) -> bool:
+    """Whether `item` names a class of copied text (any class it names) and the namespace
+    would read what it stores as Loom's own (`okf_evidence.evidence_class` is '' over the
+    rows it is linked to and `trace`, the source its row stores): an import never makes
+    copied text Loom's own."""
+    return bool(item.source_class) and not evidence_class(item, own, trace)
+
+
 async def _chunks_with_hold(
-    input: MemoryImportEvidenceInput, out: MemoryImportEvidenceOutput
+    input: MemoryImportEvidenceInput, own: set[str], out: MemoryImportEvidenceOutput
 ) -> list[tuple[EvidenceChunk, bool]]:
     """The chunks of the call that may be written, each with whether it is written
     without a vector (`_read_hold`). Each session's text is rebuilt from every chunk of
-    the call that has content and a session, before a chunk is dropped for a blacklist
-    pattern, so the chunk beside a dropped one keeps the hold for the key they share;
-    after a drop the hold is read again over the chunks that are left
-    (`_held_by_either`)."""
+    the call that has content and a session, before a chunk is dropped for its copied
+    class (`_copied_as_own`, named in `copied_chunks`) or a blacklist pattern, so the
+    chunk beside a dropped one keeps the hold for the key they share; after a drop the
+    hold is read again over the chunks that are left (`_held_by_either`)."""
     sent = [c for c in input.chunks if c.content.strip() and c.session_id]
     held = await _read_hold(sent)
-    kept = [
-        (c, h)
-        for c, h in zip(sent, held, strict=True)
-        if not await _refused(input, "chunk", c.session_id, [c.content], out)
-    ]
+    kept: list[tuple[EvidenceChunk, bool]] = []
+    for c, h in zip(sent, held, strict=True):
+        if _copied_as_own(c, own, c.source_url or input.source_trace):
+            out.copied_chunks.append(f"{c.session_id}:{c.chunk_index}")
+        elif not await _refused(input, "chunk", c.session_id, [c.content], out):
+            kept.append((c, h))
     out.skipped += len(input.chunks) - len(kept)
     return await _held_by_either(kept) if len(kept) < len(sent) else kept
+
+
+async def _digests_to_write(
+    input: MemoryImportEvidenceInput, own: set[str], out: MemoryImportEvidenceOutput
+) -> list[EvidenceDigest]:
+    """The digests of the call that may be written: those with text and a session, less
+    those dropped for their copied class (`_copied_as_own`, named in `copied_digests`) or
+    a blacklist pattern."""
+    kept: list[EvidenceDigest] = []
+    for d in input.digests:
+        if not (d.summary_text.strip() and d.session_id):
+            continue
+        if _copied_as_own(d, own, ""):
+            out.copied_digests.append(d.session_id)
+        elif not await _refused(input, "digest", d.session_id, [d.summary_text, *d.key_facts], out):
+            kept.append(d)
+    out.skipped += len(input.digests) - len(kept)
+    return kept
 
 
 async def _write_chunks(
@@ -502,19 +560,13 @@ async def handle_memory_import_evidence(
     now = naive_utc_now()
     out = MemoryImportEvidenceOutput(embedding_model=embedder.model_name)
 
-    chunks = await _chunks_with_hold(input, out)
+    own = await _own_keys(input)
+    chunks = await _chunks_with_hold(input, own, out)
     importer_user = _importer_user(input)
     if chunks:
         await _write_chunks(input, chunks, importer_user, embedder, now, out)
 
-    digests = [
-        d
-        for d in input.digests
-        if d.summary_text.strip()
-        and d.session_id
-        and not await _refused(input, "digest", d.session_id, [d.summary_text, *d.key_facts], out)
-    ]
-    out.skipped += len(input.digests) - len(digests)
+    digests = await _digests_to_write(input, own, out)
     if digests:
         drows = [
             build_session_summary_row(

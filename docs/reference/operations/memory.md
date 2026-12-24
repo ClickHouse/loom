@@ -1751,6 +1751,8 @@ Write exported evidence chunks and digests into a namespace, re-embedded here an
 | `unchecked` | `int` | Of the skipped, those the blacklist could not check: the request's values are too long for its regexes; sent in a smaller request they are checked, unless one is too long alone, which must be shortened. |
 | `forgotten_chunks` | `list[str]` | Chunks left out because they hold a text a previous deletion refuses, each as `session_id:chunk_index` and counted in `skipped`; two sent chunks can share an id, which is listed once for each one left out. |
 | `forgotten_digests` | `list[str]` | Digests left out because they hold a text a previous deletion refuses, each as its `session_id` and counted in `skipped`; two sent digests can share a session id, which is listed once for each one left out. |
+| `copied_chunks` | `list[str]` | Chunks left out because they name a class of copied text (`source_class`) that this namespace would read as its own, from the rows they are linked to and their source, each as `session_id:chunk_index` and counted in `skipped`: an import… |
+| `copied_digests` | `list[str]` | As `copied_chunks`, for digests, each as its `session_id`. |
 
 ## `memory.inspect`
 
@@ -1826,6 +1828,7 @@ Plan the rules from Loom for one instruction file of a repository.
 | `already_stated` | `list[InstructionLine]` | Rules a loaded file already states: marked in place when the line is in the target. |
 | `close` | `list[InstructionLine]` | Rules left out as close to a file line: the same rule reworded, or a conflict. |
 | `refused` | `list[InstructionRefusal]` | Named memories that cannot become rules. |
+| `copied` | `list[InstructionCopied]` | Memories, named or found, left out because their text was copied from outside Loom, and those whose line keeps the file's text for that reason, each once. |
 | `reason` | `Literal['', 'no_namespace', 'not_readable', 'no_repo_tagged_memories', 'none_eligible', 'no_room', 'only_close', 'all_stated']` | Why nothing was added: no_namespace, not_readable, no_repo_tagged_memories, none_eligible, no_room (the 32 KiB Codex reads), only_close, all_stated. |
 | `refused_namespace` | `str` | With not_readable: the first named namespace the token cannot read. |
 | `scanned` | `InstructionsScanned` |  |

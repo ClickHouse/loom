@@ -299,6 +299,8 @@ async def test_a_chunk_that_holds_a_deleted_text_is_left_out_and_the_rest_are_wr
         "unchecked": 0,
         "forgotten_chunks": ["s1:1"],
         "forgotten_digests": [],
+        "copied_chunks": [],
+        "copied_digests": [],
     }
     assert embedder.seen == ["the parade was fun", "another session entirely"]
     rows = ch.inserts["loom.memory_chunks"]

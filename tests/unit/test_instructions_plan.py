@@ -145,6 +145,7 @@ class World:
             tags=list(tags),
             status=status,
             content_sha256=sha(value) if isinstance(value, str) else "",
+            source_class=head.pop("source_class", "asserted"),
             **head,
         )
         self.heads[(ORG, ns, "a", user_id, session_id, key)] = row

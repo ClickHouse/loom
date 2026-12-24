@@ -333,6 +333,11 @@ UNFENCED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "sections": frozenset({"title"}),
     # Loom's words for a proposal's advice reason (`proposal_advice.REASON_TITLES`)
     "advice_reasons": frozenset({"title"}),
+    # a chunk's text and a link's explanation in the bundle `memory.export_evidence`
+    # serves, which an import takes back as written, so a fence would be stored: each item
+    # names its class beside its text instead
+    "chunks": frozenset({"content"}),
+    "edges": frozenset({"explanation"}),
 }
 # Each part stops at the next delimiter, so a scan of text with no closing one is linear.
 _MD_LINK = re.compile(r"\[([^\[\]\n]{0,500})\]\(([^\s()]{1,2048})\)")
@@ -352,15 +357,16 @@ def fence_data(label: str, text: str, nonce: str) -> str:
     return fence_block("data", label, link_text(text), nonce)
 
 
-def fenced_line(label: str, text: str, chars: int) -> str:
+def fenced_line(label: str, text: str, chars: int | None = None) -> str:
     """`text` on one line, cut and then fenced whole as data under `label` (`fence_data`),
-    the markers on the line too, within `chars`: the cut comes first, so it never takes
-    the closing marker, and writing a link as text or neutralising a closing marker never
-    lengthens the text. The nonce is drawn from the cut text under the fence secret
-    (`new_nonce`): the same text prints the same line, and its writer cannot know the
-    closing marker."""
-    room = chars - len(fence_block("data", label, "", "0" * NONCE_CHARS))
+    the markers on the line too, within `chars` when given: the cut comes first, so it
+    never takes the closing marker, and writing a link as text or neutralising a closing
+    marker never lengthens the text. The nonce is drawn from the cut text under the fence
+    secret (`new_nonce`): the same text prints the same line, and its writer cannot know
+    the closing marker."""
     flat = " ".join(text.split())
+    markers = len(fence_block("data", label, "", "0" * NONCE_CHARS))
+    room = len(flat) if chars is None else chars - markers
     body = flat if len(flat) <= room else flat[: room - 1].rstrip() + "…"
     return fence_data(label, body, new_nonce(body)).replace("\n", " ")
 

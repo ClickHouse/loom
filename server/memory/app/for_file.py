@@ -55,6 +55,7 @@ from server.memory.app.serve_line import (
 from server.memory.app.upstream import RowRef, row_flags
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
 from server.memory.domain import (
+    check_flags,
     code_change,
     fact_scope,
     fix_record,
@@ -65,7 +66,6 @@ from server.memory.domain import (
     served_label,
     session_change,
 )
-from server.memory.domain.check_flags import check_lines
 from server.memory.domain.context_layout import author_label
 from server.memory.domain.decision_schema import (
     CONSTRAINT_TAG,
@@ -471,6 +471,12 @@ def _copied(hit: Mapping[str, Any]) -> bool:
     return hit.get("source_class") in UNTRUSTED_CLASSES
 
 
+def _fences(hit: Mapping[str, Any]) -> bool:
+    """Whether the row's lines in the block fence text: a copied row's (`_copied`), or a
+    check line's suggested term (`check_flags.names_term`)."""
+    return _copied(hit) or check_flags.names_term(hit.get("check_flags") or ())
+
+
 def _fenced_on_line(text: str, lead: str, names: str = "") -> str:
     """A copied row's line text with its value fenced as data, its links written as text
     (`prompt_fence.fence_data`), and the markers kept on the line, as the MCP text fences
@@ -570,14 +576,17 @@ def _team_line(
     head = f"{kind} ({who})" if who else kind
     marks = _marker(hit, show_decision=False) + _status_notes(hit, decision=decision)
     body = _body(hit, st, decision=decision, whole=not named, fence=fence, text_chars=text_chars)
-    return _with_checks(f"- {head}{marks}: {body} [id: {hit['memory_key']}]", hit)
+    return _with_checks(f"- {head}{marks}: {body} [id: {hit['memory_key']}]", hit, fence=fence)
 
 
-def _with_checks(line: str, hit: dict[str, Any]) -> str:
+def _with_checks(line: str, hit: dict[str, Any], *, fence: bool) -> str:
     """A row's line, then under it one `Check …` line for each text of a meeting
     decision that no person checked (`check_flags.check_lines`): the row prints with them
-    or is left out with them."""
-    return "\n".join([line, *(f"  {c}" for c in check_lines(hit.get("check_flags") or ()))])
+    or is left out with them. With `fence`, a check line fences the term it suggests,
+    and a copied row's the words it quotes, on the line."""
+    flags = hit.get("check_flags") or ()
+    checks = check_flags.check_lines(flags, fence=fence, copied=_copied(hit))
+    return "\n".join([line, *(f"  {c}" for c in checks)])
 
 
 def _removal_footer(hits: list[dict[str, Any]], home: str) -> str:
@@ -669,7 +678,7 @@ def _row_line(
     # An out-of-date row the caller did not write names its writer: it is theirs to fix.
     by = author_label([writer]) if (writer := _event(h).get("writer")) else ""
     body = _body(h, st, decision=decision, whole=whole, fence=fence, text_chars=text_chars)
-    return _with_checks(f"- {_own_name(h, home)}{marks}{by}: {body}", h)
+    return _with_checks(f"- {_own_name(h, home)}{marks}{by}: {body}", h, fence=fence)
 
 
 def _key_named(hit: dict[str, Any]) -> str:
@@ -700,7 +709,7 @@ def listing_line(hit: dict[str, Any], *, chars: int) -> str:
     decision's source together (`_body`) that keeps the line within `chars`, so a reader's
     cut there never takes the closing marker. Only when Loom's own labels leave those less
     than `_LISTING_TEXT_MIN` is the line fenced whole (`prompt_fence.fenced_line`). Any
-    other line is left as it is."""
+    other line fences only the term a check line under it suggests (`_with_checks`)."""
     home = str(hit.get("namespace") or "")
     now, st = naive_utc_now(), _stage_of(hit)
 
@@ -708,7 +717,7 @@ def listing_line(hit: dict[str, Any], *, chars: int) -> str:
         return _row_line(hit, now, home, st, whole=False, fence=fence, text_chars=cut)
 
     if not _copied(hit):
-        return line(None, fence=False)
+        return line(None, fence=True)  # only a check line's suggested term is fenced
     # A line grows with its text's cut: the longest cut whose line fits.
     low, high = _LISTING_TEXT_MIN, _LINE_CHARS
     while low < high:
@@ -725,7 +734,7 @@ class _RowMark(NamedTuple):
     state: str  # the code state its line shows (`_shown_state`)
     label: str  # the label its line prints (`_Stage.printed`), "" for none
     names_writer: bool  # its line names its writer (`_names_writer`)
-    copied: bool  # its line fences its text (`_copied`)
+    copied: bool  # its lines fence text (`_fences`)
     names: str  # what it says of a replaced decision (`replaced_names.lead`), "" for none
 
 
@@ -897,11 +906,12 @@ def render_block(
     either, or needs more of it, pays for it from its own budget or ceiling. What a row says
     of a replaced decision, and its part of the legend, no row pays for. The text of a
     row copied from outside Loom (`_copied`) is fenced as data on its line
-    (`_fenced_on_line`), on every transport, since the coding plugins' file hook prints the
-    block as served over HTTP, where nothing else fences it. The line that says what the
-    markers mean follows the rows, before the closing lines, paid for as the lines after
-    the header are: from the budget or the ceiling of the row that first brings a fence,
-    and outside both for a taken-up row.
+    (`_fenced_on_line`), and so are the words its check lines quote and the term any check
+    line suggests (`_with_checks`), on every transport, since the coding plugins' file
+    hook prints the block as served over HTTP, where nothing else fences it. The line that
+    says what the markers mean follows the rows, before the closing lines, paid for as the
+    lines after the header are: from the budget or the ceiling of the row that first
+    brings a fence, and outside both for a taken-up row.
     The rows of the namespaces the caller took up and their private notes (`taken_up`)
     are laid out apart: the other rows keep every line, and every closing line, they have
     without them. Each prints on one capped line after the others' and before the closing
@@ -923,7 +933,7 @@ def render_block(
             # Outside the budget and the sentence on what was compared, but its label and
             # its fence are explained as any other's; its head names its writer.
             opening = opening.with_row(
-                _RowMark("", st.printed, True, _copied(h), replaced_names.lead(h))
+                _RowMark("", st.printed, True, _fences(h), replaced_names.lead(h))
             )
     footer = _removal_footer(hits, home)
     text = _block_text(path, lines, taken, left_out, whole_left, opening, footer, home)
@@ -963,7 +973,7 @@ def _laid_out(
             _shown_state(h),
             st.printed,
             _names_writer(h, home, st),
-            _copied(h),
+            _fences(h),
             replaced_names.lead(h),
         )
         for h, st in zip(hits, stages, strict=True)

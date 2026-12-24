@@ -31,6 +31,10 @@ class EvidenceChunk(BaseModel):
     line_end: int = 0
     created_at: str = ""
     source_url: str = ""
+    # `imported` or `external` when the chunk's text was copied from outside Loom, '' for
+    # Loom's own: an export names it from the rows the chunk is linked to and its source,
+    # and an import keeps it (`copied_chunks`).
+    source_class: str = ""
 
 
 class EvidenceDigest(BaseModel):
@@ -42,6 +46,9 @@ class EvidenceDigest(BaseModel):
     derived_from: list[str] = Field(default_factory=list, fail_fast=True)
     valid_at: str = ""
     created_at: str = ""
+    # As `EvidenceChunk.source_class`, from the rows the digest is derived from
+    # (`copied_digests`).
+    source_class: str = ""
 
 
 class EvidenceEdge(BaseModel):
@@ -55,6 +62,9 @@ class EvidenceEdge(BaseModel):
     confidence: float = 1.0
     explanation: Annotated[str, CONTENT] = ""
     created_at: str = ""
+    # `imported`: the table keeps no class of the explanation the link's writer gave, so
+    # it reads as copied from outside Loom.
+    source_class: str = ""
 
 
 class MemoryExportEvidenceInput(ReplyResume, PerItemInput, AudienceInput):
@@ -147,3 +157,10 @@ class MemoryImportEvidenceOutput(BaseModel):
     # `session_id` and counted in `skipped`; two sent digests can share a session id, which
     # is listed once for each one left out.
     forgotten_digests: list[str] = Field(default_factory=list)
+    # Chunks left out because they name a class of copied text (`source_class`) that this
+    # namespace would read as its own, from the rows they are linked to and their source,
+    # each as `session_id:chunk_index` and counted in `skipped`: an import never makes
+    # copied text Loom's own.
+    copied_chunks: list[str] = Field(default_factory=list)
+    # As `copied_chunks`, for digests, each as its `session_id`.
+    copied_digests: list[str] = Field(default_factory=list)
