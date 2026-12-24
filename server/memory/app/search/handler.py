@@ -14,8 +14,10 @@ from server.core.ch import sequential_reads
 from server.core.read_envelope import Coverage, audience_marked, fanout_leg, present_coverage
 from server.embedding import get_embedder
 from server.identity.domain.read_scope import pin_read_filters
+from server.knowledge.app.vector_index_read import Report
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
 from server.memory.app import scan_ceiling, serve_line
+from server.memory.app.retrieval import memory_vector_leg
 from server.memory.app.search import (
     date_window,
     overlay,
@@ -205,28 +207,33 @@ async def handle_memory_search_op(input: MemorySearchInput) -> MemorySearchOutpu
         settled, _ = pin_read_filters(input, current_auth())
         if reads_whole_namespace(settled):
             scan_ceiling.refuse_search(input.org, input.namespace)
-    out = await handle_memory_search(input)
+    with memory_vector_leg.reporting() as vectors:
+        out = await handle_memory_search(input)
     hits = [*out.results, *(out.taken_up_results or [])]
     if await serve_line.mark_ended(input.org, input.namespace, hits, op="memory.search"):
         render_reader_block_again(out)
     if out.coverage is None:  # an answer for another time carries its own
-        out.coverage = _coverage(input, out)
+        out.coverage = _coverage(input, out, vectors)
         metrics.record_coverage("memory.search", out.coverage)
     return out
 
 
-def _coverage(input: MemorySearchInput, out: MemorySearchOutput) -> Coverage:
+def _coverage(
+    input: MemorySearchInput, out: MemorySearchOutput, vectors: Report | None = None
+) -> Coverage:
     """The coverage (`input.coverage`) of a memory.search answer: its memory leg searched,
     or partly searched with the readable namespaces left unread, past the fan-out's limit
     or, under `taken_up`, past the third or the scope ceiling. The scope is the one the
     search settled (`_settle_scope`), so a `taken_up` request read as `all_mine` names the
     fan-out's limit; a parked page, which keeps no settled input, settles the request's.
     The namespaces the request withheld for their default label are counted
-    (`reach.withheld_counts`). Every path that answers the op (a search, a parked page)
-    passes here."""
+    (`reach.withheld_counts`), and how the fact statement ranked each namespace it read
+    (`memory_vector_leg.reporting`, `vectors`) is its leg's `vector`. Every path that
+    answers the op (a search, a parked page) passes here."""
     settled = out._settled_input or _settle_scope(input)
     reason = "scope_ceiling" if settled.namespace_scope == "taken_up" else "fanout_limit"
     leg = fanout_leg("memory", out.namespaces_skipped, reason=reason, hits=len(out.results))
+    leg.vector = (vectors.legs() if vectors is not None else []) or None
     empty = not out.results and not out.taken_up_results
     return present_coverage(
         [audience_marked(leg, reach.audience_cut())],

@@ -6,7 +6,7 @@ side legs run concurrently, then the hits are merged, fused and finished.
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
 from clickhouse_connect.driver.external import ExternalData
@@ -15,6 +15,7 @@ from server.core import tenant_slots
 from server.core.background import gather_or_cancel
 from server.core.hashing import hash_text
 from server.core.repo_base import _default_client
+from server.memory.app.retrieval import memory_vector_leg
 from server.memory.app.retrieval.chunks import _search_memory_chunks
 from server.memory.app.retrieval.fact_rank import (
     _fact_boost_terms,
@@ -151,13 +152,24 @@ def _fact_rows_task(
     params: dict[str, Any],
     fact_sql: str,
     gap: tuple[str, ExternalData] | None = None,
+    *,
+    plan: memory_vector_leg.MemoryLegPlan,
+    scan_sql: Callable[[], Awaitable[str]],
 ) -> Awaitable[list[dict[str, Any]]]:
-    """Phase 7 of `vector_search`: the fact leg's read as one awaitable, with the gap leg
-    beside it (`gap`, its statement and tables) and the overlay merged into its rows
-    (`gap_leg.overlaid`), and the reinforcement fold riding inside."""
+    """Phase 7 of `vector_search`: the fact leg's read as one awaitable under the scope's
+    `plan` (`memory_vector_leg.fact_rows`, which reads `scan_sql` when a graph's page
+    comes back short), with the gap leg beside it (`gap`, its statement and tables) and
+    the overlay merged into its rows (`gap_leg.overlaid`), and the reinforcement fold
+    riding inside."""
+
+    def read(sql: str) -> Awaitable[list[dict[str, Any]]]:
+        return _query_all_retrying_empty_block(ch, sql, params)
+
     fact_rows_task = _spanned(
         "ch.query.memory_embeddings.ann",
-        _query_all_retrying_empty_block(ch, fact_sql, params),
+        memory_vector_leg.fact_rows(
+            plan, read, fact_sql, scan_sql, limit=int(params["internal_limit"])
+        ),
     )
 
     async def _with_overlay() -> list[dict[str, Any]]:
@@ -453,8 +465,15 @@ async def _vector_search(q: SearchQuery, ch: _CHClient) -> list[SearchHit]:
     _fact_rank_tail(q, params, t)
 
     key_axis = await resolve_key_axis(q, ch=ch)
-    fact_sql = await _fact_leg_sql(q, ch, where, params, t, key_axis)
-    rows_task = _fact_rows_task(ch, q, params, fact_sql, gap_leg_sql(q, where, t, key_axis))
+    # The scope's method picks the read: its scan, or the keys its graph proposes.
+    plan = await memory_vector_leg.plan_leg(q, where, params, ch=ch)
+    fact_sql = await _fact_leg_sql(q, ch, where, params, t, key_axis, candidates=plan.fact_keys)
+
+    def scan_sql() -> Awaitable[str]:
+        return _fact_leg_sql(q, ch, where, params, t, key_axis)
+
+    gap = gap_leg_sql(q, where, t, key_axis)
+    rows_task = _fact_rows_task(ch, q, params, fact_sql, gap, plan=plan, scan_sql=scan_sql)
     rows, chunk_hits, lexical_pool, record_hits = await _gather_legs(ch, q, params, rows_task)
 
     hits = _fact_rows_to_hits(rows, q, t.lexical_score_expr)

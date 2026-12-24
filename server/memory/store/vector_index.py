@@ -7,6 +7,11 @@ for the document index. The module is the build's `IndexStore`. The statements o
 the ones on the staging table that every plane shares
 (`server/core/vectors/index/staging.py`).
 
+A version takes a value row, and a key row when its key vector has the build's width
+too; key rows are written, by a write and by a walk, once every live process runs the
+key leg's migration (`key_leg`), so no build of the release before counts one as a
+second row of its key.
+
 Every insert into `loom.memory_vectors` carries `materialize_skip_indexes_on_insert =
 0`: the part is written without its graph, so the statement costs what the embeddings
 insert beside it costs, and a merge builds the graph. A part without a graph is
@@ -24,14 +29,18 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
+from server.core import instances
 from server.core.ch import statement_timeout
 from server.core.ch_class_settings import traffic_class_settings
 from server.core.ch_writes import partition_blocks
+from server.core.error_summary import error_summary
 from server.core.repo_base import _CHClient, _default_client
 from server.core.retention_stamps import STAMP_COLUMNS
+from server.core.ttl_cache import TtlCache
 from server.core.vectors.index import staging
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.budget import switched_off
@@ -39,18 +48,24 @@ from server.core.vectors.index.domain import (
     COUNT_NAMES,
     FILL_SECONDS,
     FILL_TIME_LIMIT_SECONDS,
+    HNSW,
     METHOD,
     RESCORED_ROWS_PER_GRAPH,
 )
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.domain.vector_index import (
-    INDEX_COLUMNS,
+    COPIED_COLUMNS,
+    KEY_LEG_MIGRATION,
+    LEGS,
     MEMORY_INDEX,
     Key,
+    Leg,
     index_rows,
     partition,
 )
+
+log = logging.getLogger(__name__)
 
 INDEX_INSERT_SETTINGS: dict[str, Any] = {
     "async_insert": 0,
@@ -63,17 +78,21 @@ SOURCE_SETTINGS: dict[str, Any] = {
     "use_skip_indexes_if_final": 0,
 }
 
-_COLUMNS = ", ".join(INDEX_COLUMNS)
 _INDEX = MEMORY_INDEX.index_table
 _STAGING = MEMORY_INDEX.staging_table
 _OF_INDEX = "org = {org:String} AND namespace = {ns:String} AND embedding_model = {model:String}"
-# A row's key and a walk's cursor. The scope is compared as text, in the order its
-# enum gives ('private' before 'shared').
-_KEY = "toString(scope), agent, user_id, session_id, memory_key, version"
-# The key as a statement returns it, the scope under a name of its own: an alias named
-# `scope` would shadow the column in the statement's filters.
-_KEY_SELECT = "toString(scope) AS scope_name, agent, user_id, session_id, memory_key, version"
-_NAMED_KEY = "scope_name, agent, user_id, session_id, memory_key, version"
+# A version's key, which its value row and its key row share. The scope is compared as
+# text, in the order its enum gives ('private' before 'shared').
+_VERSION = "toString(scope), agent, user_id, session_id, memory_key, version"
+# A row's key: its version's, and its leg's.
+_KEY = f"{_VERSION}, toString(leg)"
+# The key as a statement returns it, the scope and the leg under names of their own: an
+# alias named for its column would shadow the column in the statement's filters.
+_KEY_SELECT = (
+    "toString(scope) AS scope_name, agent, user_id, session_id, memory_key, version, "
+    "toString(leg) AS leg_name"
+)
+_NAMED_KEY = "scope_name, agent, user_id, session_id, memory_key, version, leg_name"
 _CURSOR = "(toString(scope), agent, user_id, session_id, memory_key)"
 _CURSOR_TYPE = "Tuple(String, String, String, String, String)"
 _AFTER = f"{_CURSOR} > {{after:{_CURSOR_TYPE}}}"
@@ -90,6 +109,16 @@ _SERVABLE = (
 _INDEXABLE = (
     f"{_SERVABLE} AND embedding_dim = {{dim:UInt16}} AND length(embedding) = {{dim:UInt16}}"
 )
+# Each leg's vector column, and the heads that take a row of it: a key row only beside a
+# value row, for a key vector of the build's width.
+_VECTOR: Final[Mapping[Leg, str]] = {"value": "embedding", "key": "memory_key_embedding"}
+_TAKES: Final[Mapping[Leg, str]] = {
+    "value": _INDEXABLE,
+    "key": (
+        f"{_INDEXABLE} AND memory_key_embedding_dim = {{dim:UInt16}} "
+        "AND length(memory_key_embedding) = {dim:UInt16}"
+    ),
+}
 _SOURCE = "loom.memory_embeddings FINAL WHERE org = {org:String} AND namespace = {ns:String}"
 
 # Where a batch that starts after `after` ends: the cursor of the last of the next `n`
@@ -101,31 +130,49 @@ BATCH_END = (
 )
 
 
-def _missing_rows(table: str) -> str:
-    """The servable heads of a range that hold no row in `table`. One row per key: FINAL
-    leaves a key's head alone."""
+def _missing_rows(table: str, leg: Leg) -> str:
+    """The servable heads of a range that take a `leg` row and hold none in `table`. One
+    row per key: FINAL leaves a key's head alone."""
     return (
-        f"FROM {_SOURCE} AND {_RANGE} AND {_INDEXABLE} AND ({_KEY}) NOT IN ("
+        f"FROM {_SOURCE} AND {_RANGE} AND {_TAKES[leg]} AND ({_VERSION}, '{leg}') NOT IN ("
         f"SELECT {_KEY} FROM {table} WHERE {_OF_INDEX} AND {_RANGE})"
     )
 
 
-# The fill: the rows of at most `rows` of those heads, copied inside ClickHouse. The
-# rows keep their source's retention stamps: a copy within one (org, namespace).
-_FILL_COLUMNS = ", ".join((*INDEX_COLUMNS, *STAMP_COLUMNS))
+def _missing(table: str, legs: Sequence[Leg]) -> str:
+    branches = " UNION ALL ".join(f"SELECT 1 {_missing_rows(table, leg)}" for leg in legs)
+    return f"SELECT count() AS n FROM ({branches})"
 
 
-def _fill(table: str) -> str:
+# The fill: the rows of at most `rows` of those heads, copied inside ClickHouse, each
+# with its leg's vector. The rows keep their source's retention stamps: a copy within one
+# (org, namespace). The vector goes under a name of its own: `embedding` would shadow the
+# column the branch's filters read.
+_PLAIN = ", ".join(c for c in (*COPIED_COLUMNS, *STAMP_COLUMNS) if c != "embedding")
+
+
+def _fill(table: str, legs: Sequence[Leg]) -> str:
+    branches = " UNION ALL ".join(
+        f"SELECT {_PLAIN}, {_VECTOR[leg]} AS vector, '{leg}' AS leg_name "
+        f"{_missing_rows(table, leg)}"
+        for leg in legs
+    )
     return (
-        f"INSERT INTO {table} ({_FILL_COLUMNS}) SELECT {_FILL_COLUMNS} "
-        f"{_missing_rows(table)} LIMIT {{rows:UInt32}}"
+        f"INSERT INTO {table} ({_PLAIN}, embedding, leg) SELECT {_PLAIN}, vector, leg_name "
+        f"FROM ({branches}) LIMIT {{rows:UInt32}}"
     )
 
 
-MISSING = f"SELECT count() AS n {_missing_rows(_INDEX)}"
-FILL = _fill(_INDEX)
-MISSING_STAGING = f"SELECT count() AS n {_missing_rows(_STAGING)}"
-FILL_STAGING = _fill(_STAGING)
+MISSING = _missing(_INDEX, LEGS)
+FILL = _fill(_INDEX, LEGS)
+MISSING_STAGING = _missing(_STAGING, LEGS)
+FILL_STAGING = _fill(_STAGING, LEGS)
+# The walk's statements while a process below the key leg's migration is live: the
+# value leg alone, by (staged).
+_VALUE_WALK: Final = {
+    False: (_missing(_INDEX, ("value",)), _fill(_INDEX, ("value",))),
+    True: (_missing(_STAGING, ("value",)), _fill(_STAGING, ("value",))),
+}
 # The fill statement stops at `FILL_SECONDS`, before the drop's wait from its start ends.
 FILL_SETTINGS: dict[str, Any] = {
     **INDEX_INSERT_SETTINGS,
@@ -135,11 +182,12 @@ FILL_SETTINGS: dict[str, Any] = {
 
 
 def _counts(span: str) -> str:
-    """The index rows of a range, their distinct keys, and their dead rows: those that
-    are not the servable head of their key."""
+    """The index rows of a range, their distinct keys (a version's value row and key row
+    are two), and their dead rows: those whose version is not the servable head of its
+    key."""
     return (
-        f"SELECT count() AS n, uniqExact({_KEY}) AS keys, countIf(({_KEY}) NOT IN ("
-        f"SELECT {_KEY} FROM {_SOURCE} AND {span} AND {_SERVABLE})) AS dead "
+        f"SELECT count() AS n, uniqExact({_KEY}) AS keys, countIf(({_VERSION}) NOT IN ("
+        f"SELECT {_VERSION} FROM {_SOURCE} AND {span} AND {_SERVABLE})) AS dead "
         f"FROM loom.memory_vectors WHERE {_OF_INDEX} AND {span}"
     )
 
@@ -177,13 +225,21 @@ def _sample(table: str) -> str:
     return f"SELECT {_KEY_SELECT} FROM {table} WHERE {_OF_INDEX}"
 
 
-_KEY_TYPE = "Tuple(String, String, String, String, String, UInt64)"
+_KEY_TYPE = "Tuple(String, String, String, String, String, UInt64, String)"
 # The key of one stored vector of the index or of its staging table, and of a spread of
 # the staging table's, which the recall check scores the graphs on; and how many of the
 # keys a check kept the staging table holds.
 SAMPLE_ONE = f"{_sample(_INDEX)} LIMIT 1"
 SAMPLE_ONE_STAGING = f"{_sample(_STAGING)} LIMIT 1"
-SAMPLE_STAGING = f"{_sample(_STAGING)} ORDER BY cityHash64({_KEY}), {_KEY} LIMIT {{n:UInt32}}"
+# The spread holds both legs in proportion to their rows, and at least
+# `SAMPLE_PER_LEG` rows of each leg the table holds: the check scores each leg apart.
+SAMPLE_PER_LEG: Final = 10
+SAMPLE_STAGING = (
+    f"SELECT {_NAMED_KEY} FROM (SELECT {_KEY_SELECT}, cityHash64({_KEY}) AS spread, "
+    "row_number() OVER (PARTITION BY leg ORDER BY spread, "
+    f"{_KEY}) AS nth FROM {_STAGING} WHERE {_OF_INDEX}) "
+    f"ORDER BY nth > {SAMPLE_PER_LEG}, spread, {_NAMED_KEY} LIMIT {{n:UInt32}}"
+)
 HELD_KEYS_STAGING = (
     f"SELECT uniqExact({_KEY}) AS n FROM {_STAGING} WHERE {_OF_INDEX} "
     f"AND ({_KEY}) IN {{keys:Array({_KEY_TYPE})}}"
@@ -193,7 +249,7 @@ HELD_KEYS_STAGING = (
 # process, and a key that left the index fails the statement.
 _OF_KEY = (
     "({of_scope:String}, {of_agent:String}, {of_user:String}, {of_session:String}, "
-    "{of_key:String}, {of_v:UInt64})"
+    "{of_key:String}, {of_v:UInt64}, {of_leg:String})"
 )
 _OF_IDENTITY = (
     "({of_scope:String}, {of_agent:String}, {of_user:String}, {of_session:String}, {of_key:String})"
@@ -221,26 +277,35 @@ def _candidates_of_stored(table: str) -> str:
 
 CANDIDATES_OF_STORED = _candidates_of_stored(_INDEX)
 # What the recall check keeps of the candidates of a stored vector of the staging
-# table: the nearest `k` rows, without the rows of the key the vector came from. A
-# dead row takes one of the spare keys.
+# table: the nearest `k` rows of the vector's own leg, without the rows of the key the
+# vector came from. The graph reads both legs of the partition, so the leg is filtered
+# after it. A dead row takes one of the spare keys.
 NEAREST_KEYS_STAGING = (
     f"SELECT {_NAMED_KEY}, distance FROM ({_candidates_of_stored(_STAGING)}) "
-    "WHERE (scope_name, agent, user_id, session_id, memory_key) != "
-    f"{_OF_IDENTITY} ORDER BY distance ASC, {_NAMED_KEY} LIMIT 1 BY {_NAMED_KEY} "
+    "WHERE leg_name = {of_leg:String} AND (scope_name, agent, user_id, session_id, memory_key) "
+    f"!= {_OF_IDENTITY} ORDER BY distance ASC, {_NAMED_KEY} LIMIT 1 BY {_NAMED_KEY} "
     "LIMIT {k:UInt32}"
 )
-# The nearest servable heads of that vector in its scope by the exact scan of the
-# source, the vector's own key left out: what the recall check compares with. Only the
-# heads the staging partition of that scope holds a row of, as the document index's
-# check reads them.
-EXACT_NEIGHBOURS_STAGING = (
-    f"SELECT {_KEY_SELECT}, cosineDistance(embedding, {_stored_vector(_STAGING)}) AS distance "
-    f"FROM {_SOURCE} AND scope = {{of_scope:String}} AND {_INDEXABLE} "
-    f"AND {_CURSOR} != {_OF_IDENTITY} "
-    f"AND ({_KEY}) IN (SELECT {_KEY} FROM {_STAGING} WHERE {_OF_INDEX} "
-    "AND scope = {of_scope:String}) "
-    f"ORDER BY distance ASC, {_NAMED_KEY} LIMIT {{k:UInt32}}"
-)
+
+
+def _exact_neighbours(leg: Leg) -> str:
+    """The nearest servable heads of a stored vector of `leg` in its scope by the exact
+    scan of the source's `leg` vectors, the vector's own key left out: what the recall
+    check compares with. Only the heads the staging partition of that scope holds a
+    `leg` row of, as the document index's check reads them."""
+    return (
+        f"SELECT toString(scope) AS scope_name, agent, user_id, session_id, memory_key, "
+        f"version, '{leg}' AS leg_name, "
+        f"cosineDistance({_VECTOR[leg]}, {_stored_vector(_STAGING)}) AS distance "
+        f"FROM {_SOURCE} AND scope = {{of_scope:String}} AND {_TAKES[leg]} "
+        f"AND {_CURSOR} != {_OF_IDENTITY} "
+        f"AND ({_VERSION}, '{leg}') IN (SELECT {_KEY} FROM {_STAGING} WHERE {_OF_INDEX} "
+        "AND scope = {of_scope:String}) "
+        f"ORDER BY distance ASC, {_NAMED_KEY} LIMIT {{k:UInt32}}"
+    )
+
+
+EXACT_NEIGHBOURS_STAGING: Final[Mapping[str, str]] = {leg: _exact_neighbours(leg) for leg in LEGS}
 # The candidate read of a stored vector through the graphs of every staging partition
 # of the namespace, counted on the replica that runs it: it loads them there, which
 # the build measures the cache's growth by.
@@ -250,14 +315,39 @@ LOAD_PROBE_STAGING = (
     f"WHERE {_OF_INDEX} ORDER BY distance ASC LIMIT {{c:UInt32}})"
 )
 
+# The candidates of a memory search through the graph of one scope's partition: the
+# rows of either leg nearest to the query, then one per memory key, with the nearer of
+# its rows' distances and how many rows the graph gave of it. The graph's own `WHERE`
+# holds partition-key columns only, so ClickHouse filters nothing after the graph; a
+# key's rows are folded after it. The distance is exact: the graph's candidates are
+# rescored from the table's own full-precision column. A key may be proposed by a
+# version that is no longer its head: the keyed read that ranks the candidates decides.
+CANDIDATES = (
+    "SELECT agent, user_id, session_id, memory_key, min(distance) AS distance, count() AS n "
+    "FROM (SELECT agent, user_id, session_id, memory_key, "
+    "cosineDistance(embedding, {q:Array(Float32)}) AS distance "
+    f"FROM {_INDEX} WHERE {_OF_INDEX} AND scope = {{scope:String}} "
+    "ORDER BY distance ASC LIMIT {c:UInt32}) "
+    "GROUP BY agent, user_id, session_id, memory_key "
+    "ORDER BY distance ASC, agent, user_id, session_id, memory_key"
+)
+
 # The build's statements that read or fill one table, by whether it is the staging
-# table.
+# table, the walk's on both legs.
 _BUILD_READS: Final = {
     False: staging.BuildReads(MISSING, FILL, PARTITION_IDS, SAMPLE_ONE),
     True: staging.BuildReads(
         MISSING_STAGING, FILL_STAGING, PARTITION_IDS_STAGING, SAMPLE_ONE_STAGING
     ),
 }
+# The namespaces whose `method` row says `hnsw` in the index worker's own name
+# (`actor`): the rows the largest-first selection of an earlier release wrote, which no
+# admin chose. An admin's row carries the admin's actor.
+SELECTED = (
+    "SELECT org, namespace FROM loom.memory_vector_state FINAL "
+    f"WHERE slot = '{METHOD}' AND value = '{HNSW}' AND actor = {{actor:String}} "
+    "ORDER BY org, namespace"
+)
 # The namespaces that hold a row of the index table and no `method` row.
 ORPHANS = (
     "SELECT org, namespace FROM "
@@ -301,12 +391,42 @@ async def write_index_rows(
 ) -> None:
     """The index rows of a batch of `loom.memory_embeddings` rows, sent before the batch
     itself: every row that meets the row predicate, of a namespace `targets` names
-    (`read_targets`, `vector_index.index_rows`)."""
+    (`read_targets`, `vector_index.index_rows`), with its key row once every live
+    process runs the key leg's migration (`key_leg`)."""
+    if not targets:
+        return
+    client = ch or _default_client()
+    keys = await key_leg(client)
     out: list[dict[str, Any]] = []
     for org, of_org in targets.items():
-        out += index_rows((r for r in rows if r["org"] == org), targets=of_org)
+        out += index_rows((r for r in rows if r["org"] == org), targets=of_org, key_leg=keys)
     if out:
-        await insert_index_rows(out, ch=ch)
+        await insert_index_rows(out, ch=client)
+
+
+# Whether every live process runs `KEY_LEG_MIGRATION`, kept `KEY_LEG_CACHE_SECONDS`.
+# not a setting: how long a process may lag the end of a rollout, as the fleet gate's.
+KEY_LEG_CACHE_SECONDS: Final = 30.0
+_key_leg: TtlCache[int, bool] = TtlCache(
+    KEY_LEG_CACHE_SECONDS, name="memory.vector_key_leg", maxsize=1
+)
+
+
+async def key_leg(ch: _CHClient) -> bool:
+    """Whether a version's key row may be written: no live process of any deployment
+    sharing the store runs a schema below the key leg's migration. A beat that cannot be
+    read writes no key row, and is kept for no later call; a walk copies the rows a
+    write left out."""
+    ready = _key_leg.get(KEY_LEG_MIGRATION)
+    if ready is None:
+        try:
+            _age_ms, below_live = await instances.read_below(ch, KEY_LEG_MIGRATION)
+        except Exception as e:  # noqa: BLE001 — an unread fleet writes the value rows alone, never fails the write
+            log.warning("memory vector key leg: the fleet is unread: %s", error_summary(e))
+            return False
+        ready = not below_live
+        _key_leg.put(KEY_LEG_MIGRATION, ready)
+    return ready
 
 
 # --- The index build ---
@@ -357,12 +477,13 @@ async def missing(
     staged: bool = False,
     ch: _CHClient | None = None,
 ) -> int:
-    """The servable heads of a range that hold no index row, or no row of the staging
-    table with `staged`."""
-    rows = await (ch or _default_client()).query_all(
-        _BUILD_READS[staged].missing,
-        _range_params(org, namespace, model, dim, after, upto),
-        settings=SOURCE_SETTINGS,
+    """The index rows a range lacks, or rows of the staging table with `staged`: a
+    servable head's value row, and its key row once every live process runs the key
+    leg's migration."""
+    client = ch or _default_client()
+    sql = _BUILD_READS[staged].missing if await key_leg(client) else _VALUE_WALK[staged][0]
+    rows = await client.query_all(
+        sql, _range_params(org, namespace, model, dim, after, upto), settings=SOURCE_SETTINGS
     )
     return int(rows[0]["n"] or 0) if rows else 0
 
@@ -379,13 +500,15 @@ async def fill(
     staged: bool = False,
     ch: _CHClient | None = None,
 ) -> None:
-    """Copy the index rows of at most `rows` of those heads into the index table, or
-    the staging table with `staged`, inside ClickHouse: no vector passes through the
-    process, and the part is written without its graph. The statement runs at the
-    `background` traffic class's priority, below every read a request makes."""
+    """Copy at most `rows` of those index rows into the index table, or the staging
+    table with `staged`, inside ClickHouse: no vector passes through the process, and
+    the part is written without its graph. The statement runs at the `background`
+    traffic class's priority, below every read a request makes."""
+    client = ch or _default_client()
+    sql = _BUILD_READS[staged].fill if await key_leg(client) else _VALUE_WALK[staged][1]
     with statement_timeout(FILL_SECONDS):
-        await (ch or _default_client()).execute(
-            _BUILD_READS[staged].fill,
+        await client.execute(
+            sql,
             params={**_range_params(org, namespace, model, dim, after, upto), "rows": rows},
             settings={**traffic_class_settings("background"), **FILL_SETTINGS},
         )
@@ -476,6 +599,7 @@ def _key(row: dict[str, Any]) -> Key:
         str(row["session_id"]),
         str(row["memory_key"]),
         int(row["version"]),
+        str(row["leg_name"]),
     )
 
 
@@ -494,7 +618,8 @@ async def staging_sample(
     org: str, namespace: str, *, model: str, vectors: int, ch: _CHClient | None = None
 ) -> list[Key]:
     """The keys of up to `vectors` stored vectors of the staging table, spread by the
-    hash of the key."""
+    hash of the key: both legs in proportion, and at least `SAMPLE_PER_LEG` of each the
+    table holds."""
     rows = await (ch or _default_client()).query_all(
         SAMPLE_STAGING, params={"org": org, "ns": namespace, "model": model, "n": vectors}
     )
@@ -525,7 +650,7 @@ def _search_settings(candidate_list: int, seconds: int) -> dict[str, Any]:
 
 
 def _stored_params(org: str, namespace: str, model: str, of: Key) -> dict[str, Any]:
-    scope, agent, user_id, session_id, memory_key, version = of
+    scope, agent, user_id, session_id, memory_key, version, leg = of
     return {
         "org": org,
         "ns": namespace,
@@ -536,6 +661,7 @@ def _stored_params(org: str, namespace: str, model: str, of: Key) -> dict[str, A
         "of_session": session_id,
         "of_key": memory_key,
         "of_v": version,
+        "of_leg": leg,
     }
 
 
@@ -557,6 +683,42 @@ async def candidates_of_stored(
             CANDIDATES_OF_STORED,
             params={**_stored_params(org, namespace, model, of), "c": count},
             settings=_search_settings(candidate_list, seconds),
+        )
+
+
+async def candidates(
+    org: str,
+    namespace: str,
+    *,
+    model: str,
+    scope: str,
+    vector: Sequence[float],
+    count: int,
+    candidate_list: int,
+    seconds: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The memory keys of the scope's `count` index rows nearest to `vector`, nearest
+    first, each with its exact distance and its rows among them (`n`): a search's read
+    through the scope's graph. The read has `seconds`, in ClickHouse and in this
+    process. ClickHouse reads no graph for a `LIMIT` above
+    `max_limit_for_vector_search_queries` and scans instead, so the read allows its
+    own."""
+    with statement_timeout(seconds):
+        return await (ch or _default_client()).query_all(
+            CANDIDATES,
+            params={
+                "org": org,
+                "ns": namespace,
+                "model": model,
+                "scope": scope,
+                "q": list(vector),
+                "c": count,
+            },
+            settings={
+                **_search_settings(candidate_list, seconds),
+                "max_limit_for_vector_search_queries": count,
+            },
         )
 
 
@@ -595,8 +757,8 @@ async def staging_nearest_keys(
     keys: int,
     ch: _CHClient | None = None,
 ) -> dict[Key, float]:
-    """The nearest `keys` rows among the `count` candidates of the stored vector of
-    `of` in the staging table, without the rows of its own key."""
+    """The nearest `keys` rows of the leg of `of` among the `count` candidates of its
+    stored vector in the staging table, without the rows of its own key."""
     with statement_timeout(seconds):
         rows = await (ch or _default_client()).query_all(
             NEAREST_KEYS_STAGING,
@@ -616,10 +778,11 @@ async def staging_exact_neighbours(
     count: int,
     ch: _CHClient | None = None,
 ) -> dict[Key, float]:
-    """The keys of the `count` servable heads the staging table holds nearest to its
-    stored vector of `of`, in its scope by the exact scan, without its own key."""
+    """The keys of the `count` servable heads the staging table holds a row of the leg
+    of `of` for, nearest to its stored vector of `of` by the exact scan of that leg's
+    vectors in its scope, without its own key."""
     rows = await (ch or _default_client()).query_all(
-        EXACT_NEIGHBOURS_STAGING,
+        EXACT_NEIGHBOURS_STAGING[of[6]],
         params={**_stored_params(org, namespace, model, of), "dim": dim, "k": count},
         settings=SOURCE_SETTINGS,
     )
@@ -629,4 +792,10 @@ async def staging_exact_neighbours(
 async def orphans(*, ch: _CHClient | None = None) -> list[tuple[str, str]]:
     """Every (org, namespace) that holds a row of the index table and no `method` row."""
     rows = await (ch or _default_client()).query_all(ORPHANS)
+    return [(str(r["org"]), str(r["namespace"])) for r in rows]
+
+
+async def selected(*, actor: str, ch: _CHClient | None = None) -> list[tuple[str, str]]:
+    """Every (org, namespace) whose `method` row says `hnsw` in `actor`'s name."""
+    rows = await (ch or _default_client()).query_all(SELECTED, params={"actor": actor})
     return [(str(r["org"]), str(r["namespace"])) for r in rows]

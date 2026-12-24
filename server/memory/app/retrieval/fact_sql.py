@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from server.core.vectors import codes_state, patch_parts
@@ -159,6 +160,13 @@ def fact_columns(t: _FactRankTerms, key_axis: bool) -> str:
             e.last_reinforced_at AS last_reinforced_base"""
 
 
+def fact_limit(q: SearchQuery) -> int:
+    """The rows the fact statement returns: 4x top_k, at least 60, so weak semantic
+    candidates can rerank up on lexical and entity signals; the page is cut to top_k
+    after the statement returns."""
+    return max(int(q.top_k) * 4, 60)
+
+
 async def _fact_leg_sql(
     q: SearchQuery,
     ch: _CHClient,
@@ -166,12 +174,14 @@ async def _fact_leg_sql(
     params: dict[str, Any],
     t: _FactRankTerms,
     key_axis: bool,
+    *,
+    candidates: Sequence[tuple[str, str, str, str]] | None = None,
 ) -> str:
     """Phase 6 of `vector_search`: the fact leg's statement, on the key axis or off it.
-    Binds `internal_limit` into `params`."""
-    # Over-fetch 4× top_k (floor 60) so weak semantic candidates can rerank up
-    # on lexical / entity signals; truncate to top_k after the SQL returns.
-    internal_limit = max(int(q.top_k) * 4, 60)
+    Binds `internal_limit` into `params`. With no `candidates` it scans the scope. With
+    them, the (agent, user_id, session_id, memory_key) a graph proposed, it ranks those
+    keys' rows alone, exactly: few rows, so no codes."""
+    internal_limit = fact_limit(q)
     params["internal_limit"] = internal_limit
 
     order_clause = fact_order(q)
@@ -184,6 +194,13 @@ async def _fact_leg_sql(
     prewhere_keys = {"e.org = {org:String}", "e.scope = {scope:String}"}
     prewhere_clauses = [w for w in where if w in prewhere_keys]
     prewhere_clauses.insert(1, names_key_sql(q, params))
+    if candidates is not None:
+        # Identity columns too, so the keys narrow the read before FINAL as well.
+        prewhere_clauses.append(
+            "(e.agent, e.user_id, e.session_id, e.memory_key) IN "
+            "{fact_keys:Array(Tuple(String, String, String, String))}"
+        )
+        params["fact_keys"] = list(candidates)
     rest_clauses = [w for w in where if w not in prewhere_keys]
 
     from server.settings import settings as _vs_settings
@@ -199,7 +216,7 @@ async def _fact_leg_sql(
     # Off, the statement carries no vector settings: an exact scan. No table
     # has a vector index; the identity PREWHERE keeps the read to the tenant's
     # granules, and ClickHouse sorts their distances exactly.
-    codes_first = await fact_codes_first(ch, settings_obj=_vs_settings)
+    codes_first = candidates is None and await fact_codes_first(ch, settings_obj=_vs_settings)
     codes_sql = vector_search_settings(
         limit=internal_limit, quantized=codes_first, table="loom.memory_embeddings"
     )

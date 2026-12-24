@@ -226,8 +226,11 @@ BUILD_TIMES: Final = (
 # The rows a candidate read may fetch at full precision before a search scans instead.
 # not a setting: the build and the search must agree on it.
 RESCORING_BOUND_ROWS: Final = 40_000
-# The recall@10 a build must reach on the namespace's own vectors, against the exact scan.
+# The recall@10 a build must reach on the namespace's own vectors, against the exact scan;
+# on each leg of an index of more than one, whose recall by leg a `build` row's `detail`
+# holds under `RECALL_LEGS`.
 RECALL_FLOOR: Final = 0.95
+RECALL_LEGS: Final = "checked_recall_legs"
 # How long the staging table's part count may stay where it is before the build builds
 # a graph for each of the parts it has: merges that no longer lower it are not coming.
 # not a setting: it bounds a build's wait, never what it serves.
@@ -549,6 +552,19 @@ def kept_sample[K: Hashable](
         return left, int(held["hits"]), int(held["wanted"])
     except (KeyError, TypeError, ValueError):
         return [], 0, 0
+
+
+def kept_legs(held: object) -> dict[str, tuple[int, int]]:
+    """What a recall check that a pass cut kept beside its sample (`kept_sample`) for an
+    index of more than one leg: the hits and the exact neighbours of each leg; none
+    when the row holds none, or a value that is not one."""
+    legs = held.get("legs") if isinstance(held, dict) else None
+    if not isinstance(legs, dict):
+        return {}
+    try:
+        return {str(leg): (int(hits), int(wanted)) for leg, (hits, wanted) in legs.items()}
+    except (TypeError, ValueError):
+        return {}
 
 
 def neighbours_found(found: Mapping[Any, float], exact: Mapping[Any, float]) -> tuple[int, int]:

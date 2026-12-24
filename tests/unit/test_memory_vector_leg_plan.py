@@ -1,0 +1,326 @@
+"""How a memory search's fact statement ranks a scope by its vector method
+(`memory_vector_leg`), through fakes of the state, the graph read and ClickHouse.
+
+A defect these fail on: a scope whose method is not `hnsw` whose statement changes; a
+graph read for a past record time, a mode that ranks by more than the distance, a
+widened status or type, a readable shadow, an unbuilt, unvouched or failing graph, a
+page past the candidate ceiling or rows past the rescoring bound; filters that keep a
+small share of the scope read through the graph, or a share counted on every search;
+a graph's keys ranked from the codes or outside the identity `PREWHERE`; a short page
+of a graph that had more to give served as it is; and a report that names none of it.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from server.core.vectors.index import domain as vi
+from server.core.vectors.index import state as index_state
+from server.memory.app.retrieval import memory_vector_leg as leg
+from server.memory.app.retrieval import vector_search
+from server.memory.app.retrieval.fact_rank import _FactRankTerms
+from server.memory.app.retrieval.fact_sql import _fact_leg_sql, fact_limit
+from server.memory.domain.search_sql import _build_where
+from server.memory.domain.search_types import SearchQuery
+from server.settings import settings
+
+ORG, NS = "acme", "team"
+KEYS = [("_shared", "-", "-", "deploy_window"), ("_shared", "-", "-", "release_day")]
+
+
+def _q(**over: Any) -> SearchQuery:
+    base: dict[str, Any] = {
+        "org": ORG,
+        "namespace": NS,
+        "scope": "shared",
+        "agent": "bot",
+        "embedding_model": "m",
+        "query_vec": [0.1] * 8,
+        "top_k": 10,
+    }
+    return SearchQuery(**{**base, **over})
+
+
+class _Verified:
+    def __init__(self, why: str = "", rescored: int = 100) -> None:
+        self.why, self.rescored = why, rescored
+        self.states = {NS: self}
+
+    def refusal(self, namespace: str, *, model: str, width: int) -> str:
+        return self.why
+
+    def rescored_rows(self) -> int:
+        return self.rescored
+
+
+class _CH:
+    """Answers the filter count with `kept` of `n` rows and every other read with
+    `rows`, recording each statement."""
+
+    def __init__(self, kept: int = 0, n: int = 0, rows: list[list[dict]] | None = None) -> None:
+        self.kept, self.n = kept, n
+        self.rows = list(rows or [])
+        self.calls: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
+
+    async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
+        self.calls.append((sql, dict(params or {}), dict(kw.get("settings") or {})))
+        if "countIf(" in sql:
+            return [{"kept": self.kept, "n": self.n}]
+        return self.rows.pop(0) if self.rows else []
+
+    def counts(self) -> list[tuple[str, dict[str, Any], dict[str, Any]]]:
+        return [c for c in self.calls if "countIf(" in c[0]]
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch):
+    """A namespace whose method row says `hnsw`, its build `ready` and vouched for, and a
+    graph that proposes `KEYS`, each from two rows, out of `count` asked."""
+    leg.reset_skips()
+    held: dict[str, Any] = {
+        "values": {("team", "method"): "hnsw", ("team", "build"): vi.READY},
+        "verified": _Verified(),
+        "rows": [
+            {"agent": a, "user_id": u, "session_id": s, "memory_key": k, "n": 2}
+            for a, u, s, k in KEYS
+        ],
+        "reads": [],
+        "fail": None,
+    }
+
+    async def slot_values(spec: Any, org: str) -> index_state.SlotValues:
+        return index_state.SlotValues(held["values"])
+
+    async def verified_states(spec: Any, org: str) -> Any:
+        return held["verified"]
+
+    async def candidates(org: str, namespace: str, **kw: Any) -> list[dict[str, Any]]:
+        held["reads"].append({"org": org, "namespace": namespace, **kw})
+        if held["fail"] is not None:
+            raise held["fail"]
+        return held["rows"]
+
+    monkeypatch.setattr(index_state, "slot_values", slot_values)
+    monkeypatch.setattr(index_state, "verified_states", verified_states)
+    monkeypatch.setattr(leg.repo, "candidates", candidates)
+    monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", None)
+    yield held
+    leg.reset_skips()
+
+
+async def _plan(q: SearchQuery, ch: _CH | None = None) -> leg.MemoryLegPlan:
+    where, params = _build_where(q)
+    return await leg.plan_leg(q, where, params, ch=ch or _CH())  # type: ignore[arg-type]
+
+
+async def test_a_ready_graph_proposes_its_keys_nearest_first(world: dict[str, Any]) -> None:
+    plan = await _plan(_q())
+    assert plan.fact_keys == tuple(KEYS) and plan.full is False
+    assert (plan.leg.method, plan.leg.skipped, plan.leg.fallback) == ("hnsw", None, None)
+    (read,) = world["reads"]
+    count = vi.candidate_count(fact_limit(_q()))
+    assert (read["scope"], read["model"], read["count"]) == ("shared", "m", count)
+    assert read["candidate_list"] == max(settings.vector_hnsw_ef_search, count)
+    assert read["seconds"] == vi.SEARCH_READ_SECONDS
+
+
+@pytest.mark.parametrize(
+    ("values", "default", "method", "skipped"),
+    [
+        ({}, "codes_first", "codes_first", None),
+        ({}, "exact", "exact", None),
+        ({}, "hnsw", "codes_first", None),  # a class default no build begins for
+        ({("team", "method"): "exact"}, "codes_first", "exact", None),
+        (
+            {("team", "method"): vi.BRUTE_FORCE, ("team", "build"): vi.READY},
+            "codes_first",
+            "codes_first",
+            None,
+        ),
+        ({("team", "method"): "hnsw"}, "codes_first", "codes_first", vi.SKIP_BUILDING),
+    ],
+    ids=["default", "exact-default", "hnsw-default", "exact-row", "cleared", "building"],
+)
+async def test_a_scope_no_graph_serves_is_scanned_by_its_method(
+    world: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    values: dict,
+    default: str,
+    method: str,
+    skipped: str | None,
+) -> None:
+    monkeypatch.setattr(settings, "vector_method_default_memory", default)
+    world["values"] = values
+    plan = await _plan(_q())
+    assert (plan.leg.method, plan.scan, plan.leg.skipped) == (method, method, skipped)
+    assert plan.fact_keys is None and world["reads"] == []
+
+
+@pytest.mark.parametrize(
+    ("over", "skipped"),
+    [
+        ({"as_of_set": ("SELECT 1", {})}, vi.SKIP_VERSION_RESOLVED),
+        ({"search_mode": "lexical"}, vi.SKIP_FILTERED),
+        ({"search_mode": "bm25_hybrid"}, vi.SKIP_FILTERED),
+        ({"search_mode": "graph"}, vi.SKIP_FILTERED),
+        ({"search_mode": "temporal"}, vi.SKIP_FILTERED),
+        ({"include_superseded": True}, vi.SKIP_FILTERED),
+        ({"memory_type": "reflection"}, vi.SKIP_FILTERED),
+        ({"top_k": 40}, vi.SKIP_PAGE_SIZE),
+    ],
+)
+async def test_a_request_the_graph_cannot_answer_is_scanned_with_why(
+    world: dict[str, Any], over: dict[str, Any], skipped: str
+) -> None:
+    plan = await _plan(_q(**over))
+    assert (plan.leg.method, plan.leg.skipped, plan.fact_keys) == ("codes_first", skipped, None)
+    assert world["reads"] == []
+
+
+@pytest.mark.parametrize(
+    ("verified", "skipped"),
+    [
+        (None, vi.SKIP_UNVERIFIED),
+        (_Verified(why=vi.SKIP_UNVERIFIED), vi.SKIP_UNVERIFIED),
+        (_Verified(rescored=vi.RESCORING_BOUND_ROWS), vi.SKIP_MERGING),
+    ],
+    ids=["unread", "stale", "merging"],
+)
+async def test_a_graph_nothing_vouches_for_is_scanned_with_why(
+    world: dict[str, Any], verified: Any, skipped: str
+) -> None:
+    world["verified"] = verified
+    plan = await _plan(_q())
+    assert (plan.leg.skipped, plan.fact_keys) == (skipped, None)
+
+
+async def test_a_failed_read_is_scanned_and_the_scope_skipped_a_while(
+    world: dict[str, Any],
+) -> None:
+    world["fail"] = TimeoutError("past the limit")
+    assert (await _plan(_q())).leg.skipped == vi.SKIP_FAILED
+    world["fail"] = None
+    assert (await _plan(_q())).leg.skipped == vi.SKIP_FAILED
+    assert len(world["reads"]) == 1
+    # Another scope of the namespace is read.
+    assert (await _plan(_q(scope="private", agent="*"))).leg.method == "hnsw"
+
+
+async def test_filters_that_keep_a_small_share_are_scanned(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "vector_filter_postfilter_min_share", 0.1)
+    ch = _CH(kept=5, n=100)
+    plan = await _plan(_q(user_id="u1"), ch)
+    assert (plan.leg.method, plan.leg.skipped) == ("codes_first", vi.SKIP_FILTERED)
+    ((sql, params, _),) = ch.counts()
+    assert "countIf(e.user_id = {user_id:String})" in sql
+    assert "FROM loom.memory_embeddings AS e FINAL PREWHERE e.org = {org:String}" in sql
+    assert params["user_id"] == "u1" and "q" not in params
+    stop = f"max_execution_time = {leg.SHARE_COUNT_SECONDS}, timeout_overflow_mode = 'break'"
+    assert stop in sql
+    # The count is kept: the same filters send none again.
+    await _plan(_q(user_id="u1"), ch)
+    assert len(ch.counts()) == 1
+    await _plan(_q(user_id="u2"), ch)
+    assert len(ch.counts()) == 2
+
+
+async def test_filters_that_keep_enough_ask_for_more_candidates(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "vector_filter_postfilter_min_share", 0.1)
+    monkeypatch.setattr(settings, "vector_filter_fetch_multiplier", 2.0)
+    plan = await _plan(_q(user_id="u1"), _CH(kept=50, n=100))
+    base = vi.candidate_count(fact_limit(_q()))
+    assert (plan.leg.method, plan.leg.fallback) == ("hnsw", vi.SKIP_FILTERED)
+    assert world["reads"][0]["count"] == min(base * 2, settings.vector_index_candidate_ceiling)
+
+
+async def test_the_terms_every_search_carries_are_no_filter(world: dict[str, Any]) -> None:
+    """The identity, the model, the index's own row terms, the clock's and the plain
+    namespace term: no count, and a graph read of the base count."""
+    q = _q()
+    where, _ = _build_where(q)
+    assert leg._filters(q, where) == []
+    ch = _CH()
+    plan = await _plan(q, ch)
+    assert plan.leg.method == "hnsw" and ch.counts() == []
+
+
+def _terms() -> _FactRankTerms:
+    from server.memory.app.retrieval.fact_rank import _fact_boost_terms, _fact_rank_tail
+
+    q = _q()
+    _, params = _build_where(q)
+    t = _fact_boost_terms(q, params)
+    t.rank_score_expr = "1.0 - distance"
+    _fact_rank_tail(q, params, t)
+    return t
+
+
+async def test_the_keys_are_ranked_exactly_inside_the_identity_prewhere(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "vector_search_quantized_codes", True)
+    q = _q()
+    where, params = _build_where(q)
+    sql = await _fact_leg_sql(q, _CH(), where, params, _terms(), False, candidates=KEYS)  # type: ignore[arg-type]
+    prewhere = sql.split("PREWHERE", 1)[1].split("WHERE", 1)[0]
+    assert "(e.agent, e.user_id, e.session_id, e.memory_key) IN {fact_keys:" in prewhere
+    assert params["fact_keys"] == KEYS
+    assert "vector_search_use_quantized_codes" not in sql
+    assert "LIMIT {internal_limit:UInt32}" in sql
+
+
+def _plan_of(full: bool, fallback: str | None = None) -> leg.MemoryLegPlan:
+    from server.knowledge.app.vector_index_read import LegPlan
+
+    return leg.MemoryLegPlan(
+        LegPlan(NS, "hnsw", count=480, fallback=fallback), "codes_first", tuple(KEYS), full
+    )
+
+
+@pytest.mark.parametrize(
+    ("full", "fallback", "rows", "reads", "method", "skipped"),
+    [
+        (True, None, 1, 2, "codes_first", vi.SKIP_FAILED),
+        (True, vi.SKIP_FILTERED, 1, 2, "codes_first", vi.SKIP_FILTERED),
+        (False, None, 1, 1, "hnsw", None),  # the graph gave every row it holds
+        (True, None, 3, 1, "hnsw", None),
+    ],
+)
+async def test_a_short_page_of_a_graph_with_more_to_give_is_scanned(
+    full: bool, fallback: str | None, rows: int, reads: int, method: str, skipped: str | None
+) -> None:
+    sent: list[str] = []
+
+    async def read(sql: str) -> list[dict[str, Any]]:
+        sent.append(sql)
+        return [{"memory_key": "k"}] * (rows if sql == "graph" else 3)
+
+    async def scan_sql() -> str:
+        return "scan"
+
+    with leg.reporting() as report:
+        got = await leg.fact_rows(_plan_of(full, fallback), read, "graph", scan_sql, limit=3)
+    assert len(sent) == reads and len(got) == (3 if reads == 2 else rows)
+    assert report.ranked == {NS: method}
+    assert report.skipped == ({NS: skipped} if skipped else {})
+    assert [v.model_dump(exclude_none=True) for v in report.legs()] == [
+        {"namespace": NS, "method": method, **({"skipped": skipped} if skipped else {})}
+    ]
+
+
+async def test_a_search_ranks_the_graphs_keys_and_reports_it(world: dict[str, Any]) -> None:
+    hit = {"memory_key": "deploy_window", "memory_type": "preference", "content_excerpt": "x"}
+    ch = _CH(rows=[[{**hit, "distance": 0.2, "rank_score": 0.8}]])
+    with leg.reporting() as report:
+        await vector_search(_q(execution_planes=["fact"]), ch=ch)  # type: ignore[arg-type]
+    fact = [c for c in ch.calls if "loom.memory_embeddings AS e" in c[0]]
+    assert len(fact) == 1
+    sql, params, _ = fact[0]
+    assert "IN {fact_keys:" in sql and params["fact_keys"] == KEYS
+    assert report.ranked == {NS: "hnsw"} and report.skipped == {}

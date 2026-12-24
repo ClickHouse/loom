@@ -13006,6 +13006,26 @@ in ClickHouse as before.
      the migration that creates the tables, and the mixed-version gate does not check
      this rule.
 
+596. **A memory version's key row is written once every process runs the key leg's
+     migration** (`396_memory_vector_key_leg.sql`: the column `leg` of
+     `loom.memory_vectors` and `loom.memory_vectors_staging`;
+     `vector_index.KEY_LEG_MIGRATION`): N writes a second index row of a memory version,
+     its key vector, and its build's fill and recall check take both legs. N-1 knows no
+     `leg`: its recall check would take a key row for a neighbour of a value vector, and
+     its counts a key row for a second row of its key. So N writes no key row, at a write
+     or in a fill, while `loom.instances` holds a live process below migration 396, as
+     one read of the heartbeats kept 30 seconds says; an unread fleet writes none. Once
+     N-1 is gone, each ready index's next audit copies the key rows the writes left out.
+     N's memory search reads a scope's graph where its `method` row says `hnsw` and N-1
+     scans it: both serve the scope's live heads under the same rank expression, the
+     graph within its recall. N's first index pass writes `brute_force`, which N-1 reads
+     as the scan, over each memory `method` row its worker wrote `hnsw` in its own name.
+     A rollback needs nothing beyond rule 595's: N-1's audit counts a key row as a row
+     held twice and builds that index again from an empty partition, with value rows
+     alone. `tests/unit/test_memory_vector_writes.py` checks the gate and
+     `tests/unit/test_memory_vector_legs.py` that it names the migration that adds the
+     column, and the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

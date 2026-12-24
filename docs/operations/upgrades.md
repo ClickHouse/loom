@@ -267,10 +267,29 @@ files.
 
 A write's conflict check reads its candidate vectors on the namespace's memory vector
 method: the namespace's memory `method` row, or `LOOM_VECTOR_METHOD_DEFAULT_MEMORY` where
-it has none. No other read takes that method or that setting. On `exact`, every write
-reads its candidates at full precision, which on a large namespace costs several times
-the CPU of a codes-first read. An install that set the setting to `exact` sets it to
-`codes_first` before the upgrade unless it wants that cost on every write.
+it has none. Memory search takes the same method ([next section](#memory-search-reads-its-graphs)).
+On `exact`, every write reads its candidates at full precision, which on a large
+namespace costs several times the CPU of a codes-first read. An install that set the
+setting to `exact` sets it to `codes_first` before the upgrade unless it wants that cost
+on every write.
+
+## Memory search reads its graphs
+
+Memory search ranks each scope by the namespace's memory vector method. A scope whose
+method is `hnsw` and whose graph is ready is ranked from the keys its graph proposes; any
+other scope is ranked by the scan it was ranked by before
+([vector methods of memory scopes](../architecture/memory-architecture.md#vector-methods-of-memory-scopes)).
+
+An earlier release picked the largest namespaces for a memory graph and wrote their
+`method` rows itself. The first pass of `memory_vector_index` after the upgrade writes
+`brute_force` over each memory `method` row that says `hnsw` in the worker's own name,
+so those namespaces are ranked by the scan again and their graphs are dropped. A
+namespace that should keep its graph gets an `hnsw` row of the operator's own.
+
+The migration adds the column `leg` to `loom.memory_vectors` and
+`loom.memory_vectors_staging`: metadata only. A memory version's key vector gets an index
+row of its own once no process below the migration is live, and the next audit of each
+ready index copies the key rows written before then.
 
 ## Session search's word indexes and statistics
 

@@ -967,10 +967,10 @@ Each class has a default method, the live setting `LOOM_VECTOR_METHOD_DEFAULT_<C
 `hnsw` for documents and `codes_first` for every other class, which reads a table whose
 column carries no codec (`code_chunks_prefix`, `query_nodes`, `events`, or every table of
 an install without the codec) exactly. A setting admits only the methods this release
-serves for its class: `exact`, `codes_first` and, for documents, `hnsw`.
-`knowledge.vector_search_status` reports every class's default. No search reads them yet;
-the memory default sets the method of a write's conflict check candidate read in a
-namespace with no `method` row.
+serves for its class: `exact`, `codes_first` and, for documents and memory, `hnsw`.
+`knowledge.vector_search_status` reports every class's default. The document and memory
+defaults set the method of a search, and the memory default that of a write's conflict
+check candidate read, in a namespace with no `method` row; no search reads the others.
 
 A class's slots are rows of `chunk_vector_state` (under the Postgres authority, its
 Postgres table), or of `memory_vector_state` for memory. The namespace-wide scope of
@@ -983,7 +983,9 @@ never parsed; the `vector_class` column (default `documents`) lets a read filter
 its own takes the namespace-wide row, a stored `default` is the class default with no
 such fallback, a stored `brute_force` is the class's scan, and a method this release
 does not serve for the class (`ivf`) or a word it does not know is served as the scan.
-`hnsw` serves once its `build` row is `ready`, and an unreadable state serves the scan.
+`hnsw` serves once its `build` row is `ready` (for memory's `private` and `shared`
+scopes, the namespace-wide `build` row: one build fills both partitions), and an
+unreadable state serves the scan.
 A writer of a slot of another class or scope, or of a method other than `hnsw` and
 `brute_force`, waits until every live process runs the migration that adds
 `vector_class` (`METHOD_SLOTS_MIGRATION`, [rolling upgrades rule 480](rolling-upgrades.md#the-rules)).
@@ -1902,18 +1904,31 @@ primary-key ranges a read selects and resolves versions under `FINAL`.
 ### The memory vector index
 
 `memory_vectors` is the index table of `memory_embeddings`, with its state in
-`memory_vector_state` (`server/memory/domain/vector_index.py`). It is built and verified,
-and no search reads it yet. It shares the document index's build, its state slots and
-its checks (`server/core/vectors/index/`); what differs is below.
+`memory_vector_state` (`server/memory/domain/vector_index.py`). It shares the document
+index's build, its state slots and its checks (`server/core/vectors/index/`); what
+differs is below. Memory search reads it for a scope whose method is `hnsw`
+([vector methods of memory scopes](memory-architecture.md#vector-methods-of-memory-scopes)).
 
 **One partition per `(org, namespace, embedding_model, scope)`.** A search reads either a
-namespace's private rows or its shared rows, so each scope has its own graph. A row is
-the 6-tuple `(scope, agent, user_id, session_id, memory_key, version)`, its `created_at`
-and a copy of its vector. Every version is its own row, so the table needs no `FINAL`.
+namespace's private rows or its shared rows, so each scope has its own graph. One build
+of the namespace fills both, under the namespace's `build` row. A row is the 7-tuple
+`(scope, agent, user_id, session_id, memory_key, version, leg)`, its `created_at` and a
+copy of a vector: the version's value vector (`leg` `value`), or its key vector (`key`).
+Every version is its own row, so the table needs no `FINAL`.
+
+**Two legs.** A version whose key vector has the build's width gets a key row beside its
+value row, so a query near a memory's key finds it as the fact statement's key axis
+does. The key rows are written once no process below migration 396 is live
+([rolling upgrades](rolling-upgrades.md)); until then the index holds value rows alone.
+The recall check samples both legs, at least ten rows of each the staging table holds,
+scores each one against the exact scan of its own source column, and passes a graph
+only when each leg reaches the floor; the `build` row keeps each leg's recall under
+`checked_recall_legs`.
 
 **The row predicate.** A row goes in for a `memory_embeddings` version that has no
 tombstone, a status an unfiltered search serves, a type it reads, and the model and the
-width the namespace's `build` row names. A stub (no vector yet) gets none. The index
+width the namespace's `build` row names. A stub (no vector yet) gets none, and a version
+with no key vector of that width gets no key row. The index
 rows of a batch are inserted before the batch itself, in blocks of at most 100
 partitions, at the three statements that insert search documents, from the state of
 each org read before the write takes any lock
@@ -1923,7 +1938,7 @@ write before any search document goes in.
 **Dead rows and their bound.** An index row that is not the servable head of its key is
 dead: a revised version, the version under a tombstone, a key the store no longer
 holds. The audit counts them one batch of keys at a time. The index is built again from
-an empty partition when it holds more dead rows than live ones, or a key twice. There
+an empty partition when it holds more dead rows than live ones, or a row twice. There
 is no age bound: a dead row is the vector of a version `memory_embeddings` still holds,
 so it holds nothing its source does not. A namespace rebuilds after about as many
 indexed revisions as it holds heads.
@@ -1969,7 +1984,9 @@ A tombstone keeps the row's version and its vector in `memory_embeddings`, so it
 no change in the index: the audit counts the copy dead.
 
 **Which namespaces get an index.** A namespace whose `method` row says `hnsw`; the
-worker `memory_vector_index` writes no such row. Its build takes a build slot and
+worker `memory_vector_index` writes no such row, and writes `brute_force` over each
+one an earlier release's selection wrote in its name
+([upgrades](../operations/upgrades.md#memory-search-reads-its-graphs)). Its build takes a build slot and
 counts against the same memory budget as the document index's, since both index tables
 share ClickHouse's index cache, and the partitions are bounded by what that budget
 holds. A budget of `0` turns both indexes off and drops every partition. An operator
