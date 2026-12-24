@@ -4347,7 +4347,11 @@ in ClickHouse as before.
      (`memory.get_by_id`, `memory.update_by_id`, `decision.review`, and `memory.verify` and
      `memory.apply_everywhere` by `memory_id`) leave a soft-deleted namespace out of the
      holders of the id, where N-1 counts it; while the directory cannot be read N answers
-     such an op as for a missing row and marks the request the server's failure. So during
+     such an op as for a missing row and marks the request the server's failure. N's
+     removal request, correction plan and decision extractor name the namespace of the
+     memory they read or tag by id and act on its row there, soft-deleted or not, where
+     N-1 resolves the id alone and answers them as for a missing row while two namespaces
+     the caller reaches hold it. So during
      the rollout an N-1 replica still
      reads a soft-deleted namespace the caller's claim or grants reach in those places, a
      restricted one an N sign-in names included, its `namespace.list_mine` offers that
@@ -4356,13 +4360,15 @@ in ClickHouse as before.
      the row of an id only a soft-deleted namespace holds; once every replica runs N, none
      of this happens. An N dashboard
      lands only on a claim `namespace.list_mine` lists, so served by N-1 it may open on
-     such a namespace. After a rollback N-1 serves those reads again, and a token N minted
+     such a namespace. After a rollback N-1 serves those reads, and the reads and writes
+     by id, again, and a token N minted
      keeps the name until it expires, as a token minted before the delete does. A delete
      or a claim release reaches N's reads at once in the server process that served it
      and within 30 seconds in every other process (`namespace_kinds._TTL_S`), as a
      namespace brought back does. `tests/integration/test_soft_deleted_reach.py`,
-     `tests/unit/test_id_namespace.py` and `tests/integration/test_restored_memory_ids.py`
-     check N's side, and the mixed-version gate does not check this rule.
+     `tests/unit/test_id_namespace.py`, `tests/unit/test_by_id_named_namespace.py` and
+     `tests/integration/test_restored_memory_ids.py` check N's side, and the mixed-version
+     gate does not check this rule.
 
 210. **An undecided write disputes nothing, and a decision disputes no idea** (no
      migration): N leaves an undecided row out of every dispute. Its own `conflict` or

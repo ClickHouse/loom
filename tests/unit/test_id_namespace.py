@@ -4,8 +4,9 @@ soft-deleted namespace holds none."""
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Collection
-from typing import Any
+from typing import Any, NamedTuple
 
 import pytest
 
@@ -25,44 +26,52 @@ pytestmark = pytest.mark.asyncio
 _SOFT_DELETED = id_namespace.soft_deleted
 
 
+class _Wired(NamedTuple):
+    """What a wired lookup did: each mark of the request as the server's failure, and the
+    namespaces whose grant it asked, in order."""
+
+    noted: list[bool]
+    asked: list[str]
+
+
 def _wire(
     monkeypatch: pytest.MonkeyPatch,
     holders: list[str],
     reach: dict[str, bool | None],
     deleted: Collection[str] | None = (),
     role: Role = Role.WRITER,
-) -> list[bool]:
+) -> _Wired:
     """`reach`: each holder's verdict, None for a grant that could not be read; `deleted`:
-    the org's soft-deleted namespaces, None for a directory that could not be read;
-    returns whether the request was marked the server's failure, once it ran."""
-    noted: list[bool] = []
+    the org's soft-deleted namespaces, None for a directory that could not be read."""
+    wired = _Wired([], [])
 
     async def _holders(org: str, memory_id: str, **_: Any) -> list[str]:
         return holders
 
     async def _reach(org: str, ns: str, asked: Role = Role.VIEWER) -> bool | None:
         assert asked is role
-        assert ns not in (deleted or ()), "the grant of a soft-deleted holder was asked"
+        wired.asked.append(ns)
         return reach.get(ns, False)
 
     async def _deleted(org: str) -> frozenset[str]:
         if deleted is None:
-            raise BackendUnavailableError("unreadable", operation="kind_map")
+            unread = BackendUnavailableError("unreadable", operation="kind_map")
+            raise unread from ConnectionError("the text of the cause")
         return frozenset(deleted)
 
     monkeypatch.setattr(memory_repo, "namespaces_of_id", _holders)
     monkeypatch.setattr("server.auth.authz.row_reach", _reach)
     monkeypatch.setattr(id_namespace, "soft_deleted", _deleted)
     monkeypatch.setattr(
-        "server.auth.fail_closed.note_answered_unverified", lambda: noted.append(True)
+        "server.auth.fail_closed.note_answered_unverified", lambda: wired.noted.append(True)
     )
-    return noted
+    return wired
 
 
 async def test_the_one_reachable_holder_answers(monkeypatch: pytest.MonkeyPatch) -> None:
-    noted = _wire(monkeypatch, ["a", "b"], {"b": True})
+    wired = _wire(monkeypatch, ["a", "b"], {"b": True})
     assert await namespace_for_id("o", "m", Role.WRITER, strong=True) == "b"
-    assert noted == []
+    assert wired.noted == []
 
 
 async def test_two_reachable_holders_answer_none(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -74,9 +83,9 @@ async def test_an_unverified_holder_is_the_servers_failure_whatever_the_others(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Choosing `b` past an unread grant on `a` could pick the wrong one of two."""
-    noted = _wire(monkeypatch, ["a", "b"], {"a": None, "b": True})
+    wired = _wire(monkeypatch, ["a", "b"], {"a": None, "b": True})
     assert await namespace_for_id("o", "m", Role.WRITER, strong=True) is None
-    assert noted == [True]
+    assert wired.noted == [True]
 
 
 async def test_a_soft_deleted_copy_leaves_the_id_to_its_other_holder(
@@ -84,66 +93,94 @@ async def test_a_soft_deleted_copy_leaves_the_id_to_its_other_holder(
 ) -> None:
     """Fails when a namespace `namespace.delete` soft-deleted still counts as a holder:
     the caller reaches a source and the deleted copy restored from it, so the id would
-    answer as a missing one until the copy is erased."""
-    noted = _wire(monkeypatch, ["copy", "source"], {"source": True}, deleted={"copy"})
+    answer as a missing one until the copy is erased. The copy's grant is not asked."""
+    both = {"copy": True, "source": True}
+    wired = _wire(monkeypatch, ["copy", "source"], both, deleted={"copy"})
     request_work.begin()
     assert await namespace_for_id("o", "m", Role.WRITER, strong=True) == "source"
     assert request_work.row_namespace() == ("o", "source")
-    assert noted == []
+    assert wired == ([], ["source"])
 
 
 async def test_a_soft_deleted_namespace_holds_no_id(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when an op by id lands in a soft-deleted namespace, which only a call that
-    names it reaches: the id's one holder is deleted, so the id answers as a missing
-    one, the holder's grant is not asked and no namespace is noted for the call's row."""
-    noted = _wire(monkeypatch, ["gone"], {}, deleted={"gone"})
+    names it reaches: the id's one holder is deleted and the caller reaches it, so the
+    id answers as a missing one, the holder's grant is not asked and no namespace is
+    noted for the call's row."""
+    wired = _wire(monkeypatch, ["gone"], {"gone": True}, deleted={"gone"})
     request_work.begin()
     assert await namespace_for_id("o", "m", Role.WRITER, strong=True) is None
     assert request_work.row_namespace() is None
-    assert noted == []
+    assert wired == ([], [])
 
 
-async def test_an_unread_directory_is_the_servers_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_an_unread_directory_is_the_servers_failure(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     """Fails when a holder is chosen while the soft-deleted namespaces could not be
-    read: `b` may be a deleted copy, and its source another holder left unread."""
-    noted = _wire(monkeypatch, ["b"], {"b": True}, deleted=None)
+    read: `b` may be a deleted copy, and its source another holder left unread. Or when
+    the failed read leaves no log line: the answer is a missing id's."""
+    wired = _wire(monkeypatch, ["b"], {"b": True}, deleted=None)
     request_work.begin()
-    assert await namespace_for_id("o", "m", Role.WRITER, strong=True) is None
+    with caplog.at_level(logging.WARNING, logger=id_namespace.__name__):
+        assert await namespace_for_id("o\nrg", "m", Role.WRITER, strong=True) is None
     assert request_work.row_namespace() is None
-    assert noted == [True]
+    assert wired == ([True], [])
+    (line,) = caplog.messages
+    # The org escaped, the class of the cause, none of its text.
+    assert "o\\nrg" in line and "ConnectionError" in line and "the text" not in line
+
+
+async def test_an_unread_directory_is_logged_for_a_caller_with_no_request(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a worker's lookup, which has no request to mark, leaves no trace of a
+    directory it could not read: its rows then read as deleted with no cause named."""
+    _wire(monkeypatch, ["b"], {"b": True}, deleted=None)
+    assert request_work.current() is None
+    with caplog.at_level(logging.WARNING, logger=id_namespace.__name__):
+        assert await id_namespace.without_soft_deleted("o", ["b"]) == []
+    assert len(caplog.messages) == 1
 
 
 async def test_an_id_no_namespace_holds_reads_no_directory(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """An id held nowhere is a missing one whatever the directory says: it is not read,
-    so an unreadable one marks no request."""
-    noted = _wire(monkeypatch, [], {}, deleted=None)
-    assert await namespace_for_id("o", "m", Role.WRITER, strong=True) is None
-    assert noted == []
+    so an unreadable one marks no request and logs nothing."""
+    wired = _wire(monkeypatch, [], {}, deleted=None)
+    with caplog.at_level(logging.WARNING, logger=id_namespace.__name__):
+        assert await namespace_for_id("o", "m", Role.WRITER, strong=True) is None
+    assert wired.noted == [] and caplog.messages == []
 
 
 async def test_a_read_of_the_past_by_id_leaves_a_soft_deleted_namespace_out(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the lookup of an id with no live head names a soft-deleted namespace
-    whose history holds it: a read by id at another time would serve that namespace's
-    versions, or count it as a second holder beside the source's history."""
+    whose history holds it and the caller reaches: a read by id at another time would
+    count it as a second holder beside the source's history, or serve its versions
+    where it alone holds the id."""
     from server.memory.app import handlers
     from server.memory.store import past_time as past_time_store
 
-    async def _history(org: str, memory_id: str) -> list[str]:
-        return ["copy", "source"]
+    history = ["copy", "source"]
 
-    noted = _wire(monkeypatch, [], {"source": True}, deleted={"copy"}, role=Role.VIEWER)
+    async def _history(org: str, memory_id: str) -> list[str]:
+        return history
+
+    both = {"copy": True, "source": True}
+    wired = _wire(monkeypatch, [], both, deleted={"copy"}, role=Role.VIEWER)
     monkeypatch.setattr(past_time_store, "namespaces_of_id", _history)
     request_work.begin()
     assert await handlers._history_namespace_of_id("o", _MID) == "source"
     assert request_work.row_namespace() == ("o", "source")
-    assert noted == []
-    _wire(monkeypatch, [], {}, deleted={"copy", "source"}, role=Role.VIEWER)
-    monkeypatch.setattr(past_time_store, "namespaces_of_id", _history)
+    assert wired == ([], ["source"])
+    history.remove("source")
+    request_work.begin()
     assert await handlers._history_namespace_of_id("o", _MID) is None
+    assert request_work.row_namespace() is None
+    assert wired == ([], ["source"])
 
 
 async def test_a_read_by_id_serves_no_row_of_a_soft_deleted_namespace(
@@ -158,7 +195,7 @@ async def test_a_read_by_id_serves_no_row_of_a_soft_deleted_namespace(
     async def _row(*_a: Any, **_k: Any) -> Any:
         raise AssertionError("a row of a soft-deleted namespace was read by its id")
 
-    _wire(monkeypatch, ["gone"], {}, deleted={"gone"}, role=Role.VIEWER)
+    _wire(monkeypatch, ["gone"], {"gone": True}, deleted={"gone"}, role=Role.VIEWER)
     monkeypatch.setattr(memory_repo, "get_by_id", _row)
     out = await handlers.handle_memory_get_by_id(MemoryGetByIdInput(org="o", memory_id=_MID))
     assert (out.found, out.namespace, out.memory_key) == (False, "", "")

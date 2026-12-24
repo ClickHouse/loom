@@ -61,12 +61,15 @@ def reset_cache() -> None:
 
 
 def forget(org: str, namespace: str = "") -> None:
-    """Expire `org`'s snapshot in this process, after a write that soft-deleted `namespace`:
-    the next read sees the row on any replica (`own_write_reads`), and a read already under
-    way caches nothing (`_read`). A failed read still serves the expired snapshot, which
-    counts `namespace` deleted. Other processes see it within `_TTL_S`, as every process
-    sees a row brought back, which only hides it longer. Under Postgres the name is read
-    again at the next use, and other processes hear the write's notice."""
+    """Expire `org`'s snapshot in this process, after a write that soft-deleted `namespace`
+    or, with none named, brought a row back: the next read sees the row on any replica
+    (`own_write_reads`), and a read already under way caches nothing (`_read`). A fan-out
+    whose read fails is still served the expired snapshot, which counts `namespace`
+    deleted. Other processes see the write within `_TTL_S`; until then a row brought
+    back stays out of their fan-outs and, for an op addressed by a memory id alone, out
+    of the holders of its ids, so such an op acts on the id's other holder. Under
+    Postgres the name is read again at the next use, and other processes hear the
+    write's notice."""
     if pg.enabled():
         listened = _listened.kept(org)
         if listened is not None and namespace:
@@ -154,7 +157,7 @@ async def _read(org: str, *, fail_closed: bool = False) -> Directory:
     hit = _cache.get(org)
     if hit is not None and hit[0] > now:
         return hit[1]
-    from server.core.ch import get_client, own_write_reads
+    from server.core.ch import decision_reads, get_client, own_write_reads
 
     client = get_client()
     if getattr(client, "_client", "absent") is None:
@@ -163,7 +166,9 @@ async def _read(org: str, *, fail_closed: bool = False) -> Directory:
             raise _unreadable()
         return Directory(configured_kinds(org))
     try:
-        with own_write_reads():  # a read after `forget` sees the delete on every replica
+        # Sequential: a read after `forget` sees the write on every replica. A decision
+        # read: a short answer keeps a soft-deleted holder of a memory id.
+        with own_write_reads(), decision_reads():
             rows = await client.query_all(
                 """
                 SELECT namespace, kind, active

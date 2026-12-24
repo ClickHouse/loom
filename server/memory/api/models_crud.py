@@ -1785,9 +1785,9 @@ class MemoryUpdateByIdInput(BaseModel):
 
 
 class MemoryUpdateByIdOutput(BaseModel):
-    # False when memory_id has no live row in a namespace the caller can write, that
-    # namespace is soft-deleted, or the caller can write more than one holding a live row
-    # of it (a restored namespace keeps the ids; use memory.update by key there).
+    # False when memory_id has no live row in a namespace the caller can write that is
+    # not soft-deleted, or the caller can write more than one holding a live row of it
+    # (a restored namespace keeps the ids; use memory.update by key there).
     updated: bool
     # Nanosecond version of the written row; 0 when nothing was written.
     new_version: int = 0
@@ -2204,9 +2204,8 @@ class MemoryVerifyInput(BaseModel):
 
 class MemoryVerifyOutput(BaseModel):
     # False when the row does not exist, has expired or the caller cannot write its
-    # namespace; by memory_id, also when the caller can write more than one live
-    # namespace holding it (a restored namespace keeps the ids; pass namespace +
-    # memory_key). A soft-deleted namespace holds no id: its row is found by key alone.
+    # namespace; by memory_id, also when that namespace is soft-deleted or the caller
+    # can write several holding it (a restore keeps ids; pass namespace + memory_key).
     found: bool
     # False only when revoking a row with no attestation: every attestation writes a
     # version, a repeat by the same actor too.

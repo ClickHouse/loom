@@ -250,8 +250,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     from server.memory.app import handlers as memory_handlers
 
-    async def by_id(input: Any) -> Any:
-        return w.memories.get(input.memory_id, SimpleNamespace(found=False, namespace=None))
+    async def by_id(input: Any, *, in_namespace: str) -> Any:
+        # As the read by id answers it: the row of the namespace the request names.
+        held = w.memories.get(input.memory_id)
+        found = held is not None and held.namespace == in_namespace
+        return held if found else SimpleNamespace(found=False)
 
     monkeypatch.setattr(memory_handlers, "handle_memory_get_by_id", by_id)
 

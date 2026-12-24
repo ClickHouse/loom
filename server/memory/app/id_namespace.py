@@ -2,34 +2,61 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import BackendUnavailableError, ValidationError
+from server.core.logging_config import log_value
 from server.core.naming import WILDCARD_REFUSED
 from server.operations.base import Role
 
 if TYPE_CHECKING:
     from server.memory.store import MemoryRow
 
+log = logging.getLogger(__name__)
+
 
 async def namespace_for_id(
     org: str, memory_id: str, role: Role = Role.VIEWER, *, strong: bool
 ) -> str | None:
     """The one namespace holding a live head of `memory_id` (restored namespaces keep the
-    ids, soft-deleted ones hold none: `without_soft_deleted`) that the caller reaches
-    with `role`; None when it reaches none or several, or a holder's grant or the
-    directory could not be read. `strong`: the holders are read current. The one it
-    answers is noted for the call's ledger row (`request_work.note_row_namespace`)."""
+    ids) that the caller reaches with `role`, as `one_reached_holder` answers it.
+    `strong`: the holders are read current."""
     import server.memory.store as memory_repo
+
+    holders = await memory_repo.namespaces_of_id(org, memory_id, strong=strong)
+    return await one_reached_holder(org, holders, role)
+
+
+async def one_reached_holder(
+    org: str, holders: Sequence[str], role: Role = Role.VIEWER
+) -> str | None:
+    """The one of `holders`, the namespaces that hold a memory id, that the caller reaches
+    with `role`, soft-deleted ones left out (`without_soft_deleted`); None when it reaches
+    none or several, or a holder's grant or the directory could not be read."""
+    return await _one_reached(org, await without_soft_deleted(org, holders), role)
+
+
+async def namespace_named(org: str, namespace: str, role: Role = Role.VIEWER) -> str | None:
+    """`namespace`, which an in-process caller of an op by id read the row in, when the
+    caller reaches it with `role`; None when it does not or its grant could not be read,
+    as `one_reached_holder` answers for one holder. The call names the namespace, so a
+    soft-deleted one is reached."""
+    return await _one_reached(org, [namespace], role)
+
+
+async def _one_reached(org: str, namespaces: Sequence[str], role: Role) -> str | None:
+    """The one of `namespaces` the caller reaches with `role`, noted for the call's ledger
+    row (`request_work.note_row_namespace`); None when it reaches none or several, or,
+    noted as the server's failure, when a grant could not be read."""
     from server.auth.authz import row_reach
     from server.auth.fail_closed import note_answered_unverified
     from server.core import request_work
 
-    holders = await memory_repo.namespaces_of_id(org, memory_id, strong=strong)
     reachable: list[str] = []
-    for ns in await without_soft_deleted(org, holders):
+    for ns in namespaces:
         verdict = await row_reach(org, ns, role)
         if verdict is None:
             note_answered_unverified()
@@ -46,16 +73,23 @@ async def without_soft_deleted(org: str, holders: Sequence[str]) -> list[str]:
     """`holders` without the namespaces `namespace.delete` soft-deleted, which hold no
     memory id: an op by id names no namespace, and only a call that names a soft-deleted
     one reaches it, so deleting a restored copy leaves its ids to the namespace it was
-    taken from. None of them, noted as the server's failure, when the directory cannot
-    be read: a holder kept on a guess could be the deleted copy. An id nobody holds
-    reads no directory."""
+    taken from. None of them, logged and noted as the server's failure, when the directory
+    cannot be read: a holder kept on a guess could be the deleted copy. An id nobody
+    holds reads no directory."""
     from server.auth.fail_closed import note_answered_unverified
 
     if not holders:
         return []
     try:
         gone = await soft_deleted(org)
-    except BackendUnavailableError:
+    except BackendUnavailableError as e:
+        # The answer is a missing id's and a worker has no request to mark: the log names it.
+        log.warning(
+            "the soft-deleted namespaces of org %s could not be read (%s): "
+            "a memory id held there answers as missing",
+            log_value(org),
+            type(e.__cause__ or e).__name__,
+        )
         note_answered_unverified()
         return []
     return [ns for ns in holders if ns not in gone]

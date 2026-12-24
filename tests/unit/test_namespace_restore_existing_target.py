@@ -345,6 +345,59 @@ async def test_an_admin_restore_reactivates_the_row_it_found(wire) -> None:
     assert row["classification"] == "restricted" and row["password_hash"] == "hash"
 
 
+def _directory_read_before_the_delete(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """This process's unexpired read of the org's namespace directory, taken while the
+    namespace was live: another process served its delete."""
+    from server.identity.app import namespace_kinds
+
+    seen = namespace_kinds.Directory({NS: "memory"})
+    monkeypatch.setitem(namespace_kinds._cache, ORG, (float("inf"), seen))
+    return seen
+
+
+@pytest.mark.asyncio
+async def test_a_restore_that_brings_a_namespace_back_expires_this_processes_directory(
+    wire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when this process's read of the org's soft-deleted namespaces outlives a
+    restore that brought one back: an op by memory id served here leaves a namespace it
+    counts deleted out of the holders of its ids. Or when the expired read counts the
+    namespace deleted, which a read that then fails would serve a fan-out."""
+    from server.identity.app import namespace_kinds
+
+    install, grants = wire
+    grants[(ORG, NS, "owner@x")] = Role.ADMIN
+    install(_deleted_row(), "owner@x", Role.ADMIN)
+    seen = _directory_read_before_the_delete(monkeypatch)
+    out = await namespace_snapshot.handle_namespace_restore(_restore_input())
+    assert out.restored is True
+    assert namespace_kinds._cache[ORG] == (0.0, seen)
+
+
+@pytest.mark.asyncio
+async def test_a_register_that_brings_a_namespace_back_expires_this_processes_directory(
+    wire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when this process's read of the org's soft-deleted namespaces outlives a
+    register that brought one back, or when the expired read counts the namespace
+    deleted, as for a restore. A register of a live namespace expires nothing."""
+    from server.identity.app import namespace_kinds
+
+    install, grants = wire
+    grants[(ORG, NS, "owner@x")] = Role.ADMIN
+    ch = install(_deleted_row(), "owner@x", Role.ADMIN)
+    seen = _directory_read_before_the_delete(monkeypatch)
+    back = NamespaceRegisterInput(org=ORG, namespace=NS, owner_email="owner@x", active=True)
+    await h.handle_namespace_register(back)
+    (row,) = ch.rows_for("loom.namespaces")
+    assert row["active"] is True
+    assert namespace_kinds._cache[ORG] == (0.0, seen)
+    ch.namespace_row = row
+    monkeypatch.setitem(namespace_kinds._cache, ORG, (float("inf"), seen))
+    await h.handle_namespace_register(back)
+    assert namespace_kinds._cache[ORG] == (float("inf"), seen)
+
+
 def test_register_keeps_created_at_and_duplicate_threshold() -> None:
     now = datetime(2026, 9, 28, 12, 0, 0)
     inp = NamespaceRegisterInput(org=ORG, namespace=NS, owner_email="owner@x")

@@ -195,6 +195,11 @@ alike, coverage included. `memory.history` applies the same rules: it lists a re
 a delete aside, only where a read of that version would serve it or answer with its
 marker.
 
+`memory.get_by_id` finds the id's namespace as a read with no time field does, so it
+leaves a soft-deleted namespace out: an id only such a namespace holds answers as one
+that never existed, and `memory.get` with the namespace and key reads it
+([snapshots](./history-and-provenance.md#snapshots-namespacesnapshot-and-namespacerestore)).
+
 ## Lists
 
 `memory.list` with `known_as_of`, `as_of` or both lists what the scope held then. Each

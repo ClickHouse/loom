@@ -1055,11 +1055,18 @@ one of them is served that one. Address such a memory by namespace and key (`mem
 
 Deleting the copy with `namespace.delete`, or [erasing](./retention-and-erasure.md#erasure)
 it, ends this. A soft-deleted namespace holds no memory id, so the id answers from the
-source again: at once on the server process that served the delete and within 30 seconds
-on every other, as the delete reaches every call that names no namespace
-([restricted namespaces](../../architecture/security.md#restricted-namespaces)). The
-deleted copy's own rows are read by namespace and key; `namespace.register` with
-`active=true` brings the copy back, and with it both holders of each id.
+source again: at once on the server process that served the delete, and on every other
+process once its read of the organization's namespaces expires. That read lasts 30
+seconds; under the Postgres authority each process hears the delete instead, and one that
+missed the notice keeps its read for up to `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`
+([cache generations](../../architecture/storage-layout.md#cache-generations)). The
+deleted copy's own rows are read by namespace and key, and `namespace.register` with
+`active=true` brings the copy back, and with it both holders of each id, reaching each
+process as the delete does. An id read in the copy while it is soft-deleted, or after it
+is brought back in a process whose read has not expired, names the source's memory when
+it is sent by id alone (a missing one for a caller who does not reach the source), so
+`memory.update_by_id` with it revises the source's row: write the copy's row by namespace
+and key (`memory.update`).
 
 A restore into a namespace with a
 [required regression suite](../regression-suites.md#require-passing-results) is refused

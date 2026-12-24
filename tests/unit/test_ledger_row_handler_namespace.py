@@ -610,7 +610,8 @@ def test_a_read_of_the_past_by_id_notes_the_one_namespace_whose_history_holds_it
     async def _holders(_org: str, _memory_id: str) -> list[str]:
         return ["gone", "other"]
 
-    async def _reach(_org: str, namespace: str) -> bool | None:
+    async def _reach(_org: str, namespace: str, role: Role) -> bool | None:
+        assert role is Role.VIEWER
         return reach.get(namespace, False)
 
     monkeypatch.setattr(past_time_store, "namespaces_of_id", _holders)
@@ -1322,9 +1323,12 @@ def _filed_as(row: Any) -> tuple[Any, ...]:
 
 
 _NOTE_CALLS = ("note_row_namespace", "drop_row_namespace")
-# The calls that find the namespace of the row a call acts on, beside a check that
-# passes `files_row` and a function that notes the namespace itself.
-_FINDS_THE_NAMESPACE = ("namespace_for_id", "_history_namespace_of_id")
+# The calls that find the namespace of the row a call acts on (by its id among the live
+# heads, by its id in the history, or as an in-process caller names it), beside a check
+# that passes `files_row` and a function that notes the namespace itself.
+_FINDS_THE_NAMESPACE = ("namespace_for_id", "_history_namespace_of_id", "namespace_named")
+# The one function those lookups answer through, which notes the namespace for them.
+_NOTES_FOR_THE_LOOKUPS = "_one_reached"
 
 
 class _Sites(ast.NodeVisitor):
@@ -1335,8 +1339,9 @@ class _Sites(ast.NodeVisitor):
     argument names; `finders` are the functions that find the namespace, and `calls` each
     call of the file: the function called, the one that calls it, and whether the call
     passes `files_row`. A function that calls `note_row_namespace` itself is a finder
-    too, outside `server/auth` (the check every `files_row` goes through) and the
-    `_FINDS_THE_NAMESPACE` lookups, whose callers are the finders."""
+    too, outside `server/auth` (the check every `files_row` goes through), the
+    `_FINDS_THE_NAMESPACE` lookups, whose callers are the finders, and the function
+    those lookups answer through (`_NOTES_FOR_THE_LOOKUPS`)."""
 
     finders: set[tuple[str, str]]
     calls: set[tuple[str, tuple[str, str], bool]]
@@ -1370,7 +1375,7 @@ class _Sites(ast.NodeVisitor):
         notes = (
             called == "note_row_namespace"
             and not self.file.startswith("server/auth/")
-            and "".join(self.enclosing[-1:]) not in _FINDS_THE_NAMESPACE
+            and "".join(self.enclosing[-1:]) not in (*_FINDS_THE_NAMESPACE, _NOTES_FOR_THE_LOOKUPS)
         )
         if files_row or called in _FINDS_THE_NAMESPACE or notes:
             self.finders.add(where)
@@ -1420,7 +1425,7 @@ def _callers_of(finder: tuple[str, str]) -> set[tuple[str, str]]:
 def test_the_rows_namespace_is_noted_only_by_a_check_that_passed() -> None:
     """Fails when a call site in `server/` that decides the namespace of a ledger row is
     added, moved or removed without this list. `request_work.note_row_namespace` is called
-    by the five checks that note the namespace they admitted the caller on, once each.
+    by the four checks that note the namespace they admitted the caller on, once each.
     `files_row` is passed by the checks of the fourteen functions listed, which decide the
     namespace of the row their call acts on (`readable_repository` passes on what its
     caller chose), and by no other check of those files. The transport passes it once,
@@ -1436,8 +1441,7 @@ def test_the_rows_namespace_is_noted_only_by_a_check_that_passed() -> None:
         ("note_row_namespace", "server/auth/authz.py", "row_in_scope"): 1,
         ("note_row_namespace", "server/code/app/draft_doc.py", "_require_target"): 1,
         ("note_row_namespace", "server/identity/app/namespace.py", "handle_namespace_register"): 1,
-        ("note_row_namespace", "server/memory/app/handlers.py", "_history_namespace_of_id"): 1,
-        ("note_row_namespace", "server/memory/app/id_namespace.py", "namespace_for_id"): 1,
+        ("note_row_namespace", "server/memory/app/id_namespace.py", "_one_reached"): 1,
         ("files_row", "server/code/app/draft_targets.py", "handle_code_draft_targets"): 1,
         ("files_row", "server/code/app/repo_scope.py", "readable_repository"): 1,
         ("files_row", "server/code/app/repo_scope.py", "requested_repository"): 1,
@@ -1554,8 +1558,8 @@ _CHECKS_A_STORED_ANSWER = {("server/transport/gates.py", "_stored_answer_admitte
 
 def test_every_op_that_finds_a_rows_namespace_asks_that_namespaces_history_rules() -> None:
     """Fails when a function of `server/` finds the namespace of the row a call acts on
-    (`namespace_for_id`, the past-time lookup, a check that passes `files_row`, or its
-    own `note_row_namespace` call outside `server/auth`) and is
+    (`namespace_for_id`, the past-time lookup, `namespace_named`, a check that passes
+    `files_row`, or its own `note_row_namespace` call outside `server/auth`) and is
     neither one of the functions of `_ASKS_THE_RULES` nor a finder of `_FINDS_IT_FOR`,
     nor the transport's check of the namespace a stored answer records; or
     when a function that calls such a finder, in the finder's file or in another, is not

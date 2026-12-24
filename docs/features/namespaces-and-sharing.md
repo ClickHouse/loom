@@ -250,7 +250,11 @@ operation addressed by a memory id alone, such as `memory.get_by_id`, names no n
 it answers as for a missing memory for a row of a soft-deleted namespace, which
 `memory.get` by key still reads
 ([snapshots](memory/history-and-provenance.md#snapshots-namespacesnapshot-and-namespacerestore)).
-`namespace.register` with `active=true` reactivates it. A namespace with an active
+A call that names the namespace beside the id reads the row there: a removal request
+(`knowledge.reports.request_removal`) and a correction plan (`knowledge.corrections.*`)
+filed in a soft-deleted namespace find the memories they name. `decision.review` finds a
+decision by its id alone, so it answers 404 for one that `decision.review_queue` lists
+there. `namespace.register` with `active=true` reactivates the namespace. A namespace with an active
 [legal hold](memory/retention-and-erasure.md#legal-holds) is not deleted:
 `namespace.delete` and `collection.delete` answer 423 `LEGAL_HOLD` naming the holds until
 they are released.
