@@ -337,7 +337,7 @@ def test_a_document_takes_a_check_and_one_users_document_does_not(
     team.call("knowledge.delete", source_uri=uri)
     gone = team.set("", read["content_sha256"], **target, objects=ORDERS[:1])
     assert gone.status_code == 404, gone.text
-    detached = team.refused("knowledge.schema_checks.set", **target, objects=[])
+    detached = team.detach("", **target)
     assert detached.status_code == 200, detached.text
     assert detached.json() == {"changed": True, "item": None}
     assert [r["event"] for r in _rows(ch_client, team.org)] == ["define", "remove"]
