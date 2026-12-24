@@ -23,8 +23,10 @@ revoked reaches the orgs here. Of the rest:
   copy lapses then. A person's subject of that form that is no UUID (a digest, say),
   revoked for good, is copied too, and revokes the person in every org here;
 - SCIM's outright deactivation of a subject is a person's: it lands as the subject's
-  revocation in each absorbed org (`revocation.in_org_key`), until the same time, and
-  leaves another org's account of that name here alone;
+  revocation in each absorbed org (`revocation.in_org_key`), until the same time and with
+  SCIM's reason and revoker, and leaves another org's account of that name here alone.
+  SCIM here does not lift it: `loom revoke-token --subject --org --issued-before` gives
+  the person back in that org;
 - any other outright revocation (a person's subject, another issuer's token id) refuses the
   absorb until this deployment revokes the same key outright, lapsing no sooner
   (`refusal`), which `loom revoke-token --jti` writes. The person would sign in here
@@ -52,6 +54,7 @@ from typing import Any
 from server.auth import revocation
 from server.cli import move_ch
 from server.core import ch, ch_params, governance_journal
+from server.core.datetimes import as_aware_utc
 
 # `jwt.new_jti`'s token ids: 128 random bits as 32 hex characters.
 TOKEN_ID = re.compile(r"[0-9a-f]{32}")
@@ -120,20 +123,24 @@ def _in_each_org(row: Row, orgs: Collection[str]) -> list[Row]:
 def carried(rows: Sequence[Row], orgs: Collection[str], bots: Collection[str]) -> list[Row]:
     """The rows of `rows` the absorb copies (`verdict`), SCIM's outright deactivation of a
     subject that names no org as its revocation in each org, and one that names neither an
-    org nor a bot without its reason and revoker. A key two rows land on keeps the two
-    revocations (`union`), so the copy writes each key once. `bots`: the names of the bots
-    it carries."""
+    org nor a bot without its reason and revoker. A deactivation that lands on the key of
+    the org's own revocation of the subject is folded into it (`union`), which keeps the
+    org's reason, so the copy writes each key once whatever order the rows were read in.
+    `bots`: the names of the bots it carries."""
     folded = {b.lower() for b in bots}
     out: dict[str, Row] = {}
+    deactivated: list[Row] = []
     for r in rows:
         if not verdict(r, orgs, folded):
             continue
-        named = revocation.key_org(r.key) or revocation.key_bot(r.key)
-        if not named:
-            r = replace(r, reason="", revoked_by="")
-        scim = not named and r.issued_before is None and r.key.startswith(revocation.SCIM_PREFIX)
-        for c in _in_each_org(r, orgs) if scim else [r]:
-            out[c.key] = union(c, out.get(c.key))
+        if revocation.key_org(r.key) or revocation.key_bot(r.key):
+            out[r.key] = r
+        elif r.issued_before is None and r.key.startswith(revocation.SCIM_PREFIX):
+            deactivated.extend(_in_each_org(r, orgs))
+        else:
+            out[r.key] = replace(r, reason="", revoked_by="")
+    for d in deactivated:
+        out[d.key] = union(d, out.get(d.key))
     return list(out.values())
 
 
@@ -149,8 +156,6 @@ def refusal(
     """Why the absorb cannot go on while the source revokes outright a subject that names no
     org and this deployment does not revoke it outright until as late (`here`: its unexpired
     rows); a revocation here for good covers any."""
-    from server.core.datetimes import as_aware_utc
-
     held: dict[str, datetime] = {}
     for r in here:
         if r.issued_before is None:

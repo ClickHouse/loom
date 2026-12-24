@@ -178,8 +178,8 @@ of those stores.
 The copy turns each table's triggers off while it empties and fills it, which only the
 table's owner may do, so the move's role owns the target's tables. That includes the
 governance journal, whose triggers refuse every other change: give the journal to its own
-owner role ([governance journal store](backup-and-recovery.md#governance-journal-store)) after the move, as on the
-source.
+owner role ([governance journal store](backup-and-recovery.md#governance-journal-store))
+after the move, as on the source.
 
 ## A large deployment
 

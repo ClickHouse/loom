@@ -159,9 +159,9 @@ def test_a_revocation_here_that_lapses_first_does_not_clear_the_refusal() -> Non
 
 def test_a_scim_deactivation_lands_as_a_revocation_in_each_absorbed_org() -> None:
     """Fails when SCIM's deactivation of a subject that names no org refuses, lands under
-    its own key (every org here), or misses an absorbed org: the source's IdP deactivated
-    the person in its deployment, and another org's account of that name here is another
-    person's."""
+    its own key (every org here), misses an absorbed org or loses SCIM's reason: the
+    source's IdP deactivated the person in its deployment, and another org's account of
+    that name here is another person's."""
     forever = revocation.revocation_expiry(None)
     scim = _row(
         revocation.SCIM_PREFIX + "jo@corp.example",
@@ -176,18 +176,20 @@ def test_a_scim_deactivation_lands_as_a_revocation_in_each_absorbed_org() -> Non
     )
     for row in got.values():
         assert (row.issued_before, row.expires_at, row.version) == (None, forever, 4)
-        assert (row.reason, row.revoked_by) == ("", "")  # the source's row named no org
+        assert (row.reason, row.revoked_by) == ("deprovisioned", "scim:idp")
     assert ar.refusal([scim], ["acme"], [], []) is None
     # A cutoff from SCIM ends only tokens issued before it, and is copied as it is.
     cut = _row(revocation.SCIM_PREFIX + "jo@corp.example", _AT)
     assert [r.key for r in ar.carried([cut], ["acme"], [])] == [cut.key]
-    # The org's own cutoff of the subject and SCIM's deactivation land on one key, written
-    # once, outright and until the later expiry, under the org's reason.
+    # The org's own revocation of the subject and SCIM's deactivation land on one key,
+    # written once, outright and until the later expiry, under the org's reason, in either
+    # order the rows were read. The org's cutoff is a key of its own.
     own = _row(revocation.CUTOFF_PREFIX + revocation.in_org_key("acme", "jo@corp.example"), _AT)
     in_org = _row(revocation.in_org_key("acme", "jo@corp.example"), reason="left", version=2)
-    (one,) = ar.carried([scim, in_org], ["acme"], [])
-    assert (one.key, one.issued_before, one.expires_at) == (in_org.key, None, forever)
-    assert (one.reason, one.version) == ("", 4)
+    for read in ([scim, in_org], [in_org, scim]):
+        (one,) = ar.carried(read, ["acme"], [])
+        assert (one.key, one.issued_before, one.expires_at) == (in_org.key, None, forever)
+        assert (one.reason, one.version) == ("left", 4)
     assert len(ar.carried([own, scim, in_org], ["acme"], [])) == 2
 
 

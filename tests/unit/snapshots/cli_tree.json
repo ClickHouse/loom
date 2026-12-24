@@ -69008,7 +69008,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "The `jti` claim: retires exactly one token. Every token from `loom mint-token` (printed with --json / --save) and the admin endpoint carries one; a gateway's token may not — use --subject. It writes the key as given, which names no org: a subject's name given here retires every token whose sub it is, in every org (what `loom instance absorb` asks for a person the source revoked that way).",
+       "help": "The `jti` claim: retires exactly one token. Every token from `loom mint-token` (printed with --json / --save) and the admin endpoint carries one; a gateway's token may not — use --subject. It writes the key as given: a person's subject given here names no org, so it retires every token whose sub it is, in every org (what `loom instance absorb` asks for a person the source revoked that way).",
        "metavar": null
       },
       {

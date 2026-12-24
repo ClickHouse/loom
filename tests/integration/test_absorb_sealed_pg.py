@@ -605,8 +605,8 @@ async def test_the_orgs_revocations_in_one_org_land_with_their_kind(
     """A subject's revocation in the org and its cutoff, stored past their prefix under the
     `in_org` and `in_org_cutoff` kinds, land with their kind, reason and revoker. Another
     org's stays behind, an org whose `/` the key percent-encodes included. SCIM's
-    deactivation of a person lands as the subject's revocation in the org, without its
-    reason and revoker."""
+    deactivation of a person lands as the subject's revocation in the org, with its reason
+    and revoker."""
     source, target = pair
     await _seed(source, SOURCE_ROOT)
     insert = (
@@ -636,7 +636,14 @@ async def test_the_orgs_revocations_in_one_org_land_with_their_kind(
     )
     assert sorted(tuple(r) for r in rows) == [
         ("in_org", "acme/ann@acme.example", "acme/ann@acme.example", True, "left", revoker),
-        ("in_org", "acme/jo@corp.example", "acme/jo@corp.example", True, "", ""),
+        (
+            "in_org",
+            "acme/jo@corp.example",
+            "acme/jo@corp.example",
+            True,
+            "deprovisioned",
+            "scim:idp",
+        ),
         (
             "in_org_cutoff",
             "acme/bob@acme.example",

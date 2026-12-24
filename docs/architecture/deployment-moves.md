@@ -720,11 +720,11 @@ merge`.
   org column, so the absorb reads which org a key names as the source's own listing does
   (an end user's `<org>/user:<id>` under its own key, an operator cutoff's or SCIM's, an
   org admin removal, an org SCIM deactivation, a subject's revocation in one org or its
-  cutoff, whose org the key percent-encodes) and which bot, and copies the unexpired
-  rows of the orgs and of the bots it carries before the identity tables: in the last
-  pass's Postgres transaction under the Postgres authority, last, as each row takes the
-  next revocation seq that this deployment's delta reads follow; with ClickHouse alone,
-  just before the first identity table, the bots', in each last pass. The bot copy and the
+  cutoff, whose org the key percent-encodes) and which bot, and copies the unexpired rows
+  of the orgs and of the bots it carries before the identity tables: in the last pass's
+  Postgres transaction under the Postgres authority, last, as each row takes the next
+  revocation seq that this deployment's delta reads follow; with ClickHouse alone, just
+  before the first identity table, the bots', in each last pass. The bot copy and the
   revocation copy take one read of the names other orgs' bots hold here
   (`consolidate_ch.Absorb.held`), so both leave out the same source bots. An org admin
   removal counts for every org its key starts with, as an org name kept from before the
@@ -735,30 +735,32 @@ merge`.
   ends only tokens issued before it, in every org here, and an issuer both deployments
   trust signs tokens that verify here too. A token id of Loom's form is copied, as it
   revokes nothing else here and an org's own issuer may mint one. An issuer may also give
-  a person a subject of that form, an undashed UUID, and the row records no kind, so a
-  key that reads as an undashed UUID and never lapses, as a person revoked for good does,
+  a person a subject of that form, an undashed UUID, and the row records no kind, so a key
+  that reads as an undashed UUID and never lapses, as a person revoked for good does,
   refuses as below: one random token id in eight reads as one, so a token id the source
   revoked for good may refuse too, which revoking it here settles. Such a key revoked
   until a given time is copied, and the copy lapses then. A person's subject of that form
   that is no UUID (a digest, say) revoked for good is copied as a token id, and revokes
-  the person in every org here. Both copies leave their reason and revoker behind, as
-  this deployment's org admins list such rows. An `sa:` subject of no bot the absorb
-  carries is a token the source minted or another org's bot here, so it stays behind.
-  SCIM's outright deactivation of a subject that names no org is a person's: it lands as
-  the subject's revocation in each absorbed org (`revocation.in_org_key`), until the same
-  time, without its reason and revoker, and another org's account of that name here keeps
-  working; a key two rows land on keeps both revocations. Any other subject revoked
-  outright that names no org (a person, by name under a build before revocations named
-  their org or by `loom revoke-token --jti`, or another issuer's token id) holds in every
-  org of the source deployment: every pass refuses, naming each such subject, until this
-  deployment revokes the same key outright too, in the same case, as the token gates match
-  a key exactly, and until as late, or for good (`loom revoke-token --jti <subject>`, the
-  one command that writes a person's key of no org); that revokes it in every org here. A
-  copy would make that decision for this deployment's other orgs, and leaving the row
-  behind would let the person sign in here again. A copy as a revocation in each absorbed
-  org would not hold for another issuer's token id, which the token gates check on its own
-  key alone. The refusal offers waiting for the source's revocations to lapse only when
-  each of them does.
+  the person in every org here. Both copies leave their reason and revoker behind, as this
+  deployment's org admins list such rows. An `sa:` subject of no bot the absorb carries is
+  a token the source minted or another org's bot here, so it stays behind. SCIM's outright
+  deactivation of a subject that names no org is a person's: it lands as the subject's
+  revocation in each absorbed org (`revocation.in_org_key`), until the same time, with
+  SCIM's reason and revoker, and another org's account of that name here keeps working.
+  One that lands on the key of the org's own revocation of the subject is folded into it,
+  under the org's reason. This deployment's SCIM does not lift it;
+  `loom revoke-token --subject --org --issued-before` gives the person back in an org. Any
+  other subject revoked outright that names no org (a person, by name under a build before
+  revocations named their org or by `loom revoke-token --jti`, or another issuer's token
+  id) holds in every org of the source deployment: every pass refuses, naming each such
+  subject, until this deployment revokes the same key outright too, in the same case, as
+  the token gates match a key exactly, and until as late, or for good
+  (`loom revoke-token --jti <subject>`, the one command that writes a person's key of no
+  org); that revokes it in every org here. A copy would make that decision for this
+  deployment's other orgs, and leaving the row behind would let the person sign in here
+  again. A copy as a revocation in each absorbed org would not hold for another issuer's
+  token id, which the token gates check on its own key alone. The refusal offers waiting
+  for the source's revocations to lapse only when each of them does.
 
 ## Tests
 
