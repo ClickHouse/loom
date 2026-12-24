@@ -2225,7 +2225,9 @@ async def handle_knowledge_upsert(
 
     `stamp`: the authorship an in-process rewrite (a speaker erasure's, as `process:erasure`
     with the head's identity) or a write whose label names a person (as that person) stores;
-    None stamps the caller's (`authorship`). Never a field of the op, and refused beside `author`.
+    None stamps the caller's (`authorship`). It decides who wrote the row alone: only
+    `rewrite` keeps the head's kind and class. Never a field of the op, and refused beside
+    `author`.
 
     `carry_original`: false for a speaker erasure's rewrite, whose new version serves no
     original download (the head's bytes hold the removed turns). Never a field of the op.
@@ -2259,7 +2261,6 @@ async def handle_knowledge_upsert(
     labelled write's label state), so a refused write leaves none. Never a field of the op.
     """
     _refuse_upsert_args(input, stamp, author, moved_from)
-    keep_kind = stamp is not None or rewrite  # before the stamp below is the caller's
     input = input.model_copy(update={"metadata": folded_metadata(input)})
     input, refused = _with_decisions(input)
     stated = "" if author and author_kind is None else author_kind  # a worker's item: none
@@ -2290,7 +2291,7 @@ async def handle_knowledge_upsert(
         embed_path=embed_path,
         reuse_vectors=reuse_vectors,
         screened=screened,
-        keep_kind=keep_kind,
+        keep_kind=rewrite,
         writer_kind=writer_kind,
     )
     duplicate_of_uri, superseded_count = await _prior_counts(input, p, duplicate_hints)

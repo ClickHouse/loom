@@ -150,15 +150,14 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
         out = {}
         for n in names:
             working_for, default_label = w.working.get(n, ((), ()))
-            out[n] = NamespaceLabelFacts(
-                default_label=default_label,
-                working_for=working_for,
-                label_person_writes=n in w.person_writes,
-            )
+            out[n] = NamespaceLabelFacts(default_label=default_label, working_for=working_for)
         return out
 
     async def default_label(org: str, namespace: str) -> frozenset[str]:
         return frozenset()
+
+    async def label_person_writes(org: str, namespace: str) -> bool:
+        return namespace in w.person_writes
 
     async def everyone_granted(org: str, names: Any) -> tuple[frozenset[str], frozenset[str]]:
         return frozenset(), frozenset()
@@ -177,6 +176,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setattr(run_reads, "_reads", lambda: reads)
     monkeypatch.setattr(namespace_labels, "facts", facts)
     monkeypatch.setattr(namespace_labels, "default_label", default_label)
+    monkeypatch.setattr(namespace_labels, "label_person_writes", label_person_writes)
     monkeypatch.setattr(namespace_labels, "everyone_granted", everyone_granted)
     monkeypatch.setattr(namespace_labels, "label_writes_ready", ready)
     monkeypatch.setattr(namespace_labels, "removals_ready", ready)
@@ -347,6 +347,31 @@ async def test_a_person_entry_declared_by_address_names_the_persons_handle(
     # An address no account holds keeps its spelling.
     unheld = await _label(labels=("user:p3@example.com",))
     assert unheld.entries == ("user:p3@example.com",)
+
+
+@pytest.mark.parametrize("person_writes", [False, True])
+@pytest.mark.parametrize(
+    "p",
+    [
+        pytest.param(PERSON, id="person"),
+        pytest.param(AGENT, id="personal agent"),
+        pytest.param(PUBLIC_CLIENT, id="public client"),
+    ],
+)
+async def test_a_person_entry_in_a_persons_labels_is_refused_never_dropped(
+    world: World, p: Any, person_writes: bool
+) -> None:
+    # A person's label carries no person entry: one it declared would leave the row
+    # readable by every reader of the target.
+    if person_writes:
+        world.person_writes.add("c")
+    with pytest.raises(ValidationError) as e:
+        await _label(p, labels=("r1", "user:p2"))
+    assert e.value.to_detail() == {
+        "code": "VALIDATION_FAILED",
+        "message": labels.LABEL_PERSON_TEXT,
+        "reason": "label_person",
+    }
 
 
 async def test_reads_for_two_people_are_refused_in_their_own_words(

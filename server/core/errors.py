@@ -354,7 +354,8 @@ class ValidationError(LoomServerError):
     `derivation_required`, `derivation_unknown`, `derived_from_mirror` and
     `label_too_wide` (`DerivationRequiredError` and the classes after it); `label_shadow`
     for `labels` or `derived_from` naming a derived shadow, `label_person` for an item of
-    `derived_from` whose namespace is a person's label entry (`user:`), `label_alias` for
+    `derived_from` whose namespace is a person's label entry (`user:`), or for such an
+    entry in the `labels` of a writer under the person rules, `label_alias` for
     `@me` from a writer with no personal collection, `declares_derivation_required` for
     `derived_from_complete` from a writer not registered with `--declares-derivation`, and
     `person_entry_user` for a write whose label holds a person's entry while the request
@@ -409,8 +410,8 @@ class LabelTooWideError(ValidationError):
     """422 VALIDATION_FAILED, reason `label_too_wide`: the write's label cannot be stored.
     `cause` says why: `width`, more namespaces after the removals than `limit`
     (`write_label_max_namespaces`); `reads`, a run's record holds more namespaces than a
-    label is computed from; `persons`, the reads were made for more than one person
-    (`limit` 1). Not retryable."""
+    label is computed from; `persons`, the label names more than one person, from the
+    reads, the declared labels or the cited items (`limit` 1). Not retryable."""
 
     def __init__(self, message: str, *, namespaces: Sequence[str], limit: int, cause: str) -> None:
         super().__init__(
@@ -2484,8 +2485,7 @@ class DerivationPendingError(BackendUnavailableError):
         if not run_incomplete:
             super().__init__(message, retry_after_s=5, reason="derivation_pending")
             return
-        super().__init__(message, reason="derivation_pending", retryable=False)
-        del self.extra["retry_after_s"]
+        super().__init__(message, retry_after_s=None, reason="derivation_pending", retryable=False)
         self.extra["category"] = "configuration"
 
 

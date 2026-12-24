@@ -381,7 +381,8 @@ def _persons(ev: Evidence, gathered: set[str], rule: WriterRule, family: str) ->
     """The person entries of a bot's write: one per single-person audience its reads or
     the write were made for, naming the bot's family (none for a declared-complete write),
     the plain form for a run a companion writer cites, and those the gathered entries
-    carry. A person's write carries none: the person may share what is theirs."""
+    carry. A person's write carries none: the person may share what is theirs, and a
+    person entry a person declares is refused before the rules run."""
     if rule != "bot":
         return set()
     persons: set[str] = set()

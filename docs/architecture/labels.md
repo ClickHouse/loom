@@ -498,8 +498,9 @@ Before any of it is read, `@me` in `labels` or `derived_from` is read as the wri
 personal collection, as the write paths read it, and refused 422 `label_alias` from a
 writer that has none. A shadow name is refused 422 `label_shadow`, and a `derived_from`
 item whose namespace starts with `user:`, the prefix of a person's label entry, 422
-`label_person`; in `labels`, such a name declares a person entry
-([person entries](#person-entries)).
+`label_person`. In a bot's `labels`, such a name declares a person entry
+([person entries](#person-entries)); a person's label carries none, so in the `labels` of
+a writer under the person rules it is refused 422 `label_person` too, never dropped.
 
 A bot registered with `--declares-derivation` may send `derived_from_complete: true` with
 `derived_from` or `labels`: its label is then built from those alone, and the namespaces
@@ -524,8 +525,8 @@ A write that carries a person entry is that person's row: the write stores the p
 its `user_id`, spelled as the directory stores their login handle, so a user erasure
 under that handle reaches it. A write that names another concrete user, compared in any
 case, is refused 422 `person_entry_user`; an address is read as the login handle the
-directory ties it to. A person entry a write declares in `labels` names the person as a
-reader is matched: lower-cased, with an address read as the login handle the directory
+directory ties it to. A person entry a bot's write declares in `labels` names the person
+as a reader is matched: lower-cased, with an address read as the login handle the directory
 ties it to, so the row is served to that person.
 
 A working namespace (its `working_for` names the bot, and it has a default label) is read,
@@ -566,8 +567,8 @@ target that labels people's writes also reads its run's incomplete markers
 of each namespace the write cites are read together, eight namespaces at a time, as
 decision statements. The incarnations of the namespaces `labels` declares and of the cited
 items' namespaces are read in one statement, and one more only when a default label names a
-namespace outside them. The target's default label and the grants to everyone in the org
-come from the org's cached values.
+namespace outside them. The target's default label, whether it labels people's writes, and
+the grants to everyone in the org come from the org's cached values.
 
 A write whose label is empty is stored in its target, with the label's removals in
 `reach_removed`. The audit row of a stored write (`memory.set`'s receipt, and one

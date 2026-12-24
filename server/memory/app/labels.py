@@ -50,6 +50,7 @@ from server.memory.domain.labels import (
     Principal,
     Refusal,
     TargetFacts,
+    WriterRule,
     is_person_entry,
 )
 from server.memory.domain.run_reads import READS_MAX, RunReads, ServedEntry, entry_text
@@ -91,8 +92,8 @@ LABEL_TOO_WIDE_TEXT: Final = (
     "write_label_max_namespaces ({limit}): {names}."
 )
 LABEL_PERSONS_TEXT: Final = (
-    "This write derives from reads made for more than one person ({names}); write for one "
-    "person per run."
+    "This write's label names more than one person ({names}), from what its run read for "
+    "them, its labels or the items it cites; write for one person at a time."
 )
 TOO_MANY_READS_TEXT: Final = (
     "This run's record holds more namespaces than one label can be computed from; begin a "
@@ -114,15 +115,16 @@ LABEL_SHADOW_TEXT: Final = (
     "without its ~derived suffix."
 )
 LABEL_PERSON_TEXT: Final = (
-    "derived_from names items by namespace, and a name that starts with 'user:' is a "
-    "person's label entry: name the namespace the item is in."
+    "A name that starts with 'user:' is a person's label entry, which only a bot's labels "
+    "may declare: derived_from, and a person's labels, name namespaces. Name the namespace "
+    "the content came from."
 )
 LABEL_ALIAS_TEXT: Final = (
     "@me in labels or derived_from names an end user's personal collection, and this "
     "writer has none: name the namespace the content came from."
 )
 DECLARES_DERIVATION_TEXT: Final = (
-    "derived_from_complete is accepted only from a bot registered with --declares-derivation"
+    "derived_from_complete is accepted only from a bot registered with --declares-derivation."
 )
 PERSONAL_AGENT_TEXT: Final = (
     "This namespace labels people's writes (label_person_writes), and this agent token sent "
@@ -135,7 +137,7 @@ PERSONAL_AGENT_MCP_TEXT: Final = (
     "naming the namespaces the content came from, or labels: [] for content from outside Loom."
 )
 PERSON_ENTRY_USER_TEXT: Final = (
-    "this write carries a person's entry, so its user_id is that person's"
+    "This write carries a person's entry, so its user_id is that person's."
 )
 # The namespaces of `derived_from` items read at once, each one's items in one read.
 _ITEM_READS: Final = 8
@@ -235,22 +237,22 @@ class WriteContext:
 async def label_for_write(ctx: WriteContext, declared: Declared) -> LabelSet:
     """The write's label, or its refusal: 422 `label_shadow`, `label_person` or
     `label_alias` for a declaration that names a derived shadow, a person's entry as an
-    item's namespace or `@me` without a personal collection, `declares_derivation_required`
-    for `derived_from_complete` from a writer not registered to declare,
-    `derivation_unknown` for a run it may not cite, `derived_from_mirror`, `label_too_wide`
-    and `derivation_required`, which a personal agent's undeclared write into a namespace
-    that labels people's writes gets on every op; 503 `derivation_pending` when a record,
-    label state, grant or item it needs could not be read, or a person's run lost reads
-    there. A bot's write that declares nothing after reading nothing is stored without a
-    label (`checked` false) instead, when `_stores_unchecked` says so. Last, a label that
-    names a namespace waits for every live build to store labelled rows, and one that drops
-    a namespace for every reader of the target for every build to apply removals: 503
-    `rollout_incomplete` until then."""
+    item's namespace or in a person's `labels`, or `@me` without a personal collection,
+    `declares_derivation_required` for `derived_from_complete` from a writer not
+    registered to declare, `derivation_unknown` for a run it may not cite,
+    `derived_from_mirror`, `label_too_wide` and `derivation_required`, which a personal
+    agent's undeclared write into a namespace that labels people's writes gets on every op;
+    503 `derivation_pending` when a record, label state, grant or item it needs could not be
+    read, or a person's run lost reads there. A bot's write that declares nothing after
+    reading nothing is stored without a label (`checked` false) instead, when
+    `_stores_unchecked` says so. Last, a label that names a namespace waits for every live
+    build to store labelled rows, and one that drops a namespace for every reader of the
+    target for every build to apply removals: 503 `rollout_incomplete` until then."""
     p = ctx.principal
     if p is None:
         # Auth off: the one user reads every namespace, so no write is labelled.
         return LabelSet((), (), "person", "person", derived_from=declared.sent)
-    declared = _named(ctx, declared)
+    declared = _named(ctx, declared, p.rule)
     if declared.complete and not await declares_derivation(ctx, p):
         raise ValidationError(DECLARES_DERIVATION_TEXT, reason="declares_derivation_required")
     try:
@@ -278,12 +280,12 @@ async def label_for_write(ctx: WriteContext, declared: Declared) -> LabelSet:
     )
 
 
-def _named(ctx: WriteContext, declared: Declared) -> Declared:
+def _named(ctx: WriteContext, declared: Declared, rule: WriterRule) -> Declared:
     """The declaration with `@me` read as the writer's personal collection, as the write
     paths read it (`gateway.personal_namespace`), after the refusals that need no read: a
-    derived shadow, a person's entry as an item's namespace, and `@me` from a writer with
-    no personal collection. A person entry in `labels` is read as one
-    (`_declared_persons`)."""
+    derived shadow, a person's entry as an item's namespace or in the `labels` of a writer
+    under the person rules, and `@me` from a writer with no personal collection. A person
+    entry in a bot's `labels` is read as one (`_declared_persons`)."""
     from server.auth.gateway import personal_namespace
     from server.auth.sharing import PERSONAL_ALIAS
 
@@ -292,8 +294,11 @@ def _named(ctx: WriteContext, declared: Declared) -> Declared:
         # Before any reach check: the gate answers no on a shadow, and an item read as
         # missing would leave its namespaces out of the label.
         raise ValidationError(LABEL_SHADOW_TEXT, reason="label_shadow")
-    if any(is_person_entry(r.namespace) for r in declared.derived_from):
-        # Its label entry ('user:...#0') would read as a person's, not a namespace's.
+    persons = named if rule == "person" else (r.namespace for r in declared.derived_from)
+    if any(map(is_person_entry, persons)):
+        # An item's entry ('user:...#0') would read as a person's, not a namespace's; a
+        # person's label carries no person entry, so a declared one would be lost and the
+        # row served wider than asked.
         raise ValidationError(LABEL_PERSON_TEXT, reason="label_person")
     if PERSONAL_ALIAS in named:
         # Read as a literal name, `@me` would be a namespace nobody reads, and its items
@@ -339,11 +344,6 @@ async def declares_derivation(ctx: WriteContext, p: Principal) -> bool:
         return False
     row = await machines.get(p.bot_name)
     return row is not None and row["org"] == ctx.org and bool(row.get("declares_derivation"))
-
-
-async def _labels_person_writes(ctx: WriteContext) -> bool:
-    """Whether the write's target labels people's writes from their runs."""
-    return (await namespace_labels.facts(ctx.org, [ctx.target]))[ctx.target].label_person_writes
 
 
 async def person_user(ctx: WriteContext, label: LabelSet, requested: str) -> str:
@@ -425,12 +425,15 @@ async def _evidence(
     ctx: WriteContext, p: Principal, declared: Declared
 ) -> tuple[Evidence, TargetFacts]:
     """The write's evidence, and what holds for its target over the namespaces it names.
-    For a person's write, whether the target labels people's writes is read first. The run
-    records, the items, the writer's reach on the declared namespaces and the declared
-    person entries are read at once, the first failure cancelling the rest; then the label
-    state of the declared namespaces and of the items' targets in one read
+    For a person's write, whether the target labels people's writes is read first, from
+    the org's cached settings (`namespace_labels.label_person_writes`). The run records,
+    the items, the writer's reach on the declared namespaces and the declared person
+    entries are read at once, the first failure cancelling the rest; then the label state
+    of the declared namespaces and of the items' targets in one read
     (`run_reads.label_state`), and the target's facts (`target_facts`)."""
-    person_reads = p.rule == "person" and await _labels_person_writes(ctx)
+    person_reads = p.rule == "person" and await namespace_labels.label_person_writes(
+        ctx.org, ctx.target
+    )
     # Tasks awaited together, so each result keeps its own type.
     run = asyncio.ensure_future(_run_reads(ctx, p, person_reads=person_reads))
     token = asyncio.ensure_future(_token_reads(ctx, p))

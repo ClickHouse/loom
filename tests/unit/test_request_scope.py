@@ -342,7 +342,7 @@ async def test_boot_installs_the_loader(monkeypatch: pytest.MonkeyPatch) -> None
     take the plain filter."""
     _removals(monkeypatch, LAPSED)
     _reach(monkeypatch, {})
-    namespace_labels.install()
+    namespace_labels.install(namespace_labels._no_bot)
     assert label_scope.installed() and label_scope.readiness_check().ok
     params: dict[str, Any] = {}
     sql = await label_scope.where(params, org=ORG, targets=["t"])

@@ -123,18 +123,15 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
         w.state_reads.append(list(names))
         if w.fail_state:
             raise LabelStateUnavailable()
-        return {
-            n: NamespaceLabelFacts(
-                default_label=tuple(w.labelled.get(n, ())),
-                label_person_writes=n in w.person_writes,
-            )
-            for n in names
-        }
+        return {n: NamespaceLabelFacts(default_label=tuple(w.labelled.get(n, ()))) for n in names}
 
     async def default_label(org: str, namespace: str) -> frozenset[str]:
         if w.fail_state:
             raise LabelStateUnavailable()
         return frozenset(w.default_label)
+
+    async def label_person_writes(org: str, namespace: str) -> bool:
+        return namespace in w.person_writes
 
     async def everyone_granted(org: str, names: Any) -> tuple[frozenset[str], frozenset[str]]:
         asked = set(names)
@@ -168,6 +165,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setattr(run_reads, "_reads", lambda: SimpleNamespace(begin_of=begin_of))
     monkeypatch.setattr(labels.namespace_labels, "facts", facts)
     monkeypatch.setattr(labels.namespace_labels, "default_label", default_label)
+    monkeypatch.setattr(labels.namespace_labels, "label_person_writes", label_person_writes)
     monkeypatch.setattr(labels.namespace_labels, "everyone_granted", everyone_granted)
 
     async def labels_ready() -> bool:
@@ -563,7 +561,7 @@ async def test_a_shadow_name_is_refused_before_any_read(
 async def test_an_item_named_by_a_person_entry_is_refused_before_any_read(
     world: World,
 ) -> None:
-    # A person entry in `labels` names a reader (`test_labels_writer_rules`).
+    # A person entry in a bot's `labels` names a reader (`test_labels_writer_rules`).
     with pytest.raises(ValidationError) as e:
         await _label(refs=("memory:user:p2/k",))
     assert e.value.to_detail() == {

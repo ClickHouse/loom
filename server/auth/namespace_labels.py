@@ -142,6 +142,13 @@ async def default_label(org: str, namespace: str) -> frozenset[str]:
     return frozenset((await _state(org)).settings.get(namespace, _DEFAULT).default_label)
 
 
+async def label_person_writes(org: str, namespace: str) -> bool:
+    """Whether `namespace`'s settings label people's writes from their runs, from the org's
+    cached settings alone: no incarnation is read. Raises `LabelStateUnavailable` when
+    unread."""
+    return (await _state(org)).settings.get(namespace, _DEFAULT).label_person_writes
+
+
 async def configured_names(org: str) -> list[str]:
     """The org's namespaces whose stored settings differ from the defaults, sorted. Raises
     `LabelStateUnavailable` when unread."""
@@ -353,11 +360,11 @@ def _no_bot(auth: AuthInfo) -> str:
 _bot_of: Callable[[AuthInfo], str] = _no_bot
 
 
-def install(bot_of: Callable[[AuthInfo], str] | None = None) -> None:
+def install(bot_of: Callable[[AuthInfo], str]) -> None:
     """Make `request_scope` the loader of `label_scope.scope` in this process, reading a
     request's bot family with `bot_of`."""
     global _bot_of
-    _bot_of = bot_of or _no_bot
+    _bot_of = bot_of
     label_scope.install(request_scope)
 
 
@@ -668,10 +675,10 @@ async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
         }
         # A capped shadow's statement judges sets the loader did not read, which may name
         # a person too.
-        persons = any(held.capped for held in sets.values()) or any(
+        needs_persons = any(held.capped for held in sets.values()) or any(
             label_scope.is_person_entry(e) for e in entries
         )
-        admit = await _admission(org, named, persons=persons)
+        admit = await _admission(org, named, needs_persons=needs_persons)
     except Exception as e:  # noqa: BLE001 — unreadable label state serves no shadow row
         log.warning("label sets of org %s unread: %s", log_value(org), error_summary(e))
         return scope
@@ -682,7 +689,7 @@ async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
     shadows: dict[str, tuple[int, ...]] = {}
     for shadow, held in sets.items():
         if readable := tuple(
-            i for i, entries in held.sets if label_scope.set_admitted(entries, admit)
+            i for i, members in held.sets if label_scope.set_admitted(members, admit)
         ):
             shadows[shadow] = readable
     return replace(
@@ -715,7 +722,7 @@ def _audience_hides_a_person(entries: Iterable[str], admit: AdmitContext) -> boo
 _ADMISSION_AT_ONCE: Final = 16
 
 
-async def _admission(org: str, names: set[str], *, persons: bool = False) -> AdmitContext:
+async def _admission(org: str, names: set[str], *, needs_persons: bool = False) -> AdmitContext:
     """What the request holds of `names` (the namespaces label sets name), each at its
     current incarnation: those the gate admits the request to now (`authz.row_reach`, its
     caller's own reach, its audience and the label settings, as for a namespace it names).
@@ -726,7 +733,7 @@ async def _admission(org: str, names: set[str], *, persons: bool = False) -> Adm
     the audience cost it included. The checks decide which rows a read may show, not a
     namespace the call acts on, so none is kept for a repeat of the call
     (`request_work.handler_checks_unnoted`). Within a request the gate is asked once per
-    namespace (`reach_memo`), whatever scope asks. With `persons` (a set may name a
+    namespace (`reach_memo`), whatever scope asks. With `needs_persons` (a set may name a
     person), the context also says whom the request reads as, its bot and its audience
     (`_person_context`)."""
     from server.auth import authz, reach
@@ -752,7 +759,9 @@ async def _admission(org: str, names: set[str], *, persons: bool = False) -> Adm
     incarnations = await facts(org, held)
     auth = current_auth()
     reader, bot, audience = (
-        await _person_context(org, auth, bound) if persons and auth is not None else ("", "", "")
+        await _person_context(org, auth, bound)
+        if needs_persons and auth is not None
+        else ("", "", "")
     )
     return AdmitContext(
         frozenset(f"{n}#{incarnations[n].incarnation}" for n in held),
