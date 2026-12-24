@@ -105,7 +105,8 @@ class Scan:
         if scope.get("org") in self.deleted:
             name = f"org:{scope['org']}"
             tables = self.snap.residue.setdefault(name, {})
-            tables[f"{store}:{table}"] = tables.get(f"{store}:{table}", 0) + 1
+            where = oracle.place(store, table)
+            tables[where] = tables.get(where, 0) + 1
         for s in found:
             if s in self.watched or oracle.sentinel_org(s) in self.deleted:
                 self.snap.finds.append(oracle.Find(store, table, s, scope, _written_at(data)))
@@ -516,7 +517,7 @@ def load(data: Mapping[str, Any]) -> oracle.Snapshot:
 # -- the self-check's plants ----------------------------------------------------------------
 
 
-async def plant(payload: Mapping[str, Any]) -> dict[str, Any]:
+async def plant(payload: Mapping[str, Any]) -> None:
     """The defects the oracle must name, written behind Loom's back: a Postgres head moved
     off its key (I1, and R for the ClickHouse rows left without it) into the erased scope,
     its value the covered sentinel sealed under the memory's content key as a writer seals
@@ -597,7 +598,6 @@ async def plant(payload: Mapping[str, Any]) -> dict[str, Any]:
         )
     finally:
         client.close()
-    return {"planted": 5}
 
 
 COMMANDS = {"facts": facts, "meetings": meetings, "snapshot": snapshot, "plant": plant}

@@ -173,6 +173,43 @@ def test_a_pending_write_still_open_may_follow_the_last_answered_version() -> No
     _fails(world, "I1", "request 4")
 
 
+@pytest.mark.parametrize("kind", ["timed out", "pending"])
+def test_an_open_write_read_back_below_the_last_answered_version_landed_first(kind: str) -> None:
+    """A write still open when the last one was sent replaced it only at a later version:
+    below it, the open write landed first and the acknowledged write is lost."""
+    world = _world()
+    if kind == "pending":
+        slow = _pending(3, "k-3", at=0.0)
+    else:
+        slow = _set(3, "k-3", at=0.0, answered=60.0, status=0, version=0, memory_id="")
+    last = _set(4, "k-3", at=50.0, version=50_050_000_000)
+    world.writes += [slow, last]
+    world.stored(last)
+    _passes(world)
+    world.stored(slow, version=55_000_000_000)
+    _passes(world)
+    world.stored(slow, version=10_000_000_000)
+    _fails(world, "I1", "request 4")
+
+
+def test_an_open_delete_explains_a_key_gone_or_tombstoned_after_the_last_version() -> None:
+    world = _world()
+    last = _set(3, "k-3", at=50.0, version=50_050_000_000)
+    world.writes.append(last)
+    world.stored(last)
+    world.readback[_ident("k-3")] = ReadBack(True, 60_000_000_000, "m-3", "tombstoned")
+    _fails(world, "I1", "request 3")
+    timed_out = _set(
+        4, "k-3", at=49.0, answered=109.0, op="memory.delete", sentinel="", status=0, version=0
+    )
+    world.writes.append(timed_out)
+    _passes(world)
+    world.readback[_ident("k-3")] = ReadBack(False)
+    _passes(world)
+    world.readback[_ident("k-3")] = ReadBack(True, 10_000_000_000, "m-3", "tombstoned")
+    _fails(world, "I1", "request 3")
+
+
 def test_a_document_holds_any_revision_still_open_when_the_last_was_sent() -> None:
     """A document answers no version: a pending revision sent first may commit last."""
     world = _world()
@@ -488,6 +525,39 @@ def test_a_current_get_or_history_answering_an_older_version_fails(op: str) -> N
     world.reads[-1] = Read(
         65, op, A, 50.0, 50.2, hits=(replace(older, version=100),), asked=_ident("k-1")
     )
+    _passes(world)
+
+
+def test_a_pending_write_leaves_a_read_bound_by_the_last_answered_version() -> None:
+    """A pending write names no version: a read after it still answers at least the version
+    acknowledged before it began."""
+    world = _world()
+    first = _set(3, "k-3", at=10.0, version=10_050_000_000)
+    pending = _pending(4, "k-3", at=20.0)
+    world.writes += [first, pending]
+    world.stored(pending, version=20_050_000_000)
+    hit = Hit(A, NS, "k-3", 5_000_000_000, (first.sentinel,))
+    world.reads.append(Read(66, "memory.get", A, 90.0, 90.2, hits=(hit,), asked=_ident("k-3")))
+    _fails(world, "I1", "request 66")
+    world.reads[-1].hits = (replace(hit, version=20_050_000_000, sentinels=(pending.sentinel,)),)
+    _passes(world)
+
+
+def test_a_get_finding_nothing_after_a_delete_that_may_follow_the_last_version_passes() -> None:
+    """A pending delete names no version, so one still open when the last version was
+    written may have removed the key; so may one sent while the read ran."""
+    world = _world()
+    first = _set(3, "k-3", at=10.0, version=10_050_000_000)
+    world.writes.append(first)
+    world.reads.append(Read(67, "memory.get", A, 90.0, 90.2, found=False, asked=_ident("k-3")))
+    world.stored(first)
+    _fails(world, "I1", "request 67")
+    pending = replace(_pending(4, "k-3", at=20.0), op="memory.delete", sentinel="")
+    world.writes.append(pending)
+    world.readback[_ident("k-3")] = ReadBack(False)
+    _passes(world)
+    during = _set(5, "k-3", at=90.1, op="memory.delete", sentinel="", version=90_150_000_000)
+    world.writes[-1] = during
     _passes(world)
 
 

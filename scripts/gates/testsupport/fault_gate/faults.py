@@ -542,7 +542,8 @@ class Runner:
 
     async def wait_f4_done(self) -> None:
         """Every erasure completed, org D deleted, each owed retirement done and a compaction
-        pass through its tables since B and C restarted."""
+        pass through its tables since B and C restarted; or org D's deletion ended short of
+        `done`, an I2 violation."""
         org = schedule.ORGS[3]
         end = time.monotonic() + 3000
         while True:
@@ -567,7 +568,10 @@ class Runner:
             if not pending and step == org_deletions.DONE and owed == "0" and passes:
                 break
             if step in (org_deletions.STUCK, org_deletions.CANCELLED):
-                raise GateError(f"F4: org D's deletion ended {step}")
+                # A defect the gate found, not a harness failure: the run goes on to its
+                # quiesce and oracle. Nothing re-activates org D, so `cancelled` is one too.
+                self.violations.append(oracle.Violation("I2", "org D deletion", f"ended {step}"))
+                break
             if time.monotonic() > end:
                 raise GateError(
                     f"F4 not done: {len(pending)} erasures open, org D at {step}, "

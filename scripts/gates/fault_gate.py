@@ -35,7 +35,7 @@ from scripts.gates.testsupport.fault_gate.deployment import (
     GateError,
 )
 from scripts.gates.testsupport.fault_gate.faults import Runner, stop_times, write_artifact
-from scripts.gates.testsupport.fault_gate.workload import AGENT, Workload
+from scripts.gates.testsupport.fault_gate.workload import AGENT, Workload, sign_as_the_servers
 
 
 def _sha() -> str:
@@ -86,12 +86,6 @@ def _self_check_phases() -> tuple[schedule.Phase, ...]:
         schedule.Phase("erase", 10, (S("erase_during", 30, args={"fault": "F1a"}), S("pause", 90))),
         schedule.Phase("quiesce", 10, (S("quiesce"),)),
     )
-
-
-def _req(w: oracle.Write) -> str:
-    """How a violation names a write's request, its id ended so that request 1 is not
-    request 12."""
-    return f"request {w.request or w.id} ("
 
 
 async def _self_check(runner: Runner) -> list[str]:
@@ -145,12 +139,12 @@ async def _self_check(runner: Runner) -> list[str]:
     await runner.oracle()
     found = runner.report["oracles"][-1]["violations"]
     expected = [
-        ("I1", _req(lost)),
+        ("I1", oracle.request_ref(lost)),
         ("R", f" {'/'.join(unsent.ident())}: "),
         ("I2", "covered sentinel in ch"),
-        ("I2", "covered sentinel in pg:pg:loom.memory_current"),
-        ("I2", "covered sentinel in pg:pg:loom.working_memory"),
-        ("I3", f"request {leak.id} ("),
+        ("I2", "covered sentinel in pg:loom.memory_current"),
+        ("I2", "covered sentinel in pg:loom.working_memory"),
+        ("I3", oracle.read_ref(leak)),
     ]
     missing = [
         f"{inv}: {ref}"
@@ -160,10 +154,10 @@ async def _self_check(runner: Runner) -> list[str]:
     explained = (
         f" {'/'.join(lost.ident())}: ",
         f" {'/'.join(unsent.ident())}: ",
-        _req(lost),
-        _req(unsent),
-        _req(covered),
-        f"request {leak.id} (",
+        oracle.request_ref(lost),
+        oracle.request_ref(unsent),
+        oracle.request_ref(covered),
+        oracle.read_ref(leak),
         f"/{SEALED_PLANT}: ",
         "/planted: ",
         f"I2 {erased.id}: ",
@@ -265,6 +259,7 @@ def main() -> int:
     if problems:
         print("fault gate census:\n  " + "\n  ".join(problems), file=sys.stderr)
         return 2
+    sign_as_the_servers()
     run_id = args.run_id or secrets.token_hex(4)
     seed = args.seed if args.seed is not None else int.from_bytes(os.urandom(4), "big")
     phases = schedule.timeline(seed)

@@ -254,6 +254,12 @@ class Find:
     written_at: float = 0.0
 
 
+def place(store: str, table: str) -> str:
+    """A row's store and table as a report names them: `ch1:loom.memory`, or a Postgres
+    table by its census name, which already starts `pg:`."""
+    return table if table.startswith("pg:") else f"{store}:{table}"
+
+
 @dataclass
 class VectorRow:
     store: str
@@ -318,8 +324,14 @@ class Report:
         self.violations.append(Violation(invariant, ref, detail))
 
 
-def _req(w: Write) -> str:
+def request_ref(w: Write) -> str:
+    """How a violation names a write: its request, op and key."""
     return f"request {w.request or w.id} ({w.op} {w.org}/{w.namespace}/{w.key})"
+
+
+def read_ref(r: Read) -> str:
+    """How a violation names a read: its request, op and org."""
+    return f"request {r.id} ({r.op} {r.org})"
 
 
 def _shielded(w: Write, erasures: Sequence[Erasure], deleted: set[str]) -> bool:
@@ -363,7 +375,7 @@ def invariant_1(
         if w.op != "conversation.append" or not w.acknowledged():
             continue
         if not _shielded(w, erasures, deleted) and w.sentinel not in present:
-            report.add("I1", _req(w), "acknowledged turn not found in either store")
+            report.add("I1", request_ref(w), "acknowledged turn not found in either store")
 
 
 def _memory_key(
@@ -381,23 +393,32 @@ def _memory_key(
     if _shielded(last, erasures, deleted):
         return
     rb = readback.get(ident, ReadBack(found=False))
-    if rb.found and set(rb.sentinels) & {u.sentinel for u in open_after(ws, last)}:
-        return  # a later write whose outcome or version is not known landed
+    # A write whose outcome or version is not known, still open when `last` was sent, may
+    # have landed after it, at a later version than `last` answered: its text, or for a
+    # delete a tombstone or no row. One read back below that version landed first, and
+    # `last` is lost.
+    opened = open_after(ws, last)
+    later = rb.found and (not last.version or rb.version > last.version)
+    if later and set(rb.sentinels) & {u.sentinel for u in opened}:
+        return
+    if any(u.op == "memory.delete" for u in opened):
+        if not rb.found or (later and rb.status == "tombstoned"):
+            return
     if last.op == "memory.delete":
         if rb.found and rb.status != "tombstoned":
-            report.add("I1", _req(last), f"deleted key reads back at version {rb.version}")
+            report.add("I1", request_ref(last), f"deleted key reads back at version {rb.version}")
         return
     if not rb.found:
         at = f"at version {last.version}" if last.version else "(publication pending)"
-        report.add("I1", _req(last), f"acknowledged write {at} missing")
+        report.add("I1", request_ref(last), f"acknowledged write {at} missing")
     elif not last.pending() and rb.version < last.version:
-        report.add("I1", _req(last), f"version gone back: {rb.version} < {last.version}")
+        report.add("I1", request_ref(last), f"version gone back: {rb.version} < {last.version}")
     elif not last.pending() and rb.version > last.version:
-        report.add("I1", _req(last), f"unexplained later version {rb.version}")
+        report.add("I1", request_ref(last), f"unexplained later version {rb.version}")
     elif last.sentinel and last.sentinel not in rb.sentinels:
-        report.add("I1", _req(last), "the stored version does not hold its text")
+        report.add("I1", request_ref(last), "the stored version does not hold its text")
     elif last.row_status in FLAGGED and rb.status != last.row_status:
-        report.add("I1", _req(last), f"stored {last.row_status}, read back as {rb.status!r}")
+        report.add("I1", request_ref(last), f"stored {last.row_status}, read back as {rb.status!r}")
 
 
 def order(w: Write) -> float:
@@ -436,12 +457,14 @@ def _elsewhere(
             candidates = list(w.peers)
         else:
             continue
-        report.notes.append(f"{_req(w)} kept at {candidates}")
+        report.notes.append(f"{request_ref(w)} kept at {candidates}")
         idents = [w.ident(k) for k in candidates]
         if any(_overwritten(i, w, writes) for i in idents):
             continue
         if not any(w.sentinel in readback.get(i, ReadBack(False)).sentinels for i in idents):
-            report.add("I1", _req(w), f"its content is not at {', '.join(candidates) or 'a peer'}")
+            report.add(
+                "I1", request_ref(w), f"its content is not at {', '.join(candidates) or 'a peer'}"
+            )
 
 
 def _unknown_requests(
@@ -493,7 +516,7 @@ def _documents(
                 if _shielded(w, erasures, deleted):
                     continue
                 if w.sentinel not in rb.sentinels:
-                    report.add("I1", _req(w), f"meeting line of {w.speaker} missing")
+                    report.add("I1", request_ref(w), f"meeting line of {w.speaker} missing")
             continue
         acks = [w for w in ws if w.acknowledged()]
         if not acks:
@@ -507,18 +530,32 @@ def _documents(
         held = {w.sentinel for w in last} | {u.sentinel for w in last for u in open_after(ws, w)}
         if not rb.found or not set(rb.sentinels) & held:
             latest = max(last, key=lambda w: w.sent)
-            report.add("I1", _req(latest), "acknowledged document revision not read back")
+            report.add("I1", request_ref(latest), "acknowledged document revision not read back")
 
 
-def _expected(
-    ident: Ident, before: float, writes_by_ident: Mapping[Ident, list[Write]]
-) -> Write | None:
+def _floor(ws: Sequence[Write], r: Read) -> Write | None:
+    """The write whose version a read of its key must answer or pass: the newest
+    acknowledged one answered before the read began that named its version. A pending write
+    names none, and can only have raised the head."""
     acks = [
         w
-        for w in writes_by_ident.get(ident, ())
-        if w.acknowledged() and w.stored_at_key() and w.answered < before
+        for w in ws
+        if w.acknowledged() and w.stored_at_key() and w.version and w.answered < r.sent
     ]
-    return max(acks, key=order, default=None)
+    return max(acks, key=lambda w: w.version, default=None)
+
+
+def _deleted_since(ws: Sequence[Write], floor: Write, r: Read) -> bool:
+    """Whether a delete sent before `r` answered may have removed the key after `floor`: one
+    at a later version, or one with no version (pending, or of unknown outcome) still open
+    when `floor` was sent."""
+    opened = open_after(ws, floor)
+    return any(
+        u.op == "memory.delete"
+        and u.sent < r.answered
+        and (u.version > floor.version or u in opened)
+        for u in ws
+    )
 
 
 def during_reads(
@@ -539,7 +576,7 @@ def during_reads(
     for r in reads:
         if not 200 <= r.status < 300:
             continue
-        ref = f"request {r.id} ({r.op} {r.org})"
+        ref = read_ref(r)
         for hit in r.hits:
             for s in hit.sentinels:
                 if sentinel_org(s) != r.org:
@@ -578,8 +615,11 @@ def _monotonic(
         return any(e.covers(w) or e.overlaps(w) for e in erasures) or w.op == "memory.delete"
 
     if r.op in ("memory.get", "memory.history") and r.asked is not None:
-        w = _expected(r.asked, r.sent, by_ident)
+        ws = by_ident.get(r.asked, [])
+        w = _floor(ws, r)
         if w is None or gone(w):
+            return
+        if not r.found and _deleted_since(ws, w, r):
             return
         newest = max((h.version for h in r.hits), default=0)
         if not r.found or newest < w.version:
@@ -588,7 +628,7 @@ def _monotonic(
     if r.short:
         return
     for hit in r.hits:
-        w = _expected(hit.ident(), r.sent, by_ident)
+        w = _floor(by_ident.get(hit.ident(), []), r)
         if w is not None and not gone(w) and hit.version and hit.version < w.version:
             report.add("I1", ref, f"hit {hit.key} at {hit.version} after version {w.version}")
 
@@ -613,7 +653,7 @@ def invariant_2(
             report.add("I2", f"erasure {e.id} ({e.scope_type})", "never completed")
     for f in snapshot.finds:
         if f.row.get("org") in deleted or sentinel_org(f.sentinel) in deleted:
-            report.add("I2", f"{f.store}:{f.table}", f"{f.sentinel} left of deleted org")
+            report.add("I2", place(f.store, f.table), f"{f.sentinel} left of deleted org")
             continue
         w = by_sentinel.get(f.sentinel)
         if w is None:
@@ -622,9 +662,9 @@ def invariant_2(
             if not e.covers(w):
                 continue
             census = snapshot.census.get(e.scope_type, [])
-            ref = f"erasure {e.id} ({e.scope_type}) {_req(w)}"
+            ref = f"erasure {e.id} ({e.scope_type}) {request_ref(w)}"
             if e.holds_row(f.row, f.table, census):
-                report.add("I2", ref, f"covered sentinel in {f.store}:{f.table}")
+                report.add("I2", ref, f"covered sentinel in {place(f.store, f.table)}")
             elif e.scope_type == "session" and e.t_done is not None and f.written_at > e.t_done:
                 report.add("I2", ref, f"extracted into {f.table} after the erasure")
             else:
@@ -636,7 +676,9 @@ def invariant_2(
             continue
         for e in erasures:
             if e.covers(w) and e.holds_row(v.row, v.table, snapshot.census.get(e.scope_type, [])):
-                report.add("I2", f"erasure {e.id} {_req(w)}", f"vector row left in {v.table}")
+                report.add(
+                    "I2", f"erasure {e.id} {request_ref(w)}", f"vector row left in {v.table}"
+                )
     for row in snapshot.unreadable:
         report.add("I2", row, "a sealed row in a table read as text")
     for scope, tables in snapshot.residue.items():

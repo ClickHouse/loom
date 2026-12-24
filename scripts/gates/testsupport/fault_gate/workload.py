@@ -54,16 +54,21 @@ class Answer:
     unknown: bool = False
 
 
+def sign_as_the_servers() -> None:
+    """This process signs as kid `default` under the root the servers verify that kid with
+    (GATE_ENV), not under its own settings' secret. The gate calls it once, at its start."""
+    from server.auth import keyring
+    from server.settings import settings
+
+    settings.jwt_secret = schedule.GATE_ENV["LOOM_JWT_SECRET"]
+    keyring.sign_with_root_only()
+
+
 class Tokens:
-    """A JWT per org, minted under the deployment's secret, renewed well before it ends."""
+    """A JWT per org, signed under the servers' root (`sign_as_the_servers`), renewed well
+    before it ends."""
 
     def __init__(self) -> None:
-        from server.auth import keyring
-        from server.settings import settings
-
-        # The servers verify under the gate's secret, not the one this process started with.
-        settings.jwt_secret = schedule.GATE_ENV["LOOM_JWT_SECRET"]
-        keyring.sign_with_root_only()
         self._cache: dict[tuple[str, str], tuple[float, str]] = {}
 
     def get(self, org: str, admin: bool = False) -> str:
