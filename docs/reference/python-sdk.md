@@ -640,7 +640,7 @@ What an agent framework holds between turns:
   ([the version a report names](../features/runs.md#the-version-a-report-names)).
   `memories_misled=[...]` names the keys that sent the agent the wrong way, and
   `memories_likely_used=[...]` those your client judges were used
-  ([recalled is not relied on](../features/runs.md#recalled-is-not-relied-on)).
+  ([served is not used](../features/runs.md#served-is-not-used)).
   A run id that is not a header value (a character outside printable ASCII) is not sent as
   the header, and a call whose body carries no `run_id` goes out unlabelled. Once the scope's
   `delivered(*keys)` names the keys the client put in front of the model, only the used

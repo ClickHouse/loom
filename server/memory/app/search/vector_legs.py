@@ -226,7 +226,7 @@ async def _run_vector_legs(
     # Cross-namespace ordering is pure score-rank: private-first is already
     # enforced upstream (the private pass runs alone when it has a strong
     # hit), so when public rows are present we WANT a strong public hit to
-    # outrank noisy private rows, which score-rank does.
+    # outrank noisy rows of private namespaces, which score-rank does.
 
     # Each hit carries its RAW per-arm rank_score in
     # score_components["rank_score_raw"]; the ANN boost is recorded but not

@@ -48,7 +48,7 @@ RELEASED_MARK = datetime(1970, 1, 1, 0, 0, 3, tzinfo=UTC)
 # An older build's lost mark is owed once its own settle had this long to land.
 LEGACY_MARK_GRACE_SECONDS = 60  # not a setting: an older build's settle timing
 
-# Live, private, embedded rows; the minmax index on conflict_checked_at prunes the rest.
+# The namespace's own live, embedded rows; the minmax index on conflict_checked_at prunes the rest.
 _LIVE_VECTOR = """tombstoned_at IS NULL
           AND scope = 'private'
           AND status IN ('active', 'conflicted')

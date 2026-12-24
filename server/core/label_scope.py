@@ -750,6 +750,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
             (
                 "loom.item_links",
                 "loom.item_link_ends",
+                "loom.link_target_checks",
                 "loom.address_aliases",
                 "loom.address_alias_owners",
                 "loom.document_facets",

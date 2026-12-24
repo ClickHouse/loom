@@ -547,10 +547,15 @@ public class SessionProtectionTests
         Assert.Equal(0, store.Marks);
     }
 
-    [Fact]
-    public async Task AnAutomaticCallIsRefusedWhenTheStoreCannotBeRead()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnAutomaticCallIsRefusedWhenTheStoreCannotBeRead(bool storeCancelled)
     {
-        var store = new RecordingStore { ReadFails = new IOException("the state is missing") };
+        var store = new RecordingStore
+        {
+            ReadFails = storeCancelled ? new OperationCanceledException() : new IOException("the state is missing"),
+        };
         var automatic = Client(store).WithAutomaticCapture();
         await Assert.ThrowsAsync<AutomaticCaptureSuppressedException>(() => automatic.SetAsync("k", "v"));
         await Assert.ThrowsAsync<AutomaticCaptureSuppressedException>(() => automatic.SetAsync("k", "v"));
@@ -730,15 +735,17 @@ public class SessionProtectionTests
         try
         {
             await EndsBeforeItsTaskAsync(slow, late);
-            late.Fault();
+            var fault = late.Fault();
             // A task nothing reads: a collection that finalizes abandoned tasks reports it.
             control.Fault();
-            for (var pass = 0; pass < 20 && !unobserved.Contains(control.Id); pass++)
+            for (var pass = 0; pass < 20 && (fault.IsAlive || !unobserved.Contains(control.Id)); pass++)
             {
-                GC.Collect();
+                // Both faults are new. Collect older generations only if a fault survived the last pass.
+                GC.Collect(Math.Min(pass, GC.MaxGeneration));
                 GC.WaitForPendingFinalizers();
             }
 
+            Assert.False(fault.IsAlive);
             Assert.Contains(control.Id, unobserved);
             Assert.DoesNotContain(late.Id, unobserved);
         }
@@ -770,16 +777,13 @@ public class SessionProtectionTests
             using var cancel = new CancellationTokenSource();
             var call = client.WithAutomaticCapture().SetAsync("k", "v", cancellationToken: cancel.Token);
             cancel.Cancel();
-            try
+            var error = Record.Exception(() => { call.GetAwaiter().GetResult(); });
+            ended = error switch
             {
-                call.GetAwaiter().GetResult();
-                ended = "answered";
-            }
-            catch (Exception e)
-            {
-                // The kind only: the exception itself is not kept.
-                ended = e is OperationCanceledException ? "cancelled" : e.GetType().Name;
-            }
+                null => "answered",
+                OperationCanceledException => "cancelled",
+                _ => error.GetType().Name,
+            };
         });
         thread.Start();
         thread.Join();
@@ -918,7 +922,12 @@ internal sealed class LateFault
 
     public Task<SessionProtectionState> Task => _pending!.Task;
 
-    public void Fault() => Interlocked.Exchange(ref _pending, null)!.SetException(new LateFaultException(Id));
+    public WeakReference Fault()
+    {
+        var error = new LateFaultException(Id);
+        Interlocked.Exchange(ref _pending, null)!.SetException(error);
+        return new WeakReference(error);
+    }
 
     /// <summary>The late faults an exception holds, at any depth.</summary>
     public static IEnumerable<Guid> Ids(Exception? e)
@@ -971,7 +980,11 @@ internal sealed class SlowContent(LateFault late) : HttpContent
 internal sealed class Head(HttpContent body) : HttpMessageHandler
 {
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-        Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = body });
+        Task.FromResult(Response(body));
+
+    // The client owns the response and disposes it after reading the body.
+    public static HttpResponseMessage Response(HttpContent content, HttpStatusCode status = HttpStatusCode.OK) =>
+        new(status) { Content = content };
 }
 
 /// <summary>A body that its content writes to the stream in the way named.</summary>
@@ -1093,7 +1106,7 @@ internal sealed class StalledBody : HttpMessageHandler
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         Interlocked.Increment(ref _requests);
-        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = Body });
+        return Task.FromResult(Head.Response(Body));
     }
 }
 
@@ -1167,9 +1180,9 @@ internal sealed class HoldingServer : IDisposable
         await stream.WriteAsync(answer);
         try
         {
-            // What is left of the request, then nothing until the peer closes: a read of nothing.
             while (await stream.ReadAsync(buffer) > 0)
             {
+                // Drain the request until the peer closes the connection.
             }
         }
         catch (IOException)

@@ -2,7 +2,8 @@
 production tables and views: a namespace's rows go and another's stay; a user's go by
 whole key, the rows naming their person entity and the `person:` assertions they made
 too, whoever owns them; a run that stopped between two deletes finds what it left; a
-held owner keeps its rows; and the census predicates count what the steps leave."""
+held owner keeps its rows; the census predicates count what the steps leave; and the
+check worker's cursors go with their namespace and their org."""
 
 from __future__ import annotations
 
@@ -17,13 +18,16 @@ from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import steps_item_links as steps
 from server.erasure.store.mutations import doc_filter_scope
 from server.erasure.store.predicates import NS_EQ, person_ends
+from server.knowledge.domain import link_checks
 from server.knowledge.domain.addresses import ENTITY_KEY_CHARS_MAX, key, person_address
 from tests.unit import clickhouse_local
+from tests.unit.clickhouse_local import ddl
 from tests.unit.item_link_rows import (
     ORG,
     TABLES,
     alias,
     audit,
+    check,
     count,
     derivation,
     facet,
@@ -128,6 +132,19 @@ async def _seed(ch: Any) -> None:
     )
     await insert(
         ch,
+        "loom.link_target_checks",
+        [
+            # the check of bo's link, written again for ana's version: the key goes whole
+            check("kb://a.md", "kb://b.md", user="bo"),
+            check("kb://a.md", "kb://b.md", user="ana", link_version=2),
+            # a check a stopped run left: its link and end rows are gone
+            check("kb://e.md", "kb://b.md", user="bo"),
+            check("kb://c.md", "kb://a.md"),
+            check("kb://x.md", "kb://b.md", ns="team", user="bo"),
+        ],
+    )
+    await insert(
+        ch,
         "loom.link_audit_labels",
         [
             audit("s1", "kb://a.md", user="bo"),
@@ -171,6 +188,7 @@ async def test_a_user_erasure_deletes_by_whole_key(tmp_path: Path) -> None:
     assert await _owners(ch, "item_derivations") == [("pub", "kb://c.md", "ana")]
     samples = await ch.query_all("SELECT sample_id FROM loom.link_audit_labels ORDER BY ALL")
     assert [r["sample_id"] for r in samples] == ["s3", "s4"]
+    assert await _owners(ch, "link_target_checks") == [("pub", "kb://c.md", "ana")]
     # a second run finds nothing
     assert await _erase_user(ch) == 0
 
@@ -201,7 +219,7 @@ async def test_the_census_counts_the_user_rows_until_the_steps_ran(tmp_path: Pat
 
 
 async def test_a_namespace_erasure_leaves_other_namespaces(tmp_path: Path) -> None:
-    ch = kept(tmp_path)
+    ch = kept(tmp_path, ddl("code_index_state"))  # the check worker's cursors go too
     await _seed(ch)
     for step in (
         steps.delete_links_by_namespace,
@@ -211,7 +229,8 @@ async def test_a_namespace_erasure_leaves_other_namespaces(tmp_path: Path) -> No
         assert await step(ORG, "pub", ch=ch) > 0
     assert await _owners(ch, "item_links") == [("team", "kb://x.md", "bo")]
     assert await _owners(ch, "item_link_ends") == [("team", "kb://x.md", "bo")] * 2
-    for table in TABLES[2:]:
+    assert await _owners(ch, "link_target_checks") == [("team", "kb://x.md", "bo")]
+    for table in TABLES[2:-1]:
         assert await count(ch, f"loom.{table}") == 0, table
     # the census's namespace predicates agree
     for s in census._CENSUS:
@@ -226,7 +245,8 @@ async def test_a_namespace_erasure_leaves_other_namespaces(tmp_path: Path) -> No
 
 async def test_a_run_stopped_between_two_deletes_finds_the_rest(tmp_path: Path) -> None:
     """The source table's rows are gone and the view target's stay (or the other way
-    round): the next run reads its keys from both tables."""
+    round), and a link's check outlived its link: the next run reads its keys from every
+    table."""
     ch = kept(tmp_path)
     await _seed(ch)
     await ch.execute(
@@ -244,6 +264,31 @@ async def test_a_run_stopped_between_two_deletes_finds_the_rest(tmp_path: Path) 
         await ch.query_all("SELECT 1 FROM loom.address_aliases WHERE owner_uri = 'kb://a.md'") == []
     )
     assert await ch.query_all("SELECT 1 FROM loom.document_facet_items WHERE user_id = 'bo'") == []
+    assert await ch.query_all("SELECT 1 FROM loom.link_target_checks WHERE user_id = 'bo'") == []
+
+
+async def test_each_key_chunk_deletes_its_links_before_their_checks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check pass's erasure fence reads a link gone before it keeps a check row, so
+    in every key chunk the check rows go after the link rows: a check row written while
+    the step runs is deleted by the chunk or withdrawn by the fence."""
+    ch = kept(tmp_path)
+    await _seed(ch)
+    tables: list[str] = []
+    counted = steps.delete_counted
+
+    async def recorded(client: Any, table: str, where: str, params: dict[str, Any]) -> int:
+        tables.append(table)
+        return await counted(client, table, where, params)
+
+    monkeypatch.setattr(steps, "delete_counted", recorded)
+    monkeypatch.setattr(steps, "chunks", lambda keys: ([k] for k in keys))
+    await steps.delete_links_by_user(ORG, SPELLINGS, ch=ch)
+    chunked = ["loom.item_link_ends", "loom.item_links", "loom.link_target_checks"]
+    links = [t for t in tables if t in chunked]  # the aliases go after, by their own keys
+    assert len(links) > len(chunked)
+    assert links == chunked * (len(links) // len(chunked))
 
 
 async def test_a_held_owner_keeps_its_rows(tmp_path: Path) -> None:
@@ -268,6 +313,11 @@ async def test_a_held_owner_keeps_its_rows(tmp_path: Path) -> None:
         ("pub", "kb://c.md", "ana"),
     ]
     assert await count(ch, "loom.document_facet_items") == 4
+    assert await _owners(ch, "link_target_checks") == [
+        ("pub", "kb://a.md", "ana"),
+        ("pub", "kb://a.md", "bo"),
+        ("pub", "kb://c.md", "ana"),
+    ]
     assert await _owners(ch, "item_derivations") == [
         ("pub", "kb://a.md", "bo"),
         ("pub", "kb://c.md", "ana"),
@@ -279,9 +329,50 @@ async def test_a_held_owner_keeps_its_rows(tmp_path: Path) -> None:
     with doc_filter_scope(release):
         await _erase_user(ch)
     assert await _owners(ch, "item_links") == [("pub", "kb://c.md", "ana")]
+    assert await _owners(ch, "link_target_checks") == [("pub", "kb://c.md", "ana")]
     assert await _owners(ch, "item_derivations") == [("pub", "kb://c.md", "ana")]
     assert await count(ch, "loom.document_facet_items") == 2
     assert await count(ch, "loom.link_audit_labels") == 2
+
+
+async def test_the_check_workers_state_goes_with_its_namespace_and_its_org(
+    tmp_path: Path,
+) -> None:
+    """The cursor and fence of an erased namespace go, every version of each; another
+    namespace's stay until its org is deleted, and an org whose name starts with the
+    erased org's keeps its own."""
+    ch = kept(tmp_path, ddl("code_index_state"))
+    scopes = [(ORG, "pub"), (ORG, "team"), (f"{ORG}/x", "pub")]
+    await insert(
+        ch,
+        "loom.code_index_state",
+        [
+            {
+                "org": "",
+                "namespace": link_checks.CURSOR_NS,
+                "state_key": state_key(org, ns),
+                "state_value": "{}",
+                "version": version,
+            }
+            for org, ns in scopes
+            for state_key in (link_checks.cursor_key, link_checks.fence_key)
+            for version in (1, 2)
+        ],
+    )
+
+    async def left() -> set[str]:
+        rows = await ch.query_all("SELECT DISTINCT state_key FROM loom.code_index_state")
+        return {str(r["state_key"]) for r in rows}
+
+    def state(*of: tuple[str, str]) -> set[str]:
+        return {
+            k for o, n in of for k in (link_checks.cursor_key(o, n), link_checks.fence_key(o, n))
+        }
+
+    await steps.delete_links_by_namespace(ORG, "pub", ch=ch)
+    assert await left() == state(*scopes[1:])
+    await steps.delete_check_cursors_by_org(ORG, ch=ch)
+    assert await left() == state(scopes[2])
 
 
 def test_person_ends_binds_each_spelling() -> None:
