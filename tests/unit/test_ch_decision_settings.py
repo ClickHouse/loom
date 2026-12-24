@@ -88,6 +88,7 @@ from server.erasure.app import (
     saga_steps,
     speaker_derived,
     speaker_entries,
+    speaker_outside,
     speaker_saga,
 )
 from server.erasure.domain.held_scope import HeldScope, include
@@ -96,6 +97,7 @@ from server.erasure.store import (
     census,
     derived_rows,
     hold_waits,
+    outside_rows,
     removal_markers,
     speaker_code_rows,
     speaker_items,
@@ -116,6 +118,7 @@ from server.erasure.store.speaker_items import (
     Item,
     decision_item,
     dumps,
+    key_text,
 )
 from server.erasure.store.steps_held import ReleaseKeys
 from server.identity.app import direct_roles, namespace_classification, namespace_kinds
@@ -780,6 +783,64 @@ async def _speaker_derived_step(client: _SettingsRecorder) -> None:
         assert await speaker_derived.step(_speaker_run()) == 1
     assert sum("max(version) AS top" in r for r in read) == 2, read
     assert any("HAVING max(redacted_at IS NOT NULL) = 0" in r for r in read), read
+
+
+async def _speaker_outside_judgement(client: _SettingsRecorder) -> None:
+    """`speaker.decisions`' judgement of the copies left outside a reach: a decision of the
+    preview record, on its listed source's runs; one an earlier erasure left that the reach
+    holds; and one the confirmation leaves, naming the person, its texts and its sources'
+    runs read to record it. Then the copies the step counts for its receipt, those it
+    marks once purged, and those a replay writes again. The step purges, keeps, records
+    and marks by what they answer."""
+    uri = "zoom://acme/meetings/planning"
+    here = key_text((sw.NS, "extractor", "-", "-", "k1"))
+    there = key_text(("ops", "extractor", "-", "-", "k2"))
+    earlier = "9b0e4c1d-2a3f-4b5c-8d6e-7f8091a2b3c4"  # the erasure that left `there`
+    items = {
+        PREVIEW_DERIVED: (sw.NS, here, {"kind": "decision", "source_keys": [uri]}),
+        PREVIEW_DOC: (sw.NS, uri, {"matched": ["h1"]}),
+        PREVIEW_RUNS: (sw.NS, uri, {"runs": ["r1"]}),
+        speaker_outside.LEFT: ("ops", there, {"kind": "decision", "basis": "names", "version": 1}),
+        speaker_outside.JUDGED: (
+            "ops",
+            outside_rows.judged_item_key(there, earlier),
+            {"kind": "decision"},
+        ),
+    }
+
+    def item(p: dict[str, Any]) -> Rows:
+        if (found := items.get(p["kind"])) is None:
+            return []
+        ns, key, value = found
+        return [{"namespace": ns, "key": key, "value": dumps(value)}]
+
+    held = {
+        "namespace": "ops",
+        "row_key": there,
+        "erasure_id": earlier,
+        "kind": "decision",
+        "basis": "quotes",
+        "label_set_id": 0,
+        "person_sha256": [],
+        "runs_sha256": [],
+        "recorded_at": sw.WHEN,
+        "removed_by": "",
+    }
+    answers = {"FROM loom.speaker_erasure_items": item, "FROM loom.speaker_outside_rows": [held]}
+    found = dataclasses.replace(sw.decision("k2", uri, ns="ops", naming=True), sources=(uri,))
+    run = _speaker_run()
+    read: list[str] = []
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", _answering(client, answers, read))
+        await speaker_outside.judge_decisions(run, [(sw.NS, found)], lambda: speaker_saga.Runs(run))
+        await speaker_outside.note_recorded(run, "speaker.decisions", ("decision",))
+        await speaker_outside.mark(run, ("decision",))
+        await speaker_outside.restore(run, ("decision",))
+    # The copies earlier erasures left, then the row the mark reads; the record's source
+    # and the left decision's, loaded live then deleted, once each.
+    assert sum("FROM loom.speaker_outside_rows" in r for r in read) == 2, read
+    assert sum("FROM loom.documents" in r for r in read) == 4, read
+    assert run.detail["outside_recorded"] == {"speaker.decisions": 1}
 
 
 async def _speaker_derived_gate(client: _SettingsRecorder) -> None:
@@ -1642,6 +1703,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "speaker derived step": _speaker_derived_step,
+    "speaker outside judgement": _speaker_outside_judgement,
     "speaker derived gate": _speaker_derived_gate,
     "speaker derived release runners": _speaker_derived_release,
     "hold release residue": _hold_release_residue,
@@ -2638,6 +2700,22 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # A labelled write stores a removal entry again unless the summary holds it live.
     "removal entries of a labelled write": lambda c: label_sets.removal_entries(
         "acme", "c", [("e1", 0, "everyone")]
+    ),
+    # The copies earlier person erasures left that a confirmation erases, and which of
+    # them it marks judged.
+    "outside rows a confirmation erases": lambda c: outside_rows.for_person(
+        "acme",
+        ["ops"],
+        ["a" * 64],
+        kinds=["decision"],
+        limit=10,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "outside rows a confirmation marks": lambda c: outside_rows.mark_removed(
+        "acme",
+        [("ops", '["ops","extractor","-","-","k1"]', "9b0e4c1d-2a3f-4b5c-8d6e-7f8091a2b3c4")],
+        "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
+        ch=c,  # type: ignore[arg-type]
     ),
 }
 
