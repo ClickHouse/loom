@@ -926,7 +926,11 @@ deletes their heads first: a key the purge leaves unconfirmed is found by no lat
 so each pass purges the keys its row names as well as those it finds, and the document
 keeps its text and waits until every one is confirmed. A
 document that conflicts twice, whose removal a hold defers, or that still holds the
-person stays waiting. When the entry is gone (a namespace erasure removed it with the
+person stays waiting. Under the Postgres authority a document whose head is at a version
+ClickHouse does not hold waits for the next try with its decisions and every row of its
+address, as `speaker.rewrite` fails for one ([steps](#steps)), until a reconcile
+publishes or deletes that head.
+When the entry is gone (a namespace erasure removed it with the
 namespace's documents), the runner rewrites nothing and still purges the keys its rows
 name, which may lie in other namespaces of the entry's reach.
 

@@ -2762,10 +2762,11 @@ async def erase_released(
     good, and every row of a document recorded `erased` with no head left purged. Below
     any other deleted head, such as one written during the hold, one an `erased` record
     does not name, or a mirror's that names the person by a name alone, only the rows go
-    (`_release_deleted`). ReleaseLeft for those still held, written again as their removal
-    ran, deleted or purged as their rewrite ran, conflicted twice, leaky, still holding the
-    person, or with a decision not confirmed purged. Decision statements: a short read
-    reports a document erased with the person still stored."""
+    (`_release_deleted`). ReleaseLeft for those still held, with a head ClickHouse does
+    not hold at its version (`speaker_documents.unpublished_heads`), written again as
+    their removal ran, deleted or purged as their rewrite ran, conflicted twice, leaky,
+    still holding the person, or with a decision not confirmed purged. Decision
+    statements: a short read reports a document erased with the person still stored."""
     with decision_reads():
         await _erase_released(org, namespace, docs, erasure_id=erasure_id, rows=rows)
 
@@ -2809,7 +2810,12 @@ async def _erase_released(
         newly = await legal_holds.held_documents(
             org, namespace, sorted({*loaded, *tomb}), held=held
         )
-        left |= {u for u, ids in newly.items() if ids}
+        # A head ClickHouse does not hold at its version may hold the person's turns, and
+        # the loads answer an older row of its address or none: its row waits as a held
+        # one's does, with every row and decision of the address.
+        left |= {u for u, ids in newly.items() if ids} | set(
+            await speaker_documents.unpublished_heads(org, namespace, page)
+        )
         for uri, d in loaded.items():
             if uri in left:
                 continue
