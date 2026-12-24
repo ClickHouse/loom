@@ -3,9 +3,9 @@ configuration, or with no router the deployment's (docs/architecture/cells.md).
 
 `loom org admin add --org <org> --subject <subject>` makes an account of the org its org
 admin. With no router under the ClickHouse authority, `--claim` instead issues the org's
-owner claim and prints it, so a first admin needs no account yet; an org in use with no
-directory row gets one first. Both need no platform admin and are audited in the org with
-actor `operator:<os user>`.
+owner claim and prints it, so a first admin needs no account yet, and either form first
+gives an org in use with no directory row its row. Both need no platform admin and are
+audited in the org with actor `operator:<os user>`.
 
 `loom org erase --org <org>`: run a deleted org's deletion again (docs/architecture/
 cells.md, "Deleting an org"). A request admitted before the org's stop that committed after
@@ -86,18 +86,20 @@ def _cmd_admin_add(args: argparse.Namespace) -> int:
 async def _admin_add(args: argparse.Namespace) -> str:
     from server import boot
     from server.auth import local_orgs, org_claims
-    from server.core import cell
+    from server.core import cell, org_admins
     from server.identity.app import org_admin_changes
     from server.identity.app.orgs import claim_url
 
     org, by = args.org, operator_actor()
+    if org_admins.local():
+        # An org in use with no row gets one, which its admins' org.admin.add reads. The
+        # orgs of the operator's code and tracker entries count as configured, as at boot.
+        cell.set_operator_orgs(boot.operator_orgs)
+        await local_orgs.register(org, by)
     if not args.claim:
         if await org_admin_changes.add(org, args.subject, by):
             return f"{args.subject} is now an org admin of {org} (from their next sign-in)"
         return f"{args.subject} already is an org admin of {org}"
-    # The orgs of the operator's code and tracker entries count as configured, as at boot.
-    cell.set_operator_orgs(boot.operator_orgs)
-    await local_orgs.register(org, by)
     row, claim = await org_claims.reissue_random(org, by)
     url = claim_url(row)
     if url.startswith("/"):

@@ -44,7 +44,8 @@ from server.identity.api.models_org import (
     OrgListInput,
     OrgUpdateInput,
 )
-from server.identity.app import account_admin
+from server.identity.api.models_org_admins import OrgAdminChangeInput
+from server.identity.app import account_admin, org_admin_changes
 from server.identity.app import orgs as handlers
 from server.identity.store import namespace_census
 from server.identity.store import namespaces as namespaces_repo
@@ -235,14 +236,17 @@ async def test_a_configured_org_gets_one_row_whose_reissued_claim_makes_the_inst
 
 
 @pytest.mark.usefixtures("ch_target_required")  # the CLI reads LOOM_CH_* itself
-async def test_the_host_makes_the_first_admin_of_a_configured_org_people_already_use(
-    ch: Any,
+@pytest.mark.parametrize("origin", ["config", "backfill"])
+async def test_the_host_makes_the_first_admin_of_an_org_people_already_use(
+    ch: Any, origin: str
 ) -> None:
-    """Two people hold accounts in a configured org with no admin: `loom org admin add`
-    makes one of them its org admin, audited in the org, and `loom mint-token --roles
-    org_admin` then mints for that person alone."""
+    """Two people hold accounts in an org with no admin: `loom org admin add` makes one of
+    them its org admin, audited in the org, and `loom mint-token --roles org_admin` then
+    mints for that person alone. A configured org has its row from the start; an org in use
+    with none (`backfill`) gets it from the command, so its admin can make the next one."""
     org = unique_org("shared")
-    await local_orgs.configure({org})
+    if origin == "config":
+        await local_orgs.configure({org})
     for name in ("ann", "bob"):
         await self_signup.provision_account(
             org=org, namespace=name, subject=name, contact_email=f"{name}@example.test"
@@ -262,6 +266,14 @@ async def test_the_host_makes_the_first_admin_of_a_configured_org_people_already
     assert minted.returncode == 0, minted.stderr
     assert verify_token(minted.stdout.strip().splitlines()[-1]).has_role(Role.ORG_ADMIN)
     assert _host(*mint, "--subject", "bob").returncode != 0
+    with acting_as(ADMIN):
+        assert (await handlers.handle_get(OrgGetInput(name=org))).origin == origin
+    ann = principal(
+        Role.ORG_ADMIN, org=org, namespaces=("ann",), subject="ann", service_account=False
+    )
+    with acting_as(ann):
+        added = await org_admin_changes.handle_add(OrgAdminChangeInput(org=org, subject="bob"))
+    assert added.changed and await org_admins.is_admin(org, "bob")
 
 
 @pytest.mark.usefixtures("ch_target_required")  # the CLI reads LOOM_CH_* itself
