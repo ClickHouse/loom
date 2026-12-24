@@ -352,7 +352,10 @@ JSONEOF
   # shared project of the closures — one no member owns, or one more than one
   # member's merge reads — is not one member's to lose, so its failure fails the
   # pass. With SCIP_STOP_ON_FAILED_DOCUMENT=1, a member killed by a signal, or a
-  # pass whose every member failed, the pass fails too.
+  # pass whose every member failed, the pass fails too, unless each of them failed on a
+  # config that does not load (`config_not_loaded`): every pass fails such a run until
+  # the config changes, so the pass moves on with their files marked stale, as it does
+  # beside a member that ran and as a pass with no member list does.
   local kind run own excl arg i runs=() owns=() exclusive=() emitters=() parts=() merge_args=() rc
   local -a pair_run=() pair_member=() failed_runs=() run_ok=()
   # The plan is a file of NUL-terminated fields, read here field by field: a member
@@ -436,16 +439,22 @@ JSONEOF
   # output of a failed run is not merged, so a killed process cannot write rows.
   # A yes/no question is asked of a boolean: a member directory is a path, and a
   # path flattened into a string and parsed back cannot answer it for every name.
-  local any_survived=0
+  local any_survived=0 unloaded=$((${#failed_runs[@]} > 0))
   for i in "${!pair_run[@]}"; do
     if [[ "${run_ok[${pair_run[i]}]:-0}" == 1 ]]; then
       any_survived=1
       break
     fi
   done
-  if [[ $any_survived == 0 ]]; then
+  for run in "${failed_runs[@]}"; do
+    config_not_loaded "$WORK/index.part.$run.log" || unloaded=0
+  done
+  if [[ $any_survived == 0 && $unloaded == 0 ]]; then
     echo ">> every member failed — no delta" >&2
     exit 1
+  fi
+  if [[ $any_survived == 0 ]]; then
+    echo ">> no rebuilt member's config loads: their files keep their rows, marked stale" >&2
   fi
   for i in "${!pair_run[@]}"; do
     case " ${failed_runs[*]} " in
@@ -455,6 +464,12 @@ JSONEOF
     merge_args+=(--emitter "${emitters[${pair_run[i]}]:-${pair_member[i]}}")
     parts+=("$WORK/index.part.${pair_run[i]}.scip")
   done
+  if [[ ${#parts[@]} -eq 0 ]]; then
+    # every run failed on its config: a zero-byte file is an empty index, which the merge
+    # reads as one part that holds no document
+    : >"$WORK/index.part.none.scip"
+    parts=("$WORK/index.part.none.scip")
+  fi
   # The tracked files the merge sorts by owner, for a failed run or a config rebuild; in
   # another window the files it changed, the only ones its rebuild lists (below).
   # `-z`: a name holding a tab or a newline is C-quoted on a line list, and a quoted

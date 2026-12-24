@@ -1351,12 +1351,16 @@ memory the workers process has. The full index of such a tree takes about an hou
   the first by name. The config at the base bounds the files to those below the paths its
   `files` and `include` name, up to a wildcard (`*` or `?`). An entry a relative `extends`
   gives it resolves from the extended config's directory, or from the changed config's
-  under `${configDir}`, as the compiler reads the chain. Any file counts under an `extends`
-  of a package, an extended config the base holds unread, or a link the base holds at,
-  below or above one of the paths. A config the base does not hold owned nothing. One past
-  1 MiB, one whose links lead out of the tree, to nothing or round in a loop, or one whose
-  syntax error leaves no JSON object is not read, and every member rebuilds. The window
-  keeps the file's document while one of them compiles it. A rebuild, of every member or of
+  under `${configDir}`, as the compiler reads the chain. A package's `extends` resolves
+  through the checkout's node_modules. A file the base's tree does not hold is read in the
+  checkout where git does not track it, as an installed package does not change without
+  a lockfile change, which rebuilds every member. A link the base holds on the way to one
+  of the paths, or below one, adds its target. Any file counts under an extended config
+  the base holds unread, or a link that leads out of the tree. A config the base does not
+  hold owned nothing. One past 1 MiB, one whose links lead out of the tree, to nothing or
+  round in a loop, or one whose syntax error leaves no JSON object is not read, and every
+  member rebuilds. The window keeps the file's document while the project that owns it
+  at the head compiles it. A rebuild, of every member or of
   fewer, lists a file no member is left to own as deleted itself, and an upload retires
   its rows too. A member a rebuild selects brings each member whose config shares its directory
   (`app/build.json` and `app/test.json`): a file there may be either's, so a file one
@@ -1396,7 +1400,9 @@ memory the workers process has. The full index of such a tree takes about an hou
   tsconfig still extends runs the
   indexer too, which cannot load that tsconfig: one project's pass fails instead of moving
   the watermark past the change, and under an umbrella root the member that extends it
-  fails, so its files read stale. With no member list (a root tsconfig that references no
+  fails, so its files read stale. A pass whose every rebuilt member fails on a config that
+  does not load moves on too, their files marked stale, as each later pass would fail
+  them the same way; one whose every member fails otherwise fails. With no member list (a root tsconfig that references no
   project, whose files no other config covers, beside no workspace package with a
   `tsconfig.json`, or a pnpm or Yarn workspace without a root tsconfig) the indexer
   indexes every project in one process and skips

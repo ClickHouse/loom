@@ -54,7 +54,6 @@ import importlib
 import itertools
 import json
 import os
-import posixpath
 import re
 import shutil
 import subprocess
@@ -3078,11 +3077,7 @@ def _file_specs(
     if len(own) == len(_FILE_SPECS):
         return own
     found: dict[str, tuple[Any, Path]] = {}
-    extends = data.get("extends")
-    specs = [extends] if isinstance(extends, str) else extends
-    for spec in specs if isinstance(specs, list) else []:
-        if not isinstance(spec, str):
-            continue
+    for spec in _extends_entries(data):
         targets = (
             _extended_files(config_file, spec, memo)
             if at_base is None
@@ -4244,11 +4239,10 @@ def _listed_at(
     """For each project of `configs`, each with its config, whose config `base` holds,
     and each project the `references` of those configs there reach that `names`, the
     head's ownership pool, does not hold, the paths below which its config at the base
-    lists files (`_base_paths`), None where they can lie anywhere: a project the pool
-    still holds keeps what it owned, unless its own config changed. A directory a
-    project's paths lie in, or that lies in one of them, that the base holds as a link,
-    can lead anywhere, so its paths are None. None for all where such a config is not read
-    there (`_BaseConfigs`): the references it named are unknown."""
+    lists files (`_base_paths`), with what the links the base holds lead them to
+    (`_through_links`), None where they can lie anywhere: a project the pool still holds
+    keeps what it owned, unless its own config changed. None for all where such a config
+    is not read there (`_BaseConfigs`): the references it named are unknown."""
     at_base = _BaseConfigs(checkout, base)
     listed: dict[str, list[str] | None] = {}
     level, seen = dict(configs), set(configs.values())
@@ -4261,7 +4255,7 @@ def _listed_at(
         for project, config in level.items():
             if (data := at_base.held.get(config)) is None:  # the project owned nothing
                 continue
-            listed[project] = _base_paths(checkout, config, at_base)
+            listed[project] = _base_paths(at_base, config)
             references = data.get("references")
             for item in references if isinstance(references, list) else []:
                 if (rel := _reference_path(item)) is None:
@@ -4276,56 +4270,119 @@ def _listed_at(
                         following[named] = referenced
         level = following
     if any(below for below in listed.values()):
-        links = sorted(_tree_at(checkout, base, set()).links)
-        held = set(links)
+        tree = _tree_at(checkout, base, set())
+        targets = dict(_read_blobs(checkout, list(tree.links.values())))
+        links = {name: targets[oid].decode("utf-8", "replace") for name, oid in tree.links.items()}
         for project, below in listed.items():
-            if below and any(
-                (links if path == "." else _in_or_below(links, path))
-                or held.intersection(map(str, PurePosixPath(path).parents))
-                for path in below
-            ):
-                listed[project] = None
+            if below:
+                listed[project] = _through_links(below, links)
     return listed
+
+
+def _through_links(paths: list[str], links: dict[str, str]) -> list[str] | None:
+    """`paths`, with the tree path each leads to through the links on its way, and the
+    target of each link below one, in turn (`_resolved`), each once, none below another
+    (`_outermost`): a project lists a file below a link's target as it lists it below the
+    link. None where a link leads out of the tree or past 40 links."""
+    names = sorted(links)
+    out, todo = set(paths), list(paths)
+    while todo:
+        path = todo.pop()
+        reached = [path if path == "." else _resolved(path, links)]
+        below = names if path == "." else _in_or_below(names, path)
+        reached += [_resolved(link, links) for link in below]
+        for target in reached:
+            if target is None:
+                return None
+            if (target := target or ".") not in out:
+                out.add(target)
+                todo.append(target)
+    return _outermost(out)
+
+
+def _outermost(paths: Iterable[str]) -> list[str]:
+    """`paths` once each, without one below another of them, sorted."""
+    kept = set(paths)
+    if "." in kept:
+        return ["."]
+    return sorted(
+        path for path in kept if not any(str(up) in kept for up in PurePosixPath(path).parents)
+    )
 
 
 class _BaseConfigs:
     """The configs a window's base holds, as `_listed_at` reads them, each read once and
-    in batches, through the links on its way (`_followed_at`), as TypeScript reads one:
-    `held`, the JSON object of each read; `unknown`, each not read, one past the read limit
-    (`_BASE_CONFIG_LIMIT`), one whose links lead out of the tree, to nothing or round in a
-    loop, or one that holds no JSON as `jsonc` reads it, though tsc 5.9.3 reads what it
-    parses of a config with a syntax error (TS1005); and `absent`, each path that holds no
-    file there. `data` and `extended` are the reads `_file_specs` makes there."""
+    in batches, keyed by its checkout-relative path, or its absolute one outside the
+    checkout: `held`, the JSON object of each read; `unknown`, each not read, one past the
+    read limit (`_BASE_CONFIG_LIMIT`), one whose links lead out of the tree, to nothing or
+    round in a loop (`_followed_at`), or one whose syntax error leaves no JSON as `jsonc`
+    reads it, though tsc 5.9.3 reads what it parses of such a config (TS1005); and
+    `absent`, each the base holds no file at. A path the base's tree holds no file at is
+    read in the checkout where it holds one git does not track, as a package installed in
+    node_modules stays as it was without a lockfile change, which rebuilds every member,
+    and where a link there leads to a tracked file, that file at the base; one the head's
+    commit holds, which the window added, is absent. `data` and `extended` are the reads
+    `_file_specs` makes there."""
 
     def __init__(self, checkout: Path, base: str) -> None:
-        self._checkout, self._base = checkout, base
+        self.root, self._base = Path(os.path.realpath(checkout)), base
+        self.memo: _ParentReads = {}
         self.held: dict[str, dict[str, Any]] = {}
         self.unknown: set[str] = set()
         self.absent: set[str] = set()
 
     def read(self, paths: Iterable[str]) -> None:
-        """Read each of the checkout-relative `paths` not read yet."""
+        """Read each of `paths` not read yet."""
         known = self.held.keys() | self.unknown | self.absent
         if not (wanted := sorted(set(paths) - known)):
             return
-        found, unread = _followed_at(self._checkout, self._base, wanted)
-        sizes = _sizes_at(self._checkout, list(dict.fromkeys(found.values())))
+        inside = [path for path in wanted if not os.path.isabs(path)]
+        found, unread = _followed_at(self.root, self._base, inside) if inside else ({}, set())
+        self.unknown |= unread
+        sizes = _sizes_at(self.root, list(dict.fromkeys(found.values())))
         small = [oid for oid, size in sizes.items() if size <= _BASE_CONFIG_LIMIT]
-        blobs = dict(_read_blobs(self._checkout, small))
-        for path in wanted:
-            if path in unread or (path in found and found[path] not in blobs):
-                self.unknown.add(path)
-            elif path not in found:
-                self.absent.add(path)
+        blobs = dict(_read_blobs(self.root, small))
+        for path, oid in found.items():
+            self._hold(path, blobs.get(oid))
+        self._read_untracked([path for path in wanted if path not in found and path not in unread])
+
+    def _read_untracked(self, paths: list[str]) -> None:
+        """Read each of `paths`, which the base's tree holds no file at, in the checkout."""
+        on_disk = [path for path in paths if (self.root / path).is_file()]
+        self.absent.update(path for path in paths if path not in on_disk)
+        real = {path: self._key(Path(os.path.realpath(self.root / path))) for path in on_disk}
+        linked = {path: to for path, to in real.items() if to != path and not os.path.isabs(to)}
+        self.read(linked.values())
+        for path, to in linked.items():
+            if to in self.held:
+                self.held[path] = self.held[to]
             else:
-                try:
-                    self.held[path] = load_tsconfig(Path(path), blobs[found[path]])
-                except ValueError:
-                    self.unknown.add(path)
+                (self.unknown if to in self.unknown else self.absent).add(path)
+        plain = [path for path in on_disk if path not in linked]
+        inside = [path for path in plain if not os.path.isabs(path)]
+        added, _ = _followed_at(self.root, "HEAD", inside) if inside else ({}, set())
+        for path in plain:
+            if path in added:
+                self.absent.add(path)
+                continue
+            file, data = self.root / path, None
+            with contextlib.suppress(OSError):  # one that cannot be read is unknown
+                data = file.read_bytes() if file.stat().st_size <= _BASE_CONFIG_LIMIT else None
+            self._hold(path, data)
+
+    def _hold(self, path: str, data: bytes | None) -> None:
+        """Hold the config at `path` read from `data`, unknown where none was read."""
+        try:
+            if data is not None:
+                self.held[path] = load_tsconfig(Path(path), data)
+                return
+        except ValueError:
+            pass
+        self.unknown.add(path)
 
     def read_extended(self, paths: Iterable[str]) -> None:
-        """Read each file the relative `extends` entries of the configs of `paths` can
-        name, and those of the configs read so, round by round."""
+        """Read each file the `extends` entries of the configs of `paths` can name, and
+        those of the configs read so, round by round."""
         todo = list(paths)
         while todo:
             named = [
@@ -4341,36 +4398,42 @@ class _BaseConfigs:
 
     def data(self, config_file: Path) -> dict[str, Any] | None:
         """The JSON object of the config at `config_file`, None where it is not held."""
-        return self.held.get(self._rel(config_file))
+        return self.held.get(self._key(config_file))
 
     def extended(self, config_file: Path, spec: str) -> list[Path] | None:
         """The config the `extends` entry `spec` of the config at `config_file` names at
-        the base, as `_extended_files` finds one: the first of the files a path names that
-        exists (`_extends_candidates`), or none where none does, as the compiler then
-        extends nothing. None for a package name, which resolves through node_modules, a
-        rooted entry, one that leads out of the checkout, and one the base holds unread."""
-        if (named := self._named(self._rel(config_file), spec)) is None:
+        the base, as `_extended_files` finds one: the first of the files it can name that
+        exists, or none where none does, as tsc then reports TS5083 and builds without
+        it. None where that file is not read, or where the entry resolves through a bare
+        `imports` target (`_unfollowed`)."""
+        if (named := self._named(self._key(config_file), spec)) is None:
             return None
         for candidate in named:
             if candidate in self.held:
-                return [self._checkout / candidate]
+                return [self.root / candidate]
             if candidate not in self.absent:
                 return None
         return []
 
     def _named(self, path: str, spec: str) -> list[str] | None:
-        """The checkout-relative files the `extends` entry `spec` of the config at `path`
-        names when it is relative, in the order TypeScript tries them."""
-        spec = spec.replace("\\", "/")
-        if not _names_a_file(spec) or os.path.isabs(spec):
+        """The files the `extends` entry `spec` of the config at `path` can name, in the
+        order TypeScript tries them: a path's (`_extends_candidates`), or the one a
+        package name resolves to through the checkout's node_modules and manifests
+        (`_extended_files`), which a lockfile change, rebuilding every member, moves."""
+        config_file = self.root / path
+        files: list[Path] | None
+        if _names_a_file(spec.replace("\\", "/")):
+            files = _extends_candidates(config_file, spec)[0]
+        else:
+            files = _extended_files(config_file, spec, self.memo)
+        if files is None:
             return None
-        target = posixpath.normpath(posixpath.join(_config_dir(path), spec))
-        if target == ".." or target.startswith("../"):
-            return None
-        return [target] if spec.endswith(".json") else [target, f"{target}.json"]
+        return [self._key(file) for file in files]
 
-    def _rel(self, config_file: Path) -> str:
-        return posix_path(str(config_file.relative_to(self._checkout)))
+    def _key(self, path: Path) -> str:
+        """`path` checkout-relative, or as it is outside the checkout."""
+        rel = os.path.relpath(path, self.root)
+        return str(path) if rel == ".." or rel.startswith("../") else posix_path(rel)
 
 
 def _extends_entries(data: dict[str, Any]) -> list[str]:
@@ -4382,16 +4445,17 @@ def _extends_entries(data: dict[str, Any]) -> list[str]:
     )
 
 
-def _base_paths(checkout: Path, config: str, at_base: _BaseConfigs) -> list[str] | None:
+def _base_paths(at_base: _BaseConfigs, config: str) -> list[str] | None:
     """The checkout-relative paths below which the config at `config` lists its files at
     the base, by the `files` and `include` the compiler reads for it there (`_file_specs`
     over `at_base`), an extended config's resolved from its own directory, or from the
     config's under `${configDir}`, and its own directory where it reads neither (`**/*`):
-    each entry's directory (`_spec_directory`). None where they can lie anywhere, as where
-    an `extends` entry names a package, or a config of the chain is not read. A directory
-    outside the checkout holds no file of the checkout."""
-    config_file = checkout / config
-    specs = _file_specs(config_file, frozenset({config_file}), {}, at_base)
+    the file a `files` entry names, which tsc lists as it names it, and an `include`
+    entry's directory (`_spec_directory`), each once and none below another
+    (`_outermost`). None where they can lie anywhere, as where a config of the chain is not
+    read. A path outside the checkout holds no file of the checkout."""
+    config_file = at_base.root / config
+    specs = _file_specs(config_file, frozenset({config_file}), at_base.memo, at_base)
     if specs is None or not all(isinstance(entries, list) for entries, _ in specs.values()):
         return None
     if not specs:
@@ -4399,12 +4463,15 @@ def _base_paths(checkout: Path, config: str, at_base: _BaseConfigs) -> list[str]
     out = []
     for key, (entries, declared) in specs.items():
         for entry in (e for e in entries if isinstance(e, str)):
-            directory = os.path.relpath(
-                _spec_directory(key, entry, declared, config_file.parent), checkout
-            )
-            if directory != ".." and not directory.startswith("../"):
-                out.append(posix_path(directory))
-    return out
+            if key == "files":
+                directory, name = _spec_path(entry, declared, config_file.parent)
+                named = Path(os.path.normpath(directory / name))
+            else:
+                named = _spec_directory(key, entry, declared, config_file.parent)
+            rel = os.path.relpath(named, at_base.root)
+            if rel != ".." and not rel.startswith("../"):
+                out.append(posix_path(rel))
+    return _outermost(out)
 
 
 def members_listing(

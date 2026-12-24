@@ -676,7 +676,8 @@ def _e2e_packages(root: Path, p1_config: dict[str, Any]) -> list[str]:
     """`packages/p1`, `p2` and `p3`, each listing its own `src` and `e2e/<name>`, outside
     every package's directory, but `p1`, whose config is `p1_config`. `base.json` beside it
     includes `src` and `../../e2e/p2`, `packages/shared.json` includes the same below
-    `${configDir}`, and the root's `tsconfig.base.json` sets an option alone."""
+    `${configDir}`, `@x/cfg/base.json` in an ignored node_modules the same from its own
+    directory, and the root's `tsconfig.base.json` sets an option alone."""
     members = [f"packages/p{i}" for i in (1, 2, 3)]
     _write(
         root,
@@ -694,6 +695,10 @@ def _e2e_packages(root: Path, p1_config: dict[str, Any]) -> list[str]:
     shared = {"include": ["${configDir}/src", "${configDir}/../../e2e/p2"]}
     _write(root, "packages/shared.json", json.dumps(shared))
     _write(root, "tsconfig.base.json", json.dumps({"compilerOptions": {"strict": True}}))
+    _write(root, ".gitignore", "node_modules/\n")
+    _write(root, "node_modules/@x/cfg/package.json", json.dumps({"name": "@x/cfg"}))
+    installed = {"include": ["src", "../../../e2e/p2"]}
+    _write(root, "node_modules/@x/cfg/base.json", json.dumps(installed))
     _write(root, "packages/p1/tsconfig.json", json.dumps(p1_config))
     return members
 
@@ -714,14 +719,15 @@ def _e2e_packages(root: Path, p1_config: dict[str, Any]) -> list[str]:
         ({"extends": "./base.json"}, ["packages/p1", "packages/p2"]),
         # or from `shared.json`, whose entries resolve from p1's directory
         ({"extends": "../shared.json"}, ["packages/p1", "packages/p2"]),
-        # a package name is not followed, so the `files` it can give count anywhere
+        # an installed package's config gives its include from its own directory
+        ({"extends": "@x/cfg/base.json"}, ["packages/p1", "packages/p2"]),
+        # a package that is not installed gives nothing, as tsc builds without it (TS5083)
         (
             {"extends": "@x/tsconfig/base.json", "include": ["src", "../../e2e/p1"]},
-            ["packages/p1", "packages/p2", "packages/p3"],
+            ["packages/p1"],
         ),
-        # `linked`, a link to e2e/p2, lies in a directory it lists: the link can lead
-        # anywhere, so any file it could list counts
-        ({"include": ["src", "linked"]}, ["packages/p1", "packages/p2", "packages/p3"]),
+        # `linked`, a link to e2e/p2, lies in a directory it lists: its target counts
+        ({"include": ["src", "linked"]}, ["packages/p1", "packages/p2"]),
     ],
     ids=[
         "own directories",
@@ -729,7 +735,8 @@ def _e2e_packages(root: Path, p1_config: dict[str, Any]) -> list[str]:
         "own include beside an extends",
         "extended include",
         "extended include from configDir",
-        "package extends",
+        "installed package extends",
+        "missing package extends",
         "linked directory",
     ],
 )
@@ -738,13 +745,13 @@ def test_a_changed_config_gives_away_only_files_its_base_config_could_list(
 ) -> None:
     """`p1`, `p2` and `p3` each list their own `e2e/<name>`, outside every package, and the
     window edits p1's config to name `src` and `../../e2e/p1` under `strict`. The base's
-    config of `p1` is read, and its relative `extends` chain there: where they name files
-    only below its own directories, the files `p2` and `p3` own outside theirs were never
-    p1's, and the filter rebuilds `p1` alone; where they named e2e/p2, by its own include,
-    by the include an extended config gives it, resolved from that config's directory or
-    from p1's under `${configDir}`, or through a directory link, `p1` owned e2e/p2/t.ts,
-    its name first, and `p2` rebuilds, beside `p3` where the paths it could list are
-    unknown."""
+    config of `p1` is read, and its `extends` chain there: where they name files only
+    below its own directories, the files `p2` and `p3` own outside theirs were never p1's,
+    and the filter rebuilds `p1` alone; where they named e2e/p2, by its own include, by
+    the include an extended config, a package's installed in node_modules among them,
+    gives it, resolved from that config's directory or from p1's under `${configDir}`, or
+    through a directory link to it, `p1` owned e2e/p2/t.ts, its name first, and `p2`
+    rebuilds."""
     members = _e2e_packages(tmp_path, base_config)
     (tmp_path / "packages/p1/linked").symlink_to("../../e2e/p2")
     _commit(tmp_path, "base")
@@ -753,6 +760,57 @@ def test_a_changed_config_gives_away_only_files_its_base_config_could_list(
     head = _commit(tmp_path, "p1 names its own e2e directory")
     changed = "packages/p1/tsconfig.json"
     assert _selected(tmp_path, members, changed, base=f"{head}~1") == selected
+
+
+@pytest.mark.parametrize("place", ["installed", "linked to a tracked directory"])
+def test_an_extends_into_a_file_the_base_tree_does_not_hold_is_read_in_the_checkout(
+    tmp_path: Path, place: str
+) -> None:
+    """`p1` extends `../../node_modules/@x/cfg/p1.json`, in an ignored node_modules: a file
+    there, or one a link there leads to in the tracked `tooling/cfg`. The base tree holds
+    no file at that path; the checkout's file stands in, as an installed package stays as
+    it was without a lockfile change, and a tracked file a link leads to is read at the
+    base. It includes `${configDir}/../../e2e/p2`, so tsc 5.9.3 lists e2e/p2/t.ts for `p1`
+    at the base, and `p1` owned it, its name first. The window edits p1's include, and the
+    tracked file too, which names e2e/p2 no longer: the filter rebuilds `p2`."""
+    p1 = "../../node_modules/@x/cfg/p1.json"
+    members = _e2e_packages(tmp_path, {"extends": p1})
+    named = {"include": ["${configDir}/src", "${configDir}/../../e2e/p2"]}
+    if place == "installed":
+        _write(tmp_path, "node_modules/@x/cfg/p1.json", json.dumps(named))
+    else:
+        _write(tmp_path, "tooling/cfg/p1.json", json.dumps(named))
+        (tmp_path / "node_modules/@x/cfg").rename(tmp_path / "node_modules/@x/old")
+        (tmp_path / "node_modules/@x/cfg").symlink_to("../../tooling/cfg")
+    _commit(tmp_path, "base")
+    head_config = {"compilerOptions": {"strict": True}, "include": ["src", "../../e2e/p1"]}
+    _write(tmp_path, "packages/p1/tsconfig.json", json.dumps(head_config))
+    changed = ["packages/p1/tsconfig.json"]
+    if place != "installed":
+        _write(tmp_path, "tooling/cfg/p1.json", json.dumps({"include": ["${configDir}/src"]}))
+        changed.append("tooling/cfg/p1.json")
+    head = _commit(tmp_path, "p1 names its own e2e directory")
+    listed = tmp_path / "changed.txt"
+    listed.write_bytes(b"".join(os.fsencode(path) + b"\0" for path in changed))
+    args = ["filter", "--checkout", str(tmp_path), "--changed-file-list", str(listed)]
+    out = subprocess.run(
+        [sys.executable, str(_SCRIPT), *args, "--umbrella", "--base", f"{head}~1", "--", *members],
+        capture_output=True,
+    )
+    assert out.returncode == 0, out.stderr
+    assert [p for p in out.stdout.decode().split("\0") if p] == ["packages/p1", "packages/p2"]
+
+
+def test_the_base_paths_of_a_config_are_each_listed_path_once(tmp_path: Path) -> None:
+    """`files` names a.ts twice and sub/b.ts, and `include` names `sub` and `sub/deep`:
+    the paths below which the base config lists files are a.ts, as tsc lists exactly the
+    files `files` names, and `sub`, which holds the rest, each once, so a scan of the owned
+    files reads each below them once."""
+    spec = {"files": ["a.ts", "./a.ts", "sub/b.ts"], "include": ["sub", "sub/deep/**/*"]}
+    _write(tmp_path, "app/tsconfig.json", json.dumps(spec))
+    base = _commit(tmp_path, "base")
+    configs = {"app": "app/tsconfig.json"}
+    assert _MOD._listed_at(tmp_path, base, configs, configs) == {"app": ["app/a.ts", "app/sub"]}
 
 
 def test_an_include_entry_reads_its_directory_up_to_a_star_or_a_question_mark(

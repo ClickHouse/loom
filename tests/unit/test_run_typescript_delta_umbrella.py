@@ -2384,7 +2384,14 @@ def load(config):
     if "strictt" in data.get("compilerOptions", {}):
         raise NotLoaded("error TS5025: Unknown compiler option 'strictt'. Did you mean 'strict'?")
     if "extends" in data:
-        extended = os.path.join(os.path.dirname(config), data["extends"].replace("\\\\", "/"))
+        spec = data["extends"].replace("\\\\", "/")
+        extended = os.path.join(os.path.dirname(config), spec)
+        if not spec.startswith("."):  # a package, from the nearest node_modules above
+            above = [os.path.dirname(os.path.abspath(config))]
+            while above[-1] != os.path.dirname(above[-1]):
+                above.append(os.path.dirname(above[-1]))
+            found = [os.path.join(d, "node_modules", spec) for d in above]
+            extended = next((f for f in found if os.path.isfile(f)), spec)
         if not os.path.isfile(extended):
             raise NotLoaded(f"error TS5083: Cannot read file '{os.path.abspath(extended)}'.")
         base = load(extended)
@@ -2545,37 +2552,63 @@ def test_a_config_no_build_reads_runs_no_indexer_beside_a_member_whose_config_do
     assert not (tmp_path / "calls").exists()  # no indexer and no converter ran
 
 
-_EXTENDS_SRC = json.dumps({"extends": "../tsconfig.base.json", "include": ["src"]})
+# a member config that takes its options from another and lists `src`, and what the
+# shape needs beside it: the config it extends, a package in an ignored node_modules, or
+# a tracked link in `src` to a directory of no TypeScript file
+_EXTENDED_SHAPES: dict[str, tuple[dict[str, Any], dict[str, str]]] = {
+    "relative extends": (
+        {"extends": "../tsconfig.base.json", "include": ["src"]},
+        {"tsconfig.base.json": json.dumps({"compilerOptions": {"strict": True}})},
+    ),
+    "package extends": (
+        {"extends": "@x/tsconfig/base.json", "include": ["src"]},
+        {
+            ".gitignore": "node_modules/\n",
+            "node_modules/@x/tsconfig/package.json": json.dumps({"name": "@x/tsconfig"}),
+            "node_modules/@x/tsconfig/base.json": json.dumps({"compilerOptions": {}}),
+        },
+    ),
+    "linked assets": ({"include": ["src"]}, {"assets/logo.svg": "<svg/>\n"}),
+}
 
 
+def _extended_member(files: dict[str, str], member: str, shape: str) -> None:
+    """`member`'s config in `shape` (`_EXTENDED_SHAPES`), with what it needs, into `files`."""
+    config, beside = _EXTENDED_SHAPES[shape]
+    files.update(beside)
+    files[f"{member}/tsconfig.json"] = json.dumps(config)
+
+
+@pytest.mark.parametrize("shape", sorted(_EXTENDED_SHAPES))
 def test_an_extended_member_config_edit_rebuilds_that_member_beside_a_shared_errored_project(
-    tmp_path: Path,
+    tmp_path: Path, shape: str
 ) -> None:
     """The root names `m1`, `m2` and `m3`; `m1` and `m2` reference `shared`, whose config
-    names an option tsc 5.9.3 rejects (TS5025), and `m3` extends the root's
-    `tsconfig.base.json`, which names no files, and includes `src`. The window edits m3's
-    config: read at the base with the config it extends, it lists `m3/src` alone, so it
+    names an option tsc 5.9.3 rejects (TS5025). `m3` lists `src`, extending a config beside
+    the root or one of a package installed in node_modules, or with `src/assets` a link to
+    a directory of no TypeScript file. The window edits m3's config: read at the base with
+    the config it extends, and the link's target beside its paths, it lists `m3/src`, so it
     gives no project a file, and the pass rebuilds `m3` alone and exits 0, where rebuilding
     `shared` beside `m1` and `m2` would fail the pass on that shared project."""
     references = [{"path": "m1"}, {"path": "m2"}, {"path": "m3"}]
     shared = {"compilerOptions": {"strictt": True}, "include": ["."]}
     leaf = json.dumps({"include": ["."], "references": [{"path": "../shared"}]})
-    repo, base = _layout(
-        tmp_path,
-        {
-            "tsconfig.json": json.dumps({"files": [], "references": references}),
-            "tsconfig.base.json": json.dumps({"compilerOptions": {"strict": True}}),
-            "m1/tsconfig.json": leaf,
-            "m1/a.ts": "export const a = 1;\n",
-            "m2/tsconfig.json": leaf,
-            "m2/b.ts": "export const b = 1;\n",
-            "shared/tsconfig.json": json.dumps(shared),
-            "shared/s.ts": "export const s = 1;\n",
-            "m3/tsconfig.json": _EXTENDS_SRC,
-            "m3/src/c.ts": "export const c = 1;\n",
-        },
-    )
-    m3 = {"extends": "../tsconfig.base.json", "include": ["src"], "compilerOptions": {}}
+    files = {
+        "tsconfig.json": json.dumps({"files": [], "references": references}),
+        "m1/tsconfig.json": leaf,
+        "m1/a.ts": "export const a = 1;\n",
+        "m2/tsconfig.json": leaf,
+        "m2/b.ts": "export const b = 1;\n",
+        "shared/tsconfig.json": json.dumps(shared),
+        "shared/s.ts": "export const s = 1;\n",
+        "m3/src/c.ts": "export const c = 1;\n",
+    }
+    _extended_member(files, "m3", shape)
+    repo, base = _layout(tmp_path, files)
+    if shape == "linked assets":
+        (repo / "m3/src/assets").symlink_to("../../assets")
+        base = _commit(repo, "a link to the assets")
+    m3 = {**_EXTENDED_SHAPES[shape][0], "compilerOptions": {}}
     (repo / "m3/tsconfig.json").write_text(json.dumps(m3))
     head = _commit(repo, "m3's config changes")
     proc = _compiled_status(tmp_path, repo, base, head)
@@ -2583,34 +2616,74 @@ def test_an_extended_member_config_edit_rebuilds_that_member_beside_a_shared_err
     assert _targets(_runs((tmp_path / "calls").read_text())) == ["m3"]
 
 
+@pytest.mark.parametrize("shape", ["relative extends", "package extends"])
 def test_a_deleted_member_with_an_extended_config_rebuilds_no_errored_member(
-    tmp_path: Path,
+    tmp_path: Path, shape: str
 ) -> None:
     """The root names `app` and `bad`, whose config names an option tsc 5.9.3 rejects
-    (TS5025); `app` extends the root's `tsconfig.base.json`, which names no files, and
-    includes `src`. The window deletes `app` and keeps the root's reference: app's config,
-    read at the base with the config it extends, lists `app/src` alone, which no project
-    lists at the head, so the pass rebuilds no member and exits 0, where rebuilding `bad`
-    alone would end it with every member failed."""
+    (TS5025); `app` lists `src`, extending a config beside the root or one of a package
+    installed in node_modules. The window deletes `app` and keeps the root's reference:
+    app's config, read at the base with the config it extends, lists `app/src` alone, which
+    no project lists at the head, so the pass rebuilds no member and exits 0."""
     references = [{"path": "app"}, {"path": "bad"}]
     bad = {"compilerOptions": {"strictt": True}, "include": ["."]}
-    repo, base = _layout(
-        tmp_path,
-        {
-            "tsconfig.json": json.dumps({"files": [], "references": references}),
-            "tsconfig.base.json": json.dumps({"compilerOptions": {"strict": True}}),
-            "app/tsconfig.json": _EXTENDS_SRC,
-            "app/src/a.ts": "export const a = 1;\n",
-            "bad/tsconfig.json": json.dumps(bad),
-            "bad/b.ts": "export const b = 1;\n",
-        },
-    )
+    files = {
+        "tsconfig.json": json.dumps({"files": [], "references": references}),
+        "app/src/a.ts": "export const a = 1;\n",
+        "bad/tsconfig.json": json.dumps(bad),
+        "bad/b.ts": "export const b = 1;\n",
+    }
+    _extended_member(files, "app", shape)
+    repo, base = _layout(tmp_path, files)
     _git(repo, "rm", "-rq", "app")
     head = _commit(repo, "app goes")
     proc = _compiled_status(tmp_path, repo, base, head)
     assert proc.returncode == 0, proc.stderr
     calls = tmp_path / "calls"
     assert _runs(calls.read_text() if calls.exists() else "") == []
+
+
+@pytest.mark.parametrize("window", ["app deleted", "bad's own file edited"])
+def test_a_member_whose_config_does_not_load_rebuilt_alone_keeps_its_files_marked_stale(
+    tmp_path: Path, window: str
+) -> None:
+    """`bad`'s config names an option tsc 5.9.3 rejects (TS5025) and lists x.ts and b.ts;
+    `app` lists x.ts too and owns it, as an error-free holder. The window deletes `app`,
+    which leaves x.ts to `bad`, or edits b.ts, which `bad` alone lists: `bad` is the one
+    member rebuilt, and its run fails on its config, as every pass fails it until the
+    config loads. The pass moves on as it does beside a member that runs: bad's files the
+    window converts are skipped, their rows kept and marked stale, and nothing is read
+    from the failed run."""
+    references = [{"path": "app"}, {"path": "bad"}]
+    bad = {"compilerOptions": {"strictt": True}, "files": ["x.ts", "b.ts"]}
+    repo, base = _layout(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"files": [], "references": references}),
+            "app/tsconfig.json": json.dumps({"files": ["a.ts", "../bad/x.ts"]}),
+            "app/a.ts": "export const a = 1;\n",
+            "bad/tsconfig.json": json.dumps(bad),
+            "bad/x.ts": "export const x = 1;\n",
+            "bad/b.ts": "export const b = 1;\n",
+        },
+    )
+    if window == "app deleted":
+        _git(repo, "rm", "-rq", "app")
+    else:
+        (repo / "bad/b.ts").write_text("export const b = 2;\n")
+    head = _commit(repo, window)
+    proc = _compiled_status(tmp_path, repo, base, head)
+    assert proc.returncode == 0, proc.stderr
+    assert _targets(_runs((tmp_path / "calls").read_text())) == ["bad"]
+    delta = json.loads((tmp_path / "delta.json").read_text())
+    assert delta["files"] == []
+    if window == "app deleted":
+        # a config rebuild converts every file of the members it ran
+        assert delta["skipped_files"] == ["bad/b.ts", "bad/x.ts"]
+        assert delta["deleted_files"] == ["app/a.ts"]
+    else:
+        assert delta["skipped_files"] == ["bad/b.ts"]
+        assert delta["deleted_files"] == []
 
 
 def test_a_file_a_config_drops_takes_its_document_from_the_project_that_owns_it_now(
