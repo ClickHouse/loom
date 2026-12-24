@@ -19,7 +19,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol, TypedDict
 
 from server.core import ch_params, label_scope, leg_work, ttl_cache
-from server.core.ch import set_query_tag, stops_when_cut
+from server.core.ch import query_step_tag, set_query_tag, stops_when_cut
 from server.core.datetimes import parse_iso_dt
 from server.core.past_time import bound_time
 from server.core.repo_base import _default_client
@@ -516,23 +516,23 @@ def _cut_slots(q: HybridSearchQuery) -> int:
 
 
 async def _cut_nearest(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit]:
-    """The `q.top_k` chunks of the namespaces the request's audience cut nearest the
-    query, under the request's scope and filters whatever the state of their copies
+    """The `q.top_k` chunks of the namespaces the request's audience cut nearest the query,
+    under the request's scope and filters whatever the state of their copies
     (`cut_where`), each its key and distance alone (`cut_hit`). They are ranked as the
     namespaces of the page are: through the vector index of each the request may read
     (`vector_index_read.plan`), by a scan of `loom.chunks` elsewhere (`_cut_scan`), a
     namespace the page reads through its clusters or its coded copy among them, so no
-    copy is planned for it. The read runs under a query tag of its own, is recorded
-    nowhere and keeps its notes: no row of the answer comes from it. Its statements name
-    the vector leg, whose CPU they spend, in a run of their own that no report keeps, so
-    they leave the leg's tier to the reads that rank the page. They stop when its task is
-    cancelled (`stops_when_cut`)."""
+    copy is planned for it. The read runs under the request's query tag with a step of
+    its own (`query_step_tag`), is recorded nowhere and keeps its notes: no row of the
+    answer comes from it. Its statements name the vector leg, whose CPU they spend, in a
+    run of their own that no report keeps, so they leave the leg's tier to the reads
+    that rank the page. They stop when its task is cancelled (`stops_when_cut`)."""
     # Imported here: the index read's module reads this one's query, hit and filters.
     from server.knowledge.app import vector_index_read
 
-    set_query_tag("knowledge.search.audience_count")
     cut = dataclasses.replace(q, namespaces=q.audience_withheld, audience_withheld=())
     with (
+        query_step_tag("audience_count"),
         degradations.scoped(),
         stops_when_cut(),
         leg_work.search_leg(_leg(q, "knowledge_vector")),

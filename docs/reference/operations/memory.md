@@ -1012,7 +1012,7 @@ The namespace's shared definitions and whether each is governed.
 
 ## `memory.delete`
 
-WHAT: Tombstone a memory by key (14-day recovery in the dashboard).
+WHAT: Tombstone a memory by key (no undo: its value stays refused).
 
 `POST /v1/memory.delete` · MCP `loom_memory_delete` · role `writer` · idempotent · audited · stable
 
@@ -1989,7 +1989,7 @@ List memory keys under this identity, optionally filtered.
 | `preview_chars` | `int` | `2048` | The preview length the caller shows. |
 | `sort_by` | `Literal['recency', 'score']` | `'recency'` | `recency` (newest first) or `score` (the most helpful first, by what readers reported: use, citations and evidence, less harm; then the newest). |
 | `quotas` | `dict[str, int] \| None` | `None` | With `sort_by: score`, the most entries per memory type (`{"principle": 5}`); a type not named, or at 0, is uncapped. |
-| `include_tombstoned` | `bool` | `False` | Also return tombstoned rows (within the 14d grace window) for recovery views. |
+| `include_tombstoned` | `bool` | `False` | Also return tombstoned rows; memory.restore brings one back within 14 days unless its value is refused. |
 | `include_duplicates` | `bool` | `False` | `status='duplicate'` rows are skipped (their canonical is in the same scan) unless asked for. |
 | `include_superseded` | `bool` | `False` | `status='superseded'` rows (a later write replaced them) are skipped unless asked for; a served entry carries its `status`. |
 | `include_proposed` | `bool` | `False` | `status='proposed'` rows (facts on trial) are skipped unless asked for; `memory.proposals` lists them with their graded counts. |
@@ -2746,7 +2746,7 @@ Reverse an automatic retirement or a withdrawal when no refusal blocks the value
 | `version` | `int \| None` | Version of the restored row, or of the already-live row on a no-op. |
 | `expired` | `bool` | Surfaces "you missed the window" cleanly rather than 404-ing. |
 | `redacted` | `bool` | True when the deleted row's text was redacted: there is nothing to bring back. |
-| `from_status` | `str` | What the row was restored FROM: "tombstoned" (a delete undone) or "superseded" (an automatic retirement reversed). |
+| `from_status` | `str` | What the row was restored FROM: "tombstoned" (a tombstone with no refusal, such as an expiry, a decision retired with its document, a conflict drop, a duplicate resolve or a withdrawal) or "superseded" (an automatic retirement reversed). |
 
 ## `memory.search`
 

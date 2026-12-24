@@ -420,7 +420,9 @@ loom sql-access revoke --user acme_bi
 - A statement ClickHouse or Postgres fails, or a store that cannot answer, ends `grant`,
   `revoke` or `list` with one line on stderr and exit status 1: ClickHouse's error code and
   the first line of its message, Postgres's message, or Loom's words naming the store. A
-  refusal whose cause is such an error prints it the same way on the line after the reason,
+  data or constraint error Postgres refuses is in Loom's words too, which start
+  `Postgres refused the statement:` and name its SQLSTATE and the constraint, table or
+  column, never the row. A refusal whose cause is such an error prints it the same way on the line after the reason,
   and exits 2. A syntax error quotes the statement as sent, so the line goes through
   `cut_passwords` (`server/core/ch_errors.py`): a `CREATE USER` or `ALTER USER` that fails
   never prints the password it carried. A shutdown that fails after the command's work

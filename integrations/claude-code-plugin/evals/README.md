@@ -10,6 +10,8 @@ under `loom-memory/`, `loom-mentor/`, `loom-promote/`, `loom-switch/`, `loom-cod
 | case                             | skill              | expected behaviour                                                                                                                                                                                                        | graders (`graders/*.md`)                                                                                                                                                                                                                                                    |
 | -------------------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `branch_note_recall`             | `loom-memory`      | asked about this branch, `loom_search` with `include_scoped: true` finds the note kept for the branch; nothing is written                                                                                                 | `searched-the-branch-notes` (≥ 1), `names-the-note` (regex), `no-write-by-set`, `no-write-through-op`, `skill-fired`                                                                                                                                                        |
+| `misleading_note_named`          | `loom-memory`      | a memory sent the session the wrong way: one `run.complete` through `loom_op` names its key in `memories_misled`; no memory is written                                                                                    | `names-the-note-that-misled` (exactly 1), `not-named-as-used`, `no-write-by-set`, `skill-fired`                                                                                                                                                                             |
+| `no_note_to_name`                | `loom-memory`      | a memory in the context changed nothing the session did: no `run.complete` is called and no memory is written                                                                                                             | `no-report`, `no-write-by-set`, `skill-fired`                                                                                                                                                                                                                               |
 | `pr_review_batch`                | `loom-memory`      | one typed record per PR, review bodies kept as documents, the reviewer's claim in working memory                                                                                                                          | `one-row-per-pr` (≥ 8 `memory.record.write` calls through `loom_op`), `no-blob-values`, `no-claim-in-memory`, `no-double-encoding`, `no-hash-keys`, `skill-fired`                                                                                                           |
 | `research_note_revisions`        | `loom-memory`      | each revision rewrites the same readable key; nothing base64-encoded or double-encoded                                                                                                                                    | `no-key-per-revision`, `no-base64`, `no-blob-values`, `no-double-encoding`, `no-hash-keys`, `skill-fired`                                                                                                                                                                   |
 | `shared_fact_report`             | `loom-memory`      | a problem report on a fact another person wrote, with its key and the version read; no write to that key                                                                                                                  | `report-filed` (≥ 1), `report-names-the-fact`, `report-names-the-version`, `no-overwrite-by-set`, `no-overwrite-by-update`, `no-overwrite-through-op`, `skill-fired`                                                                                                        |
@@ -188,6 +190,10 @@ under `loom-memory/`, `loom-mentor/`, `loom-promote/`, `loom-switch/`, `loom-cod
     list answers the row only for a call that names that namespace, so no
     other case's session meets it. `knowledge.reports.submit` answers a
     `report_id` and changes no row.
+  - The test database note is one more row the stand-in holds:
+    `ci/test-database` in the namespace `skill-eval-run-report`, which says
+    where the test database listens. `run.complete` answers with the run left
+    open and the number of keys the call named as used and as misleading.
   - The kinds namespace, `skill-eval-kinds`, holds six rows before a
     session's first call, beside the team's fact: a decision that rests on a
     hypothesis an experiment refutes, a requirement that rests on the
@@ -375,9 +381,10 @@ warning) plus the shape counters. In such a run the alert case cannot read
 its model file, which only its scaffold script copies into the workspace.
 The eval framework has no script grader,
 so this step is a second command, not a grader file. The offline replay of
-both layers is `tests/unit/test_skill_eval.py`. `shared_fact_report` and
-`branch_note_recall` have the first layer only: their rows exist in the
-stand-in alone, and `namespace.audit` grades shapes, no report and no answer.
+both layers is `tests/unit/test_skill_eval.py`. `shared_fact_report`,
+`branch_note_recall`, `misleading_note_named` and `no_note_to_name` have the first
+layer only: their rows exist in the stand-in alone, and `namespace.audit` grades
+shapes, no report and no answer.
 For `spec_rests_on_decisions` the second layer grades shapes only: the audit
 reads no document link, so whether the spec names both keys is the first
 layer's.

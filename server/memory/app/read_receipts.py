@@ -985,7 +985,11 @@ async def note_catch_up(
         await store.insert_cursor(store.build_rows(reader, [(item, Noted(version=watermark))]))
     except Exception as e:  # noqa: BLE001 — the list is served; an insert whose acknowledgement was lost may still have kept the position
         degradations.partial("code_catch_up", "cursor_write_failed", e)
-        log.warning("catch-up position of %s not kept (non-fatal): %s", namespace, e)
+        log.warning(
+            "catch-up position of %s not confirmed, it may have been kept (non-fatal): %s",
+            namespace,
+            e,
+        )
         return False, "write_failed"
     return True, ""
 

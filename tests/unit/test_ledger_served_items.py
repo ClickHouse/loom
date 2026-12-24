@@ -1,10 +1,10 @@
 """A read's ledger row counts the items its reply carried (`out_served_n`): the transports
 fit the reply to its budget (`reply_budget.fit_answer`), which notes the lists it held
 less of, and the ledger counts those of the handler's answer the reply held. A cut reply
-counts what it kept, each page that continues it counts its own slice, an MCP
+counts what it kept, and each page that continues it counts its own slice. An MCP
 `code.search` reply counts the places it lists and an assistant connection's
-`namespace.worklist` reply the rows it keeps, both of which the transport cuts before
-the fit, an MCP `search.query` reply counts the hits of every section it carries, an HTTP
+`namespace.worklist` reply the rows it keeps; the transport cuts both before the fit.
+An MCP `search.query` reply counts the hits of every section it carries, an HTTP
 `knowledge.search` reply counts its live sources' hits and an HTTP `memory.search` reply
 the hits of the namespaces its caller took up. Every list of a counted op's answer is
 counted or left out with a reason (`SERVED_LISTS`, `UNSERVED_LISTS`)."""

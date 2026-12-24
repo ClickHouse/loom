@@ -97,6 +97,13 @@ def _ns(at: datetime) -> int:
     return int(at.timestamp()) * 10**9
 
 
+def _unnamed(row: dict[str, Any]) -> dict[str, Any]:
+    """An outbox row whose body names no write (`write_id`)."""
+    body = json.loads(row["body"])
+    del body["write_id"]
+    return {**row, "body": json.dumps(body)}
+
+
 def _records(
     table: str,
     old: Mapping[str, Any] | None,
@@ -868,6 +875,81 @@ def test_a_release_names_the_hold_it_reverses_and_a_revoked_grant_supersedes_its
     assert run.report.superseded == [granted[0]["record_id"]]
     text = restore_report.render_text(run.report)
     assert f"superseded by {revoked[0]['record_id']}, do not redo" in text
+
+
+@pytest.mark.parametrize("again", [False, True], ids=["public-private", "public-private-public"])
+def test_writes_under_one_caller_request_id_are_each_a_change_of_their_own(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, again: bool
+) -> None:
+    """Fails when records are grouped by their request id: a caller that sends one
+    `X-Request-Id` on every call made a namespace public, then private, and a restore to a
+    point before both listed the first change as the widening part of the private one,
+    superseded by nothing, so an operator would make the namespace public again after its
+    owner made it private. Each write is a change of its own: the first is whole and
+    superseded by the restriction, and a later public one reverses that restriction."""
+    old = _ns_head()
+    public = {**old, "visibility": "public"}
+    fixed = "client-fixed-id"
+    [opened] = _records(NS, old, public, T0 + timedelta(minutes=1), change_id=fixed)
+    [closed] = _records(NS, public, old, T0 + timedelta(minutes=2), change_id=fixed)
+    [reopened] = _records(NS, old, public, T0 + timedelta(minutes=3), change_id=fixed)
+    _Store(monkeypatch, (NS, old))
+    run = _run(_journal(ring, [opened, closed, *([reopened] if again else [])]))
+    assert _reconciled(run) == 0
+    listed = [(w.record_id, w.part, w.reverses, w.superseded_by) for w in run.report.widening]
+    assert listed == [
+        (opened["record_id"], "whole", "", closed["record_id"]),
+        *([(reopened["record_id"], "whole", closed["record_id"], "")] if again else []),
+    ]
+    assert run.report.superseded == [opened["record_id"]]
+    assert run.report.reversals == ([(reopened["record_id"], closed["record_id"])] if again else [])
+    assert {w.change_id for w in run.report.widening} == {fixed}
+
+
+@pytest.mark.parametrize("later", ["r-1", "r-2"])
+def test_a_record_whose_body_names_no_write_is_a_change_of_its_own(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, later: str
+) -> None:
+    """A record whose body names no write (`write_id`) is a change of its own, whatever
+    request id it shares: a later restriction of the same field supersedes it, never
+    reads as its own restrictive part."""
+    old = _ns_head()
+    public = {**old, "visibility": "public"}
+    [opened] = _records(NS, old, public, T0 + timedelta(minutes=1), change_id="r-1")
+    [closed] = _records(NS, public, old, T0 + timedelta(minutes=2), change_id=later)
+    _Store(monkeypatch, (NS, old))
+    run = _run(_journal(ring, [_unnamed(opened), _unnamed(closed)]))
+    assert _reconciled(run) == 0
+    [listed] = run.report.widening
+    assert (listed.part, listed.reverses, listed.superseded_by) == (
+        "whole",
+        "",
+        closed["record_id"],
+    )
+    assert run.report.superseded == [opened["record_id"]]
+
+
+def test_a_write_whose_records_name_no_write_reverses_its_own_restriction(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write's restrictive records precede its widening ones, so when they name no
+    write its own restriction reads as the one its widening reverses, never as one that
+    supersedes it: a bot whose ceiling lost one namespace and gained another has its gain
+    listed whole."""
+    account = {**SA_KEY, "namespaces": ["a", "s"], "version": _ns(T0 - timedelta(hours=1))}
+    restricted, widened = _records(
+        SA, account, {**account, "namespaces": ["a", "e"]}, T0 + timedelta(minutes=1)
+    )
+    _Store(monkeypatch, (SA, account))
+    run = _run(_journal(ring, [_unnamed(restricted), _unnamed(widened)]))
+    assert _reconciled(run) == 0
+    [listed] = run.report.widening
+    assert (listed.part, listed.reverses, listed.superseded_by) == (
+        "whole",
+        restricted["record_id"],
+        "",
+    )
+    assert run.report.superseded == []
 
 
 @pytest.mark.parametrize("apply", [True, False])

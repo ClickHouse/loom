@@ -589,7 +589,12 @@ repositories its startup instructions name and the only readable one, which answ
 code reads (`source.readable_code`). It is kept for 60 seconds per org, token and
 subject, never when it is empty or a read of it failed, and decides no access: the gate
 authorizes each call on the namespace it gives, so a grant revoked since is refused. What
-is kept is the caller's own. A call for an audience is never answered from the only
+is kept is the caller's own. A default of the deployment that such a connection's caller
+cannot read is passed over: its only readable repository answers, or the refusal names
+those it reads (`gates._default_not_read`), and a caller that reads none is refused on the
+default. A call with no token gets a repository this way only on a single-user server,
+where it reads them all; a server that signs its callers in gives it none, its MCP
+endpoint in `open` mode included. A call for an audience is never answered from the only
 readable repository, and its refusal looks up the namespaces both the caller and the
 audience read. A token bound to an audience, and a bot that must name one, are told of no
 repository at startup.
