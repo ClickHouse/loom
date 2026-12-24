@@ -3326,6 +3326,33 @@ def test_a_turn_recorded_for_a_source_that_never_followed_writes_no_follow_key(
     assert [key for key in detail if key.startswith("follow_")] == []
 
 
+def test_a_mirrored_page_source_that_lost_its_workspace_during_a_turn_keeps_no_page_map(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the mirror row of a page store source whose workspace item an update
+    removed during the turn keeps the traversal's page map, which a namespace source's row
+    drops: a page turn would read every page it knew as a child of its own pages."""
+    from server.knowledge.app import source_sync
+    from server.knowledge.domain.kinds import notion
+
+    was = KnowledgeSource(
+        org=ORG,
+        namespace=NS,
+        name="wiki",
+        kind="notion",
+        source_id=str(uuid.uuid4()),
+        items=[{"type": "workspace"}],
+        access=domain.MIRRORED_ACCESS,
+        credential_mode="connected",
+    )
+    fake.rows[(ORG, NS, was.name)] = dataclasses.replace(was, items=[{"type": "page", "id": "p1"}])
+    monkeypatch.setattr(source_sync, "store", fake)
+    turn = source_sync.TurnResult(mirror="mirror-ns")
+    turn.kind_state[notion.CHILD_PAGES] = {"p2": "p1|1"}
+    asyncio.run(source_sync._write_state(was, {}, turn))
+    assert notion.CHILD_PAGES not in json.loads(fake.states[was.source_id]["detail"])
+
+
 @pytest.mark.parametrize("writer", ["sync_now", "sync_now_full", "full_sync", "update"])
 def test_every_request_stamp_has_microseconds(
     fake: _Store, fleet: Any, monkeypatch: pytest.MonkeyPatch, writer: str

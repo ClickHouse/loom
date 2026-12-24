@@ -106,9 +106,8 @@ class World:
     instances: dict[str, Any] = field(default_factory=dict)  # meeting id -> list, or error
     people: dict[str, Any] = field(default_factory=dict)  # user -> known, or an error
     # The account's active users an account scope lists, or the error the listing raises,
-    # `users_page` a page.
+    # `recording.USERS_PAGE` a page.
     account: Any = field(default_factory=list)
-    users_page: int = 300
     token_error: Exception | None = None
     inactive: set[tuple[str, str]] = field(default_factory=set)  # retired namespaces
     busy: set[str] = field(default_factory=set)  # lease names another holder keeps
@@ -311,7 +310,7 @@ class World:
                 w.requests.append((w.clock.now, token.removeprefix("tok:"), "users"))
                 if isinstance(w.account, Exception):
                     raise w.account
-                users += w.account[len(users) : len(users) + w.users_page]
+                users += w.account[len(users) : len(users) + recording.USERS_PAGE]
                 if len(users) == len(w.account):
                     return recording.UserListing(users, len(w.account), complete=True)
                 if len(w.account) >= max_users:
@@ -659,15 +658,17 @@ def test_a_meeting_transcript_copy_is_judged_by_its_meeting_transcript(world: Wo
     assert [r[2].split(":")[0] for r in world.asked()] == ["meeting"] * 3
 
 
-def _account_source(world: World, *people: str, exclude: tuple[str, ...] = ()) -> KnowledgeSource:
+def _account_source(
+    world: World, *people: str, exclude: tuple[str, ...] = (), name: str = "calls", n: int = 1
+) -> KnowledgeSource:
     """A source that reads the account's meetings, whose active users are `people` (each
     as the store user id 'id-<email>')."""
     src = KnowledgeSource(
         org=ORG,
         namespace=NS,
-        name="calls",
+        name=name,
         kind="recording",
-        source_id=sid(1),
+        source_id=sid(n),
         config={
             "provider": "zoom",
             "scope": "account",
@@ -716,7 +717,7 @@ def test_an_account_of_exactly_the_bound_is_listed_whole(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(settings, "knowledge_recording_account_max_users", 3)
-    world.users_page = 2
+    monkeypatch.setattr(recording, "USERS_PAGE", 2)
     src = _account_source(world, "ada@example.com", "bo@example.com", "cy@example.com")
     world.instances[MEETING] = recording.NotFound("no meeting", status=404)
     world.transcript(src, "zoom://calls/1", host="id-cy@example.com", answer="not_found")
@@ -727,20 +728,61 @@ def test_an_account_of_exactly_the_bound_is_listed_whole(
 
 
 # Fails when the users listing sends its pages back to back, past the credential's pace.
-def test_an_account_listing_is_paced_a_page_at_a_time(world: World) -> None:
-    world.users_page = 1
+def test_an_account_listing_is_paced_a_page_at_a_time(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(recording, "USERS_PAGE", 1)
     src = _account_source(world, "ada@example.com", "bo@example.com", "cy@example.com")
-    world.transcript(src, "zoom://calls/1", host="id-ada@example.com", answer="present")
+    world.transcript(src, "zoom://calls/1", host="id-cy@example.com", answer="not_found")
     world.running(src)
-    # The token, then a page every PACE_S: the third page's turn comes past the slice.
-    state, _ = world.check_slice(src, seconds=2.5 * PACE_S)
+    state, _ = world.check_slice(src)
     times = [t for t, *_ in world.requests]
-    assert [r[2] for r in world.requests] == ["token", "users", "users"]
+    assert [r[2] for r in world.requests] == [
+        "token",
+        "users",
+        "users",
+        "users",
+        "recording:u1calls",
+    ]
     assert all(b - a >= PACE_S for a, b in zip(times, times[1:], strict=False))
-    assert state.state == "running" and state.next_attempt_at is None and state.checked == 0
-    world.put(src, state)
-    resumed, _ = world.check_slice(src)
-    assert resumed.state == "done" and resumed.checked == 1
+    assert state.state == "done" and world.missing("sc_1") == ["zoom://calls/1"]
+
+
+# Fails when a slice starts a listing it cannot finish in its time, which leaves the check
+# running with nothing checked pass after pass, or when a user the listing did not reach
+# is judged by the user.
+def test_an_account_listing_past_the_slice_s_time_reads_its_first_page_and_the_check_goes_on(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(recording, "USERS_PAGE", 1)
+    others = (f"user{i}@example.com" for i in range(8))
+    src = _account_source(world, "ada@example.com", *others, "cy@example.com")
+    world.instances[MEETING] = recording.NotFound("no meeting", status=404)
+    world.transcript(src, "zoom://calls/1", host="id-ada@example.com", answer="not_found")
+    world.transcript(src, "zoom://calls/2", host="id-cy@example.com", answer="not_found")
+    world.running(src)
+    # Half of the slice's time left reads four pages, short of the account's ten: the
+    # listing reads its first page alone, ada's, and cy's copy is judged by a meeting the
+    # store no longer shows.
+    state, _ = world.check_slice(src, seconds=8 * PACE_S)
+    assert [r[2] for r in world.requests].count("users") == 1
+    assert state.state == "done" and state.checked == 2
+    assert world.missing("sc_1") == ["zoom://calls/1"]
+    assert world.verdicts == [("check", "missing"), ("check", "unknown")]
+
+
+# Fails when each slice of one credential lists the account again, so a lane of many
+# sources spends its time on listings.
+def test_an_account_listed_whole_serves_the_lane_s_later_slices(world: World) -> None:
+    a = _account_source(world, "ada@example.com", name="a")
+    b = _account_source(world, "ada@example.com", name="b", n=2)
+    world.transcript(a, "zoom://a/1", host="id-ada@example.com", answer="present")
+    world.transcript(b, "zoom://b/1", host="id-ada@example.com", answer="present")
+    world.running(a, "sc_a")
+    world.running(b, "sc_b")
+    world.lane(a, b, seconds=100)
+    assert (world.state(a).state, world.state(b).state) == ("done", "done")
+    assert [r[2] for r in world.requests].count("users") == 1
 
 
 @pytest.mark.parametrize(

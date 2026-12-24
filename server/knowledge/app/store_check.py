@@ -85,6 +85,9 @@ STORE_WAIT = timedelta(seconds=60)
 FOLLOW_WAIT = timedelta(hours=1)
 LEASE_TTL_S = 120.0  # not a setting: the shape of every per-source lease
 OPEN_HOSTS = 20  # not a setting: users a slice looks up when it opens before it fails NOTHING
+# not a setting: the most of a slice's time left an account's users listing takes, so the
+# slice keeps as long again to ask about its transcripts
+LISTING_SHARE = 0.5
 NO_CREDENTIAL = "Loom couldn't open this source's stored credential: rotate it."
 
 # The clock and the wait every pacer uses; tests replace both.
@@ -141,11 +144,13 @@ class Pacer:
 
 @dataclass(slots=True)
 class Lane:
-    """The sources of one credential: one pacer, one store session, and the wait the store
-    set the credential, which every later slice of the lane takes without asking."""
+    """The sources of one credential: one pacer, one store session, the account's users
+    once a slice listed them whole, and the wait the store set the credential. Every
+    later slice of the lane takes both without asking."""
 
     pacer: Pacer = field(default_factory=Pacer)
     token: str = ""
+    users: recording.UserListing | None = None
     waits_until: datetime | None = None
 
 
@@ -602,16 +607,32 @@ async def _user_series(
 async def _account_series(
     src: KnowledgeSource, rs: RecordingScope, lane: Lane, token: str, until: float
 ) -> _Series:
-    """The account's active users, listed when a slice opens with each page paced as any
-    request, each known to the store, the excluded ones left out as the walk leaves them;
-    none → NOTHING. The listing reads up to one user past the walk's bound, as the turn's
-    does, so an account within the bound is read whole. A transcript of a user the
-    listing does not name (one who left the account, or past the bound) is asked about by
-    its meeting, as an id list's other meetings are. _Stop as for `_listing`."""
+    """The account's active users (`_account_users`), each known to the store, the
+    excluded ones left out as the walk leaves them; none of a listing read whole →
+    NOTHING. A transcript of a user the listing does not name (one who left the account,
+    or past the bound or past what the slice could list) is asked about by its meeting,
+    as an id list's other meetings are."""
+    listing = lane.users or await _account_users(lane, token, until)
+    ex = rs.exclude_users
+    ids = (u.id for u in listing.users if u.id and not {u.id, u.email} & ex)
+    users = dict(recording_scope.walk_order(src.source_id, ids, ex))
+    if not users and listing.complete:
+        raise _Stop(NOTHING)
+    return _Series(ids=(), visible={}, by_uuid={}, users=users, hosts=dict.fromkeys(users, True))
+
+
+async def _account_users(lane: Lane, token: str, until: float) -> recording.UserListing:
+    """The account's active users, each page paced as any request: up to one past the
+    walk's bound, as the turn's listing reads, and no more than the pages LISTING_SHARE of
+    the slice's time left reads, so a slice never spends its time on a listing it cannot
+    finish. An account with more is read from its first page alone. A listing read whole
+    is kept for the lane's later slices. _Stop as for `_listing`."""
     bound = int(settings.knowledge_recording_account_max_users)
+    pages = max(1, int((until - _clock()) * LISTING_SHARE / PACE_S))
+    most = min(bound + 1, pages * recording.USERS_PAGE)
     try:
         listing = await recording.list_users(
-            token, max_users=bound + 1, before_page=functools.partial(_paced, lane, until)
+            token, max_users=most, before_page=functools.partial(_paced, lane, until)
         )
     except recording.RateLimited:
         raise _Stop(RATE) from None
@@ -619,12 +640,9 @@ async def _account_series(
         raise _Stop(REFUSED) from None
     except (recording.VendorError, recording.PageTokenExpired):
         raise _Stop(UNKNOWN) from None
-    ex = rs.exclude_users
-    ids = (u.id for u in listing.users if u.id and not {u.id, u.email} & ex)
-    users = dict(recording_scope.walk_order(src.source_id, ids, ex))
-    if not users:
-        raise _Stop(NOTHING)
-    return _Series(ids=(), visible={}, by_uuid={}, users=users, hosts=dict.fromkeys(users, True))
+    if listing.complete:
+        lane.users = listing
+    return listing
 
 
 async def _meeting_series(src: KnowledgeSource, lane: Lane, token: str, until: float) -> _Series:

@@ -20,6 +20,7 @@ import {
   addFileType,
   ATTENDEES_NO_RETENTION,
   ATTENDEES_ONLY_TEXT,
+  ATTENDEES_READ,
   attendeesOnly,
   AUDIENCE_FIXED_TEXT,
   AUDIENCE_GROUPS_HELP,
@@ -896,7 +897,7 @@ export function SourceRegistrationFields({
       )}
       {/* Locked while a call runs, so its answer lands on the form it was sent for. */}
       <fieldset disabled={busy} aria-label="Source details" className="space-y-4">
-        {destination?.field}
+        {destination?.field(attendeesOnly(form) ? ATTENDEES_READ : undefined)}
         <TextField
           label="Name (2-32 lower-case letters, digits, - or _, starting with a letter)"
           value={form.name}

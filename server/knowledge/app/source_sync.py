@@ -4165,15 +4165,10 @@ async def _write_state(
         current = states.get(src.name) or {}
         unfollowed = follow_item(fresh.items) is None
         proposing = propose_item(fresh.items) is not None
+        stale = stale_walk_keys(fresh, was=src)
         if _mirrored(src):
             await _write_mirrored_state(
-                src,
-                read,
-                turn,
-                current,
-                mirror_row,
-                unfollowed=unfollowed,
-                stale=stale_walk_keys(fresh),
+                src, read, turn, current, mirror_row, unfollowed=unfollowed, stale=stale
             )
             return
         detail = json_object(current.get("detail", ""))
@@ -4185,7 +4180,7 @@ async def _write_state(
             slack_follow.clear_follow_state(detail, proposing=proposing)
         if not proposing:
             slack_follow.clear_propose_state(detail)
-        for key in stale_walk_keys(fresh, was=src):
+        for key in stale:
             detail.pop(key, None)
         # With the turn's own stamp, on every turn: a reader is shown the reason of the
         # last turn alone (`sync_of`), and a turn that ran to its end writes it empty.
@@ -4414,9 +4409,9 @@ async def _write_mirrored_state(
     as it skips a namespace source (`_upstream_held`). A source that holds no follow item
     as registered now (`unfollowed`) keeps its follow keys cleared in both rows. A
     recording source's walk keeps its progress there too (`recording_scope.SHOWN_KEYS`),
-    days, counts and times that name no user, and one that lists meeting ids now keeps no
-    key of a walk by scope in either row (`stale`, from `stale_walk_keys`). The mirror row
-    keeps the turn's stamp."""
+    days, counts and times that name no user. Neither row keeps the keys `_write_state`
+    drops of a namespace source (`stale`, from `stale_walk_keys`). The mirror row keeps the
+    turn's stamp."""
     now = _now_iso()
     stored = json_object(current.get("detail", ""))
     kept = (*REQUEST_KEYS, HINTED_AT, PENDING_OLDEST, *recording_scope.SHOWN_KEYS)

@@ -550,7 +550,7 @@ async def _listed(
     try:
         host = await walk.host(user) if entries else ""
     except recording.VendorError as e:
-        _ended(result, e, PAGE_TOKEN_TEXT)
+        _failed(result, e)
         return None
     entries = [_placed(src, f, host) for f in entries]
     log.debug(
@@ -675,13 +675,19 @@ async def _cancel_shown(walk: _Walk) -> None:
 def _ended(
     result: sync.TurnResult, e: recording.VendorError | recording.PageTokenExpired, expired: str
 ) -> None:
-    """Record the listing failure that ends the turn: the store's rate limit, a page token
-    it refused past the restarts (`expired` says which listing), a refused credential or
+    """Record the listing failure that ends the turn: a page token the store refused past
+    the restarts (`expired` says which listing), else as `_failed`."""
+    if isinstance(e, recording.PageTokenExpired):
+        result.fail("page_token_expired", expired)
+    else:
+        _failed(result, e)
+
+
+def _failed(result: sync.TurnResult, e: recording.VendorError) -> None:
+    """Record the store answer that ends the turn: its rate limit, a refused credential or
     any other answer."""
     if isinstance(e, recording.RateLimited):
         _rate_limited(result)
-    elif isinstance(e, recording.PageTokenExpired):
-        result.fail("page_token_expired", expired)
     elif isinstance(e, recording.CredentialRefused):
         result.fail("credential_invalid", sync.client_error(e))
     else:

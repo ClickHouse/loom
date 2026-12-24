@@ -261,8 +261,10 @@ export type AudienceConfirmed = { kind: "same" } | { kind: "changed" } | { kind:
  *  dialog owns the pick and its reads; the dialog sends every call to the pick and adds
  *  only to the one its check answered for. */
 export interface SourceDestination {
-  /** The select and the lines under it. */
-  field: ReactNode;
+  /** The select and the lines under it. `readers`, when the form decides who reads the
+   *  copies (a recording source kept for each meeting's attendees), is said under the select
+   *  in place of a namespace's readers. */
+  field: (readers?: string) => ReactNode;
   /** The collection or namespace picked; null for none. */
   namespace: string | null;
   title: string;
