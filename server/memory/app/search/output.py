@@ -521,10 +521,6 @@ async def _select_served_hits(
     )
     ctx.stale_dropped += stale_recent + stale_anchor
     window = _apply_min_body_chars(anchored, input)
-    if input.recent_first or input.anchor_first:
-        # a later page would serve the ranked copy of a tier's row again
-        shown = {hit_row_key(h, input.namespace) for h in window}
-        ctx.page_tail = [h for h in ctx.page_tail if hit_row_key(h, input.namespace) not in shown]
     # After the verdict, which read relevance, and the tiers and body floor, which cut
     # rows: a memory whose code or upstream changed is served lower, never left out. Every
     # pass reads its rows' upstream notes, which their guidance below reads, and marks
@@ -566,6 +562,11 @@ async def _select_served_hits(
         served = len(hits)
         drop_unsettled(hits, input._repo_tags, surface="context_pack")
         dropped = dropped or len(hits) < served
+    if input.recent_first or input.anchor_first:
+        # A later page would serve the ranked copy of a tier's row again. Dropped last: the
+        # session cap in `rising` counts the row by that copy, since a tier's hit names no session.
+        shown = {hit_row_key(h, input.namespace) for h in hits}
+        ctx.page_tail = [h for h in ctx.page_tail if hit_row_key(h, input.namespace) not in shown]
     await flag_replaced(input, hits)
     return hits, dropped, cut
 
