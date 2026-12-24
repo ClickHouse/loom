@@ -1003,6 +1003,8 @@ function ConflictsPanel() {
   const resolverGeneration = useRef(0);
   const resolverSignal = useRef<AbortSignal>();
   const resolverLoadingNow = useRef(false);
+  // Once the peer read succeeds, retry only the failed audit read.
+  const peersLoaded = useRef(false);
   const reloadNow = useRef(reload);
   reloadNow.current = reload;
   // The reload keeps what is on screen until it answers; another namespace starts over,
@@ -1035,7 +1037,7 @@ function ConflictsPanel() {
   const queueBox = useRef<HTMLDivElement>(null);
   const comparison = useRef<HTMLElement>(null);
   // The queue's keys are one tab stop, as every row list (lib/useRowNav).
-  const queueNav = useRowNav({ enabled: (rows?.length ?? 0) > 0 });
+  const queueNav = useRowNav({ enabled: (rows?.length ?? 0) > 0, detail: comparison });
   const focusAdded = useRef<number | null>(null);
   // Conflicts decided here, by id and the version decided, whichever visit: no read (a
   // re-read on a return, a Load more) offers that version again, even one the server
@@ -1071,6 +1073,7 @@ function ConflictsPanel() {
       setError(null);
       setResolverEvents([]);
       setHistoryIncomplete(false);
+      peersLoaded.current = false;
       setSuggestionsAsked(false);
       setSuggestionPage(0);
       setBulkSelected(new Set());
@@ -1182,6 +1185,7 @@ function ConflictsPanel() {
         { limit: forSuggestions ? 500 : CONFLICT_PAGE, before_version: next },
       );
       if (visit.current !== myVisit || generation !== resolverGeneration.current) return;
+      peersLoaded.current = forSuggestions;
       if (!forSuggestions) {
         setSuggestionsAsked(false);
         setResolverEvents([]);
@@ -1354,7 +1358,7 @@ function ConflictsPanel() {
     setLoadingResolver(true);
     try {
       // The page can end between the two sides of a conflict.
-      const loaded = next === null ? rows : await loadMore(true);
+      const loaded = next === null || peersLoaded.current ? rows : await loadMore(true);
       if (!current() || !loaded) return;
       const ids = conflictsOf(loaded).flatMap(({ row, peer }) => (peer ? [row.memory_id, peer.memory_id] : []));
       const events = await resolverHistory(

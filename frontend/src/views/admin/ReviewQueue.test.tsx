@@ -417,6 +417,47 @@ describe("ReviewQueue", () => {
     useStore.getState().inspect(null);
   });
 
+  it("continues arrow navigation from the comparison without taking keys from its controls", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({
+      rows: [...pairOf("first", "second", 30), ...pairOf("third", "fourth", 20)],
+      next_before_version: null,
+    });
+    seed("ns-a", "admin");
+    const user = userEvent.setup();
+    render(<ReviewQueue />);
+    const first = await screen.findByRole("button", { name: "first and second" });
+    const last = await screen.findByRole("button", { name: "third and fourth" });
+    await user.click(first);
+    expect(screen.getByRole("region", { name: "Compare memories" })).toHaveFocus();
+    await user.keyboard("{ArrowDown}");
+    expect(last).toHaveFocus();
+    await user.keyboard("{Enter}{ArrowUp}");
+    expect(first).toHaveFocus();
+    const key = await screen.findByRole("button", { name: "Open memory third" });
+    key.focus();
+    await user.keyboard("{ArrowDown}");
+    expect(key).toHaveFocus();
+  });
+
+  it("retries the failed history read without adding another page of conflicts", async () => {
+    vi.mocked(listConflicts)
+      .mockResolvedValueOnce({ rows: pairOf("a", "b", 30), next_before_version: 30 })
+      .mockResolvedValueOnce({ rows: pairOf("c", "d", 20), next_before_version: 20 })
+      .mockResolvedValue({ rows: pairOf("e", "f", 10), next_before_version: null });
+    vi.mocked(listAuditLog)
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue({ rows: [], next_cursor: null });
+    seed("ns-a", "admin");
+    const user = userEvent.setup();
+    render(<ReviewQueue />);
+    const ask = () => screen.findByRole("button", { name: "Show resolver suggestions" });
+    await user.click(await ask());
+    await user.click(await ask());
+    expect(await screen.findByText(/No resolver judgement was found/)).toBeVisible();
+    expect(listConflicts).toHaveBeenCalledTimes(2);
+    expect(listAuditLog).toHaveBeenCalledTimes(2);
+  });
+
   it("reads the missing peer and finds older judgements for just the loaded conflicts", async () => {
     const [a, b] = pairOf("a", "b", 10);
     const cursor = "1780000000000000050";
