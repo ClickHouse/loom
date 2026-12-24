@@ -105,6 +105,21 @@ def test_parse_fact_list_raises_on_invalid_json() -> None:
         _parse_fact_list('{"facts": [unterminated')
 
 
+@pytest.mark.parametrize(
+    "reply",
+    [
+        pytest.param('{"facts": [], "n": ' + "9" * 5000 + "}", id="5000 digits"),
+        pytest.param('{"facts": ' + "[" * 100_000 + "]" * 100_000 + "}", id="nesting"),
+    ],
+)
+def test_parse_fact_list_raises_its_own_error_for_json_the_reader_refuses(reply: str) -> None:
+    """Fails when a reply `json.loads` refuses with an error that is no JSON error (an
+    integer of more digits than `int` converts, nesting past the interpreter's limit)
+    raises that error, which no caller of the parser handles."""
+    with pytest.raises(ExtractionError, match="invalid JSON"):
+        _parse_fact_list(reply)
+
+
 def test_parse_fact_list_raises_on_non_list_facts() -> None:
     with pytest.raises(ExtractionError):
         _parse_fact_list('{"facts": "not a list"}')

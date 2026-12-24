@@ -24,7 +24,9 @@ from server.memory.domain.search_text import canonicalize_verb
 
 def reply_payload(text: str) -> dict[str, Any]:
     """The JSON object of a model reply: the first `{` to the last `}`, the most
-    permissive reading. Raises `ExtractionError` when there is none."""
+    permissive reading. Raises `ExtractionError` when there is none, or none `json.loads`
+    reads: besides a JSON error it refuses an integer of more digits than `int` converts
+    (a plain `ValueError`) and nesting past the interpreter's limit (`RecursionError`)."""
     candidate = strip_code_fence(text)
     start = candidate.find("{")
     end = candidate.rfind("}")
@@ -32,7 +34,7 @@ def reply_payload(text: str) -> dict[str, Any]:
         raise ExtractionError(f"no JSON object in LLM response: {text[:200]!r}")
     try:
         payload: dict[str, Any] = json.loads(candidate[start : end + 1])
-    except json.JSONDecodeError as e:
+    except (ValueError, RecursionError) as e:
         raise ExtractionError(f"invalid JSON in LLM response: {e}") from e
     return payload
 
