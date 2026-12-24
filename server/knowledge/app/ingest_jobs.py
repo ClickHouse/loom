@@ -67,18 +67,20 @@ async def open_for_source(org: str, namespace: str, source_uri: str) -> bool:
 
 
 async def latest_media_jobs(
-    org: str, namespace: str, source_id: str, *, limit: int
+    org: str, namespace: str, source_id: str, *, after: str = "", limit: int
 ) -> tuple[dict[str, dict[str, Any]], bool]:
     """The latest job (the last one queued) of each of the source's media items held in
     the namespace (or mirror), by job URI (`media.job_uri`): its `state`, `error_code`,
     `media`, `created_at` and `updated_at` (naive UTC) and `sha256`; those of the lowest
-    `limit` job URIs, from either store, and whether the read held every one, so a cut
-    read holds every job URI up to its last. One read, which a sync turn makes once."""
+    `limit` job URIs past `after`, from either store, and whether the read held every one
+    left, so a cut read holds every job URI from `after` up to its last. One read."""
     prefix = media.job_uri_prefix(source_id)
     if pg.enabled():
-        jobs = await pg_jobs.latest_media_jobs(org, namespace, prefix, limit=limit + 1)
+        jobs = await pg_jobs.latest_media_jobs(org, namespace, prefix, after=after, limit=limit + 1)
     else:
-        jobs = await ingestions.latest_media_jobs(org, namespace, prefix, limit=limit + 1)
+        jobs = await ingestions.latest_media_jobs(
+            org, namespace, prefix, after=after, limit=limit + 1
+        )
     if len(jobs) <= limit:
         return jobs, True
     return dict(sorted(jobs.items())[:limit]), False

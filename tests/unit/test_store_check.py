@@ -50,6 +50,8 @@ NS = "legal"
 NOW = datetime(2026, 12, 13, 13, 0, tzinfo=UTC)
 MEETING = "84512345678"
 T = TypeVar("T")
+# The client's answer for a recording, before any test replaces it with the world's.
+RECORDING_STATE = recording.recording_state
 
 
 def sid(n: int) -> str:
@@ -176,13 +178,15 @@ class World:
         title: str = "Weekly sync",
         host: str = "",
         meeting: bool = False,
+        machine: bool = False,
     ) -> Transcript:
-        """A stored transcript; `host` names the user a scope by user listed it for, and
-        `meeting` makes it a copy read from a meeting transcript."""
+        """A stored transcript; `host` names the user a scope by user listed it for,
+        `meeting` makes it a copy read from a meeting transcript, and `machine` one a
+        transcriber made from the recording's audio or video."""
         uuid = "u" + uri.rsplit("/", 1)[-1] + src.name
         key = recording_scope.user_key(src.source_id, host) if host else ""
         at = self.now - timedelta(days=days_old)
-        t = Transcript(uri, title, uuid, meeting_id, at, key, meeting)
+        t = Transcript(uri, title, uuid, meeting_id, at, key, meeting, machine)
         self.docs.setdefault(src.name, []).append(t)
         self.docs[src.name].sort()
         self.answers[uuid] = answer
@@ -221,7 +225,8 @@ class World:
         return [
             r
             for r in self.requests
-            if r[2].startswith(("recording:", "meeting:")) and (cred is None or r[1] == cred)
+            if r[2].startswith(("recording:", "media:", "meeting:"))
+            and (cred is None or r[1] == cred)
         ]
 
     def users_asked(self) -> list[str]:
@@ -316,7 +321,10 @@ class World:
                 if len(w.account) >= max_users:
                     return recording.UserListing(users, len(w.account), complete=False)
 
-        async def recording_state(token: str, uuid: str, what: str = "recording:") -> str:
+        async def recording_state(
+            token: str, uuid: str, what: str = "recording:", *, media: bool = False
+        ) -> str:
+            what = "media:" if media else what
             w.requests.append((w.clock.now, token.removeprefix("tok:"), what + uuid))
             hook = w.before.pop(uuid, None)
             if hook is not None:
@@ -656,6 +664,64 @@ def test_a_meeting_transcript_copy_is_judged_by_its_meeting_transcript(world: Wo
     assert world.verdicts == [("check", "missing"), ("check", "present"), ("check", "unknown")]
     assert (state.state, state.missing_at_store) == ("done", 1)
     assert [r[2].split(":")[0] for r in world.asked()] == ["meeting"] * 3
+
+
+# Fails when a transcriber's copy is asked whether its recording holds a transcript file,
+# which a meeting transcribed for having none never does: every check and sweep would then
+# answer the copy missing while Zoom still holds the recording it was read from.
+def test_a_machine_copy_stands_while_its_recording_holds_its_media(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files: dict[str, list[dict[str, str]] | None] = {}
+
+    async def zoom_recording(token: str, uuid: str) -> dict[str, Any] | None:
+        world.requests.append((world.clock.now, token.removeprefix("tok:"), "recording:" + uuid))
+        found = files[uuid]
+        return None if found is None else {"recording_files": found}
+
+    monkeypatch.setattr(recording, "recording_state", RECORDING_STATE)
+    monkeypatch.setattr(recording, "zoom_recording", zoom_recording)
+    src = world.source("board")
+    for n, held, machine in [
+        (1, [{"file_type": "M4A"}], True),  # the audio it was read from
+        (2, [{"file_type": "MP4", "status": "completed"}], True),
+        (3, [{"file_type": "TRANSCRIPT"}], True),  # the store's transcript, which replaces it
+        (4, [{"file_type": "CHAT"}], True),  # its media deleted
+        (5, None, True),  # its recording deleted
+        (6, [{"file_type": "MP4"}], False),  # a cloud transcript whose file was deleted
+    ]:
+        files[world.transcript(src, f"zoom://board/{n}", machine=machine).uuid] = held
+    world.follow(src)
+    world.follow_slice(src)
+    follow = check.follow_change_id(src.source_id)
+    assert set(world.missing(follow)) == {"zoom://board/4", "zoom://board/5", "zoom://board/6"}
+    world.running(src)
+    state, _ = world.check_slice(src)
+    assert world.missing("sc_1") == ["zoom://board/4", "zoom://board/5", "zoom://board/6"]
+    assert (state.state, state.checked, state.missing_at_store) == ("done", 6, 3)
+
+
+@pytest.mark.parametrize(
+    ("files", "media", "answer"),
+    [
+        ([{"file_type": "MP4", "status": "completed"}], True, "present"),
+        ([{"file_type": "M4A", "status": "processing"}], True, "no_transcript"),
+        ([{"file_type": "MP4"}], False, "no_transcript"),
+        ([{"file_type": "TRANSCRIPT"}], False, "present"),
+        (None, True, "not_found"),
+    ],
+)
+def test_a_recording_answers_for_its_media_only_when_asked(
+    files: list[dict[str, str]] | None,
+    media: bool,
+    answer: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def zoom_recording(token: str, uuid: str) -> dict[str, Any] | None:
+        return None if files is None else {"recording_files": files}
+
+    monkeypatch.setattr(recording, "zoom_recording", zoom_recording)
+    assert asyncio.run(recording.recording_state("tok", "u1", media=media)) == answer
 
 
 def _account_source(
@@ -1394,8 +1460,9 @@ def test_the_pace_key_is_per_credential_and_never_the_credential() -> None:
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_a_check_reads_every_transcript_and_leaves_summaries(tmp_path: Path) -> None:
     """A copy read from a meeting transcript is read marked as one, to be asked about its
-    meeting transcript rather than a cloud recording it has none of, and a summary retires
-    with its transcript, so it is never read."""
+    meeting transcript rather than a cloud recording it has none of, a transcriber's copy
+    marked as one, to be asked about its recording's media, and a summary retires with its
+    transcript, so it is never read."""
     meetings = "https://api.zoom.us/v2/meetings"
     start = "2026-12-01T10:00:00+00:00"
 
@@ -1418,9 +1485,11 @@ def test_a_check_reads_every_transcript_and_leaves_summaries(tmp_path: Path) -> 
 
     cloud = f"{meetings}/rec1/recordings"
     meeting = f"{meetings}/rec2/recordings"
+    machine = f"{meetings}/rec3/recordings"
     rows = [
         copy(cloud, "rec1", "transcript", start),
         copy(meeting, "rec2", "transcript", f"{start}#meeting"),
+        copy(machine, "rec3", "transcript", f"stt:{start}"),
         copy(f"{meetings}/rec1/meeting_summary", "rec1/summary", "meeting_summary", start),
     ]
 
@@ -1446,4 +1515,8 @@ def test_a_check_reads_every_transcript_and_leaves_summaries(tmp_path: Path) -> 
 
     page, at = asyncio.run(scenario())
     assert page == at
-    assert [(t.uri, t.meeting) for t in page] == [(cloud, False), (meeting, True)]
+    assert [(t.uri, t.meeting, t.machine) for t in page] == [
+        (cloud, False, False),
+        (meeting, True, False),
+        (machine, False, True),
+    ]

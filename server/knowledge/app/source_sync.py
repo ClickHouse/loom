@@ -213,6 +213,7 @@ from server.knowledge.domain import (
     hidden_text,
     kinds,
     machine_blocks,
+    media,
     recording_scope,
     rolling,
     slack_follow,
@@ -645,8 +646,8 @@ class TurnResult:
     # Media items with a job still open, handed to transcription and not yet written as
     # copies (`media_sources.count_pending`), None for a source that transcribes nothing
     # and for a turn that failed before it counted; and the source's latest media job of
-    # each item by job URI, read once a turn that lists a media item and never stored,
-    # with the last URI a cut read held ('' when it held every one).
+    # each item by job URI, read in pages by a turn that lists a media item and never
+    # stored, with the last URI read while more remain ('' once every one is read).
     pending_transcription: int | None = None
     media_jobs: dict[str, dict[str, Any]] | None = None
     media_jobs_cut: str = ""
@@ -3364,7 +3365,7 @@ async def _queue_media(
     the copy keeping the file's revision. A source whose credential a job does not open
     (a crawl's) gives the file up."""
     if src.credential_mode not in media_sources.DRIVE_MODES:
-        return give_up(f, turn, "transcription_failed:unsupported_source")
+        return give_up(f, turn, media.transcription_failed("unsupported_source"))
     ref = MediaSourceRef(
         kind="gdrive",
         source_id=src.source_id,
@@ -4384,9 +4385,7 @@ def _settle_request(detail: dict[str, Any], turn: TurnResult, now: str, *, again
         detail["request_idle_at"] = now
 
 
-def _record_turn(
-    detail: dict[str, Any], turn: TurnResult, now: str, *, transcribing: bool = False
-) -> None:
+def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str, *, transcribing: bool) -> None:
     """What a turn did, into the sync state `detail` it is written with; the turn takes
     back how many files that state holds for a required regression suite. `transcribing`:
     the turn's source hands media to transcription (`media_sources.transcribes`)."""
@@ -4517,6 +4516,10 @@ async def mirror_state(src: KnowledgeSource, mirror: str) -> dict[str, str]:
     return states.get(src.source_id) or {}
 
 
+# The code a mirrored source's row shows while its media items wait for transcription.
+_PENDING = "pending_transcription"
+
+
 def transcription_codes(
     src: KnowledgeSource, turn: TurnResult, stored: Mapping[str, Any]
 ) -> list[str]:
@@ -4530,7 +4533,7 @@ def transcription_codes(
     codes = {
         r
         for r in turn.reasons
-        if r.startswith(_FAILED_PREFIX) or (transcribing and r == "no_extractor")
+        if r.startswith(media.TRANSCRIPTION_FAILED_PREFIX) or (transcribing and r == "no_extractor")
     }
     if turn.pending_transcription is None:
         shown = stored.get("transcription_codes")
@@ -4539,14 +4542,6 @@ def transcription_codes(
     elif turn.pending_transcription:
         codes.add(_PENDING)
     return sorted(codes)
-
-
-# The code a mirrored source's row shows while its media items wait for transcription.
-_PENDING = "pending_transcription"
-
-
-# The reason a source's media item is given up with once its job failed: the job's code.
-_FAILED_PREFIX = "transcription_failed:"
 
 
 async def _write_mirrored_state(

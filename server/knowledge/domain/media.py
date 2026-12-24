@@ -71,6 +71,9 @@ MACHINE_PREFIX = "stt:"
 # address, since the URI is served to every viewer of the job's namespace.
 JOB_URI_PREFIX = "media:"
 _JOB_URI_DIGEST = 32  # hex characters of the address's sha256
+# The reason a source's media item is given up with once its job failed, before the job's
+# code.
+TRANSCRIPTION_FAILED_PREFIX = "transcription_failed:"
 
 # A language tag such as `en` or `pt-BR`: at most 30 characters.
 _LANGUAGE = re.compile(r"[a-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}")
@@ -229,6 +232,11 @@ def machine_revision(revision: str) -> str:
 def is_machine(revision: str) -> bool:
     """Whether a copy at `revision` was written from a transcriber's transcript."""
     return revision.startswith(MACHINE_PREFIX)
+
+
+def transcription_failed(code: str) -> str:
+    """The reason a source's media item is given up with once its job failed with `code`."""
+    return TRANSCRIPTION_FAILED_PREFIX + code
 
 
 def job_uri_prefix(source_id: str) -> str:

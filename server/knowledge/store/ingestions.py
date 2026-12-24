@@ -570,22 +570,30 @@ async def open_for_source(
 
 
 async def latest_media_jobs(
-    org: str, namespace: str, prefix: str, *, limit: int, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    prefix: str,
+    *,
+    after: str = "",
+    limit: int,
+    ch: _CHClient | None = None,
 ) -> dict[str, dict[str, Any]]:
     """The latest unexpired job (the last one queued) of each `source_uri` under `prefix`
     (one source's media jobs), by URI: its `state`, `error_code`, `media`, `created_at`,
-    `updated_at` and `sha256`; the lowest `limit` URIs. One read a turn: the URI is outside
-    the table's key, so a read per item would scan the namespace once per item."""
+    `updated_at` and `sha256`; the lowest `limit` URIs past `after`. A page of them a read:
+    the URI is outside the table's key, so a read per item would scan the namespace once
+    per item."""
     ch = ch or _default_client()
     rows = await ch.query_all(
         "SELECT source_uri, toString(state) AS state, toString(error_code) AS error_code,"
         " media, created_at, updated_at, toString(sha256) AS sha256"
         f" FROM {INGESTIONS} FINAL"
         " WHERE org = {org:String} AND namespace = {ns:String}"
-        f" AND startsWith(source_uri, {{prefix:String}}) AND {UNEXPIRED}"
+        f" AND startsWith(source_uri, {{prefix:String}}) AND source_uri > {{after:String}}"
+        f" AND {UNEXPIRED}"
         " ORDER BY source_uri, created_at DESC, updated_at DESC LIMIT 1 BY source_uri"
         " LIMIT {lim:UInt32}",
-        params={"org": org, "ns": namespace, "prefix": prefix, "lim": limit},
+        params={"org": org, "ns": namespace, "prefix": prefix, "after": after, "lim": limit},
     )
     return {str(r.pop("source_uri")): r for r in rows}
 

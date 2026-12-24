@@ -31,7 +31,8 @@ transcript. With `summaries` on, the store's summary of each meeting whose trans
 stored is copied beside it (`recording_summaries`).
 With `transcribe` on, a settled meeting that still has no transcript is handed to a
 transcription job by its audio (else video) file (`media_sources`), whose copy carries the
-revision `stt:<start>` until the store's own transcript replaces it.
+revision `stt:<start>`, with no summary beside it, until the store's own transcript
+replaces it.
 
 A source whose audience is each meeting's attendees runs its turn in the namespace's
 mirror (`source_sync_mirror.in_mirror`): each copy is stored at its address with the
@@ -144,19 +145,11 @@ GROUPS_VOUCHED = "groups_vouched"
 @dataclass(frozen=True, slots=True)
 class MediaFile:
     """A recording file a transcriber can take: its id within the instance, its store
-    type (`M4A` audio, `MP4` video) and its size when the store gave one."""
+    type (a key of `recording.MEDIA_FILE_TYPES`) and its size when the store gave one."""
 
     file_id: str
     file_type: str
     size: int | None
-
-
-# The recording files a meeting with no transcript is transcribed from, in the order they
-# are preferred, with the format and media type each is sent as: the audio alone first.
-MEDIA_FILE_TYPES: Mapping[str, tuple[str, str]] = {
-    "M4A": ("audio", "audio/mp4"),
-    "MP4": ("video", "video/mp4"),
-}
 
 
 class NoTranscript(Exception):
@@ -405,11 +398,11 @@ def media_files(found: Mapping[str, Any] | None) -> tuple[MediaFile, ...]:
         f
         for f in (found or {}).get("recording_files") or []
         if isinstance(f, dict)
-        and f.get("file_type") in MEDIA_FILE_TYPES
+        and f.get("file_type") in recording.MEDIA_FILE_TYPES
         and f.get("status", "completed") == "completed"
         and f.get("id")
     ]
-    order = list(MEDIA_FILE_TYPES)
+    order = list(recording.MEDIA_FILE_TYPES)
     files.sort(key=lambda f: order.index(f["file_type"]))
     return tuple(MediaFile(str(f["id"]), str(f["file_type"]), _size(f)) for f in files)
 
@@ -1167,7 +1160,7 @@ async def _without_transcript(
         if not media.is_machine(prior["source_revision"]):
             return sync.give_up(f, result, "no_transcript")  # the store's copy stands
     found = e.media[0]
-    fmt, media_type = MEDIA_FILE_TYPES[found.file_type]
+    fmt, media_type = recording.MEDIA_FILE_TYPES[found.file_type]
     try:
         route = await extractors.media_route(fmt, media_type)
     except extractors.ExtractorUnavailable as ex:
@@ -1309,12 +1302,14 @@ async def summary_step(
     listing names at another change time or that is built from another revision of the
     transcript (one a speaker erasure rewrote, for instance); it is judged on the turn's
     copies, and only while the pass bound holds (`run.cut_by`: the turn is marked cut
-    and stops). A meeting judged with nothing to write in the turn's listing (`judge_in`),
-    at the same transcript and listed summary (`recording_summaries.judged_key`), is not
-    judged again, and a new summary past the source's bound waits for room before any of
-    the pass bound is spent, so neither keeps a full listing from completing. Either step
-    costs one of the pass bound, and a store that stopped the turn (its rate limit, a
-    refused token) stops it too."""
+    and stops). A transcriber's copy has no summary beside it on any turn: the store's
+    summary is read once the store's own transcript replaces the copy. A meeting judged
+    with nothing to write in the turn's listing (`judge_in`), at the same transcript and
+    listed summary (`recording_summaries.judged_key`), is not judged again, and a new
+    summary past the source's bound waits for room before any of the pass bound is spent,
+    so neither keeps a full listing from completing. Either step costs one of the pass
+    bound, and a store that stopped the turn (its rate limit, a refused token) stops it
+    too."""
     if not source.summaries:
         return True
     written_map = source.written_maps.pop(f["id"], None)
@@ -1325,9 +1320,10 @@ async def summary_step(
     copies = None
     if written_map is None:
         prior = stored.get(f["id"])
-        if prior is None or (prior["source_revision"], prior["source_uri"]) != (
-            f["modifiedTime"],
-            f["uri"],
+        if (
+            prior is None
+            or media.is_machine(prior["source_revision"])
+            or (prior["source_revision"], prior["source_uri"]) != (f["modifiedTime"], f["uri"])
         ):
             return True
         kept = stored.get(f"{f['id']}/summary")

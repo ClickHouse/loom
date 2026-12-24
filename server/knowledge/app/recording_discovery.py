@@ -37,14 +37,15 @@ each trashed meeting no listing of the turn names live (`record_store_deleted`),
 meeting once a turn; a window the turn does not finish records none of its trash, which
 the next turn lists again. A trashed meeting only its summary still lists is not written
 first. A meeting in both listings moved between the two requests, so it is kept and the
-next full listing settles it. A trashed recording with no transcript file says nothing of
-the meeting transcript a copy may have been read from, and a trash listing the store
-refuses says nothing at all: neither records anything, since absence is never evidence.
-At the turn's end, the follow candidates of each meeting it listed live with a transcript
-file, transcript and summary, are cancelled (`_cancel_shown`): the store shows the
-meeting, as after a person restores it from the trash. Following turned off during the
-turn stops the trash requests at the next save of the position, or at once when the turn
-has a trashed meeting to record.
+next full listing settles it. A listing speaks for a copy when it shows a transcript file,
+or the audio or video a transcriber's copy was read from (`_speaks_for`). A trashed
+recording with neither says nothing of the meeting transcript a copy may have been read
+from, and a trash listing the store refuses says nothing at all: neither records anything,
+since absence is never evidence. At the turn's end, the follow candidates of each meeting
+it listed live speaking for its copy, transcript and summary, are cancelled
+(`_cancel_shown`): the store shows the meeting, as after a person restores it from the
+trash. Following turned off during the turn stops the trash requests at the next save of
+the position, or at once when the turn has a trashed meeting to record.
 
 The position is the last user whose window was listed to its end with every meeting
 written (`WindowCursor`, a user named by `user_key`). It moves in memory at each user, is
@@ -70,7 +71,7 @@ import bisect
 import functools
 import logging
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from itertools import batched
@@ -93,6 +94,7 @@ from server.knowledge.app.source_sync_recording import (
     fetch_and_write,
     listing_item,
     listing_meta,
+    media_files,
     record_store_deleted,
     summary_step,
 )
@@ -201,8 +203,9 @@ class _Walk:
         # listing named them: a meeting a summaries listing alone named is handed again
         # when a recordings listing names it later in the turn.
         self.seen: dict[str, bool] = {}
-        # The addresses of the meetings a listing that read the trash too named live with a
-        # transcript file, whose follow candidates the turn's end cancels.
+        # The addresses of the meetings a listing that read the trash too named live,
+        # speaking for their copies (`_speaks_for`), whose follow candidates the turn's end
+        # cancels.
         self.shown: set[str] = set()
         # The addresses of each user's trashed meetings, by the user's key, until their
         # window is written, and those handed to be recorded this turn: a window cut short
@@ -408,7 +411,7 @@ async def _turn(src: KnowledgeSource, detail: dict[str, Any], run: sync.Pass, wa
     for w in range(walk.cursor.window, len(walk.windows)):
         left = walk.order[bisect.bisect_right(walk.keys, walk.cursor.user_key) :]
         for batch in batched(left, size):
-            listed = await _list(src, walk, run, batch, w)
+            listed = await _list(src, walk, run, batch, w, stored)
             if not walk.full and (uris := _addresses(listed)):
                 stored = await sync.stored_copies_with_room(src, result, listed=uris)
             for key, entries in listed:
@@ -440,17 +443,23 @@ def _addresses(listed: Sequence[_Listed]) -> list[str]:
 
 
 async def _list(
-    src: KnowledgeSource, walk: _Walk, run: sync.Pass, batch: Sequence[tuple[str, str]], w: int
+    src: KnowledgeSource,
+    walk: _Walk,
+    run: sync.Pass,
+    batch: Sequence[tuple[str, str]],
+    w: int,
+    stored: Mapping[str, Mapping[str, str]],
 ) -> list[_Listed]:
     """Each user of `batch` with their meetings in window `w`, in order, up to the user
-    whose listing ended the turn (its failure recorded) or the pass bound."""
+    whose listing ended the turn (its failure recorded) or the pass bound; `stored`: the
+    copies a full walk read at its start, which its trash listing judges."""
     listed: list[_Listed] = []
     for key, user in batch:
         pass_context.check_stop()
         if bound := run.cut_by():
             walk.result.mark(sync.TurnMark.PASS_BOUND, bound=bound)
             break
-        entries = await _listed(src, walk, key, user, w)
+        entries = await _listed(src, walk, key, user, w, stored)
         if entries is None:
             break
         listed.append((key, entries))
@@ -523,7 +532,12 @@ async def _copy_now(src: KnowledgeSource, uri: str) -> dict[str, str] | None:
 
 
 async def _listed(
-    src: KnowledgeSource, walk: _Walk, key: str, user: str, w: int
+    src: KnowledgeSource,
+    walk: _Walk,
+    key: str,
+    user: str,
+    w: int,
+    stored: Mapping[str, Mapping[str, str]],
 ) -> list[dict[str, Any]] | None:
     """The meetings of one user's window, as listing items; None when the turn ends on the
     listing (its failure recorded)."""
@@ -552,7 +566,7 @@ async def _listed(
         if summaries is None:
             return None
         entries += _with_summaries(entries, summaries, key, add=walk.summary_meetings)
-    if walk.trash and not await _trash_listed(src, walk, key, user, w, entries):
+    if walk.trash and not await _trash_listed(src, walk, key, user, w, entries, stored):
         return None
     try:
         host = await walk.host(user) if entries else ""
@@ -609,13 +623,14 @@ async def _trash_listed(
     user: str,
     w: int,
     entries: list[dict[str, Any]],
+    stored: Mapping[str, Mapping[str, str]],
 ) -> bool:
-    """One user's trash of a window: each trashed meeting with a transcript file that no
-    recordings listing of the turn names, `entries` among them, kept in `walk.trashed`
-    until the user's window is written and taken out of `entries`, so a meeting only its
-    summary still lists is not written first; the meetings `entries` lists live with a
-    transcript file added to `walk.shown`. False when the store's rate limit ends the
-    turn. Any other refusal keeps none."""
+    """One user's trash of a window: each trashed meeting whose listing speaks for its
+    copy in `stored` (`_speaks_for`) that no recordings listing of the turn names,
+    `entries` among them, kept in `walk.trashed` until the user's window is written and
+    taken out of `entries`, so a meeting only its summary still lists is not written
+    first; the meetings `entries` lists live speaking for theirs added to `walk.shown`.
+    False when the store's rate limit ends the turn. Any other refusal keeps none."""
     try:
         listing = await _walk_window(
             functools.partial(recording.user_recordings, trash=True),
@@ -641,7 +656,7 @@ async def _trash_listed(
         f = listing_entry(entry, user_key=key)
         if (
             f is not None
-            and _with_transcript_file(f)
+            and _speaks_for(f, stored)
             and f["id"] not in listed
             and walk.seen.get(f["id"]) is not True
         ):
@@ -649,19 +664,33 @@ async def _trash_listed(
     if trashed:
         entries[:] = [f for f in entries if f["id"] not in trashed]
         walk.trashed[key] = set(trashed.values())
-    walk.shown.update(stored_uri(src, f["uri"]) for f in live if _with_transcript_file(f))
+    walk.shown.update(stored_uri(src, f["uri"]) for f in live if _speaks_for(f, stored))
     return True
 
 
 def _with_transcript_file(f: dict[str, Any]) -> bool:
-    """Whether a listed meeting has a transcript file: a listing, live or of the trash, of
-    one with none says nothing of the meeting transcript a copy may have been read from,
-    which the store may keep or delete apart from the recording."""
+    """Whether a listed meeting has a transcript file."""
     return not f["modifiedTime"].endswith(MEETING_REVISION)
 
 
+def _speaks_for(f: dict[str, Any], stored: Mapping[str, Mapping[str, str]]) -> bool:
+    """Whether a listing, live or of the trash, of meeting `f` speaks for its copy in
+    `stored`: it shows a transcript file, or the audio or video a transcriber's copy was
+    read from (`stt:` revision), which the store check asks about too. A listing of one
+    with neither says nothing of the meeting transcript a copy may have been read from,
+    which the store may keep or delete apart from the recording."""
+    if _with_transcript_file(f):
+        return True
+    prior = stored.get(f["id"])
+    return (
+        prior is not None
+        and media.is_machine(prior["source_revision"])
+        and bool(media_files(f.get("recording")))
+    )
+
+
 async def _cancel_shown(walk: _Walk) -> None:
-    """The follow candidates of the meetings the turn listed live with a transcript file
+    """The follow candidates of the meetings the turn listed live speaking for their copies
     (`walk.shown`), transcript and summary, cancelled while the source follows the store:
     the store shows them again (a person restored a trashed meeting), so what a trash
     listing or a store check recorded of them is stale, however long the share guard held

@@ -88,6 +88,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     state: dict[str, Any] = {
         "jobs": {},
         "whole": True,
+        "page": 1,
+        "after": [],
         "reads": 0,
         "counts": 0,
         "submitted": [],
@@ -96,11 +98,16 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     }
 
     async def latest(
-        org: str, namespace: str, source_id: str, *, limit: int
+        org: str, namespace: str, source_id: str, *, after: str = "", limit: int
     ) -> tuple[dict[str, dict[str, Any]], bool]:
+        """The lowest `limit` job URIs past `after`, as both stores read them; with
+        `whole` off, `limit` is the store's bound however many jobs a test names."""
         state["reads"] += 1
         state["read_in"] = namespace
-        return dict(state["jobs"]), state["whole"]
+        state["after"].append(after)
+        left = sorted(u for u in state["jobs"] if u > after)
+        page = left if state["whole"] else left[: state["page"]]
+        return {u: state["jobs"][u] for u in page}, len(page) == len(left)
 
     async def open_items(org: str, namespace: str, source_id: str) -> int:
         state["counts"] += 1
@@ -254,20 +261,33 @@ def test_a_mirrored_sources_jobs_are_counted_in_the_mirror_its_turn_reached(
     assert world["counted_in"] == "eng~m1"
 
 
-def test_a_cut_read_skips_only_the_items_past_its_last_job(world: dict[str, Any]) -> None:
-    """Both stores read the lowest job URIs: an item whose URI sorts before the read's last
-    one and is not in it has no job, so it is queued; one past it may have an open job the
-    cut left out, so it is skipped until a read holds it."""
+# Fails when an item whose job URI sorts past a page of the source's jobs is skipped, as
+# the same items, by URI and not by need, then are on every turn while the jobs outnumber
+# the page.
+def test_an_item_past_a_page_of_jobs_reads_the_pages_up_to_its_own(
+    world: dict[str, Any],
+) -> None:
+    """Both stores read the lowest job URIs a page at a time: the first page once a turn,
+    and the next ones only for an item whose URI sorts past the last one read, so every
+    item is judged by its own job and no page is read twice."""
     by_uri = {media.job_uri(SOURCE_ID, f"{ADDRESS}/{n}"): f"{ADDRESS}/{n}" for n in range(9)}
-    below, held, past = (by_uri[u] for u in sorted(by_uri)[:3])
+    first, below, second, third, past = (by_uri[u] for u in sorted(by_uri)[:5])
     world["whole"] = False
-    world["jobs"] = {media.job_uri(SOURCE_ID, held): _job("failed", "r0", "no_speech")}
+    world["jobs"] = {
+        media.job_uri(SOURCE_ID, first): _job("pending", "r1"),
+        media.job_uri(SOURCE_ID, second): _job("pending", "r1"),
+        media.job_uri(SOURCE_ID, third): _job("failed", "r1", "no_speech"),
+    }
     turn = source_sync.TurnResult()
-    assert _queue(turn, _ref(address=past)) == "skipped" and turn.skipped == 1
-    assert _queue(turn, _ref(address=below)) == "queued"  # no job: the read holds past it
-    assert _queue(turn, _ref(address=held)) == "queued"  # one the read holds, by its job
+    assert _queue(turn, _ref(address=first)) == "queued" and world["reads"] == 1
+    assert _queue(turn, _ref(address=third)) == "given_up"  # its job is read, two pages on
+    assert world["after"] == ["", *sorted(world["jobs"])[:2]]
+    assert _queue(turn, _ref(address=second)) == "queued"  # open: a page read before holds it
+    assert _queue(turn, _ref(address=below)) == "queued"  # no job: the pages hold past it
+    assert _queue(turn, _ref(address=past)) == "queued"  # past every job: the read ended
+    assert world["reads"] == 3 and turn.media_jobs_cut == "" and turn.skipped == 0
     sent = [media.MediaJob.of(r["media"]).source for r in world["submitted"]]
-    assert sent == [_ref(address=below), _ref(address=held)]
+    assert sent == [_ref(address=below), _ref(address=past)]
 
 
 def test_a_job_failed_at_this_revision_gives_the_item_up_with_its_code(

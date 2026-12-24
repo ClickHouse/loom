@@ -24,7 +24,7 @@ import base64
 import hashlib
 import json
 import re
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -89,6 +89,12 @@ _PARTICIPANTS_PAGE = 300  # not a setting: the store's largest page
 RECORDINGS_PAGE = 300  # not a setting: the store's largest page
 SUMMARIES_PAGE = 300  # not a setting: the store's largest page
 USERS_PAGE = 300  # not a setting: the store's largest page
+# The recording files a transcriber takes, preferred first (the audio alone), with the
+# format and media type each is sent as.
+MEDIA_FILE_TYPES: Mapping[str, tuple[str, str]] = {
+    "M4A": ("audio", "audio/mp4"),
+    "MP4": ("video", "video/mp4"),
+}
 
 
 @dataclass(frozen=True)
@@ -426,16 +432,17 @@ async def zoom_recording(token: str, uuid: str) -> dict[str, Any] | None:
         return None
 
 
-async def recording_state(token: str, uuid: str) -> str:
-    """`present` (a completed transcript file), `no_transcript`, or `not_found` (the store
-    answered 404). Every other answer raises (RateLimited, CredentialRefused, VendorError)."""
+async def recording_state(token: str, uuid: str, *, media: bool = False) -> str:
+    """`present` (a completed transcript file, or with `media` an audio or video file
+    too), `no_transcript` (none), or `not_found` (the store answered 404). Every other
+    answer raises (RateLimited, CredentialRefused, VendorError)."""
     found = await zoom_recording(token, uuid)
     if found is None:
         return "not_found"
+    wanted = {"TRANSCRIPT", *MEDIA_FILE_TYPES} if media else {"TRANSCRIPT"}
     files = [f for f in found.get("recording_files") or [] if isinstance(f, dict)]
     if any(
-        f.get("file_type") == "TRANSCRIPT" and f.get("status", "completed") == "completed"
-        for f in files
+        f.get("file_type") in wanted and f.get("status", "completed") == "completed" for f in files
     ):
         return "present"
     return "no_transcript"
@@ -626,6 +633,7 @@ async def stream_file(token: str, url: str, *, max_bytes: int) -> AsyncIterator[
 
 __all__ = [
     "MAX_PARTICIPANTS",
+    "MEDIA_FILE_TYPES",
     "MEETING_TRANSCRIPT_SCOPES",
     "ORIGIN",
     "PARTICIPANTS_SCOPE_NAMED",

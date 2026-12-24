@@ -436,23 +436,25 @@ async def open_for_source(org: str, namespace: str, source_uri: str) -> bool:
 
 
 async def latest_media_jobs(
-    org: str, namespace: str, prefix: str, *, limit: int
+    org: str, namespace: str, prefix: str, *, after: str = "", limit: int
 ) -> dict[str, dict[str, Any]]:
     """The latest live job (the last one queued) of each `source_uri` under `prefix` (one
     source's media jobs), by URI: its `state`, `error_code`, `media`, `created_at`,
-    `updated_at` and `sha256`; the lowest `limit` URIs, as `ingestions.latest_media_jobs`
-    reads them. One read over the index `knowledge_jobs_by_source`, the prefix as a range
-    of the column's C order and each URI's newest job first."""
-    if pg.unstorable([org, namespace, prefix]) or not prefix:
+    `updated_at` and `sha256`; the lowest `limit` URIs past `after`, as
+    `ingestions.latest_media_jobs` reads them. One read over the index
+    `knowledge_jobs_by_source`, the prefix as a range of the column's C order and each
+    URI's newest job first."""
+    if pg.unstorable([org, namespace, prefix, after]) or not prefix:
         return {}
     rows = await pg.fetch(
         "SELECT DISTINCT ON (source_uri) row FROM loom.knowledge_jobs"
         " WHERE org = $1 AND namespace = $2 AND source_uri >= $3 AND source_uri < $4"
-        f" AND {_LIVE} ORDER BY source_uri, created_at DESC LIMIT $5",
+        f" AND source_uri > $5 AND {_LIVE} ORDER BY source_uri, created_at DESC LIMIT $6",
         org,
         namespace,
         prefix,
         _past(prefix),
+        after,
         limit,
     )
     keys = ("state", "error_code", "media", "created_at", "updated_at", "sha256")

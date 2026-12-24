@@ -611,11 +611,12 @@ count by the source's job address prefix that reads no job, through the open job
 `loom.knowledge_jobs_open` under the Postgres authority), so an item queued by an earlier
 turn counts until its job ends; a turn that fails before it counts keeps the stored count,
 and a mirrored source's row keeps showing `pending_transcription`. A turn that lists a
-media item reads the source's latest job of each item once
-(`ingest_jobs.latest_media_jobs`, one read by the same prefix, through
-`loom.knowledge_jobs_by_source` under the Postgres authority), at most
-`LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` items. Then for each media item whose transcript is
-not written:
+media item reads the source's latest job of each item
+(`ingest_jobs.latest_media_jobs`, by the same prefix, through
+`loom.knowledge_jobs_by_source` under the Postgres authority) in pages of the lowest job
+addresses, at most `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` a page: the first page once, and
+the next ones only when a listed item's job address sorts past the last one read, so every
+item is judged by its own job. Then for each media item whose transcript is not written:
 
 - **Counts it and fetches nothing** when no transcriber takes the format (`no_extractor`).
   A file whose listed size passes `LOOM_KNOWLEDGE_STT_MAX_MEDIA_BYTES` is given up
@@ -651,9 +652,6 @@ not written:
 - **Skips it** when a title or participant rule keeps a meeting out. The turn judges it on
   its topic, and on its participants (one read) only when a participant rule needs them,
   before any job, as it judges a meeting it writes before downloading the transcript.
-- **Skips it** when the read was cut at its bound and the item's job address sorts past
-  the last one the read holds, since a job may be open there. Both stores read the
-  lowest job addresses, so an address before that one with no job has none.
 - **Queues a job** otherwise: an ingestion job in `home(src)[0]`, the namespace or the
   source's mirror, at the address `media:<source id>:<digest of the item's address>`, with
   no file name or title, actor the sync worker, class `imported`, and the item's kind,
@@ -692,10 +690,12 @@ cost cap, and no log, metric, span or pass figure carries it. Its namespace row 
 `transcription_codes`, the codes its last turn saw, without counts.
 
 **What a pass costs.** A turn adds one count of the source's open media items, and one
-read of its jobs when it lists a media item. Each job adds the item's detail read, the
-download and, at write time, one more detail read, all charged to the source's upstream
-budget. A recording's machine copy costs its detail reads (at most two store requests)
-and one of the pass bound once a full listing, and nothing on an incremental one.
+read of its jobs when it lists a media item, with one more for each further page of job
+addresses its items fall in. Each job adds the item's detail read, the download and, at
+write time, one more detail read, all charged to the source's upstream budget. A
+recording's machine copy costs its detail reads (at most two store requests) and one of
+the pass bound once a full listing, and nothing on an incremental one; no summary is read
+beside it.
 
 ## A source a worker syncs for an agent
 

@@ -432,6 +432,7 @@ async def _end(
 
 # A source media job's message for a code with no text of its own (`_told`).
 _SOURCE_TEXT = {
+    "dependency_hold": "a service the job needs is unavailable; the job waits for it",
     "retrying": "a read or a service failed; the job is tried again",
     "retries_exhausted": "the job failed on each of its attempts",
     "cancelled": "the job was cancelled",
@@ -1683,7 +1684,12 @@ async def _hold(
     only two kinds come here: the run that called its service, one a hold period in this
     process (the first job read once a hold ends asks the service again), and a run that
     read its job before the hold began (`_route_held` in `run`), which took the job's
-    lease and read it, its publish and its cancel, and writes it back here once."""
+    lease and read it, its publish and its cancel, and writes it back here once. A source
+    media job's message is a fixed text, as `_told` keeps its others: an extractor's hold
+    the one inspect reads as the extractor's."""
+    if _source_ref(job) is not None:
+        extractor = hold.dependency == "extractor"
+        message = _HELD_ROUTE_TEXT if extractor else _SOURCE_TEXT["dependency_hold"]
     await _retire_unpublished(job)
     until = to_naive_utc(hold.until)
     await _save(
@@ -2224,6 +2230,7 @@ async def _transcribe_once(job: dict[str, Any]) -> tuple[str, str, str]:
     try:
         if int(job["attempts"]) >= settings.knowledge_ingest_max_attempts:
             return await _exhausted(job), "failed", backend
+        busy_for = _busy_for(job)  # from the wait the job was taken after
         job = await _save(
             job,
             state="processing",
@@ -2282,7 +2289,7 @@ async def _transcribe_once(job: dict[str, Any]) -> tuple[str, str, str]:
         except JobFailed as e:  # stt_unpriced, too_large past the bound `admit` or `held` read
             return (*_failure_end(await _after_failure(_bounded(job, e.bound), e)), backend)
         except _SOURCE_STOPS as e:  # a source media job's read of its store
-            return (*await _source_stopped(job, e), backend)
+            return (*await _source_stopped(job, e, busy_for), backend)
         except Exception as e:  # noqa: BLE001 — every failure ends in a job state (`_after_failure`)
             # A hold gives the attempt back unless the run sent its call (`_Booking`).
             refund = not booking.sent
@@ -2303,17 +2310,19 @@ _SOURCE_STOPS = (
 )
 
 
-async def _source_stopped(job: dict[str, Any], e: Exception) -> tuple[str, str]:
+async def _source_stopped(
+    job: dict[str, Any], e: Exception, busy_for: timedelta
+) -> tuple[str, str]:
     """The state and end of a source media job whose read of its store stopped on `e`: a
     budget refusal or a store 429 (`Deferred`) waits `rate_limited`, and a credential
-    checkout that did not answer (`SourceBusy`) `source_busy`, no failure; an item gone,
-    trashed or at another revision cancels it `source_changed`; any other read ends as
-    `_source_failed` says."""
+    checkout that did not answer (`SourceBusy`) `source_busy` for `busy_for`
+    (`_busy_for`), no failure; an item gone, trashed or at another revision cancels it
+    `source_changed`; any other read ends as `_source_failed` says."""
     if isinstance(e, media_sources.Deferred):
         until = _now() + timedelta(seconds=e.retry_after_s)
         return await _wait(job, app_media.Wait(media.Waits.RATE_LIMITED, until)), "waiting"
     if isinstance(e, media_sources.SourceBusy):
-        busy = app_media.Wait(media.Waits.SOURCE_BUSY, _now() + _SOURCE_BUSY_WAIT)
+        busy = app_media.Wait(media.Waits.SOURCE_BUSY, _now() + busy_for)
         return await _wait(job, busy), "waiting"
     if isinstance(e, media_sources.SourceMediaGone):
         return _failure_end(

@@ -17,10 +17,12 @@ import pytest
 
 from server.auth import machines
 from server.clients._vendor import CredentialRefused, TooLarge, Unreachable
-from server.knowledge.app import ingest_run, media_sources
+from server.knowledge.app import extractors, ingest_run, media_sources
+from server.knowledge.app import media as app_media
 from server.knowledge.domain import media
 from server.knowledge.domain.media import MediaSourceRef
 from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.store.ingestions import Lane
 from server.settings import settings
 from tests.unit.test_ingest_transcript import Maps, maps  # noqa: F401
 from tests.unit.test_knowledge_ingest import World, _now, _run, world  # noqa: F401
@@ -316,6 +318,51 @@ def test_a_checkout_that_does_not_answer_before_the_media_is_read_waits(
     assert stt.calls == []
 
 
+# Fails when a checkout that stays unanswered sends its job back every minute, as the
+# transcribe queue's flat wait did, while the write queue's doubles.
+def test_a_checkout_that_stays_unanswered_is_asked_ever_less_often(
+    world: World,  # noqa: F811
+    stt: Transcriber,  # noqa: F811
+    source: Source,
+) -> None:
+    def busy() -> Stream:
+        raise media_sources.SourceBusy()
+
+    source.stream = busy
+    job_id = _queued()
+    waits = []
+    for _ in range(8):
+        # A worker's run, the row's due time as its last wait saved it.
+        job = _job(world, job_id)
+        assert asyncio.run(ingest_run.take_and_run(job, lane=Lane.TRANSCRIBE)) == "pending"
+        job = _job(world, job_id)
+        waits.append(round((job["next_attempt_at"] - job["updated_at"]).total_seconds() / 60))
+    assert waits == [1, 2, 4, 8, 16, 32, 60, 60]
+    assert stt.calls == []
+
+
+# Fails when a held source job stores its failure's own text, which
+# knowledge.ingest_status serves to every viewer of the job's namespace.
+@pytest.mark.parametrize("down", ["transcriber", "ledger"])
+def test_a_held_source_job_stores_a_fixed_text(
+    world: World,  # noqa: F811
+    stt: Transcriber,  # noqa: F811
+    source: Source,
+    down: str,
+) -> None:
+    if down == "ledger":
+        stt.ledger_fails = len(app_media.LEDGER_TRIES)
+        text = ingest_run._SOURCE_TEXT["dependency_hold"]
+    else:
+        asyncio.run(extractors.capabilities("http://stt"))  # the route, read while it answered
+        cast(Any, extractors.transport).apps.pop("stt")
+        text = ingest_run._HELD_ROUTE_TEXT  # inspect reads it as the extractor's
+    job_id = _queued()
+    assert _transcribe(world, job_id) == "pending"
+    job = _job(world, job_id)
+    assert (job["error_code"], job["error_message"]) == ("dependency_hold", text)
+
+
 def test_media_of_no_known_length_is_not_sent(
     world: World,  # noqa: F811
     stt: Transcriber,  # noqa: F811
@@ -484,7 +531,7 @@ def test_a_copy_a_required_suite_holds_ends_the_job_and_reaches_the_sources_stat
     turn.waits_read = True
     assert listed(turn) == "held"
     detail: dict[str, Any] = {}
-    source_sync._record_turn(detail, turn, "2026-01-01T00:00:00Z")
+    source_sync._record_turn(detail, turn, "2026-01-01T00:00:00Z", transcribing=True)
     shown = checks_held_shown(detail)
     assert shown["checks_held_total"] == 1
     [entry] = shown["checks_held"]

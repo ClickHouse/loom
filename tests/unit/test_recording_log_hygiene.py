@@ -220,7 +220,7 @@ def test_nothing_a_transcribing_turn_tells_or_queues_holds_meeting_text(
     submitted: list[dict[str, Any]] = []
 
     async def latest(
-        org: str, namespace: str, source_id: str, *, limit: int
+        org: str, namespace: str, source_id: str, *, after: str = "", limit: int
     ) -> tuple[dict[str, Any], bool]:
         return {}, True
 

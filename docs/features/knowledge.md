@@ -5072,9 +5072,12 @@ download address read when it runs, and never stores a byte of it. The transcrip
 written as the source's copy at the item's address, a machine-authored document whose
 metadata names the transcriber (`transcribed_by`) and what the transcript lost
 (`extraction_coverage`). A recording's machine copy has the revision
-`stt:<meeting start>`, so a store transcript that arrives later replaces it at the next
-full listing; a Drive file's keeps the file's revision, so a changed file is transcribed
-again.
+`stt:<meeting start>` and no summary beside it. A store transcript that arrives later
+replaces it: a cloud transcript file as soon as a listing of people's meetings shows it,
+and a meeting transcript, or any transcript of a source of meeting ids, at the next full
+listing. A Drive file's copy keeps the file's revision, so a changed file is transcribed
+again. A source that [follows Zoom's deletions](#following-zooms-deletions) keeps a
+machine copy while Zoom still holds the recording's audio, video or transcript file.
 
 - **Without a transcriber** for the format, the item is counted `no_extractor` and nothing
   is fetched. A recording or Drive file whose listed size is over
@@ -5228,7 +5231,10 @@ A refused request, a rate limit, a server error, a meeting the credential no lon
 or a person Zoom no longer knows is no evidence, and the transcript stays. A meeting
 transcript made without a cloud recording is asked about as one: Zoom answering that it
 deleted it or holds it in the trash is enough, and any other answer about it is no
-evidence. A meeting's summary is not asked about: it goes with its transcript.
+evidence. A transcript Loom made from a recording's audio or video is asked about by that
+recording: it counts as deleted when Zoom answers that the recording is gone or holds no
+audio, video or transcript file, under the same visibility terms as a cloud transcript. A
+meeting's summary is not asked about: it goes with its transcript.
 
 `store_check` on `knowledge.source.list`, `inspect` and the `set_retention` answer
 carries the check's state, for namespace admins only:
@@ -5249,14 +5255,15 @@ every day and about every stored transcript every week, and the governance pass 
 those Zoom deleted, with no further confirm. Its sync counts Zoom's word too: a meeting
 whose meeting transcript Zoom answers deleted or in the trash, and, for a source that
 reads people's meetings, each meeting a full listing finds in a person's trash with a
-transcript file and in none of the turn's listings. Loom removes such a meeting's
-transcript and its summary; `sync.store_deleted` counts the meetings recorded since the
-last full listing began. A meeting missing from a listing is never counted, nor is a
-recording in the trash with no transcript file, which says nothing of the meeting
-transcript its copy may have been read from. A meeting a later full listing shows again
-with its transcript, as after a person restores it from the trash, is kept. Turning it
-off is in force at once and stops the removals not yet made, except for held transcripts
-the confirmed check found: those are deleted when their hold is released.
+transcript file, or with the audio or video Loom transcribed it from, and in none of the
+turn's listings. Loom removes such a meeting's transcript and its summary;
+`sync.store_deleted` counts the meetings recorded since the last full listing began. A
+meeting missing from a listing is never counted, nor is any other recording in the trash
+with no transcript file, which says nothing of the meeting transcript its copy may have
+been read from. A meeting a later full listing shows again with its transcript, or with
+the audio or video of Loom's transcript, as after a person restores it from the trash, is
+kept. Turning it off is in force at once and stops the removals not yet made, except for
+held transcripts the confirmed check found: those are deleted when their hold is released.
 
 When Zoom's deletions waiting to be removed are more than
 `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX` (default 0.10) of a source's copies, Loom

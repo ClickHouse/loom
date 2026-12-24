@@ -61,6 +61,7 @@ from server.knowledge.domain.sources import (
     mirror_synced,
 )
 from server.knowledge.domain.transcript_upload import TranscriptUpload, parse_transcript_json
+from server.knowledge.domain.transcripts import parse_time
 from server.knowledge.store import documents, ingestions
 from server.knowledge.store import sources as store
 from server.settings import settings
@@ -362,7 +363,7 @@ def _drive_item(
     """A Drive file's machine copy: its transcript laid out with its turn map, titled by the
     file's name and dated by its revision."""
     converted = media.media_turn_map(upload, threshold=settings.knowledge_transcript_low_confidence)
-    when = _iso(ref.revision)
+    when = parse_time(ref.revision)
     meta = ItemMeta(
         item_id=ref.item_id,
         address=ref.address,
@@ -382,14 +383,6 @@ def transcribed_metadata(by: TranscribedBy, coverage: Coverage) -> dict[str, Any
         media.TRANSCRIBED_BY_KEY: media.transcribed_by_json(by),
         "extraction_coverage": coverage.to_dict(),
     }
-
-
-def _iso(stamp: str) -> datetime | None:
-    try:
-        at = datetime.fromisoformat(stamp)
-    except ValueError:
-        return None
-    return at if at.tzinfo is not None else at.replace(tzinfo=UTC)
 
 
 MEDIA_SOURCES: Mapping[str, MediaSource] = {
@@ -648,26 +641,22 @@ async def queue_item(
     turn: TurnResult,
 ) -> str:
     """A sync turn's outcome for a listed media item it would fetch: `queued`, `given_up`,
-    `held`, `unchanged` or `skipped`, by the item's latest job (`_jobs`, read once a
-    turn). A job of this revision still open is the item's: nothing is submitted. One that
-    ended `superseded` at this revision settles it: the store's own copy was written
-    first. One whose copy a required regression suite held at this revision is recorded
-    as a turn's held write is (`source_sync.hold_entry`), where the source's status
-    serves it, until the suite releases it (`checks_released`), which submits it again. A
-    job that ended failed or cancelled at this revision is submitted again only when
-    `media.resubmits` says so, else the item is given up with
+    `held`, `unchanged` or `skipped`, by the item's latest job (`_jobs`, read in pages
+    once a turn). A job of this revision still open is the item's: nothing is submitted.
+    One that ended `superseded` at this revision settles it: the store's own copy was
+    written first. One whose copy a required regression suite held at this revision is
+    recorded as a turn's held write is (`source_sync.hold_entry`), where the source's
+    status serves it, until the suite releases it (`checks_released`), which submits it
+    again. A job that ended failed or cancelled at this revision is submitted again only
+    when `media.resubmits` says so, else the item is given up with
     `transcription_failed:<code>` until a full listing grants it a retry. Anything else
     (no job, one that ended ready, one of another revision, open or not) is submitted.
-    An item past a cut read's last job URI, where a job the read left out may be open,
-    and a submit refused (the fleet gate, no route), skip the item."""
+    A submit refused (the fleet gate, no route) skips the item."""
     from server.knowledge.app import source_sync  # it imports this module
 
-    jobs = await _jobs(src, turn, home(src)[0])
     uri = media.job_uri(src.source_id, ref.address)
+    jobs = await _jobs(src, turn, home(src)[0], uri)
     latest = jobs.get(uri)
-    if latest is None and turn.media_jobs_cut and uri > turn.media_jobs_cut:
-        turn.skipped += 1
-        return "skipped"
     if latest is not None and (record := _at(latest, ref)) is not None:
         if latest["state"] in OPEN_STATES:
             return "queued"  # its job writes the copy
@@ -690,7 +679,7 @@ async def queue_item(
                 max_bytes=settings.knowledge_stt_max_media_bytes,
             ):
                 code = str(latest["error_code"] or "failed")
-                return source_sync.give_up(f, turn, f"transcription_failed:{code}")
+                return source_sync.give_up(f, turn, media.transcription_failed(code))
     job_id = await submit(src, ref, fmt=fmt, media_type=media_type)
     if job_id is None:
         turn.skipped += 1
@@ -707,18 +696,30 @@ async def queue_item(
     return "queued"
 
 
-async def _jobs(src: KnowledgeSource, turn: TurnResult, where: str) -> dict[str, dict[str, Any]]:
+async def _jobs(
+    src: KnowledgeSource, turn: TurnResult, where: str, uri: str
+) -> dict[str, dict[str, Any]]:
     """The source's latest media job of each item in `where` (its namespace, or its
-    mirror), read once a turn and kept in `turn.media_jobs`, which each submit updates: the
-    lowest job URIs, at most the source's document bound of them, with
-    `turn.media_jobs_cut` the last URI a cut read held ('' when it held every one)."""
+    mirror) up to the job URI `uri` at least, kept in `turn.media_jobs`, which each submit
+    updates. They are read in pages of the lowest job URIs, at most the source's document
+    bound a page: the first once a turn, and the next ones only while `uri` sorts past the
+    last URI read (`turn.media_jobs_cut`, '' once every one is read), so an item past a
+    page reads its own and is never skipped."""
     if turn.media_jobs is None:
-        bound = settings.knowledge_source_max_documents
+        turn.media_jobs, after = {}, ""
+    elif turn.media_jobs_cut and uri > turn.media_jobs_cut:
+        after = turn.media_jobs_cut
+    else:
+        return turn.media_jobs
+    bound = settings.knowledge_source_max_documents
+    while True:
         jobs, whole = await ingest_jobs.latest_media_jobs(
-            src.org, where, src.source_id, limit=bound
+            src.org, where, src.source_id, after=after, limit=bound
         )
-        turn.media_jobs, turn.media_jobs_cut = jobs, "" if whole else max(jobs, default="")
-    return turn.media_jobs
+        turn.media_jobs.update(jobs)
+        turn.media_jobs_cut = after = "" if whole else max(jobs)
+        if whole or uri <= after:
+            return turn.media_jobs
 
 
 def transcribes(src: KnowledgeSource, kind: str = "") -> bool:

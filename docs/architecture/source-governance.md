@@ -1041,6 +1041,14 @@ can give is present. Every other answer is unknown: a 404 or `NO_TRANSCRIPT_DATA
 Zoom does not know the meeting, and one it is still making or answers `UNSUPPORTED` for
 is no deletion. Errors are judged as for a cloud transcript.
 
+A transcriber's copy of a meeting with no transcript (revision `stt:<start>`) was read
+from the recording's audio or video, which has no transcript file by definition, so the
+check asks "get meeting recordings" whether that media is still there
+(`recording.recording_state` with `media`): a completed audio (`M4A`), video (`MP4`) or
+transcript file is present, the last because the store's transcript replaces the copy at
+a later listing. Recordings with none of them, and a 404, are judged as the table judges a
+cloud transcript's absence, by the series.
+
 A source that reads people's meetings configures no meeting id. Its transcripts name the
 person they were listed for (`metadata.source_host_key`, the key the walk gives each
 person), and a person stands for the series: the series is visible while Zoom's user
@@ -1114,11 +1122,12 @@ deletions itself, on Zoom's word alone:
   `DELETED_OR_TRASHED` (`recording.meeting_transcript`), on either config.
 - On a full listing of a source that reads people's meetings, each person's trash for the
   same window (`GET /users/{user}/recordings` with `trash=true` and
-  `trash_type=meeting_recordings`): a meeting there with a transcript file that none of
-  the turn's live listings names. A meeting in both listings moved between the two
-  requests, so it is kept, and the next full listing settles it. A trashed recording with
-  no transcript file is no evidence: it says nothing of the meeting transcript a copy may
-  have been read from, which the store check, or the turn when it reads that meeting
+  `trash_type=meeting_recordings`): a meeting there that none of the turn's live listings
+  names, with a transcript file, or with the audio or video file a stored transcriber's
+  copy (`stt:` revision, from the copies the full listing read at its start) was read
+  from. A meeting in both listings moved between the two requests, so it is kept, and the
+  next full listing settles it. Any other trashed recording with no transcript file is no
+  evidence: it says nothing of the meeting transcript a copy may have been read from, which the store check, or the turn when it reads that meeting
   transcript, asks about. A trashed meeting whose summary Zoom still lists is recorded and
   never written from its meeting transcript first. A person's trash is recorded once
   their window is written: a window the turn does not finish records none of it, and the
@@ -1141,13 +1150,14 @@ them with the follow sweeps' candidates, unless [the share guard](#the-share-gua
 them.
 
 A full listing that reads the trash also cancels, at the turn's end, the open follow
-candidates of each meeting it listed live with a transcript file, the transcript's and the
-summary's (`document_removals.cancel_candidates_at`, which pages the follow id's open
-candidates, usually none, rather than reading every address listed): Zoom shows the
-meeting, as after its owner restores it from the trash, so a candidate a trash listing or
-a follow sweep recorded is stale, however long the share guard held it. A meeting listed
-with no transcript file keeps its candidates: the listing says nothing of the meeting
-transcript its copy may have been read from.
+candidates of each meeting it listed live with a transcript file, or with the audio or
+video of a transcriber's copy, the transcript's and the summary's
+(`document_removals.cancel_candidates_at`, which pages the follow id's open candidates,
+usually none, rather than reading every address listed): Zoom shows the meeting, as after
+its owner restores it from the trash, so a candidate a trash listing or a follow sweep
+recorded is stale, however long the share guard held it. Any other meeting listed with no
+transcript file keeps its candidates: the listing says nothing of the meeting transcript
+its copy may have been read from.
 
 #### The share guard
 

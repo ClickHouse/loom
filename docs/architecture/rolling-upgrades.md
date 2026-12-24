@@ -19189,9 +19189,13 @@ in ClickHouse as before.
      (the same rows of `loom.knowledge_jobs` under the Postgres authority). A source
      whose job keeps waiting is removed, which ends its jobs `source_gone`. The machine
      copies stay as source copies, retired and erased with the source's other copies.
-     `tests/unit/test_media_sources.py`, `tests/unit/test_schema_baseline.py` and
-     `tests/unit/test_knowledge_source_recordings.py` check N's side; the mixed-version
-     gate does not check this rule.
+     N-1's store check and follow sweeps ask a machine copy's recording for a transcript
+     file it never had and answer the copy missing, so on a recording source that follows
+     the store the operator also turns `follow_store` off before rolling back, or the
+     governance pass removes its machine copies.
+     `tests/unit/test_media_sources.py`, `tests/unit/test_schema_baseline.py`,
+     `tests/unit/test_store_check.py` and `tests/unit/test_knowledge_source_recordings.py`
+     check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 
