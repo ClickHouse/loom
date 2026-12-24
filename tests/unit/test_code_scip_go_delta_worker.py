@@ -4192,26 +4192,39 @@ async def test_a_pass_keeps_an_owed_window_a_replica_behind_the_key_s_write_hide
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("record", ["none", "module"])
 async def test_a_pass_keeps_a_retry_a_replica_behind_the_key_s_write_hides_from_its_first_read(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, record: str
 ) -> None:
-    """The pass reads the retry key before it builds, on a replica behind the write that
-    owes `svc` from `a`, and runs the window's `lib` alone, which fails: the pass writes
-    the key owing `lib` from the window's base. Each write of the key is built from the
-    key as the pass reads it again under its claim (`_absorb`), with sequential
-    consistency, so `svc` stays owed beside `lib` past the move, as an entry another pass
-    wrote since the first read does."""
+    """The previous pass failed `svc` from `a`, wrote the retry key and moved the
+    watermark, and its record fails with kind `module` (or holds none). This pass reads
+    the key on a replica behind that write, as the newest any replica holds: it runs
+    `svc` from `a` beside the window's `lib`, which fails and is owed from the window's
+    base. A read that missed the key would skip the retry, and beside the record, which
+    the pass reads the same way, would read as a module failure no key names, clear the
+    watermark and run every module in full."""
     from server.code.app.index.scip_delta import ScipApplyStats
+    from server.code.domain.index import tier_health
 
     a = "a" * 40
     _host(monkeypatch, tmp_path)
     state = {"git_head": _T, w.WATERMARK: _B, w.RETRY: json.dumps({"svc": a})}
+    if record == "module":
+        t0 = datetime(2026, 1, 1, tzinfo=UTC)
+        failed = tier_health.failed(None, "go", "TierDegraded: svc: scip-go failed: x", t0)
+        state["tier_health:go"] = failed.to_json()
     repo = _stateful_repo(state)
     repo.paths_written_after.return_value = []
     _behind(repo, w.RETRY)
-    harness = _harness("skip lib: scip-go failed: x\n")
+    logs = {"svc": "done svc\n", "lib": "skip lib: scip-go failed: x\n"}
+    calls: list[tuple[str, list[str]]] = []
+
+    async def fake_harness(co, base, head, out_dir, modules, cfg):
+        calls.append((base, modules))
+        return _built(out_dir, head, modules, "".join(logs[m] for m in modules or logs))
+
     monkeypatch.setattr(w, "git", AsyncMock())
-    monkeypatch.setattr(w, "_run_harness", harness)
+    monkeypatch.setattr(w, "_run_harness", fake_harness)
     monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["lib", "svc"]))
     monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=["lib/x.go"]))
     monkeypatch.setattr(
@@ -4219,9 +4232,9 @@ async def test_a_pass_keeps_a_retry_a_replica_behind_the_key_s_write_hides_from_
     )
     with pytest.raises(w.TierDegraded, match="lib: scip-go failed"):
         await w._run_repo(repo, _Cfg(git_branch=""), w.CodeScipGoDeltaResult())
-    assert [c.args[1:5] for c in harness.await_args_list] == [(_B, _T, ANY, ["lib"])]
-    assert state[w.WATERMARK] == _T
-    assert json.loads(state[w.RETRY]) == {"lib": _B, "svc": a}
+    assert calls == [(a, ["svc"]), (_B, ["lib"])]
+    assert state[w.WATERMARK] == _T and w.DELETED_SINCE not in state
+    assert json.loads(state[w.RETRY]) == {"lib": _B}
 
 
 @pytest.mark.asyncio

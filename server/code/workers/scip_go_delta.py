@@ -668,8 +668,11 @@ async def _unnamed_module_failure(repo: CodeRepo, cfg: RepoConfig) -> bool:
 
 async def _retry(repo: CodeRepo, cfg: RepoConfig) -> dict[str, str]:
     """The modules an earlier pass could not build: module dir -> the base of the
-    window it failed in ("" for a full run)."""
-    raw = await repo.get_state(cfg.org, cfg.namespace, RETRY)
+    window it failed in ("" for a full run), read as the newest any replica holds: an
+    entry the read missed would skip its retry, and beside the record of its failure would
+    read as a module failure no key names, which runs every module (`_run_repo`)."""
+    with own_write_reads():
+        raw = await repo.get_state(cfg.org, cfg.namespace, RETRY)
     try:
         owed = json.loads(raw) if raw else {}
     except ValueError:
@@ -791,8 +794,7 @@ async def _absorb(
     write leaves the entry, which the next pass reads as an entry no window from the
     moved watermark takes out (`_known_retry`)."""
     await claim_tier_rows(repo, cfg.org, cfg.namespace)
-    with own_write_reads():
-        stored = await _retry(repo, cfg)
+    stored = await _retry(repo, cfg)
     entries, unplaced = await _of_checkout(repo, cfg, dirs, stored, vacated)
     found = {m: base for m, base in entries.items() if m not in retry or retry[m] not in ("", base)}
     retry.update((m, "" if m in retry else base) for m, base in found.items())
