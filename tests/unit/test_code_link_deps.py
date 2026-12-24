@@ -666,6 +666,55 @@ async def test_a_go_function_calls_its_own_namesake_of_an_id_another_language_sh
 
 
 @pytest.mark.parametrize("computed", [True, False])
+async def test_a_typescript_function_calls_its_own_namesake_of_an_id_a_go_file_shares(
+    world, computed
+):
+    """Fails when only a C, C++ or Go caller is read for the definition it calls: `check` of
+    `web/app.service.ts` and of package `service` in `web/app/` share an id, whose row
+    names the Go file, so the Go file's change marks the link to `run`, which calls the
+    `check` of its own file, and the change of that `check` is missed."""
+    a, b = "web/app.service.ts", "web/app/check.go"
+    mine = "export function check() { return 1; }\n\nexport function run() { return check(); }\n"
+    theirs = "package service\n\nfunc check() { println(3) }\n"
+    base = world.repo.commit({a: mine, b: theirs})
+    await world.calls(base, (a, "run"), (a, "check"))
+    shared = world.index.holds(await _defined(base, b, "check"))
+    assert shared == (await _defined(base, a, "check")).symbol_id
+    await world.follow(base)
+    await world.link(base, a, "run", computed=computed)
+    await world.follow(world.repo.commit({b: theirs.replace("println(3)", "println(4)")}))
+    assert world.marks() == []
+    head = world.repo.commit({a: mine.replace("return 1", "return 2")})
+    await world.link(base, a, "run", computed=False, mid="late")
+    await world.follow(head)
+    assert (world.marks(0), world.marks(1)) == ([("check", head)], [("check", head)])
+
+
+@pytest.mark.parametrize("computed", [True, False])
+async def test_a_typescript_function_whose_row_names_a_go_file_has_its_callees_followed(
+    world, computed
+):
+    """Fails when a link computed whole reads the ids of its own definition from the index
+    alone outside C, C++ and Go: `check` of `web/app.service.ts` and of package `service`
+    in `web/app/` share an id, whose row names the Go file, so the index holds no id at the
+    link's place and the change of the `helper` it calls is never marked. A computed link,
+    which the range finds from the changed callee, is a control."""
+    a, b = "web/app.service.ts", "web/app/check.go"
+    mine = "export function helper() { return 1; }\n\n"
+    mine += "export function check() { return helper(); }\n"
+    theirs = "package service\n\nfunc check() { println(3) }\n"
+    base = world.repo.commit({a: mine, b: theirs})
+    await world.calls(base, (a, "check"), (a, "helper"))
+    shared = world.index.holds(await _defined(base, b, "check"))
+    assert shared == (await _defined(base, a, "check")).symbol_id
+    await world.follow(base)
+    await world.link(base, a, "check", computed=computed)
+    head = world.repo.commit({a: mine.replace("return 1", "return 2")})
+    await world.follow(head)
+    assert (world.marks(), world.links[0]["deps_checked_commit"]) == ([("helper", head)], head)
+
+
+@pytest.mark.parametrize("computed", [True, False])
 @pytest.mark.parametrize(
     ("mine", "theirs", "package"),
     [("main.go", "root/main.go", "main"), ("a/b/x.go", "a.b/y.go", "b")],

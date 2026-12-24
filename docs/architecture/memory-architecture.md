@@ -2103,6 +2103,11 @@ were last written at, `''` on a link they are not computed for.
   two files (`init@L<n>`). Code calls the one in its own file: a Go file that defines it
   builds only where the other does not, and nothing calls `init`. A link to either takes
   the ids of its definition and what is declared inside it from the text of its own file.
+  Two files of two languages may name a definition alike (`web/app.service.ts` and package
+  `service` in `web/app/` both name `web.app.service::check`), so a function both define
+  with one signature has one id there too: code calls the one in its own file, and a link
+  outside C, C++ and Go takes the ids of its definition from its own file when the index
+  holds no id at its place.
   The pass computes links in batches of up to 100 and the rest of the links on its last
   path. For each id the index has at the places of a batch's links, it reads up to 200
   call sites, those in the batch's linked files first, so the linked files that share the
