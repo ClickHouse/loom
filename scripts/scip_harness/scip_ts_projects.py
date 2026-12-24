@@ -2143,9 +2143,8 @@ def sources_moved(
 class SourcesMoved(NamedTuple):
     """What a window moves (`sources_moved_for`): an alias the rewrite writes, or the
     resolution of a package another config reaches through a link, which can move an
-    import of every member; and the projects whose files import a package by its own
-    name, or a subpath of one by path through a link (`_deep_moved`), whose resolution the
-    window moves, `""` for a config of no project."""
+    import of every member; and the projects whose files import a package by its own name
+    whose resolution the window moves, `""` for a config of no project."""
 
     aliased: bool
     by_name: frozenset[str]
@@ -2218,24 +2217,21 @@ def sources_moved_for(
     lies on the way from a `node_modules/<name>` a config reads to what that leads to at
     the head, or at the path of one (`_Links.passed`): retargeting `packages/lib` from one
     version's tree to another's, where `node_modules/@x` is a link to `packages`, moves it
-    though neither tree changes. A subpath import a config makes by path through a link,
-    under Node10 or of a package with no `exports`, moves where the window adds or deletes
-    a module beside another file the compiler tries for that path at either end, which
-    moves the import of the config's project alone (`_deep_moved`, `by_name`). Any other
-    edit adds or deletes nothing, and a file no resolution reaches, or under the rewrite
-    one it reaches after the file it takes, moves no alias. The files of a package also
-    import it by its own name, by its `exports`, and a `#` import by its `imports`, with
-    no link and no alias, under the resolutions that read them (`InEffect.package_scoped`,
-    or where a config's options are unknown), and through a link back to it in a
-    `node_modules` inside the package, or in or above its directory or that of a config it
-    holds, from any of its files, one whose nearest `package.json` is another, or one the
-    compiler reads as `{}`, among them: the configs the package holds innermost, whose
-    directory holds it, or whose `include` or `files`, its own or those its `extends`
-    chain gives it, reach into it, reach it so, whether it lies in a plain directory or in
-    a dot-directory (`_self_named`, `_included_elsewhere`, `_DotWalks`), each with its own
-    suffixes, and the window moves their projects' imports where it adds or deletes a file
-    such an import can take (`_resolution_moved`, `by_name`), each form an export can be
-    emitted from among them, or changes a link on the way to one."""
+    though neither tree changes. Any other edit adds or deletes nothing, and a file no
+    resolution reaches, or under the rewrite one it reaches after the file it takes, moves
+    no alias. The files of a package also import it by its own name, by its `exports`,
+    and a `#` import by its `imports`, with no link and no alias, under the resolutions
+    that read them (`InEffect.package_scoped`, or where a config's options are unknown),
+    and through a link back to it in a `node_modules` inside the package, or in or above
+    its directory or that of a config it holds, from any of its files, one whose nearest
+    `package.json` is another, or one the compiler reads as `{}`, among them: the configs
+    the package holds innermost, whose directory holds it, or whose `include` or `files`,
+    its own or those its `extends` chain gives it, reach into it, reach it so, whether it
+    lies in a plain directory or in a dot-directory (`_self_named`, `_included_elsewhere`,
+    `_DotWalks`), each with its own suffixes, and the window moves their projects'
+    imports where it adds or deletes a file such an import can take (`_resolution_moved`,
+    `by_name`), each form an export can be emitted from among them, or changes a link on
+    the way to one."""
     deleted = frozenset(map(posix_path, deleted))
     changed = frozenset(map(posix_path, changed))
     added = _added_at(checkout, base, changed)
@@ -2296,10 +2292,6 @@ def sources_moved_for(
         if projects or config in real  # `scip_ts_paths.main`: each package's `tsconfig.json`
     }
     by_dir = {pkg[1]: pkg for pkg in packages}
-    # the packages a file of a config can import a subpath of by path through a link, with
-    # the module suffixes and the projects of the configs that do (`_deep_moved`)
-    deep: dict[Path, tuple[tuple[str, Path, dict[str, Any]], set[str], set[str]]] = {}
-    linkable = {pkg[1]: pkg for pkg in [*packages, *dotted]}
     # the package scopes, a stub's among them, and those whose files can import them by
     # their own name, or by a `#` import (`_fielded`)
     scoped = [*scopes, *(pkg for pkg in seen if not pkg[0])]
@@ -2334,14 +2326,6 @@ def sources_moved_for(
         elsewhere = _included_elsewhere(config, config_file, root, parent_reads)
         # the packages a file of the config can resolve through a link (`_Links`)
         reaching = links.reaching(config, elsewhere)
-        if compiled is not None:  # under options unknown here, any module counts (`unknown`)
-            for pkg_dir in reaching:
-                # Node10 reads no `exports`, and no resolution reads those a package lacks
-                pkg = linkable[pkg_dir]
-                if not compiled.package_scoped or pkg[2].get("exports") is None:
-                    _pkg, tried, takers = deep.setdefault(pkg_dir, (pkg, set(), set()))
-                    tried.update(compiled.tried)
-                    takers.add(project)
         # each package the config reaches by its own name: by its `exports` and `imports`,
         # or through a link alone (True), which the compiler reads by every entry
         reached: dict[Path, tuple[tuple[str, Path, dict[str, Any]], bool]] = {}
@@ -2401,7 +2385,7 @@ def sources_moved_for(
     naming = _naming_themselves(root, rewrite, moved_packages, every_scope, linked_back)
     by_name = frozenset(
         project for pkg, reaching in moving if pkg[1] in naming for project in reaching
-    ) | _deep_moved(root, rewrite, deep, (at_base, added, deleted))
+    )
     reach = _Reach(aliased, linked, patching, suffixes, unknown, bare, own_at)
     moved = _aliased_moved(root, rewrite, reach, at_base, added | deleted, relinked)
     return SourcesMoved(moved, by_name)
@@ -2480,102 +2464,6 @@ def _aliased_moved(
     return False
 
 
-def _deep_moved(
-    root: Path,
-    rewrite: Any,
-    deep: dict[Path, tuple[tuple[str, Path, dict[str, Any]], set[str], set[str]]],
-    window: tuple[_FilesAtBase, frozenset[str], frozenset[str]],
-) -> frozenset[str]:
-    """The projects of the configs that import a subpath of a package of `deep` by path
-    through a link (`@x/lib/src/util`) where the window adds or deletes a module of the
-    package such an import can take, beside another file the compiler tries for that path
-    at either end, under the module suffixes of those configs: `other.ts` beside
-    `other.d.ts`, or `src/util/index.ts` where it deletes `src/util.ts` (tsc 5.9.3). The
-    compiler tries the path as a file, as `scip_ts_paths.as_file` reads it, then as a
-    directory, by its `package.json` and its `index`, each where a `typesVersions` mapping
-    sends it first, so a module counts too for each path a mapping sends to its own
-    (`scip_ts_paths.sent_to`). The one file it tries for a path moves an import only
-    where a source names the path, which the check does not read. The `window` is the
-    base it reads, the paths it adds and those it deletes. Each module is matched to the
-    packages of its directories, and costs a read of the files the compiler tries for
-    each path it can be taken for (`_by_path`), about 40, at the head, and at the base
-    where the window deletes a path, as the base holds no other file the head lacks."""
-    at_base, added, deleted = window
-    by_top = {os.path.relpath(entry[0][1], root): entry for entry in deep.values()}
-    found: set[str] = set()
-    for module in (p for p in added | deleted if p.endswith(rewrite.RESOLVED_EXTS)):
-        for top in (d.as_posix() for d in PurePosixPath(module).parents):
-            if (entry := by_top.get(top)) is None or entry[2] <= found:
-                continue
-            (_name, pkg_dir, data), tried, takers = entry
-            suffixes = {"", *tried}  # where none is empty, the bare names count too
-            rel = module[len(_prefix(top)) :]
-            base = at_base if deleted else None
-            if _by_path_moved(rewrite, (pkg_dir, data), rel, suffixes, base):
-                found |= takers
-    return frozenset(found)
-
-
-def _by_path_moved(
-    rewrite: Any,
-    package: tuple[Path, dict[str, Any]],
-    rel: str,
-    suffixes: set[str],
-    at_base: _FilesAtBase | None,
-) -> bool:
-    """Whether another file the compiler tries for a path an import by path of `package`,
-    its directory with its `package.json`'s `data`, can take its module at `rel` for
-    (`_by_path`, and each path a `typesVersions` mapping sends there), under `suffixes`,
-    is there at the head or at the base (`at_base`, None where it holds no file the head
-    lacks), so the module can move such an import; where a mapping sends paths no list
-    holds there, it can."""
-    pkg_dir, data = package
-    own = pkg_dir / rel
-    subs = _by_path(rel, suffixes)
-    for sub in list(subs):
-        if (sources := rewrite.sent_to(sub, data)) is None:
-            return True
-        subs.update(sources)
-    for at in {at for sub in subs for at in rewrite.redirected(sub, data)}:
-        named, held = [*rewrite.as_file(pkg_dir, at)], [pkg_dir / at]
-        # the path as a directory, where it is one at the head, or the base can hold one
-        if at_base is not None or (pkg_dir / at).is_dir():
-            named += [pkg_dir / at / f"index{ext}" for ext in rewrite.RESOLVED_EXTS]
-            held.append(pkg_dir / at / "package.json")
-        files = [*_suffixed(named, suffixes), *held]
-        if any(f != own and (f.is_file() or (at_base and at_base.is_file(f))) for f in files):
-            return True
-    return False
-
-
-def _by_path(rel: str, tried: Iterable[str]) -> set[str]:
-    """The subpaths an import of a package by path can take its module at `rel`, relative
-    to the package, for, under the module suffixes `tried` (`_suffixed`): its path less
-    its extension and a suffix, `src/util` for `src/util.ts`, or for `src/util.native.ts`
-    under `.native`; for an `index`, its directory's, `src/util` for `src/util/index.ts`;
-    for the declaration of a path of another extension, that path, `styles.css` for
-    `styles.d.css.ts`; and for a JSON module its own path too, `data.json`."""
-    ext = found.group(0) if (found := _SUFFIXED_EXT.search(rel)) else ""
-    stem = rel[: len(rel) - len(ext)]
-    subs = {rel} if ext == ".json" else set()
-    for suffix in tried:
-        if not stem.endswith(suffix):
-            continue
-        sub = stem[: len(stem) - len(suffix)]
-        subs.add(sub)
-        head, _, last = sub.rpartition("/")
-        if last == "index":
-            subs.add(head)
-        if ext == ".ts" and (declared := _DECLARED.fullmatch(sub)):
-            subs.add(declared[1] + declared[2])
-    return subs - {""}
-
-
-# a declaration's name for a path of an extension neither TypeScript's nor JavaScript's,
-# less its `.ts`: `styles.d.css` for `styles.css` (`scip_ts_paths.as_file`)
-_DECLARED = re.compile(r"(.+)\.d(\.[^./]+)")
-
-
 def _compiled_extends(memo: _ParentReads) -> Callable[[str, Path], Path | None]:
     """How the compiler finds the config an `extends` entry of a config in a directory
     names, for `scip_ts_paths.in_effect`: the one it reads, at the path it reads it at
@@ -2651,8 +2539,6 @@ def _suffixed(paths: Iterable[Path], suffixes: Iterable[str]) -> list[Path]:
     `suffixes` of the config that imports it: the suffix between the file's name and its
     extension, `src/index.native.ts` for `src/index.ts` under `.native`. The compiler
     joins the two as text, so a suffix `/native` names `src/index/native.ts`."""
-    if (suffixes := set(suffixes)) == {""}:  # each name as it is
-        return list(paths)
     out: list[Path] = []
     for path in paths:
         ext = found.group(0) if (found := _SUFFIXED_EXT.search(path.name)) else ""
@@ -3219,7 +3105,7 @@ def _entry_keys(rewrite: Any, data: dict[str, Any]) -> list[str]:
     (`package_sources`). Under a resolution that reads `exports` the bare name then finds
     no file at either end; counting it there rebuilds more, never less. A subpath no entry
     names, which the compiler resolves by path, under Node10 or for a package with no
-    `exports`, is no key here: `_deep_moved` reads a module such an import can take."""
+    `exports`, is no key here: the check reads no import of one."""
     return list(dict.fromkeys([".", *(key for key, _target in rewrite.export_entries(data))]))
 
 

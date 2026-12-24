@@ -1282,52 +1282,50 @@ memory the workers process has. The full index of such a tree takes about an hou
   resolves a name through first, though a deletion that empties it leaves the head none
   there: where `node_modules/@x` is a link to `packages/`, retargeting a link
   `packages/lib` from `versions/v1` to `versions/v2`, or deleting it, moves the import of
-  `@x/lib` though neither tree changes. A subpath import no entry of `exports` names,
-  which the compiler resolves by path through a link, of a package with no `exports` under
-  any resolution or, under Node10, which reads no `exports`, of one whose `exports` leave
-  it out, moves where the window adds or deletes a module beside another file the compiler
-  tries for that path at either end, `other.ts` beside `other.d.ts`, or
-  `src/util/index.ts` in place of `src/util.ts`, and that rebuilds the projects whose
-  configs reach the package so, each path a `typesVersions` mapping sends to the module's
-  own among them. The check reads no import specifier, so a window that adds or deletes
-  the only file the compiler tries for such a path, as one that adds a `src/fresh.ts` an
-  import of `@x/lib/src/fresh` then takes, converts only the files it changed. A subpath
-  import a pattern entry takes counts by the entry's target alone, not by the package's
-  own path. The rewrite leaves a config whose `extends` chain it cannot follow as it is,
-  and patches no project a config references unless it patches that project's config too,
-  while the indexer builds such a project under its own options, so a package such a
-  config or project reaches through a link from a file's directory counts as it does
-  without the rewrite. So does a package a config the rewrite patches reaches through a
-  link, for an entry the compiler can resolve through that link: one with no source at an
-  end of the window, the bare name, where the package's `exports` lists subpaths alone,
-  which Node10, reading no `exports`, resolves by the package's own path as a file, its
-  `types`, `main` and `index`, or a subpath below an entry of a pattern export, which the
-  rewrite never aliases; one an alias in effect for the config takes, its own or one its
-  `extends` chain gives it, which the rewrite leaves as it is and the check does not
-  resolve, so it counts whether that alias finds a file or not; or one whose alias names a
-  file no `moduleSuffixes` entry of the config finds, as where they hold no empty entry.
-  Each counts by its target as written, `dist/` for `./dist/*.js`; the alias of any other
-  entry resolves before the link. With the rewrite or without it, the compiler tries each
-  `moduleSuffixes` entry of the config that takes the package on each of those names and
-  on the file an alias names, as text joined before the extension: `src/index.native.ts`
-  under `.native`, or `src/index/native.ts` under `/native`, before `src/index.ts`, and
-  under suffixes with no empty entry, where none finds that file, the alias's name with
-  each extension it adds, `src/index.native.tsx` among them, so a file of such a name
-  counts too. The suffixes, the resolution and the output options are those of the configs
-  the compiler reads, each `extends` entry followed as it follows one, through a package's
-  `tsconfig` field, `exports` and `typesVersions`, whatever file a lookup by the entry's
-  path finds; where a config or its `extends` chain cannot be read, or the config an entry
-  names is unknown, as under a `typesVersions` version range, the suffixes are unknown,
-  and where the compiler resolves the package itself, or the rewrite patches a config that
-  takes it, any module the window adds or deletes in it counts, and one whose path begins
-  with the package's path in node_modules, read through the links on the way, less its
-  extension, `packages/lib.native.ts` for `@x/lib` and `packages/chart.native.ts` for
-  `@x/chart.js` through a scope directory linked to `packages/`, as the compiler joins a
-  suffix to that path as text. A window that adds or deletes only files no export reaches,
-  or under the rewrite reaches after the file it takes, converts the files it changed.
-  Such a rebuild lists as deleted each tracked file it no longer compiles (one a
-  tsconfig's `files` or `include` stopped naming), so its compiler rows are retired before
-  the watermark moves: with no member list any such file, and under an umbrella root one
+  `@x/lib` though neither tree changes. The check does not read a subpath import no entry
+  of `exports` names, which the compiler resolves by path: under Node10, which reads no
+  `exports`, and for a package with no `exports` under any resolution. A window that adds,
+  deletes or renames a module below such a package, or changes a link below it, can move
+  what such an import takes without counting: one that adds `other.ts` beside the
+  `other.d.ts` an import of `@x/lib/other` takes, or turns `src/util.ts` into
+  `src/util/index.ts`. Reading such imports takes the import specifiers the members'
+  sources hold. A subpath import a pattern entry takes counts by the entry's target alone,
+  not by the package's own path. The rewrite leaves a config whose `extends` chain it
+  cannot follow as it is, and patches no project a config references unless it patches
+  that project's config too, while the indexer builds such a project under its own
+  options, so a package such a config or project reaches through a link from a file's
+  directory counts as it does without the rewrite. So does a package a config the rewrite
+  patches reaches through a link, for an entry the compiler can resolve through that link:
+  one with no source at an end of the window, the bare name, where the package's `exports`
+  lists subpaths alone, which Node10, reading no `exports`, resolves by the package's own
+  path as a file, its `types`, `main` and `index`, or a subpath below an entry of a
+  pattern export, which the rewrite never aliases; one an alias in effect for the config
+  takes, its own or one its `extends` chain gives it, which the rewrite leaves as it is
+  and the check does not resolve, so it counts whether that alias finds a file or not; or
+  one whose alias names a file no `moduleSuffixes` entry of the config finds, as where
+  they hold no empty entry. Each counts by its target as written, `dist/` for
+  `./dist/*.js`; the alias of any other entry resolves before the link. With the rewrite
+  or without it, the compiler tries each `moduleSuffixes` entry of the config that takes
+  the package on each of those names and on the file an alias names, as text joined before
+  the extension: `src/index.native.ts` under `.native`, or `src/index/native.ts` under
+  `/native`, before `src/index.ts`, and under suffixes with no empty entry, where none
+  finds that file, the alias's name with each extension it adds, `src/index.native.tsx`
+  among them, so a file of such a name counts too. The suffixes, the resolution and the
+  output options are those of the configs the compiler reads, each `extends` entry
+  followed as it follows one, through a package's `tsconfig` field, `exports` and
+  `typesVersions`, whatever file a lookup by the entry's path finds; where a config or
+  its `extends` chain cannot be read, or the config an entry names is unknown, as under a
+  `typesVersions` version range, the suffixes are unknown, and where the compiler
+  resolves the package itself, or the rewrite patches a config that takes it, any module
+  the window adds or deletes in it counts, and one whose path begins with the package's
+  path in node_modules, read through the links on the way, less its extension,
+  `packages/lib.native.ts` for `@x/lib` and `packages/chart.native.ts` for `@x/chart.js`
+  through a scope directory linked to `packages/`, as the compiler joins a suffix
+  to that path as text. A window that adds or deletes only files no export reaches, or
+  under the rewrite reaches after the file it takes, converts the files it changed. Such
+  a rebuild lists as deleted each tracked file it no longer compiles (one a tsconfig's
+  `files` or `include` stopped naming), so its compiler rows are retired before the
+  watermark moves: with no member list any such file, and under an umbrella root one
   whose owning members (the most specific ones whose directory holds it, and the project
   whose compiler file list holds it, wherever it lies) all ran and none failed, one no
   member owns, or one no compiler file list holds where each member whose directory
