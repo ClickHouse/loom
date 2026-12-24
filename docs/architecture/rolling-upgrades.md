@@ -18186,7 +18186,7 @@ in ClickHouse as before.
      refuses a change while N-1 serves and that N stores it once N-1 stops
      (`person_grouping_waits_for_the_fleet`).
 
-771. **A handler's `HTTPException` is recorded by its status and code on both
+770. **A handler's `HTTPException` is recorded by its status and code on both
      transports** (no migration, no statement; the stored form is `error` in the `args`
      map of a failed call's row of `loom.agent_events`): N writes `<status>: <code>` for
      a handler's `HTTPException` whose detail is a dict, over HTTP and over MCP, and the
@@ -18209,30 +18209,7 @@ in ClickHouse as before.
      `tests/unit/test_request_metrics.py` checks N's text; the mixed-version gate does
      not check this rule.
 
-771. **A handler's `HTTPException` is recorded by its status and code on both
-     transports** (no migration, no statement; the stored form is `error` in the `args`
-     map of a failed call's row of `loom.agent_events`): N writes `<status>: <code>` for
-     a handler's `HTTPException` whose detail is a dict, over HTTP and over MCP, and the
-     status alone (`422:`) when the dict has no code or the detail is neither a dict nor
-     a string. For a string detail it writes the status and the string with its lines
-     joined, bounded as any error's text is: the quoted spans `bounded_error` pairs are
-     replaced, and the text, its status included, is cut at 200 characters. N-1 writes
-     the same text over HTTP for a dict with a code. Otherwise
-     its text can differ: over MCP it is the exception's own text bounded the same way,
-     of which the first line is kept, and over HTTP, for a dict without a code, a string
-     or any other detail, the first 80 characters of the detail as printed, its lines
-     joined, with the quoted spans that close inside them replaced. A one-line string of
-     at most 80 characters reads alike on both builds. `error_class`, `error_code` and
-     the row's `status_class` are the same on both builds, and both read the code of the
-     request metrics from the exception the caller was answered with. Each build writes
-     the rows of the calls it serves and no build rewrites one, so the rows of a rollout
-     hold both texts for one refusal. No server, dashboard, CLI or SDK reader parses the
-     text; a history rule whose leaf names `error` in `args_equal` compares the text of
-     the build that wrote the row. Rolled back to N-1: no step.
-     `tests/unit/test_request_metrics.py` checks N's text; the mixed-version gate does
-     not check this rule.
-
-772. **Field classes are written once every replica masks them**
+771. **Field classes are written once every replica masks them**
      (`391_grant_field_classes.sql` and `pg_migrations/159_grant_field_classes.sql`;
      `field_classes.FIELD_CLASSES_MIGRATION`). N masks the values of a facet field a
      source profile declares with a class, and reads the classes a grant lists from the
@@ -18482,7 +18459,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   build names `field_classes` in `ignored_args`; once the base build stops, this build
   writes a class and a role change it writes keeps it, and once the base build serves
   again a grant it revokes and writes again lists no class (`grant_field_classes_across`,
-  rule 772; skipped where the base build has the column);
+  rule 771; skipped where the base build has the column);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and

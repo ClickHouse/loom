@@ -533,7 +533,7 @@ stored (a metadata update, a dataset approval, a draft decision, each correction
 `masked` whole, and `degraded` names `field_classes_unread`, as a 503 would say the write
 failed. A live leg whose rows cannot be masked reads `unavailable: reach_unverified`. No
 class is written until every live replica masks ([rolling upgrades](rolling-upgrades.md),
-rule 772). `loom.read.masked_values` counts what was masked, by class and surface.
+rule 771). `loom.read.masked_values` counts what was masked, by class and surface.
 
 Limits, each served as it stands:
 
