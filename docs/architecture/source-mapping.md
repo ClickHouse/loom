@@ -218,7 +218,8 @@ place reports it:
 - `header`: an answer header, read on every HTTP answer that carries it;
 - `path` with `binding` (`list` or `fetch`): a JSON path, read in the first successful
   answer of that call in a turn whose body is JSON, where a missing value reads as none;
-  a mapping with no listing reads it in the fetch;
+  a mapping with no listing reads it in the fetch, and a call whose `result` is `text`
+  reports none, so its mapping is refused;
 - `server_info`: the version a protocol server names in `serverInfo` when its session
   opens, checked before its tools are listed. A host's channel and a recording report
   none, so a mapping read through them is held to its tool pins alone.

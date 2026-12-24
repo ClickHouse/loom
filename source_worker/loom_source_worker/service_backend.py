@@ -402,7 +402,8 @@ class ServiceBackend:
         mapping was reviewed against. None for a profile with no `conformance` block, or
         whose reader this service does not run."""
         profile = self._profiles.get(binding.profile_digest)
-        if profile is None or profile.conformance is None or profile.digest not in self._built:
+        site = self._built.get(binding.profile_digest)
+        if profile is None or profile.conformance is None or site is None:
             return None
         replayed = self._readers[profile.reader]
         # What the replayed readers hold, closed once the harness is done with them.
@@ -439,6 +440,6 @@ class ServiceBackend:
             make_reader=make_reader,
             credential_mode="service" if service else "none",
             # A mapped reader names the API version its mapping was reviewed against.
-            api_version=getattr(self._built[profile.digest], "api_version", ""),
+            api_version=site.api_version if isinstance(site, HttpSite | McpSite) else "",
             aclose=aclose,
         )

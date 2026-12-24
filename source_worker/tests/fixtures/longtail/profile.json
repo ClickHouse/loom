@@ -8,6 +8,12 @@
     "secret_file": "/run/loom-source-sync/credentials/ledger-client-secret",
     "scope": "notes.read"
   },
+  "conformance": {
+    "words": ["listing", "service_auth"],
+    "fixtures": "/etc/loom-source-sync/fixtures/ledger",
+    "fixtures_sha256": "7f9762cff3aaee9eb7c4c5ad8c84c647c31043d82dbe58664d8a7b6d5bded9d0",
+    "scopes": ["notes.read"]
+  },
   "mapping": {
     "version": 2,
     "link_origins": ["https://ledger.example.com"],

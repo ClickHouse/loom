@@ -579,8 +579,8 @@ class Mapping(_Model):
 
     def _version_reported(self) -> None:
         """Refuse an API version the mapping's transport does not report: a header or a
-        JSON path of an HTTP answer, a protocol server's `serverInfo`, and a listing's
-        answer only in a mapping that lists."""
+        JSON path of an HTTP answer, a protocol server's `serverInfo`, a listing's answer
+        only in a mapping that lists, and a path only in an answer read as JSON."""
         version = self.api_version
         assert version is not None
         http = {isinstance(call, HttpCall) for call in self.calls()}
@@ -589,8 +589,16 @@ class Mapping(_Model):
                 "api_version: an HTTP request reports it in a header or a JSON path, a "
                 "protocol server in its serverInfo"
             )
-        if version.binding == "list" and self.listing is None:
+        if version.binding is None:
+            return
+        if version.binding == "fetch":
+            bound = self.fetch.call()
+        elif self.listing is not None:
+            bound = self.listing.call()
+        else:
             raise ValueError("api_version: a mapping with no listing reads it in the fetch")
+        if isinstance(bound, HttpCall) and bound.result != "json":
+            raise ValueError("api_version: a path is read in its binding's JSON answer")
 
     @property
     def approved_api_version(self) -> str:

@@ -56,7 +56,7 @@
   {"op": "knowledge.source.worker.put_batch", "required_role": "writer", "scope": "worker", "id_addressed": false, "mcp": "loom_op", "dashboard": "WORKER_PROTOCOL", "doc_page": "docs/features/knowledge.md", "kind": "new"},
   {"op": "knowledge.source.worker.renew", "required_role": "writer", "scope": "worker", "id_addressed": false, "mcp": "loom_op", "dashboard": "WORKER_PROTOCOL", "doc_page": "docs/features/knowledge.md", "kind": "new"},
   {"op": "knowledge.source.worker.stored", "required_role": "writer", "scope": "worker", "id_addressed": false, "mcp": "loom_op", "dashboard": "WORKER_PROTOCOL", "doc_page": null, "kind": "changed"},
-  {"op": "knowledge.source.worker_approve", "required_role": "admin", "scope": "namespace", "id_addressed": false, "mcp": "loom_op", "dashboard": "named", "doc_page": null, "kind": "changed"},
+  {"op": "knowledge.source.worker_approve", "required_role": "admin", "scope": "namespace", "id_addressed": false, "mcp": "hidden", "dashboard": "named", "doc_page": null, "kind": "changed"},
   {"op": "knowledge.source.worker_assign", "required_role": "admin", "scope": "namespace", "id_addressed": false, "mcp": "loom_op", "dashboard": "call_site", "doc_page": null, "kind": "changed"},
   {"op": "knowledge.source.worker_profiles", "required_role": "admin", "scope": "namespace", "id_addressed": false, "mcp": "loom_op", "dashboard": "named", "doc_page": null, "kind": "changed"},
   {"op": "knowledge.suites.publish", "required_role": "admin", "scope": "namespace", "id_addressed": false, "mcp": "hidden", "dashboard": "call_site", "doc_page": null, "kind": "changed"},

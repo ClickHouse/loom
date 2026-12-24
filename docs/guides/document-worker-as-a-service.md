@@ -770,9 +770,9 @@ other key.
 
 - Every request goes to the one public address the origin's name resolved to, with the
   credential file read before it, or a token minted from
-  [client credentials](#client-credentials), sent as a bearer token. No redirect is followed, no
-  proxy setting is read, and a next page the upstream names on another origin is
-  refused.
+  [client credentials](#client-credentials), sent as a bearer token. No redirect is
+  followed, no proxy setting is read, and a next page the upstream names on another
+  origin is refused.
 - A tool is called only while the server advertises it read-only under the definition
   the mapping pins: otherwise the turn ends `mapping_changed`. A `POST` goes only where
   the mapping marks it a read.
@@ -829,10 +829,10 @@ itself. The profile names a `credential` block in place of a `credential_file`:
   again five minutes before it expires, or a fifth of its life before then when that is
   shorter. One mint runs at a time, and every turn of the process shares its token.
 - The token endpoint is asked as the origin is: at one public address, with no redirect
-  followed and its answer read to 64 KiB. A refusal of the client (`400`, `401`) ends the
-  turn `reconnect_required`, a wait it asks for `rate_limited`, an outage
-  `upstream_unavailable`, and any other answer that grants no bearer token `protocol`. No answer body, form field or token reaches a
-  log line, an error or Loom.
+  followed and its answer read to 64 KiB. A refusal of the client (`400`, `401`) ends
+  the turn `reconnect_required`, a wait it asks for `rate_limited`, an outage
+  `upstream_unavailable`, and any other answer that grants no bearer token `protocol`.
+  No answer body, form field or token reaches a log line, an error or Loom.
 - An origin that answers `401` is asked once more with a token minted again; a second
   `401` ends the turn `reconnect_required`. The same holds for a `credential_file` whose
   token changed in between.
@@ -855,12 +855,12 @@ profile's digest:
 
 - `value` is the reviewed version: letters, digits and `.`, `_`, `:`, `-`, at most 64.
   A qualification report names it.
-- Exactly one place reports the served version: `header`, an answer header read on
-  every HTTP answer that carries it; `path` with `binding` (`list` or `fetch`), a JSON
-  path read in the first successful answer of that call in a turn, where a missing value
-  reads as none; or `"server_info": true` for an `mcp_mapped` profile, the version the
-  protocol server names when its session opens. `request_header` asks every HTTP
-  request for `value` in that header.
+- Exactly one place reports the served version: `header`, an answer header read on every
+  HTTP answer that carries it; `path` with `binding` (`list` or `fetch`), a JSON path
+  read in the first successful answer of that call in a turn, which must be read as
+  JSON, where a missing value reads as none; or `"server_info": true` for an
+  `mcp_mapped` profile, the version the protocol server names when its session opens.
+  `request_header` asks every HTTP request for `value` in that header.
 - A report of any other version ends the turn `api_version_changed` before the answer
   is read. Loom records the version the upstream reported, cut to 64 visible ASCII
   characters or `unprintable`, and blocks the source: the source list shows

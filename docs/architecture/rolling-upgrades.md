@@ -12981,6 +12981,22 @@ in ClickHouse as before.
      mixed-version gate checks N-1's answers by field and by header, N's refusal and
      `audience: pending` while N-1 serves.
 
+595. **A worker turn that met another upstream API version** (`api_version_hold` in the
+     `server_features` of every `knowledge.source.worker.claim` answer;
+     `observed_api_version` and the error `api_version_changed` on
+     `knowledge.source.worker.commit`; the hold in the sync detail; no migration). A
+     worker sends `api_version_changed` with the reported version only to a build whose
+     claim answer lists `api_version_hold`, and to any other `mapping_changed`, which
+     N-1 serves and which blocks the source too. The last commit of a turn N claimed
+     that an N-1 replica serves is refused there, since `api_version_changed` is no
+     error N-1 knows: the turn stops, and the source is claimed again once its claim
+     lapses. N-1 neither stores nor shows a hold: one N stored stays in the sync detail,
+     where N-1 does not read it, and N drops it at the source's next turn that ends
+     otherwise.
+     `tests/unit/test_api_version_hold.py` checks N's side,
+     `source_worker/tests/test_api_version.py` the worker's choice of error, and the
+     mixed-version gate N-1's answer to the commit a worker sends it.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -13105,6 +13121,11 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   the worker's next turn puts nothing for it, and stores both with the document's next
   revision (`put_dates_across`, rule 580; skipped where the base build lists
   `put_dates` or serves no worker turn);
+- a worker turn the base build claimed, whose claim answer does not list
+  `api_version_hold`, ends `mapping_changed` with no `observed_api_version`; the base
+  build answers that last commit ok, and this build shows the source blocked as
+  `mapping_changed` with no hold (`api_version_hold_across`, rule 595; skipped where the
+  base build lists `api_version_hold` or serves no worker turn);
 - a namespace whose `method` row says `ivf`, beside an `ivf` row of a code slot, as a
   later release writes them, is searched by each build as a search that asks for brute
   force is; each build answers its status, this build with a default method for every

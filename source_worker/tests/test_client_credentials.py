@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import copy
 import ipaddress
 import json
@@ -177,6 +178,23 @@ async def test_concurrent_callers_share_one_mint(tmp_path: Path) -> None:
     assert got == ["tok-1"] * 8 and len(login.mints) == 1
 
 
+async def test_a_caller_queued_behind_a_mint_ends_by_its_own_deadline(tmp_path: Path) -> None:
+    """Fails when a caller waits for another caller's mint past its own deadline."""
+    login = _Login("tok-1")
+    login.site.hangs = True
+    tokens = login.source(ClientCredentials(**_secret_block(tmp_path)))
+    loop = asyncio.get_running_loop()
+    minting = asyncio.create_task(tokens(loop.time() + 30))
+    await asyncio.sleep(0)  # the first caller holds the mint
+    with pytest.raises(ReaderError, match="^timeout$"):
+        async with asyncio.timeout(5):
+            await tokens(loop.time() + 0.05)
+    assert not minting.done() and len(login.site.requests) == 1
+    minting.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await minting
+
+
 async def test_a_signed_assertion_names_the_client_and_the_token_url(tmp_path: Path) -> None:
     """Fails when the assertion is not signed by the key file, names another issuer,
     subject or audience, lives longer than five minutes, carries no unique id, or the
@@ -287,7 +305,7 @@ def _unreadable(directory: Path, fault: str) -> ClientCredentials:
     that holds no key."""
     if fault == "empty_key":
         key_file = directory / "client-key.pem"
-        key_file.write_text("-----BEGIN PRIVATE KEY-----\nnone\n-----END PRIVATE KEY-----\n")
+        key_file.write_text("-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n")
         os.chmod(key_file, 0o400)
         return ClientCredentials(
             kind="private_key_jwt", token_url=TOKEN_URL, client_id=CLIENT, key_file=str(key_file)

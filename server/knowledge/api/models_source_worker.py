@@ -371,7 +371,7 @@ class KnowledgeSourceWorkerObservation(BaseModel):
 
 REPORT_REASON_MAX = 64  # not a setting: the commit op's bound on a report's reason
 REPORT_FIXTURE_MAX = 128  # not a setting: the commit op's bound on a fixture's name
-REPORT_VERSION_MAX = 64  # not a setting: the commit op's bound on a report's API version
+REPORT_VERSION_MAX = 64  # not a setting: the commit op's bound on an upstream API version
 REPORT_CHECKS_MAX = 4  # not a setting: the checks a report carries beside its words
 _REASON = r"^[a-z0-9_:.-]*$"
 
@@ -503,12 +503,12 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
     )
     observed_api_version: str = Field(
         "",
-        max_length=64,
+        max_length=REPORT_VERSION_MAX,
         pattern=r"^[\x21-\x7e]*$",
         description="With the error `api_version_changed`: the API version the upstream "
         "reported, at most 64 visible ASCII characters, `unprintable` for one with any "
-        "other character, '' for none. The source shows it until a person assigns a "
-        "profile whose mapping names that version.",
+        "other character, '' for none. The source shows it while it stays on the profile "
+        "the turn read through and no later turn ends otherwise.",
     )
     observations: list[KnowledgeSourceWorkerObservation] = Field(
         default_factory=list,

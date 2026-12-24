@@ -37,7 +37,7 @@ PUT_DATES: Final = "put_dates"
 # The word that says `knowledge.source.worker.put_batch` is served.
 PUT_BATCH: Final = "put_batch"
 # The word that says a commit takes the error `api_version_changed` with its
-# `observed_api_version`, and holds the source until a person assigns another profile.
+# `observed_api_version`, and holds the source blocked with both versions shown.
 API_VERSION_HOLD: Final = "api_version_hold"
 # The words every claim answers as `server_features`: what this server serves of the
 # worker protocol. A worker sends a field only when its word is listed. The claim adds

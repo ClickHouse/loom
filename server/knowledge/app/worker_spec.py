@@ -9,24 +9,18 @@ from __future__ import annotations
 from collections.abc import Collection
 from typing import Final
 
-from server.auth import sharing
 from server.core.ch import query_tag
 from server.knowledge.api.models_worker_setup import WorkerSpecDataSet, WorkerSpecSummary
 from server.knowledge.app import conformance
-from server.knowledge.app.catalog import DOCUMENTS_SET
+from server.knowledge.app.catalog import ceiling_basis
 from server.knowledge.domain import modes
 from server.knowledge.domain.assigned_source import (
     AssignedSourceConfig,
     AssignedSourceRefused,
     decode_assigned_source,
 )
-from server.knowledge.domain.source_contract import DataSet, QualificationReport, parse_report
-from server.knowledge.domain.sources import (
-    NAMESPACE_ACCESS,
-    KnowledgeSource,
-    is_assigned,
-    json_object,
-)
+from server.knowledge.domain.source_contract import QualificationReport, parse_report
+from server.knowledge.domain.sources import KnowledgeSource, is_assigned, json_object
 from server.knowledge.store import sources as store
 
 QUERY_TAG: Final = "worker_spec_summary"
@@ -78,23 +72,23 @@ def _config(src: KnowledgeSource) -> AssignedSourceConfig | None:
 def _summary(
     report: QualificationReport, src: KnowledgeSource, config: AssignedSourceConfig
 ) -> WorkerSpecSummary:
-    """The summary of `report`, judged for the source `src` that stored it: whether its
-    namespace is a team's and its copies are read by their lists set the ceiling."""
+    """The summary of `report`, judged for the source `src` that stored it on the basis
+    the source's card is judged on (`catalog.ceiling_basis`)."""
     caps = conformance.report_capabilities(report, config.profile_digest)
-    declared = frozenset(word for word, state in caps.words.items() if state.declared)
+    basis = ceiling_basis(src, caps)
     ceiling = modes.capability_ceiling(
         caps,
-        DataSet(DOCUMENTS_SET, declared),
-        team_namespace=src.credential_mode != "connected"
-        and not sharing.is_personal(src.namespace),
-        permissioned=src.access != NAMESPACE_ACCESS,
+        basis.data_set,
+        team_namespace=basis.team_namespace,
+        permissioned=basis.permissioned,
     ).name
+    data_set = WorkerSpecDataSet(
+        name=basis.data_set.name, declared_words=sorted(basis.data_set.declared), ceiling=ceiling
+    )
     return WorkerSpecSummary(
         api_version=report.api_version,
         transport="mcp" if config.reader in _TOOL_READERS else "http",
         ceiling=ceiling,
-        data_sets=[
-            WorkerSpecDataSet(name=DOCUMENTS_SET, declared_words=sorted(declared), ceiling=ceiling)
-        ],
+        data_sets=[data_set],
         qualified_at=report.ran_at,
     )

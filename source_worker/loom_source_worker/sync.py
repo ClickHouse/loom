@@ -135,7 +135,7 @@ PUT_DATES = "put_dates"
 # `disabled_action`.
 UPSTREAM_DISABLED = "upstream_disabled"
 # The word that says a commit takes the error `api_version_changed` and its
-# `observed_api_version`, and holds the source until a person assigns another profile.
+# `observed_api_version`, and holds the source blocked with both versions shown.
 API_VERSION_HOLD = "api_version_hold"
 
 _COUNTS = (

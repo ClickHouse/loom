@@ -64,7 +64,7 @@ def _absolute(path: str) -> str:
 
 
 def _token_url(url: str) -> str:
-    if split_url(url) is None:
+    if _split_url(url) is None:
         raise ValueError("token_url is an https URL with a host and a path, and no user name")
     return url
 
@@ -106,7 +106,7 @@ class ClientCredentials(BaseModel):
         return self
 
 
-def split_url(url: str) -> tuple[str, str] | None:
+def _split_url(url: str) -> tuple[str, str] | None:
     """The origin and the path with its query of an https URL with a host and no user
     name or fragment; None for any other."""
     if not visible_ascii(url, 2048) or "#" in url or "\\" in url:
@@ -153,7 +153,7 @@ class TokenSource:
         now: Callable[[], float] = time.monotonic,
         wall: Callable[[], float] = time.time,
     ) -> None:
-        split = split_url(credentials.token_url)
+        split = _split_url(credentials.token_url)
         assert split is not None  # checked by the model
         self._credentials = credentials
         self._origin, self._path = split
@@ -165,13 +165,18 @@ class TokenSource:
 
     async def __call__(self, deadline: float, refused: str = "", /) -> str:
         """The token for a call that ends by `deadline`: the one held until its refresh
-        time, else a new one. A `refused` token that is the one held is dropped first."""
-        async with self._one:
-            if refused and refused == self._token:
-                self._token = ""
-            if not self._token or self._now() >= self._refresh_at:
-                await self._mint(deadline)
-            return self._token
+        time, else a new one. A `refused` token that is the one held is dropped first. A
+        caller queued behind another's mint waits until its own deadline, then ends
+        `timeout`."""
+        try:
+            async with asyncio.timeout_at(deadline), self._one:
+                if refused and refused == self._token:
+                    self._token = ""
+                if not self._token or self._now() >= self._refresh_at:
+                    await self._mint(deadline)
+                return self._token
+        except TimeoutError:
+            raise ReaderError("timeout") from None
 
     def _form(self) -> tuple[dict[str, str], dict[str, str]]:
         """The token request's form fields and headers, with the secret or the signed

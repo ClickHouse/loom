@@ -68,7 +68,7 @@ from server.knowledge.domain.catalog_card import (
     visible_item,
 )
 from server.knowledge.domain.coverage_state import source_state
-from server.knowledge.domain.source_contract import DataSet, Terms
+from server.knowledge.domain.source_contract import Capabilities, DataSet, Terms
 from server.knowledge.domain.source_worker_schedule import parsed_time
 from server.knowledge.domain.sources import (
     NAMESPACE_ACCESS,
@@ -331,6 +331,29 @@ def _rung(rung: modes.Rung) -> RungView:
     return RungView(name=rung.name, days=rung.days, ttl_s=rung.ttl_s)
 
 
+@dataclass(frozen=True, slots=True)
+class CeilingBasis:
+    """What a document source's capability ceiling is judged on besides its proven words:
+    its one data set with the words declared for it, whether its namespace is a team's,
+    and whether its copies are read by their access lists."""
+
+    data_set: DataSet
+    team_namespace: bool
+    permissioned: bool
+
+
+def ceiling_basis(src: KnowledgeSource, caps: Capabilities) -> CeilingBasis:
+    """The basis of `src`'s ceiling, its declared words those of `caps`: the one place the
+    card's mode and a worker spec's summary read it from."""
+    declared = frozenset(word for word, state in caps.words.items() if state.declared)
+    return CeilingBasis(
+        DataSet(DOCUMENTS_SET, declared),
+        team_namespace=src.credential_mode != "connected"
+        and not sharing.is_personal(src.namespace),
+        permissioned=src.access != NAMESPACE_ACCESS,
+    )
+
+
 def _mode(
     src: KnowledgeSource, detail: Mapping[str, Any], *, admin: bool
 ) -> tuple[modes.Mode, dict[str, WordView]]:
@@ -339,16 +362,15 @@ def _mode(
     holds. The terms are its kind's ceiling; no admin choice. Only an admin reads why a
     word is unproven."""
     caps = conformance.capabilities_for(src, detail, admin=admin)
-    declared = frozenset(word for word, state in caps.words.items() if state.declared)
+    basis = ceiling_basis(src, caps)
     spec = kinds.spec(src.kind)
     found = modes.mode(
         caps,
-        DataSet(DOCUMENTS_SET, declared),
+        basis.data_set,
         spec.ceiling if spec is not None else Terms("allowed"),
         None,
-        team_namespace=src.credential_mode != "connected"
-        and not sharing.is_personal(src.namespace),
-        permissioned=src.access != NAMESPACE_ACCESS,
+        team_namespace=basis.team_namespace,
+        permissioned=basis.permissioned,
     )
     words: dict[str, WordView] = {
         word: WordView(

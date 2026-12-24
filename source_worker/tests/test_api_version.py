@@ -185,25 +185,42 @@ def test_the_approved_version_is_in_the_profile_digest() -> None:
     assert len(digests) == 3
 
 
+# A fetch whose answer is read as text: no JSON path of it is ever read.
+_TEXT_FETCH = {
+    "http": {"path": ["v1", "pages", {"$value": "document_id"}], "result": "text"},
+    "result": "text",
+    "media_type": "text/markdown",
+}
+
+
 @pytest.mark.parametrize(
-    "version",
+    ("version", "fetch"),
     [
-        {"value": "2026-01"},
-        {"value": "2026-01", "header": "x-api-version", "path": "$.api", "binding": "fetch"},
-        {"value": "2026-01", "path": "$.api"},
-        {"value": "2026-01", "header": "x-api-version", "binding": "fetch"},
-        {"value": "2026-01", "server_info": True},
-        {"value": "2026-01", "header": "x-api-version", "request_header": "Authorization"},
-        {"value": "2026 01", "header": "x-api-version"},
-        {"value": "2026-01", "header": "x-api version"},
+        ({"value": "2026-01"}, None),
+        (
+            {"value": "2026-01", "header": "x-api-version", "path": "$.api", "binding": "fetch"},
+            None,
+        ),
+        ({"value": "2026-01", "path": "$.api"}, None),
+        ({"value": "2026-01", "header": "x-api-version", "binding": "fetch"}, None),
+        ({"value": "2026-01", "server_info": True}, None),
+        ({"value": "2026-01", "header": "x-api-version", "request_header": "Authorization"}, None),
+        ({"value": "2026 01", "header": "x-api-version"}, None),
+        ({"value": "2026-01", "header": "x-api version"}, None),
+        ({"value": "2026-01", "path": "$.api", "binding": "fetch"}, _TEXT_FETCH),
     ],
 )
-def test_an_http_mapping_names_one_place_its_version_is_reported(version: dict[str, Any]) -> None:
+def test_an_http_mapping_names_one_place_its_version_is_reported(
+    version: dict[str, Any], fetch: dict[str, Any] | None
+) -> None:
     """Fails when a mapping names no place or two places the version is read, a place
-    its transport has none of, a version header that is a credential, or a version a
-    qualification report would write otherwise."""
+    its transport has none of, a path in an answer read as text, a version header that
+    is a credential, or a version a qualification report would write otherwise."""
+    raw = {**HTTP_MAPPING, "api_version": version}
+    if fetch is not None:
+        raw["fetch"] = fetch
     with pytest.raises(ValueError, match="api_version"):
-        load(json.dumps({**HTTP_MAPPING, "api_version": version}).encode())
+        load(json.dumps(raw).encode())
 
 
 @pytest.mark.parametrize(

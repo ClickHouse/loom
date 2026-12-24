@@ -43,11 +43,11 @@ async def handle_worker_profiles(input: WorkerProfilesInput) -> WorkerProfilesOu
             routes = current_routes()
             if routes is None:
                 return WorkerProfilesOutput(status="unavailable")
-            read = await _read(input, routes)
+            provisioned, stored, more = await _read(input, routes)
             specs = await spec_summaries(
                 input.org,
                 input.namespace,
-                {digest for _, digest in read[0].keys() | read[1].keys()},
+                {digest for _, digest in provisioned.keys() | stored.keys()},
             )
             # The approvals read may outlast a revocation or the source worker runtime
             # stopping: answer only what the caller could still read when it ended.
@@ -57,7 +57,7 @@ async def handle_worker_profiles(input: WorkerProfilesInput) -> WorkerProfilesOu
                 return WorkerProfilesOutput(status="unavailable")
         except WorkerSetupRefused:
             return WorkerProfilesOutput(status="denied")
-    return _page(*read, limit=input.limit, specs=specs)
+    return _page(provisioned, stored, more, limit=input.limit, specs=specs)
 
 
 async def _read(
@@ -90,10 +90,7 @@ def _page(
     return WorkerProfilesOutput(
         status="ok",
         profiles=[
-            _choice(key, provisioned.get(key), stored.get(key)).model_copy(
-                update={"spec": specs.get(key[1])}
-            )
-            for key in shown
+            _choice(key, provisioned.get(key), stored.get(key), specs.get(key[1])) for key in shown
         ],
         next_page=WorkerProfileCursor(worker_id=last[0], profile_digest=last[1]) if last else None,
     )
@@ -103,9 +100,11 @@ def _choice(
     key: tuple[UUID, str],
     provision: tuple[WorkerProfile, bool] | None,
     approval: approvals.WorkerApproval | None,
+    spec: WorkerSpecSummary | None,
 ) -> WorkerProfileChoice:
     """An approval shows only what the current provision still allows of it; one of a
-    profile the operator removed shows its generation, to revoke it with."""
+    profile the operator removed shows its generation, to revoke it with. `spec` is what
+    the profile's spec is proven to do in the collection, None when nothing there says."""
     profile, enrolls = provision if provision is not None else (None, False)
     modes = profile.modes if profile is not None else frozenset()
     approved = approval.modes if approval is not None and approval.active else 0
@@ -126,4 +125,5 @@ def _choice(
         fields=WorkerProfileFields(keep=list(stated.keep), redact=list(stated.redact))
         if stated is not None
         else None,
+        spec=spec,
     )

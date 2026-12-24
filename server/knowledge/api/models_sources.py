@@ -902,9 +902,10 @@ class KnowledgeSourceSync(BaseModel):
         default=None,
         description="Only for a source assigned to a worker subject: the last sync pass ended "
         "`api_version_changed`, because the upstream reported another API version than the "
-        "profile's mapping was reviewed against. The source takes no turn until a person "
-        "assigns it a profile whose mapping names the version, which ends the hold. Null "
-        "otherwise.",
+        "profile's mapping was reviewed against. The source takes no turn until it is "
+        "assigned again or asked to sync. An assignment to another profile ends the hold, "
+        "and a turn ends it once the upstream reports the version the source's profile was "
+        "reviewed against. Null otherwise.",
     )
     fields: KnowledgeSourceSyncFields | None = Field(
         default=None,

@@ -13,7 +13,9 @@ The rules hold for every request and nothing relaxes one:
 - A call ends by its deadline: the connection, the headers and every piece of the body.
 - A credential is a bearer token sent to the origin alone. An origin that answers 401
   is asked once more only when the token's source holds another token than the one it
-  refused: a minted token it dropped, or a token file rotated since.
+  refused: a minted token it dropped, or a token file rotated since. That one retry is
+  part of the call that got the 401: it takes no step of the turn's budget share of its
+  own, and waits only the delay between requests.
 """
 
 from __future__ import annotations
