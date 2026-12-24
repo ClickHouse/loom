@@ -51,13 +51,14 @@ def test_note_is_bounded_and_clears():
     assert current_budget_shape() == ""
 
 
-def test_code_symbol_prices_the_ranked_brief_lead_and_group_shapes():
+def test_code_symbol_prices_the_ranked_brief_lead_group_and_working_tree_shapes():
     op = next(o for o in ALL_OPERATIONS if o.name == "code.symbol")
     assert op.shape_budgets_p99_ms == {
         "group": 3500,
         "lead": 600,
         "ranked": 3000,
         "uses_brief": 1500,
+        "working_tree": 1200,
     }
 
 
@@ -122,6 +123,7 @@ async def test_catalogue_lists_shape_budgets():
         "lead": 600,
         "ranked": 3000,
         "uses_brief": 1500,
+        "working_tree": 1200,
     }
     assert rows["memory.search"]["shape_budgets_p99_ms"] == {}
 
@@ -164,4 +166,5 @@ def test_capabilities_catalogue_lists_shape_budgets():
         "lead": 600,
         "ranked": 3000,
         "uses_brief": 1500,
+        "working_tree": 1200,
     }

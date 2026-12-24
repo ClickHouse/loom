@@ -2095,7 +2095,11 @@ class OverloadedError(LoomServerError):
     text in a team (`memory.set_from_messages`, `observe.record`, `session.brief_save`,
     `run.complete`, and `working_memory.set`, `.append` and `.replace`) while the person's
     private notes, which it leaves out, cannot be read (`reason: "private_notes_unread"`,
-    `retry_after_s` 5; no memory was stored); a `memory.record.write` of a record whose
+    `retry_after_s` 5; no memory was stored); a `code.index_status` or `code.repos` call
+    whose status computation could not start before the status would be
+    `code_status_ttl_s` old, behind its namespace's earlier computation or with every
+    status slot of the process busy (`reason: "status_busy"`, `retry_after_s` 1; the
+    refused status sent no read); a `memory.record.write` of a record whose
     schema declares a `link`, after its record is stored, while another write of its
     finding held the finding's lease past the 5 s wait (`reason: "finding_busy"`) or when
     the link store failed or refused its link (`reason: "finding_unlinked"`),

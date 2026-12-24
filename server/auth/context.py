@@ -19,7 +19,7 @@ from server.auth import namespace_labels, reach
 from server.auth.answer_tokens import is_answer_token
 from server.auth.directory import ClassificationUnavailable, directory
 from server.auth.fail_closed import note_answered_unverified, refused_unverified, reset
-from server.auth.reader_identity import reader_subject
+from server.auth.reader_identity import live_accounts_subject, reader_subject
 from server.core import label_scope
 from server.core.ch import set_quota_key
 from server.core.ch_params import chunks, none_of, one_of
@@ -94,8 +94,9 @@ def principal_of(auth: AuthInfo | None) -> str:
     reads for (`reach.current()`, '' for the caller alone), its reach claim
     (the per-namespace roles, or else the namespaces) and what else in the token changes
     which rows it reads: the roles it wields, whether its principal uses it itself, the
-    person it reads mirrored documents as, an answer token's mirror admission and whether
-    it reads them as its bot (`reads_as_bot`), `read_scope` and `read_user_id`. A part the
+    person it reads mirrored documents as, whether it reads that person's live accounts
+    (`live_accounts_subject`), an answer token's mirror admission and whether it reads
+    them as its bot (`reads_as_bot`), `read_scope` and `read_user_id`. A part the
     token leaves unset adds nothing. It reads the token, the request's host and the auth
     setting, with no grant and no query, so a stored continuation binds who asked and the
     content it serves is checked against the caller's grants when served. Every value is
@@ -126,6 +127,7 @@ def principal_of(auth: AuthInfo | None) -> str:
             # an org admin reaches past its claim only on a token its principal uses itself
             principal_own=auth.principal_own,
             reader=reader_subject(auth),
+            live_accounts=bool(live_accounts_subject(auth)),
             reads_as_bot=auth.reads_as_bot,
             answer_mirrors=_answer_mirrors(auth),
             read_scope=auth.read_scope,

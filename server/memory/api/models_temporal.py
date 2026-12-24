@@ -206,7 +206,7 @@ class _MemoryHistoryRow(BaseModel):
     version_text: str = ""
     value: dict[str, Any] | list[Any] | str | int | float | bool | None = None
     confidence: float
-    source_trace: str = ""
+    source_trace: Annotated[str, CONTENT] = ""
     pinned: bool = False
     created_at: datetime
     expires_at: datetime | None = None

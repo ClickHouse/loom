@@ -10,7 +10,9 @@ can re-read. `verify` reads it:
   `not_permitted`;
 - a shared source reads under its own credential, a connected one only for its owner,
   under the owner's own account: a connected source whose owner no longer has standing,
-  or one read other than in its owner's own sign-in session, reads `not_permitted`;
+  or one read other than in its owner's own sign-in session or under their personal
+  agent token signed with `live_accounts` (`connected_accounts.reading_subject`), reads
+  `not_permitted`;
 - a source neither shared nor connected, a kind with no reader, an address its reader
   does not bind, a copy of an earlier source of the same name and a shared source's
   mirrored copy of a kind whose reader reads no access list read `no_binding`;
@@ -213,7 +215,8 @@ async def _refusal(item: FreshItem, src: KnowledgeSource) -> FreshUnavailable | 
     """Why `src` cannot re-read `item`, or None when it can: `no_binding` for another
     kind, a copy written under another registration or access, or a credential that is
     neither shared nor connected; `not_permitted` for a connected source whose owner no
-    longer has standing, or one read other than in its owner's own sign-in session."""
+    longer has standing, or one read other than in its owner's own sign-in session or
+    under their personal agent token signed with `live_accounts`."""
     from server.knowledge.app import connected_accounts
 
     if (
@@ -227,7 +230,7 @@ async def _refusal(item: FreshItem, src: KnowledgeSource) -> FreshUnavailable | 
         return FreshUnavailable(reason="no_binding")
     if src.credential_mode == "connected":
         try:
-            _, subject = await connected_accounts.own_subject(current_auth())
+            _, subject = await connected_accounts.reading_subject(current_auth())
         except (AuthInsufficientError, ValidationError):
             return FreshUnavailable(reason="not_permitted")
         if subject != src.owner_subject:

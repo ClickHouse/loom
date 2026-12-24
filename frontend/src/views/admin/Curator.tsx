@@ -496,7 +496,7 @@ function StewardshipCard({ section }: { section: CuratorStewardship }) {
   const last = section.last_reminder;
   return (
     <Card
-      title="Stewardship"
+      title="Owners & review dates"
       actions={
         <Link
           component="button"
@@ -504,7 +504,7 @@ function StewardshipCard({ section }: { section: CuratorStewardship }) {
           size="sm"
           onClick={() => navigate("admin:review_queue", { query: { tab: "stewardship" } })}
         >
-          Open Stewardship
+          Open Owners & review dates
         </Link>
       }
     >
@@ -992,7 +992,7 @@ const REVIEW_ACTIONS = {
   "Out of date": "Compare the memory with its linked code or document. Update it if the advice changed.",
   Proposals: "Review suggested memories. Accept the ones agents should use and reject the rest.",
   "Drafted answers": "Check each draft against its source before sharing it with agents.",
-  Stewardship: "Check which reviews are due and who can confirm the content is still accurate.",
+  "Owners & review dates": "Check which reviews are due and who can confirm the content is still accurate.",
   "Startup budget":
     "The guide or pinned facts exceed the space available at startup. Shorten the guide or unpin less useful facts.",
   "Worth pinning": "Agents use these memories often. Pin one only if it belongs at the start of every session.",
@@ -1048,7 +1048,7 @@ function CurrentFindings({
       (sum, [key, count]) => (key === "current" ? sum : sum + count),
       0,
     );
-    if (n > 0 || stewardship.nobody_to_act) actions.push({ title: "Stewardship" });
+    if (n > 0 || stewardship.nobody_to_act) actions.push({ title: "Owners & review dates" });
   }
   // A pin count beyond the scan limit always exceeds the budget.
   if (primer?.over) actions.push({ title: "Startup budget" });
@@ -1299,7 +1299,7 @@ export function CuratorPanel() {
       {visible("Drafted answers") && status.drafts && (
         <DraftedAnswersCard drafts={status.drafts} mirrored={mirroredSource(status)} />
       )}
-      {visible("Stewardship") && status.stewardship && <StewardshipCard section={status.stewardship} />}
+      {visible("Owners & review dates") && status.stewardship && <StewardshipCard section={status.stewardship} />}
       {visible("Needs a second look") && (
         <FindingsCard
           title="Needs a second look"

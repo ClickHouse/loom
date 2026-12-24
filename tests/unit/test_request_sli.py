@@ -1361,6 +1361,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A label removal whose namespace's grant cannot be read hides the rows that carry
         # it, and marks the request the server's.
         ("server/auth/namespace_labels.py", "_scope", cond),
+        # A label set that names a namespace whose grant cannot be read hides the derived
+        # shadow rows that carry the set, and marks the request the server's.
+        ("server/auth/namespace_labels.py", "_admission", cond),
         ("server/code/app/repo_scope.py", "readable_repo_namespace", never),
         ("server/code/app/answers.py", "_inject_memory_context", never),
         ("server/memory/app/code_grounding.py", "_authorized_code_target", never),

@@ -6,11 +6,14 @@ rows, the sync worker every later job row. Each insert takes a version past its 
 newest row, so a user erasure's rewrite of a decision is never outranked by a writer whose
 clock runs ahead. The reads that build a `JobView` decide (the caps, the one open job of a
 source, a confirm), so they read sequentially consistent with the condition cache off; none
-returns a job's 'index' row, which only the sync worker reads, by its full key.
+returns a job's 'index' row, which only the sync worker reads and writes, by its full key
+(`index_of`, `insert_index`), as it reads whether a job was cancelled (`cancel_requested`).
 """
 
 from __future__ import annotations
 
+import asyncio
+import json
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from datetime import datetime
@@ -31,7 +34,7 @@ from server.knowledge.domain.archive_jobs import (
     JobView,
 )
 from server.knowledge.domain.source_controls import utc_instant
-from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, json_object
 from server.memory.domain.trust import fold_principal
 
 TABLE: Final = "loom.knowledge_source_archive_imports"
@@ -128,6 +131,41 @@ def decision_row(row: DecisionRow, *, version: int) -> dict[str, Any]:
     }
 
 
+def index_row(
+    job: JobRow, body: Mapping[str, Any], *, at: datetime, version: int
+) -> dict[str, Any]:
+    """Every column of a job's index row, `body` in its checkpoint: the thread index of
+    the channel the import reads and the member it reached."""
+    return {
+        **_identity(job.org, job.namespace, job.source_name, job.source_id),
+        "job_id": job.job_id,
+        "row_kind": "index",
+        "state": "",
+        "error": "",
+        "paused_reason": "",
+        "upload_ids": [],
+        "part_sha256": [],
+        "archive_bytes": 0,
+        "channels": [],
+        "since": None,
+        "until": None,
+        "team_id": "",
+        "preview": "",
+        "preview_sha256": "",
+        "expires_at": None,
+        "counts": "{}",
+        "checkpoint": json.dumps(body, sort_keys=True, separators=(",", ":")),
+        "decided_by": "",
+        "decided_sha256": "",
+        "reason": "",
+        "started_at": None,
+        "ended_at": None,
+        "created_at": at,
+        "changed_at": at,
+        "version": version,
+    }
+
+
 async def _version(row: JobRow | DecisionRow, row_kind: str, client: _CHClient) -> int:
     """A version past the newest row of the row's own key."""
     key = {
@@ -150,6 +188,51 @@ async def insert_decision(row: DecisionRow, *, ch: _CHClient | None = None) -> N
     client = ch or _default_client()
     stored = decision_row(row, version=await _version(row, row.row_kind, client))
     await client.insert(TABLE, [stored], settings={"async_insert": 0})
+
+
+async def insert_index(
+    job: JobRow, body: Mapping[str, Any], *, at: datetime, ch: _CHClient | None = None
+) -> None:
+    """The job's index row (`index_row`), so a later turn goes on from where it left. Its
+    body is encoded in a worker thread: it can hold a thread index of many MB."""
+    client = ch or _default_client()
+    version = await _version(job, "index", client)
+    stored = await asyncio.to_thread(index_row, job, body, at=at, version=version)
+    await client.insert(TABLE, [stored], settings={"async_insert": 0})
+
+
+async def index_of(
+    org: str, namespace: str, source: str, job_id: str, *, ch: _CHClient | None = None
+) -> dict[str, Any] | None:
+    """The job's index row as `insert_index` wrote it, parsed in a worker thread; None when
+    it has none. Read as the job reads are: a turn on another replica wrote it, and it
+    decides where a walk resumes."""
+    client = ch or _default_client()
+    with sequential_reads():
+        rows = await client.query_all(
+            f"SELECT checkpoint FROM {TABLE} FINAL "
+            f"PREWHERE {_SOURCE} AND job_id = {{job:String}} AND row_kind = 'index'",
+            params={"org": org, "ns": namespace, "src": source, "job": job_id},
+            settings=decision_settings(),
+        )
+    return await asyncio.to_thread(json_object, str(rows[0]["checkpoint"])) if rows else None
+
+
+async def cancel_requested(
+    org: str, namespace: str, source: str, job_id: str, *, ch: _CHClient | None = None
+) -> bool:
+    """Whether a person cancelled the job: its cancel row alone, by its full key, read as
+    the job reads are, since the leg stops on it. Any version answers, with no FINAL:
+    nothing takes a cancel back."""
+    client = ch or _default_client()
+    with sequential_reads():
+        rows = await client.query_all(
+            f"SELECT 1 AS found FROM {TABLE} "
+            f"PREWHERE {_SOURCE} AND job_id = {{job:String}} AND row_kind = 'cancel' LIMIT 1",
+            params={"org": org, "ns": namespace, "src": source, "job": job_id},
+            settings=decision_settings(),
+        )
+    return bool(rows)
 
 
 def _when(value: Any) -> datetime | None:

@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import json
 import shlex
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -12,6 +14,7 @@ from loom.cli_fields import FieldError, build_body
 
 from server.core.paths import REPO_ROOT
 from server.operations.registry import OPERATIONS_BY_NAME
+from tests.fixtures.composite_decl import composite_decl
 
 PAGES = (
     "docs/features/knowledge.md",
@@ -23,27 +26,63 @@ VALUED = frozenset(
     {"--data", "--org", "--namespace", "--profile", "--server", "--method", "--run-id"}
 )
 SWITCHES = frozenset({"--show-request-id", "--list"})
+# What each file an example sends with `--data @<file>` holds, as its page describes it:
+# `loom call` reads the file, and the page names it without showing it.
+DATA_FILES: dict[str, Callable[[], dict[str, Any]]] = {"composite.json": composite_decl}
 
 
 def examples(page: str) -> list[str]:
-    """The `loom call` lines of `page`'s fenced blocks, each continuation joined. A page
-    that is missing fails the collection, never passes with no example."""
+    """The `loom call` lines of `page`'s fenced blocks, each continuation joined as the
+    shell joins it: a backslash-newline outside a quote or inside double quotes is dropped
+    and the next line goes on as it stands, so a word broken there with no space stays one
+    word; any other newline inside a quote is kept, with the backslash before it inside
+    single quotes. An example whose quote is still open when its block ends or the next
+    example starts is kept as it is, so its parse fails. A page that is missing fails the
+    collection, never passes with no example."""
     found: list[str] = []
     fenced, held = False, ""
     for line in (REPO_ROOT / page).read_text().splitlines():
         text = line.strip()
         if text.startswith("```"):
+            if held:
+                found.append(held)
             fenced, held = not fenced, ""
             continue
+        if held and text.startswith("loom call ") and _quote_open(held):
+            found.append(held)
+            held = ""
         if not fenced or not (held or text.startswith("loom call ")):
             continue
-        held = f"{held} {text}".strip()
-        if held.endswith("\\"):
-            held = held[:-1].rstrip()
-            continue
-        found.append(held)
-        held = ""
+        if not held:
+            held = line.lstrip()
+        elif _escaped_newline(held):
+            held = held[:-1] + line
+        else:
+            held = f"{held}\n{line}"
+        if not (_quote_open(held) or _escaped_newline(held)):
+            found.append(held)
+            held = ""
     return found
+
+
+def _quote_open(line: str) -> bool:
+    """Whether `line` ends inside a quoted argument, which keeps the newline after it."""
+    return _shell_error(line) == "No closing quotation"
+
+
+def _escaped_newline(line: str) -> bool:
+    """Whether `line` ends in a backslash the shell drops with the newline after it:
+    outside a quote or inside double quotes, never inside single quotes."""
+    return _shell_error(line) == "No escaped character"
+
+
+def _shell_error(line: str) -> str:
+    """Why `line` does not end a command; '' when it does."""
+    try:
+        shlex.split(line, comments=True)
+    except ValueError as e:
+        return str(e)
+    return ""
 
 
 def body(line: str) -> tuple[str, dict[str, Any]]:
@@ -57,9 +96,20 @@ def body(line: str) -> tuple[str, dict[str, Any]]:
             options[word] = next(rest)
         elif word not in SWITCHES:
             tokens.append(word)
-    data = json.loads(options["--data"]) if "--data" in options else None
+    data = _data(options["--data"]) if "--data" in options else None
     sent = build_body(op, tokens, data)
     return op, {"org": "acme", "namespace": options.get("--namespace", "pub"), **sent}
+
+
+def _data(raw: str) -> dict[str, Any]:
+    """The body `--data` gives: its JSON, or for `@<file>` what DATA_FILES says the file
+    holds."""
+    if not raw.startswith("@"):
+        return json.loads(raw)
+    name = raw.removeprefix("@")
+    if name not in DATA_FILES:
+        raise LookupError(f"{name}: add what its page says it holds to DATA_FILES")
+    return DATA_FILES[name]()
 
 
 CASES = [line for page in PAGES for line in examples(page)]
@@ -84,3 +134,66 @@ def test_an_example_builds_a_body_its_op_accepts(line: str) -> None:
 def test_an_object_field_sent_as_text_is_refused() -> None:
     with pytest.raises(FieldError):
         body("""loom call knowledge.get source_uri=<uri> links='{"depth": 2}'""")
+
+
+def _page(tmp_path: Path, *lines: str) -> str:
+    """A page holding `lines` in one fenced block."""
+    page = tmp_path / "page.md"
+    page.write_text("\n".join(["```bash", *lines, "```", ""]))
+    return str(page)
+
+
+def test_an_example_whose_quote_never_closes_fails(tmp_path: Path) -> None:
+    (line,) = examples(
+        _page(tmp_path, """loom call knowledge.get source_uri=<uri> 'links:={"depth": 1}""")
+    )
+    with pytest.raises(ValueError, match="No closing quotation"):
+        body(line)
+
+
+def test_an_unclosed_quote_ends_where_the_next_example_starts(tmp_path: Path) -> None:
+    """The next example's quote, which spans two lines, keeps its newline and indentation,
+    as the shell does."""
+    page = _page(
+        tmp_path,
+        "loom call knowledge.search query='deploy window",
+        """loom call knowledge.list 'uri_prefix:=["docs/",""",
+        """  "runbooks/"]' limit=2""",
+    )
+    first, second = examples(page)
+    with pytest.raises(ValueError, match="No closing quotation"):
+        body(first)
+    assert second == """loom call knowledge.list 'uri_prefix:=["docs/",\n  "runbooks/"]' limit=2"""
+    assert body(second)[1]["uri_prefix"] == ["docs/", "runbooks/"]
+
+
+def test_a_backslash_newline_inside_double_quotes_is_dropped(tmp_path: Path) -> None:
+    """As in the shell, the next line goes on the quoted text, its indentation kept."""
+    page = _page(tmp_path, 'loom call knowledge.search query="deploy \\', '  window"')
+    (line,) = examples(page)
+    assert body(line)[1]["query"] == "deploy   window"
+
+
+def test_a_backslash_newline_inside_single_quotes_is_kept(tmp_path: Path) -> None:
+    page = _page(tmp_path, "loom call knowledge.search query='deploy \\", "  window'")
+    (line,) = examples(page)
+    assert body(line)[1]["query"] == "deploy \\\n  window"
+
+
+def test_a_backslash_newline_between_two_parts_of_a_word_joins_them(tmp_path: Path) -> None:
+    page = _page(tmp_path, "loom call knowledge.search query=deploy\\", "window top_k=2")
+    (line,) = examples(page)
+    assert body(line)[1] == {"org": "acme", "namespace": "pub", "query": "deploywindow", "top_k": 2}
+
+
+def test_a_space_after_the_last_backslash_ends_the_example(tmp_path: Path) -> None:
+    """The backslash escapes the space, so the newline ends the command, as in the shell."""
+    page = _page(
+        tmp_path, "loom call knowledge.search query=deploy \\", "  top_k=2 \\  ", "  kind=x"
+    )
+    assert examples(page) == ["loom call knowledge.search query=deploy   top_k=2 \\  "]
+
+
+def test_a_data_file_with_no_stand_in_is_refused() -> None:
+    with pytest.raises(LookupError, match="other.json"):
+        body("loom call knowledge.composite.set --data @other.json")

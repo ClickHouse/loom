@@ -1617,6 +1617,10 @@ in ClickHouse as before.
     asks `ops.capabilities` first and exits 2 on a replica without the op. A rollback to
     N-1 after skills exist leaves them in place and unread, and a namespace erasure N-1
     runs then leaves them too; run that erasure again once N serves alone.
+    The same rule applies to `loom.skill_reviews` (migration `396_skill_reviews.sql`).
+    Until the whole fleet can erase approvals, `skill.review` refuses approval and
+    publication with HTTP 503. On rollback, repeat any namespace erasure made
+    by a build without this table before allowing the namespace to be reused.
     `tests/unit/test_skill_save_refusals.py` checks the refusal and
     `tests/unit/test_skills_migration_constant.py` the number; the mixed-version gate
     does not check this rule.
@@ -3122,8 +3126,9 @@ in ClickHouse as before.
      that N takes the lease under ClickHouse alone, and the mixed-version gate does not
      check this rule.
 
-152. **An entry indexed by another Loom instance** (`indexer` on an entry of
-     `LOOM_CODE_REPOS_JSON`; no migration, no setting and no gate): N-1 ignores the key
+152. **An entry indexed by another Loom instance, and the date and age bound of a code
+     status** (`indexer` on an entry of `LOOM_CODE_REPOS_JSON`, and the `status_snapshot`
+     state row; no migration, no setting and no gate): N-1 ignores the `indexer` key
      and treats the entry as its own. Its ingest worker clones the remote, fetches it
      each pass and indexes the entry from its indexed commit once it has one; its
      serving processes clone the mirror for history reads; its compiler tiers take the
@@ -3138,8 +3143,25 @@ in ClickHouse as before.
      or reports its fetch tier failing where it cannot reach the remote: remove the
      entry from `LOOM_CODE_REPOS_JSON` before the rollback to avoid the clone
      ([rollback note](../operations/upgrades.md#rollback)).
-     `tests/unit/test_code_indexed_elsewhere.py` checks N's side; the mixed-version gate
-     does not check this rule.
+     The two builds also date the status snapshot differently, in the same row, column
+     and key: N dates it at the clock reading its computation takes before its state
+     read, N-1 at the publication. Each serves a row for `code_status_ttl_s` from its
+     date, so N-1 serves N's row for a TTL less the time its computation took, and N
+     serves N-1's row for a TTL after its publication. Past the TTL N computes the
+     status for the call that asks, and answers 503 `OVERLOADED` (`reason`
+     `status_busy`) where the computation cannot start before the status would be a TTL
+     old; N-1 answers with its last status while it computes the next. N computes one
+     status of an (org, namespace) at a time, each computation waiting for the earlier
+     one of its key and then for one of the process's status slots until the refusal
+     ends that wait (a `code.index_status` call for an entry another Loom instance
+     indexes builds its status on its own state read, outside both); N-1 computes side
+     by side the statuses of calls that ask at once for a key it has kept no status of,
+     and waits for a slot without a bound.
+     A rollback needs no step for the snapshot.
+     `tests/unit/test_code_indexed_elsewhere.py` checks N's side of the entry,
+     `tests/unit/test_ui_read_caches.py` and `tests/integration/test_code_status_age.py`
+     the snapshot's date, the first also the wait and the refusal; the mixed-version
+     gate does not check this rule.
 
 153. **An erasure captures what its removed deliveries landed** (Postgres authority; no
      migration, no setting and no gate): N's saga runs a step after `pg_memory.delete`,
@@ -18410,12 +18432,13 @@ in ClickHouse as before.
      the rest in `errors_more`; N-1 lists the first 20. A client reads `loc` as a list
      of segments and `errors_more` as the count left out on both builds, and a client
      that compares a `loc` with the keys it sent finds a long key whole on N and cut on
-     N-1. N's rows write `<field>: <message>` with a field of at most 100 characters: a
-     key or name segment that would take it past that, or that the 200-character bound
-     would change, ends the field at its parent with ` (at a name that is not shown)`, a
-     note that ends a listed `msg` moves to after the field, and the later errors follow
-     in order while each fits whole. N-1's rows join every error and cut the text at 200
-     characters, which can cut a key or drop the message. The code, the class and the
+     N-1. N's rows write `<field>: <message>`: a key or name segment that would take the
+     field past 100 characters, or that the 200-character bound would change, ends the
+     field at its parent with ` (at a name that is not shown)`; an index never ends it,
+     so the indexes after its last name can take it past 100; a note that ends a listed
+     `msg` moves to after the field; and the later errors follow in order while each
+     fits whole. N-1's rows join every error and cut the text at 200 characters, which
+     can cut a key or drop the message. The code, the class and the
      200-character bound are the same on both builds. Each build writes the rows of the
      calls it serves and no build rewrites one, so the rows of a rollout hold both forms
      for one refusal. No server, dashboard, CLI or SDK reader parses the text; a history
@@ -18496,19 +18519,21 @@ in ClickHouse as before.
      person's keys (S10: a Slack map's member ids and the code-host, tracker and wiki user
      ids) and records each as a `preview_identified` row of its record, and N's
      confirmation adds the recorded ids to the stored scope's member ids and upstream ids;
-     N-1 does neither. So a writer of a participant's keys waits until `machines.fleet_at`
-     says every live replica runs migration 395, and N itself writes none: while N-1
-     serves, S10 finds nothing, no row is recorded, and a confirmation N-1 answers for a
-     preview N took loses no id. N-1 inserts the column's default, ignores a participant's
-     `person_keys` key and reads a scope N stored, whose added ids are hashes as the
-     request's are. The index is metadata N-1 never reads, and no row holds a key before
-     the gate opens, so no older part needs it materialized. Once the gate opens, a writer
-     stamps keys linked through an upstream id only on a participant S10 reads by that id,
-     and another participant's keys only from its own email, which it also stores and an
-     erasure by that email matches: a participant holding keys and no id or email an
-     erasure path finds would outlive the person's erasure.
-     `tests/unit/test_schema_baseline.py` ties the mark to the file; the mixed-version gate
-     does not check this rule.
+     N-1 does neither. So N's sync writes and turn backfill stamp a participant's keys
+     only once `machines.fleet_at` says every live replica runs migration 395
+     (`person_identity.identities_open`): while N-1 serves, S10 finds nothing, no row is
+     recorded, and a confirmation N-1 answers for a preview N took loses no id. N-1
+     inserts the column's default, ignores a participant's `person_keys` and
+     `email_verified` keys and reads a scope N stored, whose added ids are hashes as the
+     request's are. A map N-1 writes again loses its keys, which the item's next write by
+     N stamps again; nothing is exposed meanwhile. The index is metadata N-1 never reads,
+     and no row holds a key before the gate opens, so no older part needs it materialized.
+     Once the gate opens, a writer stamps keys linked through an upstream id only on a
+     participant S10 reads by that id, and another participant's keys only from its own
+     email, which it also stores and an erasure by that email matches: a participant
+     holding keys and no id or email an erasure path finds would outlive the person's
+     erasure. `tests/unit/test_schema_baseline.py` ties the mark to the file; the
+     mixed-version gate does not check this rule.
 
 780. **Identity turns and the per-reader group cap** (no migration; `kinds` on
      `knowledge.source.worker.claim` and `turn_kind` in its answer; the op
@@ -18546,6 +18571,70 @@ in ClickHouse as before.
      for no assigned source, and the entity records of origin `stream:<source name>`.
      `tests/unit/test_source_worker_identities.py` and
      `tests/unit/test_crawl_group_membership.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+781. **A personal agent token reads its creator's connected accounts live** (no
+     migration; a token claim and a mint field). N's `POST /v1/me/personal_tokens.create`
+     signs the optional Boolean `live_accounts` claim into a personal agent token unless
+     the body sends `live_accounts: false`. N runs `connected` and `obo` legs, fresh reads
+     and permission rechecks of the creator's connected sources for a token that carries
+     the claim beside `reads_as_creator`. N-1 does not read the claim, so it runs none of
+     them for that token and answers it as before (`owner` or `identity` skips,
+     `not_permitted`, and a live search whose live section fails as unavailable, where N
+     searches it): a mixed fleet fails closed. N answers a live search from a token that
+     names no person (a Standard token, or a personal token without the claim)
+     `not_served`, which unified search skips as `not_permitted` while it keeps its
+     service legs; N-1 fails that live section as unavailable. A token N-1 mints carries
+     no claim, and N reads a missing claim as false, so it keeps what it had until the
+     person mints another. N-1 ignores the body's `live_accounts` as an unknown key and answers none:
+     when it was on, the SDKs raise `NotAppliedError` with the minted token, the CLI
+     prints the token and says so, and the dashboard notes that such a token does not
+     search connected accounts live. N also counts a delegated token's flat `admin` in
+     the closed rows of `namespace.browse` and `code.repos` only where its creator holds
+     an admin grant in the org, and caps a delegated token's memory search `top_k` at its
+     creator's grant, where N-1 goes by the token's own role: each replica answers by its
+     own rule, and neither stores anything. The principal digest
+     (`context.principal_of`) counts the claim on N alone, so a page parked for such a
+     token on one build is not served to it by the other, which answers the page as
+     expired. Nothing is stored, so a rollback needs no step: a token keeps the claim and
+     N-1 ignores it. The mixed-version gate does not check it;
+     `tests/unit/test_live_leg_identity.py`,
+     `tests/unit/test_mirror_reader_identity.py` and `tests/unit/test_token_mint.py`
+     check N's side.
+782. **A recording source's meeting transcripts and summaries**
+     (`397_recording_content_gate.sql`, no statement). N's recording config takes
+     `transcripts` (`all` | `cloud`, default `all`) and `summaries` (default false). N
+     writes a config that sends either with a value other than its default on
+     `knowledge.source.add` and `knowledge.source.update` only once `machines.fleet_at`
+     says every live process runs the marker (503 `OVERLOADED`, reason
+     `rollout_incomplete`, `retry_after_s` 30 until then): N-1 refuses such a config as
+     an unknown key. The defaults apply to every recording source N syncs, `ids` included,
+     so a turn reads the fleet too (`machines.fleet_at_cached`): N-1's store check and
+     follow-the-store sweeps read every copy a recording source wrote, and would ask the
+     store about a meeting transcript's copy or a summary as about a cloud transcript,
+     find it missing, and under follow-the-store remove it. While both builds serve:
+     - N asks the store for no meeting transcript and no summary, so neither a copy with
+       revision `<start>#meeting` nor a summary exists while an N-1 process is live. An
+       instance with no cloud transcript waits or is given up as on N-1.
+     - The participant read and the title rule are the same on both builds.
+     - The turn backfill, which reads a stored transcript again, asks for no meeting
+       transcript either.
+
+     Rolled back to N-1 with meeting-transcript copies or summaries stored, each N-1
+     follow-the-store sweep finds them missing at the store and removes them, and N-1's
+     extraction leg mines the summaries as any copy. N-1 also neither takes a summary
+     with its transcript's privacy removal nor retires a summary whose transcript is
+     gone: a transcript a rule, retention or a person's delete removes leaves its
+     summary, text that retells it, live until N is rolled forward. Turning `summaries`
+     off keeps the stored summaries. Before rolling back, turn `summaries` off, then
+     delete the source's summaries (each `.../meeting_summary` address, with
+     `knowledge.bulk_delete`), and turn follow-the-store off on each recording source
+     that holds meeting-transcript copies (`knowledge.source.set_retention`) or accept
+     their removal. N-1 refuses to sync a source whose stored config sends either
+     option, as a config it does not read.
+     `tests/unit/test_knowledge_source_kind_options.py`,
+     `tests/unit/test_recording_scope.py`, `tests/unit/test_knowledge_source_recordings.py`
+     and `tests/unit/test_recording_summaries.py` check N's side; the mixed-version gate
      does not check this rule.
 
 ## What checks them

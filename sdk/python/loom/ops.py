@@ -603,6 +603,7 @@ OpName = Literal[
     "skill.fork",
     "skill.get",
     "skill.list",
+    "skill.review",
     "skill.save",
     "skill.usage",
     "stewardship.assign",
@@ -1208,6 +1209,7 @@ OP_NAMES: tuple[str, ...] = (
     "skill.fork",
     "skill.get",
     "skill.list",
+    "skill.review",
     "skill.save",
     "skill.usage",
     "stewardship.assign",
@@ -7858,6 +7860,18 @@ OPS: dict[str, OpSpec] = {
         200,
         False,
         True,
+    ),
+    "skill.review": OpSpec(
+        "skill.review",
+        "SkillReviewInput",
+        "SkillReviewBody",
+        "SkillReviewOutput",
+        True,
+        "writer",
+        "experimental",
+        600,
+        False,
+        False,
     ),
     "skill.save": OpSpec(
         "skill.save",
@@ -27517,6 +27531,7 @@ class KnowledgeSourceProbe(TypedDict, total=False):
     channels: NotRequired[list["KnowledgeSourceChannel"]]
     participants: NotRequired[Literal["", "available", "unavailable"]]
     missing_scope: NotRequired[str]
+    missing_scopes: NotRequired[list["KnowledgeSourceMissingScope"]]
     users: NotRequired[Optional[int]]
     repositories: NotRequired[list["KnowledgeSourceRepository"]]
     checks: NotRequired[list["KnowledgeSourceCheck"]]
@@ -27542,6 +27557,13 @@ class KnowledgeSourceChannel(TypedDict, total=False):
     documents: NotRequired[Optional[int]]
     listing_state: NotRequired[str]
     acl_state: NotRequired[str]
+
+
+class KnowledgeSourceMissingScope(TypedDict, total=False):
+    "A recording source's option its credential cannot serve, and the scope it lacks."
+
+    feature: Required[Literal["meeting_transcripts", "summaries"]]
+    scope: Required[str]
 
 
 class KnowledgeSourceRepository(TypedDict, total=False):
@@ -27616,6 +27638,7 @@ class KnowledgeSourceCheckOutput(TypedDict, total=False):
     channels: NotRequired[list["KnowledgeSourceChannel"]]
     participants: NotRequired[Literal["", "available", "unavailable"]]
     missing_scope: NotRequired[str]
+    missing_scopes: NotRequired[list["KnowledgeSourceMissingScope"]]
     users: NotRequired[Optional[int]]
     repositories: NotRequired[list["KnowledgeSourceRepository"]]
     checks: NotRequired[list["KnowledgeSourceCheck"]]
@@ -27877,6 +27900,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     exclude_authors: NotRequired[Optional[list[str]]]
     participants: NotRequired[Literal["", "available", "unavailable"]]
     missing_scope: NotRequired[str]
+    missing_scopes: NotRequired[list["KnowledgeSourceMissingScope"]]
     time_precision_counts: NotRequired[dict[str, int]]
     rule_counts: NotRequired[dict[str, int]]
     excluded_items: NotRequired[dict[str, int]]
@@ -27937,6 +27961,10 @@ class KnowledgeSourceSync(TypedDict, total=False):
     window_advanced_at: NotRequired[Optional[str]]
     page_token_expired: NotRequired[Optional[int]]
     users_not_found: NotRequired[Optional[int]]
+    summaries_written: NotRequired[Optional[int]]
+    summary_gone: NotRequired[Optional[int]]
+    summary_withheld: NotRequired[Optional[int]]
+    no_transcript: NotRequired[Optional[int]]
     revocation: NotRequired[Optional["KnowledgeSourceRevocation"]]
     documents_seen: NotRequired[int]
     changed: NotRequired[int]
@@ -28400,6 +28428,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     exclude_authors: NotRequired[Optional[list[str]]]
     participants: NotRequired[Literal["", "available", "unavailable"]]
     missing_scope: NotRequired[str]
+    missing_scopes: NotRequired[list["KnowledgeSourceMissingScope"]]
     rule_counts: NotRequired[dict[str, int]]
     excluded_items: NotRequired[dict[str, int]]
     rules: NotRequired[Optional[list["RuleOut"]]]
@@ -33019,6 +33048,7 @@ class ReviewEntry(TypedDict, total=False):
     reason: NotRequired[str]
     note: NotRequired[str]
     withdraws: NotRequired[str]
+    source_class: NotRequired[str]
 
 
 class RecallByAgent(TypedDict, total=False):
@@ -33142,6 +33172,7 @@ class ChainRow(TypedDict, total=False):
     memory_type: Required[str]
     label: NotRequired[str]
     excerpt: NotRequired[str]
+    source_class: NotRequired[str]
     written_by: NotRequired[str]
     written_at: NotRequired[Optional[str]]
     state_by: NotRequired[str]
@@ -45395,6 +45426,7 @@ class SkillGetInput(TypedDict, total=False):
     path: NotRequired[str]
     revision: NotRequired[int]
     history: NotRequired[bool]
+    include_reviews: NotRequired[bool]
     known_as_of: NotRequired[Optional[str]]
     include_evidence: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
@@ -45416,6 +45448,7 @@ class SkillGetBody(TypedDict, total=False):
     path: NotRequired[str]
     revision: NotRequired[int]
     history: NotRequired[bool]
+    include_reviews: NotRequired[bool]
     known_as_of: NotRequired[Optional[str]]
     include_evidence: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
@@ -45458,6 +45491,9 @@ class SkillGetOutput(TypedDict, total=False):
     evidence: NotRequired[list["SkillEvidenceEntry"]]
     evidence_withheld: NotRequired[bool]
     history: NotRequired[list["SkillHistoryEntry"]]
+    approvals: NotRequired[list["SkillApproval"]]
+    can_approve: NotRequired[bool]
+    can_publish_approved: NotRequired[bool]
     recorded_at: NotRequired[Optional[str]]
     since: NotRequired[Literal["", "current", "changed", "deleted"]]
     superseded_at: NotRequired[Optional[str]]
@@ -45509,6 +45545,12 @@ class SkillHistoryEntry(TypedDict, total=False):
     actor: NotRequired[str]
     at: Required[str]  # date-time as ISO-8601 text
     note: NotRequired[str]
+
+
+class SkillApproval(TypedDict, total=False):
+    actor: Required[str]
+    admin: Required[bool]
+    at: Required[str]  # date-time as ISO-8601 text
 
 
 class SkillListInput(TypedDict, total=False):
@@ -45574,6 +45616,39 @@ class SkillRow(TypedDict, total=False):
     listed: NotRequired[bool]
     open_draft: NotRequired[Optional["SkillOpenDraft"]]
     updated_at: NotRequired[Optional[str]]
+
+
+class SkillReviewInput(TypedDict, total=False):
+    "Approve another person's draft or publish your draft after an administrator approved it."
+
+    audience: NotRequired[Optional[str]]
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    revision: Required[int]
+    approved_sha256: Required[str]
+    action: Required[Literal["approve", "publish"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class SkillReviewBody(TypedDict, total=False):
+    "Approve another person's draft or publish your draft after an administrator approved it."
+
+    audience: NotRequired[Optional[str]]
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    revision: Required[int]
+    approved_sha256: Required[str]
+    action: Required[Literal["approve", "publish"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class SkillReviewOutput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    revision: Required[int]
+    admin_approved: Required[bool]
+    published: Required[bool]
 
 
 class SkillSaveInput(TypedDict, total=False):
