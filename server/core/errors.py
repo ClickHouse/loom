@@ -1812,10 +1812,16 @@ class OverloadedError(LoomServerError):
     "grep_busy"`); an agent's document change while its namespace's review rules cannot be
     read (`reason: "rules_unread"`, `retry_after_s` 5; nothing was written); turning
     protection on while a live replica runs a build that does not enforce it (`reason:
-    "rollout_incomplete"`, `retry_after_s` 30); `decision.review` while a live replica lacks
-    the review records table (`retry_after_s` 30), while another review of the decision is
-    being saved (`retry_after_s` 1), or while a namespace erasure runs or the erasure ledger
-    cannot be read when an attestation no record explains must be recorded first
+    "rollout_incomplete"`, `retry_after_s` 30); a commit of a memory row with a recheck time
+    under the Postgres authority while a live process lacks the recheck columns or one that
+    lacks them beat within the live window and the shutdown drain budget, or when no live
+    process was read because the read failed with no code of its own or no server runs
+    (`reason: "rollout_incomplete"`, `retry_after_s` 30; at that read a Postgres outage
+    answers 503 `POSTGRES_UNAVAILABLE`, and a full Postgres pool this code with no
+    `reason`); `decision.review` while a live replica lacks the review records table
+    (`retry_after_s` 30), while another review of the decision is being saved
+    (`retry_after_s` 1), or while a namespace erasure runs or the erasure ledger cannot be
+    read when an attestation no record explains must be recorded first
     (`retry_after_s` 2; nothing was written); `session.brief_save` while another save of the
     same session brief held its claim past the 10 s wait (`retry_after_s` 2; nothing was
     written); `code.repo.set_pr_decisions` while another save of the same trunk's switches
@@ -1896,8 +1902,8 @@ class OverloadedError(LoomServerError):
     (`reason: "rollout_incomplete"`, `retry_after_s` 30); a `namespace.register_ontology`
     while another save of the namespace's vocabulary held its claim past the 5 s wait
     (`retry_after_s` 1; nothing was written).
-    Safe to resend on an idempotent op, or when it came before the handler ran;
-    `retry_after_s` is the wait."""
+    Safe to resend on an idempotent op, when it came before the handler ran, or when the
+    error says `retryable`; `retry_after_s` is the wait."""
 
     code = "OVERLOADED"
     status_code = 503

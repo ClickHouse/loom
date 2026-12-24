@@ -136,6 +136,7 @@ from server.memory.domain.evidence_pack import (
     cut_to_fit,
     names_room,
     pack_evidence,
+    recheck_label,
 )
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
@@ -796,6 +797,7 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
         receipts.append(Item(MEMORY, *row) if row else getattr(entry, "_document", None))
         author = author_label([entry.actor]) if layer in STACK_ROW_LAYERS else ""
         cited = label_part(f"{layer}/{entry.memory_key}")
+        due = recheck_label(use_guidance)
         # A pinned or recent row is decided, and neither is refuted nor set aside (the stack
         # leaves both out): only an event, an upstream change, its scope or an unconfirmed
         # meeting or chat decision labels it.
@@ -814,7 +816,7 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
         # Every stored line prints `by=`, the caller's own too: the flag says whose it is.
         writer_shown = writer_shown or bool(event and event.writer)
         lead = served_label.lead(label)
-        lines.append(one_item(f"- [{cited}{author}{gone}] {lead}{entry.value}"))
+        lines.append(one_item(f"- [{cited}{author}{gone}{due}] {lead}{entry.value}"))
     legend = served_label.legend(labels, writer_shown=writer_shown)
     st.put(
         "memory_stack",
@@ -1741,7 +1743,8 @@ async def _pack_decisions_from_hits(
         said = quote is not None and quote.said_at is not None
         made = "" if said else str(rec.get("made_at") or "")[:10]
         author = _hit_author(actors, input, h)
-        line = f"- [{label_part(f'{ns}/{h.memory_key}')}{author}{turn}]"
+        due = recheck_label(getattr(h, "use_guidance", None))
+        line = f"- [{label_part(f'{ns}/{h.memory_key}')}{author}{turn}{due}]"
         # The event's or upstream label is the line's one parenthetical: no code note
         # beside it.
         quiet = event or label.startswith(served_label.UPSTREAM_MARK)
@@ -2404,7 +2407,8 @@ async def _pack_procedures(st: _PackState) -> None:
             label = " (unproven)" if status == "candidate" else ""
             prone = list(getattr(m, "fail_prone_steps", []) or [])
             avoid = f" | pitfalls: {'; '.join(prone[:3])}" if prone else ""
-            lines.append(_procedure_line(m, label, steps, avoid))
+            due = recheck_label(getattr(m, "use_guidance", None))
+            lines.append(_procedure_line(m, label, steps, avoid, due))
         st.put(
             "procedures",
             "\n".join(lines),

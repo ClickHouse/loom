@@ -72,6 +72,8 @@ class HistoryVersion:
     invalid_at: Any = None
     # The reason `memory.reject` or a rejected proposal stored; '' when none.
     rejection_reason: str = ""
+    # When the version said the fact is due for a fresh look; None = never.
+    recheck_at: Any = None
     # The next version of the key the history lists; None for the newest.
     next_version: int | None = None
     value_json: str = ""
@@ -112,6 +114,7 @@ class HistoryVersion:
             temporal_anchor=r.get("temporal_anchor"),
             invalid_at=r.get("invalid_at"),
             rejection_reason=str(r.get("rejection_reason") or ""),
+            recheck_at=r.get("recheck_at"),
             # leadInFrame answers 0 past the last row
             next_version=int(r.get("_next") or 0) or None,
             value_json=str(r.get("value_json") or ""),
@@ -176,7 +179,7 @@ _HISTORY_COLS = """memory_id, version, confidence, source_trace, pinned,
                actor, source_class, agent, user_id, session_id, status, conflict_with, tags,
                sensitivity, verified_at, verified_by, verified_sha256, confirmed_at,
                lock_mode, lock_reason, lock_until,
-               valid_at, valid_to, temporal_anchor, invalid_at, rejection_reason"""
+               valid_at, valid_to, temporal_anchor, invalid_at, rejection_reason, recheck_at"""
 
 
 async def list_history(

@@ -1268,7 +1268,7 @@ def test_a_hundred_mixed_results_show_an_id_only_where_nothing_was_found() -> No
 
 def _marked_hits(*, teammate: bool = True) -> list[Any]:
     """Two out-of-date hits: a teammate's (its flag names the writer; its code changed
-    too) and the caller's own."""
+    and its recheck time passed too) and the caller's own."""
     from server.memory.api.models_search import _MemorySearchHit
     from server.memory.domain.event_refs import EventFlag
 
@@ -1291,6 +1291,7 @@ def _marked_hits(*, teammate: bool = True) -> list[Any]:
         | {"writer": "human:ana"},
         code_state="changed",
         code_changed_since="c0ffee" * 6,
+        recheck_due=True,
     )
     mine = hit(
         "login",
@@ -1304,7 +1305,7 @@ def test_teammate_marked_hit_names_writer_and_clause(monkeypatch: pytest.MonkeyP
     """Fails when a teammate's out-of-date hit reads as the caller's to fix: with sign-in
     its plain line names its writer before the label, and the legend says a line with
     `by=` is a teammate's. The caller's own marked hit prints neither, and the line of an
-    out-of-date hit prints no code note beside its label."""
+    out-of-date hit prints no code or recheck note beside its label."""
     from server.memory.api.models_search import MemorySearchOutput
     from server.memory.domain import served_label
     from server.settings import settings

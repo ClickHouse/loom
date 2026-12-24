@@ -338,7 +338,8 @@ def test_an_undecided_hit_is_labelled_under_the_legend() -> None:
 def test_teammate_marked_hit_names_writer_and_clause(monkeypatch: Any) -> None:
     """Fails when the reader block serves a teammate's out-of-date hit as the caller's to
     fix: with sign-in its paragraph names its writer before the label and the legend says
-    a line with `by=` is a teammate's; the caller's own marked hit prints neither."""
+    a line with `by=` is a teammate's; the caller's own marked hit prints neither. The
+    label is the line's one parenthetical: no code or recheck note beside it."""
     from server.memory.domain import served_label
     from server.settings import settings
     from tests.unit.test_loom_search_mcp_render import _marked_hits

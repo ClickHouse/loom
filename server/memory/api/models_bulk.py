@@ -680,7 +680,7 @@ class MemoryBulkSetOutput(AudienceEcho):
     # The keeper was reinforced instead.
     identity_duplicates: dict[str, str] = Field(default_factory=dict)
     # Wall time per phase of the write (existing_lookup, prepare, embed,
-    # verdicts, insert, value_updates, projections, total) —
+    # verdicts, insert, confirm, value_updates, projections, total) —
     # Diagnostic; readers tolerate unknown keys.
     stage_ms: dict[str, float] = Field(default_factory=dict)
 

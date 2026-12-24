@@ -77,6 +77,7 @@ REVIEW = "review"
 ANA = "ana@example.com"
 BASE_AT = datetime(2026, 1, 1, tzinfo=UTC)
 STALE = "stale_verification"
+RECHECK = "recheck_due"
 DISPUTE = "definition_dispute"
 CONTRADICTED = "user_contradicted"
 DRAFT = "skill_draft"
@@ -905,6 +906,7 @@ def test_limit_is_per_kind_and_total_is_exact(tenant: _Tenant) -> None:
         SECTION,
         REPORT,
         STALE,
+        RECHECK,
         REVIEW,
         DISCUSSION_DECISION,
         "proposal",
@@ -946,6 +948,7 @@ def test_a_resolved_or_deleted_row_leaves_the_list(tenant: _Tenant) -> None:
         "conflict": 3,
         "proposal": 3,
         STALE: 0,
+        RECHECK: 0,
         REVIEW: 0,
         DISPUTE: 0,
         CONTRADICTED: 0,
@@ -992,6 +995,7 @@ def test_a_resolved_or_deleted_row_leaves_the_list(tenant: _Tenant) -> None:
         "conflict": 1,
         "proposal": 1,
         STALE: 0,
+        RECHECK: 0,
         REVIEW: 0,
         DISPUTE: 0,
         CONTRADICTED: 0,
@@ -1029,6 +1033,7 @@ def test_an_empty_namespace_answers_every_kind_with_zero(tenant: _Tenant) -> Non
         (SECTION, 0, False),
         (REPORT, 0, False),
         (STALE, 0, False),
+        (RECHECK, 0, False),
         (REVIEW, 0, False),
         (DISCUSSION_DECISION, 0, False),
         ("proposal", 0, False),
@@ -1212,6 +1217,7 @@ def test_a_conflicted_stale_row_is_listed_under_both_kinds(tenant: _Tenant) -> N
         (SECTION, 0),
         (REPORT, 0),
         (STALE, 1),
+        (RECHECK, 0),
         (REVIEW, 0),
         (DISCUSSION_DECISION, 0),
         ("proposal", 1),
@@ -1280,6 +1286,7 @@ def test_the_call_writes_nothing(tenant: _Tenant) -> None:
         "conflict": 1,
         "proposal": 1,
         STALE: 0,
+        RECHECK: 0,
         REVIEW: 0,
         DISPUTE: 0,
         CONTRADICTED: 0,
@@ -1330,7 +1337,7 @@ def test_kinds_empty_answers_totals_and_no_item(tenant: _Tenant) -> None:
     whole |= {SUITE: 0, CHANNELS: 0, PROPOSED: 0, DOC_DRAFT: 0, QUESTION: 0}
     whole |= {DISCUSSION_DECISION: 0}
     whole |= {DUPLICATE: 0}
-    whole |= {LEARNING: 0, LINK_SUGGESTION: 0}
+    whole |= {LEARNING: 0, LINK_SUGGESTION: 0, RECHECK: 0}
     # An empty list counts every kind and lists none.
     out = tenant.worklist(kinds=[], limit=2)
     assert _totals(out) == whole
@@ -1418,6 +1425,7 @@ def test_forty_parallel_reads_during_writes_stay_inside_the_budget(tenant: _Tena
         "conflict": per_kind,
         "proposal": per_kind,
         STALE: 0,
+        RECHECK: 0,
         REVIEW: stewarded,
         DRAFT: drafted,
         DOC_DRAFT: 0,

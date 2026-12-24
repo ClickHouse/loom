@@ -226,6 +226,11 @@ class MemoryRow(BaseModel):
     # '' / 'tombstone' | 'demote' | 'anonymize'. Applied by the expiry sweep.
     on_expire: str = ""
     expire_reason: str = ""
+    # When the row is due for a fresh look (NULL = never; the row is still served after
+    # it) and the cadence a confirmation moves it forward by (0 = none):
+    # server/memory/domain/recheck.py.
+    recheck_at: datetime | None = None
+    recheck_after_seconds: int = 0
     # Code-native facets: file paths the fact references + code concepts
     # (functions / symbols / libraries / error tokens).
     files: list[str] = Field(default_factory=list)
@@ -325,6 +330,12 @@ def memory_head_state(row: MemoryRow | None) -> dict[str, Any] | None:
     )
     state["value"] = compared_value(row)
     state["updated_at"] = row.updated_at or row.created_at
+    # A row with no recheck time hashes as a build without the columns hashes it: a delete
+    # check one build records, a build on the other side of the upgrade recovers.
+    if state.get("recheck_at") is None:
+        state.pop("recheck_at", None)
+    if not state.get("recheck_after_seconds"):
+        state.pop("recheck_after_seconds", None)
     return state
 
 
@@ -430,6 +441,8 @@ MEMORY_PERSISTED_COLS: tuple[str, ...] = (
     "client_op_id",
     # The row's label, carried to every later version (`label_scope.HEAD_COLUMNS`).
     *HEAD_COLUMNS,
+    "recheck_at",
+    "recheck_after_seconds",
 )
 
 
@@ -721,6 +734,8 @@ FIRST_VERSION_DEFAULTS: dict[str, Any] = {
     "expire_reason": "",
     "client_op_id": "",
     **label_scope.head_defaults(),
+    "recheck_at": None,
+    "recheck_after_seconds": 0,
 }
 
 
@@ -1225,6 +1240,8 @@ def _hydrate(row: dict[str, Any]) -> MemoryRow:
         label_set_id=int(row.get("label_set_id") or 0),
         reach_removed=[str(x) for x in (row.get("reach_removed") or [])],
         derived_from_run=row.get("derived_from_run", "") or "",
+        recheck_at=row.get("recheck_at"),
+        recheck_after_seconds=int(row.get("recheck_after_seconds") or 0),
     )
 
 

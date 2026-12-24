@@ -28,6 +28,7 @@ from server.memory.domain.ask_definitions import (
     is_definition,
     other_claims,
 )
+from server.memory.domain.recheck import WINDOW_LABEL
 
 # Measured chars-per-token rates (Markdown 4.23; Python 4.20; JSON 4.75).
 CHARS_PER_TOKEN_PROSE = 4.2
@@ -42,7 +43,9 @@ def estimate_memory_tokens(m: Any) -> int:
 
     excerpt = str(getattr(m, "content_excerpt", "") or "")[:_EXCERPT_CHARS]
     key = str(getattr(m, "memory_key", "") or "")
-    chars = len(excerpt) + len(key) + _LINE_OVERHEAD_CHARS
+    # A row past its recheck time is printed with the label that says so.
+    due = WINDOW_LABEL if getattr(m, "recheck_due", False) else ""
+    chars = len(excerpt) + len(key) + len(due) + _LINE_OVERHEAD_CHARS
     return max(1, int(round(chars / CHARS_PER_TOKEN_PROSE)))
 
 

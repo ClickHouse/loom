@@ -717,7 +717,8 @@ batch form of the point write:
 - one existing-row lookup and hash-based duplicate detection;
 - entity resolution, row building and one embedding batch;
 - the same four verdicts plus intra-batch pairs (`_bulk_verdicts`, `apply_bulk_verdicts`);
-- one insert per table, then links, projections and follow-row supersessions.
+- one insert per table, then the confirmations of unchanged restatements (below), then
+  links, projections and follow-row supersessions.
 
 Versions are nanosecond stamps, so last-writer-wins holds per key inside a batch. A
 blacklisted entry is skipped, not raised; pinned, locked and protected keys come back in
@@ -726,6 +727,9 @@ blacklisted entry is skipped, not raised; pinned, locked and protected keys come
 
 An entry that repeats a key's stored bytes writes a version only when it names a new
 sensitivity, adds a pin or sets `ttl_seconds`; otherwise it counts in `skipped_unchanged`.
+When a confirmation would move that row's recheck time, the stored row is written again
+once the batch is in, with only the time moved, as `memory.verify` confirms; the audit row
+lists that version too, and the batch's verdicts, projections and webhooks pass it by.
 Other fields, status among them, are not compared: a replayed extraction batch must not
 revive a superseded, rejected or proposed row over the write that retired it. An entry that
 does change the level, the pin or the expiry writes the row as active, as `memory.set` does.

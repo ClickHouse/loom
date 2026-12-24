@@ -204,6 +204,8 @@ Then it writes from each build and reads from the other, and checks:
 - a memory and a document that carry a label set and a removal keep both through
   a version write by N-1, which carries the columns, and then by N, whose builders
   take them from the row they replace;
+- a recheck time N set survives a tags write by a base build that does not know the
+  recheck columns (skipped where the base build knows them);
 - a request field only the newer build knows (`live_sources` on
   `knowledge.search`) is answered by a build that knows it and named in
   `ignored_args` by one that does not, and neither refuses the request;
@@ -1115,6 +1117,7 @@ class Scenario:
             self.verdict_survives(a, b)
         self.unknown_column_survives(ids)
         self.labels_survive_across(ids["N"])
+        self.recheck_time_survives()
         self.live_selection_across()
         self.glossary_across()
         self.search_rerank_across()
@@ -6809,6 +6812,25 @@ class Scenario:
             after.get("status") == "conflicted"
             and after.get("conflict_with") == verdict.get("conflict_with"),
             f"{a}'s conflict verdict survives {b}'s version write",
+        )
+
+    def recheck_time_survives(self) -> None:
+        """A recheck time N set survives the base build's version write of the row, which
+        names neither column (rule 2); a base build that knows them is skipped."""
+        key = "facts/recheck"
+        body = {**self.ident, "memory_key": key, "value": "The vendor allows 600 requests."}
+        out = self.call("N", "memory.set", {**body, "recheck_after_seconds": 604_800})
+        due = self.get("N", key).get("recheck_at")
+        if "recheck_at" in self.get("N-1", key):
+            return  # the base build writes the columns itself
+        tags = {"org": self.org, "memory_id": out["memory_id"], "tags": ["touched"]}
+        self.call("N-1", "memory.update_by_id", tags)
+        after = self.get("N", key)
+        self.check(
+            due is not None
+            and after.get("tags") == ["touched"]
+            and (after.get("recheck_at"), after.get("recheck_after_seconds")) == (due, 604_800),
+            "N's recheck time survives N-1's version write",
         )
 
     def unknown_column_survives(self, ids: dict[str, str]) -> None:

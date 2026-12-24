@@ -2044,6 +2044,7 @@ jobs:
           tests/integration/test_consolidate_apply.py
           tests/integration/test_memory_valid_at.py
           tests/integration/test_memory_verify.py
+          tests/integration/test_memory_recheck.py
           tests/integration/test_hold_columns.py
           tests/integration/test_decision_review.py
           tests/integration/test_review_queue.py

@@ -265,6 +265,7 @@ def test_a_count_that_cannot_be_read_makes_the_kind_unavailable(
         ("conflict", 0),
         ("evidence_changed", 0),
         ("stale_verification", 0),
+        ("recheck_due", 0),
         ("proposal", 0),
     ]
     assert [(n.kind, n.cause, n.listing_role, n.code) for n in found.not_listed] == [
@@ -641,6 +642,7 @@ def test_a_suite_read_that_fails_makes_the_kind_unavailable(
         ("conflict", 0),
         ("evidence_changed", 0),
         ("stale_verification", 0),
+        ("recheck_due", 0),
         ("proposal", 0),
     ]
     assert [(n.kind, n.cause, n.listing_role, n.code) for n in found.not_listed] == [

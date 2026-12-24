@@ -47,7 +47,7 @@ from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.search_parsing import _iso_date
 from server.memory.domain.search_types import SHARED_AGENT, is_shared_row
 from server.memory.domain.temporal_sql import served_statuses
-from server.memory.domain.use_guidance import UseGuidance, guidance_for_row
+from server.memory.domain.use_guidance import UseGuidance, guidance_for_row, recheck_due
 from server.memory.store.reads import guidance_heads
 from server.memory.store.rows import IdentityKey
 from server.memory.store.shared import guidance_heads as shared_guidance_heads
@@ -397,6 +397,27 @@ async def _hit_trust(
     return by_hit
 
 
+def _settle_recheck(hit: _MemorySearchHit, head: dict[str, Any] | None) -> None:
+    """`recheck_due` from the hit's guidance, and the recheck time of `head`, the head this
+    search read for it. Settled only from such a head: a hit whose head read failed keeps
+    an unread state, which memory.ask reads again or keeps no answer over."""
+    hit.recheck_due = recheck_due(hit.use_guidance)
+    if head is not None:
+        hit._recheck_at, hit._recheck_read = head.get("recheck_at"), True
+
+
+def _apply_guidance(
+    hit: _MemorySearchHit, use: UseGuidance, head: dict[str, Any] | None, *, parked: bool
+) -> None:
+    """Set the hit's use guidance `use` and what follows from it: `recheck_due`, with the
+    recheck time of `head` (`_settle_recheck`), and on a parked page its link state
+    (`_relink_parked`)."""
+    hit.use_guidance = use
+    _settle_recheck(hit, head)
+    if parked:
+        _relink_parked(hit, use)
+
+
 def _relink_parked(hit: _MemorySearchHit, use: UseGuidance) -> None:
     """Set a parked hit's link state from the guidance just read: it can change while the
     served memory revision stays the same."""
@@ -524,13 +545,18 @@ async def attach_search_guidance(
         if _fact_row(hit):
             hit_trust = trust.get(i)
             apply_trust(hit, hit_trust)
-            row = usable.get(i, {"status": hit.status, "source_class": hit.source_class})
+            row = usable.get(i) or {
+                "status": hit.status,
+                "source_class": hit.source_class,
+                # The head's recheck time is its key's, whichever body the hit served.
+                "recheck_at": evidence.get(i, {}).get("recheck_at"),
+            }
             # The stage is the row's, whatever passage of it the hit shows.
             attach_stage(hit, evidence.get(i, row))
             if i in undecided_copies:
                 hit.stage = "undecided"
             hit.event = event_flags.get(i)
-            hit.use_guidance = guidance_for_row(
+            use = guidance_for_row(
                 row,
                 code_state=code_states.get(i, "unknown"),
                 source_state=source_states.get(i, "unknown"),
@@ -541,8 +567,7 @@ async def attach_search_guidance(
                 pursuit=record_kinds.pursuit(hit.kind_state),
                 discussion=facts_of(hit_trust),
             )
-            if parked:
-                _relink_parked(hit, hit.use_guidance)
+            _apply_guidance(hit, use, evidence.get(i), parked=parked)
         kept.append(hit)
     apply_marks(hits, marks)
     apply_user_contradicted(kept, await contradicted, input.namespace)

@@ -23,7 +23,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
-from server.core import jobs, pg, pg_lease, rmt_carry
+from server.core import instances, jobs, pg, pg_lease, rmt_carry
 from server.core.ch_writes import (
     Partition,
     batched_insert_settings,
@@ -31,9 +31,12 @@ from server.core.ch_writes import (
     partition_of,
 )
 from server.core.error_summary import error_summary
+from server.core.errors import LoomServerError, OverloadedError
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
+from server.core.usage_counts import older_build_margin_s
 from server.insights.domain.audit_verify import REQUEUE_EVENT
+from server.memory.domain import recheck
 from server.memory.domain.record_kinds import KINDS
 from server.memory.domain.sensitivity import receipt_hash
 from server.memory.store import pg_memory, pg_records, protection_gate, review_gate
@@ -116,6 +119,84 @@ def _request_id() -> str:
     return request_id_var.get() or ""
 
 
+class RecheckRolloutRefused(OverloadedError):
+    """503 `rollout_incomplete` — a commit of a row with a recheck time, refused before it
+    wrote anything, while a live process may drop the time (`refuse_recheck_before_rollout`).
+    The call that raised it may have committed something earlier."""
+
+    def __init__(self, message: str, *, retry_after_s: int) -> None:
+        super().__init__(message, retry_after_s=retry_after_s, reason="rollout_incomplete")
+
+
+class RecheckRefusedFirstWrite(RecheckRolloutRefused):
+    """`RecheckRolloutRefused` of a revision's own commit: the revision is not in. A handler
+    whose revision is its call's first write marks it retryable."""
+
+
+# Set once this process read every live process keeping recheck times; one below that
+# afterwards is a rollback, which rule 743 says loses the times.
+_recheck_kept_everywhere = False
+
+
+def _holds_recheck_time(row: Mapping[str, Any]) -> bool:
+    """Whether a commit of `row` waits for the rollout: it holds a recheck time and is not a
+    delete, which no build serves and which carries only its head's time. A redacted row
+    waits too; `memory.redact` rewrites heads in place and never reaches here."""
+    timed = row.get("recheck_at") is not None or bool(row.get("recheck_after_seconds"))
+    return timed and row.get("tombstoned_at") is None
+
+
+async def refuse_recheck_before_rollout(rows: Sequence[Mapping[str, Any]]) -> None:
+    """A build without the recheck columns stores a head as it builds it, so its next
+    version of a row drops the row's recheck time, and its delivery worker cannot publish
+    a head that holds one. While a live process of any deployment beating into this
+    Postgres runs such a build, a commit of a row with a recheck time is refused (503,
+    retry in 30 s), whichever write it is: a set, an update, a restore, an import, a copy,
+    a worker's version (docs/architecture/rolling-upgrades.md, rule 743). The live
+    processes are read here, whatever this process's own `LOOM_DEPLOYMENT` (a CLI run from
+    a host `.env` has none); a read that fails, or finds no live process because none
+    runs, refuses too, but an error the read raises with its own code (503
+    `POSTGRES_UNAVAILABLE`, or 503 `OVERLOADED` for a full connection pool) passes as it
+    would for any other write. A process of such a build that beat within
+    `older_build_margin_s` may still commit while its beats fail or in its shutdown drain,
+    after its stop beat, so the refusal holds until its newest beat is older
+    (`instances.read_below`). Once a process has seen every live process keep the columns,
+    and no older build beat within that margin, it checks no more."""
+    global _recheck_kept_everywhere
+    if _recheck_kept_everywhere or not any(_holds_recheck_time(r) for r in rows):
+        return
+    ch = _default_client()
+    try:
+        live = await instances.read_live(ch, all_deployments=True)
+        older_age_ms, _ = await instances.read_below(ch, recheck.MIGRATION)
+    except LoomServerError:
+        raise  # the store's own answer (an outage, a full pool), as for any other write
+    except Exception as e:  # noqa: BLE001 — an unread fleet refuses what it gates
+        log.warning("recheck rollout check: the live processes were not read: %s", e)
+        live, older_age_ms = [], 0
+    if not live:
+        raise RecheckRolloutRefused(
+            "no live Loom process was read (the read failed, or no server is running), so "
+            "whether every one keeps recheck times is unknown; retry once a server of a "
+            "build that keeps recheck times runs",
+            retry_after_s=30,
+        )
+    if any(int(r["schema_version"] or 0) < recheck.MIGRATION for r in live):
+        raise RecheckRolloutRefused(
+            "a live process of a build that does not keep recheck times still serves; "
+            "retry once the rollout is done (a write already answered may be in: read it "
+            "back first)",
+            retry_after_s=30,
+        )
+    if older_age_ms / 1000 <= older_build_margin_s():
+        raise RecheckRolloutRefused(
+            "a process of a build that does not keep recheck times beat moments ago and "
+            "may still commit while it stops; retry once the rollout is done",
+            retry_after_s=30,
+        )
+    _recheck_kept_everywhere = True
+
+
 async def commit(
     rows: Sequence[Mapping[str, Any]],
     *,
@@ -142,6 +223,7 @@ async def commit(
     `AdmissionMoved`."""
     from server.core import idempotency
 
+    await refuse_recheck_before_rollout(rows)
     if _writer is None:
         raise WriterNotWired("no audit writer is wired into this process")
     rid, writer = _request_id(), _writer()

@@ -20,11 +20,13 @@ import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from server.core.datetimes import naive_utc_now
 from server.identity.app.request_scope import request_scope
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 
 # The module, not its names: it imports this package, which may be loading it.
 from server.memory.app import definition_disputes, read_receipts
+from server.memory.domain import recheck
 from server.memory.domain.copy_rules import verified_by_another
 from server.memory.domain.definition_disputes import (
     ALLOWED,
@@ -179,6 +181,7 @@ def _mark(
     others = {c.memory_key: c for d, _ in mine for c in d.claims if c.memory_key != key}
     listed: list[OtherClaim] = []
     cut = False
+    now = naive_utc_now()
     for other_key in sorted(others)[:OTHER_CLAIMS]:
         claim, head = found.claims[other_key]
         body = claim.body
@@ -190,19 +193,19 @@ def _mark(
             body = body[:OTHER_BODY_CHARS] if bodies > 0 else None
         if body is not None:
             bodies -= 1
-        listed.append(
-            OtherClaim(
-                memory_key=claim.memory_key,
-                memory_id=claim.memory_id,
-                version=claim.version,
-                content_sha256=claim.content_sha256,
-                actor=head.actor,
-                term=claim.term,
-                applies_to=dict(claim.applies_to),
-                body=body,
-                source_class=claim.source_class,
-            )
+        other = OtherClaim(
+            memory_key=claim.memory_key,
+            memory_id=claim.memory_id,
+            version=claim.version,
+            content_sha256=claim.content_sha256,
+            actor=head.actor,
+            term=claim.term,
+            applies_to=dict(claim.applies_to),
+            body=body,
+            source_class=claim.source_class,
         )
+        other._recheck_due = recheck.read_fields(head, now)["recheck_due"]
+        listed.append(other)
     state = _state([state for _, state in mine])
     detail = DefinitionDisputeDetail(
         state=state,

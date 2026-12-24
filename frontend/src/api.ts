@@ -924,6 +924,12 @@ export interface MemoryDetail extends FactScopeFields, DecisionTrustFields {
   verified_by?: string;
   verified_at?: string | null;
   verification?: VerificationState;
+  /** When the writer asked for the fact to be checked again, and the cadence a
+   *  confirmation moves that time on by (absent for none); `recheck_due` once the time
+   *  has passed on a current row, which is still served. */
+  recheck_at?: string | null;
+  recheck_after_seconds?: number;
+  recheck_due?: boolean;
   /** Only a person may change the row, as on a list entry. */
   protected?: boolean;
   /** The lock in force (memory.lock): `read_only` | `no_delete`; "" when unlocked or lapsed. */

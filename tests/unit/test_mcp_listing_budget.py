@@ -26,7 +26,7 @@ from server.operations.toolsets import (
     _MCP_HIDDEN_OPS,
 )
 from server.settings import settings
-from server.transport import mcp_op
+from server.transport import arg_check, mcp_op
 from server.transport import mcp_tools as mt
 from server.transport.mcp_descriptions import (
     ASSISTANT_TOOL_DESCRIPTIONS,
@@ -789,8 +789,8 @@ CODING_CEILING_END = 10_605
 COMPACT_CEILING_END = 4_052
 CODING_CEILING = 10_603
 COMPACT_CEILING = 4_034
-CORE_CEILING = 5_479
-CORE_CODE_CEILING = 8_948
+CORE_CEILING = 5_517
+CORE_CODE_CEILING = 8_986
 
 # The `context` listing: `loom_search`, `loom_fetch` and `loom_query`, each with its fixed
 # set of options and its WHAT / WHEN / WHEN NOT / RETURNS / LIMITS / EXAMPLE text, and
@@ -804,6 +804,8 @@ CORE_CODE_CEILING = 8_948
 # options, each listed as an object alone with a sentence that names its options),
 # `loom_fetch` at 672 (33 of them its `links` option, listed the same way, and 4 the items
 # its LIMITS line admits with `links`), `loom_query` at 887 and `loom_op` at 230 and 228.
+# The core write tool's recheck fields (38 tokens) count in the two `core+context` ceilings
+# as in `core`'s.
 CONTEXT_CEILING_END = 3_550
 CONTEXT_SEARCH_END = 1_600
 CONTEXT_FETCH_END = 700
@@ -817,8 +819,8 @@ CODING_CONTEXT_END = CODING_CEILING_END - 877 - 216 + CONTEXT_CEILING_END + 200
 # the `links` description gains when `links.derived` is served.
 CONTEXT_FETCH_HEADROOM = 20
 CONTEXT_CEILING = 3_112
-CORE_CONTEXT_CEILING = 7_396
-CORE_CODE_CONTEXT_CEILING = 10_866
+CORE_CONTEXT_CEILING = 7_434
+CORE_CODE_CONTEXT_CEILING = 10_904
 CODING_CONTEXT_CEILING = 12_808
 # The `coding+context` listing of a plugin that loads on demand, with no repository
 # header: the `coding` plugin listing, `loom_fetch`, `loom_query` and the `context` texts
@@ -882,6 +884,9 @@ def test_listing_budget_chars_over_four():
     # on the coding listing: no curated listing carries the diagram op.
     # `repo_group` on code.search, code.grep and code.symbol, with the code.search
     # sentence that names it and the op its names come from (40 tokens).
+    # The write tool carries the recheck fields on every listing here but `coding` (38
+    # tokens): an agent that writes a fact about the world sets when it wants the fact
+    # looked at again.
     # `repo_group` on code.callers, with the clause on its `cross_repo` block (40 tokens).
     # `loom_search`'s last sentence names knowledge.grep and knowledge.search (34 tokens),
     # on every listing here: no curated listing carries the op a string or a regex in
@@ -978,7 +983,7 @@ def test_listing_budget_chars_over_four():
     # run.complete's `memories_misled`, and its text on the calls that only report (64
     # tokens): an agent says which memory sent it the wrong way, and one whose run its
     # plugin or application ends must know it reports rather than closes.
-    assert _tok({"tools": _listing("atomic", False)}) <= 5_925
+    assert _tok({"tools": _listing("atomic", False)}) <= 5_963
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.
     # The longest is the core write tool's, with the review rule's sentence.
@@ -1586,3 +1591,27 @@ def test_memory_set_explains_repository_tags_without_tagging_unrelated_facts(too
     assert "For a fact about the primer's repository" in description
     assert "`repo:<id>` tag" in description
     assert "omit that tag for unrelated facts" in description
+
+
+def test_a_coding_listing_leaves_the_recheck_fields_out_of_memory_set():
+    """The coding roster sits at its end-state ceiling; the calls still take the fields."""
+    recheck = {"recheck_at", "recheck_after_seconds", "clear_recheck"}
+
+    def props(tools, name):
+        tool = next(t for t in tools if t["name"] == name)
+        return set(tool["inputSchema"]["properties"])
+
+    assert recheck <= props(_listing("core", False), "loom_memory_set")
+    assert recheck <= props(_listing("atomic", False), "loom_memory_set")
+    coding = [_listing("coding", False), _listing("coding", False, "plugin")]
+    for toolset in ("coding+tracker", "core+coding", "coding+context"):
+        coding.append(asyncio.run(mt._tools_descriptor(toolset=toolset)))
+    for tools in coding:
+        assert not recheck & props(tools, "loom_memory_set")
+    # A call checks its arguments against the op's model, whatever the listing: the fields
+    # are neither refused nor answered as ignored.
+    args = {"org": "o", "namespace": "n", "agent": "a", "memory_key": "k", "value": "v"}
+    args |= {"recheck_after_seconds": 60, "recheck_at": "2027-01-04T00:00:00Z"}
+    for name in ("memory.set", "memory.pin"):
+        assert arg_check.named_argument_error(OPS[name], args) is None
+        assert "ignored_args" not in arg_check.response_body(OPS[name], args, {"version": 1})

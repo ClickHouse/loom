@@ -5,6 +5,7 @@ import {
   type MemoryDetail,
   pinMemory,
   rowIdentity,
+  setMemory,
   unpinMemory,
   verifyMemory,
 } from "./api";
@@ -147,6 +148,88 @@ describe("pinMemory", () => {
     const kept = ["infra", "source_role:assistant", "source_role:user"];
     expect((await pinBody({ ...row, kept_tags: kept })).tags).toEqual(kept);
     expect((await pinBody({ ...row, kept_tags: [] })).tags).toEqual(["infra", "prod"]);
+  });
+});
+
+describe("setMemory", () => {
+  async function setBody(opts: Parameters<typeof setMemory>[3]): Promise<Record<string, unknown>> {
+    vi.stubGlobal("localStorage", {
+      getItem: vi.fn(() => null),
+      setItem: vi.fn(),
+      removeItem: vi.fn(),
+      clear: vi.fn(),
+      key: vi.fn(() => null),
+      length: 0,
+    });
+    const fetchMock = vi.fn(
+      async (..._args: Parameters<typeof fetch>): Promise<Response> =>
+        new Response(JSON.stringify({ version: 4, pinned: false }), { status: 200 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    await setMemory({ org: "dev", namespace: "local", agent: "loom-ui" }, "release/blocker", "v", opts);
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe("/v1/memory.set");
+    return JSON.parse(String(init?.body));
+  }
+
+  // The drawer's tag and expiry changes send the row's own recheck time back, which keeps it.
+  it("sends the recheck time and cadence it is given, and neither when it is given none", async () => {
+    expect(await setBody({ recheckAt: "2026-12-09 15:00:00", recheckAfterSeconds: 604800 })).toMatchObject({
+      recheck_at: "2026-12-09 15:00:00",
+      recheck_after_seconds: 604800,
+    });
+    const oneOff = await setBody({ recheckAt: "2026-12-09 15:00:00", recheckAfterSeconds: 0 });
+    expect(oneOff.recheck_at).toBe("2026-12-09 15:00:00");
+    expect(oneOff).not.toHaveProperty("recheck_after_seconds");
+    const none = await setBody({ recheckAt: null });
+    expect(none).not.toHaveProperty("recheck_at");
+    expect(none).not.toHaveProperty("recheck_after_seconds");
+  });
+
+  // ...with the other fields of the row they restate, which a version without them resets,
+  // under the tags and expiry the change names.
+  it("sends the fields of the row it restates under the ones it names", async () => {
+    const row: MemoryDetail = {
+      found: true,
+      value: "v",
+      memory_type: "semantic",
+      confidence: 0.7,
+      version: 3,
+      pinned: false,
+      created_at: "2026-12-01T09:00:00Z",
+      tags: ["release"],
+      entities: ["acme"],
+      source_trace: "memory:team/vendor",
+      source_class: "imported",
+      sensitivity: "high",
+      valid_at: "2026-12-06 09:00:00",
+      valid_to: "2026-12-08 09:00:00",
+      char_limit: null,
+    };
+    const body = await setBody({ row, tags: ["release", "ops"], ttlSeconds: 3600 });
+    expect(body).toMatchObject({
+      memory_key: "release/blocker",
+      value: "v",
+      tags: ["release", "ops"],
+      ttl_seconds: 3600,
+      entities: ["acme"],
+      confidence: 0.7,
+      sensitivity: "high",
+      source_trace: "memory:team/vendor",
+      source_class: "imported",
+      valid_at: "2026-12-06 09:00:00",
+      valid_to: "2026-12-08 09:00:00",
+    });
+    const plain = await setBody({ tags: ["release"] });
+    for (const field of ["confidence", "sensitivity", "source_trace", "valid_at", "valid_to"]) {
+      expect(plain).not.toHaveProperty(field);
+    }
+  });
+
+  // ...with the hash of the text they restate, so a row whose text changed refuses them.
+  it("sends the hash it is given as if_match_sha256, and none when it is given none", async () => {
+    expect((await setBody({ ifMatchSha256: "abc" })).if_match_sha256).toBe("abc");
+    expect(await setBody({})).not.toHaveProperty("if_match_sha256");
   });
 });
 

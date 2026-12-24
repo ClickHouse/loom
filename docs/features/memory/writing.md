@@ -531,6 +531,114 @@ $ loom call memory.set org=dev namespace=local agent=coder memory_key=sprint-cac
 `memory.touch` changes the expiry of a row that is already stored, without a new value.
 `clear_expiry=true` on `memory.set` drops a live expiry.
 
+## Facts to recheck
+
+A fact about the world can stop being true with nothing to mark the change: a price, an
+owner, another system's setting. Its writer rarely knows the date, so an expiry would
+take the fact out of reads while it may still hold. A recheck time flags it instead. Past
+the time the row is still served, and every read says it is due for a fresh look.
+
+`memory.set`, `memory.pin`, `memory.update` and `memory.update_by_id` take three fields:
+
+| Field                   | What it sets                                                                               |
+| ----------------------- | ------------------------------------------------------------------------------------------ |
+| `recheck_after_seconds` | A cadence: the row is due that long from now, and again that long after each confirmation. |
+| `recheck_at`            | One date. With `recheck_after_seconds` it is the first date of the cadence.                |
+| `clear_recheck`         | Drops both. Sent with either field above, the write answers 422.                           |
+
+Over MCP, `loom_memory_set` lists the three fields except on a listing with a `coding`
+part, and `loom_memory_update` lists none of them; every call accepts them, `memory.pin`
+included ([MCP toolsets](../../reference/mcp.md#toolsets)).
+
+A vendor's rate limit holds until the vendor changes it, so the writer asks to look at
+it again in a week:
+
+```console
+$ loom call memory.set memory_key=vendor/rate_limit \
+    value='The Acme payments API allows 600 requests a minute per key.' \
+    recheck_after_seconds=604800
+```
+
+A week later the row is due. `memory.get` and `memory.get_by_id` answer
+`recheck_due: true` beside `recheck_at` and `recheck_after_seconds`. A `memory.search` hit
+carries `recheck_due: true` and `use_guidance.next_step` `recheck_source` with the reason
+`source_recheck_needed`, the reason a changed source gives, beside `freshness.recheck: due`,
+which tells the two apart; a dispute or a retired row still decides first. `memory.for_file`
+marks the row's line `(recheck due)`, `context.pack` marks it `recheck_due=true`, and
+`memory.ask` names the due keys it cited under `recheck_due_keys`, the id of a passage of a
+long value's chunks among them when a row of its key that the caller may read is due: the
+writers of a key share its chunks. `memory.get` of that passage's id answers
+`recheck_due: true` when a row of its key that the caller may read is due, whichever
+agent wrote it. The row is listed under the kind `recheck_due` in
+[the worklist](../namespaces-and-sharing.md#the-worklist).
+
+The agent or a person checks the limit at its source. If it still holds, they confirm it:
+
+```console
+$ loom call memory.verify memory_key=vendor/rate_limit agent=<writer agent>
+```
+
+The attestation writes a version that names who confirmed it in `verified_by`, which
+`memory.history` lists, and moves the time a week on from then. A restatement of the
+same value on `memory.set`, or on `memory.bulk_set` for an active row, or a new value on
+`memory.set`, `memory.update` or `memory.update_by_id`, confirms the row the same way. A
+batch's restatement that changes nothing else writes the stored row again with only the
+time moved, as `memory.verify` does: the entry's own tags, files, validity and
+confidence do not replace the row's, and the entry answers as unchanged. A batch's
+restatement leaves the time of a conflicted row, of a row past its expiry or its
+`valid_to`, and of every row while the review rule or a writer's review decides the
+batch; a batch entry that writes a version over such a row confirms it, as `memory.set`
+does. On a row with a one-off `recheck_at` and no cadence, a confirmation clears a date
+that has passed and keeps one still ahead. If the limit changed, write the new value: it
+supersedes the old one as any revision does, and the cadence starts again from it. A
+write that sends the row's own `recheck_at` and `recheck_after_seconds` back keeps the
+time where it is. A touch, a lock, a status change and a tags-only update leave the time
+as it is, and so does the rewrite of a decision's attestation that Loom makes from the
+decision's review records when the two disagree: a `memory.verify` of a decision that
+answers an error may have recorded the confirmation before it failed, so send it again
+to move the time. A `read_only` lock refuses a recheck field that would change the row's
+time: `memory.set` and `memory.pin` answer 423 with `refused_action` `expire`, as for an
+expiry, and `memory.update` refuses every revision of such a row.
+
+A recheck time never takes a row out of service. A row past its `valid_to` drops from
+search, and one past its expiry from `memory.get` and search (`memory.list` and
+`memory.bulk_get` serve it until the expiry sweep), whatever its recheck time. A row that is
+no longer current is never due: superseded, rejected, a duplicate or a proposal, redacted,
+or past its expiry or its `valid_to`. Whether a row is due is a question about now: an
+answer for another time (`known_as_of`, `as_of`) says nothing of it, so `memory.get` and
+`memory.get_by_id` answer `recheck_due: false` there and a search hit carries none.
+Accepting a proposal attests its text, so it confirms the row as `memory.verify` does; a
+writer keeping its own capture attests nothing and keeps the time, as a reopen does. A
+kept capture that replaces another row of the same writer starts with the capture's own
+recheck time, none unless the capture set one: the replaced row's time ends with it.
+`memory.copy_to`, `memory.cross_promote` and a copy rule carry the source's recheck time to
+the copy, and a confirmation of a cadence never brings the date the writer set forward.
+The `scope='shared'` copy `memory.promote` writes holds no recheck time, so a hit on it
+carries no `recheck_due`: the row it was promoted from carries the time. A
+`memory.set` whose value the store already holds under another key writes nothing there
+(`merged_into_key`, `noop`), so it sets no recheck time either: set it on the key that
+holds the value. Under the Postgres authority, while a process of a build without recheck
+times still serves during a rolling upgrade, a write that stores a row with a recheck
+time (a set, an update, a restore, an import, a copy, or a worker's version of such a
+row) answers 503 (`reason: "rollout_incomplete"`) with a 30-second retry: that build
+would drop the time on its next version of the row. A `memory.bulk_set` restatement's
+confirmation is not retried: the batch answers with `recheck_unconfirmed` among its
+`degraded` notes and the row stays due. A delete and `memory.redact` are
+served; a redacted row that holds a time waits like any other
+([rolling upgrades](../../architecture/rolling-upgrades.md)). `recheck_unconfirmed` has
+other causes on any deployment: the row's head moved after the batch read it, the
+blacklist's matcher was too busy to check the stored value, the write policy changed
+after the batch read it (under the Postgres authority), or the confirmation's write
+failed. The row is then still due, unless the write landed and only its answer was lost:
+read the row back, and send the entry again to confirm it. A stored value a blacklist
+pattern now refuses is not confirmed either, and says so the same way; as with
+`memory.set`, which refuses its restatement, sending it again confirms nothing until the
+value changes. A value the batch's regex budget left unchecked is confirmed by a smaller
+batch; one too long to check by itself, only by `memory.verify`.
+`memory.update` answers that 503 as retryable only when its own revision was refused; one
+a later step of the call raised comes after the revision is in, so read the memory back
+before sending it again.
+
 ## Undecided, or only for this session or branch
 
 A save is a decided fact that applies everywhere. Two fields of `memory.set`, `memory.pin`
@@ -1851,8 +1959,12 @@ sends none; the same value with any of those changed is `memory.revised`. A retr
 same fields is a restatement and sends nothing; a retry that recomputes a relative expiry
 (`ttl_seconds`, a type's retention, the sensitive-data retention) moves `expires_at` and
 is `memory.revised`. `memory.bulk_set` skips any entry whose value equals the live row's:
-it writes no version and sends no event, even when the entry's tags, expiry or confidence
-differ. In one `memory.bulk_set`, a key that an earlier entry of the batch wrote is
+it writes no version and sends no event, even when the entry's tags or confidence differ.
+An entry that sets `ttl_seconds`, names another sensitivity, adds a pin or carries tags
+that change its scope writes a version, which is `memory.revised`. One that only confirms
+the row's recheck time ([facts to recheck](#facts-to-recheck)) writes the stored row again
+with the time moved and sends no event, as `memory.verify` does.
+In one `memory.bulk_set`, a key that an earlier entry of the batch wrote is
 `memory.revised`; if the batch's lookup of live keys fails, its revisions are announced as
 `memory.written`. A merge (`merged_into_key`) writes no version at your key and sends no
 event; neither does a dry run or a refused write.

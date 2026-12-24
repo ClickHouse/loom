@@ -97,6 +97,18 @@
         "open_conflicts": null
       },
       {
+        "kind": "recheck_due",
+        "total": 0,
+        "truncated": false,
+        "reason": "The row is past the recheck time its writer set and is still served: the fact may have changed without notice. Check it at its source, then verify it, which moves or clears the time, or update it with what is true now.",
+        "settle_op": "memory.verify",
+        "settle_role": "writer",
+        "listing_role": "viewer",
+        "capped": false,
+        "groups_total": null,
+        "open_conflicts": null
+      },
+      {
         "kind": "review",
         "total": 0,
         "truncated": false,

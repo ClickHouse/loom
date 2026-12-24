@@ -2825,7 +2825,11 @@ every namespace, so the org's memory intake waits, and its conflict resolution a
 projection repair pause, until its recovery worker abandons the saga. Run
 `loom reconcile` and `loom erasure-re-verify` for a session erasure on the newer build,
 and request again each session erasure the previous build abandoned once the newer build
-serves (rule 219). A namespace erasure the previous build runs leaves the
+serves (rule 219). Under the Postgres authority, a rollback to a build without recheck
+times loses the times the newer build set: the previous build's next version of such a
+memory drops them, and its delivery worker parks a revision that holds one; once the
+newer build serves again, retry the parked deliveries and set the lost times again
+(rule 743). A namespace erasure the previous build runs leaves the
 namespace's promoted rows live; step 14 of the upgrade procedure lists them once the newer build serves again (rule 45).
 After a rollback to a build without bot token maximums, every bot's tokens last an hour,
 and a bot that build saves keeps 3600 as its maximum; reapply a shorter or longer one

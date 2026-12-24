@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace as NS
 from typing import Any
 
@@ -159,6 +159,40 @@ def test_another_users_procedure_is_never_auto_injected(
     assert out.procedure_keys == ["procedure_mine"]
     assert "teammates" not in out.rendered
     assert f"[ns/mine by={mine}]" in out.sections["procedures"]
+
+
+def test_a_procedure_past_its_recheck_time_says_so_in_the_procedures_section(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core.datetimes import naive_utc_now
+    from server.memory.domain.use_guidance import guidance_for_row
+
+    _dead_sections(monkeypatch, "handle_procedure_match")
+    due = guidance_for_row(
+        {
+            "status": "active",
+            "source_class": "asserted",
+            "source_trace": "",
+            "source_resource_id": "",
+            "requires_review": 0,
+            "verified_by": "",
+            "recheck_at": naive_utc_now() - timedelta(days=1),
+        },
+        code_state="not_applicable",
+    )
+    with acting_as(ME):
+        mine = writer_actor()
+        matched = _two_procedures(mine)
+        matched.matches[1].use_guidance = due
+
+        async def _match(inp: Any) -> Any:
+            return matched
+
+        monkeypatch.setattr("server.memory.app.procedure.handle_procedure_match", _match)
+        out = _pack(query="Resume work on the release", only_sections=["procedures"])
+
+    assert f"[ns/mine by={mine} recheck_due=true]" in out.sections["procedures"]
+    assert f"[ns/mine by={mine} recheck_due=true]" in out.rendered
 
 
 def test_with_auth_off_every_matched_procedure_is_still_injected(

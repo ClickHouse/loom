@@ -103,8 +103,9 @@ DIAGNOSTIC_KEYS: frozenset[str] = frozenset(
 # else says for a row whose `next` is empty (a shared row whose copy no read returned or
 # that the same search at the largest body budget does not serve whole, and under
 # search.query any shared row); every other hit leaves it off. A conversation section
-# whose words ranking scored only the newest months says so (`lexical_truncated`).
-KEEP_WHEN_SET: frozenset[str] = frozenset({"body_truncated", "lexical_truncated"})
+# whose words ranking scored only the newest months says so (`lexical_truncated`). A row
+# past its recheck time says so (`recheck_due`), and one that is not says nothing.
+KEEP_WHEN_SET: frozenset[str] = frozenset({"body_truncated", "lexical_truncated", "recheck_due"})
 
 # Keys whose empty value still carries meaning to a reader (a list that is
 # empty says "none"), so they survive the empty-value drop.

@@ -251,9 +251,21 @@ export async function setMemory(
      *  current char_limit and pass it back. 422 CHAR_LIMIT_EXCEEDED on
      *  overflow. */
     charLimit?: number | null;
+    /** The recheck time and cadence to store. A restatement with none moves the row's time
+     *  as a confirmation; sending the row's own keeps it where it is. */
+    recheckAt?: string | null;
+    recheckAfterSeconds?: number | null;
+    /** The row, read with `getMemory`, that the write restates: memory.set builds the
+     *  version from its input, so its fields (`rowFields`) go back with it, under the ones
+     *  this call names. Left out, they reset on the new row. */
+    row?: MemoryDetail;
+    /** The hash of the text the write restates: a row that holds other text refuses it
+     *  with 409 `PRECONDITION_FAILED`. */
+    ifMatchSha256?: string;
   } = {},
-): Promise<{ version: number; pinned: boolean }> {
+): Promise<{ version: number; pinned: boolean; content_sha256?: string }> {
   const body: Record<string, unknown> = {
+    ...(opts.row ? rowFields(opts.row) : {}),
     ...id,
     memory_key: key,
     value,
@@ -272,7 +284,11 @@ export async function setMemory(
   if (opts.charLimit != null) {
     body.char_limit = opts.charLimit;
   }
-  return post<{ version: number; pinned: boolean }>("/v1/memory.set", body);
+  if (opts.recheckAt) body.recheck_at = opts.recheckAt;
+  if (opts.recheckAfterSeconds) body.recheck_after_seconds = opts.recheckAfterSeconds;
+  if (opts.ifMatchSha256) body.if_match_sha256 = opts.ifMatchSha256;
+  // `content_sha256` is the hash of the text written.
+  return post<{ version: number; pinned: boolean; content_sha256?: string }>("/v1/memory.set", body);
 }
 
 /** The source classes a write may declare (`server.memory.domain.provenance`); the

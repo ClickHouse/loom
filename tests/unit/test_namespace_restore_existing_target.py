@@ -10,6 +10,7 @@ import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -732,3 +733,111 @@ async def test_a_restore_refusal_carries_the_hash_of_a_high_row(wire, monkeypatc
     (entry,) = refused.value.extra["held"]
     assert entry["content_sha256"] == sha256_value(_HELD_TEXT)
     assert sha256_value(_HELD_TEXT) in refused.value.message
+
+
+def _rollout_restore(
+    wire: Any, monkeypatch: pytest.MonkeyPatch, *, existing: bool, redacted: bool
+) -> tuple[_CH, NamespaceRestoreInput, list[int], list[dict[str, Any]]]:
+    """An administrator's restore whose memories take the Postgres path, one memory per
+    batch, of an untimed memory and then one with a recheck time (`redacted`: a redacted
+    one), while a live process runs a build below the recheck migration. Returns the
+    client, the input, the batches committed and the audit rows."""
+    from server.core import instances
+    from server.identity.api.models import _SnapshotMemoryRow
+    from server.memory.app import snapshot_rows as memory_snapshot
+    from server.memory.app import suite_holds
+    from server.memory.domain import recheck
+    from server.memory.store import pg_memory, pg_publish
+    from server.observability import audit as _audit
+    from server.settings import settings
+
+    install, grants = wire
+    grants[(ORG, NS, "owner@x")] = Role.ADMIN
+    ch = install(_deleted_row() if existing else None, "owner@x", Role.ADMIN)
+    committed: list[int] = []
+    audited: list[dict[str, Any]] = []
+
+    async def _live(_ch: Any, *, all_deployments: bool = False) -> list[dict[str, Any]]:
+        return [{"schema_version": recheck.MIGRATION}, {"schema_version": recheck.MIGRATION - 1}]
+
+    async def _below(_ch: Any, _migration: int) -> tuple[int, bool]:
+        return 10**12, False
+
+    async def _commit(rows: Any, **_k: Any) -> None:
+        # Where a Postgres commit checks the rollout, before it writes anything.
+        await pg_publish.refuse_recheck_before_rollout(rows)
+        committed.append(len(rows))
+
+    async def _none(*_a: Any, **_k: Any) -> Any:
+        return set()
+
+    async def _record(*_a: Any, subject: dict[str, Any], **_k: Any) -> str:
+        audited.append(subject)
+        return ""
+
+    # The memory rows take the Postgres path; the directory row and the grant stay on the
+    # client, whose inserts the test reads, as the registry's own reads would need a
+    # Postgres.
+    monkeypatch.setattr(memory_snapshot, "pg", SimpleNamespace(enabled=lambda: True))
+    monkeypatch.setattr(settings, "pg_restore_batch_rows", 1)
+    monkeypatch.setattr(pg_publish, "_recheck_kept_everywhere", False)
+    monkeypatch.setattr(pg_publish, "_default_client", lambda: ch)
+    monkeypatch.setattr(instances, "read_live", _live)
+    monkeypatch.setattr(instances, "read_below", _below)
+    monkeypatch.setattr(pg_memory, "erased_ids", _none)
+    monkeypatch.setattr(suite_holds, "held_now", _none)
+    monkeypatch.setattr(namespace_snapshot.memory_snapshot.store, "insert_memory_versions", _commit)
+    monkeypatch.setattr(_audit, "emit_strict", _record)
+    base = {
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "run_id": "-",
+        "memory_type": "semantic",
+        "confidence": 1.0,
+        "source_trace": "",
+        "pinned": False,
+    }
+    memories = [
+        _SnapshotMemoryRow(
+            **base,
+            memory_id="33333333-3333-3333-3333-333333333333",
+            memory_key="untimed",
+            value=json.dumps("kept as it is"),
+        ),
+        _SnapshotMemoryRow(
+            **base,
+            memory_id="44444444-4444-4444-4444-444444444444",
+            memory_key="timed",
+            value=json.dumps("checked weekly"),
+            recheck_at=datetime(2030, 1, 1),
+            recheck_after_seconds=7 * 86_400,
+            redacted_at=datetime(2026, 1, 1) if redacted else None,
+        ),
+    ]
+    inp = _restore_input()
+    payload = inp.payload.model_copy(update={"memories": memories, "memory_count": 2})
+    return ch, inp.model_copy(update={"payload": payload}), committed, audited
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("existing", [True, False], ids=["soft-deleted", "fresh"])
+@pytest.mark.parametrize("redacted", [False, True], ids=["timed", "redacted-timed"])
+async def test_a_restore_the_recheck_rollout_refuses_leaves_the_target_as_it_was(
+    wire, monkeypatch, existing: bool, redacted: bool
+) -> None:
+    """Fails when a Postgres restore that the recheck rollout refuses with a 503 first
+    creates or reactivates its target, writes the caller's admin grant, commits a batch
+    of the payload or records itself as done, or lets through a redacted row that holds
+    a time: the same snapshot restores whole later."""
+    from server.core.errors import OverloadedError
+
+    ch, inp, committed, audited = _rollout_restore(
+        wire, monkeypatch, existing=existing, redacted=redacted
+    )
+
+    with pytest.raises(OverloadedError) as refused:
+        await namespace_snapshot.handle_namespace_restore(inp)
+
+    assert refused.value.extra["retry_after_s"] == 30
+    assert (ch.inserts, committed, audited) == ([], [], [])

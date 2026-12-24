@@ -560,7 +560,7 @@ async def test_the_bulk_audit_counts_a_conflict_only_once_its_mark_landed(monkey
 
     audited: list[list[str]] = []
 
-    async def audit(input, rows, plan) -> None:
+    async def audit(input, rows, plan, **_kw) -> None:
         audited.append(list(plan.conflicted))
 
     monkeypatch.setattr(conflicts, "mark_peers_conflicted", mark)

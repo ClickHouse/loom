@@ -20,6 +20,7 @@ from server.core.ch_params import chunks
 from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.read_scope import ReadFilters, scope_and
+from server.memory.domain import recheck
 from server.memory.domain.capture_review import VISIBLE_PROPOSAL_SQL
 from server.memory.domain.temporal_sql import DUPLICATE_SQL
 from server.memory.domain.trust import STALE_SQL
@@ -38,6 +39,8 @@ from server.memory.store.served import by_key_sql
 KIND_SQL: dict[str, str] = {
     "conflict": "status = 'conflicted'",
     "stale_verification": "status IN ('active', 'conflicted') AND " + STALE_SQL,
+    # Only a current row, as a read serves `recheck_due` (`recheck.current`).
+    "recheck_due": f"recheck_at IS NOT NULL AND recheck_at <= now() AND {recheck.CURRENT_SQL}",
     "proposal": "status = 'proposed'",
     DUPLICATE: DUPLICATE_SQL,
 }

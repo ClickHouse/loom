@@ -959,6 +959,9 @@ stale_term: 1 waiting, settled by admin (namespace.confirm_ontology)
 report: 2 waiting, settled by admin (knowledge.reports.update)
   Someone reported that knowledge is missing, incorrect or outdated, and the report is open, taken or waits for evidence. A namespace admin takes it, then resolves it with the revision that corrected the target or dismisses it with a reason.
   read one with `loom reports show REF --namespace support` (REF: a row's first cell, listed with `--kind report`)
+recheck_due: 1 waiting, settled by writer (memory.verify)
+  The row is past the recheck time its writer set and is still served: the fact may have changed without notice. Check it at its source, then verify it, which moves or clears the time, or update it with what is true now.
+  settle one with `loom call memory.verify --namespace support` (add `--help` for its fields; this command's `--json` prints each row's ids)
 review: 2 waiting, settled by writer (stewardship.review)
   The item is under stewardship and its review needs a person: no review is recorded, the content changed since the last one, the last one asked for a correction or for evidence, the review ran out, or the item is unavailable. A signed-in person who can write the namespace records a review; an agent's token cannot. An unavailable item leaves the list when it is live again or an admin ends its stewardship.
   read one with `loom stewardship show --kind KIND REF --namespace support` (REF: a row's first cell, listed with `--kind review`; KIND: its target's kind, memory or document; a memory also takes `--agent AGENT`, the agent in its brackets)

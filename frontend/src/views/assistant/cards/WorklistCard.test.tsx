@@ -973,6 +973,49 @@ describe("Assistant: the worklist card", () => {
     expect(card).not.toHaveTextContent(NOT_LISTED_HERE);
   });
 
+  it("lists the rows past their recheck time under their own heading", async () => {
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [kind("conflict", 2), kind("recheck_due", 1, { settle_op: "memory.verify", settle_role: "writer" })],
+      items: [...WORKLIST.items, item({ kind: "recheck_due", memory_id: "r1", memory_key: "vendor/rate_limit" })],
+      entries: [],
+    });
+    const [row] = rowsOf(card, "Due for a recheck");
+    expect(row).toHaveTextContent("vendor/rate_limit");
+  });
+
+  // Fails when a due row opens nothing, the Review queue, or a copy of the key under another
+  // writer, even once its own row is gone: the drawer it opens offers Still true
+  // (MemoryInspector.events.test.tsx), and opened exact it hides a namesake
+  // (MemoryInspector.lifecycle.test.tsx).
+  it("a due row opens the drawer under the writer's exact identity", async () => {
+    const navigate = vi.fn();
+    useStore.setState({ navigate });
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [...WORKLIST.kinds, kind("recheck_due", 1, { settle_op: "memory.verify", settle_role: "writer" })],
+      items: [
+        ...WORKLIST.items,
+        item({
+          kind: "recheck_due",
+          memory_id: "r1",
+          memory_key: "vendor/rate_limit",
+          agent: "billing-bot",
+          verified_by: "human:ada",
+        }),
+      ],
+    });
+    const [row] = rowsOf(card, "Due for a recheck");
+    await userEvent.click(within(row).getByRole("button", { name: "Open memory vendor/rate_limit" }));
+    expect(useStore.getState()).toMatchObject({
+      inspectedMemoryKey: "vendor/rate_limit",
+      inspectedAgent: "billing-bot",
+      inspectedOwner: { user_id: "-", session_id: "-" },
+      inspectedScope: { exact: true },
+    });
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
   it("opens a review at its item on the Stewardship tab", async () => {
     const navigate = vi.fn();
     useStore.setState({ navigate });
@@ -1833,8 +1876,9 @@ describe("Assistant: the worklist card", () => {
     expect(sla).not.toHaveTextContent(/Served|runs/);
   });
 
-  // Fails when the link calls `inspect` without the row's agent, user or session, leaves
-  // the drawer's section unset, or shows on an unlinked card or for a row with no run.
+  // Fails when the link calls `inspect` without the row's agent, user or session, or not
+  // exactly, leaves the drawer's section unset, or shows on an unlinked card or for a row
+  // with no run.
   it("opens the served revisions of an item", async () => {
     const navigate = vi.fn();
     useStore.setState({ navigate });
@@ -1858,6 +1902,7 @@ describe("Assistant: the worklist card", () => {
       inspectedMemoryKey: "deploy/window",
       inspectedAgent: "release-bot",
       inspectedOwner: { user_id: "ada", session_id: "s-9" },
+      inspectedScope: { exact: true },
       inspectedSection: "served",
     });
     // A proposal's runs open the drawer too, and its key still opens the Review queue.

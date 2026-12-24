@@ -27,7 +27,7 @@ from server.identity.domain.read_scope import (
     scope_and,
     scope_where,
 )
-from server.memory.domain import fact_scope, memory_stage, record_kinds
+from server.memory.domain import fact_scope, memory_stage, recheck, record_kinds
 from server.memory.domain.capture_review import SIBLING_SUFFIX
 from server.memory.domain.delete_marks import (
     DELETE_VERSION_TRACE,
@@ -864,6 +864,7 @@ _GUIDANCE_COLUMNS = (
     "redacted_at",
     "expires_at",
     "valid_to",
+    "recheck_at",
     "tags",
     "files",
     "source_resource_id",
@@ -950,6 +951,80 @@ async def guidance_heads(keys: Sequence[IdentityKey]) -> dict[IdentityKey, dict[
     columns = ", ".join(_GUIDANCE_COLUMNS)
     rows = await _head_columns(keys, f"{columns}, {PROCEDURE_GUIDANCE_FIELDS}")
     return {identity_key(r): r for r in rows}
+
+
+# What a head's recheck state is read from (`recheck.read_fields`).
+_RECHECK_HEAD_COLUMNS = (
+    "memory_key",
+    "recheck_at",
+    "status",
+    "redacted_at",
+    "expires_at",
+    "valid_to",
+)
+
+
+# The heads of one key `key_recheck_heads` reads at most, current ones with a recheck time
+# first, then the others with one, the earliest first: a passage is due when one of them is.
+# not a setting: it bounds an advisory read, and a key held by more writers with a time
+# than this is read in part whatever the number
+RECHECK_HEADS_LIMIT = 64
+
+
+async def key_recheck_heads(
+    org: str,
+    namespace: str,
+    memory_keys: Sequence[str],
+    *,
+    scope: ReadFilters,
+    agent: str | None = None,
+    user_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """The live head of each of `memory_keys` under every identity of the namespace that
+    `scope` and the request's label scope may read, of `agent` and `user_id` where given,
+    at most `RECHECK_HEADS_LIMIT` of each key, current ones with a recheck time first (a
+    head past its expiry or `valid_to` is never due, so it never crowds out one that is):
+    its key and the columns its recheck state is read from. What a passage of a key's
+    memory.set chunks, which every writer of the key shares, is due by. Under Postgres, the
+    authority's heads."""
+    if not memory_keys:
+        return []
+    if pg.enabled():
+        return await pg_memory.key_recheck_heads(
+            org,
+            namespace,
+            memory_keys,
+            scope=scope,
+            agent=agent,
+            user_id=user_id,
+            limit=RECHECK_HEADS_LIMIT,
+        )
+    params: dict[str, Any] = {
+        "org": org,
+        "keys": sorted(set(memory_keys)),
+        "lim": RECHECK_HEADS_LIMIT,
+    }
+    writer = ""
+    if agent is not None:
+        params["agent"] = agent
+        writer += " AND agent = {agent:String}"
+    if user_id is not None:
+        params["uid"] = user_id
+        writer += " AND user_id = {uid:String}"
+    in_label = await label_scope.where(params, org=org, targets=[namespace])
+    return await _default_client().query_all(
+        f"""
+        SELECT {", ".join(_RECHECK_HEAD_COLUMNS)}
+        FROM loom.memory FINAL
+        PREWHERE org = {{org:String}} AND memory_key IN {{keys:Array(String)}}{writer}
+        WHERE {in_label} AND tombstoned_at IS NULL{scope_and(scope, params)}
+        ORDER BY memory_key, NOT ({recheck.CURRENT_SQL} AND recheck_at IS NOT NULL),
+                 recheck_at IS NULL, recheck_at
+        LIMIT {{lim:UInt32}} BY memory_key
+        {_SEQUENTIAL if read_your_writes_enabled() else ""}
+        """,
+        params=params,
+    )
 
 
 # What a row is dated by: when it happened, as its writer stated it, else its write time.
@@ -1978,7 +2053,8 @@ _BULK_FETCH_SQL = """
             tags, entities, files,
             content_sha256, duplicate_of, superseded_by, recall_count, last_recalled_at,
             verified_by, verified_at, verified_sha256, verified_via, confirmed_at, sensitivity,
-            actor, source_class, lock_mode, lock_reason, lock_until, locked_by, locked_at
+            actor, source_class, lock_mode, lock_reason, lock_until, locked_by, locked_at,
+            recheck_at, recheck_after_seconds, redacted_at
         FROM loom.memory
         WHERE org = {org:String}
           AND /*key*/
@@ -2491,7 +2567,7 @@ async def list_by_namespace(
             status, requires_review, run_id, source_trace, tags, entities, files,
             evidence_count, recall_count, last_recalled_at, sensitivity,
             content_sha256, verified_by, verified_at, verified_sha256, verified_via, confirmed_at,
-            actor, source_class
+            actor, source_class, recheck_at, recheck_after_seconds
         FROM loom.memory FINAL
         WHERE {" AND ".join(where)}
         {order_clause}

@@ -41,6 +41,10 @@ def _stored(value: str = "Alice lives in Berlin", **cols: Any) -> MemoryRow:
     return MemoryRow(**{**base, **cols})
 
 
+def _input(*entries: dict) -> MemoryBulkSetInput:
+    return MemoryBulkSetInput(org="o", namespace="n", agent="a", entries=list(entries))
+
+
 class _Embedder:
     model_name = "fake"
     dim = 2
@@ -285,6 +289,388 @@ async def test_a_repeat_of_a_retired_stored_value_leaves_it(monkeypatch, status)
     state, plan = await _settled(monkeypatch, stored, merge, other, again)
     assert [s.outcome for s in state.steps] == [StepOutcome.KEPT_OUT, StepOutcome.UNCHANGED]
     assert plan.memory_rows == []
+
+
+@pytest.mark.parametrize("status", ["superseded", "rejected", "proposed", "conflicted"])
+async def test_a_replayed_repeat_of_a_row_not_served_active_leaves_its_recheck_time(
+    monkeypatch, status
+) -> None:
+    # Only an active row's restatement confirms it; a replay of another row's bytes after
+    # an entry the conflict check kept out changes neither its status nor its time.
+    from server.memory.app.bulk_rows import StepOutcome
+
+    value = "Alice lives in Berlin"
+    due = (NOW - timedelta(days=1)).replace(tzinfo=None)
+    stored = _stored(value, status=status, recheck_at=due, recheck_after_seconds=7 * 86_400)
+    other = {"memory_key": "k", "value": "Alice lives in Paris"}
+    merge = {0: ConflictResult(verdict="merge", peers=[], existing_memory_id="X")}
+    again = {"memory_key": "k", "value": value}
+    state, plan = await _settled(monkeypatch, stored, merge, other, again)
+    assert [s.outcome for s in state.steps] == [StepOutcome.KEPT_OUT, StepOutcome.UNCHANGED]
+    assert plan.memory_rows == [] and state.confirms == {}
+
+
+async def test_a_replayed_repeat_of_an_active_row_confirms_its_recheck_time(monkeypatch) -> None:
+    # The repeat is unchanged for the batch, which writes nothing for it, and confirms the
+    # stored row once the batch is in (`_bulk_confirm`).
+    from server.memory.app.bulk_rows import StepOutcome
+
+    value = "Alice lives in Berlin"
+    due = (NOW - timedelta(days=1)).replace(tzinfo=None)
+    stored = _stored(value, recheck_at=due, recheck_after_seconds=7 * 86_400)
+    other = {"memory_key": "k", "value": "Alice lives in Paris"}
+    merge = {0: ConflictResult(verdict="merge", peers=[], existing_memory_id="X")}
+    state, plan = await _settled(
+        monkeypatch, stored, merge, other, {"memory_key": "k", "value": value}
+    )
+    assert [s.outcome for s in state.steps] == [StepOutcome.KEPT_OUT, StepOutcome.UNCHANGED]
+    assert plan.memory_rows == [] and state.confirms == {"k": stored}
+
+
+async def test_a_later_value_of_the_key_takes_the_place_of_a_confirmation(monkeypatch) -> None:
+    value = "Alice lives in Berlin"
+    stored = _stored(value, recheck_at=(NOW - timedelta(days=1)).replace(tzinfo=None))
+    again = {"memory_key": "k", "value": value}
+    state, plan = await _settled(
+        monkeypatch, stored, {}, again, {"memory_key": "k", "value": "Alice lives in Paris"}
+    )
+    assert state.confirms == {}
+    (row,) = plan.memory_rows
+    assert row["content_sha256"] == sha256_value("Alice lives in Paris")
+
+
+async def test_a_repeat_that_only_confirms_writes_the_stored_row_with_its_time_moved(
+    monkeypatch,
+) -> None:
+    # The batch counts the repeat unchanged and builds no row for it; the confirmation
+    # writes the stored row again with only the time moved, and re-emits its vectors at the
+    # new version, as memory.verify does.
+    import server.memory.store as memory_repo
+    from server.memory.app import bulk_set
+
+    value = "Alice lives in Berlin"
+    day = timedelta(days=1)
+    clock = NOW.replace(tzinfo=None, microsecond=0)
+    kept = {
+        "tags": ["policy", "team:infra"],
+        "files": ["deploy/README.md"],
+        "concepts": ["deploy"],
+        "entities": ["Alice"],
+        "confidence": 1.0,
+        "source_class": "asserted",
+        "temporal_anchor": clock - 20 * day,
+        "valid_at": clock - 10 * day,
+        "valid_to": clock + day,
+    }
+    stored = _stored(value, recheck_at=clock - day, recheck_after_seconds=7 * 86_400, **kept)
+    entry = {
+        "memory_key": "k",
+        "value": value,
+        "tags": ["team:infra"],
+        "confidence": 0.5,
+        "source_trace": "pipeline:extract",
+        "entities": ["Berlin"],
+    }
+    state, plan = await _settled(monkeypatch, stored, {}, entry)
+    assert (state.steps, plan.memory_rows, plan.embedding_rows) == ([], [], [])
+    assert state.skipped_unchanged == 1 and state.results[0].version == 0
+    assert state.confirms == {"k": stored}
+
+    written: list[tuple[list, list]] = []
+    mirrored: list[tuple[list, dict]] = []
+
+    async def insert(rows: list, heads: list, **kw: Any) -> int:
+        written.append((rows, heads))
+        kw["on_commit"]()
+        return len(rows)
+
+    async def reemit(items: list, *, of_content: dict, **_kw: Any) -> int:
+        mirrored.append((items, of_content))
+        return len(items)
+
+    scheduled: list[Any] = []
+    monkeypatch.setattr(memory_repo, "insert_versions_over_heads", insert)
+    monkeypatch.setattr(memory_repo, "reemit_embedding_rows_for_keys", reemit)
+    monkeypatch.setattr(
+        bulk_set.after_write, "schedule", lambda coro, **_kw: scheduled.append(coro)
+    )
+    await bulk_set._bulk_confirm(None, _input(entry), state)
+    ((rows, heads),) = written
+    (row,) = rows
+    assert heads == [stored] and row["version"] > stored.version
+    assert state.confirmed_rows == rows  # the batch's audit row lists it
+    assert row["recheck_after_seconds"] == 7 * 86_400 and row["recheck_at"] > clock
+    assert {c: row[c] for c in kept} == kept
+    assert row["source_trace"] == stored.source_trace
+    assert mirrored == []  # the vectors follow the answer
+    (mirror,) = scheduled
+    await mirror
+    ((items, of_content),) = mirrored
+    key = (stored.org, stored.namespace, stored.agent, stored.user_id, stored.session_id, "k")
+    assert items == [(key, {"version": row["version"]})]
+    assert of_content == {key: stored.content_sha256}
+
+
+async def test_a_refused_confirmation_is_a_degradation_and_writes_nothing_more(
+    monkeypatch,
+) -> None:
+    # The batch is in; a head that moved since the lookup refuses the copy, the answer
+    # says so among its degradations, and no vector or audit entry follows.
+    import server.memory.store as memory_repo
+    from server.core.errors import OverloadedError
+    from server.memory.app import bulk_set
+    from server.observability import degradations
+
+    value = "Alice lives in Berlin"
+    stored = _stored(value, recheck_at=(NOW - timedelta(days=1)).replace(tzinfo=None))
+    state, _plan = await _settled(monkeypatch, stored, {}, {"memory_key": "k", "value": value})
+
+    async def refuse(*_a: Any, **_kw: Any) -> int:
+        raise OverloadedError("moved")
+
+    def schedule(*_a: Any, **_kw: Any) -> None:
+        raise AssertionError("no vector follows a refused copy")
+
+    monkeypatch.setattr(memory_repo, "insert_versions_over_heads", refuse)
+    monkeypatch.setattr(bulk_set.after_write, "schedule", schedule)
+    await bulk_set._bulk_confirm(None, _input({"memory_key": "k", "value": value}), state)
+    assert any("recheck_unconfirmed" in note for note in degradations.current())
+    assert state.confirmed_rows == []
+
+
+async def test_a_policy_change_after_the_stored_value_is_checked_refuses_the_confirmation(
+    monkeypatch,
+) -> None:
+    # Under Postgres the copy commits at the policy generations the value was checked at:
+    # a blacklist change after the check refuses it, and the row stays due.
+    from server.core import pg
+    from server.memory.app import blacklist_guard, bulk_set
+    from server.memory.store import pg_memory, pg_publish
+    from server.observability import degradations
+
+    value = "Alice lives in Berlin"
+    due = (NOW - timedelta(days=1)).replace(tzinfo=None)
+    stored = _stored(value, recheck_at=due, recheck_after_seconds=7 * 86_400)
+    entry = {"memory_key": "k", "value": value}
+    state, _plan = await _settled(monkeypatch, stored, {}, entry)
+    state.generations = {("", "*"): 1, ("o", "*"): 1, ("o", "n"): 7}
+    current = {("", "*"): 1, ("o", "*"): 1}
+
+    async def checked(**_kw: Any) -> None:
+        current[("o", "*")] = 2  # a blacklist change lands right after the check
+
+    class _Conn:
+        async def execute(self, *_a: Any) -> None:
+            return None
+
+        async def fetch(self, _sql: str, orgs: list, scopes: list) -> list[dict]:
+            return [
+                {"org": o, "scope": s, "generation": current[(o, s)]}
+                for o, s in zip(orgs, scopes, strict=True)
+            ]
+
+    async def commit(rows: list, *, admission: Any, **_kw: Any) -> Any:
+        await pg_memory.check_policy(_Conn(), admission.generations)
+        return NS(deadline=None)
+
+    async def publish(_committed: Any) -> None:
+        return None
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(blacklist_guard, "find_match", checked)
+    monkeypatch.setattr(pg_publish, "commit", commit)
+    monkeypatch.setattr(pg_publish, "publish", publish)
+    with degradations.scoped():
+        await bulk_set._bulk_confirm(None, _input(entry), state)
+        noted = degradations.current()
+    assert any("recheck_unconfirmed" in note for note in noted)
+    assert state.confirmed_rows == []
+
+
+async def test_the_audit_row_lists_a_confirmation_under_the_batchs_trace(monkeypatch) -> None:
+    # A batch that only confirms writes versions; its one audit row names them, with the
+    # batch's source trace, not the one the confirmed row carries.
+    from server.memory.app import bulk_set
+    from server.memory.app.bulk_verdicts import BulkVerdictPlan
+
+    value = "Alice lives in Berlin"
+    stored = _stored(
+        value,
+        recheck_at=(NOW - timedelta(days=1)).replace(tzinfo=None),
+        source_trace="conversation:t1",
+    )
+    entry = {"memory_key": "k", "value": value, "source_trace": "pipeline:extract"}
+    state, _plan = await _settled(monkeypatch, stored, {}, entry)
+    state.confirmed_rows = [
+        {"memory_key": "k", "memory_id": STORED_ID, "source_trace": "conversation:t1"}
+    ]
+    audited: list[tuple[list, Any]] = []
+
+    async def audit(_input: Any, rows: list, _plan: Any, **kw: Any) -> None:
+        audited.append((rows, kw.get("source_trace")))
+
+    monkeypatch.setattr(bulk_set, "_audit_bulk_write", audit)
+    await bulk_set._bulk_audit(_input(entry), state, BulkVerdictPlan())
+    assert audited == [(state.confirmed_rows, "pipeline:extract")]
+
+
+@pytest.mark.parametrize(
+    ("pattern_id", "note"),
+    [
+        ("p1", "the blacklist refuses 1 stored value(s)"),
+        # past the regex budget (`_over_budget`): no pattern refused it
+        ("", "1 stored value(s) too long to check against the blacklist here"),
+    ],
+    ids=["refused", "unchecked"],
+)
+async def test_a_stored_value_the_blacklist_now_refuses_is_not_confirmed(
+    monkeypatch, pattern_id: str, note: str
+) -> None:
+    import server.memory.store as memory_repo
+    from server.memory.app import blacklist_guard, bulk_set
+    from server.observability import degradations
+
+    value = "Alice lives in Berlin"
+    stored = _stored(value, recheck_at=(NOW - timedelta(days=1)).replace(tzinfo=None))
+    entry = {"memory_key": "k", "value": value}
+    state, _plan = await _settled(monkeypatch, stored, {}, entry)
+    assert state.confirms == {"k": stored}
+
+    async def refused(**_kw: Any) -> Any:
+        return NS(pattern_id=pattern_id, scope="org")
+
+    inserted: list[Any] = []
+
+    async def insert(*a: Any, **_kw: Any) -> int:
+        inserted.append(a)
+        return 0
+
+    monkeypatch.setattr(blacklist_guard, "find_match", refused)
+    monkeypatch.setattr(memory_repo, "insert_versions_over_heads", insert)
+    with degradations.scoped():
+        await bulk_set._bulk_confirm(None, _input(entry), state)
+        noted = degradations.current()
+    # A refused or unchecked value is not written again, and the answer says why the row
+    # stays due.
+    assert (inserted, state.confirmed_rows) == ([], [])
+    assert noted == [f"memory: recheck_unconfirmed ({note})"]
+
+
+async def test_a_busy_blacklist_matcher_leaves_the_repeat_due_and_the_batch_answers(
+    monkeypatch,
+) -> None:
+    # The batch's own rows are in when the confirmation checks the stored value: a matcher
+    # that cannot check it leaves the row due and says so, and raises nothing, so the
+    # batch's projections and audit still run.
+    import server.memory.store as memory_repo
+    from server.core.errors import OverloadedError
+    from server.memory.app import blacklist_guard, bulk_set
+    from server.observability import degradations
+
+    value = "Alice lives in Berlin"
+    stored = _stored(value, recheck_at=(NOW - timedelta(days=1)).replace(tzinfo=None))
+    entry = {"memory_key": "k", "value": value}
+    state, _plan = await _settled(monkeypatch, stored, {}, entry)
+
+    async def busy(**_kw: Any) -> Any:
+        raise OverloadedError("the blacklist's regex threads stayed busy")
+
+    inserted: list[Any] = []
+
+    async def insert(*a: Any, **_kw: Any) -> int:
+        inserted.append(a)
+        return 0
+
+    monkeypatch.setattr(blacklist_guard, "find_match", busy)
+    monkeypatch.setattr(memory_repo, "insert_versions_over_heads", insert)
+    with degradations.scoped():
+        await bulk_set._bulk_confirm(None, _input(entry), state)
+        noted = degradations.current()
+    assert any("recheck_unconfirmed" in note for note in noted)
+    # An unchecked value is not written again.
+    assert (inserted, state.confirmed_rows) == ([], [])
+
+
+async def test_a_restatement_that_changes_the_rows_scope_confirms_nothing(monkeypatch) -> None:
+    value = "Alice lives in Berlin"
+    stored = _stored(value, recheck_at=(NOW - timedelta(days=1)).replace(tzinfo=None))
+    scoped = {"memory_key": "k", "value": value, "tags": ["scope:person", "person:alice"]}
+    state, _plan = await _settled(monkeypatch, stored, {}, scoped)
+    assert state.confirms == {}
+
+
+@pytest.mark.parametrize("verdict", ["merge", "duplicate", "conflict"])
+async def test_another_entry_is_judged_against_a_row_a_confirmation_writes_again(
+    monkeypatch, verdict
+) -> None:
+    # The confirmation keeps the stored bytes, so a verdict another entry of the batch got
+    # against them still stands, as it does when the repeat writes nothing.
+    from server.memory.domain.conflicts import ConflictPeer
+
+    value = "Alice lives in Berlin"
+    stored = _stored(value, recheck_at=(NOW - timedelta(days=1)).replace(tzinfo=None))
+    peer = ConflictPeer(
+        memory_id=STORED_ID, memory_key="k", similarity=0.95, pinned=False, canonical=""
+    )
+    judged = {
+        "merge": ConflictResult(verdict="merge", peers=[peer], existing_memory_id=STORED_ID),
+        "duplicate": ConflictResult(verdict="duplicate", peers=[peer], duplicate_of_id=STORED_ID),
+        "conflict": ConflictResult(verdict="conflict", peers=[peer]),
+    }[verdict]
+    again = {"memory_key": "k", "value": value}
+    other = {"memory_key": "k2", "value": "Alice is based in Berlin"}
+    state, plan = await _settled(monkeypatch, stored, {0: judged}, again, other)
+    assert state.confirms == {"k": stored}
+    keys = {str(r["memory_key"]): r for r in plan.memory_rows}
+    assert "k" not in keys
+    if verdict == "merge":
+        assert "k2" not in keys and plan.merged
+    elif verdict == "duplicate":
+        assert keys["k2"]["status"] == "duplicate" and plan.duplicates == ["k2"]
+    else:
+        assert plan.conflicted == ["k2"]
+        assert plan.conflict_marks == [(str(keys["k2"]["memory_id"]), [STORED_ID])]
+    assert plan.unchecked == 0
+
+
+async def test_a_reviewed_batch_leaves_a_due_fact_it_restates_unchanged(monkeypatch) -> None:
+    # Under review a confirmation would be refused as review_required: the repeat of an
+    # accepted fact stays unchanged.
+    import server.memory.store as memory_repo
+    from server.memory.app import blacklist_guard
+    from server.memory.app.bulk_rows import _bulk_build_rows, _BulkWriteState
+    from server.memory.app.bulk_set import _bulk_existing_lookup
+
+    value = "Alice lives in Berlin"
+    due = (NOW - timedelta(days=1)).replace(tzinfo=None)
+    stored = _stored(value, recheck_at=due, recheck_after_seconds=7 * 86_400)
+
+    async def no_match(**_kw: Any) -> None:
+        return None
+
+    async def live_rows(idents: list[tuple], **_kw: Any) -> dict:
+        return {i: stored for i in idents if i[5] == stored.memory_key}
+
+    monkeypatch.setattr(blacklist_guard, "find_match", no_match)
+    monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", live_rows)
+    inp = MemoryBulkSetInput(
+        org="o", namespace="n", agent="a", entries=[{"memory_key": "k", "value": value}]
+    )
+    state = _BulkWriteState(now_utc=NOW, review=True, fact_keys={"k"})
+    await _bulk_existing_lookup(None, inp, state)
+    await _bulk_build_rows(inp, state, {})
+    assert state.memory_rows == [] and state.skipped_unchanged == 1
+    assert state.skipped_review_required == [] and state.confirms == {}
+
+
+@pytest.mark.parametrize("lapsed", ["expires_at", "valid_to"])
+async def test_a_repeat_of_a_lapsed_row_confirms_nothing(monkeypatch, lapsed) -> None:
+    # A row past its expiry or its valid_to is never due: its repeat stays unchanged.
+    value = "Alice lives in Berlin"
+    gone = (NOW - timedelta(hours=1)).replace(tzinfo=None)
+    stored = _stored(value, recheck_after_seconds=7 * 86_400, **{lapsed: gone})
+    state, plan = await _settled(monkeypatch, stored, {}, {"memory_key": "k", "value": value})
+    assert plan.memory_rows == [] and state.skipped_unchanged == 1 and state.confirms == {}
 
 
 @pytest.mark.parametrize(

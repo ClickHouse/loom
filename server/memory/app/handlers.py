@@ -88,7 +88,7 @@ from server.memory.app.protected_marks import mark_protected
 from server.memory.app.provenance import writer_actor
 from server.memory.app.upstream import RowUpstream, upstream_changes
 from server.memory.app.write import handle_memory_set
-from server.memory.domain import fact_scope, protection
+from server.memory.domain import fact_scope, protection, recheck
 from server.memory.domain import lock as _lock
 from server.memory.domain import trust as _trust
 from server.memory.domain.delete_marks import delete_version_trace
@@ -388,6 +388,7 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
         )
     rows = [r for r in rows if r is target or not held(r)]
     stitched = "\n\n".join(str(r["content"]) for r in rows)
+    passage = await _passage_recheck(input, chunk_parent_key(input.memory_key), bound)
 
     return MemoryGetOutput(
         found=True,
@@ -404,7 +405,34 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
         pinned=False,
         tags=[],
         entities=[],
+        **passage,
     )
+
+
+async def _passage_recheck(
+    input: MemoryGetInput, parent: str, user_id: str | None
+) -> dict[str, Any]:
+    """The recheck state a read of a passage of `parent`'s memory.set chunks serves, from the
+    live heads of the key under every writer of `user_id` (the chunks' own bound) that the
+    request may read, as memory.ask reads a passage it cites (`ask.pool._mark_recheck`),
+    which a private read bound to one agent narrows to that agent's. Nothing for a
+    conversation's passage. Fail-open: the state is advisory."""
+    if not parent:
+        return {}
+    from server.memory.app.search.dispute_mark import MARK_TIMEOUT_S
+    from server.memory.store.reads import key_recheck_heads
+
+    try:
+        heads = await asyncio.wait_for(
+            key_recheck_heads(
+                input.org, input.namespace, [parent], scope=request_scope(), user_id=user_id
+            ),
+            MARK_TIMEOUT_S,
+        )
+    except Exception as e:  # noqa: BLE001 — the recheck state is advisory
+        degradations.partial("memory.get", "recheck_state_unread", e)
+        return {}
+    return recheck.passage_fields(heads, naive_utc_now())
 
 
 def same_user(row: Any, identity: Any) -> bool:
@@ -910,7 +938,8 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         row, resolved_from = await follow_duplicate(input, row)
 
     # The caller holds this version already; say so and stop.
-    # No body, no sensitive-read audit (nothing was read out), no breakdown.
+    # No body, no sensitive-read audit (nothing was read out), no breakdown. A row falls
+    # due with no new version, so the answer says whether it is due now.
     if input.if_version is not None and int(row.version or 0) == int(input.if_version):
         return MemoryGetOutput(
             found=True,
@@ -920,6 +949,7 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
             memory_type=row.memory_type,
             updated_at=getattr(row, "updated_at", None) or row.created_at,
             pinned=bool(getattr(row, "pinned", False)),
+            **recheck.read_fields(row, naive_utc_now()),
         )
 
     await _audit_sensitive_get(input, row)
@@ -2358,6 +2388,7 @@ def _by_id_output(row: Any, *, sha: str, omit_value: bool, **extra: Any) -> Memo
         expire_reason=getattr(row, "expire_reason", "") or "",
         valid_at=getattr(row, "valid_at", None),
         valid_to=getattr(row, "valid_to", None),
+        **recheck.read_fields(row, naive_utc_now()),
         pinned=row.pinned,
         # The hash of a short secret names it as well as the value does.
         content_sha256="" if omit_value else sha,
@@ -2489,6 +2520,8 @@ async def _memory_get_by_id_at(
         **fields,
     )
     out.sensitivity = answer.sensitivity
+    # Whether a row is due is a question about now, not about the time asked.
+    out.recheck_due = False
     return out
 
 

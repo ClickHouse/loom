@@ -134,6 +134,7 @@ from server.memory.store import decision_reviews as store
 from server.memory.store import decision_sources, protection_gate
 from server.memory.store.lifecycle import reject_by_identity, reopen_by_id
 from server.memory.store.pg_memory import AdmissionContendedError, HeadMoved
+from server.memory.store.pg_publish import RecheckRolloutRefused
 from server.memory.store.reads import heads_by_ids, heads_by_ids_for_write
 from server.memory.store.records import live_writer_record
 from server.memory.store.rows import MemoryRow
@@ -612,7 +613,8 @@ async def sync_projection(
     is gone). An upgrade record (an attestation a build
     without decision reviews wrote after every record) is stored before any rewrite, which
     would otherwise erase the only trace of that confirmation. A head that moved is read
-    again, at most PROJECTION_ATTEMPTS times; a memory deletion's fence raises at once."""
+    again, at most PROJECTION_ATTEMPTS times; a memory deletion's fence and the recheck
+    rollout check's refusal raise at once."""
     from server.memory.app.verify import write_attestation
 
     for _ in range(PROJECTION_ATTEMPTS):
@@ -640,6 +642,9 @@ async def sync_projection(
                 sha=facts.current_sha256,
                 via=proj.via,
             )
+        except RecheckRolloutRefused:
+            # A wait for the rollout, not a moved head: a read again meets it again.
+            raise
         except (HeadMoved, AdmissionContendedError, OverloadedError):
             head, records = await _reread(
                 row.org, row.namespace, str(row.memory_id), for_write=True

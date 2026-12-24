@@ -4,17 +4,21 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from typing import Annotated, Any, Literal, cast, get_args
 
 from pydantic import BaseModel, SerializerFunctionWrapHandler, model_serializer
 
 from server.core.content_tag import CONTENT
+from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
 from server.memory.domain import proposal_review, record_kinds, trust
 from server.memory.domain.definition_disputes import State
 from server.memory.domain.event_refs import EventFreshness
 from server.memory.domain.provenance import SOURCE_CLASSES
+from server.memory.domain.recheck import RecheckState
+from server.memory.domain.recheck import current as recheck_current
+from server.memory.domain.recheck import state as recheck_state
 from server.memory.domain.redaction_lineage import is_content_hash
 
 NextStep = Literal[
@@ -111,6 +115,9 @@ class GuidanceLifecycle(BaseModel):
 class GuidanceFreshness(BaseModel):
     source: SourceState
     code: CodeState
+    # The writer's recheck time on a current row: `due` once it has passed; left off the
+    # wire when the row has none or is no longer current (`recheck.current`).
+    recheck: RecheckState = "not_set"
     # `closed` when a PR or issue the text calls unfinished merged or closed after it was
     # written; left off the wire otherwise.
     event: EventFreshness = "not_applicable"
@@ -123,8 +130,10 @@ class GuidanceFreshness(BaseModel):
     decision: DecisionFreshness = "not_applicable"
 
     @model_serializer(mode="wrap")
-    def _omit_not_applicable(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+    def _omit_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)
+        if self.recheck == "not_set":
+            data.pop("recheck", None)
         for name in ("event", "upstream", "decision"):
             if getattr(self, name) == "not_applicable":
                 data.pop(name, None)
@@ -149,6 +158,9 @@ class OtherClaim(BaseModel):
     # How the head's content entered memory, as the row stores it: a reader fences the
     # body of an `imported` or `external` claim as data.
     source_class: str = ""
+    # Whether the claim's head is past its recheck time, as a read of the head serves it
+    # (`recheck.read_fields`). Not on the wire: memory.ask labels the claim's line by it.
+    _recheck_due: bool = False
 
 
 class DefinitionDisputeDetail(BaseModel):
@@ -231,8 +243,9 @@ def guidance_for_row(
     pursuit: record_kinds.Pursuit = "",
     discussion: DiscussionFacts | None = None,
 ) -> UseGuidance:
-    """Project facts selected for the served revision. A missing column has unknown coverage.
-    `stage` is the row's `memory_stage` value: an undecided row's reasons say so.
+    """Project facts selected for the served revision. A missing column has unknown coverage,
+    except `recheck_at`: a row without it, or that is no longer current, has no recheck
+    time. `stage` is the row's `memory_stage` value: an undecided row's reasons say so.
     `event_state` is `closed` when an event makes the revision out of date; an event that
     could not be read is `not_applicable`, so it never makes the guidance uncertain.
     `upstream_state` is the row's upstream state (`upstream.notes_for_rows`): `changed`
@@ -269,6 +282,7 @@ def guidance_for_row(
             SourceState, source_state if source_state in get_args(SourceState) else "unknown"
         ),
         code=cast(CodeState, code_state if code_state in get_args(CodeState) else "unknown"),
+        recheck=_recheck(row, naive_utc_now()),
         event=cast(
             EventFreshness,
             event_state if event_state in get_args(EventFreshness) else "not_applicable",
@@ -291,6 +305,16 @@ def guidance_for_row(
         pursuit=pursuit,
         discussion=discussion,
     )
+
+
+def _recheck(row: Mapping[str, Any], now: datetime) -> RecheckState:
+    """A current row's recheck state; a row that is not current reads as having none."""
+    return recheck_state(row.get("recheck_at"), now) if recheck_current(row, now) else "not_set"
+
+
+def recheck_due(guidance: UseGuidance | None) -> bool:
+    """Whether the guided row is past its writer's recheck time: only a current row is."""
+    return guidance is not None and guidance.freshness.recheck == "due"
 
 
 # worst first: the order `worse_source_state` keeps
@@ -483,6 +507,15 @@ def _decided(
             "recheck_source",
             "code_recheck_needed",
         ),
+        # A passed recheck time gives the reason a changed source does, so a client built
+        # from the closed enum of reasons before recheck times reads the hit;
+        # `freshness.recheck` says which of the two it is. A decision whose document was
+        # removed has no source to recheck: its hit still says `recheck_due`.
+        (
+            freshness.recheck == "due" and not removed,
+            "recheck_source",
+            "source_recheck_needed",
+        ),
         # Never in the unknown rules below: a repository with no out-of-date checks keeps
         # the guidance it had.
         (freshness.event == "closed", "recheck_source", "event_recheck_needed"),
@@ -505,7 +538,7 @@ def _decided(
         (review == "unknown", "validate_lead", "review_unknown"),
     ]
     matched = [(step, reason) for applies, step, reason in rules if applies]
-    reasons = [reason for _, reason in matched]
+    reasons = list(dict.fromkeys(reason for _, reason in matched))
     if undecided:
         reasons.append("stage_undecided")
     if discussion is not None:

@@ -60,6 +60,7 @@ async def served_excerpts(
                pinned, confidence, conflict_with, CAST(status AS String) AS status_text,
                source_trace, source_class, source_resource_id, requires_review,
                verified_by, verified_sha256, verified_at, confirmed_at, content_sha256, created_at,
+               recheck_at, redacted_at,
                {PROCEDURE_GUIDANCE_FIELDS}
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND {names}

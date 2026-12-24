@@ -291,6 +291,9 @@ class MemoryAskOutput(AudienceEcho):
         data: dict[str, Any] = handler(self)
         if self.coverage is None:
             data.pop("coverage", None)
+        # `recheck_due_keys` only on an answer that cites a due row.
+        if not self.recheck_due_keys:
+            data.pop("recheck_due_keys", None)
         if not self.upstream_changed_keys:
             data.pop("upstream_changed_keys", None)
         return data
@@ -320,6 +323,10 @@ class MemoryAskOutput(AudienceEcho):
     # Citations: the memory_keys the answer drew on (all recalled keys in
     # retrieval_only mode).
     memory_keys: list[str] = Field(default_factory=list)
+    # Of `memory_keys`, those past the recheck time their writer set, and the passages of a
+    # long value's chunks whose key holds such a row: the answer rests on a fact that may be
+    # out of date, so check it at its source. Absent when none.
+    recheck_due_keys: list[str] = Field(default_factory=list)
     # The version of each key of `memory_keys`, in the same order, as decimal text: the
     # version this answer's read receipt records for the row, which can differ from the
     # `version` its hit in `results` prints. "0" when the answer holds no row version

@@ -51,9 +51,10 @@ def test_new_input_fields_default_off() -> None:
 # `instruction_refs` is left out while the memory has none: an org that never synced an
 # instruction file pays no tokens for it. `events` likewise while the memory names no PR
 # or issue, the upstream changes while nothing it rests on changed, the scope fields while
-# it applies everywhere, the code state while it is linked to no code, and the changed
-# dependencies while none changed. A row that is no decision carries no decision trust
-# field, no review field and no `use_guidance`, and a row of no kind no `kind_state`.
+# it applies everywhere, the code state while it is linked to no code, the changed
+# dependencies while none changed, and `recheck_after_seconds` for a row with no recheck
+# cadence. A row that is no decision carries no decision trust field, no review field and
+# no `use_guidance`, and a row of no kind no `kind_state`.
 _UNSCOPED = {"fact_scope", "fact_branch", "fact_scope_label", "fact_scope_ended"}
 _REVIEW_FIELDS = {
     "reviews",
@@ -76,6 +77,7 @@ _NOT_ON_A_PLAIN_READ = {
     "events",
     "upstream_changes",
     "upstream_changes_more",
+    "recheck_after_seconds",
     "names_replaced",  # only when the memory names something a replaced decision was about
     "names_replaced_more",
     *_UNSCOPED,

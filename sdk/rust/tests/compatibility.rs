@@ -118,6 +118,25 @@ fn memory_facade_serializes_public_fields_without_changing_wire_values() {
     );
 }
 
+// A `memory.search` hit past its writer's recheck time, as the server serves it
+// (tests/unit/test_memory_recheck.py ties the fixture's guidance to the server's). Its
+// guidance holds only values an SDK generated before recheck times knows, and such an SDK
+// skips the fields it lacks, so its typed search response still parses.
+#[test]
+fn a_hit_past_its_recheck_time_parses_as_a_typed_search_response() {
+    let output: clickhouse_loom::MemorySearchOutput =
+        serde_json::from_str(include_str!("fixtures/due_search_hit.json")).unwrap();
+    let guidance = output.results[0].use_guidance.as_ref().unwrap();
+    assert_eq!(
+        guidance.next_step,
+        clickhouse_loom::UseGuidanceNextStep::RecheckSource
+    );
+    assert_eq!(
+        guidance.reasons[0],
+        clickhouse_loom::UseGuidanceReasonsItem::SourceRecheckNeeded
+    );
+}
+
 // A search hit a memory it rests on changed under, as the server serves it: the reason
 // and the freshness state read as typed values, and a reason a newer server adds reads as
 // `Unknown` instead of failing the response.

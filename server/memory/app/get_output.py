@@ -7,13 +7,14 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from server.core import pg
+from server.core.datetimes import naive_utc_now
 from server.core.hashing import served_content_sha256
 from server.core.read_envelope import Coverage
 from server.identity.app.request_scope import request_narrowed
 from server.memory.api.models_crud import MemoryGetOutput, MemorySetInput
 from server.memory.api.models_kinds import kind_state
 from server.memory.app.serve_line import person_label
-from server.memory.domain import fact_scope, memory_stage
+from server.memory.domain import fact_scope, memory_stage, recheck
 from server.memory.domain import lock as _lock
 from server.memory.domain import trust as _trust
 from server.memory.domain.delete_marks import trace_body
@@ -85,6 +86,7 @@ def row_output(
         expire_reason=row.expire_reason,
         valid_at=row.valid_at,
         valid_to=row.valid_to,
+        **recheck.read_fields(row, naive_utc_now()),
         temporal_anchor=row.temporal_anchor,
         temporal_confidence=row.temporal_confidence,
         char_limit=row.char_limit,
@@ -179,6 +181,8 @@ def past_output(answer: KeyAnswer, coverage: Coverage | None) -> MemoryGetOutput
             **fields,
         )
         out.sensitivity = answer.sensitivity
+        # Whether a row is due is a question about now, not about the time asked.
+        out.recheck_due = False
         return out
     # Something is recorded and is not shown: the marker says why.
     return MemoryGetOutput(

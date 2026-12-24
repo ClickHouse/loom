@@ -60,7 +60,13 @@ from tests.unit.test_cli_curator import _wired
 NOW = datetime(2027, 1, 15, 12, tzinfo=UTC).timestamp()
 AT = "2027-01-12T12:00:00"
 SESSION = {"agent": "loom-cli", "user_id": "-", "session_id": "-", "run_id": "-"}
-TOTALS = {"conflict": 12, "evidence_changed": 2, "stale_verification": 0, "proposal": 3}
+TOTALS = {
+    "conflict": 12,
+    "evidence_changed": 2,
+    "stale_verification": 0,
+    "recheck_due": 1,
+    "proposal": 3,
+}
 # The open conflicts the fake deployment's conflicted rows make.
 CONFLICTS = 7
 # The fake deployment's own kinds are the memory-row kinds; a kind of entries is one a
@@ -393,6 +399,9 @@ def test_without_a_kind_it_prints_each_kind_and_lists_nothing(
         "stale_verification: 0 waiting, settled by writer (memory.verify)",
         f"  {by_name['stale_verification'].reason}",
         _settle("memory.verify"),
+        "recheck_due: 1 waiting, settled by writer (memory.verify)",
+        f"  {by_name['recheck_due'].reason}",
+        _settle("memory.verify"),
         "proposal: 3 waiting, settled by admin (memory.proposal_decide)",
         f"  {by_name['proposal'].reason}",
         _read("proposals show REF --namespace team", "proposal"),
@@ -416,6 +425,7 @@ def test_by_default_the_kinds_with_nothing_waiting_are_counted_on_one_line(
     assert list(_headers(out)) == [
         "conflict",
         "evidence_changed",
+        "recheck_due",
         "proposal",
         "nothing waiting in the other 2 kinds (-v prints each)",
     ]
@@ -801,6 +811,7 @@ SETTLED_BY_CALL = frozenset(
         "upstream_changed",
         "stale_section",
         "stale_verification",
+        "recheck_due",
         "document_draft",
         "question",
     }

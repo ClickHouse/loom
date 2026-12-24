@@ -6,7 +6,7 @@ import { ApiError } from "../lib/errors";
 import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { axeViolations } from "../test/axe";
-import { MemoryInspector } from "./MemoryInspector";
+import { MemoryInspector, resetMemoryWrites } from "./MemoryInspector";
 
 // A superseded row (Loom retired it, or a later write replaced it) offers Restore to a
 // role that reaches `memory.restore`; it calls the op with the row's identity and re-reads.
@@ -26,6 +26,7 @@ const SUPERSEDED: MemoryDetail = {
   agent: "claude-desktop",
   user_id: "u1",
   session_id: "s1",
+  recheck_due: false,
 };
 
 vi.mock("./Toast", () => ({ toast: vi.fn(), toastError: vi.fn(), ToastViewport: () => null }));
@@ -36,6 +37,7 @@ vi.mock("../api", async (importOriginal) => {
     ...actual,
     getMemory: vi.fn(async () => SUPERSEDED),
     restoreMemory: vi.fn(async () => ({ restored: true, from_status: "superseded" })),
+    setMemory: vi.fn(async () => ({ version: 5, pinned: false })),
     memoryHistory: vi.fn(async () => ({ rows: [] })),
     memoryRelated: vi.fn(async () => ({ rows: [] })),
     memoryLineage: vi.fn(async () => ({ steps: [] })),
@@ -50,7 +52,7 @@ vi.mock("../api/upstream", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/upstream")>()),
   countDependents: vi.fn(async () => 12),
 }));
-import { getMemory, restoreMemory } from "../api";
+import { getMemory, restoreMemory, setMemory } from "../api";
 import { toast, toastError } from "./Toast";
 
 const person: WhoAmI = {
@@ -91,6 +93,7 @@ describe("MemoryInspector restore of a superseded row", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     resetNamespaceRoleCache();
+    resetMemoryWrites();
     vi.mocked(getMemory).mockResolvedValue(SUPERSEDED);
   });
   afterEach(() => {
@@ -116,6 +119,32 @@ describe("MemoryInspector restore of a superseded row", () => {
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Restored", "ok"));
     expect(onChanged).toHaveBeenCalled();
     await waitFor(() => expect(screen.queryByRole("button", { name: "Restore" })).toBeNull());
+  });
+
+  it("keeps a tag added while the read after a restore is out", async () => {
+    seed("writer");
+    await open();
+    const live: MemoryDetail = { ...SUPERSEDED, status: "active" };
+    let answer: () => void = () => {};
+    vi.mocked(getMemory)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            answer = () => resolve(live); // the read after the restore, as it was sent
+          }),
+      )
+      .mockResolvedValueOnce(live) // the read before ops's write
+      .mockResolvedValue({ ...live, tags: [...(live.tags ?? []), "ops"] });
+    await userEvent.click(await screen.findByRole("button", { name: "Restore" }));
+    await waitFor(() => expect(getMemory).toHaveBeenCalledTimes(2));
+    await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
+    await waitFor(() => expect(setMemory).toHaveBeenCalledTimes(1));
+    // ops's write reads the row in place of the restore's read, which it dropped.
+    await waitFor(() => expect(getMemory).toHaveBeenCalledTimes(4));
+    answer();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByText("ops")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
   });
 
   it("says under Restore how many memories rest on the key", async () => {
@@ -218,6 +247,32 @@ describe("MemoryInspector restore of a superseded row", () => {
     finish({ restored: true });
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Restored user_city", "ok"));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Restore" })).toBeNull());
+  });
+
+  it("keeps the restored row when the read of the memory the drawer came back to answers last", async () => {
+    seed("writer");
+    const { finish, view } = await restoreThenMove(() => {});
+    // Back to user_city: its load read is held, and answers the superseded row after the
+    // restore's own read.
+    let answer: (m: MemoryDetail) => void = () => {};
+    vi.mocked(getMemory).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+    vi.mocked(getMemory).mockResolvedValue({ ...SUPERSEDED, status: "active" });
+    view.rerender(
+      <MemoryInspector identity={{ ...identity }} memoryKey="user_city" onClose={() => {}} onChanged={() => {}} />,
+    );
+    await waitFor(() => expect(getMemory).toHaveBeenCalledTimes(1));
+    finish({ restored: true });
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Restored user_city", "ok"));
+    await waitFor(() => expect(getMemory).toHaveBeenCalledTimes(2));
+    answer(SUPERSEDED);
+    expect(await screen.findByText("lives in Lisbon")).toBeVisible();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
   });
 
   it("names the key of a restore that fails after the drawer moved to another memory", async () => {

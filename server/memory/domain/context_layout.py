@@ -291,11 +291,12 @@ def guide_item(revision: int, writer: str, summary: str, content: str, *, cut: b
     return one_item(f"- [guide/{revision}{writer}] {summary}{pointer}\n{content}")
 
 
-def _procedure_line(m: Any, label: str, steps: str, avoid: str) -> str:
-    """One procedure in the pack. A mined procedure whose single step IS its situation (a fix
-    recipe stored as one sentence) prints that sentence once, not as `when X: X`."""
+def _procedure_line(m: Any, label: str, steps: str, avoid: str, due: str = "") -> str:
+    """One procedure in the pack, `due` (`recheck_label`) beside its writer. A mined
+    procedure whose single step IS its situation (a fix recipe stored as one sentence)
+    prints that sentence once, not as `when X: X`."""
     author = author_label([getattr(m, "actor", "")])
-    head = f"- [{label_part(f'{m.namespace}/{m.name}')}{author}]{label}"
+    head = f"- [{label_part(f'{m.namespace}/{m.name}')}{author}{due}]{label}"
     situation = str(m.situation or "").strip()
     if not situation or steps.strip() == situation:
         return one_item(f"{head} {steps or situation}{avoid}")

@@ -680,6 +680,8 @@ class _MemorySearchHit(
             data.pop("tags", None)
         if self.use_guidance is None:
             data.pop("use_guidance", None)
+        if not self.recheck_due:
+            data.pop("recheck_due", None)
         if self.event is None:
             data.pop("event", None)
         for name in ("upstream_changed", "upstream_change"):
@@ -797,6 +799,10 @@ class _MemorySearchHit(
     # Under `reviewed_only`: the review check passed this row on its current head. Never on
     # the wire and not parked: each page checks its rows again.
     _reviewed: bool = False
+    # The head's recheck time, and whether it was read: what `recheck_due` was set from,
+    # kept when a later step drops the hit's guidance (memory.ask's precedent check).
+    _recheck_at: datetime | None = None
+    _recheck_read: bool = False
     # Under `since` or `until`: the date check found this row's date inside the window
     # (`date_window.enforce_date_window`). Never on the wire and not parked: a page's tail
     # holds only rows that passed.
@@ -968,6 +974,9 @@ class _MemorySearchHit(
     verified: bool = False
     # Use guidance for maintained memory, derived from evidence for the served revision.
     use_guidance: UseGuidance | None = None
+    # True when the row's recheck time has passed: still served, but check the fact at its
+    # source, then confirm it (memory.verify) or replace it. Off the wire otherwise.
+    recheck_due: bool = False
     # The PR or issue whose merge or close makes the served revision out of date; off the
     # wire when none does. A non-empty `writer` names the writer of a row the caller did
     # not write, on a server with sign-in: tell the user, never change it.

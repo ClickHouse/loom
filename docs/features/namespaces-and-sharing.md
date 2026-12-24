@@ -1131,17 +1131,20 @@ its case and on no other, not how often a finding on a production namespace is r
 ### The worklist
 
 `namespace.worklist` (viewer) lists what waits for a person's decision in one namespace,
-in sections called kinds. Five kinds are memory rows: `conflict` (rows marked
+in sections called kinds. Six kinds are memory rows: `conflict` (rows marked
 `conflicted`), `evidence_changed` (served facts that cite a document that changed or is
 gone, [below](#changed-evidence-in-the-worklist)), `stale_verification` (active or
 conflicted rows someone verified, whose content changed after the verification or whose
-stored content hash cannot confirm it), `proposal` (rows written with `proposed`, as
-`memory.proposals` lists them to the caller: outside the caller's own namespace, a
-session memory another writer captured waits for its writer and is not counted; the
-count the curator's scheduled pass [stores each day](#stored-findings) is read with no
-caller, so where the deployment requires a token it counts no captured session memory)
-and
-`duplicate` (rows marked duplicate of another, [below](#duplicates-in-the-worklist)).
+stored content hash cannot confirm it), `recheck_due` (active or conflicted rows past the
+recheck time their writer set, still served until someone confirms them with
+`memory.verify` or writes a new value,
+[facts to recheck](memory/writing.md#facts-to-recheck)), `proposal` (rows written with
+`proposed`, as `memory.proposals` lists them to the caller: outside the caller's own
+namespace, a session memory another writer captured waits for its writer and is not
+counted; the count the curator's scheduled pass [stores each day](#stored-findings) is
+read with no caller, so where the deployment requires a token it counts no captured
+session memory) and `duplicate` (rows marked duplicate of another,
+[below](#duplicates-in-the-worklist)).
 The `review` kind is the items under
 [stewardship](../architecture/stewardship.md) whose review waits for a person
 ([below](#reviews-in-the-worklist)), the `discussion_decision` kind the decisions
@@ -1183,8 +1186,7 @@ name something a replaced or set-aside decision was about
 ([below](#names-of-a-replaced-decision-in-the-worklist)). The order of kinds is fixed and
 every answer keeps it: conflicts, disputed definitions, memories contradicted by users,
 changed evidence, changed upstreams, stale document sections, possibly stale terms,
-reports, stale
-verifications, reviews, meeting and chat decisions,
+reports, stale verifications, rows due for a recheck, reviews, meeting and chat decisions,
 proposals, link suggestions, change requests, duplicates, learnings, drafted answers,
 skill drafts, document drafts, suite drafts, channels waiting for their notice, questions,
 corrections, then memories that name something of a replaced decision, so

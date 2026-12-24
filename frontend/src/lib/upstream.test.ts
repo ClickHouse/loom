@@ -285,8 +285,17 @@ describe("upstream words", () => {
     expect(U.stillTrueLine(2, "This signs the memory.", [moved, cache])).toBe(
       "This signs the memory. It also settles the notes from all 2 changed upstreams. This memory will then rest on assumption/pg2 instead of assumption/pg and rest on u2 instead of u (also settles 2 rows of other writers at this key).",
     );
-    expect(U.stillTrueDone(1, { cleared: "the code mark is cleared" })).toBe(
+    expect(U.stillTrueDone(1, { cleared: ["the code mark is cleared"] })).toBe(
       "Marked still true; the code mark is cleared, and the note from its changed upstream is settled.",
+    );
+    // A row past its recheck time is confirmed by the same attestation.
+    expect(U.stillTrueDone(1, { cleared: ["it is no longer due for a recheck"] })).toBe(
+      "Marked still true; it is no longer due for a recheck, and the note from its changed upstream is settled.",
+    );
+    expect(
+      U.stillTrueDone(2, { cleared: ["the out-of-date label is cleared", "it is no longer due for a recheck"] }),
+    ).toBe(
+      "Marked still true; the out-of-date label is cleared, it is no longer due for a recheck, and the notes from 2 changed upstreams are settled.",
     );
     expect(U.editLine([change()])).toBe(
       "This memory rests on assumption/pg (revised 12 Dec). Saving a change settles that note too.",

@@ -130,6 +130,7 @@ const REPOINT_CALL = {
   reaffirm: true,
   successor_key: "assumption/x2",
 };
+const CHANGED_SINCE = "This memory changed since it was opened. Check the current content, then try again.";
 const BOX = "Rest on assumption/x2 instead of assumption/x";
 
 const bob: WhoAmI = {
@@ -246,6 +247,34 @@ describe("MemoryInspector whole-row settles of upstream notes", () => {
     expect(await screen.findByRole("region", { name: U.SECTION })).toBeInTheDocument();
   });
 
+  it("on a row past its recheck time, signs it as checked now and says the recheck is confirmed", async () => {
+    vi.mocked(linkEdge).mockResolvedValue(REPOINTED);
+    vi.mocked(api.verifyMemory).mockResolvedValue(ATTESTED);
+    const section = await open({ ...FLAGGED, recheck_due: true, recheck_at: "2026-12-01 00:00:00" });
+    vi.mocked(api.getMemory).mockResolvedValue({ ...FLAGGED, recheck_due: false, recheck_at: "2026-12-15 00:00:00" });
+    await userEvent.click(within(section).getByRole("button", { name: "Still true" }));
+    const message = vi.mocked(confirmAction).mock.calls[0][0].message;
+    expect(message).toBe(
+      "This signs the memory as checked by you now. It also settles the note from its changed upstream. This memory will then rest on assumption/x2 instead of assumption/x.",
+    );
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        U.stillTrueDone(1, { cleared: ["it is no longer due for a recheck"], moved: ["assumption/x2"] }),
+        "ok",
+      ),
+    );
+  });
+
+  it("leaves the recheck time out of the done line while the read after Still true finds it due", async () => {
+    vi.mocked(linkEdge).mockResolvedValue(REPOINTED);
+    vi.mocked(api.verifyMemory).mockResolvedValue(ATTESTED);
+    const due = { ...FLAGGED, recheck_due: true, recheck_at: "2026-12-01 00:00:00" };
+    const section = await open(due);
+    vi.mocked(api.getMemory).mockResolvedValue({ ...due, version: 4 });
+    await userEvent.click(within(section).getByRole("button", { name: "Still true" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(U.stillTrueDone(1, { moved: ["assumption/x2"] }), "ok"));
+  });
+
   it("verifies nothing when the re-point is refused, and names the refusal", async () => {
     vi.mocked(linkEdge).mockRejectedValue(
       new ApiError({
@@ -291,6 +320,48 @@ describe("MemoryInspector whole-row settles of upstream notes", () => {
       expect(toast).toHaveBeenCalledWith(U.editNotSaved(["assumption/x2"], errorLine(refused)), "error"),
     );
     expect(linkEdge).toHaveBeenCalledWith("dev", REPOINT_CALL);
+  });
+
+  it("shows the text written since the editor opened when the save after a re-point is refused over it, and saves over it next", async () => {
+    vi.mocked(linkEdge).mockResolvedValue(REPOINTED);
+    vi.mocked(api.setMemory).mockResolvedValue({ version: 4, pinned: false });
+    await open();
+    const since: MemoryDetail = { ...FLAGGED, value: "we stay on Postgres 17", content_sha256: "def" };
+    vi.mocked(api.getMemory).mockResolvedValue(since);
+    await save("we moved to MySQL");
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(U.editNotSaved(["assumption/x2"], CHANGED_SINCE), "error"));
+    expect(api.setMemory).not.toHaveBeenCalled();
+    // The row was read again: its text is shown above the draft, which the editor keeps.
+    expect(
+      await screen.findByText(
+        "This memory changed since the editor opened and now reads as below. Save new version replaces it.",
+      ),
+    ).toBeVisible();
+    expect(screen.getByText("we stay on Postgres 17")).toBeVisible();
+    expect(screen.getByLabelText("Memory value")).toHaveValue("we moved to MySQL");
+    await userEvent.click(screen.getByRole("button", { name: "Save new version" }));
+    await waitFor(() => expect(api.setMemory).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.setMemory).mock.calls[0][3]?.ifMatchSha256).toBe("def");
+  });
+
+  it("names a refusal by its hash after a re-point in the drawer's words, and shows the text written since", async () => {
+    vi.mocked(linkEdge).mockResolvedValue(REPOINTED);
+    const refused = new ApiError({
+      status: 409,
+      code: "PRECONDITION_FAILED",
+      message: "if_match_sha256 does not match current row (current_sha256='def')",
+      detail: { current_sha256: "def" },
+    });
+    vi.mocked(api.setMemory).mockRejectedValueOnce(refused);
+    await open();
+    // The read before the write finds the text the editor opened on; the write is refused,
+    // and the read after it finds the text written in between.
+    vi.mocked(api.getMemory)
+      .mockResolvedValueOnce(FLAGGED)
+      .mockResolvedValue({ ...FLAGGED, value: "we stay on Postgres 17", content_sha256: "def" });
+    await save("we moved to MySQL");
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(U.editNotSaved(["assumption/x2"], CHANGED_SINCE), "error"));
+    expect(await screen.findByText("we stay on Postgres 17")).toBeVisible();
   });
 
   it("keeps a saved edit's write time in whole milliseconds", async () => {

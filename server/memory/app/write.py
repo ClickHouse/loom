@@ -66,7 +66,7 @@ from server.memory.app.set_commit import (
     set_peers,
     settled,
 )
-from server.memory.domain import fact_scope, protection, review_policy
+from server.memory.domain import fact_scope, protection, recheck, review_policy
 from server.memory.domain import lock as _lock
 from server.memory.domain import provenance as _prov
 from server.memory.domain.conflicts import pinned_key_text
@@ -206,7 +206,10 @@ async def _guard_existing_row(
         restated = not hidden and sha == existing_sha
         if not restated:
             _lock.assert_unlocked(existing, "value", op="memory.set", hidden=hidden)
-        if input.clear_expiry or input.ttl_seconds is not None:
+        changes_recheck = recheck.changes(
+            existing, input, naive_utc_now(), confirmed=input._confirms
+        )
+        if input.clear_expiry or input.ttl_seconds is not None or changes_recheck:
             _lock.assert_unlocked(existing, "expire", op="memory.set", hidden=hidden)
     own_pin = bool(getattr(existing, "pinned", False))
     if restated and (
@@ -759,6 +762,9 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         "expires_at": expires_at,
         "valid_at": input.valid_at,
         "valid_to": input.valid_to,
+        # A set restates or replaces the value: a confirmation (`recheck.next_columns`),
+        # unless the server rewrites the row itself (`MemorySetInput._confirms`).
+        **recheck.next_columns(existing, input, confirmed=input._confirms, now=now_naive),
         "char_limit": input.char_limit,
         "pinned": 1 if input.pinned else 0,
         "pinned_by": protection.pin_mark(existing, persons=w.persons_pin, mark=w.hold_mark),

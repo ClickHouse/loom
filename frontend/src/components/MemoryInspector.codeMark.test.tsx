@@ -142,6 +142,33 @@ describe("MemoryInspector code mark", () => {
     expect(onChanged).toHaveBeenCalled();
   });
 
+  // Fails when the recheck section draws a second Still true, or the one press leaves either
+  // mark unsaid.
+  it("settles a passed recheck time too, with the one Still true beside the code line", async () => {
+    const mark = (await open({
+      ...CHANGED,
+      ...VERIFIED,
+      recheck_at: "2026-12-09 15:00:00",
+      recheck_due: true,
+    })) as HTMLElement;
+    const due = screen.getByRole("region", { name: "Due for a recheck" });
+    expect(screen.getAllByRole("button", { name: "Still true" })).toHaveLength(1);
+    expect(within(due).queryByRole("button", { name: "Still true" })).toBeNull();
+    expect(within(due).getByRole("button", { name: "Edit" })).toBeInTheDocument();
+    vi.mocked(api.getMemory).mockResolvedValue({ ...CLEARED, recheck_at: null, recheck_due: false });
+    await userEvent.click(stillTrue(mark) as HTMLElement);
+    expect(vi.mocked(confirmAction).mock.calls[0][0].message).toBe(
+      "This signs the memory as checked by you against the code as it is now.",
+    );
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        "Marked still true; the code mark is cleared, and it is no longer due for a recheck.",
+        "ok",
+      ),
+    );
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Due for a recheck" })).toBeNull());
+  });
+
   it("shows the mark gone after Verify too", async () => {
     await open(CHANGED);
     vi.mocked(api.getMemory).mockResolvedValue(CLEARED);

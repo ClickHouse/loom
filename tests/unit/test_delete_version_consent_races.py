@@ -378,6 +378,72 @@ async def test_the_recovery_after_a_refused_tombstone_runs_inside_its_removal(
     assert written == (["memory.delete_version in tx"] if recovered else [])
 
 
+def _without_recheck_columns(row: rows.MemoryRow) -> rows.MemoryRow:
+    """`row` as a build without the recheck columns models it."""
+    from pydantic import create_model
+
+    fields = {
+        name: (field.annotation, field)
+        for name, field in rows.MemoryRow.model_fields.items()
+        if not name.startswith("recheck_")
+    }
+    earlier = create_model("EarlierBuildRow", **fields)  # type: ignore[call-overload]
+    return earlier(**row.model_dump(include=set(fields)))
+
+
+def test_a_row_with_no_recheck_time_hashes_its_checked_state_as_a_build_without_the_columns():
+    """Fails when the recheck columns enter the checked state of a row that sets none: a
+    delete check one build records, a build on the other side of the upgrade recovers."""
+    assert checked_state_sha256(_head()) == checked_state_sha256(_without_recheck_columns(_head()))
+
+
+def _recovering(monkeypatch) -> AsyncMock:
+    """The tombstone write of a recovery, which then finds the tombstone it wrote."""
+    write = AsyncMock()
+    tombstone = _head().model_copy(
+        update={"tombstoned_at": datetime(2026, 1, 2), "source_trace": "memory.delete_version:10"}
+    )
+    monkeypatch.setattr(handlers, "_write_tombstone_row", write)
+    monkeypatch.setattr(handlers, "_version_row", AsyncMock(return_value=tombstone))
+    monkeypatch.setattr(handlers, "finish_delete_check", AsyncMock(return_value=None))
+    return write
+
+
+@pytest.mark.asyncio
+async def test_recovery_writes_the_tombstone_a_build_without_the_recheck_columns_checked_for(
+    store, monkeypatch
+):
+    write = _recovering(monkeypatch)
+    earlier = checked_state_sha256(_without_recheck_columns(_head()))
+    await handlers.rerun_delete_check({**_check(), "checked_state_sha256": earlier})
+    write.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("now", ["same", "moved", "cleared"])
+async def test_a_recheck_time_is_part_of_the_checked_state(store, monkeypatch, now):
+    """A schedule changed at the same version is a state the check did not see: recovery
+    writes no tombstone over it."""
+    due = {"recheck_at": datetime(2026, 2, 1), "recheck_after_seconds": 86_400}
+    checked = _head().model_copy(update=due)
+    current = {
+        "same": checked,
+        "moved": checked.model_copy(update={"recheck_at": datetime(2026, 2, 2)}),
+        "cleared": _head(),
+    }[now]
+    store.fetch_version_rows.return_value = [current]
+    store.get_by_key.return_value = current
+    write = _recovering(monkeypatch)
+    out = await handlers.rerun_delete_check(
+        {**_check(), "checked_state_sha256": checked_state_sha256(checked)}
+    )
+    if now == "same":
+        write.assert_awaited_once()
+    else:
+        assert out is not None and out.reason == "version_changed"
+        write.assert_not_awaited()
+
+
 # ------------------------------------------------------------------ a withdrawal
 
 

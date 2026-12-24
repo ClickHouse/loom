@@ -5,6 +5,7 @@ time."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -58,7 +59,7 @@ from server.memory.app.ask.supersession import (
     superseded_rows_for_pool,
 )
 from server.memory.app.ask.synthesis import _publish_window_keys
-from server.memory.domain.search_types import governed_after_computed
+from server.memory.domain.search_types import governed_after_computed, is_shared_row
 from server.observability import degradations
 
 logger = logging.getLogger(__name__)
@@ -851,6 +852,97 @@ async def _mark_definitions(run: _AskRun) -> None:
             hits[i]._ask_withheld_claims = frozenset(
                 head.memory_key for head in mark.heads if row_is_probationary(head)
             )
+
+
+async def _mark_recheck(run: _AskRun) -> None:
+    """The recheck state of the pool's fact rows that a leg of the ask added without it
+    (identifier injection and its chase, the completions): read from their heads in one
+    statement, as the search reads it for its own hits, so the due list, the reader's
+    label and the precedent check see them. A passage of a key's memory.set chunks is its
+    parent fact's: the writers of the key share the chunks, so it is due when a head of the
+    key in the passage's namespace that the ask may read is, and has a recheck time when
+    one of them has. Fail-open: a failed read leaves them unmarked."""
+    from server.core.datetimes import naive_utc_now
+    from server.identity.app.request_scope import request_scope
+    from server.memory.app.handlers import chunk_parent_key
+    from server.memory.app.search.dispute_mark import MARK_TIMEOUT_S
+    from server.memory.domain import recheck
+    from server.memory.store.reads import guidance_heads, key_recheck_heads
+    from server.memory.store.rows import IdentityKey
+
+    unread: dict[IdentityKey, list[_MemorySearchHit]] = {}
+    passages: dict[tuple[str, str], list[_MemorySearchHit]] = {}
+    search = run.search_input
+    org, home = str(search.org), str(search.namespace)
+    for h in run.ranked:
+        if not isinstance(h, _MemorySearchHit) or h._recheck_read:
+            continue
+        if h.source == "chunk" and (parent := chunk_parent_key(h.memory_key)):
+            passages.setdefault((h.namespace or home, parent), []).append(h)
+            continue
+        if (
+            h._row_identity is None
+            or h.source not in ("fact", "anchor")
+            or is_shared_row(h)  # a shared copy holds no recheck time
+        ):
+            continue
+        agent, user_id, session_id = h._row_identity
+        key = (org, h.namespace or home, agent, user_id, session_id, h.memory_key)
+        unread.setdefault(key, []).append(h)
+    if not unread and not passages:
+        return
+
+    async def parent_heads() -> dict[tuple[str, str], list[dict[str, Any]]]:
+        if not passages:
+            return {}
+        # The writers the chunk legs read: the agent of a private, agent-bound read, and
+        # the user named.
+        agent = getattr(search, "agent", "*")
+        bound = getattr(search, "scope", "private") == "private" and agent not in ("*", "-")
+        keys_of: dict[str, list[str]] = {}
+        for namespace, parent in passages:
+            keys_of.setdefault(namespace, []).append(parent)
+        scope = request_scope()
+        read = await asyncio.gather(
+            *(
+                key_recheck_heads(
+                    org,
+                    namespace,
+                    keys,
+                    scope=scope,
+                    agent=agent if bound else None,
+                    user_id=getattr(search, "user_id", None),
+                )
+                for namespace, keys in keys_of.items()
+            )
+        )
+        of_key: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        for namespace, heads_read in zip(keys_of, read, strict=True):
+            for head in heads_read:
+                of_key.setdefault((namespace, str(head["memory_key"])), []).append(head)
+        return of_key
+
+    try:
+        # Bounded as the search's own head read is: the state is advisory.
+        heads, parents = await asyncio.wait_for(
+            asyncio.gather(guidance_heads(list(unread)), parent_heads()), MARK_TIMEOUT_S
+        )
+    except Exception as e:  # noqa: BLE001 — the recheck state is advisory
+        degradations.partial("memory.ask", "recheck_state_unread", e)
+        return
+    now = naive_utc_now()
+    for key, hits in unread.items():
+        head = heads.get(key)
+        if head is None:
+            continue
+        for h in hits:
+            h._recheck_at, h._recheck_read = head.get("recheck_at"), True
+            h.recheck_due = recheck.read_fields(head, now)["recheck_due"]
+    for place, hits in passages.items():
+        fields = recheck.passage_fields(parents.get(place, []), now)
+        for h in hits:
+            h._recheck_at, h._recheck_read = fields["recheck_at"], True
+            h.recheck_due = fields["recheck_due"]
 
 
 async def _tag_belt(ranked: list[Any], search_input: Any) -> list[Any]:

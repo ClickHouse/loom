@@ -78,9 +78,10 @@ from server.memory.domain.decision_schema import (
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.files import names_file
 from server.memory.domain.memory_types import KEY_IDENTIFIED_TYPES
+from server.memory.domain.recheck import RECHECK_NOTE
 from server.memory.domain.request_repo import current_request_client
 from server.memory.domain.trust import row_verification
-from server.memory.domain.use_guidance import guidance_for_row
+from server.memory.domain.use_guidance import guidance_for_row, recheck_due
 from server.memory.store import reads as memory_reads
 from server.memory.store.sql import FILE_LISTING_VISIBLE, PROCEDURE_GUIDANCE_FIELDS
 from server.observability import degradations
@@ -161,6 +162,7 @@ SELECT
     memory_id, user_id, session_id, version, files, conflict_with,
     source_resource_id, source_trace, source_class, requires_review, temporal_anchor,
     verified_by, verified_sha256, verified_at, confirmed_at, content_sha256, redacted_at,
+    recheck_at,
     if({{include_source_links:UInt8}}, files, []) AS source_files,
     if({{include_source_links:UInt8}}, user_id, '') AS source_user_id,
     if({{include_source_links:UInt8}}, session_id, '') AS source_session_id,
@@ -476,7 +478,8 @@ def _shown_state(hit: dict[str, Any]) -> str:
 def _status_notes(hit: dict[str, Any], *, decision: bool) -> str:
     """`(pinned)` for a pinned row, `(source changed)` for a decision with a readable
     changed source, `(outcome: failed)` for a decision whose recorded outcome failed,
-    and, for a row whose code state is not `fresh`, that state with the commit its link
+    `(recheck due)` for a row past its writer's recheck time, and, for a row whose code
+    state is not `fresh`, that state with the commit its link
     was anchored at and the day the row was first written (`first_written` of
     `code_change.lead`; a pin, a lock or a write of the text moves `updated_at`, never
     that day), then a note when its linked code changed or went, or is now at another
@@ -489,6 +492,8 @@ def _status_notes(hit: dict[str, Any], *, decision: bool) -> str:
         out += " (source changed)"
     if decision and FAILURE_TAG in tags:
         out += " (outcome: failed)"
+    if hit.get("recheck_due"):
+        out += RECHECK_NOTE
     state, commit = str(hit.get("code_state") or ""), str(hit.get("code_changed_since") or "")
     first = hit.get("created_at")
     day = first.isoformat() if isinstance(first, datetime) else ""
@@ -1605,6 +1610,7 @@ def _hit(r: dict[str, Any], input: MemoryForFileInput) -> _MemoryForFileHit:
         verification=row_verification(r),
         code_state=r.get("code_state", ""),
         use_guidance=r["use_guidance"],
+        recheck_due=recheck_due(r["use_guidance"]),
         code_moved=relocated(r.get("links", [])),
         event=r.get("event"),
         names_replaced=list(named.marks),

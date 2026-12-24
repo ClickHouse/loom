@@ -76,11 +76,14 @@ export function decisionLink(namespace: string, memoryKey: string, waits: boolea
   return typeof window === "undefined" ? path : new URL(path, window.location.origin).toString();
 }
 
+const sendNow = <T,>(send: () => Promise<T>): Promise<T> => send();
+
 /** The review actions of one decision, from a read that serves them; nothing from a server
  *  a release behind. A read that could not decide them says so in their place. `onReviewed`
  *  reads the decision again after a review, sent or refused. `compact` (a list's row): the
  *  actions the caller may take as buttons, and why the others are closed as one line of the
- *  server's sentences, never a disabled button per action. */
+ *  server's sentences, never a disabled button per action. `inTurn` sends a review in turn
+ *  with the caller's other writes of the decision: a confirmation moves its recheck time. */
 export function DecisionReviewActions({
   org,
   namespace,
@@ -92,6 +95,7 @@ export function DecisionReviewActions({
   fields,
   onReviewed,
   compact = false,
+  inTurn = sendNow,
 }: {
   org: string;
   namespace: string;
@@ -103,6 +107,7 @@ export function DecisionReviewActions({
   fields: ReviewFields;
   onReviewed: () => void;
   compact?: boolean;
+  inTurn?: <T>(send: () => Promise<T>) => Promise<T>;
 }) {
   const [busy, setBusy] = useState(false);
   const [marking, setMarking] = useState(false);
@@ -135,10 +140,12 @@ export function DecisionReviewActions({
     let sent = false;
     try {
       const hashed = action !== "withdraw";
-      const r = await reviewDecision({ org, namespace }, memoryId, action, {
-        ifMatch: hashed ? contentSha256 : undefined,
-        ...opts,
-      });
+      const r = await inTurn(() =>
+        reviewDecision({ org, namespace }, memoryId, action, {
+          ifMatch: hashed ? contentSha256 : undefined,
+          ...opts,
+        }),
+      );
       sent = true;
       const undo = { action: { label: "Undo", run: () => void send("withdraw") } };
       const participant = r.participant ? " (participant)" : "";

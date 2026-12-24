@@ -100,7 +100,14 @@ from server.memory.app.set_commit import said_tags, set_peers
 from server.memory.app.set_entities import declared_entities
 from server.memory.app.triple_projections import reconcile_row_facts, write_derived_facts
 from server.memory.app.write_fence import lift_after_insert, lift_before_insert
-from server.memory.domain import fact_scope, memory_stage, protection, review_policy, standing
+from server.memory.domain import (
+    fact_scope,
+    memory_stage,
+    protection,
+    recheck,
+    review_policy,
+    standing,
+)
 from server.memory.domain.conflicts import (
     APPEND_ONLY_POLICY,
     ConflictResult,
@@ -131,7 +138,7 @@ from server.memory.store.pg_memory import (
     PeerErased,
     write_recheck,
 )
-from server.memory.store.rows import Identity, MemoryRow
+from server.memory.store.rows import Identity, MemoryRow, version_over
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 
@@ -1375,10 +1382,18 @@ async def _bulk_audit(
     # Every write lands in the hash-chained audit log as hashes, not text: what was written,
     # by whom, with which verdict.
     try:
+        # With the versions an unchanged restatement's confirmation wrote (`_bulk_confirm`),
+        # under the batch's own source trace.
+        written = [*state.memory_rows, *state.confirmed_rows]
+        trace = str(input.entries[0].source_trace or "")
+        if state.memory_rows:
+            trace = str(state.memory_rows[0].get("source_trace") or "")
         if state.strict_append:
-            await _audit_bulk_write(input, state.memory_rows, plan, operation="memory.append_batch")
+            await _audit_bulk_write(
+                input, written, plan, operation="memory.append_batch", source_trace=trace
+            )
         else:
-            await _audit_bulk_write(input, state.memory_rows, plan)
+            await _audit_bulk_write(input, written, plan, source_trace=trace)
     except Exception as e:  # noqa: BLE001 — the ledger row is best-effort
         log.warning("bulk_set: audit row failed (non-fatal): %s", e)
 
@@ -1957,6 +1972,8 @@ async def _bulk_phases(
         e.mark_value_carried()
         raise
     _bulk_clock.mark("insert")
+    await _bulk_confirm(ch, input, state)
+    _bulk_clock.mark("confirm")
     try:
         await _bulk_follow_ups(
             ch,
@@ -1983,6 +2000,99 @@ async def _bulk_phases(
         raise state.unpublished
     _bulk_clock.finish()
     return _bulk_output(state, plan, _bulk_work)
+
+
+async def _bulk_confirm(ch: Any, input: MemoryBulkSetInput, state: _BulkWriteState) -> None:
+    """Phase 10b: each stored row an unchanged restatement of the batch confirms
+    (`state.confirms`) is written again with its recheck time moved and every other column
+    carried, and the batch's audit row lists it; after the answer its vectors are
+    re-emitted at the new version with every column kept, as memory.verify confirms. The
+    batch's verdicts, projections and webhooks pass it by, as they pass any unchanged
+    restatement. A row whose value a blacklist pattern now refuses is not confirmed, as
+    memory.set refuses its restatement, nor is one the regex budget leaves unchecked. In
+    those two cases, and when the check fails (a busy matcher) or the copy is refused (the
+    head moved since the lookup, the policy moved since the batch read it, the recheck
+    rollout gate), the time stays where it was: the row stays due, and the answer says
+    `recheck_unconfirmed` among its degradations."""
+    import server.memory.store as memory_repo
+    from server.memory.store.rows import stored_value_text
+
+    if not state.confirms:
+        return
+    policy = pg_memory.policy_part(state.generations, input.org) or None
+    heads: list[Any] = []
+    rows: list[dict[str, Any]] = []
+    refused = unchecked = 0
+    try:
+        for head in state.confirms.values():
+            value = stored_value_text(head)
+            match = await blacklist_guard.find_match(
+                org=input.org, namespace=input.namespace, value=value, policy=policy
+            )
+            if match is None:
+                heads.append(head)
+            elif match.pattern_id:
+                refused += 1
+            else:
+                # Past the regex budget: a smaller batch checks it, unless the value alone is
+                # past it, which only memory.verify confirms (it runs no blacklist check).
+                unchecked += 1
+        if refused:
+            degradations.partial(
+                "memory", "recheck_unconfirmed", f"the blacklist refuses {refused} stored value(s)"
+            )
+        if unchecked:
+            degradations.partial(
+                "memory",
+                "recheck_unconfirmed",
+                f"{unchecked} stored value(s) too long to check against the blacklist here",
+            )
+        if not heads:
+            return
+        now = naive_utc_now()
+        rows = [
+            memory_repo.build_memory_version_row(
+                head,
+                version=version_over(head),
+                **recheck.next_columns(head, confirmed=True, now=now),
+            )
+            for head in heads
+        ]
+        await memory_repo.insert_versions_over_heads(
+            rows,
+            heads,
+            ch=ch,
+            exact=True,
+            policy=policy,
+            on_commit=lambda: state.confirmed_rows.extend(rows),
+        )
+    except Exception as e:  # noqa: BLE001 — the batch is in; the rows stay due
+        if not state.confirmed_rows:  # a failure after the copy landed is no refusal of it
+            degradations.partial("memory", "recheck_unconfirmed", e)
+            return
+    embedded = [
+        (head, row)
+        for head, row in zip(heads, rows, strict=True)
+        if is_embedded(head.memory_type, head.sensitivity)
+    ]
+    if embedded:
+        after_write.schedule(_mirror_confirmed(embedded, ch=ch), name="memory.bulk_set.confirm")
+
+
+async def _mirror_confirmed(embedded: list[tuple[Any, dict[str, Any]]], *, ch: Any) -> None:
+    """The confirmed rows' vectors, re-emitted at their new versions with every column
+    carried (no re-embed). Best-effort, as memory.verify's mirror: the drift step of
+    orphan_vector_reconcile heals a miss."""
+    import server.memory.store as memory_repo
+
+    try:
+        await memory_repo.reemit_embedding_rows_for_keys(
+            [(identity_key(head), {"version": int(row["version"])}) for head, row in embedded],
+            ch=ch,
+            of_content={identity_key(head): str(head.content_sha256 or "") for head, _ in embedded},
+        )
+    except Exception as e:  # noqa: BLE001 — the vector mirror is best-effort
+        log.warning("memory.bulk_set: confirmed vectors not re-emitted (non-fatal): %s", e)
 
 
 def _bulk_output(
@@ -2229,10 +2339,12 @@ async def _audit_bulk_write(
     plan: BulkVerdictPlan,
     *,
     operation: str = "memory.bulk_set",
+    source_trace: str,
 ) -> None:
     """One hash-chained audit row per bulk write: keys, ids and content hashes ('' for
     a `high` row; never text — set_from_messages carries raw conversation), the writer and
-    the verdict counts. Best-effort; never fails the write."""
+    the verdict counts, under the batch's `source_trace`. Best-effort; never fails the
+    write."""
     from server.observability import audit as _audit
 
     if not memory_rows and not plan.merged and not plan.rejected_pinned:
@@ -2251,9 +2363,7 @@ async def _audit_bulk_write(
                 "content_sha256": [receipt_hash(r).get("content_sha256", "") for r in memory_rows][
                     :200
                 ],
-                "source_trace": (
-                    str(memory_rows[0].get("source_trace") or "") if memory_rows else ""
-                ),
+                "source_trace": source_trace,
                 "merged": plan.merged[:50],
                 "rejected_pinned": plan.rejected_pinned[:50],
                 "duplicates": len(plan.duplicates),

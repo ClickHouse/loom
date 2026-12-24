@@ -6,7 +6,7 @@ import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { ApiError } from "../lib/errors";
 import { PROTECTED_TIP, UNDECIDED_TIP } from "../lib/format";
-import { MemoryInspector } from "./MemoryInspector";
+import { MemoryInspector, resetMemoryWrites } from "./MemoryInspector";
 import { toast } from "./Toast";
 
 // Pin writes the inspected row back through memory.pin, which stores a whole new
@@ -25,6 +25,7 @@ const LIVE: MemoryDetail = {
   source_trace: "conversation:t1",
   status: "active",
   agent: "claude-desktop",
+  recheck_due: false,
 };
 
 // The real committedAnyway: a committed write's answer counts as done.
@@ -78,6 +79,7 @@ describe("MemoryInspector pin", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     resetNamespaceRoleCache();
+    resetMemoryWrites();
     vi.mocked(getMemory).mockResolvedValue(LIVE);
     useStore.setState({
       authed: true,
@@ -180,6 +182,7 @@ describe("MemoryInspector on an undecided memory", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     resetNamespaceRoleCache();
+    resetMemoryWrites();
     vi.mocked(getMemory).mockResolvedValue(IDEA);
     useStore.setState({
       authed: true,
@@ -212,14 +215,16 @@ describe("MemoryInspector on an undecided memory", () => {
   it("offers Pin and decide, says where the memory now loads, and shows it decided", async () => {
     await open();
     expect(screen.getByText("Undecided")).toBeInTheDocument();
-    // After the pin the row reads decided, with its kept tags.
-    vi.mocked(getMemory).mockResolvedValue({
-      ...IDEA,
-      pinned: true,
-      stage: "decided",
-      tags: IDEA.kept_tags,
-      kept_tags: [],
-    });
+    // The pin reads the row it pins; after the pin the row reads decided, with its kept tags.
+    vi.mocked(getMemory)
+      .mockResolvedValueOnce(IDEA)
+      .mockResolvedValue({
+        ...IDEA,
+        pinned: true,
+        stage: "decided",
+        tags: IDEA.kept_tags,
+        kept_tags: [],
+      });
     await userEvent.click(screen.getByRole("button", { name: "More actions" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "Pin and decide" }));
 
@@ -292,7 +297,8 @@ describe("MemoryInspector on an undecided memory", () => {
     const tagged = [...(IDEA.tags ?? []), "redis"];
     vi.mocked(getMemory).mockResolvedValue({ ...IDEA, tags: tagged, kept_tags: [...tagged, "source_role:user"] });
     await userEvent.type(screen.getByLabelText("Add a tag"), "redis{Enter}");
-    await waitFor(() => expect(getMemory).toHaveBeenCalledTimes(reads + 1));
+    // One read before the write, for the row's recheck time, and one after, for its stage.
+    await waitFor(() => expect(getMemory).toHaveBeenCalledTimes(reads + 2));
     await edit();
     await userEvent.click(screen.getByRole("button", { name: "Save new version" }));
     await waitFor(() => expect(setMemory).toHaveBeenCalledTimes(2));

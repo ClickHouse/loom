@@ -21,6 +21,7 @@ import { parseChTime } from "./chTime";
 import { ApiError } from "./errors";
 import { errorLine } from "./errorWords";
 import { andList, truncate } from "./format";
+import { clauseList } from "./outOfDate";
 import { displaySubject } from "./grantSubject";
 import { knownUpstreamEdges, shared } from "./sharedReads";
 
@@ -370,12 +371,12 @@ export function stillTrueLine(n: number, signs = "", ticked: (UpstreamChange & {
 }
 /** Still true's done line: what it settled, after the re-points it made first (`moved`) and
  *  the other marks it `cleared` (`clearedMarks`). */
-export function stillTrueDone(n: number, opts: { cleared?: string; moved?: string[] } = {}): string {
+export function stillTrueDone(n: number, opts: { cleared?: string[]; moved?: string[] } = {}): string {
   const notes =
     n === 1
       ? "the note from its changed upstream is settled"
       : `the notes from ${n.toLocaleString()} changed upstreams are settled`;
-  const done = `marked still true; ${opts.cleared ? `${opts.cleared}, and ` : ""}${notes}`;
+  const done = `marked still true; ${clauseList([...(opts.cleared ?? []), notes])}`;
   return opts.moved?.length ? `${nowRestsOn(opts.moved)}; ${done}.` : `${capital(done)}.`;
 }
 /** The line above Save: "This memory rests on B (revised 3 Dec). Saving a change settles

@@ -132,7 +132,7 @@ Append distinct episodic occurrences atomically on the Postgres authority.
 | `unchecked` | `int` | Entries past bulk_conflict_check_max_entries, written without a check. |
 | `retyped` | `list[str]` | Entries declared procedural whose value is not a procedure body, stored as semantic tagged retyped_from:procedural. |
 | `identity_duplicates` | `dict[str, str]` | Entries not written because a live row in the same identity already carries the same content: entry key -> the keeper's key. |
-| `stage_ms` | `dict[str, float]` | Wall time per phase of the write (existing_lookup, prepare, embed, verdicts, insert, value_updates, projections, total) — Diagnostic; readers tolerate unknown keys. |
+| `stage_ms` | `dict[str, float]` | Wall time per phase of the write (existing_lookup, prepare, embed, verdicts, insert, confirm, value_updates, projections, total) — Diagnostic; readers tolerate unknown keys. |
 
 ## `memory.apply`
 
@@ -283,6 +283,7 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | `abstain` | `bool` | True when retrieval abstained and no record answered: `answer` is empty. |
 | `abstain_reason` | `str` | Carries the retrieval abstain reason, "budget_capped" when synthesis was skipped because the namespace is over its cost cap, or "llm_disabled" when no server-side LLM job runs (LOOM_LLM_PROVIDER=none) and it answered retrieval_only. |
 | `memory_keys` | `list[str]` | Citations: the memory_keys the answer drew on (all recalled keys in retrieval_only mode). |
+| `recheck_due_keys` | `list[str]` | Of `memory_keys`, those past the recheck time their writer set, and the passages of a long value's chunks whose key holds such a row: the answer rests on a fact that may be out of date, so check it at its source. |
 | `memory_key_versions` | `list[str]` | The version of each key of `memory_keys`, in the same order, as decimal text: the version this answer's read receipt records for the row, which can differ from the `version` its hit in `results` prints. "0" when the answer holds no row… |
 | `upstream_changed_keys` | `list[str]` | The keys of `memory_keys` whose memory rests on another that changed after it was written or last confirmed (its hit in `results` has `upstream_changed`); the synthesis read them as such. |
 | `results` | `list[_MemorySearchHit]` | The raw retrieved memories, so callers still see the sources. |
@@ -534,7 +535,7 @@ Insert many memory entries in one batched CH insert.
 | `unchecked` | `int` | Entries past bulk_conflict_check_max_entries, written without a check. |
 | `retyped` | `list[str]` | Entries declared procedural whose value is not a procedure body, stored as semantic tagged retyped_from:procedural. |
 | `identity_duplicates` | `dict[str, str]` | Entries not written because a live row in the same identity already carries the same content: entry key -> the keeper's key. |
-| `stage_ms` | `dict[str, float]` | Wall time per phase of the write (existing_lookup, prepare, embed, verdicts, insert, value_updates, projections, total) — Diagnostic; readers tolerate unknown keys. |
+| `stage_ms` | `dict[str, float]` | Wall time per phase of the write (existing_lookup, prepare, embed, verdicts, insert, confirm, value_updates, projections, total) — Diagnostic; readers tolerate unknown keys. |
 
 ## `memory.chain`
 
@@ -1437,6 +1438,9 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `expire_reason` | `str` | Why the expiry was set, as the writer gave it; '' when none. |
 | `valid_at` | `datetime \| None` | Real-world time the fact became true (distinct from created_at = when recorded). |
 | `valid_to` | `datetime \| None` | Closing bound of the fact's stated validity ("until 2024"); NULL = open interval, the common case. |
+| `recheck_at` | `datetime \| None` | When the row is due for a fresh look; None = never. |
+| `recheck_after_seconds` | `int` | The seconds a confirmation moves `recheck_at` forward by; absent when none. |
+| `recheck_due` | `bool` | True once `recheck_at` has passed on a row served as current: check it at its source and confirm it (memory.verify, or a restatement) or replace it. |
 | `temporal_anchor` | `datetime \| None` | Date the fact is ABOUT (distinct from valid_at) and how precisely the source pinned it (0..1 per the extraction rubric; 0 = unscored). |
 | `temporal_confidence` | `float` | How precisely the source pinned `temporal_anchor`, 0..1; 0 = unscored. |
 | `pinned` | `bool` | True when the row was saved pinned (`pinned=true` or `memory.pin`): a write that does not pin never replaces it (409 PINNED_CONFLICT). |
@@ -1556,6 +1560,9 @@ Fetch a memory by its UUID (not memory_key).
 | `expires_at` | `datetime \| None` | When the row expires; None = no expiry. |
 | `valid_at` | `datetime \| None` | Real-world time the fact became true; None when never supplied. |
 | `valid_to` | `datetime \| None` | End of the fact's stated validity; None = open interval. |
+| `recheck_at` | `datetime \| None` | When the row is due for a fresh look; None = never. |
+| `recheck_after_seconds` | `int` | The seconds a confirmation moves `recheck_at` forward by; absent when none. |
+| `recheck_due` | `bool` | True once `recheck_at` has passed on a row served as current. |
 | `pinned` | `bool` | True when the row was saved pinned. |
 | `content_sha256` | `str` | SHA-256 of the live value (canonical JSON); pass back as if_match_sha256 on the next memory.update_by_id for a no-clobber update. |
 | `verified_by` | `str` | Who attested the row (`human:<subject>` / `process:<subject>`); '' = none. |
@@ -2273,6 +2280,9 @@ WHAT: Save a standing fact and protect it.
 | `expire_reason` | `str` | `''` | Why the expiry is set (at most 512 chars, not starting with `blacklist.sweep:`); '' keeps the row's current reason. |
 | `valid_at` | `datetime \| None` | `None` | Real-world time the fact became true (distinct from created_at and from temporal_anchor). |
 | `valid_to` | `datetime \| None` | `None` | Closing bound of the fact's stated validity ("until 2024"); NULL = open interval. |
+| `recheck_after_seconds` | `int \| None` | `None` | Seconds until the still-served row reads `recheck_due`, counted again from each restatement, new value or memory.verify; unset keeps the row's cadence unless `recheck_at` is sent alone. |
+| `recheck_at` | `datetime \| None` | `None` | When the still-served row reads `recheck_due`, alone a one-off date that drops the row's cadence and with `recheck_after_seconds` the cadence's first date; unset keeps the row's. |
+| `clear_recheck` | `bool` | `False` | True drops the row's recheck time and cadence (default false); refused beside `recheck_at` or `recheck_after_seconds`. |
 | `pinned` | `bool` | `False` | Keep a standing fact ('always remember X') over later conflicting writes; default false. |
 | `classify` | `bool` | `False` | Call the namespace's classify_endpoint to derive memory_type from `value`. |
 | `if_match_sha256` | `str` | `''` | Require the live row's SHA-256, or 'absent' for no unexpired row under this exact identity (concrete agent required); mismatch, or a live row the caller may not read, is 409, empty skips checking. |
@@ -3070,6 +3080,9 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | `expire_reason` | `str` | `''` | Why the expiry is set (at most 512 chars, not starting with `blacklist.sweep:`); '' keeps the row's current reason. |
 | `valid_at` | `datetime \| None` | `None` | Real-world time the fact became true (distinct from created_at and from temporal_anchor). |
 | `valid_to` | `datetime \| None` | `None` | Closing bound of the fact's stated validity ("until 2024"); NULL = open interval. |
+| `recheck_after_seconds` | `int \| None` | `None` | Seconds until the still-served row reads `recheck_due`, counted again from each restatement, new value or memory.verify; unset keeps the row's cadence unless `recheck_at` is sent alone. |
+| `recheck_at` | `datetime \| None` | `None` | When the still-served row reads `recheck_due`, alone a one-off date that drops the row's cadence and with `recheck_after_seconds` the cadence's first date; unset keeps the row's. |
+| `clear_recheck` | `bool` | `False` | True drops the row's recheck time and cadence (default false); refused beside `recheck_at` or `recheck_after_seconds`. |
 | `pinned` | `bool` | `False` | Keep a standing fact ('always remember X') over later conflicting writes; default false. |
 | `classify` | `bool` | `False` | Call the namespace's classify_endpoint to derive memory_type from `value`. |
 | `if_match_sha256` | `str` | `''` | Require the live row's SHA-256, or 'absent' for no unexpired row under this exact identity (concrete agent required); mismatch, or a live row the caller may not read, is 409, empty skips checking. |
@@ -3515,6 +3528,9 @@ Update a fact by key; retryable 503 `ADMISSION_CONTENDED` if the row changes dur
 | `revive` | `bool` | `False` | Allow updating an expired row (else 409 EXPIRED); the update clears its expiry. |
 | `entities` | `list[str] \| None` | `None` | Entities the new value names: [] names none, and unset keeps the row's entities the new value still names. |
 | `relations` | `list[tuple[str, str, str]]` | *(computed)* | The facts the new value states, as MemorySetInput.relations; [] states none. |
+| `recheck_after_seconds` | `int \| None` | `None` | A recheck cadence in seconds, as on memory.set; unset keeps the row's, which a new value moves forward, unless `recheck_at` is sent alone. |
+| `recheck_at` | `datetime \| None` | `None` | One recheck date, as on memory.set, alone dropping the row's cadence and with `recheck_after_seconds` its first date; unset keeps the row's. |
+| `clear_recheck` | `bool` | `False` | True drops the row's recheck time and cadence (default false); refused beside `recheck_at` or `recheck_after_seconds`. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -3550,6 +3566,9 @@ Update a row by id; retryable 503 `ADMISSION_CONTENDED` if the row changes durin
 | `entities` | `list[str] \| None` | `None` | Entities the new value names: [] names none, and unset keeps the row's entities the new value still names. |
 | `relations` | `list[tuple[str, str, str]]` | *(computed)* | The facts the new value states, as MemorySetInput.relations; [] states none. |
 | `evidence_class` | `Literal['', 'firsthand', 'reported', 'inferred'] \| None` | `None` | How the writer knows the new value, as MemorySetInput.evidence_class; None keeps the row's. |
+| `recheck_after_seconds` | `int \| None` | `None` | A recheck cadence in seconds, as on memory.set; unset keeps the row's, which a new value moves forward, unless `recheck_at` is sent alone. |
+| `recheck_at` | `datetime \| None` | `None` | One recheck date, as on memory.set, alone dropping the row's cadence and with `recheck_after_seconds` its first date; unset keeps the row's. |
+| `clear_recheck` | `bool` | `False` | True drops the row's recheck time and cadence (default false); refused beside `recheck_at` or `recheck_after_seconds`. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

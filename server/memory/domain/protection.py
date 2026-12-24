@@ -195,7 +195,9 @@ def is_protected(head: Any, *, now: datetime | None = None) -> bool:
 def refused_change(row: Any, head: Any) -> Action | Literal[""]:
     """The first change `row` makes to the protected `head` that only a person may make;
     '' for one an agent may make: a use, a conflict mark, a lock, a file, any other tag, a
-    higher confidence, a later expiry, `confirmed_at`, a sensitivity other than `high`."""
+    higher confidence, a later expiry, `confirmed_at`, a sensitivity other than `high`, a
+    recheck time set, moved or cleared (it flags the memory for a check and changes neither
+    its text nor whether it is served)."""
     if row_field(row, "tombstoned_at") is not None:
         return "delete"
     status = str(row_field(row, "status") or "active")

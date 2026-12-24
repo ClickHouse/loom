@@ -339,6 +339,7 @@ async def test_the_assistant_reads_five_rows_per_kind_with_the_total(
             "evidence_changed": 0,
             "upstream_changed": 0,
             "stale_verification": 0,
+            "recheck_due": 0,
             "review": 0,
             "discussion_decision": 0,
             "proposal": 0,

@@ -1194,6 +1194,47 @@ In the header search, the Recall tab and **Why this result**, an out-of-date hit
 use names the event as well, such as "Suggested use: recheck source · Out of date: PR #4127
 merged {day}", in place of the bare reason "event recheck needed".
 
+### Memories due for a recheck
+
+A memory past the recheck time its writer set is still served ([facts to
+recheck](memory/writing.md#facts-to-recheck)). Its drawer says "Due for a recheck since
+{day}: check it at its source, then mark it still true or edit it.", with **Still true**
+and **Edit**. **Still true** asks the same question as on an out-of-date memory, says
+"This signs the memory as checked by you now.", and verifies the text the drawer shows
+without revoking a verification it already has, which confirms the recheck time. The
+drawer then reads the memory again and says "Marked still true; it is no longer due for a
+recheck." once that read finds the same memory no longer due. A server still on a release
+before recheck times, during an upgrade, attests and leaves the time; the read after it then
+still finds the memory due, or, from such a server, says nothing of a recheck time, and the
+drawer says "Marked still true." alone. A read that fails is said after that line.
+**Verify** (or **Re-verify**) under **More actions** confirms the recheck time too, and the
+drawer then reads the memory again to show it: a cadence moves on, and a one-off date that
+passed goes. **Pin** restates the value, which confirms the time as well, and the drawer reads
+the memory again after it. Adding or removing a tag and changing the expiry restate the
+value too, so they read the memory's recheck time again and send it back with the value,
+which leaves the time where it is. They send the memory's other fields as that read finds
+them too, as **Pin** does: its validity, so a memory past its end of validity stays out of
+search, its confidence, its source and its sensitivity. When that read fails, finds
+another memory of the key or finds other text, the drawer makes no change and says the
+memory changed since it was opened. A read that answers no recheck time at all, from a
+server still on a release before recheck times during an upgrade, cannot keep it: the
+drawer makes no change and says that Loom is finishing an upgrade. A dashboard page
+loaded before the upgrade sends no recheck time with such a change, so the upgraded
+server takes it as a confirmation: reload the page once the upgrade is done. Text the
+drawer's own save wrote while the change waited is not other text: the change restates
+the saved text. The write carries the text's hash, so text changed after that read
+refuses it too, and the drawer then reads the memory again. **Save new version** holds
+the memory to the row and the text its editor opened on in the same way: a save while
+the drawer shows another row of the key, or whose read finds one, is refused; a save
+over text written since is refused, the editor then shows that text above the draft and
+keeps the draft, and a second save replaces what it shows. A save whose read fails says
+so and sends nothing. **Verify** and **Still true** made while the drawer's own save is
+out attest the text that save wrote. A memory an event also makes out of date shows the
+recheck line in its **Out of date** row, whose one **Still true** settles both. One whose
+[linked code changed](#memories-whose-code-changed), or that names something from a replaced
+decision, has that one **Still true** beside that line, and **Edit** under the recheck line. The worklist's **Due for a recheck** group
+opens these memories.
+
 ### Memories whose code changed
 
 A memory [linked to code](../concepts/memory.md#memories-linked-to-code) carries one badge on
@@ -2695,10 +2736,10 @@ the operation's defaults (served reads over 30 days, 10 rows of each kind). It h
 window control, and **List all** is its one control over how many rows are read. Each
 kind that holds a waiting row is a section (Conflicts, Disputed definitions, Contradicted
 by the user, Evidence changed, Upstream changes, Possibly stale sections, Possibly stale
-terms, Reports, Stale
-verifications, Reviews, Proposals, Drafted answers, Skill drafts, Draft suite cases,
-Questions, Corrections, Names something from a replaced decision) with why its rows wait and its count; a count the server could only bound
-reads "at least M". A section shows five rows, and **Show the other N listed** shows the
+terms, Reports, Stale verifications, Due for a recheck, Reviews, Proposals, Drafted answers,
+Skill drafts, Draft suite cases, Questions, Corrections, Names something from a replaced
+decision) with why its rows wait and its count; a count the server could only bound reads
+"at least M". A section shows five rows, and **Show the other N listed** shows the
 rest of a kind the card read whole. A kind the dashboard does not know yet shows under its
 own name, and its rows open nothing. A question row is named by the question's text, with
 its inbox after its state. The text comes from one read of the inbox's open questions for
@@ -2727,9 +2768,10 @@ sentences on what the served count and a grade cover; what each number proves is
 [the worklist](namespaces-and-sharing.md#what-each-number-on-an-item-proves). The card
 shows each number as the server answered it and computes none. It shows no
 value and no version, and the live copies of one key are separate rows told apart by their
-writer. A conflict, a fact under Evidence changed or a stale verification opens in the
-memory drawer under its writer's identity; a proposal opens in the Review queue's
-Proposals tab. A waiting thing that is
+writer. A conflict, a fact under Evidence changed, a stale verification or a memory due for
+a recheck opens in the memory drawer under its writer's identity, and only that row: once
+it is gone, the drawer says it was not found rather than show another writer's copy of the
+key. A proposal opens in the Review queue's Proposals tab. A waiting thing that is
 not a memory row names what it points at, its state and since when it waits: a row under
 Reviews is a memory or a document under stewardship whose review needs a person, and it
 opens the Review queue's Stewardship tab at that item. A row under Disputed definitions
@@ -3444,8 +3486,8 @@ The To decide tabs, in order:
 - **Learnings**: learnings proposed for promotion, with the curator's drafted answers.
 - **Other**: what waits in the worklist kinds that have no tab of their own (memories a
   person contradicted, evidence that changed, stale document sections, team vocabulary
-  terms and verifications,
-  overdue stewardship reviews, suite drafts and questions), a section per kind that says
+  terms and verifications, rows due for a recheck, overdue stewardship reviews, suite
+  drafts and questions), a section per kind that says
   why its rows wait, each row opening where it is settled. A question is named by its
   text, as on the Worklist card, and a question whose text could not be read by its
   inbox. A kind whose count was cut

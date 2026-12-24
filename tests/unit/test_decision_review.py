@@ -192,6 +192,28 @@ async def test_a_persons_verify_records_a_confirm_and_projects_it(
     assert world.leases == [f"take decision_review:o:{MID}", f"release decision_review:o:{MID}"]
 
 
+async def test_a_persons_verify_moves_a_decisions_recheck_time_and_a_projection_keeps_it(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the attestation the records project leaves a due decision due after a
+    person verified it, or when a projection of the same records, which nobody wrote from
+    a look at the decision, moves the time."""
+    week, now = 7 * 86_400, datetime(2026, 12, 1, 9, 0)
+    monkeypatch.setattr(mv, "naive_utc_now", lambda: now)
+    due = _decision(recheck_at=now - timedelta(days=1), recheck_after_seconds=week)
+    ch = _wire(monkeypatch, due)
+    set_current_auth(_token("Alice@X.com"))
+    await _verify()
+    row = _written(ch)
+    assert row["verified_by"] == "human:alice@x.com"
+    assert (row["recheck_at"], row["recheck_after_seconds"]) == (now + timedelta(days=7), week)
+    ch.inserted.clear()
+    assert await dr.sync_projection(due, world.records, cause="t", caller="human:x") is not None
+    row = _written(ch)
+    assert row["verified_by"] == "human:alice@x.com"
+    assert (row["recheck_at"], row["recheck_after_seconds"]) == (due.recheck_at, week)
+
+
 async def test_a_second_person_keeps_the_first_and_moves_the_time(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -680,6 +702,23 @@ async def test_a_moved_head_is_read_again_three_times_at_most(
     with pytest.raises(dr.ProjectionBehind):
         await dr.sync_projection(_decision(), world.records, cause="t", caller="human:x")
     assert len(writes) == 3
+
+
+async def test_a_rollout_refusal_of_the_write_is_not_read_as_a_moved_head(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the recheck rollout check's refusal of the projection's write is taken
+    for a moved head: the head is read again twice more against a wait of 30 s or more,
+    and the caller is told the attestation moved."""
+    from server.memory.store import pg_publish
+
+    world.add("confirm", "human:alice", 1)
+    monkeypatch.setattr(dr, "heads_by_ids", _heads({MID: _decision()}))
+    refused = pg_publish.RecheckRolloutRefused("an older process serves", retry_after_s=30)
+    writes = _writes(monkeypatch, refused)
+    with pytest.raises(pg_publish.RecheckRolloutRefused):
+        await dr.sync_projection(_decision(), world.records, cause="t", caller="human:x")
+    assert len(writes) == 1
 
 
 async def test_an_unstored_upgrade_record_is_stored_before_the_rewrite(

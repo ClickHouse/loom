@@ -2482,6 +2482,41 @@ def test_an_offer_time_is_ignored_by_a_base_build_without_the_field(
     assert sent["session_id"] == read["session_id"] != "-"
 
 
+class _Scripted:
+    """A replica that answers each op with its next scripted reply."""
+
+    def __init__(self, replies: dict[str, list[dict]]) -> None:
+        self.replies = replies
+        self.calls: list[tuple[str, dict]] = []
+
+    def call(self, _token: str, op: str, body: dict) -> dict:
+        self.calls.append((op, body))
+        return self.replies[op].pop(0)
+
+
+@pytest.mark.parametrize(
+    ("base_reads_it", "kept", "failures"),
+    [(False, True, 0), (False, False, 1), (True, False, 0)],
+)
+def test_a_recheck_time_n_set_must_survive_the_base_builds_version_write(
+    monkeypatch: pytest.MonkeyPatch, base_reads_it: bool, kept: bool, failures: int
+) -> None:
+    """Fails when the gate passes a tags write by the base build that dropped N's recheck
+    time, or writes over a row a base build that knows the columns serves."""
+    monkeypatch.setattr(mixed_version, "mint", lambda _org, _ns: "token")
+    due = "2026-12-20 10:00:00"
+    timed = {"found": True, "recheck_at": due, "recheck_after_seconds": 604_800}
+    after = {**(timed if kept else {"found": True, "recheck_at": None}), "tags": ["touched"]}
+    new = _Scripted({"memory.set": [{"memory_id": "m1"}], "memory.get": [timed, after]})
+    base = timed if base_reads_it else {"found": True}
+    old = _Scripted({"memory.get": [base], "memory.update_by_id": [{"updated": True}]})
+    scenario = mixed_version.Scenario(old, new, new, 0)  # type: ignore[arg-type]
+    scenario.recheck_time_survives()
+    assert len(scenario.failures) == failures, scenario.failures
+    written = ("memory.update_by_id", {"org": scenario.org, "memory_id": "m1", "tags": ["touched"]})
+    assert (written in old.calls) is not base_reads_it
+
+
 _CONFLICT = {"outcome": "conflict", "current": {"revision": 1}}
 _GUARDED = (_CONFLICT, {"outcomes": [_CONFLICT]})
 

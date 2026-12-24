@@ -12,12 +12,15 @@ from server.memory.api.models_crud import MemoryVerifyInput
 from server.memory.api.models_lock import MemoryLockInput, MemoryUnlockInput
 from server.memory.api.ops_crud import memory_update, memory_update_by_id
 from server.memory.app import lock, verify
-from server.memory.store import rows
+from server.memory.store import pg_publish, rows
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.pg_memory import AdmissionContendedError, ContendedBeforeCommitError
 from tests.unit.claims_fake import keys_one_by_one, lease_rows
 from tests.unit.test_memory_verify import _row
 from tests.unit.test_procedure_contention import _answered
+
+# The Postgres commit itself, which the `revising` fixture replaces with its own.
+_COMMIT = pg_publish.commit
 
 
 def _one_stripe_of_each_scope(held: set[str], rows_: list[dict[str, Any]]) -> bool:
@@ -560,15 +563,17 @@ class Revising:
     async def publish(self, committed: Any, **kw: Any) -> None:
         return None
 
-    def update(self, value: str) -> Any:
+    def update(self, value: str, **fields: Any) -> Any:
         from server.memory.api.models_crud import MemoryUpdateByIdInput
         from server.memory.app import update
 
         return update.handle_memory_update_by_id(
-            MemoryUpdateByIdInput(org=self.source.org, memory_id=self.source.memory_id, value=value)
+            MemoryUpdateByIdInput(
+                org=self.source.org, memory_id=self.source.memory_id, value=value, **fields
+            )
         )
 
-    def update_by_key(self, value: str) -> Any:
+    def update_by_key(self, value: str, **fields: Any) -> Any:
         from server.memory.api.models_crud import MemoryUpdateInput
         from server.memory.app import update
 
@@ -578,6 +583,7 @@ class Revising:
                 namespace=self.source.namespace,
                 memory_key=self.source.memory_key,
                 value=value,
+                **fields,
             )
         )
 
@@ -777,6 +783,46 @@ async def test_a_contention_raised_after_the_revision_is_in_is_not_retryable(
     status, body = _answered(raised.value, memory_update)
     assert (status, body["code"]) == (503, "ADMISSION_CONTENDED")
     assert body["retryable"] is False
+
+
+def _an_older_build_serves(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A live process of a build without the recheck columns, as the recheck rollout check
+    reads the fleet, and the Postgres commit that runs the check before it writes."""
+    from server.core import instances
+    from server.memory.domain import recheck
+
+    async def live(ch: Any, *, all_deployments: bool = False) -> list[dict[str, Any]]:
+        return [{"schema_version": recheck.MIGRATION}, {"schema_version": recheck.MIGRATION - 1}]
+
+    async def below(ch: Any, migration: int) -> tuple[int, bool]:
+        return 10**12, False  # its newest beat is far past the shutdown margin
+
+    monkeypatch.setattr(pg_publish, "_recheck_kept_everywhere", False)
+    monkeypatch.setattr(pg_publish, "_default_client", lambda: "ch")
+    monkeypatch.setattr(instances, "read_live", live)
+    monkeypatch.setattr(instances, "read_below", below)
+    monkeypatch.setattr(pg_publish, "commit", _COMMIT)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revising", ["postgres"], indirect=True)
+@pytest.mark.parametrize("entry", ["update_by_key", "update"])
+async def test_a_revision_the_recheck_rollout_refuses_answers_the_retryable_503(
+    revising: Revising, monkeypatch: pytest.MonkeyPatch, entry: str
+) -> None:
+    """Fails when memory.update or memory.update_by_id leaves unmarked the rollout check's
+    refusal of its revision's commit, which stored nothing: memory.update, which is not
+    idempotent, then answers a 503 its caller must not send again, and memory.update_by_id
+    raises an error that does not say so to an in-process caller."""
+    _an_older_build_serves(monkeypatch)
+    op = memory_update if entry == "update_by_key" else memory_update_by_id
+    with pytest.raises(pg_publish.RecheckRefusedFirstWrite) as refused:
+        await getattr(revising, entry)("Mon and Wed only.", recheck_after_seconds=7 * 86_400)
+    assert len(revising.table) == 1 and revising.documents == []
+    assert refused.value.to_detail()["retryable"] is True
+    status, body = _answered(refused.value, op)
+    assert (status, body["code"], body["reason"]) == (503, "OVERLOADED", "rollout_incomplete")
+    assert body["retryable"] is True and body["retry_after_s"] == 30
 
 
 @pytest.mark.asyncio

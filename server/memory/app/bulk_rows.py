@@ -44,7 +44,7 @@ from server.memory.app.provenance import (
 )
 from server.memory.app.sensitivity_level import decoded_text, resolve_level
 from server.memory.app.set_commit import count_attribute_tags
-from server.memory.domain import fact_scope, memory_stage, protection
+from server.memory.domain import fact_scope, memory_stage, protection, recheck
 from server.memory.domain import lock as _lock
 from server.memory.domain import provenance as _prov
 from server.memory.domain.decision_schema import PROPOSED_TAG
@@ -244,6 +244,12 @@ class _BulkWriteState:
     # A byte-identical restatement of the SAME key is the frequency signal: it reinforces the
     # live row instead of vanishing. These are the rows to reinforce.
     restated_ids: list[str] = field(default_factory=list)
+    # The stored rows the batch's restatements only confirm, by key (`_confirm`): each
+    # entry answers unchanged, and once the batch is in, `bulk_set._bulk_confirm` writes
+    # the row again with its recheck time moved, as memory.verify confirms.
+    confirms: dict[str, MemoryRow] = field(default_factory=dict)
+    # The versions `_bulk_confirm` wrote, which the batch's audit row lists.
+    confirmed_rows: list[dict[str, Any]] = field(default_factory=list)
     # Whether the rows store the evidence class each entry states (`evidence_stored`), read
     # once a pass with the live rows (`bulk_set._bulk_existing_lookup`).
     states_evidence: bool = False
@@ -376,9 +382,10 @@ def _full_version_row(
     state: _BulkWriteState, memory_row: dict[str, Any], now: datetime
 ) -> dict[str, Any]:
     """Every row carries every column (one insert, one column list): a revision
-    carries the live row forward (`build_revision_row`), verified by the person whose own
-    call changes a text a person verified (`vouched`; an extracted text, which nobody
-    read, is vouched for by nobody), a first write takes the DDL defaults
+    carries the live row forward (`build_revision_row`) and confirms its recheck time
+    (`recheck.next_columns`; an entry names no recheck field), verified by the person
+    whose own call changes a text a person verified (`vouched`; an extracted text, which
+    nobody read, is vouched for by nobody), a first write takes the DDL defaults
     (`build_first_version_row`)."""
     import server.memory.store as memory_repo
 
@@ -387,7 +394,9 @@ def _full_version_row(
         sha = str(memory_row["content_sha256"])
         return memory_repo.build_revision_row(
             live,
-            memory_row | ({} if state.extracted else vouched(live, sha, at=now)),
+            memory_row
+            | recheck.next_columns(live, confirmed=True, now=now)
+            | ({} if state.extracted else vouched(live, sha, at=now)),
             capture_origin=revision_capture_origin(
                 str(live.content_sha256 or ""), str(memory_row.get("content_sha256") or "")
             ),
@@ -566,6 +575,7 @@ def _bulk_skip_gate(
         _refuse_pinned(state, entry.memory_key, own_id)  # a pin decides (memory.set: 422)
         return True
     if latest is None and restated and _restates_stored_row(state, entry):
+        _confirm(state, entry)
         state.skipped_unchanged += 1
         _note_restatement(state, state.existing_ids.get(entry.memory_key, ""))
         state.results.append(_BulkSetResult(memory_key=entry.memory_key, version=0))
@@ -646,6 +656,20 @@ def _restates_stored_row(state: _BulkWriteState, entry: Any) -> bool:
         and not adds_pin
         and getattr(entry, "ttl_seconds", None) is None
     )
+
+
+def _confirms(state: _BulkWriteState, live: Any) -> bool:
+    """Whether a restatement of `live` confirms it: a current active row whose recheck
+    time a confirmation moves (a cadence, a one-off date passed). A row of any other
+    status keeps its time, so a replayed batch changes no status. A row past its expiry
+    or its `valid_to` is never due and keeps its time too. A batch under review confirms
+    nothing: its restatement of an accepted fact stays unchanged."""
+    now = state.now_utc
+    if live is None or live.status != "active" or state.review:
+        return False
+    if not recheck.current(live, to_naive_utc(now)):
+        return False
+    return recheck.next_columns(live, confirmed=True, now=now) != recheck.held(live)
 
 
 def _says_otherwise(state: _BulkWriteState, entry: Any, held: _Held, session: str) -> bool:
@@ -871,6 +895,8 @@ async def settle_steps(state: _BulkWriteState, judge: _Judge) -> None:
             landed = step.repeats or step
             held[key] = _held_by(landed)
             rewritten.add(str(landed.row["memory_id"]))
+            # A later value of the key replaces the row a restatement confirmed.
+            state.confirms.pop(key, None)
 
 
 async def _settle_step(
@@ -909,6 +935,8 @@ async def _settle_step(
         and pin == (held.pinned, held.pinned_by)
         and not _says_otherwise(state, step.entry, held, session)
     ):
+        if held.step is None:  # the stored row: a row the batch built confirms nothing
+            _confirm(state, step.entry)
         return StepOutcome.UNCHANGED
     sha, expires_at = str(row["content_sha256"]), row.get("expires_at")
     scope_id = fact_scope.scope_id(row.get("tags") or (), str(row.get("session_id") or ""))
@@ -935,6 +963,16 @@ async def _settle_step(
     if verdict in NOT_LANDING and not step.stale:
         return StepOutcome.KEPT_OUT
     return StepOutcome.RELABEL if same_bytes else StepOutcome.LAND
+
+
+def _confirm(state: _BulkWriteState, entry: Any) -> None:
+    """An unchanged restatement of the stored row, one that says no other scope or stage
+    (`_says_otherwise`, which its caller checked), confirms it when its recheck time would
+    move (`_confirms`): the batch writes nothing for it, and `bulk_set._bulk_confirm`
+    writes the stored row again once the batch is in."""
+    live = state.existing_rows.get(entry.memory_key)
+    if live is not None and _confirms(state, live):
+        state.confirms[entry.memory_key] = live
 
 
 def _settle_repeat(step: _Step, src: _Step, held: _Held, rewritten: set[str]) -> StepOutcome:

@@ -1259,6 +1259,7 @@ export interface GuidanceLifecycle {
 export interface GuidanceFreshness {
   source: "unchanged" | "changed" | "missing" | "not_syncing" | "not_applicable" | "unknown";
   code: "fresh" | "moved" | "changed" | "unresolved" | "missing" | "not_applicable" | "unknown";
+  recheck?: "due" | "not_due" | "not_set";
   event?: "closed" | "not_applicable";
   upstream?: "changed" | "unchanged" | "unknown" | "not_applicable";
   decision?: "changed" | "outcome_recorded" | "not_applicable";
@@ -16589,6 +16590,7 @@ export interface MemorySearchHit {
   source_class?: string;
   verified?: boolean;
   use_guidance?: UseGuidance | null;
+  recheck_due?: boolean;
   event?: EventFlag | null;
   upstream_changed?: boolean | null;
   upstream_change?: UpstreamFlag | null;
@@ -16639,6 +16641,7 @@ export interface MemoryAskOutput {
   abstain?: boolean;
   abstain_reason?: string;
   memory_keys?: string[];
+  recheck_due_keys?: string[];
   memory_key_versions?: string[];
   upstream_changed_keys?: string[];
   results?: MemorySearchHit[];
@@ -16918,6 +16921,9 @@ export interface MemoryGetOutput {
   expire_reason?: string;
   valid_at?: string | null;
   valid_to?: string | null;
+  recheck_at?: string | null;
+  recheck_after_seconds?: number;
+  recheck_due?: boolean;
   temporal_anchor?: string | null;
   temporal_confidence?: number;
   pinned?: boolean;
@@ -18201,6 +18207,7 @@ export interface MemoryForFileHit {
   verification?: "human" | "process" | "stale" | "none";
   code_state?: "fresh" | "moved" | "changed" | "unresolved" | "missing" | "";
   use_guidance?: UseGuidance | null;
+  recheck_due?: boolean;
   code_moved?: CodeLink[];
   event?: EventFlag | null;
   fact_scope?: "everywhere" | "session" | "branch" | "person";
@@ -18411,6 +18418,9 @@ export interface MemoryGetByIdOutput {
   expires_at?: string | null;
   valid_at?: string | null;
   valid_to?: string | null;
+  recheck_at?: string | null;
+  recheck_after_seconds?: number;
+  recheck_due?: boolean;
   pinned?: boolean;
   content_sha256?: string;
   verified_by?: string;
@@ -18615,6 +18625,7 @@ export interface MemoryHistoryRow {
   lock_mode?: string;
   lock_reason?: string;
   lock_until?: string | null;
+  recheck_at?: string | null;
   withheld?: "refused" | null;
   valid_from?: string | null;
   valid_basis?: "stated" | "anchor" | "first_write" | null;
@@ -19468,6 +19479,9 @@ export interface MemorySetInput {
   expire_reason?: string;
   valid_at?: string | null;
   valid_to?: string | null;
+  recheck_after_seconds?: number | null;
+  recheck_at?: string | null;
+  clear_recheck?: boolean;
   /** Keep a standing fact ('always remember X') over later conflicting writes; default false. */
   pinned?: boolean;
   classify?: boolean;
@@ -20811,6 +20825,9 @@ export interface MemoryUpdateInput {
   revive?: boolean;
   entities?: string[] | null;
   relations?: Array<[string, string, string]>;
+  recheck_after_seconds?: number | null;
+  recheck_at?: string | null;
+  clear_recheck?: boolean;
 }
 
 export interface MemoryUpdateCandidate {
@@ -20849,6 +20866,9 @@ export interface MemoryUpdateByIdInput {
   entities?: string[] | null;
   relations?: Array<[string, string, string]>;
   evidence_class?: "" | "firsthand" | "reported" | "inferred" | null;
+  recheck_after_seconds?: number | null;
+  recheck_at?: string | null;
+  clear_recheck?: boolean;
 }
 
 export interface MemoryUpdateByIdOutput {
@@ -22125,6 +22145,8 @@ export interface SnapshotMemoryRow {
   locked_at?: string | null;
   on_expire?: string;
   expire_reason?: string;
+  recheck_at?: string | null;
+  recheck_after_seconds?: number;
   files?: string[];
   concepts?: string[];
 }

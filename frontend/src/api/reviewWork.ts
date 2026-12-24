@@ -19,6 +19,7 @@ export const REVIEW_KINDS = [
   "stale_term",
   "report",
   "stale_verification",
+  "recheck_due",
   "review",
   "discussion_decision",
   "proposal",

@@ -73,7 +73,7 @@ from server.memory.app.set_entities import (
 )
 from server.memory.app.triple_projections import project_stated_relations
 from server.memory.app.write import nested_value_refusal
-from server.memory.domain import fact_scope, memory_stage, protection, review_policy
+from server.memory.domain import fact_scope, memory_stage, protection, recheck, review_policy
 from server.memory.domain import lock as _lock
 from server.memory.domain.delete_marks import copied_trace
 from server.memory.domain.embed_text import _build_embed_text, key_axis_text
@@ -249,7 +249,7 @@ async def handle_memory_update_by_id(input: MemoryUpdateByIdInput) -> MemoryUpda
         return _no_live_row()
     await gate_row("memory.update_by_id")
     (notes,) = await write_notes.for_writes(input.org, namespace, [input.relations])
-    with _value_carried(input.value is not None):
+    with _value_carried(input.value is not None), _sent_again_before_the_revision():
         out = await _update_live_row(input, existing, ch, op="memory.update_by_id")
     if not out.updated:
         return _no_live_row()
@@ -279,6 +279,20 @@ async def revise_fetched_row(
     refuse_wildcard_row(existing.namespace)
     with _value_carried(False):
         return await _update_live_row(input, existing, get_client(), op=op, same_head=True)
+
+
+@contextmanager
+def _sent_again_before_the_revision() -> Iterator[None]:
+    """A revision refused before its version is in (a moved head, the recheck rollout
+    check) is marked retryable: the handlers have only read before it (the key's rows, the
+    id's namespace, the head), so the same call can be sent again."""
+    from server.memory.store import pg_publish
+
+    try:
+        yield
+    except (ContendedBeforeCommitError, pg_publish.RecheckRefusedFirstWrite) as e:
+        e.extra["retryable"] = True
+        raise
 
 
 @contextmanager
@@ -377,14 +391,8 @@ async def handle_memory_update(input: MemoryUpdateInput) -> MemoryUpdateOutput:
         return MemoryUpdateOutput(updated=False, memory_key=input.memory_key, reason="not_found")
     assert_own_row(existing, op="memory.update")
     (notes,) = await write_notes.for_writes(input.org, input.namespace, [input.relations])
-    with _value_carried(input.value is not None):
-        try:
-            out = await _update_live_row(input, existing, ch, op="memory.update")
-        except ContendedBeforeCommitError as e:
-            # No version is in and nothing above this point writes (the handler has only
-            # read the key's rows), so the same call can be sent again.
-            e.extra["retryable"] = True
-            raise
+    with _value_carried(input.value is not None), _sent_again_before_the_revision():
+        out = await _update_live_row(input, existing, ch, op="memory.update")
     return MemoryUpdateOutput(
         updated=out.updated,
         memory_id=memory_id,
@@ -568,6 +576,15 @@ def _update_embedding_row(
         **label_scope.carried(memory_row, label_scope.DEPENDENT_COLUMNS),
         content_sha256=str(memory_row["content_sha256"] or ""),
     )
+
+
+def _time_columns(input: Any, existing: MemoryRow, pipeline: bool) -> dict[str, Any]:
+    """The revision's expiry and recheck columns: `revive` drops the expiry; a caller's new
+    value confirms the recheck time, a tags-only rewrite and a pipeline's revision (nobody
+    looked at the fact) do not."""
+    confirmed = input.value is not None and not pipeline
+    columns = recheck.next_columns(existing, input, confirmed=confirmed, now=naive_utc_now())
+    return {**columns, "expires_at": None} if input.revive else columns
 
 
 def _refuse_blind_revival(input: Any, existing: MemoryRow) -> None:
@@ -1318,6 +1335,11 @@ async def _commit_revision(
         raise ContendedBeforeCommitError(
             "the memory or its policy changed during this write"
         ) from None
+    except pg_publish.RecheckRolloutRefused as e:
+        # The revision's own commit was refused: the revision is not in.
+        raise pg_publish.RecheckRefusedFirstWrite(
+            e.message, retry_after_s=e.extra["retry_after_s"]
+        ) from None
     for r in emb_rows:
         pg_admission.remember(identity_key(memory_row), int(r["version"]), list(r["embedding"]))
     return committed
@@ -1530,7 +1552,7 @@ async def _write_revision(
         concepts=new_concepts,
         sensitivity=sensitivity,
         **({} if entities is None else {"entities": stored_entities(entities, declared=declared)}),
-        **({"expires_at": None} if input.revive else {}),
+        **_time_columns(input, existing, pipeline),
         **({} if files is None else {"files": list(files)}),
         **({"confidence": float(new_confidence)} if new_confidence is not None else {}),
         **_said_of_old_value(input),

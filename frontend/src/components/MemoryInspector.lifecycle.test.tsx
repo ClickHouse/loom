@@ -8,7 +8,7 @@ import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { axeViolations } from "../test/axe";
 import { REVIEWS_UNREAD_LINE } from "./DecisionTrust";
-import { MemoryInspector } from "./MemoryInspector";
+import { MemoryInspector, resetMemoryWrites } from "./MemoryInspector";
 
 // The drawer's lifecycle actions write through the row's own identity, and each is
 // offered only to a role the server lets call it.
@@ -28,6 +28,7 @@ const LIVE: MemoryDetail = {
   status: "active",
   agent: "claude-desktop",
   user_id: "alice",
+  recheck_due: false,
 };
 
 vi.mock("./Toast", () => ({
@@ -134,6 +135,7 @@ async function menu() {
 beforeEach(() => {
   vi.clearAllMocks();
   resetNamespaceRoleCache();
+  resetMemoryWrites();
   sessionStorage.clear();
 });
 afterEach(() => {
@@ -841,7 +843,7 @@ describe("MemoryInspector lifecycle actions", () => {
     expect(api.setMemory).toHaveBeenCalledTimes(1);
   });
 
-  it("a late save closes no Edit opened again on the same key after a round trip", async () => {
+  it("reads a memory the drawer comes back to after the save still out for it", async () => {
     let finish: (v: { version: number; pinned: boolean }) => void = () => {};
     vi.mocked(api.setMemory).mockImplementationOnce(() => new Promise((r) => (finish = r)));
     const other = { ...LIVE, memory_id: "m-other", value: "black" };
@@ -856,12 +858,14 @@ describe("MemoryInspector lifecycle actions", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Save new version" }));
     view.rerender(drawer("morning_routine"));
     await screen.findByText("black");
+    vi.mocked(api.getMemory).mockClear();
     view.rerender(drawer("coffee_pref"));
-    await screen.findByText("oat milk, no sugar");
-    await userEvent.click(screen.getByRole("button", { name: "Edit" }));
+    // The read of the memory waits for the save.
+    await new Promise((r) => setTimeout(r, 20));
+    expect(api.getMemory).not.toHaveBeenCalled();
     await act(async () => finish({ version: 4, pinned: false }));
-    // The first visit's save does not close this visit's editor.
-    expect(screen.getByRole("button", { name: "Save new version" })).toBeInTheDocument();
+    await screen.findByText("oat milk, no sugar");
+    expect(api.getMemory).toHaveBeenCalled();
   });
 
   it("closes an open reason dialog when the drawer moves", async () => {

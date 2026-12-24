@@ -371,6 +371,7 @@ async def _handle_prepared_ask(
         abstain=res.abstain,
         abstain_reason=res.abstain_reason,
         memory_keys=res.memory_keys,
+        recheck_due_keys=res.recheck_due_keys,
         memory_key_versions=cited_versions(res.memory_keys, res.results, input.namespace),
         upstream_changed_keys=_upstream_changed_keys(res),
         results=res.results,

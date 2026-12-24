@@ -140,6 +140,23 @@ describe("MemoryInspector names something from a replaced decision", () => {
     expect(useStore.getState().reviewDecisions).toBe(decisions + 1);
   });
 
+  // Fails when the recheck section draws a second Still true, or the one press leaves either
+  // mark unsaid once the read after it finds the memory no longer due.
+  it("settles a passed recheck time too, with the one Still true beside the line", async () => {
+    const section = (await open({ ...NAMING, recheck_at: "2026-12-09 15:00:00", recheck_due: true })) as HTMLElement;
+    const due = screen.getByRole("region", { name: "Due for a recheck" });
+    expect(screen.getAllByRole("button", { name: "Still true" })).toHaveLength(1);
+    expect(within(due).queryByRole("button", { name: "Still true" })).toBeNull();
+    vi.mocked(api.getMemory).mockResolvedValue({ ...CLEARED, recheck_at: null, recheck_due: false });
+    await userEvent.click(within(section).getByRole("button", { name: "Still true" }));
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        "Marked still true; the note about a replaced decision is cleared, and it is no longer due for a recheck.",
+        "ok",
+      ),
+    );
+  });
+
   it("moves the focus to the drawer when the memory is gone after Still true", async () => {
     await open(NAMING);
     vi.mocked(api.getMemory).mockResolvedValue({ ...NAMING, found: false });

@@ -22,6 +22,7 @@ from pydantic import (
 )
 
 from server.core.content_tag import CONTENT
+from server.core.datetimes import fits_datetime_column
 from server.core.ifc import EvidenceClass
 from server.core.naming import SENTINEL, present
 from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
@@ -66,6 +67,7 @@ from server.memory.domain.graph_quality import (
     fits_entity,
 )
 from server.memory.domain.memory_stage import MemoryStage, SaidBy
+from server.memory.domain.recheck import MAX_RECHECK_SECONDS
 from server.memory.domain.review_state import CallerReview
 from server.memory.domain.search_text import canonicalize_verb
 from server.memory.domain.sensitivity import Sensitivity
@@ -254,6 +256,9 @@ class MemoryGetOutput(
             data.pop("events", None)
         if not self.next:
             data.pop("next", None)
+        # Nor does a row with no recheck cadence.
+        if not self.recheck_after_seconds:
+            data.pop("recheck_after_seconds", None)
         # Only a row the namespace's protection covers says so.
         if not self.protected:
             data.pop("protected", None)
@@ -343,6 +348,15 @@ class MemoryGetOutput(
     # interval, the common case. Read paths drop a row past its valid_to the
     # way they drop one past expires_at.
     valid_to: datetime | None = None
+    # When the row is due for a fresh look; None = never.
+    recheck_at: datetime | None = None
+    # The seconds a confirmation moves `recheck_at` forward by; absent when none.
+    recheck_after_seconds: int = 0
+    # True once `recheck_at` has passed on a row served as current: check it at its source
+    # and confirm it (memory.verify, or a restatement) or replace it. False on an answer
+    # for another time. A passage of a long value's chunks answers its key's: true when a
+    # row of the key the caller may read is, beside the earliest `recheck_at` they hold.
+    recheck_due: bool = False
     # Date the fact is ABOUT (distinct from valid_at) and how precisely the
     # source pinned it (0..1 per the extraction rubric; 0 = unscored).
     temporal_anchor: datetime | None = None
@@ -598,6 +612,20 @@ Fact = tuple[_FactSubject, _FactRelation, _FactObject]
 # The quotes one proposal may rest on.
 MAX_PROPOSAL_CITATIONS = 10  # not a setting: the wire contract's bound
 
+RecheckSeconds = Annotated[int, Field(ge=1, le=MAX_RECHECK_SECONDS)]
+
+
+def _check_recheck(model: Any) -> None:
+    """A write's recheck fields: a clear with a time is refused, a time must fit the column."""
+    if model.clear_recheck and (
+        model.recheck_at is not None or model.recheck_after_seconds is not None
+    ):
+        raise ValueError(
+            "send `clear_recheck: true` or `recheck_at` / `recheck_after_seconds`, not both"
+        )
+    if model.recheck_at is not None and not fits_datetime_column(model.recheck_at):
+        raise ValueError("`recheck_at` must fall between 1970-01-01 and 2106-02-07")
+
 
 class MemorySetInput(_Identity, PerItemInput, AudienceInput):
     namespace: str = Field(description="The namespace to write to; MCP fills your default one.")
@@ -693,6 +721,17 @@ class MemorySetInput(_Identity, PerItemInput, AudienceInput):
     # interval. Read paths drop a row past its valid_to the way they drop one
     # past expires_at.
     valid_to: datetime | None = None
+    # Seconds until the still-served row reads `recheck_due`, counted again from each
+    # restatement, new value or memory.verify; unset keeps the row's cadence unless
+    # `recheck_at` is sent alone. At most ten years.
+    recheck_after_seconds: RecheckSeconds | None = None
+    # When the still-served row reads `recheck_due`, alone a one-off date that drops the
+    # row's cadence and with `recheck_after_seconds` the cadence's first date; unset keeps
+    # the row's.
+    recheck_at: datetime | None = None
+    # True drops the row's recheck time and cadence (default false); refused beside
+    # `recheck_at` or `recheck_after_seconds`.
+    clear_recheck: bool = False
     pinned: bool = Field(
         default=False,
         description="Keep a standing fact ('always remember X') over later conflicting "
@@ -755,6 +794,10 @@ class MemorySetInput(_Identity, PerItemInput, AudienceInput):
     # move marker, as memory.move does. The field's validator runs for a model the server
     # builds too, so the server's trace is no field.
     _trace: str = PrivateAttr(default="")
+    # Not on the wire: False for a rewrite of the server's own that nobody looked at (a
+    # procedure's run-stats fold), which carries the head's recheck time instead of
+    # confirming the fact.
+    _confirms: bool = PrivateAttr(default=True)
     # Not on the wire: the tags say in full where the row applies, as memory.move's do, so a
     # repeat of a scoped row's text that names no scope applies everywhere.
     _states_scope: bool = PrivateAttr(default=False)
@@ -772,6 +815,11 @@ class MemorySetInput(_Identity, PerItemInput, AudienceInput):
     @classmethod
     def _source_trace(cls, v: str) -> str:
         return caller_trace(v)
+
+    @model_validator(mode="after")
+    def _recheck(self) -> MemorySetInput:
+        _check_recheck(self)
+        return self
 
 
 class OntologyNote(BaseModel):
@@ -1582,6 +1630,9 @@ class MemoryGetByIdOutput(
         data: dict[str, Any] = handler(self)
         if self.verdict is None:
             without_past_time_fields(data, "coverage", "status")
+        # A row with no recheck cadence pays no tokens for the field.
+        if not self.recheck_after_seconds:
+            data.pop("recheck_after_seconds", None)
         if not self.instruction_refs:
             data.pop("instruction_refs", None)
         if not self.upstream_changes:
@@ -1626,6 +1677,12 @@ class MemoryGetByIdOutput(
     valid_at: datetime | None = None
     # End of the fact's stated validity; None = open interval.
     valid_to: datetime | None = None
+    # When the row is due for a fresh look; None = never.
+    recheck_at: datetime | None = None
+    # The seconds a confirmation moves `recheck_at` forward by; absent when none.
+    recheck_after_seconds: int = 0
+    # True once `recheck_at` has passed on a row served as current.
+    recheck_due: bool = False
     # True when the row was saved pinned.
     pinned: bool = False
     # SHA-256 of the live value (canonical JSON); pass back as if_match_sha256
@@ -1739,6 +1796,20 @@ class MemoryUpdateByIdInput(BaseModel):
     # How the writer knows the new value, as MemorySetInput.evidence_class; None keeps the
     # row's. Not in the MCP listing.
     evidence_class: EvidenceClass | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
+    # A recheck cadence in seconds, as on memory.set; unset keeps the row's, which a new
+    # value moves forward, unless `recheck_at` is sent alone. Not in the MCP listing.
+    recheck_after_seconds: RecheckSeconds | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
+    # One recheck date, as on memory.set, alone dropping the row's cadence and with
+    # `recheck_after_seconds` its first date; unset keeps the row's. Not in the MCP listing.
+    recheck_at: datetime | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
+    # True drops the row's recheck time and cadence (default false); refused beside
+    # `recheck_at` or `recheck_after_seconds`. Not in the MCP listing.
+    clear_recheck: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+
+    @model_validator(mode="after")
+    def _recheck(self) -> MemoryUpdateByIdInput:
+        _check_recheck(self)
+        return self
 
 
 class MemoryUpdateByIdOutput(BaseModel):
@@ -1896,6 +1967,20 @@ class MemoryUpdateInput(BaseModel):
     relations: Annotated[list[Fact], LEDGER_WITHHELD] = Field(
         default_factory=list, max_length=MAX_TRIPLES_PER_ROW, json_schema_extra=MCP_HIDDEN
     )
+    # A recheck cadence in seconds, as on memory.set; unset keeps the row's, which a new
+    # value moves forward, unless `recheck_at` is sent alone. Not in the MCP listing.
+    recheck_after_seconds: RecheckSeconds | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
+    # One recheck date, as on memory.set, alone dropping the row's cadence and with
+    # `recheck_after_seconds` its first date; unset keeps the row's. Not in the MCP listing.
+    recheck_at: datetime | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
+    # True drops the row's recheck time and cadence (default false); refused beside
+    # `recheck_at` or `recheck_after_seconds`. Not in the MCP listing.
+    clear_recheck: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+
+    @model_validator(mode="after")
+    def _recheck(self) -> MemoryUpdateInput:
+        _check_recheck(self)
+        return self
 
 
 class MemoryUpdateCandidate(BaseModel):
