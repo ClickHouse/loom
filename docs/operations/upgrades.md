@@ -1024,19 +1024,19 @@ the retention and first-run window of the knowledge table source that reads its
 documents. It needs record version 8, which adds `feed_retention`. No migration of
 Loom's database is involved. Upgrade in this order:
 
-1. Check that the record's ClickHouse runs 25.3 or later. A `sync` of a version-8 record
-   reads with the `use_query_condition_cache` setting, which an earlier server refuses
-   as unknown, and an earlier build cannot read the record again once `init` has
-   upgraded it.
-2. Roll out this release to every scheduled feed job. A feed job of the earlier release
+1. Roll out this release to every scheduled feed job. A feed job of the earlier release
    refuses a version-8 record at its first read, and a writer that holds `ALTER DELETE`.
-3. Run `loom tracker-feed init` once with the record's usual flags. It creates
-   `feed_retention` and writes the version-8 owner row.
-4. To follow a source, grant the writer `ALTER DELETE` on the record's database and run
-   `loom tracker-feed retention --repo <repository> --follow <namespace>/<name>` for
-   each repository. The next `sync` of the repository retires its items past the
-   source's retention, at most 5,000 a run. A record none of whose repositories follows
-   a source needs no new grant and keeps its whole history.
+2. Run `loom tracker-feed init` once with the record's usual flags. It creates
+   `feed_retention` and writes the version-8 owner row; an earlier build cannot read
+   the record again.
+3. To follow a source, check that the record's ClickHouse runs 25.3 or later: the reads
+   that decide a bound repository's deletes send the `use_query_condition_cache`
+   setting, which an earlier server refuses as unknown. Grant the writer `ALTER DELETE`
+   on the record's database and run, for each repository,
+   `loom tracker-feed retention --org <org> --source <tracker source> --writer-user <writer> --repo <repository> --follow <namespace>/<name>`.
+   The next `sync` of the repository retires its items past the source's retention, at
+   most 5,000 a run. A record none of whose repositories follows a source needs no new
+   grant and keeps its whole history.
 
 ## The reserved subject `public`
 

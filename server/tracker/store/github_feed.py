@@ -645,6 +645,28 @@ async def put_retention(ch: _CHClient, row: dict[str, Any]) -> None:
     )
 
 
+async def has_rows_before(ch: _CHClient, org: str, repo: str, cutoff: datetime) -> bool:
+    """Whether any version of a row of the repository's items or comments was last updated
+    before `cutoff`. With none, no item is past it, since every row of such an item is:
+    the check that spares a repository with nothing to retire the merging read of
+    `expired_items`. It merges nothing and stops at the first row it finds."""
+    row = await ch.query_one(
+        """SELECT count() AS found FROM (
+    SELECT 1 FROM feed_issues WHERE org = {org:String} AND repository = {repo:String}
+        AND updated_at < {cutoff:DateTime64(3, 'UTC')} LIMIT 1
+    UNION ALL
+    SELECT 1 FROM feed_prs WHERE org = {org:String} AND repository = {repo:String}
+        AND updated_at < {cutoff:DateTime64(3, 'UTC')} LIMIT 1
+    UNION ALL
+    SELECT 1 FROM feed_comments WHERE org = {org:String} AND repository = {repo:String}
+        AND updated_at < {cutoff:DateTime64(3, 'UTC')} LIMIT 1
+)
+SETTINGS select_sequential_consistency = 1""",
+        {"org": org, "repo": repo, "cutoff": cutoff},
+    )
+    return bool(row and int(row["found"]))
+
+
 async def expired_items(
     ch: _CHClient,
     org: str,
@@ -690,21 +712,21 @@ SETTINGS select_sequential_consistency = 1""",
 
 async def document_items(
     ch: _CHClient, org: str, repo: str, numbers: Sequence[int]
-) -> dict[int, str]:
-    """The stored `item_id` of each of `numbers` that has a document, deleted or not. The
-    read names no body."""
+) -> dict[int, tuple[str, bool]]:
+    """The stored `item_id` of each of `numbers` that has a document, and whether that
+    document is deleted. The read names no body."""
     if not numbers:
         return {}
     # PREWHERE names sort key columns only, which every version of a row shares, so it
     # is exact before the merge.
     rows = await ch.query_all(
-        "SELECT number, item_id FROM feed_documents FINAL "
+        "SELECT number, item_id, deleted FROM feed_documents FINAL "
         "PREWHERE org = {org:String} AND repository = {repo:String} "
         "AND number IN {numbers:Array(UInt64)} LIMIT {limit:UInt64} "
         "SETTINGS select_sequential_consistency = 1",
         {"org": org, "repo": repo, "numbers": list(numbers), "limit": len(numbers)},
     )
-    return {int(row["number"]): str(row["item_id"]) for row in rows}
+    return {int(row["number"]): (str(row["item_id"]), bool(row["deleted"])) for row in rows}
 
 
 # The hash a deleted document carries: that of its empty text.
@@ -751,11 +773,18 @@ async def tombstone_documents(ch: _CHClient, org: str, repo: str, numbers: Seque
 async def delete_items(
     ch: _CHClient, org: str, repo: str, issues: Sequence[int], prs: Sequence[int]
 ) -> None:
-    """Delete the rows of the issues `issues` and the change requests `prs`, and every
-    comment on them, under the record writer's lease. The comments go first: a run cut
-    before the items leaves rows the next run lists again, never a comment no item
-    names."""
+    """Delete, under the record writer's lease, the rows of the issues `issues` and the
+    change requests `prs`, every comment on them, and every version of the issues'
+    documents but the tombstone (`deleted = 1`): until a merge drops them, those versions
+    hold text that a plain read of the table returns. The items go last: a run cut before
+    them leaves rows the next run lists again, never a comment no item names."""
     params: dict[str, Any] = {"org": org, "repo": repo}
+    if issues:
+        await ch.execute(
+            "DELETE FROM feed_documents WHERE org = {org:String} AND repository = {repo:String} "
+            "AND number IN {numbers:Array(UInt64)} AND deleted = 0",
+            params | {"numbers": list(issues)},
+        )
     if issues or prs:
         await ch.execute(
             "DELETE FROM feed_comments WHERE org = {org:String} AND repository = {repo:String} "

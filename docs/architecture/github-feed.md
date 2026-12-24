@@ -475,17 +475,25 @@ of a provider's `since`, so a row updated in the floor's own millisecond is insi
 
 A stream with no cursor, such as that of a new repository or one a private
 observation reset, starts at the floor instead of at the start of the repository's
-history. The run writes no item or comment the provider returns that was last updated
-before the floor. A stream with a cursor scans from its cursor.
+history, and the run writes no item or comment it returns that was last updated before
+the floor. A stream with a cursor scans from its cursor and writes every row but those
+before the cut-off: when the cursor is older than the floor, as after a paused job or
+for a source created since the last run, a row between the two can be the latest
+version of an item the record holds.
 
 An item's time is the latest `updated_at` of its row and its comments, which is the
 document's `updated_at` and so the copy's date when the profile maps `date` to the
 view's `updated_at`. Comments whose item the record does not hold, such as those on an
 item the floor left out, make an item of their own number. After the streams, the run
 retires the repository's items whose time is before the cut-off, oldest first by
-`(updated_at, number)`. It takes `DOCUMENT_BATCH` (500) items a page and
-`RETIRE_PER_TURN` (5,000) a run, and starts no page once the turn's time is up; the
-next run takes the rest. Each page, under the writer lease:
+`(updated_at, number)`. The list merges and groups every item, pull request and
+comment row of the repository, since `updated_at` is outside their sort keys, so the
+run first asks, with no merge and no grouping, whether any version of any of those rows
+is older than the cut-off; it reads their `updated_at` alone and stops at the first one
+it finds. Every row of an item past the cut-off is older than it, so with none the run
+lists nothing. A page takes `DOCUMENT_BATCH` (500) items and a run `RETIRE_PER_TURN`
+(5,000), and a run starts no page once the turn's time is up; the next run takes the
+rest. Each page, under the writer lease:
 
 1. Reads the binding and the legal holds again. A binding that `--clear` ended, or that
    now follows another source, ends the run, and a hold placed since the last page
@@ -496,17 +504,31 @@ next run takes the rest. Each page, under the writer lease:
    the run with nothing deleted.
 3. Writes the page's documents again as tombstones under a later version, with
    `deleted = 1`, no title, body or link, and `repository:<repository>` as the one
-   label. The table source reads them as changed and retires its copies.
-4. Deletes the page's comment rows, then its issue rows, then its pull request rows,
-   with a lightweight `DELETE FROM` each. A run cut between two leaves rows the next
-   run lists again, never a comment without its item.
+   label, then reads each back. The tombstones are an `INSERT … SELECT` that copies
+   what its read finds, so a document that does not read as a tombstone ends the run
+   with nothing deleted.
+4. Deletes the documents' earlier versions, those with `deleted = 0`, whose text a
+   plain read of `feed_documents` returns until a merge drops them, then the page's
+   comment rows, then its issue rows, then its pull request rows, with a lightweight
+   `DELETE FROM` each. A run cut between two leaves rows the next run lists again,
+   never a comment without its item.
+
+Every reader of the `documents` view reads a tombstone as a document that is gone, as
+it would an issue deleted upstream. A retired issue therefore leaves every table
+source that reads the repository's documents, whatever that source's own retention: a
+source of the whole table in another namespace, with a longer retention or none, loses
+its copy of an issue retired for the source the repository follows.
 
 An issue whose document's copy a legal hold covers stays with its comments, and the
 pages go on past it. A hold on the whole source stops retirement. A pull request has
-no document, so no copy of its own to hold. The reads that decide a delete, the
-binding a run reads among them, take no body and run as decision reads, with the
-query condition cache off. That setting exists from ClickHouse 25.3, and an earlier
-server refuses it as unknown, so a version-8 record needs a server of 25.3 or later.
+no document, so no copy of its own to hold. The check and the reads of each page take
+no body and run as decision reads, with the query condition cache off. That setting
+exists from ClickHouse 25.3, and an earlier server refuses it as unknown, so a
+repository that follows a source with a retention needs a record server of 25.3 or
+later. The binding a run reads before its first request is a plain read: a short
+answer only keeps the repository's history for the run, and each page reads the
+binding again. A record none of whose repositories follows a source sends no such
+setting.
 
 Retirement runs in a `sync` of the repository. A bound repository that is no longer
 synced, because it left the source allowlist or its job stopped, keeps its rows past
@@ -603,14 +625,14 @@ registered trackers are unchanged until an operator initializes and schedules a 
   `private_documents` read and write the issue documents; `filters`, `put_filters`,
   `hidden_counts` and `hidden_comment_counts` read and write the ignore lists;
   `retention_binding` and `put_retention` read and write the binding, and
-  `expired_items`, `document_items`, `tombstone_documents` and `delete_items` retire
-  items.
+  `has_rows_before`, `expired_items`, `document_items`, `tombstone_documents` and
+  `delete_items` retire items.
 - [API client](../../server/clients/github_feed.py): `pages` bounds upstream scans and
   `installation_token` mints a repository's token and refuses one that can write;
   [domain rules](../../server/tracker/domain/github_feed.py) validate identities,
   choose replay boundaries through `next_cursor` and compose a document through
   `document_row`, over the [issue composer](../../server/knowledge/domain/kinds/issues.py)
-  `compose_issue`; `within` keeps a scan's rows from the floor on and `can_delete`
+  `compose_issue`; `within` keeps a scan's rows from a time on and `can_delete`
   reads the writer's delete grant.
 - [Linear provider](../../server/tracker/app/linear_feed.py): `observe` and `fetch`, over
   the [Linear client](../../server/clients/linear_feed.py) and the
@@ -651,4 +673,5 @@ registered trackers are unchanged until an operator initializes and schedules a 
 - The marker of a record version follows the tables and views that version needs.
 - A record deletes only the rows of a repository's items past the retention of the
   source that reads that repository and that it follows, each page after its audit row
-  and its documents' tombstones, and never an issue whose copy a legal hold keeps.
+  and once each of its documents reads as a tombstone, and never an issue whose copy a
+  legal hold keeps.

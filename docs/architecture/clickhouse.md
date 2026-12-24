@@ -3937,7 +3937,7 @@ every ClickHouse statement built in its block
 commands require, its reads are Postgres statements), a mirror's per-row permission check
 and its admission of the access lists a catalogue count is kept by (`ReadPlan.admits`),
 the source retirement listing, a document source's reads of its stored copies, the
-tracker feed's retention binding read and retirement pages, the reads
+tracker feed's retirement check and pages, the reads
 of a namespace's withhold cards, their sources and clocks, and of the tags of the
 addresses a read holds while a native source is withheld, every statement a task sends
 once it has built the term that leaves a withheld native source out

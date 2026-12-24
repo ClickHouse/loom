@@ -237,6 +237,12 @@ async def test_a_writer_granted_alter_delete_retires_record_rows(feed_record, mo
         (f"{repo}#1", "", "", 1),
         (f"{repo}#2", "Issue", documents[1]["body"], 0),
     ]
+    # A plain read finds the tombstone alone: the earlier version and its text are gone.
+    versions = await f.record.query_all(
+        "SELECT title, deleted FROM feed_documents WHERE repository = {repo:String} AND number = 1",
+        {"repo": repo},
+    )
+    assert versions == [{"title": "", "deleted": 1}]
 
 
 async def test_feed_sync_replays_with_scoped_writer_and_readonly_views(feed_record, monkeypatch):

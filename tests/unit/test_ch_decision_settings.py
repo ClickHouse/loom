@@ -1531,12 +1531,12 @@ async def _aggregate(client: _SettingsRecorder, read: Callable[[], Awaitable[Any
 
 
 async def _feed_retirement(client: _SettingsRecorder) -> None:
-    """A tracker feed record's retention: the binding a run reads, which decides whether
-    it deletes, then one retirement page, which reads the binding again, lists the items
-    past retention, reads which of their copies a hold keeps, and tombstones and deletes
-    the rest."""
+    """A tracker feed record's retirement: the check for rows before the cut-off, then one
+    page, which reads the binding again, lists the items past retention, reads which of
+    their copies a hold keeps, tombstones the rest, reads that each is a tombstone and
+    deletes their rows."""
     every, one = client.query_all, client.query_one
-    binding: dict[str, Any] | None = None  # none for the run's first read
+    binding = {"source_namespace": "docs", "source_name": "notes", "source_id": "s1"}
 
     async def query_all(
         sql: str, params: Any = None, settings: dict[str, Any] | None = None, **kw: Any
@@ -1551,6 +1551,8 @@ async def _feed_retirement(client: _SettingsRecorder) -> None:
         row = await one(sql, params, settings, **kw)
         if "AS now_ms" in sql:  # the record clock the tombstones' version reads
             return {"now_ms": 2, "prior_ms": 1}
+        if "AS found" in sql:  # a row before the cut-off
+            return {"found": 1}
         return binding if "FROM feed_retention" in sql else row
 
     @asynccontextmanager
@@ -1567,9 +1569,6 @@ async def _feed_retirement(client: _SettingsRecorder) -> None:
         patch.setattr(tracker_feed, "require_owner", AsyncMock(return_value=8))
         patch.setattr(tracker_feed.audit, "emit_strict", AsyncMock())
         patch.setattr(tracker_feed.legal_holds, "held_set", AsyncMock(return_value=held))
-        bound = await tracker_feed._retention(client, "acme", "acme/widgets", 8, deletes=True)  # type: ignore[arg-type]
-        assert bound is None
-        binding = {"source_namespace": "docs", "source_name": "notes", "source_id": "s1"}
         retired = await tracker_feed._retire(
             client,  # type: ignore[arg-type]
             tracker_feed._PROVIDERS["github"],
@@ -1581,7 +1580,11 @@ async def _feed_retirement(client: _SettingsRecorder) -> None:
             resume_until=math.inf,
         )
     assert retired == 1
-    assert [sql.split()[0] for sql, _ in client.sent[-2:]] == ["DELETE", "DELETE"]
+    assert [sql.split()[:3] for sql, _ in client.sent[-3:]] == [
+        ["DELETE", "FROM", "feed_documents"],
+        ["DELETE", "FROM", "feed_comments"],
+        ["DELETE", "FROM", "feed_issues"],
+    ]
 
 
 _ITEM = source_retirements.Retirement("acme", "docs", "notes", "s1", "mcp", "docs")
@@ -3162,6 +3165,23 @@ async def test_every_statement_of_a_decision_funnel_sends_the_cache_off(
     on = [sql for sql, sent in client.sent if sent.get("use_query_condition_cache") != 0]
     assert on == [], on
     assert not ch.decision_reads_var.get()
+
+
+async def test_the_feed_retention_binding_a_run_reads_first_keeps_the_condition_cache() -> None:
+    """A short answer only keeps the repository's history for the run, and each retirement
+    page reads the binding again as a decision read: a repository that follows no source
+    sends no setting a record server older than the condition cache refuses."""
+    client = _SettingsRecorder()
+
+    async def unbound(sql: str, params: Any = None, **_: Any) -> None:
+        await client.query_all(sql, params)  # recorded; no binding
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_one", unbound)
+        bound = await tracker_feed._retention(client, "acme", "acme/widgets", 8, deletes=True)  # type: ignore[arg-type]
+    assert bound is None
+    [(sql, sent)] = client.sent
+    assert "FROM feed_retention" in sql and "use_query_condition_cache" not in sent
 
 
 async def test_the_mirror_candidate_stream_keeps_the_condition_cache(

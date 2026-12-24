@@ -159,12 +159,11 @@ def follows_retention(src: KnowledgeSource, repository: str) -> bool:
 
 
 def within(
-    records: dict[str, list[dict[str, Any]]], floor: datetime
+    records: dict[str, list[dict[str, Any]]], since: datetime
 ) -> dict[str, list[dict[str, Any]]]:
-    """The rows of a scan last updated at `floor` or later, by table: a scan from a cursor
-    at the floor would not read the others."""
+    """The rows of a scan last updated at `since` or later, by table."""
     return {
-        table: [row for row in rows if row["updated_at"] >= floor]
+        table: [row for row in rows if row["updated_at"] >= since]
         for table, rows in records.items()
     }
 

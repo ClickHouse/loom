@@ -1,11 +1,13 @@
 """A repository of a tracker record bound to the knowledge table source that reads its
 documents follows that source's retention and first-run window: each sync scans a stream
-with no cursor from the source's floor, writes no row it read from before it, and retires
-the stored items past retention, documents as tombstones before their rows, each page
-under its audit row. The record is a clickhouse-local database; the sources, their
-controls, their holds and the audit log are fakes."""
+with no cursor from the source's floor and writes no row from before it, a stream with a
+cursor writes no row past retention, and the run retires the stored items past retention,
+documents as tombstones before their rows, each page under its audit row. The record is
+a clickhouse-local database; the sources, their controls, their holds and the audit log
+are fakes."""
 
 import hashlib
+import json
 import math
 import uuid
 from contextlib import asynccontextmanager
@@ -306,6 +308,12 @@ async def test_a_bound_sync_reads_from_the_floor_and_retires_what_is_past_retent
         "deleted": 1,
     }
     assert tombstone["content_sha256"] == hashlib.sha256(b"").hexdigest()
+    # A plain read of the table finds the tombstone alone: no earlier version keeps text.
+    versions = await world.record.query_all(
+        "SELECT title, deleted FROM feed_documents WHERE number = 1 AND repository = {repo:String}",
+        {"repo": REPO},
+    )
+    assert versions == [{"title": "", "deleted": 1}]
     assert documents[f"{REPO}#4"] == before[f"{REPO}#4"]
     assert [documents[f"{REPO}#{n}"]["deleted"] for n in (2, 6)] == [0, 0]
 
@@ -329,6 +337,48 @@ async def test_a_bound_sync_reads_from_the_floor_and_retires_what_is_past_retent
         )
     ]
     assert world.said == ["retired 2 items past retention"]
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+async def test_a_stream_with_a_cursor_writes_what_it_reads_from_before_the_floor(world):
+    """A stream that resumes from a cursor before the floor stores an update made between
+    the two to an issue stored past retention: the issue reads its latest version and is
+    not retired for the earlier one."""
+    await world.record.insert("feed_issues", [_issue(7, updated_at=OLD.isoformat()) | IDENTITY])
+    await app._compose(
+        world.record,
+        app._PROVIDERS["github"],
+        IDENTITY,
+        [7],
+        private=False,
+        observed=NOW,
+        ignored=domain.Filters(),
+    )
+    cursor = NOW - timedelta(days=250)
+    repository = await store.repository(world.record, "team", REPO)
+    resumed = {"cursors": json.dumps(dict.fromkeys(STREAMS, cursor.isoformat()))}
+    later = NOW + timedelta(seconds=2)
+    await world.record.insert("feed_repositories", [repository | resumed | {"version": later}])
+    await _follow(world)
+    # Issue 7 was closed and answered after the cursor and before the floor.
+    world.pages = {
+        "items": [_raw(7, MID) | {"state": "closed", "closed_at": MID.isoformat()}],
+        "comments": [_raw_comment(70, 7, MID)],
+        "review_comments": [],
+    }
+    counts = await _sync(world)
+    assert counts == dict(items=1, comments=1, review_comments=0, retired=0)
+    assert world.since == dict.fromkeys(STREAMS, cursor)
+    stored = await world.record.query_all(
+        "SELECT closed_at, updated_at FROM feed_issues FINAL WHERE number = 7"
+    )
+    times = [(domain.utc(row["closed_at"]), domain.utc(row["updated_at"])) for row in stored]
+    assert times == [(MID, MID)]
+    assert await _numbers(world.record, "feed_comments", "comment_id") == [70]
+    (document,) = await world.record.query_all(DOCUMENTS)
+    assert document["deleted"] == 0 and "state:closed" in document["tags"]
+    assert world.events == [] and world.audits == []
 
 
 @needs_clickhouse
@@ -375,6 +425,48 @@ async def test_retirement_goes_a_page_at_a_time_past_held_items_and_stops_at_its
     world.held = HeldSet({"records": (2,)}, {})
     assert await retire() == 0
     assert await _numbers(world.record, "feed_issues") == [2, 6, 9]
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+async def test_a_repository_with_no_row_before_the_cut_off_lists_no_page(world, monkeypatch):
+    """With no version of any row before the cut-off, nothing is past it and the merging
+    listing is not read; one earlier version of a row before it is enough to list."""
+    await world.record.insert("feed_issues", [_issue(2, updated_at=NEW.isoformat()) | IDENTITY])
+    await world.record.insert("feed_comments", [_comment(11, NEW, "reply", number=2) | IDENTITY])
+    await _follow(world)
+    listed = []
+    expired_items = store.expired_items
+
+    async def listing(*args):
+        listed.append(args[2])
+        return await expired_items(*args)
+
+    monkeypatch.setattr(store, "expired_items", listing)
+    retention = app.FeedRetention(SOURCE, CUTOFF, FLOOR)
+
+    async def retire():
+        return await app._retire(
+            world.record,
+            app._PROVIDERS["github"],
+            "team",
+            REPO,
+            OWNER,
+            TARGET,
+            retention,
+            resume_until=math.inf,
+        )
+
+    assert await retire() == 0
+    assert listed == []
+    # An earlier version of the reply, from before the cut-off: the run lists, and keeps
+    # the issue, whose latest reply is recent.
+    earlier = _comment(11, OLD, "first reply", number=2) | IDENTITY | {"version": NOW}
+    await world.record.insert("feed_comments", [earlier])
+    assert await retire() == 0
+    assert listed == [REPO]
+    assert await _numbers(world.record, "feed_issues") == [2]
+    assert world.audits == []
 
 
 async def _bindings(record):
@@ -556,6 +648,36 @@ async def test_a_failed_audit_row_deletes_nothing(world):
 
 @needs_clickhouse
 @pytest.mark.asyncio
+async def test_a_page_whose_tombstones_did_not_land_deletes_nothing(world, monkeypatch):
+    await _seed(world.record)
+    before = await world.record.query_all(DOCUMENTS)
+    await _follow(world)
+    world.held = EMPTY
+
+    async def lost(*args):
+        world.events.append("tombstone_documents")
+
+    monkeypatch.setattr(store, "tombstone_documents", lost)
+    retention = app.FeedRetention(SOURCE, CUTOFF, FLOOR)
+    with pytest.raises(domain.FeedInputError, match="was not tombstoned; retry the turn"):
+        await app._retire(
+            world.record,
+            app._PROVIDERS["github"],
+            "team",
+            REPO,
+            OWNER,
+            TARGET,
+            retention,
+            resume_until=math.inf,
+        )
+    assert world.events == ["audit", "tombstone_documents"]
+    assert await _numbers(world.record, "feed_issues") == [1, 2, 4]
+    assert await _numbers(world.record, "feed_prs") == [3]
+    assert await world.record.query_all(DOCUMENTS) == before
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
 async def test_follow_takes_only_a_table_source_of_the_feed_organization(world, monkeypatch):
     for changes in (
         dict(name="unknown"),
@@ -682,20 +804,27 @@ async def test_each_repository_follows_the_source_of_its_own_container(world):
 @pytest.mark.asyncio
 async def test_the_retirement_statements_bind_typed_parameters_and_name_no_body():
     ch = RecordingCH()
+    ch.on("AS found", [{"found": 1}])
     ch.on("FROM feed_issues FINAL", [])
     ch.on("AS now_ms", [{"now_ms": 2_000, "prior_ms": 1_000}])
-    ch.on("FROM feed_documents FINAL", [{"number": "4", "item_id": f"{REPO}#4"}])
+    ch.on("FROM feed_documents FINAL", [{"number": "4", "item_id": f"{REPO}#4", "deleted": 0}])
     after = (OLD, 3)
+    assert await store.has_rows_before(ch, "team", REPO, CUTOFF)
     await store.expired_items(ch, "team", REPO, CUTOFF, after, 500)
-    assert await store.document_items(ch, "team", REPO, [4, 5]) == {4: f"{REPO}#4"}
+    assert await store.document_items(ch, "team", REPO, [4, 5]) == {4: (f"{REPO}#4", False)}
     await store.tombstone_documents(ch, "team", REPO, [4])
     await store.delete_items(ch, "team", REPO, [4], [6])
-    listed, documents, _clock, tombstone, *deletes = ch.calls
+    found, listed, documents, _clock, tombstone, *deletes = ch.calls
+    assert found.params == dict(org="team", repo=REPO, cutoff=CUTOFF)
     assert listed.params == dict(org="team", repo=REPO, cutoff=CUTOFF, at=OLD, number=3, limit=500)
     # The reads name no body; the caller runs them as decision reads (`_retire`).
-    for read in (listed, documents):
+    for read in (found, listed, documents):
         assert "body" not in read.sql and "condition_cache" not in read.sql
-    assert "{cutoff:DateTime64(3, 'UTC')}" in listed.sql and "{number:UInt64}" in listed.sql
+    # The check merges nothing and stops at a row of each table.
+    assert "FINAL" not in found.sql and found.sql.count("LIMIT 1") == 3
+    for read in (found, listed):
+        assert "{cutoff:DateTime64(3, 'UTC')}" in read.sql
+    assert "{number:UInt64}" in listed.sql
     # An item's time takes in its comments.
     assert "FROM feed_comments FINAL" in listed.sql and "GROUP BY number" in listed.sql
     # The tombstone names every document column in its declared order, then the version.
@@ -709,10 +838,13 @@ async def test_the_retirement_statements_bind_typed_parameters_and_name_no_body(
         version=2_000,
     )
     assert [(d.sql.split(" WHERE")[0], d.params["numbers"]) for d in deletes] == [
+        ("DELETE FROM feed_documents", [4]),
         ("DELETE FROM feed_comments", [4, 6]),
         ("DELETE FROM feed_issues", [4]),
         ("DELETE FROM feed_prs", [6]),
     ]
+    # The tombstone, written with `deleted = 1`, is left.
+    assert deletes[0].sql.endswith("AND deleted = 0")
     # An empty page writes nothing.
     empty = RecordingCH()
     await store.tombstone_documents(empty, "team", REPO, [])

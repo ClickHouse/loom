@@ -8,9 +8,7 @@ content, backups and erasure. The job makes no model or embedding calls.
 ## Prepare the record
 
 Use an empty database with a stable database UUID, separate from the Loom deployment
-database, on ClickHouse 25.3 or later: a `sync` of the current record version reads
-with the `use_query_condition_cache` setting, which an earlier server refuses as
-unknown. Give a dedicated writer permission to create tables and views, to replace its
+database. Give a dedicated writer permission to create tables and views, to replace its
 views, to add columns to its tables, and to read and insert rows in that database. Keep
 its credentials separate from the tracker reader.
 
@@ -309,7 +307,13 @@ source has a
 the repository can follow them, so the team's copy of it keeps no more than the source
 does. Map the profile's `date` to the view's `updated_at`, as the
 [example profile](../../guides/document-worker-as-a-service.md#the-table-profile) does,
-so the copies and the record's rows share one cut-off:
+so the copies and the record's rows share one cut-off.
+
+A repository that follows a source with a retention needs a record server of
+ClickHouse 25.3 or later: the reads that decide its deletes send the
+`use_query_condition_cache` setting, which an earlier server refuses as unknown. Grant
+the writer `ALTER DELETE` on the record, then bind the repository, or clear its
+binding:
 
 ```sql
 GRANT ALTER DELETE ON team_feed.* TO feed_writer;
@@ -334,15 +338,21 @@ loom tracker-feed retention --org acme --source widgets --writer-user feed_write
   the holds again, so a `--clear` or a hold that lands during a run counts from the
   next page.
 - A stream with no cursor, such as a new repository's, starts at the later of the
-  retention's cut-off and the window's start, and the run stores nothing older.
+  retention's cut-off and the window's start, and the run stores nothing older. A
+  stream with a cursor goes on from it and stores everything but what is past the
+  cut-off, so an issue changed since the cursor reads its latest version.
 - The run then retires the issues and pull requests whose latest update, their own or
   a comment's, is before the cut-off, with their comments, and the comments whose issue
   the record does not hold once they are as old. It first writes a
   `tracker.feed.retired` audit event in the source's namespace, then each issue's
-  document again with `deleted = 1` and no text, so the table source drops its copy, and
-  then deletes the rows. An issue whose copy a legal hold keeps stays. A run retires at
-  most 5,000 items, so a long history spreads over several runs. `sync` prints how many
-  it retired and adds `retired` to its counts.
+  document again with `deleted = 1` and no text, and then deletes the document's
+  earlier versions and the rows. An issue whose copy a legal hold keeps stays. A run
+  retires at most 5,000 items, so a long history spreads over several runs. `sync`
+  prints how many it retired and adds `retired` to its counts.
+- Every source that reads the `documents` view drops its copy of a retired issue, as it
+  would for an issue deleted upstream, whatever its own retention: a source of the
+  whole table in another namespace, with a longer retention or none, loses the copies
+  that the source a repository follows retires.
 - Retirement runs in a `sync` of the repository: one no longer synced, because it left
   the allowlist or its job stopped, keeps its rows until it is synced again or erased.
 - The writer needs `ALTER DELETE`. Without it, `retention --follow` and every `sync` of
