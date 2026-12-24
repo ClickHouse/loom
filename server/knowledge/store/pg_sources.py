@@ -633,8 +633,8 @@ async def assigned_across(org: str, subject: str, *, limit: int) -> list[dict[st
     if not _held(org, subject):
         return []
     found = await pg.fetch(
-        "SELECT namespace, name, version, config_json, source_id::text AS source_id, access "
-        f"FROM {TABLE} WHERE org = $1 AND {ASSIGNED} AND worker_subject = $2 "
+        "SELECT namespace, name, version, config_json, source_id::text AS source_id, access, "
+        f"options_json FROM {TABLE} WHERE org = $1 AND {ASSIGNED} AND worker_subject = $2 "
         "ORDER BY namespace, name LIMIT $3",
         org,
         subject,

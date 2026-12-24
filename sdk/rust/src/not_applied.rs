@@ -66,9 +66,17 @@ pub(crate) fn missing_fields(
         .collect()
 }
 
+/// The field a client built with `require_write_labels` names when it holds a write back.
+pub(crate) const WRITE_LABELS: &str = "write_labels";
+
 /// The message every Loom SDK prints for an answer of `op` that did not apply `fields`. A
 /// stored write is never told to be sent again.
 pub(crate) fn message(op: &str, fields: &[String], stored: bool) -> String {
+    if fields == [WRITE_LABELS] {
+        return format!(
+            "{op}: this server stores writes unlabelled until every replica runs the label release"
+        );
+    }
     let done = if stored {
         "stored the write"
     } else {

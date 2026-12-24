@@ -11,18 +11,27 @@ import re
 from pathlib import Path
 
 from server.core.ifc import HOLD_COLUMNS_MIGRATION, PROVENANCE_MIGRATION
+from server.core.label_scope import WRITE_LABELS_MIGRATION
 from server.core.schema.partition_layout import TENANT_PARTITIONED
 from server.identity.domain.vocabulary import CODE_REFS_MIGRATION, VOCABULARY_MIGRATION
 from server.insights.domain.audit_chain import AUDIT_CHAIN_MIGRATION
 from server.knowledge.domain.derived_rules import DERIVED_RULES_MIGRATION
 from server.knowledge.domain.item_links import SERVED_TEXT_MIGRATION
 from server.knowledge.domain.link_checks import LINK_CHECKS_MIGRATION
-from server.knowledge.domain.recording_scope import RECORDING_SCOPE_MIGRATION
+from server.knowledge.domain.recording_scope import (
+    RECORDING_CONTENT_MIGRATION,
+    RECORDING_SCOPE_MIGRATION,
+)
 from server.knowledge.store.catalog import INDEX_MIGRATION
 from server.live.domain.cards import CATALOG_LINES_MIGRATION
 from server.memory.app.private_notes import PRIVATE_NOTES_MIGRATION
 from server.memory.domain.change_requests import CHANGE_REQUESTS_MIGRATION
-from server.memory.domain.entity_kinds import ENTITY_PAIRS_MIGRATION, ENTITY_RECORDS_MIGRATION
+from server.memory.domain.entity_kinds import (
+    ENTITY_PAIRS_MIGRATION,
+    ENTITY_PERSON_MIGRATION,
+    ENTITY_RECORDS_MIGRATION,
+)
+from server.memory.domain.person_identity import PERSON_IDENTITY_MIGRATION
 from server.memory.domain.protection import MEMORY_PROTECTION_MIGRATION
 from server.memory.domain.usage_score import USAGE_FORMULA_MIGRATION
 from tests.unit.schema_ddl import ddl, objects, schema_text, tables, ttl, views
@@ -472,6 +481,16 @@ def test_the_journal_files() -> None:
         "385_namespace_ontology_derived.sql",
         "386_served_text_derive_gate.sql",
         "387_linear_lifecycle_gate.sql",
+        "388_github_links_gate.sql",
+        "389_memory_schema_link.sql",
+        "390_namespace_facet_person_grouping.sql",
+        "391_entity_person_erasure.sql",
+        "392_speaker_unnamed_label_gate.sql",
+        "393_grant_field_classes.sql",
+        "394_write_labels_gate.sql",
+        "395_person_identities.sql",
+        "396_skill_reviews.sql",
+        "397_recording_content_gate.sql",
     ]
 
 
@@ -484,6 +503,7 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{CODE_REFS_MIGRATION}_ontology_code_refs.sql").is_file()
     assert (MIGRATIONS / f"{ENTITY_RECORDS_MIGRATION}_entity_records.sql").is_file()
     assert (MIGRATIONS / f"{ENTITY_PAIRS_MIGRATION}_entity_pairs.sql").is_file()
+    assert (MIGRATIONS / f"{ENTITY_PERSON_MIGRATION}_entity_person_erasure.sql").is_file()
     assert (MIGRATIONS / f"{LINK_CHECKS_MIGRATION}_link_target_checks.sql").is_file()
     assert (MIGRATIONS / f"{DERIVED_RULES_MIGRATION}_namespace_ontology_derived.sql").is_file()
     assert (MIGRATIONS / f"{SERVED_TEXT_MIGRATION}_served_text_derive_gate.sql").is_file()
@@ -493,6 +513,9 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{PRIVATE_NOTES_MIGRATION}_private_notes_gate.sql").is_file()
     assert (MIGRATIONS / f"{RECORDING_SCOPE_MIGRATION}_recording_scope_gate.sql").is_file()
     assert (MIGRATIONS / f"{USAGE_FORMULA_MIGRATION}_usage_formula_gate.sql").is_file()
+    assert (MIGRATIONS / f"{WRITE_LABELS_MIGRATION}_write_labels_gate.sql").is_file()
+    assert (MIGRATIONS / f"{PERSON_IDENTITY_MIGRATION}_person_identities.sql").is_file()
+    assert (MIGRATIONS / f"{RECORDING_CONTENT_MIGRATION}_recording_content_gate.sql").is_file()
 
 
 def test_the_catalogue_index_constant_names_its_file() -> None:

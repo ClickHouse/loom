@@ -75,7 +75,7 @@ def _with_keys(store: Store, uri: str, digest: str) -> None:
 
 
 def test_keys_is_applied_by_the_write_path_and_never_derived() -> None:
-    assert KEYS_CLASS in item_links_write.applied_classes()
+    assert KEYS_CLASS in item_links_write.WRITE_PATH_CLASSES
     assert KEYS_CLASS not in item_links_write.derive_classes()
 
 

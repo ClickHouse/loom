@@ -1179,12 +1179,15 @@ def _emit_mcp_event(
     result: Any = None,
     error: BaseException | None = None,
     connection: bool = False,
+    answered: BaseException | None = None,
 ) -> None:
     """Mirror the HTTP transport's agent_events emission so MCP calls are
     visible in cost / fleet dashboards alongside HTTP calls. `connection` marks a row
     filed for a connection and not for a call to an op: `raw_args` are then the
     connection's resolved defaults (`connection_identity`), never a caller's arguments.
-    They are the row's identity and nothing else, so the row is built from no argument."""
+    They are the row's identity and nothing else, so the row is built from no argument.
+    `answered` is the exception the caller was answered with when `error` is the
+    ledger's shortened copy of it, as `emit_agent_event` takes it."""
 
     # Shared with the HTTP transport. MCP passes no memory_key, and acts for no one but
     # the person a delegation token's bot reads as.
@@ -1214,6 +1217,7 @@ def _emit_mcp_event(
         raw_args={} if connection else ledger_arguments(op_name, raw_args, failed=not success),
         result=team_part(result),
         error=error,
+        answered=answered,
         keep_error_message=ledger_keeps_error_message(op_name),
         keep_result_names=ledger_keeps_result_names(op_name),
         impersonated_by=acting_party(current_auth()),
@@ -1432,8 +1436,9 @@ def _memory_section_lines(
         unshown_notes(disputes),
         strict=True,
     ):
-        excerpt = _memory_excerpt(h, names_lead)
-        if h.get("source_class") in UNTRUSTED_CLASSES:
+        copied = h.get("source_class") in UNTRUSTED_CLASSES
+        excerpt = _memory_excerpt(h, names_lead, copied=copied)
+        if copied:
             names_lead = ""  # fenced with the excerpt
         ns_label = h.get("namespace") or "-"
         # An event's or an upstream label is the line's one parenthetical: no code note
@@ -1503,11 +1508,11 @@ def _reader_block_lines(
     return out
 
 
-def _memory_excerpt(h: dict[str, Any], names: str = "") -> str:
+def _memory_excerpt(h: dict[str, Any], names: str, *, copied: bool) -> str:
     """A memory hit's served text on one line, cut to 200 characters, fenced on it when
-    the hit was copied from outside Loom (`_untrusted`). On such a hit the fence opens with
-    `names`, what the hit names of a replaced decision (`replaced_names.lead`): the names
-    it quotes are text that writers chose."""
+    the hit was copied from outside Loom (`copied`, `_untrusted`). On such a hit the fence
+    opens with `names`, what the hit names of a replaced decision (`replaced_names.lead`):
+    the names it quotes are text that writers chose."""
     served = served_label.text(
         h.get("content_excerpt") or "",
         h.get("stage") or "",
@@ -1516,9 +1521,7 @@ def _memory_excerpt(h: dict[str, Any], names: str = "") -> str:
         memory_key=str(h.get("memory_key") or ""),
     )
     excerpt = served.replace("\n", " ").strip()[:200]
-    if h.get("source_class") in UNTRUSTED_CLASSES:
-        return _untrusted(names + excerpt)
-    return excerpt
+    return _untrusted(names + excerpt) if copied else excerpt
 
 
 # How many skipped namespaces the loom_search text names before "+N more".

@@ -108,7 +108,9 @@ async def test_a_row_past_its_expiry_is_not_read(client: Any) -> None:
 
 
 async def _residue(org: str, scope_type: str, value: str, **kw: Any) -> int:
-    return (await census.table_residue(org, scope_type, value, **kw))["loom.run_reads"]
+    # No user of these cases holds an entity record: a user scope binds no contact key.
+    counts = await census.table_residue(org, scope_type, value, contact_keys=[], **kw)
+    return counts["loom.run_reads"]
 
 
 async def test_each_erasure_step_leaves_none_of_its_scope(client: Any, raw: Any) -> None:

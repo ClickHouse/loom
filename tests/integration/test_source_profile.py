@@ -402,11 +402,15 @@ async def test_person_erasure_leaves_zero_link_residue(ch_client: Any, gate_open
         )
         owned = await store.live_owned(org, NS, [assigned])
         spellings = [person, "pat"]
-        before = await census.residue_census(org, "user_id", person, spellings=spellings)
+        before = await census.residue_census(
+            org, "user_id", person, contact_keys=[], spellings=spellings
+        )
         await steps_item_links.delete_links_by_user(org, spellings)
         await steps_item_links.delete_facets_by_user(org, spellings)
         await steps_item_links.delete_audits_by_user(org, spellings)
-        after = await census.residue_census(org, "user_id", person, spellings=spellings)
+        after = await census.residue_census(
+            org, "user_id", person, contact_keys=[], spellings=spellings
+        )
     assert [r.to_address for r in owned[assigned].values()] == [person_address("Pat")]
     assert {t for t in LINK_TABLES if before.get(t)} == set(LINK_TABLES)
     assert {t: after[t] for t in LINK_TABLES if after.get(t)} == {}

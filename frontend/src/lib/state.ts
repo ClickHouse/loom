@@ -784,6 +784,7 @@ export interface AppState {
       sessionId?: string;
       namespace?: string;
       exact?: boolean;
+      memoryId?: string;
       versions?: [string, string];
       from?: "session";
     },
@@ -1012,7 +1013,10 @@ export const useStore = create<AppState>((set, get) => ({
     const agent = opts?.agent || "";
     const owner =
       opts?.userId || opts?.sessionId ? { user_id: opts.userId || "-", session_id: opts.sessionId || "-" } : null;
-    const scope = opts?.namespace || opts?.exact ? { namespace: opts.namespace, exact: !!opts.exact } : null;
+    const scope =
+      opts?.namespace || opts?.exact || opts?.memoryId
+        ? { namespace: opts.namespace, exact: !!opts.exact, memoryId: opts.memoryId }
+        : null;
     set({
       inspectedMemoryKey,
       inspectedAgent: agent,

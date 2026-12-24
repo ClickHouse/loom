@@ -76,6 +76,9 @@ var parityCalls = map[string]parityCall{
 	"delegation.list": typedCall(func(ctx context.Context, c *Client, in DelegationListInput) (*DelegationListOutput, error) {
 		return c.Delegation.List(ctx, WithInput(in))
 	}),
+	"entity.history": typedCall(func(ctx context.Context, c *Client, in EntityHistoryInput) (*EntityHistoryOutput, error) {
+		return c.Entity.History(ctx, WithInput(in))
+	}),
 	"entity.suggestions": typedCall(func(ctx context.Context, c *Client, in EntitySuggestionsInput) (*EntitySuggestionsOutput, error) {
 		return c.Entity.Suggestions(ctx, WithInput(in))
 	}),

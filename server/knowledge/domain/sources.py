@@ -78,7 +78,8 @@ GDRIVE_FORMATS = frozenset({"sheets", "xlsx", "md", "txt", "csv", "html"})
 # A folder id goes into the store's query string, so only its own alphabet passes.
 _FOLDER_ID_RE = re.compile(r"[A-Za-z0-9_-]{10,128}")
 MAX_FOLDERS = 20  # not a setting: the add op's wire contract (1 to 20 folders)
-# A tracker project's or team's id is a UUID, lower-cased; it travels as a GraphQL variable.
+# A tracker's id, a project's, a team's or a user's, is a UUID, lower-cased as its API
+# answers it; a project's or a team's travels as a GraphQL variable.
 TRACKER_ID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 MAX_PROJECTS = 20  # not a setting: the add op's wire contract (1 to 20 projects)
 MAX_TEAMS = 100  # not a setting: the add and update ops' wire contract
@@ -354,12 +355,17 @@ DOCUMENT_MAPS = frozenset(
         "worker_copies",
         "rolling_purge_below",
         "rolling_expired",
+        "summaries_judged",  # a recording source's (`recording_summaries.JUDGED_KEY`)
     }
 )
 # The sync state's end of a source's first full listing that completed, set once: a source
 # without it is still backfilling (mode advice demotes none such).
 FIRST_FULL_KEY = "first_full_at"
 
+
+# The entity kind a source's identity stream records its users as, unless it names
+# another.
+DEFAULT_IDENTITY_KIND = "person"
 
 # `KnowledgeSource.access`: who a source's documents are shown to.
 NAMESPACE_ACCESS = "namespace"  # every reader of the namespace
@@ -461,6 +467,11 @@ class KnowledgeSource:
     # Stored under PAUSED in a native row's options only when on; a worker row keeps its
     # own pause in its registration or assignment, and reads False here.
     paused: bool = False
+    # Whether the source's worker reads its upstream's users and groups in identity turns,
+    # and the entity kind its users are recorded as; set by a namespace administrator on a
+    # source assigned to a worker, stored in the row's options only when not the default.
+    identity_stream: bool = False
+    identity_kind: str = DEFAULT_IDENTITY_KIND
     created_by: str = ""
     active: bool = True
     # On an inactive row: an admin asked for the source's documents to be retired.
@@ -717,7 +728,8 @@ def _page_store_ids(config: dict[str, Any], key: str) -> list[str]:
 
 
 def page_store_id(value: str) -> str:
-    """The dashed lower-case form of an id given with or without dashes, or ""."""
+    """The dashed lower-case form, as the API answers it, of a page store's page, database
+    or user id given with or without dashes, in any case; "" for a value that is none."""
     hexes = value.strip().lower().replace("-", "")
     if not re.fullmatch(r"[0-9a-f]{32}", hexes):
         return ""
@@ -1547,11 +1559,14 @@ def access_rule(
             return AccessRule(POLICY_COLLECTION_WIDE, stores_copy=True)
         if not auth_on:
             return AccessRule(POLICY_UNAVAILABLE, REASON_AUTH_OFF, stores_copy=True)
-        # No group membership is read for an assigned source: a group admits nobody.
+        # Only a source's identity stream stores group memberships, and a stored row
+        # admits its group's members while the stream is on and the row is within the
+        # source's bound. The limit follows the option: whether the worker reads the
+        # groups shows in the source's sync answer (`identities`).
         return AccessRule(
             POLICY_SOURCE_PERMISSION_CHECKED,
             stores_copy=True,
-            limits=(LIMIT_GROUPS_NOT_EXPANDED,),
+            limits=() if src.identity_stream else (LIMIT_GROUPS_NOT_EXPANDED,),
         )
     if is_worker_source(src):
         # That module imports this one.
@@ -1618,7 +1633,7 @@ def stale_walk_keys(src: KnowledgeSource, *, was: KnowledgeSource | None = None)
     before, read its workspace, its `child_pages` go too: the traversal's map holds every
     page it knew, which a page turn would read as children of its own pages. () for every
     other source."""
-    if src.kind == "recording" and recording_scope.is_id_list(src.config):
+    if src.kind == "recording" and src.config.get("scope", "ids") == "ids":
         return recording_scope.WALK_KEYS
     if src.kind == "notion":
         # It imports this module.
@@ -1849,6 +1864,24 @@ def takes_recheck(src: KnowledgeSource) -> bool:
     return mirror_synced(src) and src.credential_mode in {"shared", "connected"}
 
 
+# The keys of a source's stored options (`options_json`) that turn its identity stream on
+# and name the entity kind its users are recorded as; each written only when not the
+# default.
+IDENTITY_STREAM = "identity_stream"
+IDENTITY_KIND = "identity_kind"
+IDENTITY_KIND_PATTERN = re.compile(r"[a-z][a-z0-9_]{0,31}")
+
+
+def identity_options(options: Mapping[str, Any]) -> tuple[bool, str]:
+    """(`identity_stream`, `identity_kind`) as a row's stored options (`json_object` of the
+    column) set them: the stream is on only for true, and a kind that is no kind's name
+    reads as the default."""
+    kind = options.get(IDENTITY_KIND)
+    if not isinstance(kind, str) or IDENTITY_KIND_PATTERN.fullmatch(kind) is None:
+        kind = DEFAULT_IDENTITY_KIND
+    return options.get(IDENTITY_STREAM) is True, kind
+
+
 # Which bound cut a source's last turn short; '' means the turn ran to its end. A closed
 # set: nothing else is written or answered.
 CUT_DOCUMENTS = "documents"  # the turn's document bound (the pass's if mirrored) was spent
@@ -1981,6 +2014,13 @@ SYNC_FIELDS: dict[str, type] = {
     "window_advanced_at": str,
     "page_token_expired": int,
     "users_not_found": int,
+    # A recording source's last turn: the summaries it wrote, found gone at the store and
+    # withheld (a person the opt-out list or a speaker erasure holds, or a list or map it
+    # could not read), and the meetings it found with no transcript, waiting or given up.
+    "summaries_written": int,
+    "summary_gone": int,
+    "summary_withheld": int,
+    "no_transcript": int,
     # With `UPSTREAM_DISABLED`: {reason, action, at}; and the last probe's record: a
     # passing check that released the source from `UPSTREAM_DISABLED`, or a scheduled
     # probe while it failed (`source_probe_state`).
@@ -2323,6 +2363,7 @@ __all__ = [
     "CUT_REASONS",
     "CUT_TIME",
     "DEFAULT_BACKFILL_DAYS",
+    "DEFAULT_IDENTITY_KIND",
     "DERIVE_ALIASES_KEY",
     "DERIVE_ALIAS_REPAIR_KEY",
     "DERIVE_CONTROL_PREFIX",
@@ -2338,6 +2379,9 @@ __all__ = [
     "GDRIVE_ROLLING_MIGRATION",
     "GDRIVE_MIME_TYPES",
     "GITHUB_SOURCE_MIGRATION",
+    "IDENTITY_KIND",
+    "IDENTITY_KIND_PATTERN",
+    "IDENTITY_STREAM",
     "IDS_STATUSES",
     "IGNORE_LISTS",
     "ITEM_FIELDS",
@@ -2438,6 +2482,7 @@ __all__ = [
     "has_home",
     "home",
     "id_list_config",
+    "identity_options",
     "include_in",
     "include_mime_types",
     "is_assigned",

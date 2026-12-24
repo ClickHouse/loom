@@ -153,11 +153,14 @@ def test_get_files_ride_only_when_the_memory_names_one() -> None:
     assert out.model_dump(mode="json") == {
         "found": True,
         "unchanged": False,
+        "source_class": "",
         "files": ["src/retry.py"],
     }
 
 
-def test_get_projection_keeps_found_and_requested_only() -> None:
+def test_get_projection_keeps_found_the_class_and_requested_only() -> None:
+    """A projected answer keeps the memory's class, by which the prompt fence tells a
+    copied memory's text, beside what says it was found and the fields named."""
     out = _get_out()
     out._projection = read_projection.resolve(
         MemoryGetOutput, ["value", "tags"], always=read_projection.GET_ALWAYS
@@ -166,6 +169,7 @@ def test_get_projection_keeps_found_and_requested_only() -> None:
     assert dumped == {
         "found": True,
         "unchanged": False,
+        "source_class": "",
         "value": {"a": 1},
         "tags": ["kind:lesson", "subsystem:Storages"],
     }
@@ -204,6 +208,7 @@ def test_a_projection_of_an_answer_for_another_time_keeps_what_says_how_to_read_
     assert refused.model_dump(mode="json") == {
         "found": True,
         "unchanged": False,
+        "source_class": "",
         "verdict": "value",
         "value": None,
         "withheld": "refused",
@@ -218,6 +223,7 @@ def test_a_projection_of_an_answer_for_another_time_keeps_what_says_how_to_read_
     assert absent.model_dump(mode="json") == {
         "found": False,
         "unchanged": False,
+        "source_class": "",
         "verdict": "no_recorded_assertion",
         "value": None,
         "withheld": None,
@@ -381,6 +387,7 @@ async def test_handle_memory_get_projects_and_validates_before_the_read(monkeypa
     assert dumped == {
         "found": True,
         "unchanged": False,
+        "source_class": "",
         "value": {"v": "finding_1"},
         "tags": ["plane:finding", "subsystem:Types"],
         "status": "active",
@@ -477,8 +484,8 @@ async def test_handle_memory_bulk_get_projects_every_entry(monkeypatch) -> None:
     dumped = out.model_dump(mode="json")
     assert dumped["missing"] == ["missing"]
     assert dumped["results"] == {
-        "a": {"found": True, "unchanged": False, "value": {"v": "a"}},
-        "b": {"found": True, "unchanged": False, "value": {"v": "b"}},
+        "a": {"found": True, "unchanged": False, "source_class": "", "value": {"v": "a"}},
+        "b": {"found": True, "unchanged": False, "source_class": "", "value": {"v": "b"}},
     }
 
 

@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
-from .sync_types import SourceReader
+from .sync_types import IdentityReader, SourceReader
 
 if TYPE_CHECKING:
     from .conformance.harness import Subject
@@ -48,3 +48,12 @@ class SyncBackend(Protocol):
     def declared_contract(self, binding: SyncBinding) -> dict[str, Any] | None: ...
 
     def link_pattern(self, binding: SyncBinding) -> str: ...
+
+
+@runtime_checkable
+class ReadsIdentities(Protocol):
+    """A backend that also reads sources' users and groups: its claims ask for identity
+    turns, and `identity_reader` answers the reader of one source, None when it runs
+    none for that source."""
+
+    async def identity_reader(self, binding: SyncBinding) -> IdentityReader | None: ...

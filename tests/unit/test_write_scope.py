@@ -190,8 +190,10 @@ def test_absence_precondition_refuses_a_live_row_without_probing_another_user(
     monkeypatch.setattr(conflicts, "start_write_config", lambda *args: None)
 
     async def checked(input):
-        _, head, _ = await write._set_fetch_existing(input, None)
-        await write._set_check_if_match(SimpleNamespace(input=input, existing=head))
+        read = await write._set_fetch_existing(input, None)
+        await write._set_check_if_match(
+            SimpleNamespace(input=input, existing=read.head, target_head=read.target_head)
+        )
 
     monkeypatch.setattr(write, "_memory_set_phases", checked)
     present = MemorySetInput(
@@ -740,8 +742,12 @@ def test_set_from_messages_skips_its_record_projection_when_narrowed(monkeypatch
     async def schema_register(inp):
         return None
 
+    async def no_schema(org, namespace, name):
+        return None
+
     monkeypatch.setattr(records, "handle_memory_record_write", record_write)
     monkeypatch.setattr(records, "handle_memory_schema_register", schema_register)
+    monkeypatch.setattr(records, "schema_row", no_schema)
     inp = SimpleNamespace(
         org="o", namespace="n", agent="a", user_id="U", session_id="-", memory_key="k"
     )

@@ -425,6 +425,33 @@ The worker's configuration is the only place a profile is enforced; the routes f
 state it for an administrator to read
 ([worker provisioning](mcp-source-worker-boundary.md#worker-provisioning)).
 
+## Identity turns
+
+A source's turns have two kinds. A document turn lists and uploads its documents and
+ends with a commit. An identity turn, offered only for a source assigned with
+`identity_stream` and only to a claim that lists `identities` in `kinds` and sends
+`budget_want_rps`, reads the source's users and groups through the reader's identity
+methods, and a document turn never calls them. Both hold the source's one turn lease,
+and the claim answers `turn_kind`. A worker lists `identities` only when its backend
+reads users and groups (`sync_binding.ReadsIdentities`); the backends this package ships
+read none, so they claim document turns alone.
+
+An identity turn draws on the source's upstream budget under the method class
+`identity`: the worker spends one step of the turn's share on each upstream page, and
+when the share is spent it sends what it holds, takes the renewed share from the answer
+and waits while that grants none. It sends the pages with
+`knowledge.source.worker.put_identities`, numbered from 1, each with at most 1,000
+users and 500 groups and 50,000 members in all, and the last with `done`, `complete`
+when every user and group was read. A group's members are the verified addresses of
+users the turn read; a member without one, or longer than 320 characters, is left out.
+A reader error ends the turn with its code, the turn's time with `rate_limited`, and a
+worker with no identity reader for the source sends one page with
+`error: no_identity_reader`. The worker keeps none of it after the put that carries it.
+An identity turn stops reading 95 seconds before its claim ends, where a document turn
+stops 30 seconds before: its last page may also retire the groups the turn did not send
+and count the source's readers past the per-reader group cap, which the server stops at
+60 seconds.
+
 ## What it does not do
 
 The worker runs no local server commands and keeps no copy of a document after it

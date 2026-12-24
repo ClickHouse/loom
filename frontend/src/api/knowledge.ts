@@ -5,6 +5,7 @@ import { LONG_CALL_MS, post, readJson, request } from "../api";
 import type { Coverage, Identity, KnowledgeInspection, RequestOpts } from "../api";
 import type { Draft, OpenDraft } from "./documentDrafts";
 import { ApiError } from "../lib/errors";
+import type { Finding } from "../lib/findings";
 import type { Locator } from "../lib/locator";
 import type { HitLifecycle } from "../lib/sourceArchive";
 
@@ -656,6 +657,8 @@ export interface LinkNode {
   address: string;
   /** "" for an entity. */
   title: string;
+  /** The kind of source that wrote it, `document`, an entity's kind, or `record` for an
+   *  agent's finding, which `knowledge.get` does not read. */
   kind: string;
   /** The namespace to read it in; "" for an entity. */
   namespace: string;
@@ -772,6 +775,21 @@ export function documentLinks(
  *  `knowledge.get`. */
 export function moreLinks(org: string, next: NextCall, signal?: AbortSignal): Promise<DocumentLinks> {
   return readLinks({ ...next.arguments, org }, signal);
+}
+
+/** A person's confirmation of an agent's finding in `org`: a decided link between the record
+ *  and the item the Links section showed at its other end. A record that names another item
+ *  since answers 409 `finding_changed`. */
+export function confirmFinding(
+  org: string,
+  f: Pick<Finding, "recordNamespace" | "recordAddress" | "itemAddress">,
+): Promise<unknown> {
+  return post("/v1/knowledge.links.confirm", {
+    org,
+    namespace: f.recordNamespace,
+    finding: f.recordAddress,
+    from_address: f.itemAddress,
+  });
 }
 
 /** Edit doc-level metadata (title / description / tags) without

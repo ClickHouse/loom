@@ -122,6 +122,10 @@ class Probe:
     # the token reads past meetings' participants, else `unavailable` with the scope.
     participants: Literal["", "available", "unavailable"] = ""
     missing_scope: str = ""
+    # Recording: each option the source was given that the token cannot serve, as
+    # `{feature, scope}` (`source_sync_recording.missing_scopes`); the participant scope
+    # stays in `missing_scope`.
+    missing_scopes: list[dict[str, str]] = field(default_factory=list)
     # Recording read by scope: the people whose meetings it reads, exclusions removed;
     # None otherwise.
     users: int | None = None
@@ -537,6 +541,7 @@ async def _probe_recording(
         more=len(found) > PROBE_DOCUMENTS,
         participants=people.state,
         missing_scope=people.missing_scope,
+        missing_scopes=source_sync_recording.missing_scopes(session.scopes, rs),
         users=len(read) if rs.scope != "ids" else None,
         unknown_user=unknown,
     )

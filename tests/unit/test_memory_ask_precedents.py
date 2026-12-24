@@ -805,8 +805,12 @@ async def test_user_erasure_bumps_the_org_wide_mark_before_its_first_step(
     async def stop_here(**kw: Any):
         raise RuntimeError("stop")
 
+    async def no_pin(*a: Any, **kw: Any) -> None:
+        return None
+
     monkeypatch.setattr(marks_repo, "bump", fake_bump)
     monkeypatch.setattr(h, "_do_step", stop_here)
+    monkeypatch.setattr(h, "pin_person_hashes", no_pin)  # no directory to read
     with pytest.raises(RuntimeError):
         await h._saga_user_id("o", "u1", completed=set(), row={})
     assert bumps == [("o", "*", "erasure")]

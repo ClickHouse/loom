@@ -6,6 +6,7 @@ and nothing where no reader is told what it means. Which memories are marked is
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -23,7 +24,7 @@ from server.memory.app.ask.reader_render import reader_block
 from server.memory.app.for_file import guided_file_rows, render_block
 from server.memory.app.names_replaced import RowRef
 from server.memory.app.search.guidance import flag_replaced
-from server.memory.domain import replaced_names
+from server.memory.domain import prompt_fence, replaced_names
 from server.memory.domain.evidence_pack import pack_evidence
 from server.memory.domain.served_label import REPLACED_PART, label, legend
 from server.observability import degradations
@@ -241,14 +242,28 @@ def test_a_cut_file_line_keeps_the_mark_and_its_label() -> None:
     assert line.endswith("…")
 
 
-def test_a_file_block_has_the_same_rows_with_and_without_marks() -> None:
-    """Fails when a mark, or its part of the legend, pushes a row out of the budget."""
-    rows = [_row(f"setup/{n}", f"{EXPORT} {'x' * 100}") for n in range(12)]
-    plain = _file_block(*rows)
-    marked = _file_block(*map(_marked, rows))
+# A fence's nonce, drawn from the text it fences, as a file line prints it.
+_NONCE = re.compile(rf"[0-9a-f]{{{prompt_fence.NONCE_CHARS}}}>>")
+
+
+@pytest.mark.parametrize("copied", [False, True])
+def test_a_file_block_has_the_same_rows_with_and_without_marks(copied: bool) -> None:
+    """Fails when a mark, or its part of the legend, pushes a row out of the budget, on a
+    row written in Loom and on one copied from outside it, whose mark opens its fenced
+    text."""
+    over = {"source_class": "imported"} if copied else {}
+    rows = [_row(f"setup/{n}", f"{EXPORT} {'x' * 100}", **over) for n in range(12)]
+
+    def lines(*block: dict[str, Any]) -> list[str]:
+        return [_NONCE.sub("nonce>>", line) for line in _file_block(*block)]
+
+    plain = lines(*rows)
+    marked = lines(*map(_marked, rows))
     assert "more" in plain[-1]
     assert [line.replace(f"{SAID}. ", "") for line in marked if REPLACED_PART not in line] == plain
     assert sum(REPLACED_PART in line for line in marked) == 1
+    printed = sum(line.startswith("- setup/") for line in plain)
+    assert sum("<<data content " in line for line in marked) == (printed if copied else 0)
 
 
 @pytest.fixture

@@ -126,7 +126,6 @@ def test_two_facet_rules_of_one_id_are_refused() -> None:
 
 def test_the_derive_brings_the_facets_class_current_and_owns_no_link_for_it() -> None:
     assert profiles.FACETS_CLASS in item_links_write.derive_classes()
-    assert profiles.FACETS_CLASS in item_links_write.applied_classes()
     assert item_links_write.owns_facets()
     facet_writer = [c for c in item_links_write._CONTRIBUTORS if c.digest_class == "facets"]
     assert [c.asserters for c in facet_writer] == [()]
@@ -504,10 +503,15 @@ async def test_a_derive_writes_each_facet_row_and_an_unchanged_item_writes_none(
 
 
 async def test_a_github_copy_takes_its_kind_s_default_facets_after_the_source_s_own_field(
-    links: Store,
+    links: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The kind's default rules (`github.DEFAULT_PROFILE`) apply with the source's own; one
     whose field the source states is the source's to fill."""
+
+    async def behind(_: int) -> bool:
+        return False  # the kind's link gate reads closed: its facet rules apply alone
+
+    monkeypatch.setattr(source_profile.machines, "fleet_state_cached", behind)
     state = {
         "id": "review-state",
         "field": "state",

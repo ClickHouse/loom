@@ -221,3 +221,54 @@ async def test_per_request_override_both_ways(env) -> None:
     env.llm.calls.clear()
     out = await _ask(depth="raw", deep_first=True)
     assert len(env.llm.synth_calls()) == 1 and out.deep_first == "single"
+
+
+# ---- the premise verdict is that of the answer served ------------------------------
+
+_PREMISE = "Premise: she met Samantha"
+_SUPPORTED = f"{_PREMISE} — supported\n\nThey met at the beach [m1]."
+_UNSUPPORTED = f"{_PREMISE} — unsupported — The memories do not record that she met Samantha."
+
+
+class _TwoAnswers(_RecordingLLM):
+    """`deep` when the prompt holds the source turns, else `excerpt`."""
+
+    def __init__(self, excerpt: str, deep: str) -> None:
+        super().__init__(excerpt)
+        self._deep = deep
+
+    async def complete(self, system: str, user: str, max_tokens: int = 0, **kw: Any) -> Any:
+        reply = await super().complete(system, user, max_tokens, **kw)
+        if "beach outing" in user and _SELECTOR_MARK not in system:
+            return SimpleNamespace(text=self._deep)
+        return reply
+
+
+@pytest.mark.parametrize(
+    ("excerpt", "deep", "depth"),
+    [
+        pytest.param(_UNSUPPORTED, _SUPPORTED, "raw", id="deep-replaces-the-first"),
+        pytest.param(_SUPPORTED, _UNSUPPORTED, "excerpt", id="deep-is-dropped"),
+    ],
+)
+async def test_the_verdict_is_that_of_the_answer_kept(
+    env, excerpt: str, deep: str, depth: str
+) -> None:
+    env.llm = _TwoAnswers(excerpt, deep)
+    out = await _ask(depth="raw", deep_first=False)
+    assert len(env.llm.synth_calls()) == 2
+    assert (out.answer, out.depth) == ("They met at the beach [m1].", depth)
+    assert out.premise_verdict == "supported"
+
+
+@pytest.mark.parametrize("verdict", ["supported", "unsupported"])
+async def test_a_deep_answer_served_after_an_excerpt_call_keeps_its_own_verdict(
+    env, verdict: str
+) -> None:
+    # Neither answer cites a memory, so the excerpt call runs and the deep answer stays.
+    uncited = f"{_PREMISE} — supported\n\nThey met at the beach."
+    excerpt, deep = (_UNSUPPORTED, uncited) if verdict == "supported" else (uncited, _UNSUPPORTED)
+    env.llm = _TwoAnswers(excerpt, deep)
+    out = await _ask(depth="raw", deep_first=True)
+    assert len(env.llm.synth_calls()) == 2
+    assert (out.deep_first, out.depth, out.premise_verdict) == ("deep_failed", "raw", verdict)

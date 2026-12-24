@@ -203,6 +203,16 @@ async def test_users_info_answers_the_name_and_the_email_lower_cased(fake: FakeS
     assert (found.name, found.email, found.is_bot) == ("Ada", "ada@example.com", False)
 
 
+async def test_a_lookup_shows_a_member_s_name_as_an_import_seeds_it(fake: FakeSlack) -> None:
+    # The first name that is not blank, its whitespace collapsed, cut to one line's bound.
+    user = {"id": "U0123ABCD", "name": "ada", "profile": {"display_name": "  Ada \n " + "x" * 90}}
+    fake.queue("users.info", httpx.Response(200, json={"ok": True, "user": user}))
+    found = await slack.user_info(TOKEN, "U0123ABCD")
+    assert found.name == slack.member_name(" ", None, "  Ada \n " + "x" * 90)
+    assert found.name.startswith("Ada x") and len(found.name) == 80
+    assert slack.member_name("", " ", "ada") == "ada" and slack.member_name(None, "") == ""
+
+
 async def test_lookup_by_email_answers_the_member_none_or_the_missing_scope(
     fake: FakeSlack,
 ) -> None:

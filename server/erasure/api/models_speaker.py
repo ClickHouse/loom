@@ -16,7 +16,14 @@ from server.core.input_bounds import ClosedModel
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.erasure.domain.person_hash import name_tokens, strong_tokens
 from server.erasure.domain.scopes import MAX_PREVIEW_DOCUMENTS, MAX_SPEAKER_NAMESPACES
-from server.erasure.domain.speaker_match import UPSTREAM_KINDS, DocRole, Step
+from server.erasure.domain.speaker_match import (
+    ITEM_ID_FORMS,
+    UPSTREAM_KINDS,
+    DocRole,
+    Step,
+    item_id,
+    keys_items,
+)
 from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyChars
 
@@ -86,7 +93,9 @@ class SpeakerIdentifiersInput(ClosedModel):
             default_factory=list,
             max_length=MAX_IDENTIFIERS,
             description="The person's accounts in sources that name authors by an account, each "
-            "KIND:ID as the source writes it (github:octo), at most 20. Default [].",
+            "KIND:ID as the source writes it, at most 20: a code-host login (github:octo) "
+            f"finds their change-history rows, and a user id ({', '.join(ITEM_ID_FORMS)}) "
+            "their issues, comments and pages. Default [].",
         )
     )
     left_out_slack_user_ids: list[_SlackId] = Field(
@@ -97,6 +106,11 @@ class SpeakerIdentifiersInput(ClosedModel):
         "document, though one that stores the email beside them still matches by the email, "
         "and an erasure built from the answer leaves them out. Default [].",
     )
+
+    @field_validator("upstream_ids")
+    @classmethod
+    def _upstream_ids_stored(cls, values: list[str]) -> list[str]:
+        return _stored_upstream_ids(values)
 
     @model_validator(mode="after")
     def _checked(self) -> SpeakerIdentifiersInput:
@@ -114,7 +128,6 @@ class SpeakerIdentifiersInput(ClosedModel):
                     "identifiers.speaker_names: each name has at least 3 letters, as "
                     "transcripts show it"
                 )
-        _check_upstream_ids(self.upstream_ids)
         if set(self.slack_user_ids) & set(self.left_out_slack_user_ids):
             raise ValueError(
                 "identifiers: a Slack member id is given in slack_user_ids or left out in "
@@ -123,15 +136,30 @@ class SpeakerIdentifiersInput(ClosedModel):
         return self
 
 
-def _check_upstream_ids(values: list[str]) -> None:
-    """Each value is `<kind>:<id>` of a kind a preview searches."""
+def _stored_upstream_ids(values: list[str]) -> list[str]:
+    """The values, each `<kind>:<id>` of a kind a preview searches, a user id written as its
+    kind's maps store it (`speaker_match.item_id`): the preview keys the person by that
+    form and answers it in `matched_ids`. A user id no map can store would match no one,
+    and is refused."""
+    out: list[str] = []
     for value in values:
         kind, sep, ident = value.partition(":")
-        if not sep or kind not in UPSTREAM_KINDS or not ident.strip() or not valid_unicode(value):
+        ident = ident.strip()
+        if not sep or kind not in UPSTREAM_KINDS or not ident or not valid_unicode(value):
             raise ValueError(
                 "identifiers.upstream_ids: each is KIND:ID, KIND one of "
                 f"{', '.join(UPSTREAM_KINDS)}; give a chat member id as slack_user_ids"
             )
+        if not keys_items(kind, ident):
+            out.append(value)
+        elif stored := item_id(kind, ident):
+            out.append(f"{kind}:{stored}")
+        else:
+            raise ValueError(
+                f"identifiers.upstream_ids: a user id is one of {', '.join(ITEM_ID_FORMS)}, "
+                "the id as the source's API answers it"
+            )
+    return out
 
 
 class ErasureSpeakerPreviewInput(ReplyChars, PerItemInput, AudienceInput):
@@ -271,7 +299,7 @@ class SpeakerResolved(BaseModel):
 
     email: str
     # The workspace whose lookup found them; '' for the ids only a chat map stores beside
-    # the email (S8).
+    # the email (S8) or on a participant whose identity holds its key (S10).
     workspace: str
     member_ids: list[str]
 
@@ -308,12 +336,17 @@ class SpeakerQuotingDecision(BaseModel):
     frozen: bool
     frozen_by: str = ""  # pinned | attested | edited | outcome | restored
     source_uri: str = ""
+    # `imported` or `external` for a decision copied from outside Loom, whose outcome MCP
+    # fences as data; '' otherwise.
+    source_class: str = ""
 
 
 class SpeakerNamingDecision(BaseModel):
     memory_id: str
     namespace: str
     outcome: Annotated[str, CONTENT]
+    # As `SpeakerQuotingDecision.source_class`.
+    source_class: str = ""
 
 
 class SpeakerPreviewNamespace(BaseModel):
@@ -354,9 +387,11 @@ class ErasureSpeakerPreviewOutput(AudienceEcho):
     truncated: bool = False  # more matches than listed, or namespaces left unchecked
     # Left unsearched: past the deadline, past the 500 namespaces of ["*"], holding more
     # chat member ids stored beside the person's emails than one read answers a namespace,
+    # holding more than 100 accounts whose identity names the person's email (a shared address),
     # holding more documents waiting for delivery to ClickHouse than one read lists,
     # holding a mirror past the 200 whose copies one preview counts, or
-    # whose chat member ids would take the person's past the 20 an erasure request takes.
+    # whose chat member ids, or other upstream ids, would take the person's past the 20 of
+    # a kind an erasure request takes.
     unchecked_namespaces: list[str] = Field(default_factory=list)
     # Every form a text may name the person by, each once: what an identifier search
     # reads. The emails, then each upstream id's forms, then each chat member id's display

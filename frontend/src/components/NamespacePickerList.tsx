@@ -1,3 +1,4 @@
+import { pickNamespace } from "../lib/pickNamespace";
 import {
   lazy,
   useEffect,
@@ -89,7 +90,6 @@ export function PickerDialog({
 export function NamespacePickerList({
   inputRef,
   triggerRef,
-  onPick,
   onClose,
   onCreate,
   onInvite,
@@ -98,7 +98,6 @@ export function NamespacePickerList({
   inputRef: RefObject<HTMLInputElement>;
   /** The picker's trigger, which holds the focus while this panel loads. */
   triggerRef: RefObject<HTMLButtonElement>;
-  onPick: (namespace: string) => void;
   /** Close the popover (before a jump to Namespaces in your org). */
   onClose: () => void;
   /** Close the popover and open the create dialog. */
@@ -375,6 +374,10 @@ export function NamespacePickerList({
     e.preventDefault();
     if (to < 0) inputRef.current?.focus();
     else items[to].focus();
+  };
+  const onPick = (namespace: string) => {
+    pickNamespace(namespace);
+    onClose();
   };
   const rowProps = { current, onPick, onCancelPending, tabIndexOf };
 

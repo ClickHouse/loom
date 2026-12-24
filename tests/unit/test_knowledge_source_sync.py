@@ -63,7 +63,7 @@ from server.knowledge.domain.sources import (
     source_tag,
     sync_of,
 )
-from server.knowledge.store import documents
+from server.knowledge.store import discussion_turns, documents
 from server.knowledge.store import sources as source_store
 from server.memory.domain.corpus_synthesis import ground_citations
 from server.memory.domain.provenance import pipeline_actor_var
@@ -213,8 +213,11 @@ class _World:
         return [
             {
                 "source_uri": uri,
+                "revision": str(d.get("revision", 1)),
                 "file_id": d["metadata"]["ingested_from"],
                 "source_revision": d["metadata"]["source_revision"],
+                "ingested_format": d["metadata"].get("ingested_format", ""),
+                "transcript_revision": d["metadata"].get("source_transcript_revision", ""),
                 "text_sha256": d["metadata"].get("text_sha256", ""),
                 "inline_pictures": "1" if pictures and "]: <data:" in d.get("content", "") else "",
                 "stored_content_sha256": sha256_text(d.get("content", ""))
@@ -243,6 +246,41 @@ class _World:
         wanted = set(uris)
         copies = await self.source_revisions(org, ns, tag, searchable_only=True)
         return [d for d in copies if d["source_uri"] in wanted]
+
+    async def summary_orphans(self, org: str, ns: str, tag: str, *, limit: int) -> list[str]:
+        copies = self._copies(ns, tag, searchable_only=False, pictures=False)
+        live = {d["source_uri"] for d in copies}
+        return [
+            d["source_uri"]
+            for d in copies
+            if d["ingested_format"] == "meeting_summary"
+            and self.docs[d["source_uri"]]["metadata"].get("source_transcript_uri") not in live
+        ][:limit]
+
+    async def summaries_moved(
+        self, org: str, ns: str, tag: str, *, after: Any, limit: int
+    ) -> list[dict[str, str]]:
+        # Every copy is written at one time here, so a page goes on by address alone.
+        copies = self._copies(ns, tag, searchable_only=False, pictures=False)
+        live = {d["source_uri"]: d["revision"] for d in copies}
+        moved = []
+        for d in sorted(copies, key=lambda d: d["source_uri"]):
+            transcript = self.docs[d["source_uri"]]["metadata"].get("source_transcript_uri")
+            at = live.get(transcript or "")
+            if (
+                d["ingested_format"] == "meeting_summary"
+                and at not in (None, d["transcript_revision"])
+                and (after is None or d["source_uri"] > after[1])
+            ):
+                moved.append(
+                    {
+                        "source_uri": d["source_uri"],
+                        "transcript_uri": transcript,
+                        "revision": at,
+                        "ingested_at": "2026-12-01T10:00:00.000Z",
+                    }
+                )
+        return moved[:limit]
 
     async def source_documents(self, org: str, ns: str, tag: str) -> list[dict[str, Any]]:
         return await self.source_revisions(org, ns, tag, searchable_only=False)
@@ -326,6 +364,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         "source_revisions",
         "every_copy",
         "revisions_at",
+        "summary_orphans",
+        "summaries_moved",
         "source_documents",
         "count_documents",
         "container_counts",
@@ -404,16 +444,31 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     monkeypatch.setattr(documents, "get_one", _get_one)
 
+    async def _turn_maps_many(org: str, keys: Any, **kw: Any) -> dict[Any, Any]:
+        # The map each live document was written with, at its revision.
+        return {
+            (ns, uri, rev): w.turn_maps[uri]
+            for ns, uri, rev in keys
+            if uri in w.docs
+            and w.docs[uri].get("revision", 1) == rev
+            and w.turn_maps.get(uri) is not None
+        }
+
+    monkeypatch.setattr(discussion_turns, "turn_maps_many", _turn_maps_many)
+
     async def _upsert(inp: Any, permissions: Any = access_list.UNREAD, **kw: Any) -> Any:
         w.upserts.append((inp, pipeline_actor_var.get()))
         w.turn_maps[inp.source_uri] = kw.get("turn_map")
+        before = w.docs.get(inp.source_uri)
         w.docs[inp.source_uri] = {
+            "revision": before.get("revision", 1) + 1 if before else 1,
             "actor": pipeline_actor_var.get(),
             "tags": list(inp.tags),
             "metadata": dict(inp.metadata),
             "content": inp.content,
             "namespace": inp.namespace,
             "access_json": access_list.to_json(permissions),
+            "author_kind": kw.get("author_kind", ""),
         }
 
     async def _delete(inp: Any, **_: Any) -> Any:
