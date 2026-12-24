@@ -19829,8 +19829,10 @@ in ClickHouse as before.
      notices of completed erasures then; N sends an email notice at once, since no other
      build takes part in it. N-1 knows neither step: a saga N captured that N-1 resumes
      completes without the notify step, its notices left `pending` for N's recovery pass to
-     send, and a saga N-1 started records none, as before. N-1 reads the receipt by its
-     own keys and ignores these, and the status fields `owner_notices` and
+     send (two passes that overlap during the deploy may both send such an email, as a
+     crash just after the send may; a webhook notice keeps its event id and reaches the
+     receiver once), and a saga N-1 started records none, as before. N-1 reads the
+     receipt by its own keys and ignores these, and the status fields `owner_notices` and
      `owner_notices_cut` are additions an N-1 client ignores. After a rollback, N-1 gives
      up or sends without a source name each notice still in the outbox or the job table,
      as above, and settles none: their receipts read `enqueued` until N's recovery pass,

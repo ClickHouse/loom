@@ -68,13 +68,9 @@ async def tell_source_admins(
 
 async def owner_mailbox(org: str, subject: str) -> str:
     """The login email of the account `subject` names, the first in address order; '' for
-    none (an agent, a service account, an address never verified) and for a failed read,
-    which is logged without the subject."""
+    none (an agent, a service account, an address never verified). A failed read raises, so
+    the erasure step that asked runs again rather than record that no address exists."""
     if not subject:
         return ""
-    try:
-        emails = await namespaces_repo.login_emails(org, [subject])
-    except Exception as e:  # noqa: BLE001 — a notice with no address is recorded, never raised
-        log.warning("owner notice mail: address unread: %s", type(e).__name__)
-        return ""
+    emails = await namespaces_repo.login_emails(org, [subject])
     return emails[0] if emails else ""

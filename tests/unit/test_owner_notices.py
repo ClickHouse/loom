@@ -3,14 +3,15 @@
 
 - capture records one notice per source that owns a reached copy, with the owner webhook
   while it takes the notice, else mail to a verified address, else none (failed at once);
-  a run again keeps the first run's record, the record holds no address, and the sources
-  past the bound are counted by namespace;
+  a run again keeps the first run's record, the record holds no address, the sources
+  past the bound are counted by namespace, and an address that cannot be read fails it;
 - notify sends each pending notice once, a webhook notice only once every process sends
-  it as one, keeps what it sent when a send fails or is cancelled, and reads the address
-  again;
-- the recovery pass settles an enqueued notice by its delivery's end, sends a completed
-  erasure's pending notices, reads on from the last full batch, and writes the row only
-  while it reads as it did;
+  it as one, keeps what it sent when a send or an address read fails or is cancelled,
+  and reads the address again;
+- the recovery pass settles an enqueued notice by its delivery's end within the delivery
+  records' life from its enqueue, sends a completed erasure's pending notices with one read
+  of each namespace's webhooks and of the registrants a pass, reads on from the last full
+  batch, and writes the row only while it reads as it did, counting it once it landed;
 - the receipt lists the notices a reader's view shows, a mirror receipt without counts,
   and the CLI prints them;
 - the email names the source, the count and the erasure, and nothing else.
@@ -91,6 +92,7 @@ class World:
     mailed: list[dict[str, Any]] = field(default_factory=list)
     reads: Counter[str] = field(default_factory=Counter)
     refuse_announce: BaseException | None = None
+    refuse_mailbox: BaseException | None = None
 
 
 @pytest.fixture
@@ -124,6 +126,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
 
     async def owner_mailbox(org: str, subject: str) -> str:
         w.reads["mailbox"] += 1
+        if w.refuse_mailbox is not None:
+            raise w.refuse_mailbox
         return w.mailboxes.get(subject, "")
 
     async def send_owner_notice(to: str, **kw: Any) -> bool:
@@ -145,6 +149,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(mail, "can_send", lambda: w.mail_on)
     monkeypatch.setattr(mail, "send_owner_notice", send_owner_notice)
     monkeypatch.setattr(app.machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(app, "naive_utc_now", lambda: NOW)
     monkeypatch.setattr(app, "_settle_after", None)
     return w
 
@@ -223,6 +228,19 @@ async def test_a_webhook_that_no_longer_takes_the_notice_falls_back_to_mail(worl
     assert got["pushed"].channel == "none"
 
 
+async def test_an_address_that_cannot_be_read_fails_the_capture(world: World) -> None:
+    """Fails when a failed read of the identity directory is recorded as no channel, so
+    the owner is never told while a run again would have found the address."""
+    world.refuse_mailbox = RuntimeError("directory read timed out")
+    row = _row()
+    with pytest.raises(RuntimeError):
+        await app.capture_namespace(ORG, "handbook", row)
+    assert row["detail"] == ""
+    world.refuse_mailbox = None
+    await app.capture_namespace(ORG, "handbook", row)
+    assert _notices(row["detail"])["pushed"].channel == "mail"
+
+
 async def test_a_capture_run_again_keeps_the_first_runs_record(world: World) -> None:
     row = _row()
     await app.capture_namespace(ORG, "handbook", row)
@@ -260,6 +278,7 @@ async def test_notify_sends_each_notice_on_its_channel(world: World) -> None:
     assert await _notify(row, saved) == 2
     got = _notices(row["detail"])
     assert (got["pages"].state, got["pages"].event_id) == ("enqueued", "ev-1111")
+    assert got["pages"].enqueued_at == NOW.isoformat(timespec="seconds")
     assert got["pushed"].state == "delivered"
     assert got["quiet"].state == "failed"
     assert saved == [row["detail"]]
@@ -272,8 +291,8 @@ async def test_notify_sends_each_notice_on_its_channel(world: World) -> None:
     )
     (mailed,) = world.mailed
     assert (mailed["to"], mailed["source"], mailed["documents"]) == ("bob@example.com", "pushed", 2)
-    # A run again sends nothing twice.
-    assert await _notify(row) == 2
+    # A run again sends nothing twice, and counts nothing it did not send.
+    assert await _notify(row) == 0
     assert len(world.announced) == 1 and len(world.mailed) == 1
 
 
@@ -313,6 +332,23 @@ async def test_mail_turned_off_or_an_address_gone_fails_the_mail_notice(world: W
     world.mail_on = False
     await _notify(row)
     assert _notices(row["detail"])["pushed"].reason == "mail_off"
+
+
+async def test_an_address_that_cannot_be_read_fails_the_notify_step(world: World) -> None:
+    """Fails when notify records a mail notice `no_channel` on a failed address read, which
+    a run again of the step would have sent."""
+    world.sources = [TABLE, PUSH]
+    row, saved = _row(), []
+    await app.capture_namespace(ORG, "handbook", row)
+    world.refuse_mailbox = RuntimeError("directory read timed out")
+    with pytest.raises(RuntimeError):
+        await _notify(row, saved)
+    got = _notices(saved[-1])
+    assert (got["pages"].state, got["pushed"].state) == ("enqueued", "pending")
+    world.refuse_mailbox = None
+    assert await _notify(row) == 1
+    assert _notices(row["detail"])["pushed"].state == "delivered"
+    assert len(world.announced) == 1 and len(world.mailed) == 1
 
 
 @pytest.mark.parametrize("stop", [RuntimeError("outbox insert refused"), asyncio.CancelledError()])
@@ -391,7 +427,7 @@ async def test_a_person_erasure_of_no_copy_reads_no_source(world: World) -> None
 # ------------------------------------------------------------ settling
 
 
-def _enqueued(event_id: str, source: str = "pages") -> NoticeRecord:
+def _enqueued(event_id: str, source: str = "pages", at: datetime | None = None) -> NoticeRecord:
     return NoticeRecord(
         source_id=f"id-{source}",
         namespace="handbook",
@@ -401,18 +437,29 @@ def _enqueued(event_id: str, source: str = "pages") -> NoticeRecord:
         webhook_id="wh1",
         state="enqueued",
         event_id=event_id,
+        enqueued_at=at.isoformat(timespec="seconds") if at else "",
     )
 
 
 def test_a_delivery_end_settles_an_enqueued_notice() -> None:
+    n, old = _enqueued("ev-1", at=NOW), NOW - timedelta(days=4)
+
+    def end(outcome: Any, kept_from: datetime, completed_at: datetime | None = old) -> Any:
+        return domain.settled(n, outcome, kept_from=kept_from, completed_at=completed_at)
+
+    before = NOW - timedelta(seconds=1)
+    assert end("delivered", before).state == "delivered"
+    assert end("removed", before).reason == "webhook_missing"
+    assert end("dead", before).reason == "webhook_dead"
+    # The delivery records are kept from the enqueue, not from the erasure's completion.
+    assert end(None, before) == n
+    assert end(None, NOW).reason == "webhook_unknown"
+    # A record with no enqueue time that parses is dated by its erasure's completion.
     n = _enqueued("ev-1")
-    assert domain.settled(n, "delivered", expired=False).state == "delivered"
-    assert domain.settled(n, "removed", expired=False).reason == "webhook_missing"
-    assert domain.settled(n, "dead", expired=False).reason == "webhook_dead"
-    assert domain.settled(n, None, expired=False) == n
-    assert domain.settled(n, None, expired=True).reason == "webhook_unknown"
+    assert end(None, before).reason == "webhook_unknown"
+    assert end(None, before, None) == n
     mailed = NoticeRecord("id", "handbook", "pushed", 1, "mail", state="delivered")
-    assert domain.settled(mailed, "dead", expired=True) == mailed
+    assert domain.settled(mailed, "dead", kept_from=NOW, completed_at=old) == mailed
 
 
 @dataclass
@@ -425,6 +472,8 @@ class Ledger:
     events: list[list[tuple[str, str]]] = field(default_factory=list)
     written: list[tuple[str, str, str]] = field(default_factory=list)
     outcomes: dict[str, str] = field(default_factory=dict)
+    # Whether a rewrite lands, as another writer's since would keep it from.
+    lands: bool = True
 
 
 @pytest.fixture
@@ -438,8 +487,9 @@ def ledger(world: World, monkeypatch: pytest.MonkeyPatch) -> Ledger:
         led.afters.append(after)
         return led.rows[:limit]
 
-    async def rewrite_detail(erasure_id: str, *, was: str, detail: str) -> None:
+    async def rewrite_detail(erasure_id: str, *, was: str, detail: str) -> bool:
         led.written.append((erasure_id, was, detail))
+        return led.lands
 
     async def notice_outcomes(events: Sequence[tuple[str, str]]) -> dict[str, str]:
         led.events.append(list(events))
@@ -505,6 +555,43 @@ async def test_settle_sends_the_pending_notices_of_a_completed_erasure(
     assert len(world.announced) == 1 and len(world.mailed) == 1
 
 
+async def test_a_notice_the_pass_sent_late_is_kept_from_its_enqueue(
+    world: World, ledger: Ledger
+) -> None:
+    """Fails when a webhook notice the recovery pass enqueues for an erasure completed
+    longer ago than the delivery records are kept is failed as unknown on the next pass,
+    while its delivery is still under way."""
+    old = NOW - timedelta(days=4)
+    pending = NoticeRecord(TABLE.source_id, "handbook", "pages", 3, "webhook", webhook_id="wh1")
+    ledger.rows = [_completed("e-1", [pending], old)]
+    assert await app.settle() == 1
+    (sent,) = _detail_notices(ledger.written[-1][2])[0]
+    assert sent.state == "enqueued"
+
+    ledger.rows = [{**ledger.rows[0], "detail": ledger.written[-1][2]}]
+    assert await app.settle() == 0
+    assert len(ledger.written) == 1
+
+
+async def test_a_pass_reads_each_namespaces_webhooks_and_the_registrants_once(
+    world: World, ledger: Ledger
+) -> None:
+    """Fails when the recovery pass reads a namespace's webhooks, or the registrants,
+    again for each completed erasure it sends pending notices of."""
+
+    def pending(source: OwnerSource, channel: Any) -> NoticeRecord:
+        hook = source.owner_webhook if channel == "webhook" else ""
+        return NoticeRecord(source.source_id, "handbook", source.name, 1, channel, webhook_id=hook)
+
+    ledger.rows = [
+        _completed("e-1", [pending(TABLE, "webhook"), pending(PUSH, "mail")]),
+        _completed("e-2", [pending(TABLE, "webhook"), pending(PUSH, "mail")]),
+    ]
+    assert await app.settle() == 2
+    assert (world.reads["taking"], world.reads["registrants"], world.reads["mailbox"]) == (1, 1, 1)
+    assert len(world.announced) == 2 and len(world.mailed) == 2
+
+
 async def test_settle_reads_on_from_the_last_full_batch(ledger: Ledger) -> None:
     """Fails when a pass reads the same oldest rows again while their deliveries are under
     way, so a later erasure's notices would never settle."""
@@ -527,7 +614,18 @@ async def test_settle_logs_a_move_only_once_it_wrote_it(
     ledger.rows = [_completed("e-1", [_enqueued("ev-1")])]
     ledger.outcomes = {"ev-1": "delivered"}
 
-    async def refused(erasure_id: str, *, was: str, detail: str) -> None:
+    ledger.lands = False
+    with caplog.at_level(logging.INFO, logger=app.log.name):
+        # Another writer moved the row on since the read: nothing landed, nothing counted.
+        assert await app.settle() == 0
+    assert ledger.written and "owner notice" not in caplog.text
+    ledger.lands = True
+    with caplog.at_level(logging.INFO, logger=app.log.name):
+        assert await app.settle() == 1
+    assert "state=delivered" in caplog.text
+    caplog.clear()
+
+    async def refused(erasure_id: str, *, was: str, detail: str) -> bool:
         raise RuntimeError("insert refused")
 
     monkeypatch.setattr(app.erasure_ledger, "rewrite_detail", refused)
@@ -853,8 +951,8 @@ async def test_the_settle_statements_read_by_cursor_and_rewrite_a_row_that_did_n
     page = await erasure_ledger.completed_detail_with(app._OPEN, after=after, limit=1, ch=kept)
     assert [str(r["id"]) for r in page] == [second]
 
-    await erasure_ledger.rewrite_detail(first, was=waiting, detail=settled, ch=kept)
-    await erasure_ledger.rewrite_detail(first, was=waiting, detail="{}", ch=kept)
+    assert await erasure_ledger.rewrite_detail(first, was=waiting, detail=settled, ch=kept)
+    assert not await erasure_ledger.rewrite_detail(first, was=waiting, detail="{}", ch=kept)
     (row,) = await kept.query_all(
         "SELECT detail, version, completed_at, status, requester FROM loom.erasure_requests "
         "FINAL WHERE id = {id:UUID}",

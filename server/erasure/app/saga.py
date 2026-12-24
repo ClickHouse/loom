@@ -1380,8 +1380,9 @@ async def _saga_namespace(
                 await _step(name, _marked, _held(fn))
             else:
                 await _step(name, _marked, fn)
-    # Once every delete is done, the outbox's among them: each owner told, and what was
-    # sent checkpointed even when the call's deadline stops the step.
+    # Once Loom's own deletes are done, the outbox's among them: each owner told, and what
+    # was sent checkpointed even when the call's deadline stops the step. The external
+    # backends below hold no source copies.
     await _step(
         owner_notices.NOTIFY_STEP,
         owner_notices.notify_namespace,

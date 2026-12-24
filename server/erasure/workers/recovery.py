@@ -64,8 +64,8 @@ class RecoveryResult:
     # and ledger rows past LOOM_ERASURE_LEDGER_DAYS swept.
     ledger_copied: int = 0
     ledger_swept: int = 0
-    # Completed erasures whose owner notices the pass rewrote, or tried to: settled by
-    # their deliveries' ends, or sent.
+    # Completed erasures whose owner notices the pass rewrote: settled by their
+    # deliveries' ends, or sent.
     notices_settled: int = 0
 
 

@@ -6,11 +6,11 @@ removes what they are read from: a namespace erasure's runs before its sources r
 counts each source's live copies across the erased namespaces, their shadows and mirrors;
 a person erasure's counts the documents its run recorded, by the source each copy address
 names. A run again keeps what the first run recorded. `source_owner.notify` sends each
-pending notice once the deletes are done, the outbox's among them, so no step of the saga
-deletes the event it enqueues. A notice that cannot be stored fails the step, which runs
-again; one with no way to reach its owner is recorded failed and the saga goes on. A
-webhook notice waits, pending, until every live process delivers it as a notice
-(`OWNER_NOTICE_MIGRATION`).
+pending notice once Loom's own deletes are done, the outbox's among them, so no step of the
+saga deletes the event it enqueues. A notice that cannot be stored, or whose owner's
+address cannot be read, fails the step, which runs again; one with no way to reach its
+owner is recorded failed and the saga goes on. A webhook notice waits, pending, until every
+live process delivers it as a notice (`OWNER_NOTICE_MIGRATION`).
 
 The recovery pass settles each enqueued webhook notice of a completed erasure by its
 delivery's end, and sends the notices a completed erasure left pending: one held for the
@@ -36,6 +36,7 @@ from server.erasure.domain.owner_notices import (
     NoticeRecord,
     captured,
     channel_for,
+    enqueued,
     failed,
     notices_of,
     settled,
@@ -65,8 +66,11 @@ SETTLE_BATCH = 200  # not a setting: the rest wait for the next pass
 # The speaker items whose addresses are the documents a person erasure reached.
 _REACHED_KINDS = ("document", "deleted")
 # How a ledger row's `detail` holds a notice the recovery pass has work for: one waiting
-# for its delivery's end, or one not sent yet.
+# for its delivery's end, or one not sent yet. Matched as text in the compact JSON that
+# `_dumps` and a speaker run's `save` write, with no space after the colon.
 _OPEN = ('"state":"enqueued"', '"state":"pending"')
+# The states of a notice that went out.
+_SENT = ("enqueued", "delivered")
 # (completed_at, id) of the last row the previous pass read when it read a full batch:
 # the next one reads on from it, so rows whose deliveries are still under way do not keep
 # a later erasure out. A process that leads anew starts from the first.
@@ -107,11 +111,13 @@ def _logged(
 
 @dataclass
 class _Reach:
-    """What a step reads once for all its notices: each namespace's webhooks that take the
-    notice, and the address of each account that assigned a source."""
+    """What a step, or a recovery pass, reads once for all of an org's notices: each
+    namespace's webhooks that take the notice, the account that assigned each source, and
+    each account's address."""
 
     org: str
     hooks: dict[str, frozenset[str]] = field(default_factory=dict)
+    registrants: dict[str, str] = field(default_factory=dict)
     mailboxes: dict[str, str] = field(default_factory=dict)
 
     async def takes(self, namespace: str, webhook_id: str) -> bool:
@@ -119,7 +125,15 @@ class _Reach:
             self.hooks[namespace] = await webhooks.taking(self.org, namespace, ERASURE_NOTICE)
         return webhook_id in self.hooks[namespace]
 
+    async def read_registrants(self, source_ids: Sequence[str]) -> None:
+        """The accounts that assigned those of `source_ids` not read yet, in one read; ''
+        for a source whose name now holds another source, or none."""
+        if missing := [s for s in source_ids if s not in self.registrants]:
+            found = await owner_sources.registrants(self.org, missing)
+            self.registrants.update({s: found.get(s, "") for s in missing})
+
     async def mailbox(self, subject: str) -> str:
+        """The address of the account `subject` names, '' for none; a failed read raises."""
         if subject not in self.mailboxes:
             self.mailboxes[subject] = await admin_mail.owner_mailbox(self.org, subject)
         return self.mailboxes[subject]
@@ -160,12 +174,12 @@ async def _record(
 
 
 async def _send(
-    reach: _Reach, erasure_id: str, notice: NoticeRecord, *, ready: bool, registrant: str
+    reach: _Reach, erasure_id: str, notice: NoticeRecord, *, ready: bool
 ) -> NoticeRecord:
     """A pending notice sent on its channel; any other is returned as it is. A webhook
     notice is enqueued once every process delivers it (`ready`), or fails when the
-    webhook no longer takes it; an email to the address of `registrant`, the account that
-    assigned the source, is delivered once the mail server takes it."""
+    webhook no longer takes it; an email to the address of the account that assigned the
+    source (`reach.registrants`) is delivered once the mail server takes it."""
     if notice.state != "pending":
         return notice
     if notice.channel == "webhook":
@@ -182,13 +196,13 @@ async def _send(
             documents=notice.documents,
             erasure_id=erasure_id,
         )
-        return replace(notice, state="enqueued", event_id=event_id)
+        return enqueued(notice, event_id, naive_utc_now())
     if notice.channel != "mail":
         return notice
     if not mail.can_send():
         return failed(notice, "mail_off")
     # Read again here: the ledger keeps no address.
-    to = await reach.mailbox(registrant)
+    to = await reach.mailbox(reach.registrants.get(notice.source_id, ""))
     if not to:
         return failed(notice, "no_channel")
     sent = await mail.send_owner_notice(
@@ -202,24 +216,26 @@ async def _send(
     return replace(notice, state="delivered") if sent else failed(notice, "mail_refused")
 
 
-async def _send_all(org: str, erasure_id: str, notices: Sequence[NoticeRecord], keep: _Keep) -> int:
+async def _send_all(
+    reach: _Reach, erasure_id: str, notices: Sequence[NoticeRecord], keep: _Keep
+) -> int:
     """Send each pending notice in turn, `keep` given the notices as they stand at the
     end, a failure's and a cancellation's included, so a run again sends none twice;
-    returns how many went out. The rollout and the registrants are read once."""
+    returns how many this call sent. The rollout is read once, and the registrants of the
+    mail notices in one read."""
     pending = [n for n in notices if n.state == "pending"]
     ready = any(n.channel == "webhook" for n in pending) and await machines.fleet_at_cached(
         OWNER_NOTICE_MIGRATION
     )
-    mailed = [n.source_id for n in pending if n.channel == "mail"]
-    registrants = await owner_sources.registrants(org, mailed) if mailed and mail.can_send() else {}
-    reach, sent = _Reach(org), list(notices)
+    if mail.can_send():
+        await reach.read_registrants([n.source_id for n in pending if n.channel == "mail"])
+    sent = list(notices)
     try:
         for i, notice in enumerate(sent):
-            registrant = registrants.get(notice.source_id, "")
-            sent[i] = await _send(reach, erasure_id, notice, ready=ready, registrant=registrant)
+            sent[i] = await _send(reach, erasure_id, notice, ready=ready)
     finally:
         await keep(sent)
-    return sum(n.state in ("enqueued", "delivered") for n in sent)
+    return sum(now != was and now.state in _SENT for was, now in zip(notices, sent, strict=True))
 
 
 # ---------------------------------------------------------------- a namespace erasure
@@ -255,7 +271,7 @@ async def notify_namespace(org: str, row: RequestRow, save: Callable[[], Awaitab
         await save()
         _logged(erasure_id, notices, sent)
 
-    return await _send_all(org, erasure_id, notices, keep) if notices else 0
+    return await _send_all(_Reach(org), erasure_id, notices, keep) if notices else 0
 
 
 # ---------------------------------------------------------------- a person erasure
@@ -289,7 +305,7 @@ async def notify_speaker(run: SpeakerRun) -> int:
         await run.save()
         _logged(run.erasure_id, notices, sent)
 
-    return await _send_all(run.org, run.erasure_id, notices, keep) if notices else 0
+    return await _send_all(_Reach(run.org), run.erasure_id, notices, keep) if notices else 0
 
 
 # ---------------------------------------------------------------- the recovery pass
@@ -298,9 +314,9 @@ async def notify_speaker(run: SpeakerRun) -> int:
 async def settle(*, limit: int = SETTLE_BATCH) -> int:
     """`limit` completed erasures at most whose notices are open, read on from the last
     pass's (`_settle_after`): each enqueued notice settled by its delivery (`settled`),
-    each pending one sent, every delete having run. Returns how many rows it rewrote, or
-    tried to: a row is written only while its `detail` reads as it did, so a run of the
-    saga that wrote since keeps its own."""
+    each pending one sent, every delete having run. Returns how many rows it rewrote: a
+    row is written only while its `detail` reads as it did, so a run of the saga that
+    wrote since keeps its own."""
     global _settle_after
     with query_tag("erasure.owner_notices.settle"):
         rows = await erasure_ledger.completed_detail_with(_OPEN, after=_settle_after, limit=limit)
@@ -313,26 +329,32 @@ async def settle(*, limit: int = SETTLE_BATCH) -> int:
         outcomes = await webhooks.notice_outcomes(
             [(str(r["org"]), eid) for r, _d, notices in held for eid in waiting(notices)]
         )
-        now = naive_utc_now()
+        kept_from = naive_utc_now() - webhooks.EVENTS_KEPT
+        reaches: dict[str, _Reach] = {}
         written = 0
         for r, detail, notices in held:
             completed = r.get("completed_at")
-            expired = completed is not None and completed + webhooks.EVENTS_KEPT <= now
-            ended = [settled(n, outcomes.get(n.event_id), expired=expired) for n in notices]
+            ended = [
+                settled(n, outcomes.get(n.event_id), kept_from=kept_from, completed_at=completed)
+                for n in notices
+            ]
             if ended != notices or any(n.state == "pending" for n in notices):
-                written += await _settle_row(r, detail, notices, ended)
+                org = str(r["org"])
+                reach = reaches.setdefault(org, _Reach(org))
+                written += await _settle_row(reach, r, detail, notices, ended)
     return written
 
 
 async def _settle_row(
+    reach: _Reach,
     row: Mapping[str, Any],
     detail: dict[str, Any],
     notices: list[NoticeRecord],
     ended: list[NoticeRecord],
 ) -> bool:
     """A completed erasure's `notices` as `ended` settled them, each pending one sent,
-    written over the row while its `detail` reads as it did; whether it asked for the
-    write."""
+    written over the row while its `detail` reads as it did; whether the row reads what it
+    wrote."""
     erasure_id, was = str(row["id"]), str(row["detail"])
     wrote = False
 
@@ -341,9 +363,9 @@ async def _settle_row(
         if sent == notices:
             return
         rewritten = _dumps(with_notices(detail, sent))
-        await erasure_ledger.rewrite_detail(erasure_id, was=was, detail=rewritten)
-        wrote = True
-        _logged(erasure_id, notices, sent)
+        wrote = await erasure_ledger.rewrite_detail(erasure_id, was=was, detail=rewritten)
+        if wrote:
+            _logged(erasure_id, notices, sent)
 
-    await _send_all(str(row["org"]), erasure_id, ended, keep)
+    await _send_all(reach, erasure_id, ended, keep)
     return wrote

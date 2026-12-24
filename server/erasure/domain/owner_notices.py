@@ -7,9 +7,9 @@ can erase. Before a step removes what it is read from, the saga records one noti
 source: the source, how many of its copies the erasure reached, and the channel. The
 channel is the source's owner webhook when its card names one that takes
 `source.erasure_notice`, else an email to the verified address of the account that
-assigned the source, else none. After its deletes, the saga sends each notice, and the
-recovery worker later settles a webhook's notice by the delivery's end. The record names
-no person: the address is read again when the email is sent. One erasure records
+assigned the source, else none. After Loom's own deletes, the saga sends each notice, and
+the recovery worker later settles a webhook's notice by the delivery's end. The record
+names no person: the address is read again when the email is sent. One erasure records
 MAX_NOTICES notices at most, and counts the sources past them by namespace.
 
 Pure and I/O-free.
@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, replace
+from datetime import datetime
 from typing import Any, Final, Literal, get_args
 
 from server.memory.domain.webhook_events import NoticeOutcome
@@ -63,8 +64,10 @@ class NoticeRecord:
     webhook_id: str = ""
     state: NoticeState = "pending"
     reason: str = ""
-    # The webhook event's id once it is enqueued.
+    # The webhook event's id and the time, ISO naive UTC, it was enqueued: its delivery
+    # records are kept from then.
     event_id: str = ""
+    enqueued_at: str = ""
 
 
 def channel_for(webhook_id: str, mailbox: bool) -> Channel:
@@ -87,10 +90,25 @@ def failed(notice: NoticeRecord, reason: FailReason) -> NoticeRecord:
     return replace(notice, state="failed", reason=reason)
 
 
-def settled(notice: NoticeRecord, outcome: NoticeOutcome | None, *, expired: bool) -> NoticeRecord:
+def enqueued(notice: NoticeRecord, event_id: str, at: datetime) -> NoticeRecord:
+    """`notice` enqueued as the webhook event `event_id` at `at` (naive UTC)."""
+    return replace(
+        notice, state="enqueued", event_id=event_id, enqueued_at=at.isoformat(timespec="seconds")
+    )
+
+
+def settled(
+    notice: NoticeRecord,
+    outcome: NoticeOutcome | None,
+    *,
+    kept_from: datetime,
+    completed_at: datetime | None,
+) -> NoticeRecord:
     """An enqueued webhook notice once its delivery's `outcome` is known: delivered, or
-    failed for a webhook removed or given up; one with no outcome fails as unknown once
-    the delivery records are `expired`. Any other notice is returned as it is."""
+    failed for a webhook removed or given up; one with no outcome fails as unknown once it
+    was enqueued at or before `kept_from`, as old as the delivery records kept. A record
+    with no enqueue time that parses is dated by its erasure's `completed_at`. Any other
+    notice is returned as it is."""
     if notice.state != "enqueued":
         return notice
     if outcome == "delivered":
@@ -99,6 +117,11 @@ def settled(notice: NoticeRecord, outcome: NoticeOutcome | None, *, expired: boo
         return failed(notice, "webhook_missing")
     if outcome == "dead":
         return failed(notice, "webhook_dead")
+    try:
+        since: datetime | None = datetime.fromisoformat(notice.enqueued_at)
+    except ValueError:
+        since = completed_at
+    expired = since is not None and since <= kept_from
     return failed(notice, "webhook_unknown") if expired else notice
 
 
@@ -121,6 +144,7 @@ def notices_of(detail: Mapping[str, Any]) -> list[NoticeRecord] | None:
                 state=entry["state"],
                 reason=str(entry.get("reason") or ""),
                 event_id=str(entry.get("event_id") or ""),
+                enqueued_at=str(entry.get("enqueued_at") or ""),
             )
         except (KeyError, TypeError, ValueError, AttributeError):
             continue

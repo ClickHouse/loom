@@ -647,18 +647,29 @@ async def completed_detail_with(
 
 async def rewrite_detail(
     erasure_id: str, *, was: str, detail: str, ch: _CHClient | None = None
-) -> None:
+) -> bool:
     """Set the `detail` of the completed saga `erasure_id` to `detail` while it still reads
-    `was`, every other column kept. The row's version goes up by one, so a checkpoint a
-    later run of the saga writes, which a later clock stamps, still wins."""
+    `was`, every other column kept; whether the row reads `detail` after, which it does not
+    once a run of the saga, or another recovery pass, wrote since. The row's version goes up
+    by one, so a checkpoint a later run of the saga writes, which a later clock stamps,
+    still wins. Both statements read with sequential consistency: the row was written on
+    any replica."""
     ch = ch or _default_client()
-    await ch.execute(
-        "INSERT INTO loom.erasure_requests "
-        "SELECT * REPLACE ({detail:String} AS detail, version + 1 AS version) FROM ("
-        "SELECT * FROM loom.erasure_requests FINAL WHERE id = {id:UUID} "
-        "AND status = 'completed' AND detail = {was:String} AND " + LIVE_LEDGER + ")",
-        params={"id": erasure_id, "was": was, "detail": detail},
-    )
+    with sequential_reads():
+        await ch.execute(
+            "INSERT INTO loom.erasure_requests "
+            "SELECT * REPLACE ({detail:String} AS detail, version + 1 AS version) FROM ("
+            "SELECT * FROM loom.erasure_requests FINAL WHERE id = {id:UUID} "
+            "AND status = 'completed' AND detail = {was:String} AND " + LIVE_LEDGER + ")",
+            params={"id": erasure_id, "was": was, "detail": detail},
+        )
+        rows = await ch.query_all(
+            "SELECT detail FROM loom.erasure_requests FINAL WHERE id = {id:UUID} AND "
+            + LIVE_LEDGER
+            + " LIMIT 1",
+            params={"id": erasure_id},
+        )
+    return bool(rows) and rows[0]["detail"] == detail
 
 
 async def completed_since(point: datetime, *, ch: _CHClient | None = None) -> list[dict[str, Any]]:

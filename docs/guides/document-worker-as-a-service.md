@@ -1489,9 +1489,9 @@ loom knowledge source assign … --owner-webhook <its webhook_id> --derived true
 
   `raw_copy: "owner_managed"` says Loom erased its copies and not the owner's
   ([owner-managed copies](../architecture/source-governance.md#owner-managed-copies)).
-  A namespace or person erasure that reaches the source's copies sends it once its
-  deletes are done; a source with no owner webhook gets an email at the verified address
-  of the account that assigned it, when the server sends mail. The erasure's
+  A namespace or person erasure that reaches the source's copies sends it once Loom's
+  own deletes are done; a source with no owner webhook gets an email at the verified
+  address of the account that assigned it, when the server sends mail. The erasure's
   `erasure.status` lists each notice under `owner_notices` with its channel and state.
 
 - `--derived true` says the documents are produced from Loom reads. Each document then
