@@ -198,3 +198,39 @@ async def test_memory_set_goes_above_a_head_written_ahead_of_this_clock(monkeypa
     out = await write_mod.handle_memory_set(_set("Release branches are cut on Fridays"))
     rows = [r for t, rs in ch.inserts if t == "loom.memory" for r in rs]
     assert out.version == rows[0]["version"] == ahead + 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("first", "reread", "refused"),
+    [
+        (False, False, False),
+        (True, True, True),
+        # the lock lands between the guards' read and the precondition's strong reread
+        (False, True, True),
+    ],
+)
+async def test_a_conditional_restatement_clears_a_recheck_time_only_over_an_unlocked_head(
+    monkeypatch: pytest.MonkeyPatch, first: bool, reread: bool, refused: bool
+) -> None:
+    due = _row(pinned=False, recheck_at=_NOW + timedelta(days=7))
+    locked = due.model_copy(
+        update={"version": due.version + 1, "lock_mode": "read_only", "locked_by": "human:a"}
+    )
+    ch = _wire(monkeypatch, due)
+    heads = [locked if first else due, locked if reread else due]
+
+    async def _head(*_: Any, **__: Any) -> MemoryRow:
+        return heads.pop(0) if len(heads) > 1 else heads[0]
+
+    monkeypatch.setattr("server.memory.store.get_by_key_for_write", _head)
+    write = _set(_OLD, if_match_sha256=_mw.served_sha256(due), clear_recheck=True)
+    rows = lambda: [r for t, rs in ch.inserts if t == "loom.memory" for r in rs]  # noqa: E731
+    if not refused:
+        await write_mod.handle_memory_set(write)
+        assert rows() and rows()[0]["recheck_at"] is None
+        return
+    with pytest.raises(HTTPException) as e:
+        await write_mod.handle_memory_set(write)
+    assert e.value.status_code == 423 and e.value.detail["refused_action"] == "expire"
+    assert not rows(), "a locked head keeps its recheck time"

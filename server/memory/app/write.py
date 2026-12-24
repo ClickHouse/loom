@@ -185,6 +185,21 @@ async def _over_note(
     return input.model_copy(update={"tags": tags}), await _key_holder(input, tags, ch)
 
 
+def _assert_unlocked_over(existing: Any, input: MemorySetInput, *, hidden: bool = False) -> bool:
+    """Refuse the write with the lock of `existing`, the live head it goes above, where the
+    lock covers what it changes: a new value (`value`), or an expiry or a recheck time
+    (`expire`). Returns whether it restates the head's value, which no row the caller's
+    label scope leaves out (`hidden`) is restated by."""
+    existing_sha = getattr(existing, "content_sha256", "") or served_sha256(existing)
+    restated = not hidden and _content_sha256(input.value) == existing_sha
+    if not restated:
+        _lock.assert_unlocked(existing, "value", op="memory.set", hidden=hidden)
+    changes_recheck = recheck.changes(existing, input, naive_utc_now(), confirmed=input._confirms)
+    if input.clear_expiry or input.ttl_seconds is not None or changes_recheck:
+        _lock.assert_unlocked(existing, "expire", op="memory.set", hidden=hidden)
+    return restated
+
+
 async def _guard_existing_row(
     existing: Any, input: MemorySetInput, retyped_from: str, holder: PinnedHolder | None = None
 ) -> tuple[bool, MemorySetOutput | None]:
@@ -212,15 +227,7 @@ async def _guard_existing_row(
     assert_own_row(existing, op="memory.set", hidden=hidden)  # a code-namespace member's rows
     sha, restated = _content_sha256(input.value), False
     if existing is not None:
-        existing_sha = getattr(existing, "content_sha256", "") or served_sha256(existing)
-        restated = not hidden and sha == existing_sha
-        if not restated:
-            _lock.assert_unlocked(existing, "value", op="memory.set", hidden=hidden)
-        changes_recheck = recheck.changes(
-            existing, input, naive_utc_now(), confirmed=input._confirms
-        )
-        if input.clear_expiry or input.ttl_seconds is not None or changes_recheck:
-            _lock.assert_unlocked(existing, "expire", op="memory.set", hidden=hidden)
+        restated = _assert_unlocked_over(existing, input, hidden=hidden)
     own_pin = bool(getattr(existing, "pinned", False))
     if restated and (
         (kept := _kept_tags(input, existing)) != input.tags or (holder is not None and holder.own)
@@ -828,7 +835,19 @@ async def _set_check_if_match(w: _SetWrite) -> None:
     holds = served is None if absent else current_sha == input.if_match_sha256
     if not holds:
         raise stale_hash_refusal(served, current_sha)
+    if existing is not None and not _same_version(existing, w.existing):
+        # The version is built over this head: a lock that landed since the guards read
+        # theirs refuses what it covers, as it would have there.
+        _assert_unlocked_over(existing, input)
     w.existing = existing
+
+
+def _same_version(head: Any, other: Any) -> bool:
+    """Whether `head` and `other` are one version of one row."""
+    return other is not None and (head.memory_id, head.version) == (
+        other.memory_id,
+        other.version,
+    )
 
 
 def _served_first(heads: list[Any]) -> Any:
