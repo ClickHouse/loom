@@ -313,7 +313,9 @@ async def test_a_hit_on_a_passage_names_the_memory_the_passage_is_of(agent: Agen
     )
     of_no_memory = MemorySearchHit("chunk:s9:0", "episodic", "x", source="chunk")
     async with agent.run_scope(goal="g") as run:
-        run.used(passage, {"memory_key": "chunk:s2:0", "parent_memory_key": "notes/s2"})
+        # A version on a passage is the passage's, never its memory's.
+        of_s2 = {"memory_key": "chunk:s2:0", "version": V, "parent_memory_key": "notes/s2"}
+        run.used(passage, of_s2)
         run.used(of_no_memory, {"memory_key": "chunk:s9:1", "source": "chunk"})
         run.misled({"memory_key": "chunk:s3:1", "version": V, "parent_memory_key": "notes/s3"})
     done = t.payload("/v1/run.complete")
@@ -385,15 +387,15 @@ async def test_a_hit_whose_key_is_no_text_is_refused(agent: Agent, key: Any) -> 
         for name in (run.used, run.misled, run.delivered):
             with pytest.raises(TypeError, match=refusal):
                 name({"memory_key": key, "version": V})
-            with pytest.raises(TypeError, match="by a text key: got "):
-                name({"memory_key": "chunk:s1:0", "parent_memory_key": key or 7})
+            with pytest.raises(TypeError, match=refusal):
+                name({"memory_key": "chunk:s1:0", "parent_memory_key": key})
     assert (run.used_keys, run.misled_keys, run.delivered_keys) == ([], [], None)
 
 
 async def test_a_hit_is_named_by_its_key_whatever_namespace_it_names(agent: Agent) -> None:
-    """Fails when a hit that carries a namespace is left out of the report: the server
-    stamps one on every hit, the run's own and the caller's private notes included, and
-    credits a private note in the namespace that holds it."""
+    """Fails when a hit that carries a namespace is left out of the report: a hit carries
+    the run's namespace, the home of a private note or none, and the server credits a
+    private note in the namespace that holds it."""
     t: Any = agent.transport
     async with agent.run_scope(goal="g") as run:
         run.used(

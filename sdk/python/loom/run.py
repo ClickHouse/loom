@@ -991,8 +991,7 @@ def _named(item: str | Mapping[str, Any] | MemorySearchHit | None) -> tuple[str,
 
     A hit of any other kind is named by its `memory_key`, whatever namespace it came
     from: the server reads a report as keys of the run's namespace and of the caller's
-    private notes, and keeps the keys that are live memories there. None, an empty key,
-    an empty mapping and a mapping with no `memory_key` name nothing. An item that is
+    private notes, and keeps the keys that are live memories there. An item that is
     neither a key, a mapping nor a hit, and a key of a hit that is no text, are refused
     where they are named: kept as a key, either would fail the close of the run or name
     no memory."""
