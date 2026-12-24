@@ -667,3 +667,46 @@ def test_a_group_by_a_person_field_is_refused_where_the_namespace_denies_it(
         where=[{**_col("assignee"), "op": "eq", "value": "u-7f3a"}],
     )
     assert len(reads.ran) == 1 and len(rows) == 1
+
+
+def test_a_hidden_person_field_is_refused_where_grouping_is_denied_and_masked_where_allowed(
+    reads: Reads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A namespace's denial of person grouping applies before field-class masking: a
+    group-by over a person field whose class is hidden from the caller is refused as any
+    person grouping there is, before the count set is read and with nothing masked; where
+    the namespace allows it, the field groups under `masked`."""
+    world = classed_world(
+        monkeypatch, [Declaration("eng", "assignee", "contact", "facet:tickets/assignee")]
+    )
+    denied: tuple[str, ...] = ("eng",)
+
+    async def declared(org: str, sources: Any, **_: Any) -> tuple[dict[str, DeclaredField], bool]:
+        return {**DECLARED, "assignee": DeclaredField(frozenset({"person"}))}, False
+
+    async def denied_in(org: str, namespaces: Any) -> tuple[str, ...]:
+        return denied
+
+    async def emit(event_type: str, **kw: Any) -> str:
+        rows.append((event_type, kw["namespace"]))
+        return ""
+
+    rows: list[tuple[str, str]] = []
+    monkeypatch.setattr(source_rules, "declared_facets", declared)
+    monkeypatch.setattr(facet_grouping, "denied_in", denied_in)
+    monkeypatch.setattr(audit, "emit", emit)
+    with pytest.raises(ValidationError) as refused:
+        _query(fields=("assignee", "points"), group_by=[_col("assignee")])
+    assert refused.value.extra == {
+        "reason": "person_grouping_denied",
+        "fields": ["assignee"],
+        "denied_in": ["eng"],
+    }
+    assert (reads.queries, reads.ran, world.counted) == ([], [], [])
+    assert rows == [("knowledge.person_grouping_refused", "eng")]
+
+    denied = ()
+    reads.rows = [{"c0": "masked", "c1": 4}]
+    out = _query(fields=("assignee", "points"), group_by=[_col("assignee")])
+    assert "['masked']" in reads.ran[-1][0] and out.rows == [["masked", 4]]
+    assert world.counted == [("contact", "aggregate", 1)]

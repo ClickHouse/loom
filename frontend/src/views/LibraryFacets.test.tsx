@@ -35,7 +35,7 @@ import { ApiError } from "../lib/errors";
 import { facetFilters, readFacetPicks, setPick, togglePick, writeFacetPicks } from "../lib/facetAddress";
 import type { KnowledgeSourceList } from "../lib/knowledgeSources";
 import { axeViolations } from "../test/axe";
-import { defaultCounted, type FacetFieldsRead, useCountedFields } from "./LibraryFacets";
+import { defaultCounted, type FacetFieldsRead, uncountable, useCountedFields } from "./LibraryFacets";
 import { LibraryPassages } from "./LibraryPassages";
 
 const identity = { org: "o", namespace: "docs" };
@@ -180,6 +180,24 @@ describe("facet address", () => {
       { field: "owner", types: ["keyword", "person"] },
     ];
     expect(defaultCounted([...people, ...DECLARED], 8)).toEqual(["component", "severity", "release"]);
+  });
+
+  // Fails when a masked person field is counted where person grouping is off, or cannot be
+  // turned on where it is allowed: the denial applies before masking, which counts the
+  // field as the one value `masked` only where the namespace lets it be grouped.
+  it("counts a masked person field only where person grouping is on", () => {
+    const masked = { field: "assignee", types: ["person"], masked: true };
+    const off = { deniedIn: ["docs"], fields: [] };
+    expect([uncountable(masked, off), uncountable(masked, null)]).toEqual([true, false]);
+    const denied: FacetFieldsRead = { status: "ready", fields: [masked], max: 2, personOff: off };
+    const allowed: FacetFieldsRead = { status: "ready", fields: [masked], max: 2 };
+    const { result, rerender } = renderHook(({ read }) => useCountedFields(read, "a"), {
+      initialProps: { read: denied },
+    });
+    act(() => result.current.toggle("assignee"));
+    expect(result.current.counted).toEqual([]);
+    rerender({ read: allowed });
+    expect(result.current.counted).toEqual(["assignee"]);
   });
 
   // Fails when the note of a refused person count is still said in another place.
