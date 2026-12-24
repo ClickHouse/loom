@@ -16,7 +16,9 @@ an `INSERT … SELECT` reports no written rows.
 A source's transcripts an older build wrote have no map for their revision: the
 backfill finds them (`pending_documents`, an anti join of the source's live transcripts
 on any version of a map at their key), and inspect counts the source's discussion
-documents by the precision of their maps (`precision_counts`, `precisions_of`).
+documents by the precision of their maps (`precision_counts`, `precisions_of`). A page
+store's turn reads which of its copies' revisions have a map (`mapped_among`) and reads a
+page whose copy has none again, since its blocks' authors are not in its text.
 """
 
 from __future__ import annotations
@@ -409,6 +411,21 @@ async def linked_among(
     return {(str(r["source_uri"]), int(r["revision"])) for r in rows}
 
 
+async def mapped_among(
+    org: str, namespace: str, keys: Sequence[tuple[str, int]], *, ch: _CHClient | None = None
+) -> set[tuple[str, int]]:
+    """The (source_uri, revision) of `keys` that a map is stored at. Any version means a
+    map, so no FINAL. No key, no read."""
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        f"SELECT DISTINCT source_uri, revision FROM {TABLE} "
+        f"WHERE org = {{org:String}} AND namespace = {{namespace:String}} AND {_PAIRS}",
+        {"org": org, "namespace": namespace, "keys": [tuple(k) for k in keys]},
+        "keys",
+    )
+    return {(str(r["source_uri"]), int(r["revision"])) for r in rows}
+
+
 async def blank_links(
     org: str,
     namespace: str,
@@ -686,6 +703,7 @@ __all__ = [
     "item_rows",
     "linked_among",
     "linked_keys",
+    "mapped_among",
     "pending_count",
     "pending_documents",
     "precision_counts",

@@ -210,8 +210,8 @@ def prompt(task: dict[str, Any], report: str) -> str:
     )
 
 
-def prepare(name: str, task: dict[str, Any], network: str) -> None:
-    """The container, the checkout at the base commit, the install, and the code hosts closed."""
+def container(name: str, network: str) -> None:
+    """A started container of the sandbox image, with no checkout and the code hosts open."""
     made = docker(
         *("create", "--name", name, "--cpus", "3", "--memory", "4g", "--pids-limit", "4096"),
         *("--cap-drop", "ALL", "--security-opt", "no-new-privileges"),
@@ -224,6 +224,16 @@ def prepare(name: str, task: dict[str, Any], network: str) -> None:
         done = docker(*step)
         if done.returncode:
             sys.exit(f"{name}: docker {step[0]} failed\n{done.stderr}")
+
+
+def close_code_hosts(name: str) -> None:
+    hosts = "".join(f"0.0.0.0 {host}\\n" for host in CODE_HOSTS.split())
+    sh(name, f"printf '{hosts}' >> /etc/hosts", user="root")
+
+
+def prepare(name: str, task: dict[str, Any], network: str) -> None:
+    """The container, the checkout at the base commit, the install, and the code hosts closed."""
+    container(name, network)
     sh(
         name,
         f"git init -q testbed && cd testbed "
@@ -232,8 +242,7 @@ def prepare(name: str, task: dict[str, Any], network: str) -> None:
         f"&& git checkout -q --detach FETCH_HEAD && rm -f .git/FETCH_HEAD "
         f"&& (pip install {INSTALL[task['repository']]}) > ../setup.log 2>&1",
     )
-    hosts = "".join(f"0.0.0.0 {host}\\n" for host in CODE_HOSTS.split())
-    sh(name, f"printf '{hosts}' >> /etc/hosts", user="root")
+    close_code_hosts(name)
 
 
 def measures(stream: Path) -> tuple[float, int, bool]:

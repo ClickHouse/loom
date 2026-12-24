@@ -191,6 +191,13 @@ CONTEXT_FIELD_DESCRIPTIONS: dict[tuple[str, str], str] = {
         "Only documents with no link of relations (a list) in direction (read from the "
         "document), both required."
     ),
+    ("loom_search", "facets"): (
+        "Only knowledge items whose facets match, by field: a value, a list (any) or "
+        "{gte, lte}; the other sections are skipped."
+    ),
+    ("loom_search", "facet_counts"): (
+        "Facet fields to count over every readable item that passes the filters."
+    ),
     (
         "loom_fetch",
         "source_uri",
@@ -253,6 +260,13 @@ QUERY_ABSENCE_RULE = (
 READ_BY_ADDRESS = (
     "A document hit without `next` is read whole by knowledge.get of its `source_uri` and "
     "`namespace`."
+)
+
+# loom_search's sentence on its facet counts; a listing whose schema leaves out
+# `facet_counts` drops it (`without_facet_counts`).
+FACET_COUNTS_SENTENCE = (
+    "facet_counts count every readable item that passes the filters and exact-text "
+    "predicates, whatever the ranking. "
 )
 
 # On every text that serves decisions: a meeting or chat decision no person confirmed is a
@@ -3158,6 +3172,12 @@ def every_tag_to_document_search(text: str) -> str:
         "format, block type or every tag: knowledge.search",
         1,
     )
+
+
+def without_facet_counts(text: str) -> str:
+    """The `loom_search` text of a listing whose schema leaves out `facet_counts`: the
+    sentence on the counts goes with the field."""
+    return text.replace(FACET_COUNTS_SENTENCE, "", 1)
 
 
 # The typed tools' texts on a listing with a `context` part, by op: WHAT, WHEN, WHEN NOT,

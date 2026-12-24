@@ -149,6 +149,7 @@ _tracker_sections: Any = None
 _tracker_section_ms: Any = None
 _tracker_not_provided: Any = None
 _tracker_edges_dropped: Any = None
+_facet_query_ms: Any = None
 _llm_response_cache: Any = None
 _worker_passes: Any = None
 _worker_pass_duration: Any = None
@@ -621,6 +622,7 @@ def _init_document_instruments(meter: Any) -> None:
     _init_access_instruments(meter)
     _init_catalog_instruments(meter)
     _init_source_field_instruments(meter)
+    _init_facet_instruments(meter)
     _init_revalidation_instruments(meter)
     _init_hidden_text_instruments(meter)
     _init_screen_instruments(meter)
@@ -764,6 +766,28 @@ def _init_source_field_instruments(meter: Any) -> None:
         "have the shape its field profile needs",
         unit="1",
     )
+
+
+def _init_facet_instruments(meter: Any) -> None:
+    """The instrument of the facet statements a search runs."""
+    global _facet_query_ms
+    _facet_query_ms = meter.create_histogram(
+        name="loom.facet.query_ms",
+        description="Wall time of one facet statement of a search, by kind (counts)",
+        unit="ms",
+    )
+
+
+@public_only
+def record_facet_query(kind: str, ms: float) -> None:
+    """One facet statement's wall time. The label is bounded: a fixed set of kinds, no
+    namespace, no field name."""
+    if _facet_query_ms is None:
+        return
+    try:
+        _facet_query_ms.record(float(ms), attributes={"kind": kind})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
 
 
 def _init_revalidation_instruments(meter: Any) -> None:

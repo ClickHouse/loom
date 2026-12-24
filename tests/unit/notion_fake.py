@@ -28,7 +28,7 @@ from server.knowledge.app import (
     writes,
 )
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
-from server.knowledge.store import documents
+from server.knowledge.store import discussion_turns, documents
 from server.memory.domain.provenance import pipeline_actor_var
 from server.observability import audit
 from server.settings import settings
@@ -229,7 +229,10 @@ class PageStore:
     def _children(self, block_id: str, request: httpx.Request) -> httpx.Response:
         if block_id in self.unshared:
             return httpx.Response(404)
-        blocks = self._blocks_of(block_id) if block_id in self.pages else []
+        # A page's blocks, else a block's own children when a test gives them.
+        blocks = (
+            self._blocks_of(block_id) if block_id in self.pages else self.blocks.get(block_id, [])
+        )
         start = int(request.url.params.get("start_cursor") or 0)
         size = int(request.url.params.get("page_size") or 100)
         return httpx.Response(200, json=self._paged(blocks, start, size))
@@ -384,6 +387,7 @@ class Workspace(PageStore):
                 "source_revision": d["metadata"]["source_revision"],
                 "read_at": d["metadata"].get("read_at", ""),
                 "text_sha256": d["metadata"].get("text_sha256", ""),
+                "revision": "1",
             }
             for uri, d in sorted(self.docs.items())
             if d["actor"] == SYNC_WORKER_ACTOR and tag in d["tags"]
@@ -394,6 +398,12 @@ class Workspace(PageStore):
     ) -> list[dict[str, str]]:
         copies = await self.source_revisions(org, ns, tag, searchable_only=False)
         return [{**d, "searchable": "1", "access_json": ""} for d in copies]
+
+    async def mapped_among(
+        self, org: str, ns: str, keys: list[tuple[str, int]], **_: Any
+    ) -> set[tuple[str, int]]:
+        """The keys whose copy was written with its turn map."""
+        return {k for k in keys if (d := self.docs.get(k[0])) and d.get("turn_map") is not None}
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> Workspace:
         """Route a sync pass's registry, state, document and page store calls here."""
@@ -410,6 +420,7 @@ class Workspace(PageStore):
             "every_copy",
         ):
             monkeypatch.setattr(source_sync.store, name, getattr(self, name))
+        monkeypatch.setattr(discussion_turns, "mapped_among", self.mapped_among)
 
         async def _registry(**kw: Any) -> list[Any]:
             return []
@@ -450,13 +461,14 @@ class Workspace(PageStore):
             tags=d["tags"],
         )
 
-    async def _upsert(self, inp: Any, **_: Any) -> None:
+    async def _upsert(self, inp: Any, *, turn_map: Any = None, **_: Any) -> None:
         self.upserts.append(inp)
         self.docs[inp.source_uri] = {
             "actor": pipeline_actor_var.get(),
             "tags": list(inp.tags),
             "metadata": dict(inp.metadata),
             "input": inp,
+            "turn_map": turn_map,
         }
 
     async def _delete(self, inp: Any, **_: Any) -> Any:
