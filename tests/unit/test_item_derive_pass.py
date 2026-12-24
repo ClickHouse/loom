@@ -165,7 +165,7 @@ class _World:
         self.profiles[src.source_id] = StoredProfile(profile, version)
 
     def wanted(self, src: KnowledgeSource) -> dict[str, str]:
-        return item_derive._wanted(self.profiles[src.source_id])
+        return item_derive._wanted(self.profiles[src.source_id], src.kind)
 
     def doc(
         self,

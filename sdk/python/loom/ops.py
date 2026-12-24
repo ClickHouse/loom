@@ -27874,6 +27874,10 @@ class KnowledgeSourceRepositoryState(TypedDict, total=False):
     last_synced_at: NotRequired[str]
     stamp: NotRequired[str]
     documents: NotRequired[int]
+    pulls_status: NotRequired[Literal["ok", "backfilling", "deferred", "missing_permission", ""]]
+    pull_documents: NotRequired[int]
+    ids_status: NotRequired[Literal["ok", "backfilling", "deferred", ""]]
+    backfill_stamp: NotRequired[str]
 
 
 class KnowledgeSourceTraversal(TypedDict, total=False):

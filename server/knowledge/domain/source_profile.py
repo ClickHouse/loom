@@ -26,7 +26,7 @@ import re
 from bisect import bisect_left
 from collections.abc import Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Annotated, Any, Final, Literal, Self
 
 from pydantic import BaseModel, Discriminator, Field, Tag, field_validator, model_validator
@@ -671,6 +671,25 @@ def merge(stored: SourceProfile, sent: SourceProfile) -> SourceProfile:
         stored.model_dump(mode="json")
         | sent.model_dump(mode="json", include=set(sent.model_fields_set))
     )
+
+
+def with_defaults(stored: StoredProfile, defaults: SourceProfile | None) -> StoredProfile:
+    """`stored` as a derive applies it: its kind's default facet rules (`defaults`, never
+    stored) first, each one whose id no rule of `stored` has, read or unread, and whose
+    field none of its rules fills, then its own. A default left out this way is the
+    source's to state, so one field keeps one type; a change of the defaults changes the
+    facets digest, which derives the source's copies again."""
+    if defaults is None or not defaults.facets:
+        return stored
+    own = stored.profile.facets
+    ids = {r.id for r in own} | stored.unread_facet_rules()
+    fields = {r.field for r in own}
+    added = [r for r in defaults.facets if r.id not in ids and r.field not in fields]
+    if not added:
+        return stored
+    # Not validated again: the defaults are never stored, and the stored bound is not theirs.
+    profile = stored.profile.model_copy(update={"facets": [*added, *own]})
+    return replace(stored, profile=profile)
 
 
 def rule_changes(before: SourceProfile, after: SourceProfile) -> dict[str, RuleChanges]:

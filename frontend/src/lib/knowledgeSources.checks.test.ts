@@ -11,8 +11,11 @@ import {
   githubRepositories,
   pemKey,
   privateRepositories,
+  pullsOffLine,
+  pullsStatusLine,
   sourceAddBody,
   sourceFormProblems,
+  sourceItemText,
   unattestedRepositories,
 } from "./knowledgeSources";
 
@@ -90,6 +93,38 @@ describe("a GitHub add's body", () => {
       "-----BEGIN RSA PRIVATE KEY-----\nAAAABBBB...CCCC\n-----END RSA PRIVATE KEY-----\n",
     );
     expect(pemKey("not a key ")).toBe("not a key");
+  });
+
+  it("sends pulls on each repository only while the form reads pull requests", () => {
+    const form = { ...emptySourceForm(), kind: "github" as const, repositories: "acme/api acme/web" };
+    expect(githubItems(form)).toEqual([
+      { type: "repository", owner: "acme", name: "api" },
+      { type: "repository", owner: "acme", name: "web" },
+    ]);
+    expect(githubItems({ ...form, pulls: true, ignoreLabels: "wontfix" })).toEqual([
+      { type: "repository", owner: "acme", name: "api", pulls: true, ignore_labels: ["wontfix"] },
+      { type: "repository", owner: "acme", name: "web", pulls: true, ignore_labels: ["wontfix"] },
+    ]);
+    expect(sourceItemText({ type: "repository", id: "acme/api", pulls: true })).toBe(
+      "repository acme/api (with pull requests)",
+    );
+  });
+
+  it("words what turning pull requests off removes, and how their reading stands", () => {
+    expect(pullsOffLine("acme/api", 1)).toBe(
+      "Turning pull requests off removes 1 stored pull request of acme/api and their links. Turning them back on reads them again.",
+    );
+    expect(pullsOffLine("acme/api", 1200)).toContain("removes 1,200 stored pull requests of acme/api");
+    const state = { repository: "acme/api", documents: 4, backfill_stamp: "2026-03-01T10:00:00Z" };
+    expect(pullsStatusLine({ ...state, pulls_status: "backfilling" })).toBe(
+      "Reading the earlier pull requests over the next passes (listed from 2026-03-01 on).",
+    );
+    expect(pullsStatusLine({ ...state, pulls_status: "deferred", backfill_stamp: "" })).toBe(
+      "Reading the earlier pull requests waits for GitHub's rate limit.",
+    );
+    expect(pullsStatusLine({ ...state, pulls_status: "missing_permission" })).toContain("Pull requests: read");
+    expect(pullsStatusLine({ ...state, pulls_status: "ok" })).toBe("");
+    expect(pullsStatusLine(undefined)).toBe("");
   });
 
   it("names the private repositories a probe found and a refused update", () => {

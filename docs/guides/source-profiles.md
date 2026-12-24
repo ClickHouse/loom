@@ -310,6 +310,11 @@ first value and counts each other one it reads as `multi`.
   (`dictionary_input_unknown`), whose dataset has no served snapshot in the source's
   namespace (`dictionary_dataset_missing`), or whose key or value column is not a text
   or number column of it (`dictionary_column_unknown`).
+- **Kind defaults.** A `github` source's pull requests get the facets `github-state`,
+  `github-merged_at`, `github-base_ref`, `github-head_ref` and `github-merge_commit`
+  from their metadata without a profile. A rule of the source's own that takes one of
+  those ids or fields replaces that default, and the profile the source shows holds its
+  own rules alone ([a GitHub source](../architecture/document-sources.md#a-github-source)).
 - **When.** Each item's facets are derived with its links: the sync writes them for the
   items it stores, and the backfill after an apply for the stored ones. An unchanged
   item's values are not written again. An item an agent or a person writes, and a

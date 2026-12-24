@@ -245,6 +245,28 @@ async def test_a_pull_request_at_the_number_reads_unknown(
     assert await _read(key) == ItemRead(state="unknown")
 
 
+async def test_a_pull_request_s_address_reads_unknown_unsent(
+    hub: FakeGitHub, states: _States, key: tuple[str, Any], upstream_budgets: FakeBudgets
+) -> None:
+    """Its sync and the revalidation of the open ones read a pull request again."""
+    hub.issue(API, 1, updated=10, pull_request=True)
+    assert await _read(key, "github://acme/api/pull/1") == ItemRead(state="unknown")
+    assert hub.requests == [] and _draws(upstream_budgets) == {}
+    assert states.reads == 0
+
+
+async def test_an_issue_of_a_repository_named_pull_reads_present(
+    hub: FakeGitHub, states: _States, key: tuple[str, Any]
+) -> None:
+    named = "acme/pull"
+    hub.repo(named)
+    states.repositories[named] = {"repo_id": hub.repos[named].repo_id}
+    hub.issue(named, 12, updated=10)
+    got = await _read(key, github.address(named, 12), src=_source(items=[_item(named)]))
+    assert isinstance(got, ItemRead) and (got.state, got.title) == ("present", "#12 Issue 12")
+    assert hub.lookups() == [f"/repos/{named}/issues/12"]
+
+
 @pytest.mark.parametrize(
     ("outcome", "issue", "state"),
     [

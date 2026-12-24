@@ -1,13 +1,18 @@
-"""The `github` kind: the issues of a source's repositories, each one document whose turns
-are its body and its comments. Pure: no I/O. The client is `server.clients.github_issues`
-and the turn `server.knowledge.app.source_sync_github`.
+"""The `github` kind: the issues of a source's repositories, and the pull requests of those
+whose item sets `pulls`, each one document whose turns are its body and its comments.
+Pure: no I/O. The client is `server.clients.github_issues`, the turn
+`server.knowledge.app.source_sync_github` and the pull requests' composition
+`server.knowledge.domain.kinds.github_pulls`.
 
-An issue lives at `github://<owner>/<repo>/issues/<number>`, its item id
-`<owner>/<repo>#<number>`, the repository's name lower-cased in both. Its revision is its
-`updated_at`, joined by the digest of its repository item's ignore lists once one is set,
-so a change of the lists composes every issue again. A source reads through a GitHub App
-installation that holds read access to issues and metadata and nothing more; a private
-repository is read only once a person attests that the namespace's readers are its
+An issue lives at `github://<owner>/<repo>/issues/<number>` and a pull request at
+`github://<owner>/<repo>/pull/<number>`, either's item id `<owner>/<repo>#<number>` (the
+two share one sequence of numbers), the repository's name lower-cased in each. Its
+revision is its `updated_at`, joined by the digest of its repository item's ignore lists
+once one is set, so a change of the lists composes every item again. Each document stores
+GitHub's node id of its item (`source_fields.DOCUMENT_ID_KEY`), which a transfer to
+another repository keeps. A source reads through a GitHub App installation that holds read
+access to issues and metadata, and to pull requests for `pulls`, and nothing more; a
+private repository is read only once a person attests that the namespace's readers are its
 intended audience (`private_repositories_attested`).
 """
 
@@ -19,7 +24,7 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 from server.core.datetimes import parse_iso_aware, utc_now
 from server.core.github_values import FeedInputError, positive_id
@@ -40,6 +45,8 @@ from server.knowledge.domain.kinds.issues import (
     IssueRecord,
 )
 from server.knowledge.domain.source_contract import FRESHNESS_TARGET_S, Terms
+from server.knowledge.domain.source_fields import DOCUMENT_ID_KEY
+from server.knowledge.domain.source_profile import SourceProfile
 from server.knowledge.domain.sources import (
     GITHUB_SOURCE_MIGRATION,
     IGNORE_LISTS,
@@ -48,7 +55,11 @@ from server.knowledge.domain.sources import (
 )
 
 ADDRESS_ROOT = "github://"
+PULL_SEGMENT = "pull"  # a pull request's address segment, where an issue's is `issues`
 ITEM_TYPE = "issue_thread"
+# The installation permission whose read a repository item's `pulls` needs.
+PULLS_PERMISSION = "pull_requests"
+MAX_DOCUMENT_ID_CHARS = 128  # not a setting: a node id is far shorter
 REPOSITORY_TAG, STATE_TAG, LABEL_TAG = "repository:", "state:", "label:"
 MAX_LABELS = 100  # not a setting: the API's own ceiling on an issue's labels
 MAX_KEY_CHARS = 16 * 1024  # not a setting: a PEM private key, with room to spare
@@ -59,7 +70,7 @@ USER_ID_PREFIX = "id:"
 # Both forms the App's settings page shows, its numeric id and its client id, sign its
 # assertion.
 _APP_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
-_ADDRESS_RE = re.compile(r"github://([^/#]+)/([^/#]+)/issues/([1-9][0-9]*)")
+_ADDRESS_RE = re.compile(r"github://([^/#]+)/([^/#]+)/(issues|pull)/([1-9][0-9]*)")
 # The refusal of a credential in any other form; it never echoes a value.
 CREDENTIAL_FORM = (
     "credential: a GitHub App's app_id (its id or client id), installation_id and "
@@ -103,29 +114,64 @@ def address(full_name: str, number: int) -> str:
     return f"{ADDRESS_ROOT}{full_name}/issues/{number}"
 
 
+def pull_address(full_name: str, number: int) -> str:
+    """`github://<owner>/<repo>/pull/<number>`."""
+    return f"{ADDRESS_ROOT}{full_name}/{PULL_SEGMENT}/{number}"
+
+
+def is_pull(source_uri: str) -> bool:
+    """Whether `source_uri` is a pull request's address, by its segment: an owner or a
+    repository named `pull` holds issues too."""
+    found = _ADDRESS_RE.fullmatch(source_uri)
+    return found is not None and found[3] == PULL_SEGMENT
+
+
 def file_id(full_name: str, number: int) -> str:
-    """The item id an issue is listed and stored under: `<owner>/<repo>#<number>`."""
+    """The item id an issue or a pull request is listed and stored under:
+    `<owner>/<repo>#<number>`."""
     return f"{full_name}#{number}"
 
 
+def takes_pulls(item: Mapping[str, Any]) -> bool:
+    """Whether a repository item's pull requests are written too (`pulls`)."""
+    return item.get("pulls") is True
+
+
+def pulls_readable(permissions: Mapping[str, str]) -> bool:
+    """Whether an installation's permissions read pull requests."""
+    return permissions.get(PULLS_PERMISSION) == "read"
+
+
+def node_metadata(node_id: Any) -> dict[str, str]:
+    """The metadata a document stores of its item's node id, cut to
+    MAX_DOCUMENT_ID_CHARS; none for an item without one."""
+    if not isinstance(node_id, str) or not node_id:
+        return {}
+    return {DOCUMENT_ID_KEY: node_id[:MAX_DOCUMENT_ID_CHARS]}
+
+
 def document_id(source_uri: str, metadata: Mapping[str, Any]) -> Mapping[str, str] | None:
-    """`{owner, repo, number}` of an issue's address; None for any other address."""
+    """`{owner, repo, number}` of an issue's or a pull request's address; None for any
+    other address."""
     found = _ADDRESS_RE.fullmatch(source_uri)
     if found is None:
         return None
-    return {"owner": found[1], "repo": found[2], "number": found[3]}
+    return {"owner": found[1], "repo": found[2], "number": found[4]}
 
 
 def synced_at(detail: Mapping[str, Any], source_uri: str) -> datetime | None:
-    """When the issue's repository last started an incremental listing that reached its
-    last page with no error (`listed_at`): every change before it is in its copy. None
-    without that repository's entry."""
-    found = document_id(source_uri, {})
+    """When the item's repository last started an incremental listing that reached its
+    last page with no error: every change before it is in its copy. An issue reads
+    `listed_at`; a pull request `pulls_listed_at`, the start of the last such listing
+    that read the repository's pull requests with no backfill under way, since a listing
+    that passes over them keeps their copies as they were. None without that time."""
+    found = _ADDRESS_RE.fullmatch(source_uri)
     repositories = detail.get("github_repositories")
     if found is None or not isinstance(repositories, Mapping):
         return None
-    entry = repositories.get(f"{found['owner']}/{found['repo']}")
-    return parse_iso_aware(entry.get("listed_at")) if isinstance(entry, Mapping) else None
+    entry = repositories.get(f"{found[1]}/{found[2]}")
+    key = "pulls_listed_at" if found[3] == PULL_SEGMENT else "listed_at"
+    return parse_iso_aware(entry.get(key)) if isinstance(entry, Mapping) else None
 
 
 def repositories_of(src: KnowledgeSource) -> dict[str, Mapping[str, Any]]:
@@ -177,7 +223,8 @@ def non_human(user: Mapping[str, Any] | None) -> bool:
     return kind == "Bot" or str(user.get("login") or "").endswith("[bot]")
 
 
-def _login(user: Any) -> str:
+def login_of(user: Any) -> str:
+    """A user's login; '' without one."""
     return str(user.get("login") or "") if isinstance(user, Mapping) else ""
 
 
@@ -192,12 +239,12 @@ def ignored(entry: Mapping[str, Any], item: Mapping[str, Any]) -> Ignored:
     labels = {n.lower() for n in _labels(entry)}
     if not labels.isdisjoint(item.get("ignore_labels") or ()):
         return "label"
-    if _login(entry.get("user")).lower() in set(item.get("ignore_issue_authors") or ()):
+    if login_of(entry.get("user")).lower() in set(item.get("ignore_issue_authors") or ()):
         return "issue_author"
     return ""
 
 
-def _user_id(user: Any, key: str) -> str:
+def user_id_of(user: Any, key: str) -> str:
     """The user's numeric id under `key` as a store id (`USER_ID_PREFIX`); '' without one."""
     value = user.get(key) if isinstance(user, Mapping) else None
     if isinstance(value, int) and not isinstance(value, bool):
@@ -228,20 +275,21 @@ def record_of(
         container=full_name,
         state=f"{state} ({reason})" if state == "closed" and reason else state,
         labels=_labels(entry),
-        author=_login(user),
-        author_id=_user_id(user, "id"),
+        author=login_of(user),
+        author_id=user_id_of(user, "id"),
         author_non_human=non_human(user),
         opened_at=_at(entry.get("created_at")),
         body=str(entry.get("body") or ""),
-        comments=tuple(_comment(c) for c in comments),
+        comments=tuple(comment_of(c) for c in comments),
     )
 
 
-def _comment(node: Mapping[str, Any]) -> IssueComment:
+def comment_of(node: Mapping[str, Any]) -> IssueComment:
+    """A GraphQL comment node as the composer reads it."""
     author = node.get("author")
     return IssueComment(
-        author=_login(author),
-        author_id=_user_id(author, "databaseId"),
+        author=login_of(author),
+        author_id=user_id_of(author, "databaseId"),
         non_human=non_human(author),
         created_at=_at(node.get("createdAt")),
         url=str(node.get("url") or ""),
@@ -251,12 +299,19 @@ def _comment(node: Mapping[str, Any]) -> IssueComment:
 
 
 def ignore_lists(record: IssueRecord, item: Mapping[str, Any]) -> IgnoreLists:
-    """The composer's ignore lists for an issue `ignored` let through: the item's ignored
-    commenters, in the record's own spellings of their logins (the item holds them
-    lower-cased, and the composer matches whole and in case). Its labels and author were
-    checked before its comments were read, so the composer never drops the issue."""
+    """The composer's ignore lists for a record: the item's ignored labels, issue authors
+    and commenters, each in the record's own spellings (the item holds them lower-cased,
+    and the composer matches whole and in case). A listed issue's labels and author were
+    checked before its comments were read (`ignored`); a pull request read again by
+    itself is checked here, where the composer drops it."""
+    labels, authors = (
+        set(item.get("ignore_labels") or ()),
+        set(item.get("ignore_issue_authors") or ()),
+    )
     commenters = set(item.get("ignore_comment_authors") or ())
     return IgnoreLists(
+        labels=frozenset(lb for lb in record.labels if lb.lower() in labels),
+        issue_authors=frozenset({record.author} if record.author.lower() in authors else ()),
         comment_authors=frozenset(
             c.author for c in record.comments if c.author.lower() in commenters
         ),
@@ -282,8 +337,8 @@ def document(
     unread_comments: int = 0,
 ) -> NativeDocument:
     """The issue's document: titled `#<n> <title>`, dated by its exact creation and change
-    times. `unread_comments` are the oldest ones the comment read left out, counted with
-    those the composer cut for size."""
+    times, with its node id (`node_metadata`). `unread_comments` are the oldest ones the
+    comment read left out, counted with those the composer cut for size."""
     n, title = int(entry["number"]), str(entry.get("title") or "")
     updated_at = str(entry.get("updated_at") or "")
     modified = parse_iso_aware(updated_at)
@@ -299,13 +354,14 @@ def document(
         ingested_format="markdown",
         modified_at=modified,
         created_at=parse_iso_aware(entry.get("created_at")),
-        author=_login(user),
+        author=login_of(user),
         author_kind="bot" if non_human(user) else "person",
         status="current",
         item_type=ITEM_TYPE,
         turn_map=composed.turn_map(topic=title, item_time=modified or utc_now()),
         access=None,
         counts={**composed.dropped, "cut_comments": composed.cut_comments + unread_comments},
+        metadata=node_metadata(entry.get("node_id")),
     )
 
 
@@ -374,6 +430,31 @@ PRIVATE_REPOSITORIES_ATTESTED = OptionSpec(
     answer=answer_attested,
 )
 
+# A pull request's state in its document's metadata (`github_pulls.pull_metadata`): open,
+# closed or merged, the `state` facet's and the revalidator's input.
+CHANGE_STATE_KEY: Final = "source_change_state"
+# The facets of a pull request, from the metadata its write stores (`github_pulls`); an
+# issue stores none of these keys, so they give it no value.
+DEFAULT_PROFILE = SourceProfile.model_validate(
+    {
+        "facets": [
+            {
+                "id": f"github-{field}",
+                "field": field,
+                "type": kind,
+                "rule": {"kind": "field", "path": path},
+            }
+            for field, kind, path in (
+                ("state", "keyword", CHANGE_STATE_KEY),
+                ("merged_at", "datetime", "source_merged_at"),
+                ("base_ref", "keyword", "source_base_ref"),
+                ("head_ref", "keyword", "source_head_ref"),
+                ("merge_commit", "keyword", "source_merge_commit"),
+            )
+        ]
+    }
+)
+
 SPEC = KindSpec(
     kind="github",
     item_types=tuple(ITEM_FIELDS["github"]),
@@ -405,13 +486,19 @@ SPEC = KindSpec(
     # a person's issues and comments are found by their login given as a name, which takes
     # a login of at least `person_hash.MIN_NAME_CHARS` letters.
     authors_unkeyed=True,
+    default_profile=DEFAULT_PROFILE,
 )
 
 __all__ = [
     "ADDRESS_ROOT",
+    "CHANGE_STATE_KEY",
     "CREDENTIAL_FORM",
+    "DEFAULT_PROFILE",
     "ITEM_TYPE",
+    "MAX_DOCUMENT_ID_CHARS",
     "PRIVATE_REPOSITORIES_ATTESTED",
+    "PULLS_PERMISSION",
+    "PULL_SEGMENT",
     "SPEC",
     "USER_ID_PREFIX",
     "AppCredential",
@@ -420,15 +507,21 @@ __all__ = [
     "attested",
     "attested_ids",
     "attested_sha256",
+    "comment_of",
     "document",
     "document_id",
     "file_id",
     "ignore_digest",
     "ignore_lists",
     "ignored",
+    "is_pull",
+    "login_of",
+    "node_metadata",
     "non_human",
     "parse_attested",
     "parse_credential",
+    "pull_address",
+    "pulls_readable",
     "readable_id",
     "record_of",
     "repo_id_in",
@@ -437,4 +530,6 @@ __all__ = [
     "revision",
     "synced_at",
     "tags",
+    "takes_pulls",
+    "user_id_of",
 ]
