@@ -1420,7 +1420,7 @@ class RunRelianceInput(ReplyResume, PerItemInput, AudienceInput):
     def _one_label(self) -> RunRelianceInput:
         # The SDKs stamp "-" on a call that names no run: counted as a run, it answers
         # for one that cannot exist and refuses a call that names a request beside it.
-        if named(self.run_id.strip()) is None:
+        if self.run_id and named(self.run_id.strip()) is None:
             self.run_id = ""
         if bool(self.run_id) == bool(self.request_id):
             raise ValueError("send exactly one of run_id and request_id")

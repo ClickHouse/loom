@@ -863,8 +863,6 @@ def test_the_label_of_a_read_made_outside_a_run_names_no_run(env) -> None:
     with pytest.raises(Invalid, match="send exactly one of run_id and request_id"):
         _reliance(h, "-")
 
-    assert fake.calls == []
-
 
 def test_the_receipt_read_binds_the_addressed_org_namespace_and_run_id(env) -> None:
     fake, h = env

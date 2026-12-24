@@ -65,7 +65,7 @@ def test_an_op_that_needs_a_run_refuses_an_id_that_names_none(op: str, run_id: s
 
 @pytest.mark.parametrize("op", sorted(NEEDS_A_RUN))
 @pytest.mark.parametrize("run_id", ["r1", " r1 ", "-r", "--", "x" * 128])
-def test_an_id_that_names_a_run_reaches_the_handler_as_sent(op: str, run_id: str) -> None:
+def test_an_id_that_names_a_run_is_kept_as_sent(op: str, run_id: str) -> None:
     """The check refuses and rewrites nothing: an id is its caller's own string."""
     model = OPERATIONS_BY_NAME[op].input_model
 
