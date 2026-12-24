@@ -3259,9 +3259,10 @@ class _Links:
         self.read: dict[str, frozenset[Path]] = {}
         self.above: dict[str, frozenset[Path]] = {}
         self.modules: list[str] = []
-        # each `node_modules/<name>` read, with its real path, and each directory that holds
-        # one, with its real path (`straight`)
+        # each `node_modules/<name>` read, with its real path, those that lead to the package
+        # of their name, and each directory that holds one, with its real path (`straight`)
         self.real: dict[str, str] = {}
+        self.led: set[str] = set()
         self.directories: dict[str, str] = {}
 
     def at(self, directory: str) -> frozenset[Path]:
@@ -3286,6 +3287,7 @@ class _Links:
                 real = self.real[entry] = os.path.realpath(entry)
                 if (pkg_dir := self.named[name].get(Path(real))) is not None:
                     out.add(pkg_dir)
+                    self.led.add(entry)
             found = self.read[directory] = frozenset(out)
         return found
 
@@ -3336,31 +3338,53 @@ class _Links:
         of the checkout or none, or at the path of one, which the head can then list no
         more: where `node_modules/@x` is a link to `packages`, retargeting `packages/lib`
         from `versions/v1` to `versions/v2`, or deleting it, moves the import of `@x/lib`
-        though neither version changes (tsc 5.9.3). The compiler reads the `package.json`
-        through the entry, so a link on the walk to it counts (`_reads_through`). An entry
-        straight to its real path (`straight`) passes no link past its own directory, so
-        its walk is read from that real path, and each directory of entries by its own
-        names: a link the window changes on the way to it, or at the last part of a
-        package's name in it, or below one, counts, one the head no longer lists among
-        them. Each directory is read once and each entry by one read of its link, so a
-        `node_modules/@x` pnpm writes, whose links lead straight to the packages, costs
-        little more than its listing."""
+        though neither version changes (tsc 5.9.3).
+
+        - A link named `node_modules` counts wherever it lies: a file below its directory
+          resolves a name through it first, and one the window deletes below a config's
+          directory is read nowhere here, as the head holds no `node_modules` there.
+        - Each directory of entries counts by its own names (`_FilesAtBase._names`): a link
+          on the way to it, or at the last part of a package's name in it.
+        - The compiler reads a package's `package.json` through the entry, so a link on the
+          walk to it counts (`_reads_through`); what else it reads there it reads by the
+          package's entries (`_resolution_moved`). An entry that leads to no package of
+          its name counts as a directory, by any link below it, as the files the compiler
+          takes there are not computed here.
+        - An entry of such a directory that is no link, or a link straight to its real
+          path (`straight`), passes no link past the directory, so its walk is read from
+          its real path.
+
+        Each directory is read once and each entry by at most one read of its link, so a
+        `node_modules/@x` pnpm writes, whose links lead straight to the packages, or one a
+        link to a scope directory reaches, costs little more than its listing."""
+        if any(path.rpartition("/")[2] == "node_modules" for path in relinked):
+            return True
         names_of = _FilesAtBase(Path(self.root), frozenset(), frozenset())._names
+        scopes: set[str] = set()
         for directory in self.read:
             modules = os.path.join(directory, "node_modules")
             for group, leaves in self.groups.items():
-                for name in names_of(Path(modules, group) if group else Path(modules)):
+                scopes.add(scope := os.path.join(modules, group) if group else modules)
+                for name in names_of(Path(scope)):
                     start = _prefix(name)
                     if any(
                         name == path
                         or name.startswith(_prefix(path))
-                        or (path.startswith(start) and path[len(start) :].split("/")[0] in leaves)
+                        or (path.startswith(start) and path[len(start) :] in leaves)
                         for path in relinked
                     ):
                         return True
-        # each path once: the entries of many `node_modules` lead straight to one package
-        walked = {real if self.straight(at, real) else at for at, real in self.real.items()}
-        asked = [Path(path, "package.json") for path in walked]
+        # each path once: the entries of many `node_modules` lead to one package
+        walked: set[tuple[str, bool]] = set()
+        for at, real in self.real.items():
+            scope, _, leaf = at.rpartition(os.sep)
+            # past a directory named above: an entry that is no link, whose real path is
+            # that of its directory with its last part, or a link straight to its real path
+            past = scope in scopes and (
+                real == os.path.join(self._directory(scope), leaf) or self.straight(at, real)
+            )
+            walked.add((real if past else at, at in self.led))
+        asked = [Path(path, "package.json") if led else Path(path) for path, led in walked]
         return _reads_through(Path(self.root), relinked, asked)
 
     def straight(self, path: str, real: str) -> bool:
@@ -3379,10 +3403,14 @@ class _Links:
         # name nothing, as in `PurePosixPath.parts`
         skipped = ("", ".", "..")
         named = itertools.dropwhile(lambda part: part in skipped, target.split("/"))
-        scope = os.path.dirname(path)
-        if (directory := self.directories.get(scope)) is None:
-            directory = self.directories[scope] = os.path.realpath(scope)
+        directory = self._directory(os.path.dirname(path))
         return ".." not in named and os.path.normpath(os.path.join(directory, target)) == real
+
+    def _directory(self, path: str) -> str:
+        """The real path of the directory `path`, read once."""
+        if (real := self.directories.get(path)) is None:
+            real = self.directories[path] = os.path.realpath(path)
+        return real
 
 
 class _OwnAt:

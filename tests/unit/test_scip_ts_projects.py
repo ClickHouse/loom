@@ -6443,6 +6443,120 @@ def test_an_import_through_a_link_moves_by_a_link_on_the_way_to_the_package(
     assert out.returncode == (0 if moves else 1), out.stderr
 
 
+@pytest.mark.parametrize("rewrite", [False, True], ids=["compiler", "rewrite"])
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("../../../vendor/nm", None),
+        (None, "../../../vendor/nm"),
+        ("../../../vendor/nm", "../../../vendor/nm2"),
+    ],
+    ids=["deleted", "added", "retargeted"],
+)
+def test_an_import_moves_by_a_tracked_node_modules_link_below_a_member_s_directory(
+    tmp_path: Path, before: str | None, after: str | None, rewrite: bool
+) -> None:
+    """`versions/v1` and `versions/v2` each hold an `index.ts` and a `package.json` that
+    names `@x/lib`. `node_modules/@x` is a link to `packages`, where `packages/lib` is a
+    link to `v1`, and `vendor/nm/@x/lib` a link to `v2`, `vendor/nm2/@x/lib` one to `v1`.
+    `web`'s `src/use.ts` imports `@x/lib` under Node10, and `apps/web/src/node_modules`, a
+    link git tracks as `.gitignore`'s `node_modules/` ignores directories alone, leads to
+    `vendor/nm`, or to `vendor/nm2`, or is not there. The window deletes, adds or
+    retargets that link, so the import takes `v2/index.ts` at one end and `v1/index.ts` at
+    the other (tsc 5.9.3), which moves it, though the head holds no `node_modules` there
+    where the window deletes it."""
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    for version in ("1", "2"):
+        manifest = {"name": "@x/lib", "version": f"{version}.0.0"}
+        _write(tmp_path, f"versions/v{version}/package.json", json.dumps(manifest))
+        _write(tmp_path, f"versions/v{version}/index.ts", f"export const v{version} = 1;\n")
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / "node_modules/@x").symlink_to("../packages")
+    (tmp_path / "packages").mkdir()
+    (tmp_path / "packages/lib").symlink_to("../versions/v1")
+    for vendor, version in (("nm", "v2"), ("nm2", "v1")):
+        (tmp_path / f"vendor/{vendor}/@x").mkdir(parents=True)
+        (tmp_path / f"vendor/{vendor}/@x/lib").symlink_to(f"../../../versions/{version}")
+    _write(tmp_path, "apps/web/package.json", json.dumps({"name": "web"}))
+    options = {"module": "CommonJS", "moduleResolution": "Node10"}
+    config = {"compilerOptions": options, "include": ["src"]}
+    _write(tmp_path, "apps/web/tsconfig.json", json.dumps(config))
+    _write(tmp_path, "apps/web/src/use.ts", 'import * as lib from "@x/lib";\nexport { lib };\n')
+    link = tmp_path / "apps/web/src/node_modules"
+    if before:
+        link.symlink_to(before)
+    base = _commit(tmp_path, "base")
+    if before:
+        link.unlink()
+    if after:
+        link.symlink_to(after)
+    _commit(tmp_path, "head")
+    rel = "apps/web/src/node_modules"
+    changed, deleted = ([rel], []) if after else ([], [rel])
+    moved = _MOD.sources_moved_for(tmp_path, base, changed, deleted, ["apps/web"], paths=rewrite)
+    assert moved == (True, frozenset())
+    paths = ["--workspace-paths"] if rewrite else []
+    listed_as = "--changed-file-list" if after else "--deleted-file-list"
+    out = _run("has-config", tmp_path, rel, "--base", base, *paths, "apps/web", listed_as=listed_as)
+    assert out.returncode == 0, out.stderr
+
+
+@pytest.mark.parametrize("rewrite", [False, True], ids=["compiler", "rewrite"])
+@pytest.mark.parametrize(
+    ("manifest", "link", "ends", "moves"),
+    [
+        (True, "docs/current.md", ("../../../docs/a.md", "../../../docs/b.md"), False),
+        (False, "index.ts", ("../../src/a.ts", "../../src/b.ts"), True),
+    ],
+    ids=["in-the-package", "in-a-directory-of-no-package"],
+)
+def test_a_link_changed_in_a_directory_an_import_through_a_scope_link_reaches(
+    tmp_path: Path,
+    manifest: bool,
+    link: str,
+    ends: tuple[str, str],
+    moves: bool,
+    rewrite: bool,
+) -> None:
+    """`node_modules/@x` is a link to `packages`, and `packages/lib` a directory that holds
+    a `package.json` naming `@x/lib` and an `index.ts`, or neither, while `versions/v1`
+    holds `@x/lib`. `app`'s `src/use.ts` imports `@x/lib` under Node10, and the window
+    retargets the link `link` in `packages/lib` from the first of `ends` to the second.
+    `docs/current.md` in the package is past what the compiler reads through the entry,
+    so the import takes `index.ts` at both ends and nothing moves; in a directory that
+    holds no package the compiler takes the `index.ts` link, so the import takes
+    `src/a.ts` at the base and `src/b.ts` at the head (tsc 5.9.3), which moves it."""
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / "node_modules/@x").symlink_to("../packages")
+    if manifest:
+        _write(tmp_path, "packages/lib/package.json", json.dumps({"name": "@x/lib"}))
+        _write(tmp_path, "packages/lib/index.ts", "export const f = 1;\n")
+    else:
+        _write(tmp_path, "versions/v1/package.json", json.dumps({"name": "@x/lib"}))
+        _write(tmp_path, "versions/v1/index.ts", "export const v1 = 1;\n")
+    for name in ("docs/a.md", "docs/b.md", "src/a.ts", "src/b.ts"):
+        _write(tmp_path, name, "export const f = 2;\n")
+    (before, after), at = ends, tmp_path / "packages/lib" / link
+    at.parent.mkdir(parents=True, exist_ok=True)
+    at.symlink_to(before)
+    _write(tmp_path, "packages/app/package.json", json.dumps({"name": "@x/app"}))
+    options = {"module": "CommonJS", "moduleResolution": "Node10"}
+    config = {"compilerOptions": options, "include": ["src"]}
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps(config))
+    _write(tmp_path, "packages/app/src/use.ts", 'import * as lib from "@x/lib";\nexport { lib };\n')
+    base = _commit(tmp_path, "base")
+    at.unlink()
+    at.symlink_to(after)
+    _commit(tmp_path, "head")
+    changed = [f"packages/lib/{link}"]
+    moved = _MOD.sources_moved_for(tmp_path, base, changed, [], ["packages/app"], paths=rewrite)
+    assert moved == (moves, frozenset())
+    paths = ["--workspace-paths"] if rewrite else []
+    out = _run("has-config", tmp_path, changed[0], "--base", base, *paths, "packages/app")
+    assert out.returncode == (0 if moves else 1), out.stderr
+
+
 @pytest.mark.parametrize("arbitrary", [False, True], ids=["plain", "arbitrary-extensions"])
 @pytest.mark.parametrize(
     ("key", "added"),
