@@ -910,6 +910,23 @@ def test_the_login_the_host_and_the_port_of_an_ssh_url_the_parser_takes_are_the_
 
 
 @pytest.mark.parametrize(
+    ("remote", "stored"),
+    [
+        ("https://:@git.example:8443/acme/api.git", "https://git.example:8443/acme/api.git"),
+        ("https://@git.example:8443/acme/api.git", "https://git.example:8443/acme/api.git"),
+        ("ssh://@git.example/acme/api.git", "ssh://git.example/acme/api.git"),
+    ],
+)
+def test_an_empty_user_info_and_a_colon_alone_under_https_are_taken(
+    remote: str, stored: str
+) -> None:
+    """Fails when `parse_remote` refuses an HTTPS URL whose user info is empty or a `:`
+    alone, or an SSH URL whose user info is empty: the rule on a `:` in the user info is
+    asked of an SSH URL only, and an empty user info names no login."""
+    assert parse_remote(remote).url == stored
+
+
+@pytest.mark.parametrize(
     "remote",
     [
         "ci@corp@git.example:acme/api.git",
