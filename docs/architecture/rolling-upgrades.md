@@ -17330,13 +17330,21 @@ in ClickHouse as before.
      `phase: sweep`, `swept_after`, `ruled`, `in_installation` and `withdrawn_listings`,
      and the detail's `github_installation_listed_at` and `no_access`, outlive an N-1
      turn. N-1 reads a `sweep` phase as no listing under way and starts its next full
-     listing over it, so N sweeps that repository after the following full listing; N-1
-     reads a repository status of `withdrawn_pending` as a status its sync block shows as
-     `""`, and its next read of the repository writes `ok` or `no_access` again, which
-     only delays the second listing that retires it. N-1 refuses a retention on a
-     `github` source and decodes a stored one as unreadable controls, which stops its
-     turns of the source (`retention_unreadable`). So `knowledge.source.set_retention`
-     and `knowledge.source.add` with `retention` store a positive retention on a `github`
+     listing over it, so N sweeps that repository after the following full listing. N-1
+     writes again an issue `ruled` names once no ignore list leaves it out, and moves its
+     stamp past it; N keeps each entry with the revision of the issue's copy and drops one
+     whose copy no longer has it, so the stale entry retires nothing. N-1 reads a
+     repository status of `withdrawn_pending` as a status its sync block shows as `""`,
+     and its next read of the repository writes `ok` or `no_access` again, which only
+     delays the second listing that retires it. A Rust crate built before this rule has a
+     closed `KnowledgeSourceRepositoryStateStatus` enum, so it fails to parse a
+     `knowledge.source.list` or `knowledge.source.inspect` answer that carries a
+     `withdrawn_pending` repository: upgrade Rust clients together with the server. N's
+     crate reads a status it does not know as `Unknown`, and the Python, TypeScript and Go
+     clients read it as a string. N-1 refuses a retention on a `github` source and decodes
+     a stored one as unreadable controls, which stops its turns of the source
+     (`retention_unreadable`). So `knowledge.source.set_retention` and
+     `knowledge.source.add` with `retention` store a positive retention on a `github`
      source only once `machines.fleet_at` says every live process runs the gate migration
      (503 `OVERLOADED`, `retry_after_s` 30 until then; a dry run stores nothing and is
      answered), and no N-1 process is live when the first such row exists. The
@@ -17344,8 +17352,9 @@ in ClickHouse as before.
      ignores it. Rolled back to N-1 with a retention stored on a `github` source: that
      source's turns stop until its retention is set to 0 on N before the rollback or the
      fleet runs N again. `tests/unit/test_source_set_retention.py` and
-     `tests/unit/test_source_controls.py` check the gate; the mixed-version gate does not
-     check this rule.
+     `tests/unit/test_source_controls.py` check the gate, and
+     `tests/unit/test_knowledge_source_sync_github.py` an entry of `ruled` whose copy
+     another build wrote again; the mixed-version gate does not check this rule.
 
 ## What checks them
 

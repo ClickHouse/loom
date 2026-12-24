@@ -348,10 +348,12 @@ refused.
 `sources` lists the org's own
 [document sources](../features/knowledge.md#syncing-a-source) whose last sync turn
 failed: `failing`, how many, and `sample`, at most 5 of them (`{namespace, name,
-status}`), the latest failure first, with `status` `failed`, `rate_limited`,
+status, no_access}`), the latest failure first, with `status` `failed`, `rate_limited`,
 `credential_invalid` or `credential_revoked` (a Slack token refused as revoked for a day,
 whose copies are deleted once
 [the admin-set period](../guides/slack-channels.md#when-the-token-is-revoked) has run).
+`no_access` names the items the source's turns could not read: a GitHub source's
+repositories that are `no_access`, 20 at most, and `[]` for any other source.
 Beside them, `notice_waiting` counts the org's Slack sources whose oldest followed
 channel has waited `LOOM_KNOWLEDGE_SOURCE_PENDING_NOTICE_INCIDENT_DAYS` (3) or longer
 for [its notice](../guides/slack-channels.md#follow-channels-by-name), and

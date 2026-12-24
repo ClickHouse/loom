@@ -483,9 +483,6 @@ async def test_an_exist_query_sends_each_number_as_a_typed_variable(fake: FakeGi
 
 
 async def test_an_exist_query_reads_whole_or_raises(fake: FakeGitHub) -> None:
-    assert await github_issues.exist(_inst(), REPO, []) == {} and fake.requests == []
-    with pytest.raises(ValueError):
-        await github_issues.exist(_inst(), REPO, list(range(1, github_issues.EXIST_BATCH + 2)))
     errors = [{"type": "NOT_FOUND", "path": ["repository", "i0"]}, {"type": "INTERNAL"}]
     answer = {"data": {"repository": {"i0": None, "i1": {"number": 2}}}, "errors": errors}
     fake.queue("/graphql", httpx.Response(200, json=answer))

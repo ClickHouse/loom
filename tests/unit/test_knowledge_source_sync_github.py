@@ -1250,9 +1250,10 @@ def test_a_held_issue_its_lookup_answers_gone_is_deferred_with_the_lookup_s_mech
     assert (decided.mechanism, decided.listing_count, decided.listing_digest) == ("lookup", 0, "")
 
 
-def test_an_ignored_issue_a_cut_turn_left_standing_is_retired_by_a_later_turn(
-    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _ruled_by_a_cut_turn(world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch) -> str:
+    """acme/api's issue 1, labelled ignored on the page of a later change, is named by a
+    turn the pass bound cuts before it retires anything: the stamp moves past the issue,
+    and the repository's `ruled` keeps it with its copy's revision. Answers its address."""
     from server.code.app.index.pass_budget import PassBudget
 
     items = [_item(API, ignore_labels=["wontfix"]), _item(WEB)]
@@ -1261,20 +1262,91 @@ def test_an_ignored_issue_a_cut_turn_left_standing_is_retired_by_a_later_turn(
     hub.issue(WEB, 2, updated=10)
     _sync()
     address = github.address(API, 1)
-    # Labelled upstream, on the page of a later change: the stamp moves past both.
     hub.issue(API, 1, updated=20, labels=("wontfix",))
     hub.issue(API, 3, updated=30)
     # The time runs out once that page was handled: acme/web is not reached.
     monkeypatch.setattr(PassBudget, "exhausted", lambda self: github.address(API, 3) in world.docs)
     _sync()
     assert address in world.docs and _removals(world) == {}
-    assert _repositories(world)[API]["ruled"] == [1]
+    revision = world.docs[address]["metadata"]["source_revision"]
+    assert _repositories(world)[API]["ruled"] == {"1": revision}
     monkeypatch.setattr(PassBudget, "exhausted", lambda self: False)
     hub.requests.clear()
+    return address
+
+
+def _set_repository_state(world: _World, key: str, **values: Any) -> None:
+    """Set keys of a repository's sync state as another build's turn leaves them; None
+    drops one."""
+    detail = _detail(world)
+    state = detail["github_repositories"][key]
+    for name, value in values.items():
+        if value is None:
+            state.pop(name, None)
+        else:
+            state[name] = value
+    world.states["decks"]["detail"] = source_sync.json.dumps(detail)
+
+
+def test_an_ignored_issue_a_cut_turn_left_standing_is_retired_by_a_later_turn(
+    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    address = _ruled_by_a_cut_turn(world, hub, monkeypatch)
     _sync()
-    # The listing starts past the issue; its repository's state still names it.
+    # The listing starts past the issue and reaches its end; the state still names it.
     assert _listings(hub, API) == ["2026-01-01T00:29:00.000Z"]
     assert address not in world.docs and _removals(world) == {address: "rule"}
+    assert "ruled" not in _repositories(world)[API]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        httpx.Response(429, headers={"retry-after": "30"}),
+        httpx.Response(401, json={"message": "Bad credentials"}),
+    ],
+)
+def test_an_ignored_issue_kept_from_a_cut_turn_waits_for_a_listing_that_reaches_its_end(
+    world: _World,
+    hub: FakeGitHub,
+    monkeypatch: pytest.MonkeyPatch,
+    upstream_budgets: FakeBudgets,
+    answer: httpx.Response,
+) -> None:
+    address = _ruled_by_a_cut_turn(world, hub, monkeypatch)
+    # The label is removed upstream, and the repository's next listing stops on its first
+    # page: it never named the issue again, so the entry is no evidence on this turn.
+    hub.issue(API, 1, updated=40)
+    hub.queue(f"/repos/{API}/issues", answer)
+    _sync()
+    assert address in world.docs and _removals(world) == {}
+    assert list(_repositories(world)[API]["ruled"]) == ["1"]
+    upstream_budgets.advance(60)
+    _sync()
+    # The listing names it outside the lists: written again, never retired.
+    assert world.docs[address]["metadata"]["source_revision"].startswith(at(40))
+    assert _removals(world) == {} and "ruled" not in _repositories(world)[API]
+
+
+def test_an_ignored_issue_another_build_wrote_again_is_left_out_no_longer(
+    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    address = _ruled_by_a_cut_turn(world, hub, monkeypatch)
+    ruled = _repositories(world)[API]["ruled"]
+    # The label is removed upstream, and a build that does not read `ruled` writes the
+    # issue again and moves the stamp past it with a later change, keeping the key.
+    hub.issue(API, 1, updated=40)
+    hub.issue(API, 3, updated=50)
+    _set_repository_state(world, API, ruled=None)
+    _sync()
+    assert world.docs[address]["metadata"]["source_revision"].startswith(at(40))
+    _set_repository_state(world, API, ruled=ruled)
+    hub.requests.clear()
+    _sync()
+    # The listing reaches its end without naming the issue, whose copy changed since the
+    # entry was kept.
+    assert _listings(hub, API) == ["2026-01-01T00:49:00.000Z"]
+    assert address in world.docs and _removals(world) == {}
     assert "ruled" not in _repositories(world)[API]
 
 
@@ -1349,7 +1421,7 @@ def test_a_deferred_ignored_issue_of_a_repository_that_fails_keeps_its_deferral(
     assert (state["status"], state["status_reason"]) == ("no_access", "http_500")
     # Named only as the ignore list leaves it out: no listing outside the lists.
     assert records.state(address) == "deferred" and address in world.docs
-    assert state["ruled"] == [1] and _removals(world) == {}
+    assert list(state["ruled"]) == ["1"] and _removals(world) == {}
 
 
 def test_a_repository_the_installation_lists_by_its_id_under_another_name_keeps_its_issues(

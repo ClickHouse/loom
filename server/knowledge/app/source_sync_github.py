@@ -56,8 +56,11 @@ was decided; a rule's and a scope's go before any lookup's. A rate limit or a re
 credential drops the turn's lookups, and a turn the pass bound cut retires nothing; the
 sweep's cursor moves past an issue only once the turn decided it, and an issue an ignore
 list left out that the turn did not retire, or whose repository it could not read, is kept
-in its repository's state (`ruled`) for a later turn, since the listing that named it moved
-on. A deferred issue the turn listed again has its deferral cancelled.
+in its repository's state (`ruled`, with its copy's revision) for a later turn, since the
+listing that named it moved on. A later turn retires it only once a listing of the
+repository reached its end without naming it again, and only while its copy is unchanged,
+so a label removed since, or a copy written again since, keeps it. A deferred issue the
+turn listed again has its deferral cancelled.
 """
 
 from __future__ import annotations
@@ -138,9 +141,14 @@ class _Repository:
     counts: Counter[str] = field(default_factory=Counter)
     # The repository's stored copies as the turn read them, by file id.
     copies: Mapping[str, dict[str, str]] = field(default_factory=dict)
-    # Its stored issues an ignore list leaves out: those the turn's listings named so, and
-    # those an earlier turn's did that no turn retired yet.
+    # Its stored issues an ignore list leaves out, as the turn's listings named them.
     ruled: set[str] = field(default_factory=set)
+    # Those an earlier turn's listing named so that no turn retired yet, whose copy is
+    # unchanged since and that no listing of this turn named again (`_ruled_before`).
+    ruled_before: set[str] = field(default_factory=set)
+    # A listing of it reached its end on this turn: it named every issue changed since the
+    # earlier turns', so one of `ruled_before` is left out still.
+    caught_up: bool = False
     lookups: list[str] = field(default_factory=list)  # stored issues its sweep found missing
     sweep: _Swept | None = None  # how far its sweep got on this turn
 
@@ -185,6 +193,9 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         return result
     inst, installed = opened
     if whole:
+        # Complete or not: a list that never completes (a page that keeps failing, or one
+        # past `github_issues.MAX_REPOSITORY_PAGES`) is read whole once a full interval, not
+        # every turn. An incomplete one counts no withdrawal, so it only delays one.
         result.kind_state[INSTALLATION_LISTED] = utc_now().isoformat()
     stored = await sync.stored_copies_with_room(src, result)
     by_repo = _by_repository(result.copies or ())
@@ -226,7 +237,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     for repo in read:
         _settled(src, repo, decided, retired, stored)
     for key in kept.keys() - named:
-        kept[key]["documents"] = _held(by_repo[key], stored, retired)
+        kept[key]["documents"] = _documents_left(by_repo[key], stored, retired)
     result.kind_state |= {REPOSITORIES: kept, NEXT: next_key, NO_ACCESS: _unreadable(keys, kept)}
     # The copies then hold every repository's issues as a full listing named them.
     result.listed_whole = ended and all((kept.get(k) or {}).get("full_listed_at") for k in keys)
@@ -312,12 +323,12 @@ def _by_repository(copies: Iterable[dict[str, str]]) -> dict[str, dict[str, dict
 
 
 def _follow_lists(repo: _Repository) -> None:
-    """Record the item's ignore lists by their digest, and take up the stored issues they
-    leave out that no turn retired yet (`ruled`, by number). Once the repository has a
-    stamp, a change of the lists changed every issue's revision: a full listing of it
-    starts afresh, so each issue is written again under the lists as they are now, and
-    judged again before any is retired by them. A listing from no stamp names every issue
-    anyway."""
+    """Record the item's ignore lists by their digest, and take up the stored issues an
+    earlier turn found them leaving out that no turn retired yet (`_ruled_before`). Once
+    the repository has a stamp, a change of the lists changed every issue's revision: a
+    full listing of it starts afresh, so each issue is written again under the lists as
+    they are now, and judged again before any is retired by them. A listing from no stamp
+    names every issue anyway."""
     state = repo.state
     if str(state.get("ignore_digest") or "") != repo.digest:
         state["ignore_digest"] = repo.digest
@@ -326,9 +337,22 @@ def _follow_lists(repo: _Repository) -> None:
             _list_again(state)
             # A first listing still under way named its earlier issues under the old lists.
             state.pop("first_listing_at", None)
-    ruled = state.get("ruled")
-    numbers = map(_number, ruled if isinstance(ruled, list) else ())
-    repo.ruled = {github.file_id(repo.key, n) for n in numbers if n} & repo.copies.keys()
+    repo.ruled_before = _ruled_before(repo)
+
+
+def _ruled_before(repo: _Repository) -> set[str]:
+    """The stored issues the repository's `ruled` names, by number with their copy's
+    revision when a turn found an ignore list leaving them out, whose copy still has that
+    revision: one written again since, as a build that does not read `ruled` writes an
+    issue no longer left out, is left out no longer."""
+    ruled = repo.state.get("ruled")
+    found: set[str] = set()
+    for number, revision in ruled.items() if isinstance(ruled, dict) else ():
+        file_id = github.file_id(repo.key, number)
+        copy = repo.copies.get(file_id)
+        if copy is not None and copy["source_revision"] == revision:
+            found.add(file_id)
+    return found
 
 
 def _follow_request(state: dict[str, Any], detail: Mapping[str, Any]) -> None:
@@ -491,6 +515,8 @@ async def _listing(
         if newest := repo.held_at or page.newest:
             repo.state[cursor] = _stamp(newest, started, floor)
         if not page.next_url:
+            # Every issue changed since the earlier turns' listings is named.
+            repo.caught_up = True
             return not repo.held_at
         # The next page is asked from the second before this one's latest change: a next
         # link pages by offset, and an issue changed since this page was asked moves to
@@ -598,7 +624,9 @@ def _retired(
     return {f for f in candidates if by_repo[_repository_of(f)][f]["source_uri"] in touched}
 
 
-def _held(copies: Collection[str], stored: Collection[str], retired: Collection[str]) -> int:
+def _documents_left(
+    copies: Collection[str], stored: Collection[str], retired: Collection[str]
+) -> int:
     """How many of a repository's `copies` the turn read searchable (`stored`) and did
     not retire."""
     return sum(f in stored and f not in retired for f in copies)
@@ -612,24 +640,25 @@ def _settled(
     stored: Collection[str],
 ) -> None:
     """The repository after the turn's retirement: its sweep's cursor (`_swept`), the
-    ignored issues left (`_rules_left`), its stored copies (those it held and did not
+    ignored issues left (`_rules_left`), its stored copies (those it read and did not
     retire, and those it wrote new) and its log line."""
     _swept(repo, decided)
     _rules_left(repo, decided)
     if count := sum(f in retired for f in repo.copies):
         repo.counts["retired"] = count
     written = sum(f not in stored for f in repo.written)
-    repo.state["documents"] = _held(repo.copies, stored, retired) + written
+    repo.state["documents"] = _documents_left(repo.copies, stored, retired) + written
     _logged(src, repo)
 
 
 def _rules_left(repo: _Repository, decided: Collection[str]) -> None:
     """Keep the repository's stored issues an ignore list leaves out that the turn's
-    retirement has not `decided` (`ruled`): the listing that named them moved on, so a
-    later turn retires them from there, as long as a copy is stored and no listing names
-    the issue again outside the lists."""
-    if left := sorted(_number_of(f) for f in repo.ruled if f not in decided):
-        repo.state["ruled"] = left
+    retirement has not `decided` (`ruled`, each issue's number with its copy's revision):
+    the listing that named them moved on, so a later turn retires them from there, as long
+    as the copy is unchanged and no listing names the issue again outside the lists."""
+    left = sorted((f for f in repo.ruled | repo.ruled_before if f not in decided), key=_number_of)
+    if left:
+        repo.state["ruled"] = {str(_number_of(f)): repo.copies[f]["source_revision"] for f in left}
     else:
         repo.state.pop("ruled", None)
 
@@ -795,6 +824,7 @@ async def _issue(
     if repo.handled.get(f["id"]) == f["modifiedTime"]:
         return True  # a full listing names what the turn's listing of changes handled
     repo.handled[f["id"]] = f["modifiedTime"]
+    repo.ruled_before.discard(f["id"])  # named again: this listing decides it
     result.documents_seen += 1
     if why := github.ignored(entry, repo.item):
         repo.counts[f"ignored_{why}"] += 1
@@ -930,8 +960,9 @@ def _candidates(
     """The stored issues the turn retires, by file id, and why: every copy of a repository
     no longer an item, or withdrawn WITHDRAWN_AFTER times (`scope`); each one an ignore
     list leaves out, unless its repository is `no_access` or withdrawn on this turn, which
-    retires nothing of it (`rule`); and with `lookups`, each one a sweep found missing
-    (`lookup`), which its own lookup decides."""
+    retires nothing of it, and one an earlier turn found so only once a listing of this
+    turn reached its end without naming it again (`rule`); and with `lookups`, each one a
+    sweep found missing (`lookup`), which its own lookup decides."""
     candidates: dict[str, Why] = {}
     for key, copies in by_repo.items():
         state = states.get(key) or {}
@@ -943,6 +974,8 @@ def _candidates(
     for repo in read:
         if repo.state.get("status") not in ("no_access", WITHDRAWN):
             candidates.update(dict.fromkeys(repo.ruled, "rule"))
+            if repo.caught_up:
+                candidates.update(dict.fromkeys(repo.ruled_before, "rule"))
         if lookups:
             candidates.update(dict.fromkeys(repo.lookups, "lookup"))
     return candidates
@@ -967,32 +1000,28 @@ async def _retire(
     rule's retirement stays while its repository retires nothing. No other copy is judged.
     Answers the candidates decided: every one once `retire_absent` decided all it judged,
     else those it had answered."""
-    every = {f: copy for copies in by_repo.values() for f, copy in copies.items()}
-    listed = {
-        f: every[f]["source_uri"]
+    listed = [
+        copy
         for repo in read
         for f in repo.handled
-        if f in every and f not in candidates and f not in repo.ruled
-    }
+        if f not in candidates and f not in repo.ruled and (copy := repo.copies.get(f))
+    ]
     if not (candidates or listed) or result.hold_stops:
         return ()  # nothing to judge, or a dependency holds the turn: the next one judges
     if bound := run.cut_by():
         if candidates:
             result.mark(sync.TurnMark.PASS_BOUND, bound=bound)
         return ()
-    judged = sorted(
-        (copy for f, copy in every.items() if f in candidates or f in listed),
-        key=lambda copy: candidates.get(copy["file_id"]) == "lookup",
-    )
+    ordered = sorted(candidates, key=lambda f: (candidates[f] == "lookup", f))
     lookups = _Lookups(inst, states, result, candidates)
     removed, deferred = result.removed, result.deferred
     whole = await sync.retire_absent(
         src,
-        listed,
+        {copy["file_id"]: copy["source_uri"] for copy in listed},
         lookups.gone,
         run,
         result,
-        copies=judged,
+        copies=[by_repo[_repository_of(f)][f] for f in ordered] + listed,
         mechanism_of=lambda f: _MECHANISM[candidates[f]],
     )
     if candidates:

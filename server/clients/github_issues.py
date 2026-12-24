@@ -483,15 +483,11 @@ def _exist_query(n: int) -> str:
 
 
 async def exist(inst: Installation, full_name: str, numbers: Sequence[int]) -> dict[int, bool]:
-    """Whether each issue of `numbers` (EXIST_BATCH at most) still exists in the repository,
+    """Whether each issue of `numbers` (one to EXIST_BATCH) still exists in the repository,
     in one query: False for one GitHub answers null or `NOT_FOUND` for. Any other error, a
     repository it does not resolve and an answer of another shape raise VendorError, so a
     batch reads whole or not at all."""
     what = "github issues exist"
-    if not numbers:
-        return {}
-    if len(numbers) > EXIST_BATCH:
-        raise ValueError(f"exist takes at most {EXIST_BATCH} issues a call")
     owner, name = github_values.repository(full_name).split("/")
     variables = {"owner": owner, "name": name, **{f"n{k}": n for k, n in enumerate(numbers)}}
     data, _ = await _send(

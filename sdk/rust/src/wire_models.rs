@@ -70182,6 +70182,8 @@ pub enum KnowledgeSourceRepositoryStateStatus {
     WithdrawnPending,
     #[serde(rename = "")]
     Empty,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

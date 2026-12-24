@@ -402,8 +402,8 @@ operation.
   `knowledge.source.list` and `knowledge.source.inspect`, and `ops.incidents` names the
   repositories of a failing source that could not be read. An issue is retired once its
   own lookup answers it deleted or moved to another repository, once an ignore list
-  leaves it out, or once its repository leaves the items or the installation; a failing
-  read retires nothing
+  leaves it out, or once its repository leaves the items or the installation; an issue a
+  failing or rate-limited read left out stays
   ([a GitHub source](../architecture/document-sources.md#a-github-source)).
 - A tracker source of teams:
   `loom knowledge source add --kind linear --item team:<key> --include issues,projects`
