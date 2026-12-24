@@ -768,6 +768,7 @@
 1f352bd1c77e	SELECT count() AS n FROM loom.working_memory WHERE org = {org:String} AND namespace IN {ns:Array(String)} AND tombstoned_at <= {cut:DateTime}
 1f43cec0d1d6	WITH ( SELECT groupArray((subject, relation, object, co_occur, last_seen, provenance_tier, facet_only, open_rows, ended_rows, swapped)) FROM ( SELECT subject, relation, object, sum(co_occur) AS co_occ
 1f4dded0add2	SELECT concat(?, toString(c.session_id), ?, toString(c.chunk_index)) AS memory_key, ? AS memory_type, substring(c.content, ?, ?) AS content_excerpt, c.content AS content_full, c.agent AS agent, c.user
+1f6b64df5afd	SELECT toString(memory_id) AS eid, memory_key, value, created_at AS observed_at, source_class FROM loom.memory FINAL WHERE org = {o:String} AND (namespace = {ls_t0:String}) AND memory_id IN {ids:Array
 1f6cbd6b45cf	SELECT tag, count() AS rows FROM (SELECT arrayJoin(tags) AS tag FROM loom.memory FINAL WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND tombstoned_at IS NULL AND agent != {id:String}) GRO
 1f733ddd3189	SELECT ts, org, namespace, agent, operation, latency_ms, success, error_code, request_id, trace_id, if(match(args[?], ?), toUInt64OrNull(args[?]), NULL) AS pack_tokens, mapApply((k, v) -> (k, toUInt64
 1f83f00b6b21	SELECT namespace, thread_id AS session_id, msg_id, cityHash64(content) AS h, toString(role) AS said, ts, writer, toFloat32(?) AS lexical, toUInt32(?) AS matched FROM loom.conversations WHERE org = {or
@@ -2422,6 +2423,7 @@
 5d3905957caa	SELECT concat(?, toString(c.session_id), ?, toString(c.chunk_index)) AS memory_key, ? AS memory_type, substring(c.content, ?, ?) AS content_excerpt, c.content AS content_full, c.agent AS agent, c.user
 5d4aa1d7cd60	SELECT d_subject AS subject, {shown:String} AS relation, d_object AS object, total_co_occur AS co_occur, latest_seen AS last_seen, tier AS provenance_tier, via AS via_inverse, stored_forms AS stored_r
 5d505989c098	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, -- The content hash, for the read receipt of a hit this
+5d53b861a4f5	SELECT toString(memory_id) AS mid, value, sensitivity, memory_type, agent, user_id, session_id, source_resource_id, source_class FROM loom.memory FINAL WHERE org = {o:String} AND (namespace = {ls_t0:S
 5d71dc53f213	SELECT count() AS n FROM loom.code_chunks WHERE org = {org:String} AND namespace IN {ns:Array(String)}
 5d8fbc4e4072	SELECT count() AS n FROM loom.memory_record_versions WHERE org = {org:String} AND namespace IN {ns:Array(String)}
 5d908f1e7fa1	SELECT count() AS n FROM loom.entity_summaries WHERE org = {org:String} AND namespace IN {ns:Array(String)}
@@ -3581,6 +3583,7 @@
 8b41cc7941a1	SELECT count() AS n FROM loom.code_run_links WHERE org = {org:String} AND namespace IN {ns:Array(String)}
 8b43cd42d36e	ALTER TABLE loom.memory_user_corrections DELETE WHERE (org = {org:String} AND namespace = {ns:String}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS mutations_sync = ?
 8b46cc3afadb	DELETE FROM loom.documents WHERE ((org = {org:String} AND user_id = {uid:String}) AND namespace NOT IN {f_ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTING
+8b52deaa5561	SELECT toString(memory_id) AS eid, memory_key, value, created_at AS observed_at, source_class FROM loom.memory FINAL WHERE org = {o:String} AND (namespace = {ls_t0:String}) AND memory_id IN {ids:Array
 8b6d6f0fcaa3	SELECT namespace, source_uri, source_name FROM loom.document_removals FINAL WHERE org = {org:String} AND namespace IN {nss:Array(String)} AND (namespace, address_sha256) IN {at:Array(Tuple(String, Fix
 8b75aef9accc	SELECT count() AS n FROM loom.memory FINAL WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND status != ? AND tombstoned_at IS NULL AND status != ? AND agent = {agent:String} AND user_id =
 8b793fbdbe63	SELECT count() AS n FROM loom.knowledge_schema_checks WHERE org = {org:String} AND namespace IN {ns:Array(String)}
@@ -3870,6 +3873,7 @@
 960f6aa488ca	SELECT src, dst, relation, direction, pair_co_occur, provenance, valid_from, valid_to FROM ( -- The aggregate alias must NOT be `co_occur`: shadowing the source -- column makes ClickHouse resolve the
 9616b8ed0831	SELECT toString(memory_id) AS mid, toString(max(day)) AS last_day FROM loom.memory_served_daily WHERE org = {org:String} AND namespace = {ns:String} AND memory_id IN {ids:Array(UUID)} GROUP BY memory_
 96175810504b	SELECT memory_key FROM loom.memory FINAL WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND status = ? AND tombstoned_at IS NULL ORDER BY version DESC LIMIT {limit:UInt32}
+961d76753a2d	SELECT toString(memory_id) AS mid, value, sensitivity, memory_type, agent, user_id, session_id, source_resource_id, source_class FROM loom.memory FINAL WHERE org = {o:String} AND (namespace = {ls_t0:S
 9624434d43bb	SELECT namespace, source_uri, chunk_idx, doc_version, length(arrayIntersect(keys, {query_keys:Array(String)})) AS matched_n FROM loom.chunks WHERE org = {org:String} AND (namespace IN {ls_g0:Array(Str
 9627d7479329	SELECT count() AS n FROM loom.live_handles WHERE org = {org:String} AND ((user_id = {uid:String} OR actor IN {label_actors:Array(String)}) AND created_at <= {recorded_at:DateTime})
 96291ba85a09	SELECT DISTINCT org, namespace, agent, user_id, session_id, memory_key FROM loom.memory WHERE tombstoned_at IS NULL AND sensitivity = ? AND (expires_at IS NULL OR expires_at > now()) AND (match(value,

@@ -3,10 +3,14 @@ server's extras, and an extra with wheels on some platforms only, under its mark
 The hook imports hatchling, which the test environment does not install, so a stub
 stands in for its base class. The server's Pillow, which the lock builds from source
 for the local-embedder extra, is here too: its pin, and the headers a workflow job
-installs before it installs that extra."""
+installs before it installs that extra. So is the locked clickhouse-connect: its chDB
+client defines and calls the summaries Lite replaces, and reaches them through
+`ChdbClient._backend`."""
 
 from __future__ import annotations
 
+import ast
+import importlib.metadata
 import importlib.util
 import re
 import sys
@@ -107,6 +111,56 @@ def test_a_job_that_installs_the_local_embedder_installs_pillows_headers_first()
                 unprepared.append(f"{workflow.name}: {name}")
     assert installing, "no job is read: add the spelling a job installs the extra with"
     assert unprepared == []
+
+
+def test_the_locked_chdb_driver_has_the_summaries_lite_replaces() -> None:
+    """Fails when uv.lock moves clickhouse-connect to a release whose chDB client lacks a
+    summary `chdb._count_rows_written` replaces, or the `_backend` it reaches them through,
+    which would refuse every Lite start, or no longer calls one, which would bring back 0
+    written rows, or when the refusal still names the old release. The driver's modules are
+    read, not imported: they import chDB, which the unit job does not install."""
+    from server.core import chdb
+
+    lock = tomllib.loads((paths.REPO_ROOT / "uv.lock").read_text())
+    (driver,) = [pkg for pkg in lock["package"] if pkg["name"] == "clickhouse-connect"]
+    assert chdb.LOCKED_CLICKHOUSE_CONNECT == driver["version"]
+    assert importlib.metadata.version("clickhouse-connect") == driver["version"]
+    spec = importlib.util.find_spec("clickhouse_connect")
+    assert spec is not None and spec.origin is not None
+    module = Path(spec.origin).parent / "driver" / "_backend" / "chdb_backend.py"
+    (backend,) = [
+        node
+        for node in ast.parse(module.read_text()).body
+        if isinstance(node, ast.ClassDef) and node.name == "ChdbBackend"
+    ]
+    defined = {node.name for node in backend.body if isinstance(node, ast.FunctionDef)}
+    called = {
+        node.func.attr
+        for node in ast.walk(backend)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "self"
+    }
+    assert set(chdb._DRIVER_SUMMARIES) <= defined & called
+    (facade,) = [
+        node
+        for node in ast.parse((module.parent.parent / "_chdbclient.py").read_text()).body
+        if isinstance(node, ast.ClassDef) and node.name == "ChdbClient"
+    ]
+    assert any(
+        isinstance(node, ast.Assign)
+        and any(
+            isinstance(target, ast.Attribute)
+            and isinstance(target.value, ast.Name)
+            and (target.value.id, target.attr) == ("self", "_backend")
+            for target in node.targets
+        )
+        and isinstance(node.value, ast.Call)
+        and isinstance(node.value.func, ast.Name)
+        and node.value.func.id == "ChdbBackend"
+        for node in ast.walk(facade)
+    )
 
 
 def test_lite_takes_the_newest_engine_from_the_release_the_preflight_names() -> None:

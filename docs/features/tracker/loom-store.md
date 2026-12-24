@@ -125,6 +125,11 @@ read:
 - the derived shadows of those namespaces whose label sets the caller holds;
 - no document with an access list, no superseded version, and no body of a document with
   hidden text;
+- no document every other read of its namespace leaves out: a copy of a source whose
+  connection went unverified past the bound
+  ([unverified copies](../../architecture/document-sources.md#copies-of-a-connection-nobody-verified)),
+  or a document of a source set to withhold whose deletion clock is past its bound
+  ([a source past its deletion bound](../../architecture/document-sources.md#a-source-past-its-deletion-bound));
 - no edge whose other end the caller cannot read; such an edge is dropped and never
   counted.
 

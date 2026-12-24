@@ -482,7 +482,7 @@ Fetch many memory entries by key in one CH round-trip.
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `memory_keys` | `list[str]` | required | Keys to read under this identity; a `chunk:memory.set:<key>:<n>` id from a search reads its parent fact when no row is stored under that key, and the parent answers under the id it was asked by. |
-| `fields` | `list[str]` | *(computed)* | Whitelist of output field names applied to every entry in `results` (each keeps `found` and `source_class`, and `resolved_from` when set). |
+| `fields` | `list[str]` | *(computed)* | Whitelist of output field names applied to every entry in `results`, each of which also keeps what a memory.get answer keeps under `fields`. |
 | `known_as_of` | `datetime \| None` | `None` | Record time: answer as a read at that instant would have. |
 | `as_of` | `datetime \| None` | `None` | World time: answer what held on that date. |
 | `stated_dates_only` | `bool` | `False` | With a time field: withhold a version whose world start its writer did not state. |
@@ -1187,7 +1187,7 @@ List the source turns a memory was extracted from, with the supporting span and 
 | `memory_key` | `str` | The requested key, echoed; empty when not found. |
 | `memory_id` | `str` | The resolved memory row's id. |
 | `value` | `str` | The memory's value as text, clipped to 2000 characters. |
-| `source_class` | `str` | How the memory's content entered memory, as the row stores it; "" when not found. |
+| `source_class` | `str` | How the memory's content entered memory, as the row stores it, `imported` for a row that names none (`provenance.fenced_class`); "" when not found. |
 | `items` | `list[MemoryEvidenceItem]` | One item per live evidence link on this page, ordered by `observed_at`. |
 | `truncated` | `bool` | True when the memory has more live links than `limit`. |
 | `cited` | `int` | Counts by scope over ALL links (not just the returned page). |
@@ -1396,7 +1396,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `as_of` | `datetime \| None` | `None` | World time: answer what held on that date. |
 | `version` | `int \| str \| None` | `None` | That exact revision of the key, by its version stamp, whatever was written after it; not with `known_as_of` or `as_of` (422 AS_OF_AMBIGUOUS). |
 | `stated_dates_only` | `bool` | `False` | With a time field: withhold a version whose world start was not stated by its writer (the answer is `no_recorded_assertion` and the coverage counts it). |
-| `fields` | `list[str]` | *(computed)* | A whitelist of output field names (`value`, `tags`, `status`, `memory_type`, `recall_count`, `created_at`, …). |
+| `fields` | `list[str]` | *(computed)* | Output fields to keep (`value`, `tags`, `status`, …); the answer also keeps `found`, `unchanged` and `source_class`, and `resolved_from`, `next`, `searched`, `audience` and what marks a private note when set. |
 | `follow` | `bool` | `False` | Serve the live canonical a `status='duplicate'` row points to (its `duplicate_of`, same org and namespace, up to three hops) instead of the exact row; the response then carries `resolved_from` = the key asked for and `canonical_key` = the… |
 | `include_reviews` | `bool` | `False` | True also answers the decision's review records, oldest first, with a correction's text before and after; reject reasons and notes only to writers. |
 | `include_shared` | `bool` | `False` | True also answers `shared`. |
@@ -2017,7 +2017,7 @@ List memory keys under this identity, optionally filtered.
 | `conflicted_only` | `bool` | `False` | Only rows whose status is `conflicted`, each listed as its own row (another agent's or user's row under the same key is not). |
 | `undecided_only` | `bool` | `False` | Only rows that read undecided (memory_stage.UNDECIDED_SQL): an idea put forward and never decided, or a coding capture's preference, decision or constraint said by the assistant alone. |
 | `deleted_only` | `bool` | `False` | Only deleted rows within the 14-day grace window, and rows past an expiry that deletes them (`expired`), newest first whatever `sort_by` says. |
-| `fields` | `list[str]` | *(computed)* | Whitelist of entry field names; every entry carries only those plus `memory_key`, `sensitivity`, `said_by`, `stage`, `protected`, `expired`, `instruction_refs`, the scope fields, the code state and a copied row's `source_class`. |
+| `fields` | `list[str]` | *(computed)* | Fields to keep; each entry also keeps `memory_key`, `sensitivity`, `said_by`, `stage`, `kind_state`, `protected`, `expired`, `instruction_refs`, `private`, `private_to`, the scope and code state fields and a copied row's `source_class`. |
 | `known_version` | `int \| str \| None` | `None` | The `namespace_version` a previous answer carried. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
@@ -2114,7 +2114,7 @@ Rename `from_key` to `to_key`, leaving the old key answering.
 | `memory_type` | `str` | Dry-run preview of the destination: its type and the first 200 chars. |
 | `value_preview` | `str` | Dry run only: the first 200 chars of the destination value; "" for a high source, whose value is read by key (memory.get). |
 | `sensitivity` | `str` | Dry run only: the source's sensitivity tier ('' \| low \| medium \| high). |
-| `source_class` | `str` | Dry run only: the class the destination write carries, the source's when a request may declare it (`imported`, `external`, `derived`); "" for any other. |
+| `source_class` | `str` | Dry run only: the source row's class, which the fence reads the preview by; `imported` for a row that names none (`provenance.fenced_class`). |
 | `edges_carried` | `list[CarriedEdge]` | The `depends_on` and `derived_from` edges out of the old key, each copied to the new key with its write time and declaring author, or found there already. |
 | `edges_refreshed` | `list[CarriedEdge]` | The carried edges the new key had removed at or after their own write time: each is written one second after that removal, so it reads as a fresh re-link that settles its notes on every row at the new key. |
 | `old_edges_kept` | `bool` | True when the old key keeps the edges out of it, because other live rows remain there or the write merged into a row the store already held; false when it had none or they were removed from it with its last live row. |

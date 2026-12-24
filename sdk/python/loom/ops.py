@@ -36960,6 +36960,7 @@ class MemoryProposal(TypedDict, total=False):
     said_by: NotRequired[Literal["", "user", "assistant", "mixed"]]
     stage: NotRequired[Literal["", "decided", "undecided"]]
     label: NotRequired[str]
+    source_class: NotRequired[str]
 
 
 class ProposalAdviceReason(TypedDict, total=False):

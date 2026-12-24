@@ -106816,6 +106816,8 @@ pub struct MemoryProposal {
     pub stage: MemoryProposalStage,
     #[serde(default = "default_memory_proposal_label")]
     pub label: String,
+    #[serde(default = "default_memory_proposal_source_class")]
+    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -169595,6 +169597,9 @@ fn default_memory_proposal_stage() -> MemoryProposalStage {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_proposal_label() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_proposal_source_class() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_proposals_output_proposals() -> Vec<MemoryProposal> {

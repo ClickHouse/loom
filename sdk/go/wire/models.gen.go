@@ -18868,6 +18868,7 @@ type MemoryProposal struct {
 	SaidBy         *string                         `json:"said_by,omitempty"`
 	Stage          *string                         `json:"stage,omitempty"`
 	Label          *string                         `json:"label,omitempty"`
+	SourceClass    *string                         `json:"source_class,omitempty"`
 }
 
 // MemoryProposalDecideInput is the request to memory.proposal_decide.
