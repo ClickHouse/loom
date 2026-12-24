@@ -380,8 +380,55 @@ with `origin: namespace`; its `origin` input lists one of the two.
 | `mentions`     | `mentioned_by`  | item       | item or entity | authority `lead`: a mention is a lead |
 | `member_of`    | `has_member`    | any        | any            |                                       |
 | `moved_to`     | `moved_from`    | item       | item           |                                       |
+| `decided_in`   | `decided_from`  | item       | decision       | reserved; direction item to decision  |
+| `supersedes`   | `superseded_by` | decision   | decision       | reserved                              |
+| `restates`     | `restated_by`   | decision   | decision       | reserved                              |
+| `revises`      | `revised_by`    | decision   | decision       | reserved                              |
 
-No seed relation states a direction, an attribute or a cardinality.
+A decision end is `item:decision`, a decision address
+([decision addresses](#decision-addresses-and-lineage-links)). Only `decided_in` states a
+direction, and no seed relation states an attribute or a cardinality.
+
+The last four are the decision relations, of authority class `strong`. Only decision
+lineage writes links under them, and a namespace cannot take their names over:
+
+- a registration that gives one of the names relation fields or a derived rule is refused
+  `relation_reserved`, unless it retires the row; a memory verb of the name registers as
+  any memory verb does, and links still read the seed entry;
+- a link under any of their spellings, from a declaration, a profile field rule, an
+  extractor output, a block field or a finding schema's `link`, is refused
+  `relation_reserved`, and a source profile or a schema that names one is refused at its
+  write;
+- the index keeps the seed entry over any namespace row of the name, and leaves out a
+  namespace relation named as one of their names or inverses with every spelling it
+  lists; a namespace relation that lists one of their spellings as its inverse or an
+  alias is served without that spelling, so a link to it reads under its own name. The
+  server log warns of a relation left out and of a spelling lost;
+- a read serves a row under one of their names or inverses only when the lineage
+  asserter wrote it.
+
+`namespace.list_ontology` answers the four with `reserved: true` and never lists a
+namespace row of their names in their place; that row is listed with
+`origin: namespace`, and the register answers it as stored. `shadowed: true` marks a
+live namespace relation, one with relation fields or a derived rule, that shares a
+spelling with a decision relation: on a seed entry, the namespace's row of its name; on
+a namespace entry, a relation named as one of their inverses, or one that lists one of
+their spellings as its inverse or an alias. A plain memory verb of one of the names is
+the memory plane's alone and is not shadowed.
+
+A namespace that registered one of the four names, or one of their inverses, as a
+relation or a memory verb under a build that allowed it loses that name for links: its
+stored links are no longer served, the next derive of each item tombstones them, and a
+profile or a schema that still names it is refused until it names another relation. A
+relation also loses every other spelling it lists. The way out is to register the
+relation under another name, point the profiles and schemas at it (a profile change
+derives the stored items again, so the links come back under the new name), and retire
+the old relation: from its Structure menu for a decision relation's name, with the
+row's **Retire** for an inverse. A relation that lists one of their spellings as its
+inverse or an alias keeps its name and loses that spelling: an edit gives it another,
+since an edit that keeps it is refused `relation_alias_conflict`. A retire is a
+registration with status `tombstoned`, which keeps the stored fields and is never
+refused for a decision relation's spelling.
 
 A namespace entry of a seed name replaces the seed entry, and its spellings shadow the
 seed's. An entry of a seed name whose seven relation fields are all at their defaults,
@@ -410,7 +457,8 @@ runs every stated link through them before it stores one
 `normalise` turns a stated link into its stored form. A spelling the index does not hold,
 or a pending relation, is refused `relation_unknown`; a retired one, `relation_retired`;
 a derived rule's name, `derived_relation`, since a rule's links are computed at read
-([derived rules](#derived-rules)).
+([derived rules](#derived-rules)). A decision relation is refused `relation_reserved`
+unless decision lineage writes it (`lineage`, [seed vocabulary](#seed-vocabulary)).
 An inverse spelling swaps the ends and stores the link under the relation's name, as
 does a forward spelling whose ends fit the relation's direction only the other way
 round. A link from an address to itself is refused `self_link`, and an end outside the
@@ -431,9 +479,11 @@ stored edges stay served; every edge answers its relation's name. It compares th
 `rel_type` with those spellings exactly, with no case folding, so a view writes them as
 registered: lower-case, with underscores. Rows of one relation between the same two items
 are one link, and a reader's row limit counts links. Accepted and retired relations are
-served, a pending one or a memory verb never; an inverse spelling, or one no served
-relation maps, is not served
-([record contract](../features/tracker/record-contract.md#required-tables)).
+served, a pending one, a memory verb or a decision relation never; an inverse spelling, or
+one no served relation maps, is not served
+([record contract](../features/tracker/record-contract.md#required-tables)). A decision
+relation's spelling maps to none, even one a namespace relation lists, since an edge row
+is not decision lineage.
 
 ### Limits, audit and upgrades
 
@@ -521,6 +571,30 @@ thing:
 
 Each cut trims what it leaves, so a canonical address is its own canonical form and has
 the key of every spelling of it.
+
+### Decision addresses and lineage links
+
+A decision is addressed as `decision:<namespace>/<memory key>`, and one of its versions
+as `decision:<namespace>/<memory key>/<version>` (`decision_address`). Each part is
+percent-encoded with nothing left safe, so a `/`, `?`, `#` or `%` in a key stays inside
+its part and an address has one spelling: `parse_decision_address` answers the parts only
+for that spelling, and None for one or more than three parts, an empty part, a
+lower-case escape or another scheme. The namespace is the one the decision is read under,
+a collection and never its mirror. An endpoint of such an address is `item:decision`.
+
+`assert_lineage_links` in `server/knowledge/app/item_links_write.py` writes a decision's
+lineage: `decided_in` from each source item to the decision, `supersedes` from a version
+to the version it replaced, and `restates` or `revises` from the decision to an earlier
+decision of another scope. It replaces the decision's whole set of lineage links as any
+writer replaces its class, each row `declared` and settled strong by the class (rule
+`relation:<name>`), asserted by `lineage:decision` and owned by the decision address. A
+set that does not fit its decision (`check_lineage`) raises ValueError, a caller's bug.
+With `erase`, every version of each lineage key the decision holds outside the set,
+whether this call or an earlier one tombstoned it, is deleted with lightweight deletes,
+the end rows first, and the reads that choose those keys are decision reads; `[]` with
+`erase` leaves no row the decision owns. No Loom path calls the writer: a test holds the
+list of modules that may call it, which is empty, and checks that only the link writer
+passes `lineage` to `normalise` or `plan`.
 
 An entity key holding a contact, such as an email address, is refused
 (`contact_in_clear`): no entity address holds a contact in clear. The contact rule is
@@ -1327,9 +1401,11 @@ the rows stored strong and not downgraded; with `all` it keeps every row, a down
 row served as `lead`. A row is downgraded when its asserter is an extractor version the
 scope does not let serve strong links ([extractor audits](#extractor-audits)):
 `EVERY_EXTRACTOR` for every `extractor:` asserter, or `StrongOnly` for every one but the
-pairs it names; every scope binds one of them. The term is one of two fixed SQL texts
-with every value bound, and it filters in the statement,
-before the rows are joined, so a strong link read with `strong` lists no lead asserter.
+pairs it names; every scope binds one of them. Under both, a row of a decision relation
+is kept only when `lineage:decision` asserted it, so a row another writer stored under one
+of their names, such as an earlier build's, is never served. The term is one of two fixed
+SQL texts with every value bound, and it filters in the statement, before the rows are
+joined, so a strong link read with `strong` lists no lead asserter.
 
 ### The end read
 
@@ -1398,10 +1474,11 @@ withheld from reads (`link_targets.readable`) and its label scope admits the row
 (`ReadPlan.check`), which admits nothing when the plan could not be read, and a deleted
 copy is never read. A row is kept only when its owner is live and readable and its other
 end resolved, and only then is it joined into a link and counted: `degree`, a cut's
-`remaining` and every cursor count readable links alone. A node shows the namespace a
-reader reads an item in, a mirrored copy's registration rather than its mirror, and
-never a copy's suffix, and the kind of source that wrote it, read once for the seed and
-the nodes an answer serves.
+`remaining` and every cursor count readable links alone. A decision address resolves to
+no head and its owner has none, so a lineage row is dropped and counted nowhere. A node
+shows the namespace a reader reads an item in, a mirrored copy's registration rather than
+its mirror, and never a copy's suffix, and the kind of source that wrote it, read once for
+the seed and the nodes an answer serves.
 
 A mirrored copy an answer serves, as a node, as the copy whose alias named a node, or
 as the item asserting a served link, keeps the admission its check returned. A link
@@ -2479,7 +2556,10 @@ left on the retry. A link's check row goes with the link, after it in each key c
 its keys are read from the check table too, so a run that stopped between the two finds
 it. Another item's link that names an erased address stays, since that item's own text
 states it, unless it is a mention of one of the person's entity addresses, which the
-entity step deletes (below).
+entity step deletes (below). A decision's lineage rows are `item_links` and
+`item_link_ends` rows its address owns: the namespace step reaches them in the decision's
+collection or in its mirror, and the user step by the `user_id` of the writer that stated
+them.
 
 A person erasure (a `speaker` scope) binds none of these steps. Its rewrite of a
 source's item is a write of the item, which derives it again from the rewritten text, so
@@ -2614,6 +2694,16 @@ the server does not explain them. A build that predates facet filters and counts
 unfiltered, without counts; the SDKs raise their not-applied error and the dashboard
 says that not every filter was applied. The filters and counts read only tables every
 build of this schema holds.
+
+A build that predates the decision relations knows none of the four names: it refuses a
+link under one as `relation_unknown` unless the namespace registered the name. A relation
+registration it accepts under one, with relation fields or a derived rule, is ignored by
+a later build's link registry, which lists it as shadowed; a memory verb registration is
+not shadowed and serves memory extraction alone. Its reads drop decision ends, and a
+later build's read serves no row of the four names but a lineage one, so nothing another
+writer stores under them is served.
+Its `namespace.list_ontology` answers without `reserved` and `shadowed`, which the
+dashboard reads as false. No table or column changes.
 
 A rollback below migration 324 after rows were written leaves a gap. While any live
 replica is behind, `may_hold_rows` reads closed, so a deletion, a source's removal or a
